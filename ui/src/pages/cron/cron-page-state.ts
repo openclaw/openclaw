@@ -8,11 +8,7 @@ import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
 import { watchAgentScope } from "../../lib/agents/index.ts";
 import { createChannelCapability } from "../../lib/channels/index.ts";
 import { currentDisplayConfig } from "../../lib/config/config-state-model.ts";
-import {
-  hasCronFormErrors,
-  normalizeCronFormState,
-  validateCronForm,
-} from "../../lib/cron/form.ts";
+import { hasCronFormErrors, validateCronForm } from "../../lib/cron/form.ts";
 import { canManageCronJob } from "../../lib/cron/human-owner.ts";
 import {
   addCronJob,
@@ -28,11 +24,14 @@ import {
   startCronEdit,
   toggleCronJob,
 } from "../../lib/cron/index.ts";
+import { isCronInventoryInvalidation } from "../../lib/cron/inventory-connection.ts";
+import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
 import {
-  hasCronInventoryEvents,
-  isCronInventoryInvalidation,
-} from "../../lib/cron/inventory-connection.ts";
-import { loadCronRuns, selectCronRunsForJob, updateCronRunsFilter } from "../../lib/cron/runs.ts";
+  loadCronRuns,
+  retryCronRuns,
+  selectCronRunsForJob,
+  updateCronRunsFilter,
+} from "../../lib/cron/runs.ts";
 import type { CronFormState, CronState } from "../../lib/cron/types.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
@@ -42,11 +41,7 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { projectOwner, projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { createCronPresentation, resolveCronModelAgentId } from "./cron-page-presentation.ts";
-import {
-  createDeliveryConversations,
-  invalidateStaleDeliveryRoute,
-  requiresDirectoryReload,
-} from "./delivery-conversations.ts";
+import { createDeliveryConversations, requiresDirectoryReload } from "./delivery-conversations.ts";
 import { createCronEventEditor } from "./event-editor.ts";
 import { resolveCronEventPatch, validateCronEventSelection } from "./event-source.ts";
 import * as cronRoute from "./route-model.ts";
@@ -92,6 +87,8 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   const canManageCron = (): boolean =>
     cron.cronEditingJob ? canManageJob(cron.cronEditingJob) : canCreateCron();
   const deliveryDirectory = createDeliveryConversations({
+    context,
+    resolveAgentId: (form) => resolveModelAgentId(cron, form),
     currentCronState: () => cron,
     canManage: canManageCron,
     captureConnection: () => gateway.capture(),
@@ -204,9 +201,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
         if (
           active &&
           context() === currentContext &&
-          (event.event === "cron" ||
-            (hasCronInventoryEvents(currentContext.gateway.snapshot) &&
-              isCronInventoryInvalidation(event, currentContext.gateway.snapshot)))
+          (event.event === "cron" || isCronInventoryInvalidation(event))
         ) {
           void refreshCron({
             coalesce: true,
@@ -307,14 +302,14 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
         .then(() => ensureEditorSources());
     }
     if (forceRefresh || (!cron.cronStatus && !cron.cronLoading)) {
-      void refreshCron({ coalesce: true });
+      void refreshCron({ coalesce: true, refresh: forceRefresh });
     }
     onSettled(() => ensureEditorSources(forceRefresh));
   }
 
-  function resolveModelAgentId(state: CronState) {
+  function resolveModelAgentId(state: CronState, form = state.cronForm) {
     return resolveCronModelAgentId(
-      state.cronForm,
+      form,
       currentDisplayConfig(runtimeConfig.read()),
       agents.read().agentsList,
     );
@@ -333,6 +328,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     if (!canReadEditorSources()) {
       return;
+    }
+    if (cron.cronCreateOpen && canCreateCron()) {
+      void context().runtimeConfig.ensureLoaded();
     }
     if (editorChannelState !== cron || forceRefresh) {
       editorChannelState = cron;
@@ -364,6 +362,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     cron.cronError = null;
     cron.cronNotice = null;
     const routeData = cronRoute.resolveCronRouteData(search);
+    if (routeData.jobId && routeData.jobId !== cron.cronEditingJob?.id) {
+      // The previous automation's editor and actions don't belong to the new link.
+      resetEditor(false);
+      selectCronRunsForJob(cron, null);
+    }
     setActivityOpen(Boolean(routeData.activity));
     setDetailTab("history");
     routeSelection.target = routeData.jobId ? routeData : null;
@@ -474,13 +477,12 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       return;
     }
     const current = cron.cronForm;
-    const resolvedPatch = invalidateStaleDeliveryRoute(
+    const next = deliveryDirectory.resolveEditorForm(
       current,
       resolveCronEventPatch(current, patch),
     );
-    const next = normalizeCronFormState({ ...cron.cronForm, ...resolvedPatch }, resolvedPatch);
     cron.cronForm = next;
-    cron.cronFieldErrors = validateCronForm(cron.cronForm);
+    cron.cronFieldErrors = validateCronForm(cron.cronForm, cron.cronEditingJob);
     if (requiresDirectoryReload(current, next)) {
       void deliveryDirectory.load();
     }
@@ -620,11 +622,23 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     // Synchronize the revision-bound catalog before validating a possibly replaced definition.
     eventSource.sync();
-    const eventErrors = validateCronEventSelection(cron.cronForm, eventSource.view);
-    if (hasCronFormErrors(eventErrors)) {
+    const source = eventSource.view;
+    if (source.loading) {
+      return;
+    }
+    const eventErrors = validateCronEventSelection(cron.cronForm, source);
+    const persistedPayload = cron.cronEditingJob?.payload;
+    const modelErrors = validateCronModelThinkingSelection(
+      cron.cronForm,
+      presentation.modelCatalog(),
+      persistedPayload?.kind === "agentTurn"
+        ? { model: persistedPayload.model, thinking: persistedPayload.thinking }
+        : undefined,
+    );
+    if (hasCronFormErrors(eventErrors) || hasCronFormErrors(modelErrors)) {
       // Catalog/schema feedback is derived from the current source in the view,
       // not retained on the form after discovery finishes or changes revision.
-      cron.cronFieldErrors = validateCronForm(cron.cronForm);
+      cron.cronFieldErrors = validateCronForm(cron.cronForm, cron.cronEditingJob);
       publishCronState();
       return;
     }
@@ -706,6 +720,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     },
     onLoadMoreRuns: () =>
       void presentation.runTask((cronState) => loadCronRuns(cronState, { append: true })),
+    onRetryRuns: () => void presentation.runTask(retryCronRuns),
     onRunsFiltersChange: (patch: Parameters<typeof updateCronRunsFilter>[1]) =>
       void presentation.runTask(async (cronState) => {
         updateCronRunsFilter(cronState, patch);
@@ -729,6 +744,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     cronModelCatalog: presentation.modelCatalog,
     resolveModelAgentId,
     activityOpen,
+    unresolvedJob: () => Boolean(routeSelection.target?.jobId && !cron.cronEditingJob),
     detailTab,
     actions,
     deliveryDirectory,

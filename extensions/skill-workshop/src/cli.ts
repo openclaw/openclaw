@@ -14,13 +14,14 @@ import {
   applyParentDefaultHelpAction,
   formatCliCommand,
   formatTimeAgo,
-  resolveSkillsWorkspace,
+  resolveSkillsRequestTarget,
   routeSkillsCliRequest,
   runCommandWithRuntime,
   terminalText,
   theme,
-  type ResolvedSkillsWorkspace,
+  type SkillsRequestTarget,
 } from "openclaw/plugin-sdk/skill-workshop-host-cli";
+import { WORKSHOP_CHANGES_MAX_LIMIT } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { displayPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   archiveWorkshopSkill,
@@ -44,17 +45,17 @@ function resolveAgentOption(command: Command | undefined): string | undefined {
   return undefined;
 }
 
-function parseStrictPositiveIntOption(value: string, flag: string): number {
+function parseChangesLimit(value: string): number {
   const parsed = parseStrictPositiveInteger(value);
   if (parsed === undefined) {
     // Commander recognizes parser failures by code; keep its import type-only.
-    throw Object.assign(new Error(`${flag} must be a positive integer.`), {
+    throw Object.assign(new Error("--limit must be a positive integer."), {
       name: "InvalidArgumentError",
       code: "commander.invalidArgument",
       exitCode: 1,
     });
   }
-  return parsed;
+  return Math.min(parsed, WORKSHOP_CHANGES_MAX_LIMIT);
 }
 
 function formatSkillsWorkshopList(result: SkillsWorkshopListResult): string {
@@ -102,7 +103,7 @@ function formatSkillsWorkshopChanges(result: SkillsWorkshopChangesResult): strin
 }
 
 function callSkillsWorkshop<T>(
-  resolved: ResolvedSkillsWorkspace,
+  resolved: SkillsRequestTarget,
   method: "list" | "changes" | "read" | "archive" | "restore",
   params: Record<string, unknown>,
   loadLocal: () => Promise<T>,
@@ -129,15 +130,11 @@ function registerSkillsWorkshopCommands(skills: Command): void {
   const runWorkshopAction = async <T>(
     opts: { agent?: string; json?: boolean },
     command: Command,
-    action: (resolved: ResolvedSkillsWorkspace) => Promise<T>,
+    action: (resolved: SkillsRequestTarget) => Promise<T>,
     format: (result: T) => string,
   ): Promise<void> => {
     await runCommandWithRuntime(defaultRuntime, async () => {
-      const result = await action(
-        await resolveSkillsWorkspace({
-          agentId: resolveAgentOption(command),
-        }),
-      );
+      const result = await action(await resolveSkillsRequestTarget(resolveAgentOption(command)));
       if (hasJsonOutput(opts)) {
         defaultRuntime.writeJson(result);
         return;
@@ -165,7 +162,7 @@ function registerSkillsWorkshopCommands(skills: Command): void {
   workshop
     .command("changes")
     .description("Show recent learned-skill changes")
-    .option("--limit <n>", "Max changes", (value) => parseStrictPositiveIntOption(value, "--limit"))
+    .option("--limit <n>", "Max changes", parseChangesLimit)
     .option("--json", "Output as JSON", false)
     .action((opts: { limit?: number; json?: boolean; agent?: string }, command: Command) =>
       runWorkshopAction(
@@ -259,10 +256,18 @@ function registerSkillsWorkshopCommands(skills: Command): void {
                 }),
               );
             },
-            ({ change }) =>
-              archive
-                ? `Archived ${change.skillName}. Undo with: ${formatCliCommand(`openclaw skills workshop restore ${change.skillName} --agent ${change.agentId}`)}\n`
-                : `Restored ${change.skillName}.\n`,
+            ({ change }) => {
+              if (!archive) {
+                return `Restored ${change.skillName}.\n`;
+              }
+              if (!change.versionId) {
+                return `Archived ${change.skillName}. No saved version was reported for Undo.\n`;
+              }
+              const undo = formatCliCommand(
+                `openclaw skills workshop restore ${change.skillName} --agent ${change.agentId} --version ${change.versionId}`,
+              );
+              return `Archived ${change.skillName}. Undo with: ${undo}\n`;
+            },
           ),
       );
   }

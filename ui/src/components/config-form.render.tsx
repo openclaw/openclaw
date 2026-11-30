@@ -1,12 +1,17 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { configSettingId, isConfigSettingWithin } from "../lib/config-setting-id.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
 import { createProgressiveList } from "../lib/reactive/progressive-list.ts";
 import { SECTION_META } from "./config-form.meta.ts";
 import { collectLiftedHelp } from "./config-form.node.collection.ts";
 import { ConfigNode } from "./config-form.node.tsx";
-import { matchesConfigSectionSearch, parseConfigSearchQuery } from "./config-form.search.ts";
+import {
+  matchesConfigSectionSearch,
+  parseConfigSearchQuery,
+  type ConfigSearchCriteria,
+} from "./config-form.search.ts";
 import {
   hintForPath,
   humanize,
@@ -35,6 +40,19 @@ export function ConfigTierGroups(
         hints: props.hints,
       }),
   );
+  const linkedAdvanced = createMemo(() => {
+    const target = props.linkedSetting;
+    return target &&
+      Object.keys(split().advanced?.properties ?? {}).some((key) =>
+        isConfigSettingWithin(target, configSettingId([...props.path, key])),
+      )
+      ? target
+      : undefined;
+  });
+  const [linkOpen, setLinkOpen] = createSignal<boolean | undefined>(() =>
+    linkedAdvanced() ? true : undefined,
+  );
+  const revealAdvanced = () => linkOpen() ?? props.revealAdvanced;
   return (
     <div class="config-tier-groups">
       <Show when={split().common || props.commonPrelude || props.flat}>
@@ -49,15 +67,18 @@ export function ConfigTierGroups(
       <Show when={props.flat ? null : split().advanced}>
         {(node) => (
           <SettingsDisclosure
+            info
             class="config-advanced-disclosure"
             title={t("configForm.advancedSettings")}
-            open={props.revealAdvanced}
+            open={revealAdvanced()}
             onToggle={(event) => {
               const disclosure = event.currentTarget;
-              if (disclosure.open === props.revealAdvanced) {
+              if (disclosure.open === revealAdvanced()) {
                 return;
               }
-              if (disclosure.open) {
+              if (linkOpen() !== undefined) {
+                setLinkOpen(disclosure.open);
+              } else if (disclosure.open) {
                 props.onShowAdvanced();
               } else if (props.onHideAdvanced) {
                 props.onHideAdvanced();
@@ -66,7 +87,7 @@ export function ConfigTierGroups(
               }
             }}
           >
-            <Show when={props.revealAdvanced}>{props.renderTier(node)}</Show>
+            <Show when={revealAdvanced()}>{props.renderTier(node)}</Show>
           </SettingsDisclosure>
         )}
       </Show>
@@ -80,7 +101,9 @@ type Section = {
   path: string[];
 };
 
-function ConfigSection(props: { section: Section; form: ConfigFormProps }): SolidJSX.Element {
+type SectionFormProps = { form: ConfigFormProps; criteria: ConfigSearchCriteria | undefined };
+
+function ConfigSection(props: SectionFormProps & { section: Section }): SolidJSX.Element {
   const hints = createMemo(() => props.form.uiHints);
   const curated = () => props.form.curatedSections?.[String(props.section.path[0])];
   const meta = createMemo(() => {
@@ -201,7 +224,7 @@ function ConfigSection(props: { section: Section; form: ConfigFormProps }): Soli
                         ref={(handle) => (docsPopover = handle)}
                         id={`settings-section-help-popover-${props.section.id}`}
                         label={t("configForm.sectionHelp", { section: meta().label })}
-                        class="settings-section__help-popover"
+                        class="settings-section__help-popover config-section-help__popover"
                         anchor={trigger()}
                         placement="bottom-end"
                       >
@@ -258,7 +281,7 @@ function ConfigSection(props: { section: Section; form: ConfigFormProps }): Soli
               collapseObjects: curated() ? !revealTarget() : revealTarget() ? false : undefined,
               progressive: props.form.progressive,
               summarizeObject: curated()?.summarizeObject,
-              searchCriteria: parseConfigSearchQuery(props.form.searchQuery ?? ""),
+              searchCriteria: props.criteria,
               revealSensitive: props.form.revealSensitive ?? false,
               maskSensitive: props.form.maskSensitive,
               isSensitivePathRevealed: props.form.isSensitivePathRevealed,
@@ -280,6 +303,10 @@ export function ConfigForm(props: ConfigFormProps): SolidJSX.Element {
   const selectedSection = createMemo(() => props.activeSection);
   const selectedSubsection = createMemo(() => props.activeSubsection);
   const query = createMemo(() => props.searchQuery);
+  const searchCriteria = createMemo(() => {
+    const text = query();
+    return text ? parseConfigSearchQuery(text) : undefined;
+  });
   const searchValue = createMemo(() => props.value);
   const sections = createMemo((): Section[] => {
     const schema = schemaInput();
@@ -324,8 +351,8 @@ export function ConfigForm(props: ConfigFormProps): SolidJSX.Element {
   });
   const visibleSections = createMemo(() => {
     const all = sections();
-    const searchQuery = query();
-    if (!searchQuery) {
+    const criteria = searchCriteria();
+    if (!criteria) {
       return all;
     }
     getLocale();
@@ -339,7 +366,7 @@ export function ConfigForm(props: ConfigFormProps): SolidJSX.Element {
         schema: schema!.properties![key]!,
         value: value?.[key],
         hints: uiHints,
-        query: searchQuery,
+        criteria,
         label: SECTION_META[key]?.label,
         description: SECTION_META[key]?.description,
       });
@@ -370,14 +397,14 @@ export function ConfigForm(props: ConfigFormProps): SolidJSX.Element {
             </Show>
           }
         >
-          <ConfigSections sections={visibleSections()} form={props} />
+          <ConfigSections sections={visibleSections()} form={props} criteria={searchCriteria()} />
         </Show>
       </Show>
     </Show>
   );
 }
 
-function ConfigSections(props: { sections: Section[]; form: ConfigFormProps }): SolidJSX.Element {
+function ConfigSections(props: SectionFormProps & { sections: Section[] }): SolidJSX.Element {
   const visible = createProgressiveList(() => props.sections, {
     initial: 0,
     batch: 7,
@@ -386,7 +413,9 @@ function ConfigSections(props: { sections: Section[]; form: ConfigFormProps }): 
   return (
     <SettingsPage busy={visible.pending()}>
       <For each={visible.items()} keyed={(section) => section.id}>
-        {(section) => <ConfigSection section={section()} form={props.form} />}
+        {(section) => (
+          <ConfigSection section={section()} form={props.form} criteria={props.criteria} />
+        )}
       </For>
     </SettingsPage>
   );

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { pluginContractPatterns } from "../../test/vitest/vitest.contracts-paths.mjs";
 import { tuiPtyTestFiles } from "../../test/vitest/vitest.test-shards.mjs";
@@ -45,9 +45,9 @@ import {
   type NodeTestTargetVolume,
 } from "./ci-node-test-inventory.mts";
 import {
-  UI_REAL_GATEWAY_TEST_CONFIG,
   hasSharedUiE2eInput,
   createSelectedNodeTestShardBundles,
+  estimateParallelToolingSeconds,
   prepareNodeTestVolumes,
   packNodeTestGroups,
   normalizeSingletonNodeTestJob,
@@ -55,26 +55,29 @@ import {
   resolveCanonicalNodeTestConfig,
   resolveCompleteCanonicalNodeTestConfig,
   isCanonicalNodeTestConfig,
-  isRuntimeTestFileIncluded,
   SOURCE_CHANNEL_TEST_POLICY,
   type NodeTestShard,
-  type RuntimeTestSelection,
   type NodeTestVolumeContext,
 } from "./ci-node-test-plan.mts";
 import { NODE_WORKER_E2E_TEST_FILES } from "./ci-node-worker-e2e-inventory.mts";
 import { resolvePolicyTestTargets } from "./ci-policy-test-watch.mts";
+import { PR_PROTECTED_RUNTIME_TEST_FILES } from "./ci-proof-test-inventory.mts";
+import {
+  isRuntimeTestFileIncluded,
+  type RuntimeTestSelection,
+} from "./ci-runtime-test-eligibility.mts";
 import {
   isCiProofTestFile,
   isPrExemptRuntimeTestFile,
   isReleaseOnlyRuntimeTestFile,
   listPrExemptRuntimeTestFiles,
-  PR_PROTECTED_RUNTIME_TEST_FILES,
-} from "./ci-proof-test-inventory.mts";
+} from "./ci-test-tier-policy.mts";
 import {
   readCompactGroupTimings,
   readRepoE2eFileTimings,
   readToolingFileTimings,
 } from "./ci-test-timings.mts";
+import { UI_REAL_GATEWAY_TEST_CONFIG } from "./ci-ui-test-plan.mts";
 import {
   listExtensionTestFilesForRoots,
   resolveExtensionTestConfig,
@@ -88,7 +91,6 @@ import {
 import {
   createCompactSplitTimingGeneration,
   estimateVitestTestFileSeconds,
-  estimateVitestToolingFileSeconds,
   VITEST_PRETEST_BUILD_SECONDS,
 } from "./vitest-shard-metadata.mts";
 
@@ -135,6 +137,34 @@ const CHANGED_FILE_SECONDS_HINTS = new Map<string, number>([
 
 const BROWSER_EXTENSION_E2E_TEST_FILE =
   "extensions/browser/chrome-extension/bootstrap.chromium.test.ts";
+
+/** Only unshared E2E entries can omit the unrelated whole-UI unit owner. */
+export function hasOnlyUnsharedUiE2eTestChanges(changedPaths: string[], options: CwdOptions = {}) {
+  if (
+    changedPaths.length === 0 ||
+    changedPaths.some(
+      (file) =>
+        !/^ui\/src\/.+\.e2e\.test\.tsx?$/u.test(file) || path.posix.normalize(file) !== file,
+    )
+  ) {
+    return false;
+  }
+  const cwd = options.cwd ?? process.cwd();
+  try {
+    const root = realpathSync(cwd);
+    if (
+      changedPaths.some((file) => {
+        const absolute = path.resolve(root, file);
+        return !lstatSync(absolute).isFile() || realpathSync(absolute) !== absolute;
+      })
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  return !hasImportGraphConsumers(changedPaths, cwd, { tooling: true, resolveAliases: true });
+}
 
 /** Ordinary UI unit entries retain their unit owner; fixtures and their consumers retain E2E. */
 export function hasUiE2eAffectingChange(
@@ -439,9 +469,31 @@ function isIndependentMarkdownCompanion(file: string, cwd: string): boolean {
 }
 
 // Agent, compaction, prompt and transport behavior tests sit 3-10 imports from these owners
-// (#204252), past the two-import walk. Their importer closure reaches most runtime suites.
+// (#204252), past the two-import walk; their full importer closure is nearly the whole suite.
+// A change here selects every importer in its own directory plus this declared behavior set.
 const TRANSITIVE_IMPORTER_OWNERS =
   /^(?:src\/agents\/|src\/auto-reply\/reply\/agent-runner|packages\/agent-core\/src\/harness\/compaction\/|packages\/ai\/src\/transports\/)/u;
+// Globs name test inventories; a `.test.ts` suffix would make them literal test targets.
+const DECLARED_BEHAVIOR_TESTS = [
+  "src/**/*prompt-cache*",
+  "src/**/*compaction*",
+  "packages/**/*prompt-cache*",
+  "packages/**/*compaction*",
+  "src/auto-reply/reply/agent-runner-required-maintenance.pending-input.test.ts",
+  "src/cron/session-context-accounting.gateway.integration.test.ts",
+];
+// Owed results are delivered by background exec completion in src/agents, past the two-import
+// walk: #204265 changed src/sessions/owed.ts with green PR CI while these tests went red on main.
+// A change here selects only this declared set, not its directory's importers.
+const OWED_RESULT_OWNERS = /^src\/sessions\/owed\.ts$/u;
+const OWED_RESULT_BEHAVIOR_TESTS = [
+  "src/agents/bash-process-durable.test.ts",
+  "src/agents/bash-tools.exec-notify.store-failure.test.ts",
+  "src/agents/bash-tools.exec-runtime.test.ts",
+  "src/agents/bash-tools.exec.egress-lifecycle.test.ts",
+  "src/agents/bash-tools.notify-on-exit-ack.test.ts",
+  "src/agents/bash-tools.test.ts",
+];
 
 /** Resolve owner areas and transitive consumers once, before projecting platform jobs. */
 export function resolveChangedNodeTestTargets(
@@ -507,6 +559,21 @@ export function resolveChangedNodeTestTargets(
     targets: policyTargets,
   });
   recordSelection({ rule: "fixed-smoke", input: "PR", targets: smoke });
+  // A test-only edit runs itself; only owner source selects the declared behavior set.
+  const sourcePaths = paths.filter((file) => !isTestFileTarget(file));
+  const behaviorOwners = sourcePaths.filter((file) => TRANSITIVE_IMPORTER_OWNERS.test(file));
+  const owedOwners = sourcePaths.filter((file) => OWED_RESULT_OWNERS.test(file));
+  const declaredBehavior = aggressive
+    ? [
+        ...(behaviorOwners.length > 0 ? DECLARED_BEHAVIOR_TESTS : []),
+        ...(owedOwners.length > 0 ? OWED_RESULT_BEHAVIOR_TESTS : []),
+      ]
+    : [];
+  recordSelection({
+    rule: "declared-behavior",
+    input: [...behaviorOwners, ...owedOwners].join(", "),
+    targets: declaredBehavior,
+  });
   const owners = [
     ...new Set([
       ...targetPlan.targets,
@@ -524,6 +591,7 @@ export function resolveChangedNodeTestTargets(
         ? ["test/vitest-projects-config.test.ts"]
         : []),
       ...policyTargets,
+      ...declaredBehavior,
     ]),
   ];
   let inventory: string[] | undefined;
@@ -563,6 +631,12 @@ export function resolveChangedNodeTestTargets(
     return target.includes("*") ? allFiles().filter((file) => path.matchesGlob(file, target)) : [];
   };
   const expanded = new Map(owners.map((target) => [target, expandTarget(target)]));
+  // The declared behavior set is an explicit owner opt-in, including PR-exempt files.
+  for (const target of declaredBehavior) {
+    for (const file of expanded.get(target) ?? []) {
+      optInTargets.add(file);
+    }
+  }
   const files = [...expanded.values()].flat();
   const selected = [...new Set([...files, ...smoke])]
     .filter(
@@ -627,12 +701,18 @@ function createChangedTargetShards(
   targets: NonNullable<ReturnType<typeof resolvePreciseChangedTargets>>,
   names: { checkName: string; shardName: string },
   rowBudget?: number,
+  runnerBackend?: string,
 ) {
-  const timings = { ...readRepoE2eFileTimings(), ...readToolingFileTimings("blacksmith") };
+  const fallbackTimings = readToolingFileTimings("blacksmith");
+  const toolingTimings =
+    runnerBackend === "github" ? readToolingFileTimings("github") : fallbackTimings;
+  const timings = { ...readRepoE2eFileTimings(), ...fallbackTimings };
   // Fixed hourly reservations retain their existing weights; these hints own PR packing.
   const costOf = (target: string) =>
     Math.max(
-      timings[target] ?? 20,
+      toolingTimings[target] !== undefined || fallbackTimings[target] !== undefined
+        ? estimateParallelToolingSeconds({}, [target], runnerBackend, toolingTimings)
+        : (timings[target] ?? 20),
       rowBudget === undefined ? (CHANGED_FILE_SECONDS_HINTS.get(target) ?? 0) : 0,
     );
   // Target children use source routing, even when selection remaps their canonical owner.
@@ -940,10 +1020,9 @@ function boundChangedNodeRows(
         Math.max(
           groupFileSeconds,
           CHANGED_FILE_SECONDS_HINTS.get(file) ?? 0,
-          fileTimings[file] ??
-            (group.configs[0] === "test/vitest/vitest.tooling.config.ts"
-              ? estimateVitestToolingFileSeconds(file)
-              : estimateVitestTestFileSeconds(file)),
+          group.configs[0] === "test/vitest/vitest.tooling.config.ts"
+            ? estimateParallelToolingSeconds(group, [file], runnerBackend)
+            : (fileTimings[file] ?? estimateVitestTestFileSeconds(file)),
         );
       // An atomic group keeps its complete process owner, but does not make
       // unrelated groups in the same canonical row indivisible.
@@ -1411,7 +1490,7 @@ export function createChangedNodeTestShards(
   const names = { checkName: "checks-node-changed", shardName: "changed" };
   const shards = [
     ...otherShards,
-    ...createChangedTargetShards(changedTargets, names),
+    ...createChangedTargetShards(changedTargets, names, undefined, options.runnerBackend),
     ...boundaryShards,
   ];
   // Covered source targets keep build-artifacts ownership even with no Node rows.
@@ -1486,7 +1565,12 @@ export function createChangedNodeTestShards(
   // keep their compact execution envelopes and the workflow owns final admission.
   return withVolumes([
     ...otherShards,
-    ...createChangedTargetShards(changedTargets, names, cap - otherNonDistRows),
+    ...createChangedTargetShards(
+      changedTargets,
+      names,
+      cap - otherNonDistRows,
+      options.runnerBackend,
+    ),
     ...boundaryShards,
   ]);
 }

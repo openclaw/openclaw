@@ -21,7 +21,6 @@ import {
   isProgressCardRefreshInputProvenance,
   progressCardRefreshRunProjection,
 } from "../../sessions/input-provenance.js";
-import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
 import type {
   ReplyMessageInjectionTarget,
   ReplyOperation,
@@ -44,7 +43,7 @@ import {
   createAdmittedChatSendCleanup,
   finishAbortedChatSend as publishAbortedChatSend,
   prepareAdmittedChatSendDispatch,
-  releaseChatSendCallerAuthority,
+  releaseChatSendCaller,
 } from "./chat-send-admission-cleanup.js";
 import {
   prepareChatSendAdmissionContext,
@@ -55,6 +54,7 @@ import {
   createChatSessionRoutingAssertion,
   respondChatSendAdmissionError,
   respondChatSessionRoutingChanged,
+  SESSION_INCARNATION_CHANGED,
 } from "./chat-send-admission-errors.js";
 import {
   isLocalChatInputAdmission,
@@ -116,7 +116,10 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     timeoutMs,
     expectedLeafEntryId,
   } = session;
-  const assertSessionTargetCurrent = createChatSessionRoutingAssertion(session, context);
+  const assertSessionTargetCurrent = createChatSessionRoutingAssertion(
+    session.sessionRoutingChanged,
+    context,
+  );
   const cachedMeta = { cached: true, runId: clientRunId };
   const { chatSendTraceAttributes, originatingRoute } = prepareChatSendAdmissionContext(params);
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
@@ -194,6 +197,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
   let gatewayWorkAdmission: Awaited<ReturnType<typeof beginSessionEffect>> | undefined;
   let localGoalAdmission = false;
   let localInputAdmission = false;
+  let commitInitialInput = false;
   let runtimeGoal: "local" | "worker" | undefined;
   let initialSessionEntry: InternalSessionEntry | undefined;
   let admittedSessionEntry: InternalSessionEntry | undefined;
@@ -217,7 +221,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
       cfg,
       channel: originatingRoute.originatingChannel,
       sessionEntry: entry,
-      inlineMode: p.queueMode,
+      inlineMode: request.participating ? "followup" : p.queueMode,
     }),
     authority: { assertCurrent: () => assertSourceAuthority?.() },
     runId: clientRunId,
@@ -230,8 +234,6 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     providerId: sessionModel?.provider,
     authProviderId:
       sessionModel && resolveProviderIdForAuth(sessionModel.provider, { config: cfg }),
-    resolveTerminalProducer: (active) =>
-      resolveActiveReplyRunOwnerForSignal(active.input.abortSignal),
     kind: "chat-send",
     turnKind,
     ...(progressRefresh ? { controlUiVisible: false, projectSessionActive: false } : {}),
@@ -316,6 +318,10 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
         }
         const latestEntry = latestSession.entry;
         const latestSessionId = latestEntry?.sessionId;
+        // A reset between preparation and write admission must leave the replacement untouched.
+        if (request.targetPrecondition?.matches(latestEntry) === false) {
+          throw new Error(SESSION_INCARNATION_CHANGED);
+        }
         admittedSessionEntry = latestEntry;
         const requestConflict = resolveChatSendRequestConflict(
           { ...params, session: { ...session, entry: latestEntry } },
@@ -360,7 +366,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
           // A message to people never steers the active run.
           messageInjectionTarget = request.activeSteer
             ? steer.target
-            : p.queueMode === "steer" && !request.humanAddressed
+            : p.queueMode === "steer" && !request.humanAddressed && !request.participating
               ? captureCurrentReplyMessageInjectionTarget(
                   admittedRunAbort.entry?.input.mailbox.owner.id ?? activeRunScopeKey,
                 )
@@ -391,21 +397,19 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
         const placement = preparedPlacement?.facts.current();
         const acpMeta = acp?.meta ?? null;
         runtimeGoal = resolveRuntimeGoalAdmission(params, latestSession, placement, acpMeta);
-        localInputAdmission =
+        const localInput =
           !runtimeGoal &&
-          isLocalChatInputAdmission(
-            params,
-            latestSession,
-            initialSessionEntry,
-            placement,
-            acpMeta,
-          ) &&
+          isLocalChatInputAdmission(params, latestSession, initialSessionEntry, placement, acpMeta);
+        const idleForInput =
+          (localInput || params.sessionCreate === true) &&
           expectedActiveReplyOperation === undefined &&
           resolveProjectedAgentRunProgressState({
             agentId,
             sessionId: admittedSessionId,
             sessionKeys: [sessionKey],
           }) === undefined;
+        localInputAdmission = localInput && idleForInput;
+        commitInitialInput = params.sessionCreate === true && idleForInput;
         localGoalAdmission = Boolean(request.goalOperation && localInputAdmission);
         if (request.goalOperation && !localGoalAdmission && !runtimeGoal) {
           throw new SessionGoalOperationError(
@@ -588,13 +592,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     assertSessionTargetCurrent,
     runAbort: admittedRunAbort,
     admission: gatewayWorkAdmission,
-    releaseCaller: () => {
-      try {
-        releaseChatSendCallerAuthority({ operator: capturedOperator, request });
-      } finally {
-        session.releaseSessionStorage?.();
-      }
-    },
+    releaseCaller: () => releaseChatSendCaller({ operator: capturedOperator, request, session }),
   });
   if (!dispatchCustody) {
     return { ok: false as const };
@@ -708,6 +706,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
         }),
       localGoalAdmission,
       localInputAdmission,
+      commitInitialInput,
       runtimeGoal,
       setDiscardAbandonedPreparedMedia: setDiscardPreparedMedia,
     },

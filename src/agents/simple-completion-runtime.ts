@@ -41,12 +41,12 @@ import {
 } from "./model-auth.js";
 import { resolveModelRouteIntent } from "./model-runtime-policy.js";
 import { resolveDefaultModelForAgent } from "./model-selection.js";
-import { resolveOpenAIModelRoutes } from "./openai-model-routes.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   type PreparedModelRuntimeSnapshot,
 } from "./prepared-model-runtime.js";
+import { resolveProviderModelAuthRoutes } from "./provider-model-route-fence.js";
 import { applyPreparedRuntimeAuthToModel } from "./provider-request-config.js";
 import { protectPreparedProviderRuntimeAuth } from "./provider-runtime-auth-protection.js";
 import { materializePreparedRuntimeModel } from "./runtime-plan/materialize-model.js";
@@ -271,7 +271,7 @@ async function prepareModelWithCredentialsCore(
           resolveProfileAuthMode,
           resolveProfileAuthFlow,
         });
-    const routeResolution = resolveOpenAIModelRoutes({
+    const routeResolution = resolveProviderModelAuthRoutes({
       provider: initialModel.provider,
       modelId: initialModel.id,
       api: initialModel.api,
@@ -532,10 +532,9 @@ type SimpleCompletionAcquisitionParams = Omit<
   "agentId" | "modelRef" | "useUtilityModel" | "useAsyncModelResolution"
 > & { agentId?: string; profileFailover?: boolean };
 
-type SimpleCompletionRequestResolver = (manifestPlugins?: PluginMetadataSnapshot) => {
-  selection: Omit<AgentSimpleCompletionSelection, "agentDir">;
-  shorthandModelId?: string;
-} | null;
+type SimpleCompletionRequestResolver = (
+  manifestPlugins?: PluginMetadataSnapshot,
+) => ReturnType<typeof resolveSimpleCompletionSelectionRequest>;
 
 /**
  * Captures metadata before the caller selects the model to materialize.
@@ -668,6 +667,7 @@ async function acquireCommittedSimpleCompletionModel(
       preparedModelRuntime: lease.snapshot,
       workspaceDir: lease.snapshot.workspaceDir ?? requestedWorkspaceDir,
       modelResolver,
+      selectedModelStores: !modelResolver,
     });
     const preparationParams: PrepareSimpleCompletionModelParams = {
       ...params,

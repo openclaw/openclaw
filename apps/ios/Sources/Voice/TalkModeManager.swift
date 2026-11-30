@@ -74,7 +74,8 @@ private final class TranscriptStreamingOwner {
     var terminalStatus: (
         text: String,
         phase: TalkPhase,
-        watchPresentation: TalkWatchPresentation)?
+        watchPresentation: TalkWatchPresentation,
+        issue: OpenClawChatTalkIssue?)?
     /// Subscribed before chat.send so a fast terminal cannot outrun its owner.
     var completionEvents: AsyncStream<EventFrame>?
 }
@@ -152,10 +153,6 @@ final class TalkModeManager {
         }
     }
 
-    #if DEBUG
-    var _test_waitForNativeCapture: (@MainActor () async throws -> Void)?
-    #endif
-
     private var byeChimeTask: Task<Void, Never>?
 
     private func chimeEnabled(_ key: String) -> Bool {
@@ -175,6 +172,8 @@ final class TalkModeManager {
     }
 
     private(set) var phase: TalkPhase = .idle
+    /// Set with the status that reports it; any later status clears it.
+    private(set) var issue: OpenClawChatTalkIssue?
     private(set) var watchPresentation: TalkWatchPresentation = .phase
     var statusText: String = "Off"
 
@@ -275,7 +274,8 @@ final class TalkModeManager {
     private var realtimeVoiceSelectionEvents: Task<Void, Never>?
 
     private var lastHeard: Date?
-    private var lastTranscript: String = ""
+    /// What the recognizer has heard of the current utterance; the composer shows it while the person speaks.
+    private(set) var lastTranscript: String = ""
     private var lastSpokenText: String?
     private var lastInterruptedAtSeconds: Double?
     private var defaultVoiceId: String?
@@ -302,9 +302,17 @@ final class TalkModeManager {
     /// Set when the ElevenLabs API rejects PCM format (e.g. 403 subscription_required).
     /// Once set, all subsequent requests in this session use MP3 instead of re-trying PCM.
     private var pcmFormatUnavailable: Bool = false
-    var pcmPlayer: PCMStreamingAudioPlaying = PCMStreamingAudioPlayer.shared
+    @ObservationIgnored var pcmPlayer: PCMStreamingAudioPlaying?
     var mp3Player: StreamingAudioPlaying = StreamingAudioPlayer.shared
     var bufferedPlayer: TalkBufferedAudioPlaying = TalkBufferedAudioPlayer.shared
+
+    /// Resolves the player only for playback, never when stopping a pending or non-PCM turn.
+    private var pcmPlayerForPlayback: PCMStreamingAudioPlaying {
+        if let pcmPlayer { return pcmPlayer }
+        let player = PCMStreamingAudioPlayer.shared
+        self.pcmPlayer = player
+        return player
+    }
 
     /// Meters PCM speech bytes on their way into the streaming player so the
     /// speaking waveform tracks the audible envelope, not network arrival.
@@ -348,11 +356,25 @@ final class TalkModeManager {
     private func setStatus(
         _ text: String,
         phase: TalkPhase,
-        watchPresentation: TalkWatchPresentation = .phase)
+        watchPresentation: TalkWatchPresentation = .phase,
+        issue: OpenClawChatTalkIssue? = nil)
     {
         self.phase = phase
         self.watchPresentation = watchPresentation
         self.statusText = text
+        self.issue = issue
+    }
+
+    /// The conversation's state for the chat composer. Every status that is not an issue maps to one of
+    /// four phases; idle while Talk is on is the moment before the first turn or between two.
+    var chatPhase: OpenClawChatTalkPhase {
+        if let issue { return .issue(issue) }
+        switch self.phase {
+        case .idle, .connecting: return .connecting
+        case .listening: return .listening
+        case .thinking: return .thinking
+        case .speaking: return .speaking
+        }
     }
 
     private static func shouldRestartRealtimeSession(
@@ -529,7 +551,7 @@ final class TalkModeManager {
                 self.stopSpeaking(storeInterruption: false)
                 deactivateAudioSession()
                 if self.isEnabled, !self.isSpeaking {
-                    self.setStatus(String(localized: "Offline"), phase: .idle)
+                    self.setStatus(String(localized: "Offline"), phase: .idle, issue: .offline)
                 }
             }
             self.cancelRealtimePrefetch()
@@ -594,7 +616,73 @@ final class TalkModeManager {
         self.gatewayTalkPermissionState = .ready
     }
 
+    #if DEBUG
+    /// Screenshot and UI-test fixture: turning Talk on shows one state, with no microphone, voice provider
+    /// or Gateway behind it. `--openclaw-talk-fixture <state>` picks it; Mute and End work as usual.
+    enum ChatFixtureState: String, CaseIterable {
+        case connecting
+        case listening
+        case hearing
+        case thinking
+        case speaking
+        case muted
+        case microphoneOff = "mic-off"
+        case offline
+        case failed
+    }
+
+    @ObservationIgnored private var chatFixtureState: ChatFixtureState?
+
+    func enterChatFixture(_ state: ChatFixtureState) {
+        self.chatFixtureState = state
+    }
+
+    private func applyChatFixture(_ state: ChatFixtureState) {
+        self.isEnabled = true
+        self.isListening = false
+        self.isSpeaking = false
+        self.isUserSpeechDetected = false
+        self.lastTranscript = ""
+        self.micLevel = 0
+        self.playbackLevel = nil
+        switch state {
+        case .connecting:
+            self.setStatus(String(localized: "Requesting permissions…"), phase: .connecting)
+        case .listening, .muted:
+            self.isMicrophoneMuted = state == .muted
+            self.isListening = state == .listening
+            self.micLevel = state == .listening ? 0.18 : 0
+            self.setStatus(String(localized: "Listening"), phase: .listening)
+        case .hearing:
+            self.isListening = true
+            self.isUserSpeechDetected = true
+            self.micLevel = 0.62
+            self.lastTranscript = "What’s on my calendar this afternoon"
+            self.setStatus(String(localized: "Listening"), phase: .listening)
+        case .thinking:
+            self.setStatus(String(localized: "Thinking…"), phase: .thinking)
+        case .speaking:
+            self.isSpeaking = true
+            self.playbackLevel = 0.55
+            self.setStatus(String(localized: "Speaking…"), phase: .speaking)
+        case .microphoneOff:
+            self.setStatus(
+                String(localized: "Microphone permission denied"), phase: .idle, issue: .microphoneAccess)
+        case .offline:
+            self.setStatus(String(localized: "Offline"), phase: .idle, issue: .offline)
+        case .failed:
+            self.setStatus(String(localized: "No reply"), phase: .idle, issue: .replyFailed)
+        }
+    }
+    #endif
+
     func setEnabled(_ enabled: Bool) {
+        #if DEBUG
+        if enabled, let chatFixtureState {
+            self.applyChatFixture(chatFixtureState)
+            return
+        }
+        #endif
         self.isEnabled = enabled
         if enabled {
             self.logger.info("enabled")
@@ -610,6 +698,12 @@ final class TalkModeManager {
     func setMicrophoneMuted(_ muted: Bool) async {
         guard self.isMicrophoneMuted != muted else { return }
         self.isMicrophoneMuted = muted
+        #if DEBUG
+        if self.chatFixtureState != nil {
+            self.isListening = !muted && self.phase == .listening
+            return
+        }
+        #endif
         self.realtimeSession?.setMicrophoneMuted(muted)
         self.realtimeRelaySession?.setMicrophoneMuted(muted)
         guard self.isEnabled else { return }
@@ -660,6 +754,10 @@ final class TalkModeManager {
     }
 
     func start(afterNativeReply: Bool = false) async {
+        #if DEBUG
+        // The fixture has no microphone or Gateway behind it; a real start would replace its state.
+        if self.chatFixtureState != nil { return }
+        #endif
         guard self.canBeginStart() else { return }
 
         self.byeChimeTask?.cancel()
@@ -691,14 +789,15 @@ final class TalkModeManager {
             self.setStatus(
                 String(localized: "Microphone permission denied"),
                 phase: .idle,
-                watchPresentation: .localized("Microphone permission denied"))
+                watchPresentation: .localized("Microphone permission denied"),
+                issue: .microphoneAccess)
             return
         }
         guard self.isCurrentStartAttempt(attemptID) else { return }
         await ensureTalkConfigLoadedForStart()
         guard self.isCurrentStartAttempt(attemptID) else { return }
         if self.gatewayTalkPermissionState.requiresTalkPermissionAction {
-            self.setStatus(String(localized: "Gateway permission required"), phase: .idle)
+            self.setStatus(String(localized: "Gateway permission required"), phase: .idle, issue: .notAllowed)
             GatewayDiagnostics.log("talk.timeline manager start blocked gateway permission")
             return
         }
@@ -732,7 +831,8 @@ final class TalkModeManager {
             self.setStatus(
                 status,
                 phase: .idle,
-                watchPresentation: .verbatim(status))
+                watchPresentation: .verbatim(status),
+                issue: .speechRecognitionAccess)
             return
         }
         guard self.isCurrentStartAttempt(attemptID) else { return }
@@ -770,7 +870,8 @@ final class TalkModeManager {
             self.setStatus(
                 status,
                 phase: .idle,
-                watchPresentation: .verbatim(status))
+                watchPresentation: .verbatim(status),
+                issue: .startFailed)
             self.logger.error("start failed: \(error.localizedDescription, privacy: .public)")
         }
     }
@@ -798,7 +899,7 @@ final class TalkModeManager {
             return false
         }
         guard self.gatewayConnected else {
-            self.setStatus(String(localized: "Offline"), phase: .idle)
+            self.setStatus(String(localized: "Offline"), phase: .idle, issue: .offline)
             GatewayDiagnostics.log("talk.timeline manager start blocked gateway offline")
             return false
         }
@@ -860,11 +961,6 @@ final class TalkModeManager {
         let appendedInput = OSAllocatedUnfairLock(initialState: false)
         try self.startRecognition(chimeGate: gate, appendedInput: appendedInput)
         let generation = self.recognitionGeneration
-        #if DEBUG
-        if Self.isSimulator, let waitForCapture = self._test_waitForNativeCapture {
-            try await waitForCapture()
-        }
-        #endif
         if !Self.isSimulator {
             let deadline = ContinuousClock.now + .seconds(2)
             while self.isCurrentStartAttempt(attemptID),
@@ -1547,8 +1643,10 @@ final class TalkModeManager {
             ])
         }
 
+        // Read at every start of listening, so a Language change applies to the next thing said.
         let resolvedSpeech = TalkSpeechLocale.makeRecognizer(
-            gatewaySelection: self.gatewaySpeechLocaleID)
+            gatewaySelection: self.gatewaySpeechLocaleID,
+            automaticCandidates: TalkSpeechLocale.phoneAutomaticCandidates)
         self.speechRecognizer = resolvedSpeech.recognizer
         guard let recognizer = speechRecognizer else {
             throw NSError(domain: "TalkMode", code: 1, userInfo: [
@@ -1941,6 +2039,14 @@ final class TalkModeManager {
         self.pttOnceOperations[payload.captureId]?.finish(payload)
     }
 
+    #if DEBUG
+    /// Proof hook: one spoken turn with this transcript through the real send path, as if recognition
+    /// had just finished it. `--openclaw-talk-say <text>` calls it once the Gateway connects.
+    func _debug_sendSpokenTurn(_ transcript: String) async {
+        await self.processContinuousTranscript(transcript)
+    }
+    #endif
+
     private func processContinuousTranscript(_ transcript: String) async {
         let generation = self.beginTranscriptProcessing()
         self.continuousTranscriptProcessingGeneration = generation
@@ -1950,7 +2056,7 @@ final class TalkModeManager {
             }
         }
         guard let gateway else {
-            self.setStatus(String(localized: "Gateway not connected"), phase: .idle)
+            self.setStatus(String(localized: "Gateway not connected"), phase: .idle, issue: .offline)
             self.scheduleContinuousResume(true)
             return
         }
@@ -1990,7 +2096,8 @@ final class TalkModeManager {
             self.setStatus(
                 terminalStatus.text,
                 phase: terminalStatus.phase,
-                watchPresentation: terminalStatus.watchPresentation)
+                watchPresentation: terminalStatus.watchPresentation,
+                issue: terminalStatus.issue)
         }
         let shouldResume = restartAfter &&
             self.isEnabled &&
@@ -2025,11 +2132,15 @@ final class TalkModeManager {
             shouldApply: { self.isCurrentTranscriptProcessing(generation) })
         guard self.isCurrentTranscriptProcessing(generation) else { return }
         guard await gateway.currentRoute() == context.route else {
-            self.setStatus(String(localized: "Gateway not connected"), phase: .idle)
+            self.setStatus(String(localized: "Gateway not connected"), phase: .idle, issue: .offline)
             return
         }
         guard self.isCurrentTranscriptProcessing(generation) else { return }
-        let prompt = self.buildPrompt(transcript: transcript)
+        // The message is what the person said and nothing else: chat history shows it as their turn on every
+        // client. chat.send has no per-turn instruction field, so the spoken-style note and the interruption
+        // point stay off the wire (as in the Control UI's Talk) until the Gateway can carry them separately.
+        self.lastInterruptedAtSeconds = nil
+        let prompt = transcript
 
         do {
             let startedAt = Date().timeIntervalSince1970
@@ -2068,7 +2179,8 @@ final class TalkModeManager {
                         ? String(localized: "Chat error")
                         : String(localized: "Aborted"),
                     .idle,
-                    .localized(normalizedStatus == "error" ? "Chat error" : "Aborted"))
+                    .localized(normalizedStatus == "error" ? "Chat error" : "Aborted"),
+                    normalizedStatus == "error" ? .replyFailed : nil)
                 self.logger.warning(
                     """
                     chat.send terminal ack runId=\(runId, privacy: .public) \
@@ -2088,7 +2200,7 @@ final class TalkModeManager {
             guard self.isCurrentTranscriptProcessing(generation) else { return }
             streamingOwner.replyFinished = completedSuccessfully
             if completedSuccessfully, !self.isEnabled {
-                streamingOwner.terminalStatus = (String(localized: "Ready"), .idle, .phase)
+                streamingOwner.terminalStatus = (String(localized: "Ready"), .idle, .phase, nil)
             }
         } catch is CancellationError {
             return
@@ -2097,7 +2209,7 @@ final class TalkModeManager {
             let status = String(
                 format: String(localized: "Talk failed: %@"),
                 error.localizedDescription)
-            streamingOwner.terminalStatus = (status, .idle, .verbatim(status))
+            streamingOwner.terminalStatus = (status, .idle, .verbatim(status), .replyFailed)
             self.logger.error("finalize failed: \(error.localizedDescription, privacy: .public)")
             GatewayDiagnostics.log("talk: failed error=\(error.localizedDescription)")
         }
@@ -2154,7 +2266,8 @@ final class TalkModeManager {
                 streamingOwner.terminalStatus = (
                     aborted ? String(localized: "Aborted") : String(localized: "Chat error"),
                     .idle,
-                    .localized(aborted ? "Aborted" : "Chat error"))
+                    .localized(aborted ? "Aborted" : "Chat error"),
+                    aborted ? nil : .replyFailed)
                 return nil
             }
         }
@@ -2183,7 +2296,8 @@ final class TalkModeManager {
             streamingOwner.terminalStatus = (
                 String(localized: "No reply"),
                 .idle,
-                .localized("No reply"))
+                .localized("No reply"),
+                .replyFailed)
             return nil
         }
         streamingOwner.task?.cancel()
@@ -2582,7 +2696,7 @@ final class TalkModeManager {
             },
             onFailure: { [weak self] _ in
                 guard let self else { return }
-                self.setStatus(String(localized: "Realtime unavailable"), phase: .idle)
+                self.setStatus(String(localized: "Realtime unavailable"), phase: .idle, issue: .startFailed)
             })
         self.realtimeVoiceSelection = selection
         self.realtimeVoiceSelectionRoute = route
@@ -2897,15 +3011,6 @@ final class TalkModeManager {
             ifCurrentRoute: owner.route)
     }
 
-    private func buildPrompt(transcript: String) -> String {
-        let interrupted = self.lastInterruptedAtSeconds
-        self.lastInterruptedAtSeconds = nil
-        return TalkPromptBuilder.build(
-            transcript: transcript,
-            interruptedAtSeconds: interrupted,
-            includeVoiceDirectiveHint: false)
-    }
-
     private nonisolated static func matchesChatEvent(_ event: EventFrame, runId: String) -> Bool {
         guard event.event == "chat", let payload = event.payload else { return false }
         let chatEvent = try? GatewayPayloadDecoding.decode(
@@ -3175,7 +3280,7 @@ final class TalkModeManager {
         case let .pcm(sampleRate):
             self.lastPlaybackWasPCM = true
             let stream = Self.makeBufferedAudioStream(chunks: [audio.data])
-            result = await self.pcmPlayer.play(
+            result = await self.pcmPlayerForPlayback.play(
                 stream: self.pcmPlaybackEnvelope.metering(stream, sampleRate: sampleRate),
                 sampleRate: sampleRate)
             self.pcmPlaybackEnvelope.cancel()
@@ -3216,7 +3321,7 @@ final class TalkModeManager {
             let status = String(
                 format: String(localized: "Speak failed: %@"),
                 error.localizedDescription)
-            self.setStatus(status, phase: .idle, watchPresentation: .verbatim(status))
+            self.setStatus(status, phase: .idle, watchPresentation: .verbatim(status), issue: .speechFailed)
             self.logger.error("system voice failed: \(error.localizedDescription, privacy: .public)")
             return false
         }
@@ -3277,7 +3382,7 @@ final class TalkModeManager {
         guard self.isSpeechOutputActive else { return }
         if self.isSpeaking {
             let streamedInterruptedAt = self.lastPlaybackWasPCM
-                ? self.pcmPlayer.stop()
+                ? self.pcmPlayer?.stop()
                 : self.mp3Player.stop()
             if storeInterruption {
                 self.lastInterruptedAtSeconds = self.bufferedPlayer.stop() ?? streamedInterruptedAt
@@ -3286,7 +3391,7 @@ final class TalkModeManager {
             }
             _ = self.lastPlaybackWasPCM
                 ? self.mp3Player.stop()
-                : self.pcmPlayer.stop()
+                : self.pcmPlayer?.stop()
         }
         self.stopRecognition()
         TalkSystemSpeechSynthesizer.shared.stop()
@@ -3740,7 +3845,7 @@ final class TalkModeManager {
         let streamFailure = StreamFailureBox()
         let stream = Self.monitorStreamFailures(rawStream, failureBox: streamFailure)
         self.lastPlaybackWasPCM = true
-        var playback = await pcmPlayer.play(
+        var playback = await self.pcmPlayerForPlayback.play(
             stream: self.pcmPlaybackEnvelope.metering(stream, sampleRate: sampleRate),
             sampleRate: sampleRate)
         self.pcmPlaybackEnvelope.cancel()
@@ -4137,7 +4242,7 @@ extension TalkModeManager {
         self.silenceWindow = TimeInterval(Self.defaultSilenceTimeoutMs) / 1000
         if let missingScope = Self.missingTalkScope(from: error) {
             self.gatewayTalkPermissionState = .missingScope(missingScope)
-            self.setStatus(String(localized: "Gateway permission required"), phase: .idle)
+            self.setStatus(String(localized: "Gateway permission required"), phase: .idle, issue: .notAllowed)
             GatewayDiagnostics.log("talk config missing gateway scope=\(missingScope)")
         } else {
             self.gatewayTalkPermissionState = .loadFailed(error.localizedDescription)
@@ -4158,7 +4263,7 @@ extension TalkModeManager {
 
     func markTalkPermissionUpgradeRequested() {
         self.gatewayTalkPermissionState = .upgradeRequested
-        self.setStatus(String(localized: "Approval requested"), phase: .idle)
+        self.setStatus(String(localized: "Approval requested"), phase: .idle, issue: .approvalRequested)
     }
 
     private static func missingTalkScope(from error: Error) -> String? {

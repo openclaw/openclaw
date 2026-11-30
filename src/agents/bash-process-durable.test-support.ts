@@ -43,6 +43,7 @@ import {
   getActiveBackgroundExecSessionCount,
   createProcessSession,
   markBackgrounded,
+  processSessionInstanceId,
   type ProcessSession,
   setExitWakeRecorder,
   waitForExecSession,
@@ -131,9 +132,6 @@ async function scenario(
       },
       async () => {
         const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-        if (!ordinaryExec) {
-          Object.defineProperty(process, "platform", { value: "linux" });
-        }
         const proxy: SecretEgressProxyHandle = {
           caCertPath: "unused",
           proxyOrigin: "http://127.0.0.1:19090",
@@ -152,6 +150,10 @@ async function scenario(
           const broker = createSpawnBrokerHost();
           try {
             await broker.ready();
+            if (!ordinaryExec) {
+              // Host setup loads fs-safe's native binding. Only the systemd scenario needs Linux.
+              Object.defineProperty(process, "platform", { value: "linux" });
+            }
             await runWithSpawnBroker(broker, () => run(state, managerFile));
             if (ordinaryExec) {
               return;
@@ -509,10 +511,14 @@ void it("reports each wake-armed ordinary command a restart lost, once, with wha
           }),
         );
         const notice = async (session: ProcessSession) => {
-          const matching = () =>
-            peekSystemEventEntries(sessionKey).filter(
-              (event) => event.contextKey === `exec:${session.id}`,
+          // The notice is keyed by the adopted process instance (its owed result id).
+          const matching = () => {
+            const adopted = getFinishedSession(session.id) ?? getSession(session.id);
+            const contextKey = adopted && `exec:${processSessionInstanceId(adopted)}`;
+            return peekSystemEventEntries(sessionKey).filter(
+              (event) => contextKey !== undefined && event.contextKey === contextKey,
             );
+          };
           // Reporting runs after startup without holding durable adoption.
           for (let turn = 0; turn < 500 && matching().length === 0; turn++) {
             await delay(10);

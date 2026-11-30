@@ -16,6 +16,7 @@ import {
 } from "../app-sidebar.ts";
 import { domProbe } from "../dom-probe.ts";
 import { createDataTransferStub } from "../drag-data.ts";
+import { gatewayHelloForMethods } from "../gateway-methods.ts";
 import { mountSolid } from "../mount-solid.ts";
 import { waitForFast } from "../wait-for.ts";
 import "../../components/app-sidebar.tsx";
@@ -33,6 +34,7 @@ function dispatchDragEvent(
   const event = new Event(type, { bubbles: true, cancelable: true });
   Object.assign(event, { dataTransfer, clientY: 0 });
   target.dispatchEvent(event);
+  return event;
 }
 
 function zoneEntry(sidebar: SidebarLifecycleState, entry: string): HTMLElement {
@@ -103,12 +105,45 @@ function pluginNavigation(
   return openPage;
 }
 
+it.each(["agent:main:main", "agent:main:alpha"])(
+  "returns only an ordinary pin to Other for a reader (%s)",
+  async (key) => {
+    const { gateway, sidebar, dom, sessions } = await mountZone([
+      "agent:main:main",
+      "agent:main:alpha",
+    ]);
+    gateway.publish({ hello: gatewayHelloForMethods(["sessions.list"], ["operator.read"]) });
+    const pin = `session:${key}`;
+    const shortcut = `session-rail:${key}`;
+    sidebar.sidebarEntries = [pin, shortcut];
+    sidebar.onUpdateSidebarEntries = (entries) => {
+      sidebar.sidebarEntries = entries;
+    };
+    sidebar.setSessionsEmptyGroupsMode("never");
+    await sidebar.updateComplete;
+    const ordinary = key === "agent:main:alpha";
+    const other = '[data-session-section="ungrouped"]';
+    expect(dom.query(other) !== null).toBe(!ordinary);
+    const row = `[data-session-key="${key}"]`;
+    const transfer = createDataTransferStub();
+    dispatchDragEvent(dom.query(`[data-session-section="pinned"] ${row}`)!, "dragstart", transfer);
+    await sidebar.updateComplete;
+    const header = dom.query(`${other} .sidebar-recent-sessions__head`)!;
+    expect(header).not.toBeNull();
+    expect(dispatchDragEvent(header, "dragover", transfer).defaultPrevented).toBe(ordinary);
+    dispatchDragEvent(header, "drop", transfer);
+    await sidebar.updateComplete;
+    expect(sidebar.sidebarEntries).toEqual(ordinary ? [shortcut] : [pin, shortcut]);
+    expect(dom.query(`${other} ${row}`) !== null).toBe(ordinary);
+    expect(sessions.patch).not.toHaveBeenCalled();
+  },
+);
+
 it("badges pinned attention just like ordinary rows", async () => {
   const keys = ["agent:main:main", "agent:main:page", "agent:main:plain"];
   const { sidebar } = await mountZone(keys, (row) => {
     if (row.key !== "agent:main:main") {
       Object.assign(row, {
-        pinned: row.key === "agent:main:page",
         unread: true,
         status: "failed",
         lastRunError: "boom",
@@ -116,9 +151,12 @@ it("badges pinned attention just like ordinary rows", async () => {
       });
     }
   });
+  sidebar.sidebarEntries = ["session:agent:main:page"];
+  await sidebar.updateComplete;
 
   for (const key of ["agent:main:page", "agent:main:plain"]) {
     const row = sidebar.querySelector(`[data-session-key="${key}"]`)!;
+    expect(Boolean(row.closest('[data-session-section="pinned"]'))).toBe(key === "agent:main:page");
     const glyph = domProbe(row.querySelector(".sidebar-session-indicator .session-glyph")!);
     expect(glyph.present(".sidebar-session-attention__icon")).toEqual([true]);
     expect(

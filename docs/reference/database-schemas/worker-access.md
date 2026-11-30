@@ -50,21 +50,22 @@ recorders remain non-enumerable symbol properties, consumed before serialization
 
 ## Rules for code changes
 
-Shared-state read producers hand over commands that remain unchanged until completion.
-Fresh selectors and registry-owned immutable topology need no transport copy or
-immutability scan. A producer borrowing mutable arrays, records, or configuration
-captures them before handing the command to the reader; native worker messaging
-still serializes the command. Capture before lazy snapshot preparation can yield.
-
-- Kysely for ordinary SQLite; raw SQL only for schema, migrations, bootstrap, justified primitives. Write transactions synchronous: plan async work first, reread authoritative rows, then write; no Promise or `await` in transaction callbacks.
-- Database access: worker threads (read-only worker scope, SQLite writer broker), never Gateway main thread; main thread only awaits results and installs published facts. Exceptions: boot admission, migrations, Doctor/CLI one-shots, lock primitives. Existing main-thread access = legacy: never add more; migrate what you touch.
-- SQLite format/schema/integrity/index/table checks: once per physical DB per process load, shared across workers/handles; never add repeats, remove when touched. Clean-close seals skip startup validation; Doctor/explicit verification keep checks. [Lifecycle](/reference/database-schemas/integrity-and-recovery#integrity-checks).
-- Gateway owns every DB/state; writer receipts invalidate caches, uncovered reads stay direct. No foreign-commit probes; remove when touched. Outside writers use Gateway or exclusive offline custody. Keep live authority/snapshots; [contract](/reference/database-schemas/integrity-and-recovery#gateway-database-ownership).
+See [Database code change rules](/reference/database-schemas/code-change-rules).
 
 Agent schema admission promotes the existing publication owner when another
 worker checks the same physical database. Concurrent session creation and patch
 requests can consume that proof without revoking one another's pending handoffs.
 Explicit invalidation still retires the owner and refuses delayed publications.
+
+PostgreSQL agent read-only operations retain their admitted schema before opening
+the transaction. A concurrent first-use search extension can publish a new schema
+without making an already admitted chat-history or model-context read fail. The
+read releases those historical facts when its transaction ends, including failed
+startup. Current-row publication still requires the live schema and write receipts;
+historical schema facts never authorize publishing stale rows or replaying a turn.
+Shared-state reads still require current admission and preserve their existing
+publication waits, deadlines, and cancellation checks. Schemas, stored bytes,
+permissions, and update behavior are unchanged.
 
 Released session sharing, entry-predicate, and generation authorities drop their
 decoded rows even when a caller retains the inactive handle. Predicate comparison
@@ -98,7 +99,11 @@ projection and decodes its fingerprint bytes once for receipt and acknowledgemen
 Checkpoint bytes, rollback journals, and persistence timing are unchanged.
 
 Idle session reclamation workers retain their admitted connection, not completed
-deletion plans or the caller's async context. Retirement callbacks capture only
+deletion plans or the caller's async context. The process retains at most four
+ordinary reclamation workers, reusing recently visited databases. Before admitting
+another database, it joins the least recently used worker's native cleanup;
+failed cleanup retains ownership and its capacity slot for retry.
+Retirement callbacks capture only
 the worker's registry key. Request handlers release completed replies before
 waiting for the next message, including buffered admission replies. Lazy plugin
 capture imports reuse the shared detached maintenance context rather than

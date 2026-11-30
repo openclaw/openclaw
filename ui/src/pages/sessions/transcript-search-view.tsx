@@ -10,14 +10,20 @@ import {
   onSettled,
   Show,
 } from "solid-js";
+import type { ApplicationNavigationOptions } from "../../app/context.ts";
 import { IconButton } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { RetryAction } from "../../components/solid/settings-ui.tsx";
 import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-session-organization.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatMs, formatRelativeTimestamp } from "../../lib/format.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import type { TranscriptSearchResult, TranscriptSearchState } from "./transcript-search.ts";
+import { messageSearchDestination } from "../../lib/sessions/message-search-destination.ts";
+import {
+  TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH,
+  type TranscriptSearchState,
+} from "./transcript-search.ts";
 
 registerSessionOrganizationEnglish();
 
@@ -28,12 +34,13 @@ export type TranscriptSearchProps = TranscriptSearchState & {
   onTranscriptSearchChange: (query: string) => void;
   onTranscriptSearch: () => void;
   onClearTranscriptSearch: () => void;
-  onNavigateToChat: (sessionKey: string) => void;
 };
 
 type TranscriptSearchViewProps = TranscriptSearchProps & {
-  /** The results slot consumes the owner-issued payload without issuing another read. */
-  readSearch: () => TranscriptSearchResult | null;
+  basePath: string;
+  agentId: string;
+  mainKey?: string | null;
+  onNavigateToMessage: (options: ApplicationNavigationOptions) => void;
 };
 
 export function TranscriptSearchForm(props: TranscriptSearchProps) {
@@ -41,7 +48,8 @@ export function TranscriptSearchForm(props: TranscriptSearchProps) {
   let trigger: HTMLButtonElement | undefined;
   const [expanded, setExpanded] = createSignal(false);
   const query = createMemo(() => props.transcriptSearchQuery);
-  const hasQuery = () => query().trim().length > 0;
+  const queryLength = createMemo(() => query().trim().length);
+  const tooLong = () => queryLength() > TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH;
   // The retained controls observe pending work without holding the results boundary.
   const search = createDeferred(() => props.transcriptSearch, { loadingValue: null });
   const loading = () => isPending(search);
@@ -52,7 +60,7 @@ export function TranscriptSearchForm(props: TranscriptSearchProps) {
       aria-label={t("sessionsView.transcriptSearchTitle")}
       onSubmit={(event: SubmitEvent) => {
         event.preventDefault();
-        if (props.transcriptSearchAvailable && hasQuery() && !loading()) {
+        if (props.transcriptSearchAvailable && queryLength() > 0 && !tooLong() && !loading()) {
           props.onTranscriptSearch();
         } else {
           input?.focus({ preventScroll: true });
@@ -65,7 +73,8 @@ export function TranscriptSearchForm(props: TranscriptSearchProps) {
             ref={(element) => (input = element)}
             id="sessions-transcript-search-input"
             type="search"
-            maxlength="4096"
+            aria-invalid={tooLong() ? "true" : undefined}
+            aria-describedby={tooLong() ? "sessions-transcript-search-length" : undefined}
             aria-label={t("sessionsView.transcriptSearchInputLabel")}
             placeholder={t("sessionsView.transcriptSearchPlaceholder")}
             value={query()}
@@ -87,7 +96,7 @@ export function TranscriptSearchForm(props: TranscriptSearchProps) {
               }
             }}
           />
-          <Show when={hasQuery()}>
+          <Show when={queryLength() > 0}>
             <button
               class="sessions-transcript-search__clear"
               type="button"
@@ -101,6 +110,11 @@ export function TranscriptSearchForm(props: TranscriptSearchProps) {
             </button>
           </Show>
         </div>
+        <Show when={tooLong()}>
+          <span id="sessions-transcript-search-length" role="status">
+            {queryLength()} / {TRANSCRIPT_SEARCH_QUERY_MAX_LENGTH}
+          </span>
+        </Show>
       </Show>
       <IconButton
         ref={(element: HTMLButtonElement) => (trigger = element)}
@@ -114,7 +128,7 @@ export function TranscriptSearchForm(props: TranscriptSearchProps) {
         }
         aria-controls="sessions-transcript-search-input"
         aria-expanded={expanded() ? "true" : "false"}
-        disabled={!props.transcriptSearchAvailable || loading()}
+        disabled={!props.transcriptSearchAvailable || (expanded() && loading())}
         onClick={(event: MouseEvent) => {
           if (!expanded()) {
             event.preventDefault();
@@ -152,9 +166,8 @@ export function TranscriptSearchResults(props: TranscriptSearchViewProps) {
           </div>
         )}
       >
-        {/* Re-arm at issuance; a bare promise would make the dependency await its result. */}
+        {/* Query and scope changes unmount this slot; repeating the same search does not. */}
         <Loading
-          on={[props.transcriptSearch]}
           fallback={
             <div class="sessions-transcript-search__status" aria-live="polite" aria-busy="true">
               <span class="muted">{t("sessionsView.transcriptSearchSearching")}</span>
@@ -169,20 +182,26 @@ export function TranscriptSearchResults(props: TranscriptSearchViewProps) {
 }
 
 function TranscriptSearchContent(props: TranscriptSearchViewProps) {
-  const resultState = () => props.readSearch();
+  const resultState = createDeferred(() => props.transcriptSearch);
+  const refreshing = () => isPending(resultState);
   const results = createMemo(() => resultState()?.results ?? []);
   const rows = createMemo(() => resultState()?.sessions ?? []);
   const retryNotice = () => {
     return resultState()?.indexing ? t("sessionsView.transcriptSearchIndexing") : null;
   };
   return (
-    <div class="sessions-transcript-search__status" aria-live="polite" aria-busy="false">
+    <div
+      class="sessions-transcript-search__status"
+      aria-live="polite"
+      aria-busy={refreshing() ? "true" : "false"}
+    >
       <Show when={retryNotice()}>
         <div class="sessions-transcript-search__notice">
           <span>{retryNotice()}</span>
           <RetryAction
             type="button"
             label={t("sessionsView.transcriptSearchRetry")}
+            disabled={refreshing()}
             onRetry={() => props.onTranscriptSearch()}
           />
         </div>
@@ -214,6 +233,13 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
           <div class="sessions-transcript-search__list">
             <For each={results()}>
               {(hit) => {
+                const target = createMemo(() =>
+                  messageSearchDestination(hit, {
+                    basePath: props.basePath,
+                    fallbackAgentId: props.agentId,
+                    mainKey: props.mainKey,
+                  }),
+                );
                 const label = createMemo(() => {
                   const row = rows().find((candidate) => candidate.key === hit.sessionKey);
                   return (
@@ -229,10 +255,14 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
                   hit.timestamp > 0 ? formatMs(hit.timestamp) : timestamp(),
                 );
                 return (
-                  <button
+                  <a
                     class="sessions-transcript-search__result"
-                    type="button"
-                    onClick={() => props.onNavigateToChat(hit.sessionKey)}
+                    href={target().href}
+                    onClick={(event: MouseEvent) =>
+                      handleNavigationClick(event, () =>
+                        props.onNavigateToMessage(target().options),
+                      )
+                    }
                   >
                     <span class="sessions-transcript-search__result-header">
                       <strong>{label()}</strong>
@@ -242,7 +272,7 @@ function TranscriptSearchContent(props: TranscriptSearchViewProps) {
                     </span>
                     <span class="sessions-transcript-search__snippet">{hit.snippet}</span>
                     <span class="sessions-transcript-search__key">{hit.sessionKey}</span>
-                  </button>
+                  </a>
                 );
               }}
             </For>
