@@ -30,11 +30,11 @@ import {
 import { hasErrnoCode } from "./errno.js";
 import { acquireFileLockSync } from "./file-lock-manager.js";
 import {
-  classifyGatewayLockProcessNamespace,
   describeGatewayLockHolder,
   GATEWAY_OWNER_HEARTBEAT_STALE_MS,
   GatewayLockNamespaceError,
   type GatewayLockRole,
+  type GatewayLockIdentity,
   type LockPayload,
   LockPayloadSchema,
   parseGatewayLockPayload,
@@ -44,6 +44,7 @@ import {
   readGatewayLockProcessCmdline,
   readGatewayLockProcessStartTime,
 } from "./gateway-lock-process.js";
+import { classifyGatewayLockProcessNamespace } from "./gateway-lock-recovery-namespace.js";
 import { drainGatewayLockResources } from "./gateway-lock-release.js";
 import {
   acquireGatewayOwnerLease,
@@ -109,28 +110,7 @@ export type GatewayLockOptions = {
 export const GATEWAY_LIFECYCLE_LOCK_TIMEOUT_MS = 5 * 60_000;
 const log = createSubsystemLogger("gateway");
 
-export type GatewayLockIdentity = {
-  pid: number;
-  ownerId?: string;
-  cronOwnerProjection?: "dynamic-default-v1";
-  createdAt: string;
-  port: number;
-  startTime?: number;
-};
-
-export function isSameGatewayLockIdentity(
-  previous: GatewayLockIdentity,
-  current: GatewayLockIdentity,
-): boolean {
-  if (previous.ownerId && current.ownerId) {
-    return previous.ownerId === current.ownerId;
-  }
-  return (
-    previous.pid === current.pid &&
-    previous.createdAt === current.createdAt &&
-    previous.startTime === current.startTime
-  );
-}
+export { type GatewayLockIdentity, isSameGatewayLockIdentity } from "./gateway-lock-payload.js";
 
 export class GatewayLockError extends Error {
   constructor(
@@ -353,7 +333,12 @@ async function readVerifiedGatewayLockIdentity(
     payload.pid,
     payload,
     opts.platform ?? process.platform,
-    { trustUnknownCmdlineOwner: false, deadlineMs, signal: opts.signal, lockPath },
+    {
+      trustUnknownCmdlineOwner: false,
+      deadlineMs,
+      signal: opts.signal,
+      lockPath,
+    },
   );
   assertActive();
   // Discovery may omit an unverifiable owner; mutation preflight must preserve unknown.
@@ -403,6 +388,7 @@ async function assertHistoricalLockOwnerStopped(
   if (!payload) {
     return;
   }
+  const databasePath = path.join(paths.stateDir, "state", "openclaw.sqlite");
   if (classifyGatewayLockProcessNamespace(payload, lockPath) === "unknown") {
     throw new GatewayLockNamespaceError(payload, lockPath);
   }
@@ -410,11 +396,14 @@ async function assertHistoricalLockOwnerStopped(
     payload.pid,
     payload,
     opts.platform ?? process.platform,
-    { trustUnknownCmdlineOwner: false, lockPath },
+    {
+      trustUnknownCmdlineOwner: false,
+      lockPath,
+    },
   );
   if (owner !== "dead") {
     throw new GatewayStateOwnerContentionError(
-      path.join(paths.stateDir, "state", "openclaw.sqlite"),
+      databasePath,
       undefined,
       describeGatewayLockHolder(payload, lockPath, owner === "alive" ? "live" : "unknown"),
       { pid: payload.pid, role: payload.role, stateOwnerKind: payload.stateOwnerKind },
@@ -506,6 +495,9 @@ export async function acquireGatewayLock(
           // Each attempt reports its own contention; never reuse a stale path.
           contendedLockPath = undefined;
           payload.createdAt = resolveTimestampMsToIsoString(Date.now());
+          await assertHistoricalGatewayOwnerStopped(paths, opts, (contended) => {
+            contendedLockPath = contended;
+          });
           const owner = acquireGatewayStateOwner({
             databasePath,
             payload,

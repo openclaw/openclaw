@@ -9,7 +9,8 @@ import {
   withPreparedModelRuntimePluginGenerationScope,
 } from "../../agents/prepared-model-runtime-generation-scope.js";
 import {
-  createAgentRunRestartAbortError,
+  createAgentRunDirectAbortError,
+  isAgentRunRestartAbortReason,
   resolveAgentRunErrorLifecycleFields,
 } from "../../agents/run-termination.js";
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
@@ -51,8 +52,8 @@ import { resolveCronConfigurationRefusal } from "../configuration-refusal.js";
 import { isCronExecutionIdle } from "../execution-idle.js";
 import { resolveCronOwnerTransferRecoveryError } from "../human-owner.js";
 import { CronOperatorSourceError } from "../operator-source-error.js";
+import { resolveCronRateLimitResetAt } from "../rate-limit-reset.js";
 import { CronSessionLifecycleClaimError } from "../run-authority.js";
-import { removeCronRunContinuationSessionIfIdle } from "../run-continuation-cleanup.js";
 import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../run-diagnostics.js";
 import {
   resolveCronAgentErrorClassification,
@@ -131,13 +132,17 @@ async function runCronIsolatedAgentTurnInTrace(
   const abortReason = () =>
     resolveCronAbortReasonText(abortSignal?.reason) ?? "cron: job execution timed out";
   const isFastTestEnv = isFastTestRuntimeEnv();
-  await using runtimeResources = new AsyncDisposableStack();
   let preparation: Awaited<ReturnType<typeof prepareCronRunContext>>;
   try {
     preparation = await prepareCronRunContext({
       input: { ...params, abortSignal },
       isFastTestEnv,
-      onLifecycleInterrupt: () => lifecycleAbortController.abort(createAgentRunRestartAbortError()),
+      // The session controller names the cause (operator Stop, delete, reset, restart), as it
+      // does for its own effects; restart drains always pass the restart error.
+      onLifecycleInterrupt: (reason) =>
+        lifecycleAbortController.abort(
+          reason instanceof Error ? reason : createAgentRunDirectAbortError(),
+        ),
       runPrepared: runPreparedCronTurn,
     });
   } catch (err) {
@@ -170,6 +175,18 @@ async function runCronIsolatedAgentTurnInTrace(
         admissionDisposition: err.admissionDisposition,
       };
     }
+    // Stopped while queued or preparing: a cancellation. A restart keeps its own recovery.
+    if (
+      lifecycleAbortController.signal.aborted &&
+      !isAgentRunRestartAbortReason(lifecycleAbortController.signal.reason)
+    ) {
+      return {
+        status: "error",
+        error: abortReason(),
+        errorClassification: { kind: "aborted" },
+        executionStarted: false,
+      };
+    }
     throw err;
   }
   if (!preparation.ok) {
@@ -183,21 +200,7 @@ async function runCronIsolatedAgentTurnInTrace(
   async function runPreparedCronTurn(
     context: PreparedCronRunContext,
   ): Promise<RunCronAgentTurnResult> {
-    const preparedRuntimeLease = runtimeResources.use(context.preparedModelRuntimeLease);
-    if (context.runContinuationSession) {
-      // Native deletion drains the turn owner; release admission before cleanup and its runtime.
-      runtimeResources.defer(async () => {
-        try {
-          await withPluginRuntimeGenerationScope(preparedRuntimeLease.snapshot, () =>
-            removeCronRunContinuationSessionIfIdle(context.runSessionKey),
-          );
-        } catch (error) {
-          logWarn(
-            `[cron:${params.job.id}] Failed to remove unused run continuation: ${String(error)}`,
-          );
-        }
-      });
-    }
+    const preparedRuntimeLease = context.preparedModelRuntimeLease;
     const prepared = { context };
     await using _ = {
       [Symbol.asyncDispose]: async () => {
@@ -531,7 +534,9 @@ async function runCronIsolatedAgentTurnInTrace(
                 finalized.interruptedByRestart =
                   resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason ===
                   "restart";
-                if (finalized.interruptedByRestart) {
+                // A session-controller interrupt (Stop, delete, reset, restart) is a
+                // cancellation whatever terminal the runner reports; only restart retries.
+                if (finalized.interruptedByRestart || lifecycleAbortController.signal.aborted) {
                   finalized.errorClassification = { kind: "aborted" };
                   finalized.agentTerminal = undefined;
                 }
@@ -618,16 +623,19 @@ async function runCronIsolatedAgentTurnInTrace(
                     ? readAgentTerminalSnapshot(err)
                     : undefined,
                 interruptedByRestart,
+                rateLimitResetAt: resolveCronRateLimitResetAt(err),
                 errorClassification:
                   err instanceof CronOperatorSourceError
                     ? { kind: "permanent" }
                     : err instanceof CronSessionLifecycleClaimError
                       ? { kind: "session-conflict" }
-                      : resolveCronAgentErrorClassification(
-                          terminalOutcome,
-                          errorReason,
-                          configurationRefusal?.errorClassification,
-                        ),
+                      : interruptedByRestart || lifecycleAbortController.signal.aborted
+                        ? { kind: "aborted" }
+                        : resolveCronAgentErrorClassification(
+                            terminalOutcome,
+                            errorReason,
+                            configurationRefusal?.errorClassification,
+                          ),
                 executionStarted,
                 usage,
                 ...(admissionDisposition ? { admissionDisposition } : {}),

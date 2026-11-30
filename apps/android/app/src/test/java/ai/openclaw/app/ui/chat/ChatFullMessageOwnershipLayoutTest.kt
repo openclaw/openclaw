@@ -41,6 +41,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -59,6 +60,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
@@ -192,6 +194,33 @@ class ChatFullMessageOwnershipLayoutTest {
     }
     selectChat(FULL_MESSAGE_FIRST_CHAT)
   }
+
+  @Test
+  fun rewindDoesNotReplaceADraftClearedAndRetypedWhileWaiting() =
+    runBlocking {
+      val earlier = "Plan the garden beds."
+      val draft = "Check the planting dates."
+      gateway.historyRole = "user"
+      gateway.historyTruncated = false
+      gateway.historyTextOverride = earlier
+      refreshSelectedChat()
+      val input = composeRule.onNode(hasSetTextAction())
+      input.performTextInput(draft)
+      composeRule.onNodeWithText(earlier).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
+      composeRule.onNodeWithText("Rewind to here").performClick()
+      composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { gateway.heldResponses.value.isNotEmpty() }
+      input.performTextClearance()
+      input.performTextInput(draft)
+
+      val delivery = async(Dispatchers.Unconfined) { model.chatDraft.first { it?.text == earlier } }
+      try {
+        gateway.releaseFullResponses()
+        composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { delivery.isCompleted && model.chatDraft.value == null }
+        assertEquals(draft, input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+      } finally {
+        delivery.cancel()
+      }
+    }
 
   @Test
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -1613,6 +1642,15 @@ class ChatFullMessageOwnershipLayoutTest {
         .single()
         .text,
     )
+    // Background history must not steal the open reader's viewport. Move away
+    // explicitly before checking that its in-flight full read keeps its owner.
+    composeRule.onNodeWithText(gateway.backgroundText(39)).assertIsNotDisplayed()
+    composeRule
+      .onNode(hasContentDescription("Jump to latest") and hasClickAction())
+      .assertIsDisplayed()
+      .assertIsEnabled()
+      .performClick()
+    composeRule.waitForIdle()
     composeRule.onNodeWithText(gateway.backgroundText(39)).assertIsDisplayed()
   }
 
@@ -2159,6 +2197,14 @@ internal class FullMessageGateway : AutoCloseable {
               }
             }
 
+            "sessions.rewind" -> {
+              buildJsonObject { put("editorText", JsonPrimitive(historyText(session))) }
+            }
+
+            "sessions.branches.list" -> {
+              buildJsonObject { put("branches", JsonArray(emptyList())) }
+            }
+
             "chat.message.get" -> {
               fullReads += FullMessageRead(connection, session, params["agentId"]?.jsonPrimitive?.content.orEmpty(), params["messageId"]?.jsonPrimitive?.content.orEmpty(), params["maxChars"]?.jsonPrimitive?.content?.toIntOrNull())
               if (fullReadRpcError) {
@@ -2213,7 +2259,7 @@ internal class FullMessageGateway : AutoCloseable {
               }
             }
           }
-        if (method == "chat.message.get" && holdFullResponses) {
+        if ((method == "chat.message.get" && holdFullResponses) || method == "sessions.rewind") {
           heldResponses.update {
             it + {
               webSocket.send(response)

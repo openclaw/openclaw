@@ -235,6 +235,9 @@ openclaw infer audio transcribe --file ./memo.m4a --model openai/whisper-1 --jso
 
 `--model` must be `<provider/model>`.
 
+If transcription skips a file, the error reports the reason when available,
+such as a missing file or the minimum or maximum size limit.
+
 An accepted interrupt cancels the pending transcription request and suppresses
 late transcript output.
 
@@ -296,6 +299,7 @@ Notes:
 - Provider-hosted video downloads reject empty, text, and JSON responses instead of reporting an unusable file as successful output.
 - With `--output`, URL-backed video streams to a sibling temporary file and replaces the destination only after the complete non-empty download succeeds; a failed stream leaves an existing destination unchanged.
 - `--model` must be `<provider/model>` for `video describe`.
+- If `video describe` skips a file, it reports the reason when available, such as a missing file or a file over `tools.media.video.maxBytes`.
 
 ## Web
 

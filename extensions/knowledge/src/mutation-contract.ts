@@ -113,7 +113,7 @@ const target = {
 export const AnnotateInput = Type.Object(
   {
     ...target,
-    annotations: RecordAnnotations,
+    annotations: Type.Optional(RecordAnnotations),
     entities: Type.Optional(
       Type.Array(id, {
         maxItems: 100,
@@ -123,6 +123,19 @@ export const AnnotateInput = Type.Object(
       }),
     ),
     addEvidence: Type.Optional(Type.Array(Evidence, { minItems: 1, maxItems: 100 })),
+    aliases: Type.Optional(
+      Type.Object(
+        {
+          add: Type.Optional(Type.Array(text(), { minItems: 1, maxItems: 100 })),
+          remove: Type.Optional(Type.Array(text(), { minItems: 1, maxItems: 100 })),
+        },
+        {
+          additionalProperties: false,
+          description:
+            "Active pages only. Adds or removes names and identity keys (email:<address>, slack:<user id>) while keeping the other aliases, title and body. Matching ignores case.",
+        },
+      ),
+    ),
   },
   { additionalProperties: false },
 );

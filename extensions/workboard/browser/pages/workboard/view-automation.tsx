@@ -13,7 +13,42 @@ import { automationNextRunTime } from "./view-card-time.tsx";
 import { formatUpdatedTime, type BoardAutomationState } from "./view-helpers.tsx";
 import { workboardPopoverRef } from "./view-popover.ts";
 
-export async function loadBoardAutomation(
+export type AutomationRead = { state: BoardAutomationState; needsRefresh: boolean };
+
+export function syncBoardAutomationReads(params: {
+  client: GatewayBrowserClient;
+  reads: Map<string, AutomationRead>;
+  activeJobIds: ReadonlySet<string>;
+  isDisposed: () => boolean;
+  publish: () => void;
+}) {
+  const { client, reads, activeJobIds, isDisposed, publish } = params;
+  for (const jobId of reads.keys()) {
+    if (!activeJobIds.has(jobId)) {
+      reads.delete(jobId);
+    }
+  }
+  for (const jobId of activeJobIds) {
+    const previous = reads.get(jobId);
+    if (previous && !previous.needsRefresh) {
+      continue;
+    }
+    const pending: AutomationRead = {
+      state: previous?.state.status === "loaded" ? previous.state : { jobId, status: "loading" },
+      needsRefresh: false,
+    };
+    reads.set(jobId, pending);
+    void loadBoardAutomation(client, jobId).then((automation) => {
+      if (isDisposed() || pending.needsRefresh || reads.get(jobId) !== pending) {
+        return;
+      }
+      pending.state = automation;
+      publish();
+    });
+  }
+}
+
+async function loadBoardAutomation(
   client: GatewayBrowserClient,
   jobId: string,
 ): Promise<BoardAutomationState> {

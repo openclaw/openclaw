@@ -9,7 +9,7 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 const suite = createControlUiE2eSuite({ name: "Compaction history continuity" });
 
 suite.define(() => {
-  it.each(["overlapping tail", "unheld tool result"])(
+  it.each(["overlapping tail", "unheld tool result", "settled tool before a later run"])(
     "keeps loaded discussion, goal and queued input across %s recovery",
     async (scenario) => {
       await suite.withPage(
@@ -18,10 +18,13 @@ suite.define(() => {
           const now = Date.now();
           const sessionKey = "agent:main:dashboard:compaction-history";
           const runId = "goal-run";
+          // A settled actionless frame owns real sender/time metadata; a streaming one
+          // deliberately reserves an empty footer. Exercise both without opening a tool.
+          const toolRunId = scenario === "settled tool before a later run" ? "earlier-read" : runId;
           const row = {
             key: sessionKey,
             sessionId: "compaction-history-session",
-            kind: scenario === "unheld tool result" ? "group" : "direct",
+            kind: scenario === "overlapping tail" ? "direct" : "group",
             label: "Deployment verification",
             updatedAt: now,
             status: "running",
@@ -61,15 +64,16 @@ suite.define(() => {
               ],
               stopReason: "toolUse",
               timestamp: now - 2000,
-              __openclaw: { id: "call", seq: 102, runId },
+              __openclaw: { id: "call", seq: 102, runId: toolRunId },
             },
             {
               role: "toolResult",
               toolCallId: "inspect",
               toolName: "read",
+              isError: false,
               content: [{ type: "text", text: "Deployment checks ready." }],
               timestamp: now - 1000,
-              __openclaw: { id: "result", seq: 103, runId },
+              __openclaw: { id: "result", seq: 103, runId: toolRunId },
             },
           ];
           for (const message of messages) {
@@ -93,6 +97,7 @@ suite.define(() => {
           };
           const gateway = await installMockGateway(page, {
             sessionKey,
+            assistantName: "Harbor",
             sessions: [row],
             historyMessages: held,
             methodResponses: { "chat.startup": initial, "chat.history": initial },
@@ -221,7 +226,13 @@ suite.define(() => {
           expect(footerBox).not.toBeNull();
           expect(footerBox!.x).toBeGreaterThanOrEqual(readBox!.x + readBox!.width);
           expect(footerBox!.y + footerBox!.height).toBeLessThanOrEqual(compactBox!.y);
-          if (scenario === "unheld tool result") {
+          if (scenario === "settled tool before a later run") {
+            const meta = footer.locator(":scope > .chat-group-footer__meta");
+            await meta.getByText("Harbor", { exact: true }).waitFor({ state: "attached" });
+            expect(await meta.locator("time[datetime]").count()).toBe(1);
+            expect(footerBox!.height).toBeLessThanOrEqual(readBox!.height);
+          }
+          if (scenario !== "overlapping tail") {
             expect(
               await toolFrame.locator(":scope > .chat-avatar, :scope > .chat-avatar-slot").count(),
             ).toBe(1);

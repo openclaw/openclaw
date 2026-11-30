@@ -1,7 +1,6 @@
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { getTerminalTableWidth, renderTable } from "../../../packages/terminal-core/src/table.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
-import type { ChannelStatusIssue } from "../../channels/plugins/types.public.js";
 import { readSessionSqliteMigrationWarnings } from "../../commands/doctor-session-sqlite-warnings.js";
 import { collectNodeRuntimeFindings } from "../../commands/node-runtime-diagnostics.js";
 import {
@@ -39,11 +38,12 @@ import {
   type UpdateCheckResult,
 } from "../../infra/update-check.js";
 import { projectUpdateRunHistory } from "../../infra/update-run-history-projection.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { formatUpdateRunOmittedSteps } from "../../infra/update-run-omission.js";
-import { formatUpdateOwedStep, listUpdateOwedSteps } from "../../infra/update-run-owed-step.js";
+import { formatUpdateOwedStep } from "../../infra/update-run-owed-step.js";
 import { readUpdateRunReportHealth } from "../../infra/update-run-report-health.js";
-import { renderUpdateRunReport } from "../../infra/update-run-report.js";
 import { readUpdateRunStatusWithOwedSteps } from "../../infra/update-run-status.js";
+import { updateRunWarningMessages } from "../../infra/update-run-step.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import { defaultRuntime } from "../../runtime.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
@@ -57,36 +57,6 @@ import { inspectUpdateReleaseStatus } from "./status-releases.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
 import { withUpdateDatabaseEngine } from "./update-command-database-engine.js";
 import { resolveRefusedRestartRecovery } from "./update-refused-restart-recovery.js";
-
-async function readChannelStatusIssues(
-  config: OpenClawConfig,
-  timeoutMs = 5_000,
-  signal?: AbortSignal,
-): Promise<ChannelStatusIssue[]> {
-  try {
-    const [{ callGateway }, { collectChannelStatusIssues }, { loadDeviceIdentityIfPresentAsync }] =
-      await Promise.all([
-        import("../../gateway/call.js"),
-        import("../../infra/channels-status-issues.js"),
-        import("../../infra/device-identity-async.js"),
-      ]);
-    const payload = await callGateway({
-      method: "channels.status",
-      params: { probe: false, timeoutMs },
-      timeoutMs,
-      signal,
-      config,
-      sharedStateMode: "read-only",
-      // The RPC's default async identity lookup uses a writable actor, even for existing-only reads.
-      deviceIdentity: await loadDeviceIdentityIfPresentAsync(),
-    });
-    return collectChannelStatusIssues(payload, []);
-  } catch (error) {
-    throw new Error(`Channel inspection unavailable: ${formatErrorMessage(error)}`, {
-      cause: error,
-    });
-  }
-}
 
 export async function updateStatusCommand(opts: UpdateStatusOptions): Promise<void> {
   const checkTimeoutMs = parseUpdateTimeoutMs(opts.timeout);
@@ -130,7 +100,9 @@ async function inspectUpdateStatus(
     return retainedRunStatus;
   };
   const deadline = performance.now() + timeoutMs;
-  const remainingMs = () => Math.max(1, deadline - performance.now());
+  // RPC and child-process timeouts require integer milliseconds; a fractional
+  // remainder is rejected by the channels.status schema (`at /timeoutMs: must be integer`).
+  const remainingMs = () => Math.max(1, Math.ceil(deadline - performance.now()));
   const inspect = async <T>(
     section: string,
     operation: () => T | Promise<T>,
@@ -238,33 +210,25 @@ async function inspectUpdateStatus(
         )
       : null;
 
-  const [update, channelIssues] = await Promise.all([
-    inspect<UpdateCheckResult>(
-      "installation",
-      () =>
-        checkUpdateStatus({
-          root,
-          timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
-          signal,
-          fetchGit: true,
-          useDetachedDevUpstream: configChannel === "dev",
-          includeRegistry: true,
-          resolveRegistryChannel: ({ installKind, git }) =>
-            resolveStatusRegistryUpdateChannel({
-              configChannel,
-              installKind,
-              git,
-            }),
-        }),
-      { root, installKind: "unknown", packageManager: "unknown" },
-    ),
-    inspect(
-      "channels",
-      () =>
-        readChannelStatusIssues(config, Math.min(checkTimeoutMs ?? 5_000, remainingMs()), signal),
-      [],
-    ),
-  ]);
+  const update = await inspect<UpdateCheckResult>(
+    "installation",
+    () =>
+      checkUpdateStatus({
+        root,
+        timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
+        signal,
+        fetchGit: true,
+        useDetachedDevUpstream: configChannel === "dev",
+        includeRegistry: true,
+        resolveRegistryChannel: ({ installKind, git }) =>
+          resolveStatusRegistryUpdateChannel({
+            configChannel,
+            installKind,
+            git,
+          }),
+      }),
+    { root, installKind: "unknown", packageManager: "unknown" },
+  );
   const git = update.git;
   const currentSha = git?.sha;
   const preferredTarget =
@@ -397,14 +361,6 @@ async function inspectUpdateStatus(
       };
     }
   }
-  const safeChannelIssues = channelIssues.map((issue) =>
-    Object.assign({}, issue, {
-      channel: safeMessage(issue.channel),
-      accountId: safeMessage(issue.accountId),
-      message: safeMessage(issue.message),
-      ...(issue.fix ? { fix: safeMessage(issue.fix) } : {}),
-    }),
-  );
   const [pendingMigrations, sessionWarnings] = databaseInspection
     ? await databaseInspection.warnings
     : [[], []];
@@ -439,7 +395,6 @@ async function inspectUpdateStatus(
       ...(runtimeFindings.length > 0 ? { runtimeFindings } : {}),
       ...(serviceDefinition ? { serviceDefinition } : {}),
       ...(lastGatewayInstallationReplacement ? { lastGatewayInstallationReplacement } : {}),
-      ...(safeChannelIssues.length > 0 ? { channelIssues: safeChannelIssues } : {}),
       ...(migrationWarnings.length > 0 ? { migrationWarnings } : {}),
       ...(migrationWarningsError ? { migrationWarningsError } : {}),
       ...runStatus,
@@ -574,15 +529,6 @@ async function inspectUpdateStatus(
   for (const warning of serviceDefinition?.warnings ?? []) {
     printWarning(`Warning: ${warning}`);
   }
-  for (const issue of safeChannelIssues) {
-    printWarning(`Channel ${issue.channel} ${issue.accountId}: ${issue.message}`);
-    if (issue.fix) {
-      defaultRuntime.log(issue.fix);
-    }
-  }
-  if (safeChannelIssues.length > 0) {
-    defaultRuntime.log("");
-  }
 
   for (const warning of migrationWarnings) {
     printWarning(`Warning: ${warning}`);
@@ -608,9 +554,7 @@ async function inspectUpdateStatus(
     const { lastRun, staleRun, abandonedRun, advisories, owedSteps } = runStatus;
     const run = activeRun ?? lastRun;
     for (const advisory of advisories ?? []) {
-      if (advisory.runId !== run?.runId) {
-        defaultRuntime.log(advisory.message);
-      }
+      defaultRuntime.log(advisory.message);
     }
     if (run) {
       if (!activeRun) {
@@ -636,33 +580,29 @@ async function inspectUpdateStatus(
               undefined,
             )
           : undefined;
-      const report = renderUpdateRunReport(
-        run,
+      const summary = renderUpdateRunSummary(
         refusedRestartRecovery
-          ? { nextAction: refusedRestartRecovery }
-          : run.status === "failed"
-            ? { currentHealth: currentRunHealth }
-            : {},
+          ? { ...run, origin: { ...run.origin, nextAction: refusedRestartRecovery } }
+          : run,
       );
       const historical =
         currentRunHealth?.kind === "responding"
           ? projectUpdateRunHistory(run, currentRunHealth)
           : null;
       if (!abandonedRun && !staleRun) {
-        defaultRuntime.log(historical ?? report.headline);
+        defaultRuntime.log(historical ?? summary);
+      }
+      for (const warning of updateRunWarningMessages(run.steps)) {
+        printWarning(safeMessage(`Warning: ${warning}`));
       }
       const omission = historical ? formatUpdateRunOmittedSteps(run.steps) : undefined;
-      for (const line of historical ? (omission ? [omission] : []) : report.lines) {
+      for (const line of historical && omission ? [omission] : []) {
         defaultRuntime.log(line);
       }
       defaultRuntime.log("");
     }
-    // The displayed run's report already lists what that run owes.
-    const reported = new Set(run ? listUpdateOwedSteps(run).map((step) => step.id) : []);
     for (const step of owedSteps ?? []) {
-      if (!reported.has(step.id)) {
-        printWarning(safeMessage(`Warning: ${formatUpdateOwedStep(step)}`));
-      }
+      printWarning(safeMessage(`Warning: ${formatUpdateOwedStep(step)}`));
     }
   }
 

@@ -3,15 +3,19 @@ import { normalizeUniqueTrimmedStringList } from "openclaw/plugin-sdk/string-coe
 
 const OLLAMA_PROVIDER_ID = "ollama";
 
-export function normalizeOllamaWireModelId(modelId: string, providerId?: string): string {
+export function normalizeOllamaWireModelId(
+  modelId: string,
+  providerId?: string,
+  mode: "active" | "shortcut" = "shortcut",
+): string {
   const trimmed = modelId.trim();
   if (!trimmed) {
     return trimmed;
   }
   for (const candidate of normalizeUniqueTrimmedStringList([
     providerId,
-    normalizeProviderId(providerId ?? ""),
-    OLLAMA_PROVIDER_ID,
+    normalizeProviderId(providerId ?? "") || OLLAMA_PROVIDER_ID,
+    mode === "shortcut" ? OLLAMA_PROVIDER_ID : undefined,
   ])) {
     const prefix = `${candidate}/`;
     if (trimmed.startsWith(prefix)) {

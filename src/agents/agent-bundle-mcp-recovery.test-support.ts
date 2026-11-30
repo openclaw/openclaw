@@ -21,6 +21,7 @@ export async function snapshotMcpTools(
   const prepared = await materializeBundleMcpToolsForRun(params);
   try {
     return {
+      schemas: prepared.tools.map((tool) => tool.parameters),
       bytes: JSON.stringify(
         prepared.tools.map(({ name, description, parameters }) => ({
           name,

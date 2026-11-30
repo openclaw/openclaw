@@ -233,7 +233,7 @@ it("omits settings-only presentations from activation while keeping ordinary plu
   fixture.record.controlUi = {
     ...fixture.record.controlUi!,
     activation: "settings-only",
-    settingsViews: [{ section: "memory", panel: "overview" }],
+    settingsViews: [{ section: "memory", panel: "overview", settings: {} }],
   };
   expect((await listControlUiPluginCatalog()).plugins).toEqual([]);
   expect(listControlUiPluginActivations({})).toEqual([]);
@@ -595,14 +595,6 @@ it("advertises only admitted static dependencies, including re-exports and cycle
     `${prefix}chunks/second.mjs`,
     `${prefix}shared.js`,
   ]);
-});
-
-it("preserves browser build admission when a module cannot be parsed for preload hints", async () => {
-  const fixture = activateFixture();
-  fixture.write("index.js", "export const = ;");
-  const catalog = await listControlUiPluginCatalog();
-  expect(catalog.diagnostics).toEqual([]);
-  expect(catalog.plugins[0]?.imports).toEqual([]);
 });
 
 it("serves hardlinked bundled assets, reloads a hardlinked manifest, and preserves working revisions", async () => {
