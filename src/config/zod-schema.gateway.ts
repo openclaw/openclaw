@@ -82,6 +82,12 @@ export const GatewayConfigSchema = z
     resources: z
       .strictObject({
         profile: z.enum(["auto", "standard", "lean"]).optional(),
+        hostExec: z
+          .strictObject({
+            ramMiB: z.number().int().positive().optional(),
+            swapMiB: z.number().int().nonnegative().optional(),
+          })
+          .optional(),
         memoryBudgetMiB: z.number().int().positive().optional(),
       })
       .optional(),

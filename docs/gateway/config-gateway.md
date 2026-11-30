@@ -384,6 +384,12 @@ Reload debounce and in-flight operation deferral are no longer configurable and 
 
 ---
 
+## `gateway.resources.hostExec`
+
+Set optional `ramMiB` and `swapMiB` allowances for Linux Gateway exec workloads.
+Both resource profiles support them; neither setting changes the worker pool budget.
+See [Host memory protection](/tools/exec#host-memory-protection) for limits and an example.
+
 ## `gateway.resources.profile`
 
 ```json5

@@ -24,6 +24,21 @@ On Linux, Gateway-hosted foreground, PTY, background, and durable exec commands 
 
 The RAM allowance starts from physical memory or the Gateway's cgroup constraint, whichever is smaller. On cgroup v2, OpenClaw checks the current group and its visible ancestors for RAM and swap limits, including a parent service or slice above a delegated Gateway. OpenClaw targets reserves of the larger of 256 MiB or one eighth of that capacity for the host, plus the larger of one eighth or 1.5 times the Gateway's resident usage for the Gateway. On small hosts, the shared RAM allowance preserves the former single-command allowance: the smaller of one quarter of capacity and half the RAM left after the Gateway's resident usage, rounded down by less than 1 MiB. The resulting RAM budget uses whole MiB so the kernel retains the same limit between commands. Swap has a separate allowance: the smallest of configured host swap, the inherited swap limit, and one quarter of that capacity. Swap does not enlarge the RAM allowance. The budget is held stable during the Gateway lifetime.
 
+Operators can override either automatic allowance, independently, in the Gateway config:
+
+```json5
+{ gateway: { resources: { hostExec: { ramMiB: 4096, swapMiB: 3072 } } } }
+```
+
+Restart the Gateway to apply. Both values are whole MiB; RAM must be positive,
+and zero swap permits no charged swap. Omit either key to retain its automatic
+policy. Explicit allowances cannot exceed detected host or inherited cgroup
+capacity. Raising RAM trades away automatic headroom for the Gateway and other
+services; excessive settings can lead to host OOM or heavy swapping. Raising the
+swap allowance does not create swap, force Linux to reclaim pages, or let a
+resident working set exceed the RAM allowance. Existing durable units keep their
+original kernel limits. These settings are independent of the lean worker budget.
+
 The shared sampler counts RAM and swap separately across registered command trees, including retained durable units. Each process is charged its proportional share (PSS) of RAM and swap, so pages shared by processes such as browser helpers or forked workers count once. A process whose PSS is unreadable, such as a non-dumpable process, is charged its full resident RAM and swap. Overlapping watched roots count each PID once. Durable usage comes from the unit's cgroup, so descendants are counted while the root command runs, including after Gateway adoption. Units already running before an upgrade retain their existing unit limits until they finish, while their usage also counts toward the shared sampled budget.
 
 Each new durable unit also has hard RAM and swap bounds equal to the entire shared allowance. This provides a kernel backstop for one unit while the sampler enforces the combined budget.
