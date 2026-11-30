@@ -595,15 +595,11 @@ export function resolveConfiguredRouteModelLabel(params: {
       : (configuredRef ?? "");
   // Preserve an authored namespace only when it resolves to the same model.
   // Otherwise the concrete selection, rather than a mutable alias, owns identity.
-  const strippedConfiguredModel = stripSelfProviderModelPrefix(
-    params.resolved.provider,
-    configuredModel,
-  );
-  const model =
-    configuredModel && strippedConfiguredModel === params.resolved.model
-      ? configuredModel
-      : params.resolved.model;
-  return modelKey(params.resolved.provider, model);
+  const { provider, model } = params.resolved;
+  const suffix = stripSelfProviderModelPrefix(provider, configuredModel);
+  return suffix !== configuredModel && suffix === model
+    ? configuredModel
+    : modelKey(provider, model);
 }
 
 /** Prepare implicit provider selection without promoting the agent's utility route. */
