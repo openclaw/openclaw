@@ -141,9 +141,22 @@ it("lets a non-admin creator stop scheduled work in their session and a member s
       });
       await until(() => stream.closed("hold-creator"), "creator stopped the scheduled turn");
 
-      // In alice's session, carol starts a run. dave, another member, cannot stop it; carol can,
-      // with a typed /stop from her second device.
-      const shared = await createSession(fixture, "sender", "Member run");
+      // In alice's session, carol starts a run and stops it with chat.abort.
+      const own = await createSession(fixture, "sender", "Member run");
+      await addMembers(fixture, own, [fixture.carol.id]);
+      await fixture.invited.request("chat.send", {
+        agentId: "main",
+        sessionKey: own,
+        message: "Reply to hold-mine",
+        idempotencyKey: "hold-mine",
+      });
+      await until(() => stream.held("hold-mine"), "member run streaming");
+      await fixture.invited.request("chat.abort", { sessionKey: own });
+      await until(() => stream.closed("hold-mine"), "member stopped her own run");
+
+      // dave, another member, cannot stop carol's run; carol can, with a typed /stop from her
+      // second device.
+      const shared = await createSession(fixture, "sender", "Member run, two devices");
       await addMembers(fixture, shared, [fixture.carol.id, fixture.dave.id]);
       const dave = await fixture.connectMember("dave", "dave-device");
       const carolB = await fixture.connectMember("carol", "carol-device-b");
@@ -157,7 +170,7 @@ it("lets a non-admin creator stop scheduled work in their session and a member s
       await expect(typedStop(dave, shared, "dave")).rejects.toThrow("unauthorized");
       expect(stream.held("hold-own")).toBe(true);
       await typedStop(carolB, shared, "carol-b");
-      await until(() => stream.closed("hold-own"), "member stopped her own run");
+      await until(() => stream.closed("hold-own"), "member stopped her own run from device B");
     },
     { cronEnabled: true },
   );
@@ -280,22 +293,25 @@ it("leaves a goal turn without a starter after another member's turn", async ({ 
     stream.release("hold-edge");
     await until(() => stream.turns("hold-edge") === 3 && stream.held("hold-edge"), "goal turn");
 
-    await expect(fixture.invited.request("chat.abort", { sessionKey })).rejects.toThrow(
-      "unauthorized",
-    );
+    // Neither the starter nor dave, whose turn came last, can stop it.
+    for (const member of [fixture.invited, dave]) {
+      await expect(member.request("chat.abort", { sessionKey })).rejects.toThrow("unauthorized");
+    }
     expect(stream.held("hold-edge")).toBe(true);
     await fixture.sender.request("chat.abort", { sessionKey });
     await until(() => stream.closed("hold-edge"), "administrator stopped the goal turn");
   });
 });
 
-it("leaves a goal turn without a starter after a Gateway restart", async ({ signal }) => {
+it("continues a goal after a Gateway restart only on a new message, with no starter", async ({
+  signal,
+}) => {
   await withInvitedGuestGateway(signal, async (fixture) => {
     const stream = holdReplies(fixture);
     const sessionKey = await createSession(fixture, "sender", "Goal across restart");
     await addMembers(fixture, sessionKey, [fixture.carol.id]);
     await holdGoalContinuation(stream, fixture.invited, sessionKey, "hold-restart");
-    // The mark lives only in memory: the restart ends the running goal turn and forgets its starter.
+    // The restart ends the running goal turn; nothing continues the goal until someone sends.
     await fixture.restart();
     await until(() => stream.closed("hold-restart"), "restart ended the goal turn");
 

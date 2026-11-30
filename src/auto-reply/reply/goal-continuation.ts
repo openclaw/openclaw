@@ -166,6 +166,20 @@ function hasIndependentGoalSource(base: FollowupRun): boolean {
   );
 }
 
+/**
+ * Only the run that started this Goal, or an earlier continuation of it, passes on who started it,
+ * so that person can stop the next turn. Accepted edge: a Goal turn that follows any other turn
+ * (another member's message, the starter's own later message, or the first turn after a Gateway
+ * restart) has no starter; session members cannot stop it, while an administrator or the session
+ * creator still can.
+ */
+function goalContinuationStarter(base: FollowupRun, goalId: string) {
+  const source = base.controllerInput?.sourceAdapter;
+  return source?.startsGoal || base.goalContinuation?.goalId === goalId
+    ? source?.initiatingPersonalOperator
+    : undefined;
+}
+
 export async function enqueueGoalContinuation(params: GoalContinuationParams): Promise<boolean> {
   const eligible = () =>
     params.isCurrent?.() !== false &&
@@ -273,29 +287,6 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
       run.senderIsOwner = false;
     }
   }
-  // Only the run that started this Goal, or an earlier continuation of it, passes on who started
-  // it, so that person can stop the next turn. Accepted edge: when another person's message retires
-  // the queued Goal turn, the continuation after her turn has no starter; session members cannot
-  // stop it, while an administrator or the session creator still can.
-  const baseSource = base.controllerInput?.sourceAdapter;
-  const starter =
-    baseSource?.startsGoal || base.goalContinuation?.goalId === continuation.goalId
-      ? baseSource?.initiatingPersonalOperator
-      : undefined;
-  const reserved =
-    !params.controllerInput && starter
-      ? reserveSessionControllerSource(params.queueKey, {
-          policy: params.settings,
-          target: captureSessionTarget({
-            storeScope: params.storePath,
-            sessionKey: params.sessionKey,
-            agentId: base.run.agentId,
-            incarnation: continuation.sessionId,
-          }),
-          adapter: { scope: params.storePath, initiatingPersonalOperator: starter },
-        })
-      : undefined;
-  const controllerInput = params.controllerInput ?? reserved;
   const nudge: FollowupRun = {
     ...transcript,
     run,
@@ -306,14 +297,31 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
     abortSignal: sourceSignal
       ? AbortSignal.any([sourceSignal, cancellation.signal])
       : cancellation.signal,
-    controllerInput,
+    controllerInput: params.controllerInput,
     strandedReplyRetry: undefined,
     stalledTurnRecovery: undefined,
   };
+  const starter = params.controllerInput
+    ? undefined
+    : goalContinuationStarter(base, continuation.goalId);
+  let reserved: SessionControllerInput | undefined;
   let enqueued = false;
   try {
-    if (controllerInput) {
-      bindSessionControllerSource(controllerInput, nudge);
+    if (starter) {
+      reserved = reserveSessionControllerSource(params.queueKey, {
+        policy: params.settings,
+        target: captureSessionTarget({
+          storeScope: params.storePath,
+          sessionKey: params.sessionKey,
+          agentId: base.run.agentId,
+          incarnation: continuation.sessionId,
+        }),
+        adapter: { scope: params.storePath, initiatingPersonalOperator: starter },
+      });
+      nudge.controllerInput = reserved;
+    }
+    if (nudge.controllerInput) {
+      bindSessionControllerSource(nudge.controllerInput, nudge);
     }
     enqueued = enqueueFollowupRun(
       params.queueKey,
@@ -375,10 +383,7 @@ export function createGoalContinuationReturn(
         adapter: {
           scope: params.storePath,
           authority: base.operatorAuthority,
-          // A session-principal base turn borrowed the owner's authority; no person started it.
-          initiatingPersonalOperator: base.sessionPrincipalTurn
-            ? undefined
-            : base.operatorAuthority,
+          initiatingPersonalOperator: goalContinuationStarter(base, continuation.goalId),
           signal: base.abortSignal,
         },
       });

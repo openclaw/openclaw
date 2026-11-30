@@ -142,7 +142,15 @@ function activeGoalReturnForTool(params: GoalToolContinuation): GoalReturn | und
 /** A Goal created by this execution can use its admitted chat return, never another command's. */
 export function bindCreatedGoalContinuation(params: GoalToolContinuation): void {
   const owner = activeGoalReturnForTool(params);
-  if (owner && !owner.continuation) {
+  if (!owner) {
+    return;
+  }
+  // This run started the goal: its continuations inherit only this run's starter.
+  const source = owner.params.base.controllerInput?.sourceAdapter;
+  if (source) {
+    source.startsGoal = true;
+  }
+  if (!owner.continuation) {
     owner.continuation = { ...owner.params.expectedSession, goalId: params.goalId };
   }
 }
