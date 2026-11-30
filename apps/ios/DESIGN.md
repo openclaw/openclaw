@@ -45,7 +45,7 @@ Feature-local layout enums may define row heights and grid dimensions, but shoul
 
 The iOS brand accent is `#CD3535` in both appearances. Use `OpenClawBrand.accent` for existing tint and glyphs, and `OpenClawBrand.accentFill` for backgrounds with white content. White on the red meets 4.5:1. Red text does not meet 4.5:1 on dark surfaces or on a 10% red tint over white; use semantic text colors for new labels. Custom button surfaces use no gradients, sheens, or shadows; they read as a muddy halo on dark backgrounds.
 
-Keep Talk, Send, Stop, unread dots, and failure labels in their existing accent or status color. In sheets, use primary ink for Close, ordinary actions, menu values, and checkmarks. For a switch in its on state, use `OpenClawBrand.switchOn` in the app or `OpenClawChatTheme.switchOn` in chat. Both use the same muted red. Leave the native off state to the system.
+Keep Talk, Send, Stop, unread dots, and failure labels in their existing accent or status color. In sheets, use primary ink for Close, ordinary actions, menu values, and checkmarks. For a switch in its on state, use `OpenClawBrand.switchOn` in the app or `OpenClawChatTheme.switchOn` in chat. Both use the same crimson: deeper than the accent in light mode and brighter in dark mode. Leave the native off state to the system.
 
 ## Liquid Glass rules
 

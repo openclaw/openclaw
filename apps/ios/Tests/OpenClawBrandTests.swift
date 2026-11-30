@@ -23,13 +23,16 @@ struct OpenClawBrandTests {
     }
 
     @Test(arguments: [UIUserInterfaceStyle.light, .dark])
-    func `a switch uses a quieter red than the chat accent`(style: UIUserInterfaceStyle) {
+    func `switch track when on is saturated red and meets contrast`(style: UIUserInterfaceStyle) {
         let traits = UITraitCollection(userInterfaceStyle: style)
         let track = OpenClawIOSBrand.switchOn
         let rgb = Self.rgbComponents(track, traits: traits)
-        let accent = Self.rgbComponents(OpenClawBrand.uiAccent, traits: traits)
         #expect(rgb.red > max(rgb.green, rgb.blue))
-        #expect(rgb.red - min(rgb.green, rgb.blue) < accent.red - min(accent.green, accent.blue))
+        #expect((rgb.red - min(rgb.green, rgb.blue)) / rgb.red >= 0.65)
+        if style == .light {
+            #expect(Self.contrastRatio(track, .white, traits: traits)
+                > Self.contrastRatio(OpenClawBrand.uiAccent, .white, traits: traits))
+        }
         #expect(Self.contrastRatio(track, .white, traits: traits) >= 3)
         #expect(Self.contrastRatio(track, .secondarySystemGroupedBackground, traits: traits) >= 3)
     }
