@@ -29,7 +29,7 @@ import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
 const fullManagementListings = new LruCache<true>(512);
 
 export function resolveCronToolListing(
-  opts: CronToolOptions | undefined,
+  opts: (CronToolOptions & { sessionId?: string }) | undefined,
   config: CronToolOptions["config"],
   grant: { managementOnly: boolean } | undefined,
 ) {
@@ -42,7 +42,7 @@ export function resolveCronToolListing(
     const key = JSON.stringify([opts.agentSessionKey, opts.sessionId]);
     if (management === "also") {
       fullManagementListings.set(key, true);
-    } else if (fullManagementListings.get(key)) {
+    } else if (!management && fullManagementListings.get(key)) {
       management = "also";
     }
   }

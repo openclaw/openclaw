@@ -224,7 +224,7 @@ export function createOpenClawDelegateToolsForRun(
       "Setup flows use masked entry, which keeps keys out of model context; if the user already gave a key or token in chat, pass it along and OpenClaw stores it without echoing it. " +
       "For shared MCP OAuth, set connectMcpServer to the server name to return its sign-in link after setup in this same call; only the owner in an untainted direct chat can start it. Sign-in still needs the human's consent. " +
       "Report each requested part separately; unsupported, unperformed, or pending parts are not done. " +
-      "Changes wait for the user to approve unless current Full Access or a standing delegation grant permits them. Approve in the requesting messaging chat (buttons or `/approve`), or in the Control UI or OpenClaw apps for other requests. Returns the final outcome.",
+      "Changes wait for the user to approve unless current Full Access or a standing delegation grant permits application without asking for approval. Approve in the requesting messaging chat (buttons or `/approve`), or in the Control UI or OpenClaw apps for other requests. Returns the final outcome.",
     parameters: OpenClawDelegateSchema,
     outputSchema: OpenClawDelegateOutputSchema,
     execute: async (_toolCallId, args, signal) => {
