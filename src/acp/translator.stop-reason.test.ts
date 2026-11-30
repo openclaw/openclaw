@@ -406,12 +406,21 @@ async function reloadMessages(h: ReturnType<typeof harness>) {
   );
 }
 
-it.each(["ok", "error"] as const)(
-  "delivers the recovered %s outcome before Stop and the next question during a slow ledger write",
-  async (status) => {
+it.each([
+  ["ok", undefined, undefined, ["A1"]],
+  ["error", undefined, undefined, ["A1", "[OpenClaw interruption] run failed"]],
+  [
+    "error",
+    "rpc",
+    "RPC cancelled the run",
+    ["A1", "[OpenClaw interruption] RPC cancelled the run"],
+  ],
+] as const)(
+  "delivers the recovered %s/%s outcome before Stop and the next question during a slow ledger write",
+  async (status, stopReason, error, outcome) => {
     const h = harness({
       send: vi.fn().mockImplementationOnce(throwClose).mockReturnValue({ status: "started" }),
-      wait: () => visibleReply("A1", status),
+      wait: () => ({ ...visibleReply("A1", status), stopReason, error }),
       history: (): unknown => ({
         messages: [{ role: "assistant", content: "A1", __openclaw: { runId: h.runIds[0] } }],
       }),
@@ -432,7 +441,6 @@ it.each(["ok", "error"] as const)(
       const second = await h.active(sessionId, "Q2");
       release.resolve();
       await h.finish(second, { message: { content: [{ type: "text", text: "A2" }] } });
-      const outcome = status === "ok" ? ["A1"] : ["A1", "[OpenClaw interruption] run failed"];
       expect({ beforeFollowUp, replay: await reloadMessages(h) }).toEqual({
         beforeFollowUp: outcome,
         replay: [
@@ -599,6 +607,16 @@ it.each(["offline", "during grace", "still active"] as const)(
       ]);
     }
     expect(wait).toHaveBeenCalledTimes(completion === "offline" ? 1 : 2);
+  },
+);
+
+it.each([null, "saved partial"])(
+  "returns cancelled after a disconnected Stop with history %j",
+  async (text) => {
+    const h = await recoveryHarness({ status: "error", stopReason: "rpc", error: "aborted" }, text);
+    h.reconnect();
+    await expect(h.promptPromise).resolves.toEqual({ stopReason: "cancelled" });
+    expect(h.chunks()).toEqual(text ? [text] : []);
   },
 );
 
