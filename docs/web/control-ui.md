@@ -673,6 +673,10 @@ previews once they load and large file icons for other files; untitled images
 show their picture without a caption. The choice is remembered in this browser
 for every session's Files panel. The project tree keeps its folder structure.
 
+Use **Show in chat** beside an attachment to jump to the message that shared it.
+If a transcript search is filtering the conversation, the jump clears the filter
+so you can read the original message.
+
 The **Review** file menu offers **Edit file** when the file reader confirms editing
 is available. Readable files keep **Open file** and their supported Markdown and
 source views when editing is unavailable; downloads remain available from the preview.
