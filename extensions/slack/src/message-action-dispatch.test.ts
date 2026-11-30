@@ -154,7 +154,9 @@ describe("Slack action adapter", () => {
       { atom: "&", rendered: "&amp;", bytes: 5 },
       { atom: "<", rendered: "&lt;", bytes: 4 },
       { atom: ">", rendered: "&gt;", bytes: 4 },
-    ].flatMap((encoding) => [3_999, 4_000, 4_001].map((size) => ({ ...encoding, size }))),
+    ].flatMap(({ atom, rendered, bytes }) =>
+      [3_999, 4_000, 4_001].map((size) => ({ atom, rendered, bytes, size })),
+    ),
   )(
     "preserves or rejects complete $atom edits at $size rendered bytes",
     async ({ atom, rendered, bytes, size }) => {
