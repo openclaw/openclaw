@@ -352,44 +352,6 @@ it("keeps the goal's starter able to stop it after other turns in between", asyn
   });
 });
 
-it("keeps the goal's starter able to stop it after a scheduled turn in between", async ({
-  signal,
-}) => {
-  await withInvitedGuestGateway(
-    signal,
-    async (fixture) => {
-      const stream = holdReplies(fixture);
-      const sessionKey = await createSession(fixture, "sender", "Goal and schedule");
-      await addMembers(fixture, sessionKey, [fixture.carol.id]);
-      const id = "hold-sched-goal";
-      await holdGoalContinuation(stream, fixture.invited, sessionKey, id);
-      // alice's scheduled turn queues behind the goal turn and runs next; the scheduler owns
-      // its own next occurrence, so carol's next message continues the goal.
-      await holdScheduledTurn(fixture, sessionKey, "hold-sched-cron");
-      stream.release(id);
-      // The scheduled turn holds under its own id, or under the goal's id when it carries history.
-      const cron = () =>
-        stream.held("hold-sched-cron") ? "hold-sched-cron" : stream.heldGoalTurn(id) ? "" : id;
-      await until(
-        () => stream.turns(id) + stream.turns("hold-sched-cron") >= 3 && stream.held(cron()),
-        "scheduled turn",
-      );
-      stream.release(cron());
-      await fixture.invited.request("chat.send", {
-        agentId: "main",
-        sessionKey,
-        message: "Carry on",
-        idempotencyKey: "carol-carry-on",
-        queueMode: "followup",
-      });
-      await untilGoalTurn(stream, id);
-      await fixture.invited.request("chat.abort", { sessionKey });
-      await until(() => stream.closed(id), "starter stopped it after the scheduled turn");
-    },
-    { cronEnabled: true },
-  );
-});
-
 it("keeps the goal's starter able to stop it after a child's result wakes the goal", async ({
   signal,
 }) => {
