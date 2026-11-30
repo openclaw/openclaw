@@ -438,10 +438,11 @@ describe("Memory overview request presentation", () => {
 
   it("deduplicates ordinary reads and retains cards while an explicit embedding test runs", async () => {
     const f = fixture();
-    f.update({ locale: "en" });
+    f.update({ engine: { ...f.context.props.engine, label: "OpenClaw Memory" } });
     expect(f.request).toHaveBeenCalledTimes(1);
     expect(f.request).toHaveBeenLastCalledWith("doctor.memory.status", { agentId: "main" });
     await settle(f, 0, "accepted-engine");
+    expect(f.container.textContent).toContain("OpenClaw Memory · hybrid search");
     const button = findButton(f.container, /^Test$/)!;
     button.click();
     await waitForSolid(() => expect(button.disabled).toBe(true));
