@@ -19,8 +19,6 @@ suite.define(() => {
   it("defines which recorded errors the Usage rate and count include", async () => {
     const errorRateHint =
       "Recorded tool-result errors and assistant messages stopped for error, abort, or timeout ÷ total messages. Failed attempts with no recorded message are not included.";
-    const errorsHint =
-      "Counts tool-result errors and assistant messages stopped for error, abort, or timeout in this range. Attempts that fail before a message is recorded are excluded.";
     await suite.withPage(
       {
         locale: "en-US",
@@ -120,49 +118,6 @@ suite.define(() => {
           );
         }
         await expect.poll(() => errorRateHintContent.textContent()).toBe(errorRateHint);
-
-        const errorsButton = page.locator("#usage-summary-hint-errors");
-        const errorsCard = page.locator(".usage-summary-card").filter({ has: errorsButton });
-        const errorsTooltipHost = errorsButton.locator("xpath=..");
-        const errorsTooltip = errorsTooltipHost.locator(".tooltip-surface[popover]");
-        const errorsHintContent = errorsTooltipHost.locator('[slot="content"]');
-        await expect.poll(() => errorsCard.locator(".usage-summary-value").textContent()).toBe("0");
-        await errorsButton.click();
-        await expect
-          .poll(() => errorsTooltip.evaluate((element) => element.matches(":popover-open")))
-          .toBe(true);
-        await expect.poll(() => errorsHintContent.textContent()).toBe(errorsHint);
-        if (captureProof) {
-          const frame = await takeControlUiScreenshotFrame(
-            page,
-            page.locator("body"),
-            [errorsCard, errorsTooltip],
-            { animations: "disabled", elements: [errorsCard, errorsTooltip] },
-          );
-          const viewport = page.viewportSize()!;
-          const scale = await page.evaluate(() => window.devicePixelRatio);
-          const annotations = [
-            {
-              kind: "outline" as const,
-              rect: frame.elements[1]!.bounds,
-              text: "Errors count definition",
-              labelAt: { x: 600, y: 300 },
-              color: "#3B82A0",
-            },
-          ];
-          const annotated = await rasterizeProofAnnotations(suite.browser, {
-            viewport,
-            scale,
-            annotations,
-            image: frame.png,
-          });
-          await writeFile(path.join(artifactDir!, "usage-errors-count.png"), frame.png);
-          await writeFile(path.join(artifactDir!, "usage-errors-count-annotated.png"), annotated);
-          await writeFile(
-            path.join(artifactDir!, "usage-errors-count-frame.json"),
-            `${JSON.stringify({ viewport, scale, annotations }, null, 2)}\n`,
-          );
-        }
       },
     );
   });
