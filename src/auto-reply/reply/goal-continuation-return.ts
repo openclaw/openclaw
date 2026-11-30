@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import type { CurrentInboundPromptContext } from "../../agents/internal-runtime-context.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
@@ -54,15 +55,49 @@ type GoalSettlement = {
 };
 
 // Weak projection only. The existing Goal queue owner supplies context and decides every enqueue.
-const { goalReturns, goalSettlements, cohortReturns, retainedReturns } = resolveGlobalSingleton(
-  Symbol.for("openclaw.goalContinuationReturns"),
-  () => ({
+const { goalReturns, goalSettlements, cohortReturns, retainedReturns, goalStarters } =
+  resolveGlobalSingleton(Symbol.for("openclaw.goalContinuationReturns"), () => ({
     goalReturns: new AsyncLocalStorage<GoalReturn>(),
     goalSettlements: new AsyncLocalStorage<GoalSettlement>(),
     cohortReturns: new WeakMap<object, GoalReturn>(),
     retainedReturns: new Set<GoalReturn>(),
-  }),
-);
+    // Who started each session's current Goal, by canonical session key: the identity admitted
+    // for the turn that started it. In memory only; a restart forgets it, and on a miss only an
+    // administrator or the session creator can stop that Goal's turns.
+    goalStarters: new Map<
+      string,
+      { sessionId: string; goalId: string; starter: AdmittedRunOperatorAuthority }
+    >(),
+  }));
+
+type GoalIdentity = { sessionKey: string; sessionId: string; goalId: string };
+
+/** Records who started a Goal; a Goal started with no person leaves none. */
+export function recordGoalStarter(
+  goal: GoalIdentity,
+  starter: AdmittedRunOperatorAuthority | undefined,
+): void {
+  if (starter) {
+    goalStarters.set(goal.sessionKey, { ...goal, starter });
+  } else {
+    goalStarters.delete(goal.sessionKey);
+  }
+}
+
+/** The person who started exactly this Goal, if any; every later turn of the Goal carries it. */
+export function readGoalStarter(goal: GoalIdentity): AdmittedRunOperatorAuthority | undefined {
+  const recorded = goalStarters.get(goal.sessionKey);
+  return recorded?.sessionId === goal.sessionId && recorded.goalId === goal.goalId
+    ? recorded.starter
+    : undefined;
+}
+
+/** A completed, cleared or replaced Goal keeps no starter. */
+export function forgetGoalStarter(sessionKey: string, goalId?: string): void {
+  if (!goalId || goalStarters.get(sessionKey)?.goalId === goalId) {
+    goalStarters.delete(sessionKey);
+  }
+}
 
 function closeGoalReturn(owner: GoalReturn): void {
   if (owner.closed) {
@@ -145,11 +180,11 @@ export function bindCreatedGoalContinuation(params: GoalToolContinuation): void 
   if (!owner) {
     return;
   }
-  // This run started the goal: its continuations inherit only this run's starter.
-  const source = owner.params.base.controllerInput?.sourceAdapter;
-  if (source) {
-    source.startsGoal = true;
-  }
+  const { sessionId } = owner.params.expectedSession;
+  recordGoalStarter(
+    { sessionKey: params.sessionKey, sessionId, goalId: params.goalId },
+    owner.params.base.controllerInput?.sourceAdapter?.initiatingPersonalOperator,
+  );
   if (!owner.continuation) {
     owner.continuation = { ...owner.params.expectedSession, goalId: params.goalId };
   }
@@ -157,6 +192,7 @@ export function bindCreatedGoalContinuation(params: GoalToolContinuation): void 
 
 /** Only the committed completion of this return's goal permits its next explicit creation. */
 export function releaseCompletedGoalContinuation(params: GoalToolContinuation): void {
+  forgetGoalStarter(params.sessionKey, params.goalId);
   const owner = activeGoalReturnForTool(params);
   if (owner?.continuation?.goalId === params.goalId) {
     owner.continuation = undefined;
@@ -396,4 +432,5 @@ registerAgentEventLifecycleRotationHandler("goal-continuation-returns", () => {
   for (const owner of retainedReturns) {
     owner.close();
   }
+  goalStarters.clear();
 });

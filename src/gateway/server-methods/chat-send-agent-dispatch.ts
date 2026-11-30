@@ -102,9 +102,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     session;
   let { entry } = session;
   const { p, supportsTaskSuggestions } = request;
-  if (request.goalOperation?.action === "start") {
-    admission.sourceRef.adapter.startsGoal = true;
-  }
   const {
     accountId,
     ctx,

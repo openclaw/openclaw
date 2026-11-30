@@ -17,10 +17,7 @@ import {
   withGoalContinuationSettlement,
 } from "./goal-continuation-return.js";
 import { createGoalContinuationReturn, type enqueueGoalContinuation } from "./goal-continuation.js";
-import { enqueueFollowupRun } from "./queue/enqueue.js";
 import type { FollowupRun } from "./queue/types.js";
-
-// Callers mock ./queue/enqueue.js; queuedStarter reads that mock.
 
 export const identity = {
   sessionId: "goal-session",
@@ -105,14 +102,9 @@ export function fixture() {
 export const person = (profileId: string) =>
   createTestOperatorAuthority({ profileId, scopes: ["operator.write"] });
 export const BASE_SOURCE_KEY = "agent:main:goal-base-turn";
-/** The base turn's own finished source, with the person its ingress recorded as its starter. */
-export function bindBaseSource(
-  f: ReturnType<typeof fixture>,
-  starter: ReturnType<typeof person>,
-  startsGoal = false,
-) {
-  // The producer reads only the finished base turn's adapter. Keeping that source in its own
-  // mailbox leaves the Goal session with no queued turn, as after a real turn ends.
+/** The base turn's own finished source, with the person its ingress admitted. */
+export function bindBaseSource(f: ReturnType<typeof fixture>, starter: ReturnType<typeof person>) {
+  // Its own mailbox leaves the Goal session with no queued turn, as after a real turn ends.
   f.params.base.controllerInput = reserveSessionControllerSource(BASE_SOURCE_KEY, {
     policy: f.params.settings,
     target: captureSessionTarget({
@@ -121,16 +113,8 @@ export function bindBaseSource(
       agentId: "main",
       incarnation: "base-turn-session",
     }),
-    adapter: { initiatingPersonalOperator: starter, ...(startsGoal ? { startsGoal } : {}) },
+    adapter: { initiatingPersonalOperator: starter },
   });
-}
-/** The starter recorded on the one Goal turn the producer queued. */
-export function queuedStarter() {
-  const calls = vi.mocked(enqueueFollowupRun).mock.calls;
-  if (calls.length !== 1) {
-    throw new Error(`expected one queued Goal turn, got ${calls.length}`);
-  }
-  return calls[0]![1].controllerInput?.sourceAdapter?.initiatingPersonalOperator;
 }
 export function retainedGoal(existingChild?: SubagentRunRecord) {
   const f = fixture();

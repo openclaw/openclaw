@@ -1,3 +1,4 @@
+import { forgetGoalStarter } from "../../auto-reply/reply/goal-continuation-return.js";
 import { recordSessionGoalChanged } from "../../sessions/session-state-events.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import type { GatewayRequestContext } from "./types.js";
@@ -7,6 +8,10 @@ export async function publishCommittedSessionGoalChange(
   context: GatewayRequestContext,
   change: Parameters<typeof recordSessionGoalChanged>[0],
 ): Promise<void> {
+  const { goal } = change.entry;
+  if (!goal || goal.status === "complete") {
+    forgetGoalStarter(change.sessionKey);
+  }
   try {
     const goalChanged = recordSessionGoalChanged(change);
     try {

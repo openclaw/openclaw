@@ -1,23 +1,25 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import {
   retireSessionControllerInput,
   sessionControllerMailboxes,
 } from "../../sessions/session-controller.mailbox.js";
-import { bindCreatedGoalContinuation } from "./goal-continuation-return.js";
-import { enqueueGoalContinuation } from "./goal-continuation.js";
+import {
+  bindCreatedGoalContinuation,
+  readGoalStarter,
+  recordGoalStarter,
+  releaseCompletedGoalContinuation,
+} from "./goal-continuation-return.js";
 import {
   BASE_SOURCE_KEY,
   bindBaseSource,
   entry,
-  fixture,
   identity,
   operations,
   person,
-  queuedStarter,
   retainedGoal,
 } from "./goal-continuation.test-support.js";
-import { enqueueFollowupRun } from "./queue/enqueue.js";
 
 // mock-isolation: Child custody is supplied without restoring the process registry.
 vi.mock("../../agents/subagents/registry/subagent-registry.js", () => ({
@@ -27,18 +29,26 @@ vi.mock("../../agents/subagents/registry/subagent-registry.js", () => ({
 vi.mock("../../config/sessions/session-entry-read-runtime.js", () => ({
   readSessionEntryReadOnlyInWorker: vi.fn(),
 }));
-// mock-isolation: Queue insertion is observed here; real draining is covered by server.stop-ownerless-work.
+// mock-isolation: Queue insertion is not under test; real draining is covered by server.stop-ownerless-work.
 vi.mock("./queue/enqueue.js", () => ({
   enqueueFollowupRun: vi.fn(() => true),
 }));
 
+const sessionKey = "agent:main:goal";
+const goal = (goalId: string, sessionId = identity.sessionId) => ({
+  sessionKey,
+  sessionId,
+  goalId,
+});
+
 beforeEach(() => {
-  vi.mocked(enqueueFollowupRun).mockClear();
+  // A restart forgets every Goal's starter; each test starts from that state.
+  rotateAgentEventLifecycleGeneration();
   vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(entry());
 });
 afterEach(async () => {
   for (const mailbox of sessionControllerMailboxes()) {
-    if (mailbox.key === "agent:main:goal" || mailbox.key === BASE_SOURCE_KEY) {
+    if (mailbox.key === sessionKey || mailbox.key === BASE_SOURCE_KEY) {
       const inputs = [...mailbox.entries];
       inputs.forEach(retireSessionControllerInput);
       await Promise.all(inputs.map((input) => input.settlement.promise));
@@ -51,49 +61,54 @@ afterEach(async () => {
   operations.clear();
 });
 
-it.each([
-  { base: "the turn that started the Goal", startsGoal: true, goalId: undefined, carried: true },
-  { base: "an earlier turn of the Goal", startsGoal: false, goalId: "goal-1", carried: true },
-  { base: "a turn of a different Goal", startsGoal: false, goalId: "other-goal", carried: false },
-  { base: "any other turn", startsGoal: false, goalId: undefined, carried: false },
-] as const)("carries the Goal's starter only from $base", async (row) => {
-  const f = fixture();
+it("answers only for the exact Goal its starter started", () => {
   const carol = person("carol");
-  bindBaseSource(f, carol, row.startsGoal);
-  if (row.goalId) {
-    f.params.base.goalContinuation = { ...identity, goalId: row.goalId };
-  }
-  expect(await enqueueGoalContinuation(f.params)).toBe(true);
-  expect(queuedStarter()).toBe(row.carried ? carol : undefined);
+  recordGoalStarter(goal("goal-1"), carol);
+  expect(readGoalStarter(goal("goal-1"))).toBe(carol);
+  expect(readGoalStarter(goal("goal-2"))).toBeUndefined();
+  expect(readGoalStarter(goal("goal-1", "reset-session"))).toBeUndefined();
 });
 
-it.each([false, true])(
-  "applies the same starter rule to a deferred Goal turn (Goal created in the turn: %s)",
-  async (created) => {
-    const f = retainedGoal();
-    const dave = person("dave");
-    // The turn's own authority (a different person here) is never the Goal's starter.
-    f.params.base.operatorAuthority = person("erin");
-    bindBaseSource(f, dave);
-    if (created) {
-      f.params.initialGoalId = undefined;
-      f.params.expectedSession = { ...identity };
-    }
-    f.retain(() => {
-      if (created) {
-        bindCreatedGoalContinuation({
-          runId: f.params.sourceRunId,
-          sessionKey: f.params.sessionKey,
-          agentId: "main",
-          storePath: f.params.storePath,
-          goalId: identity.goalId,
-        });
-      }
+it("replaces the starter when a new Goal starts, with none when no person started it", () => {
+  const alice = person("alice");
+  recordGoalStarter(goal("goal-1"), person("carol"));
+  recordGoalStarter(goal("goal-2"), alice);
+  expect(readGoalStarter(goal("goal-1"))).toBeUndefined();
+  expect(readGoalStarter(goal("goal-2"))).toBe(alice);
+  recordGoalStarter(goal("goal-3"), undefined);
+  expect(readGoalStarter(goal("goal-2"))).toBeUndefined();
+  expect(readGoalStarter(goal("goal-3"))).toBeUndefined();
+});
+
+it("forgets the starter when the Goal completes and when the Gateway restarts", () => {
+  recordGoalStarter(goal("goal-1"), person("carol"));
+  releaseCompletedGoalContinuation({
+    sessionKey,
+    agentId: "main",
+    storePath: "/x",
+    goalId: "goal-1",
+  });
+  expect(readGoalStarter(goal("goal-1"))).toBeUndefined();
+  recordGoalStarter(goal("goal-2"), person("carol"));
+  rotateAgentEventLifecycleGeneration();
+  expect(readGoalStarter(goal("goal-2"))).toBeUndefined();
+});
+
+it("records the person whose turn created the Goal with create_goal", () => {
+  const f = retainedGoal();
+  const dave = person("dave");
+  // The turn's own authority (a different person here) is never the Goal's starter.
+  f.params.base.operatorAuthority = person("erin");
+  bindBaseSource(f, dave);
+  f.params.initialGoalId = undefined;
+  f.retain(() => {
+    bindCreatedGoalContinuation({
+      runId: f.params.sourceRunId,
+      sessionKey: f.params.sessionKey,
+      agentId: "main",
+      storePath: f.params.storePath,
+      goalId: "created-goal",
     });
-    f.operation.complete();
-    expect(f.publish()?.text).toContain("Active goal: Finish the checklist");
-    await f.finish();
-    // dave's turn did not start the Goal unless it created it, so he is not its starter.
-    expect(queuedStarter()).toBe(created ? dave : undefined);
-  },
-);
+  });
+  expect(readGoalStarter(goal("created-goal"))).toBe(dave);
+});

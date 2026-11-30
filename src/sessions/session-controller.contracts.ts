@@ -647,8 +647,6 @@ export type SessionControllerMailbox = {
 export type SessionControllerSourceAdapter = {
   /** Original personal ingress, bound at admission; identity evidence, not an execution grant. */
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
-  /** In-memory mark on the run that started a Goal: its continuations inherit only this starter. */
-  startsGoal?: true;
   readonly scope?: string;
   /** Stop signal and the producer's own data fence; an operator authority carries only Stop. */
   readonly authority?: { assertCurrent?(): void; signal?: AbortSignal };
