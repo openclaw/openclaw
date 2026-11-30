@@ -127,7 +127,9 @@ export async function persistAbortTargetEntry(params: {
         }
         applied = true;
         nextEntry.abortedLastRun = true;
-        (nextEntry as { rateLimitResume?: undefined }).rateLimitResume = undefined;
+        if (nextEntry.rateLimitResume) {
+          nextEntry.rateLimitResume = undefined;
+        }
         applyAbortCutoffToSessionEntry(nextEntry, abortCutoff);
         nextEntry.updatedAt = nextEntry.updatedAt === 0 ? 0 : Date.now();
         return nextEntry;
