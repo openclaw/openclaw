@@ -1,10 +1,10 @@
 import { EventEmitter } from "node:events";
 import type { CopilotClient, SessionEvent } from "@github/copilot-sdk";
 import { expectDefined } from "@openclaw/normalization-core";
-import type { AgentHarnessAttemptResult as AgentHarnessAttemptResultContract } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   agentHarnessAttemptTerminal,
   type AgentHarnessAttemptParamsV2,
+  type AgentHarnessAttemptResult as AgentHarnessAttemptResultContract,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -13,7 +13,7 @@ import {
   createMockPluginRegistry,
   runInHarnessToolAuthorityForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
 import { runCopilotAttempt as runCopilotAttemptImpl } from "./attempt.js";
 import type { CopilotClientPool } from "./runtime.js";
 
