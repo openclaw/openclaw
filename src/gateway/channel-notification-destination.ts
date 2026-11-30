@@ -364,7 +364,6 @@ export function createChannelNotificationDestination(params: {
         ...(message.target.threadId !== undefined ? { threadId: message.target.threadId } : {}),
         payloads: [
           buildNotificationChatPayload({
-            category: intent.category,
             copy: renderNotificationCopy(
               intent,
               message.detailLevel,

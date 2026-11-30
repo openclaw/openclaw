@@ -122,39 +122,35 @@ Open **Settings → Notifications → Chat apps**. Each linked account is listed
 
 ### Message layout
 
-Chat app messages use OpenClaw's channel-neutral [message presentation](/plugins/message-presentation): a bold title, the body, and a link button. The title follows the detail level as described above. The chat bot already shows which agent is writing, so the message doesn't repeat it. The button reads **Answer** for questions, **Review approval** for approvals, and **Open in OpenClaw** otherwise. It only opens the Control UI; approving, denying, or answering never happens in the chat app.
+Chat app messages use OpenClaw's channel-neutral [message presentation](/plugins/message-presentation): a bold title that links into the Control UI, then the body. The title follows the detail level as described above. The chat bot already shows which agent is writing, so the message doesn't repeat it. The title opens the conversation, the question, or the approval. It only opens the Control UI; approving, denying, or answering never happens in the chat app. Without a link, such as when the Gateway has no public address, the title is plain bold text.
 
 Each channel renders the presentation natively where it can. For example, an **Agent finished** message at **Detailed** arrives in Slack as these blocks:
 
 ```json
 [
-  { "type": "header", "text": { "type": "plain_text", "text": "Login fix" } },
+  {
+    "type": "section",
+    "text": {
+      "type": "mrkdwn",
+      "text": "*<https://claw.example/chat/research/login-fix|Login fix>*"
+    }
+  },
   {
     "type": "section",
     "text": {
       "type": "mrkdwn",
       "text": "Fixed the redirect loop and pushed the branch. Nothing is needed from you."
     }
-  },
-  {
-    "type": "actions",
-    "elements": [
-      {
-        "type": "button",
-        "text": { "type": "plain_text", "text": "Open in OpenClaw" },
-        "url": "https://claw.example/chat/research/login-fix"
-      }
-    ]
   }
 ]
 ```
 
-Telegram sends the text with an inline URL button, and Discord uses message components. A channel without rich message support receives the same content as plain text:
+Telegram sends a bold link as the title, and Discord a bold Markdown link in message components. A channel without rich message support receives the same content as plain text:
 
 ```text
 Login fix
 Fixed the redirect loop and pushed the branch. Nothing is needed from you.
-Open in OpenClaw: https://claw.example/chat/research/login-fix
+https://claw.example/chat/research/login-fix
 ```
 
 Messages go only to direct messages with you. OpenClaw never posts a notification to a group, channel, or shared thread, and never falls back to one. A channel that cannot address you directly is skipped. Some channels can only message people who already have a conversation with the bot: a Telegram user must have started the bot, and Matrix or Google Chat need an existing direct message. Those sends fail and are logged once; OpenClaw does not retry them.

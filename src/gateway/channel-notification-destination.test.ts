@@ -216,21 +216,11 @@ describe("channel notification destination", () => {
       skipQueue: true,
       payloads: [
         {
-          text: "Agent finished\nAn agent completed its response.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
+          text: "Agent finished\nAn agent completed its response.\nhttps://claw.example/chat/research/thread%2E1",
           presentation: {
             title: "Agent finished",
-            blocks: [
-              { type: "text", text: "An agent completed its response." },
-              {
-                type: "buttons",
-                buttons: [
-                  {
-                    label: "Open in OpenClaw",
-                    action: { type: "url", url: "https://claw.example/chat/research/thread%2E1" },
-                  },
-                ],
-              },
-            ],
+            titleUrl: "https://claw.example/chat/research/thread%2E1",
+            blocks: [{ type: "text", text: "An agent completed its response." }],
           },
           presentationTextMode: "fallback",
         },
@@ -397,25 +387,15 @@ describe("channel notification destination", () => {
 
       const [byAgent, bySession, generic] = mocks.send.mock.calls.map(([call]) => call.payloads[0]);
       expect(byAgent.text).toBe(
-        "Caius\nFinished its response.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
+        "Caius\nFinished its response.\nhttps://claw.example/chat/research/thread%2E1",
       );
       expect(bySession.presentation).toEqual({
         title: "Fix login",
-        blocks: [
-          { type: "text", text: "Finished its response." },
-          {
-            type: "buttons",
-            buttons: [
-              {
-                label: "Open in OpenClaw",
-                action: { type: "url", url: "https://claw.example/chat/research/thread%2E1" },
-              },
-            ],
-          },
-        ],
+        titleUrl: "https://claw.example/chat/research/thread%2E1",
+        blocks: [{ type: "text", text: "Finished its response." }],
       });
       expect(generic.text).toBe(
-        "Agent finished\nAn agent completed its response.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
+        "Agent finished\nAn agent completed its response.\nhttps://claw.example/chat/research/thread%2E1",
       );
     });
 
@@ -436,9 +416,9 @@ describe("channel notification destination", () => {
       );
       expect(byChannel).toEqual({
         slack:
-          "research\nFixed the login redirect. Nothing is needed from you.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
+          "research\nFixed the login redirect. Nothing is needed from you.\nhttps://claw.example/chat/research/thread%2E1",
         telegram:
-          "Agent finished\nAn agent completed its response.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
+          "Agent finished\nAn agent completed its response.\nhttps://claw.example/chat/research/thread%2E1",
       });
     });
 
@@ -465,7 +445,7 @@ describe("channel notification destination", () => {
 
       expect(readSummary).toHaveBeenCalledTimes(1);
       expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
-        "research\nFinished its response.\nOpen in OpenClaw: https://claw.example/chat/research/thread%2E1",
+        "research\nFinished its response.\nhttps://claw.example/chat/research/thread%2E1",
       );
     });
 
@@ -505,7 +485,7 @@ describe("channel notification destination", () => {
 
       expect(await destination.handleApprovalRequested(record(), "exec")).toBe(true);
       expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
-        "Approval requested\nOpen OpenClaw to review this request.\nReview approval: https://claw.example/approve/approval-1",
+        "Approval requested\nOpen OpenClaw to review this request.\nhttps://claw.example/approve/approval-1",
       );
     });
 
@@ -661,7 +641,7 @@ describe("channel notification destination", () => {
         channel: "slack",
         payloads: [
           {
-            text: "Browser sign-in waiting for approval\nOpenClaw ID needs your approval.\nReview approval: https://claw.example/?openclawId=approve-browser",
+            text: "Browser sign-in waiting for approval\nOpenClaw ID needs your approval.\nhttps://claw.example/?openclawId=approve-browser",
           },
         ],
       });
@@ -684,7 +664,7 @@ describe("channel notification destination", () => {
       await deliver(ownerIntent());
 
       expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
-        "OpenClaw ID\nJosh (josh@example.test) is asking to sign in from Safari on iOS.\nReview approval: https://claw.example/?openclawId=approve-browser",
+        "OpenClaw ID\nJosh (josh@example.test) is asking to sign in from Safari on iOS.\nhttps://claw.example/?openclawId=approve-browser",
       );
     });
 
@@ -716,7 +696,7 @@ describe("channel notification destination", () => {
 
       await deliver(ownerIntent(recoveryUse));
       expect(mocks.send.mock.calls[0]![0].payloads[0].text).toBe(
-        "OpenClaw ID\nJosh used a recovery kit to add Firefox on Linux.\nOpen in OpenClaw: https://claw.example/plugin?plugin=openclaw-id-access&id=access&p.member=member&p.device=iroh%3Apeer",
+        "OpenClaw ID\nJosh used a recovery kit to add Firefox on Linux.\nhttps://claw.example/plugin?plugin=openclaw-id-access&id=access&p.member=member&p.device=iroh%3Apeer",
       );
 
       mocks.send.mockClear();

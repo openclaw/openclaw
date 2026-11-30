@@ -23,7 +23,7 @@ import {
   type TelegramButtonBuildOptions,
   type TelegramDroppedControl,
 } from "./button-types.js";
-import { escapeTelegramHtml } from "./format-html.js";
+import { escapeTelegramHtml, escapeTelegramHtmlAttr } from "./format-html.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
 
 const TELEGRAM_CONTROL_ONLY_FALLBACK = "Choose an option.";
@@ -37,6 +37,7 @@ const TELEGRAM_PRESENTATION_CAPABILITIES = {
   // Native table blocks require the account's Bot API 10.3 rich-message path;
   // per-account capability resolution flips this on when richMessages is enabled.
   tables: false,
+  titleLinks: true,
   limits: {
     actions: {
       maxActions: 100,
@@ -252,10 +253,23 @@ export function canonicalizeTelegramPresentationPayload(
   );
   const buttons = existingButtons ?? presentationButtons;
 
-  const fallbackPresentation = { ...presentation, blocks: fallbackBlocks };
-  const fallbackText = richTables
-    ? renderTelegramRichFallbackText(fallbackPresentation)
-    : renderMessagePresentationFallbackText({ presentation: fallbackPresentation });
+  // A linked title is a bold HTML link, which Telegram's text rendering keeps as authored.
+  const { title, titleUrl, ...untitled } = presentation;
+  const linkedTitle =
+    title && titleUrl
+      ? `<b><a href="${escapeTelegramHtmlAttr(titleUrl)}">${escapeTelegramHtml(title)}</a></b>`
+      : undefined;
+  const fallbackPresentation = linkedTitle
+    ? { ...untitled, blocks: fallbackBlocks }
+    : { ...presentation, blocks: fallbackBlocks };
+  const fallbackText = [
+    linkedTitle,
+    richTables
+      ? renderTelegramRichFallbackText(fallbackPresentation)
+      : renderMessagePresentationFallbackText({ presentation: fallbackPresentation }),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const currentText =
     resolveLegacyInteractiveTextFallback({ text: payload.text, interactive })?.trim() ?? "";
   const textIsFallback = payload.presentationTextMode === "fallback";
