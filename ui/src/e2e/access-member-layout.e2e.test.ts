@@ -253,6 +253,8 @@ suite.define(() => {
         const node = page.locator('[aria-labelledby="ocid-nodes"] .ocid-access__row').first();
         for (const width of [390, 820, 1400]) {
           await page.setViewportSize({ width, height: width === 390 ? 480 : 844 });
+          // Resize events update the shell's navigation layout before the next animation frame.
+          await page.evaluate(() => new Promise(requestAnimationFrame));
           await expectContained(surface);
           await node.getByRole("button", { name: "Remove node", exact: true }).click();
           const nodeConfirm = node.getByRole("button", {
