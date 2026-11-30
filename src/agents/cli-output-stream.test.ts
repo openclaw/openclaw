@@ -76,15 +76,18 @@ function expectOutput(
 }
 it("keeps parent context usage when a Claude subagent emits later counters", () => {
   const parser = createParser();
-  const message = { role: "assistant", model: "claude-sonnet-4-6", content: [] };
+  const assistantMessage = { role: "assistant", model: "claude-sonnet-4-6", content: [] };
   finishFrames(
     parser,
     init("parent-session"),
-    { type: "assistant", message: { ...message, usage: { input_tokens: 100, output_tokens: 20 } } },
+    {
+      type: "assistant",
+      message: { ...assistantMessage, usage: { input_tokens: 100, output_tokens: 20 } },
+    },
     {
       type: "assistant",
       parent_tool_use_id: "task-1",
-      message: { ...message, usage: { input_tokens: 900, output_tokens: 80 } },
+      message: { ...assistantMessage, usage: { input_tokens: 900, output_tokens: 80 } },
     },
     result("Finished", { usage: { input_tokens: 1000, output_tokens: 100 } }),
   );
