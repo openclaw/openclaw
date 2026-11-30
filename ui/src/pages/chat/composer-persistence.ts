@@ -30,7 +30,7 @@ import {
   DurableChatComposerPersistence,
   durableComposerScopeIdentity,
 } from "./durable-composer-persistence.ts";
-import { chatDraftForPersistence } from "./input-history.ts";
+import { chatDraftForPersistence, resetChatInputHistoryNavigation } from "./input-history.ts";
 
 const CHAT_COMPOSER_DRAFT_PERSIST_DELAY_MS = 200;
 
@@ -49,6 +49,7 @@ function restoreChatComposerState(
     (!options.preserveCurrent ||
       (!state.chatMessage && !state.chatGoalDraftMode && !state.chatReplyTarget))
   ) {
+    resetChatInputHistoryNavigation(state);
     state.chatMessage = snapshot.draft;
     state.chatMentions = snapshot.mentions;
     state.chatGoalDraftMode = snapshot.goalMode ?? null;
@@ -489,6 +490,7 @@ export class ChatComposerPersistence {
         previousOwner.recoveryScope !== scope.recoveryScope)
     ) {
       releaseChatAttachmentPayloads(state.chatAttachments);
+      resetChatInputHistoryNavigation(state);
       state.chatMessage = "";
       state.chatMentions = [];
       state.chatGoalDraftMode = null;
@@ -565,6 +567,7 @@ export class ChatComposerPersistence {
         const displaced = state.chatAttachments ?? [];
         const newerCaption = !forceOwnerRestore && draft.revision < this.#latestDraftRevision;
         if (!newerCaption) {
+          resetChatInputHistoryNavigation(state);
           state.chatMessage = normalizeChatComposerDraft(draft.text);
           state.chatMentions = draft.mentions;
           state.chatGoalDraftMode = draft.goalMode ?? null;

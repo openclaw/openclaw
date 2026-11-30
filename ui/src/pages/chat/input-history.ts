@@ -80,7 +80,7 @@ export function recordNonTranscriptInputHistory(state: ChatInputHistoryState, te
   ].slice(0, CHAT_INPUT_HISTORY_LIMIT);
 }
 
-export function resetChatInputHistoryNavigation(state: ChatInputHistoryState) {
+export function resetChatInputHistoryNavigation(state: Partial<ChatRecallNavigation>) {
   state.chatInputHistorySessionKey = null;
   state.chatInputHistoryItems = null;
   state.chatInputHistoryIndex = -1;
