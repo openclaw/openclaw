@@ -197,11 +197,6 @@ extension NodeAppModel {
 final class RootSidebarModel {
     static let sessionLimit = 200
 
-    struct TokenUsageSummary: Equatable {
-        let total: Int?
-        let isPartial: Bool
-    }
-
     private(set) var sessions: [OpenClawChatSessionEntry] = [] {
         didSet {
             self.resolvedSessionKeys = [:]
@@ -236,7 +231,6 @@ final class RootSidebarModel {
     }
 
     private(set) var now: Date = .now
-    private(set) var usage: CostUsageSummaryLite?
     private(set) var cronJobs: [CronJob] = []
     private(set) var isRefreshing = false
     private(set) var sessionErrorText: String?
@@ -367,7 +361,7 @@ final class RootSidebarModel {
 
         async let pins: Void = appModel.refreshPersonalSidebarPins()
         async let roster = self.loadRoster(appModel: appModel)
-        async let dashboard = self.loadDashboard(appModel: appModel)
+        async let cronJobs = self.loadCronJobs(appModel: appModel)
         let loadedRoster = await roster
         guard !Task.isCancelled else { return }
         if rosterGeneration == self.rosterGeneration {
@@ -388,13 +382,10 @@ final class RootSidebarModel {
         guard !Task.isCancelled, appModel.operatorAuthorityGeneration == authority else { return }
         self.loadedDrawerPinsAuthority = authority
 
-        let loadedDashboard = await dashboard
+        let loadedCronJobs = await cronJobs
         guard !Task.isCancelled else { return }
-        if let usage = loadedDashboard.usage {
-            self.usage = usage
-        }
-        if let cronJobs = loadedDashboard.cronJobs {
-            self.cronJobs = cronJobs
+        if let loadedCronJobs {
+            self.cronJobs = loadedCronJobs
         }
     }
 
@@ -623,17 +614,6 @@ final class RootSidebarModel {
         }
     }
 
-    static func tokenUsageSummary(
-        for sessions: [OpenClawChatSessionEntry],
-        rosterIsComplete: Bool = true) -> TokenUsageSummary
-    {
-        let knownTotals = sessions.compactMap(\.totalTokens)
-        return TokenUsageSummary(
-            total: knownTotals.isEmpty ? nil : knownTotals.reduce(0, +),
-            isPartial: !rosterIsComplete || knownTotals.count < sessions.count ||
-                sessions.contains { $0.totalTokensFresh == false })
-    }
-
     func applyRoster(_ roster: ChatSessionRosterSnapshot, activeAgentID: String? = nil) {
         var sessions = roster.sessions
         for change in self.sessionChangesDuringLoad.values {
@@ -681,60 +661,28 @@ final class RootSidebarModel {
         }
     }
 
-    private func loadDashboard(appModel: NodeAppModel) async -> DashboardSnapshot {
-        guard appModel.isOperatorGatewayConnected else {
-            return DashboardSnapshot(usage: nil, cronJobs: nil)
-        }
-        async let usage = self.request(
-            CostUsageSummaryLite.self,
-            appModel: appModel,
-            method: "usage.cost",
-            paramsJSON: CostUsageRequest.monthParamsJSON())
-        async let cronJobs = self.loadCronJobs(appModel: appModel)
-        let loadedUsage = await usage
-        let loadedCronJobs = await cronJobs
-        return DashboardSnapshot(usage: loadedUsage, cronJobs: loadedCronJobs)
-    }
-
     private func loadCronJobs(appModel: NodeAppModel) async -> [CronJob]? {
+        guard appModel.isOperatorGatewayConnected else { return nil }
         let snapshot = await CronJobsListLite.collect(maximumPageCount: 5, maximumJobCount: 1000) { offset in
             let paramsJSON = "{\"includeDisabled\":true,\"limit\":200,\"offset\":\(offset)," +
                 "\"sortBy\":\"name\",\"sortDir\":\"asc\"}"
-            return await self.request(
-                CronJobsListLite.self,
-                appModel: appModel,
-                method: "cron.list",
-                paramsJSON: paramsJSON)
+            do {
+                let data = try await appModel.operatorSession.request(
+                    method: "cron.list",
+                    paramsJSON: paramsJSON,
+                    timeoutSeconds: 12)
+                return try await GatewayPayloadDecoding.decode(CronJobsListLite.self, from: data)
+            } catch {
+                return nil
+            }
         }
         return snapshot?.jobs
-    }
-
-    private func request<T: Decodable & Sendable>(
-        _ type: T.Type,
-        appModel: NodeAppModel,
-        method: String,
-        paramsJSON: String) async -> T?
-    {
-        do {
-            let data = try await appModel.operatorSession.request(
-                method: method,
-                paramsJSON: paramsJSON,
-                timeoutSeconds: 12)
-            return try await GatewayPayloadDecoding.decode(type, from: data)
-        } catch {
-            return nil
-        }
     }
 
     static func isFailedCronJob(_ job: CronJob) -> Bool {
         let status = (job.lastrunstatus?.value as? String)?.lowercased()
         // This failure vocabulary mirrors the web sidebar-attention contract in ui/src/components/sidebar-attention.ts.
         return job.enabled && ["error", "failed", "timeout", "timed_out"].contains(status)
-    }
-
-    private struct DashboardSnapshot {
-        let usage: CostUsageSummaryLite?
-        let cronJobs: [CronJob]?
     }
 
     private enum RosterLoadResult {
