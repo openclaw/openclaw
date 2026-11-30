@@ -21,6 +21,8 @@ type WorkboardRuntime = {
   listeners?: Set<() => void>;
   state?: WorkboardUiState;
   cardsRevision?: WorkboardChange | null;
+  /** Optional exact card presented in addition to the paged window. */
+  outsideWindowCardId?: string;
   loadPromise?: Promise<boolean>;
   loadClient?: GatewayBrowserClient;
   loadError?: string;
