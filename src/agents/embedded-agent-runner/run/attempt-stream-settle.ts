@@ -646,6 +646,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
         preparedExtraParams: effectiveExtraParams,
         transportConfig: attempt.transportConfig,
         modelCallUrgency: resolveModelCallUrgency(attempt),
+        fallbackActive: attempt.fallbackActive,
         auth,
         nativeWebSearchPolicyContext,
       },

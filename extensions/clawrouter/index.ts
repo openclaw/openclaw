@@ -214,7 +214,7 @@ function wrapClawRouterProviderStream(ctx: ProviderWrapStreamFnContext): StreamF
     if (dispatchKey) {
       headers.Authorization = `Bearer ${dispatchKey}`;
     }
-    const tiers = resolveClawRouterServiceTiers(model);
+    const tiers = resolveClawRouterServiceTiers(model, ctx.fallbackActive ? "permitted" : "direct");
     const preference = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
     // Reuse the native tier/Auto precedence only for catalog-qualified routes.
     const stream = tiers
@@ -246,6 +246,14 @@ function wrapClawRouterProviderStream(ctx: ProviderWrapStreamFnContext): StreamF
               const fast = normalizeFastMode(
                 typeof preference === "function" ? preference() : preference,
               );
+              if (ctx.fallbackActive && fast === "ultrafast" && !tiers.includes("ultrafast")) {
+                if (tiers.includes("priority")) {
+                  return true;
+                }
+                if (tiers.includes("default")) {
+                  return false;
+                }
+              }
               return fast === true && !tiers.includes("priority") ? undefined : fast;
             },
           },
