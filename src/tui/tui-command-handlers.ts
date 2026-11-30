@@ -462,7 +462,8 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       await (args ? set(args) : open());
     };
 
-  type CommandHandler = (args: string, raw: string) => void | Promise<void>;
+  type ForwardCommand = () => Promise<void>;
+  type CommandHandler = (args: string, send: ForwardCommand, raw: string) => void | Promise<void>;
   const commandHandlers = {
     help: () => {
       chatLog.addSystem(
@@ -549,7 +550,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     },
     agent: selectionCommand(openAgentSelector, setAgent),
     agents: openAgentSelector,
-    context: async (args, raw) => {
+    context: async (args, sendCommand) => {
       if (opts.local) {
         addUnsupportedLocalCommand("context");
       } else if (!args) {
@@ -562,10 +563,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
         const selector = createSearchableSelectList(items, 9);
         openSelector(selector, (value) => sendMessage(`/context ${value}`), request);
       } else {
-        await sendMessage(raw);
+        await sendCommand();
       }
     },
-    goal: async (_args, raw) => {
+    goal: async (_args, sendCommand, raw) => {
       if (opts.local === true && client.runGoalCommand) {
         if (!admitSessionAction()) {
           return;
@@ -588,18 +589,13 @@ export function createCommandHandlers(context: CommandHandlerContext) {
           reportCurrentSessionError(isCurrent, "goal failed", err);
         }
       } else {
-        await sendMessage(raw);
+        await sendCommand();
       }
     },
-    btw: async (args, raw) => {
-      if (args) {
-        await sendMessage(raw);
-      } else {
-        chatLog.addSystem("Usage: /btw <side question>");
-      }
-    },
-    queue: async (_args, raw) => await sendMessage(raw),
-    followup: async (_args, raw) => await sendMessage(raw),
+    btw: (args, sendCommand) =>
+      args ? sendCommand() : chatLog.addSystem("Usage: /btw <side question>"),
+    queue: (_args, sendCommand) => sendCommand(),
+    followup: (_args, sendCommand) => sendCommand(),
     openclaw: (args) => {
       chatLog.addSystem(
         args ? `returning to OpenClaw with request: ${args}` : "returning to OpenClaw",
@@ -611,9 +607,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     },
     session: selectionCommand(openSessionSelector, setSession),
     sessions: openSessionSelector,
-    model: async (args, raw) => {
+    model: async (args, sendCommand) => {
       if (shouldForwardModelCommandToServer(args)) {
-        await sendMessage(raw);
+        await sendCommand();
       } else if (!args) {
         openModelSelector();
       } else {
@@ -684,11 +680,10 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       "reasoningLevel",
       formatTuiLevelCommandUsage("reasoning"),
     ),
-    usage: async (args, raw) => {
+    usage: async (args, sendCommand) => {
       if (args.toLowerCase() === "cost") {
         if (!opts.local) {
-          await sendMessage(raw);
-          return;
+          return sendCommand();
         }
         if (!client.runUsageCostCommand) {
           addUnsupportedLocalCommand("usage cost");
@@ -744,13 +739,13 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       normalizeGroupActivation,
     ),
     new: () => changeSession("new"),
-    reset: async (args, raw) => {
+    reset: async (args, sendCommand) => {
       if (!parseSoftResetCommand(`/reset ${args}`).matched) {
         await changeSession("reset");
       } else if (opts.local) {
         addUnsupportedLocalCommand("reset soft");
       } else {
-        await sendMessage(raw);
+        await sendCommand();
       }
     },
     abort: async () => {
@@ -787,25 +782,25 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       tui.requestRender();
       return;
     }
+    const sendCommand = () => sendMessage(raw, opts.timeoutMs, onBlockedChat);
     if (descriptor?.handler) {
-      await commandHandlers[descriptor.name as TuiCommandHandlerName](args, raw);
+      await commandHandlers[descriptor.name as TuiCommandHandlerName](args, sendCommand, raw);
     } else if (opts.local && resolveTextCommand(raw) !== null) {
       addUnsupportedLocalCommand(name);
     } else {
-      const admission = resolveMessageAdmission(raw);
-      if (admission.status === "blocked") {
-        onBlockedChat?.();
-        reportBlockedMessageSubmit(admission);
-        return;
-      }
-      await sendMessage(raw);
+      await sendCommand();
     }
     tui.requestRender();
   };
 
-  const sendMessage = async (text: string, timeoutMs = opts.timeoutMs) => {
+  const sendMessage = async (
+    text: string,
+    timeoutMs = opts.timeoutMs,
+    onBlockedChat?: () => void,
+  ) => {
     const admission = resolveMessageAdmission(text);
     if (admission.status === "blocked") {
+      onBlockedChat?.();
       reportBlockedMessageSubmit(admission);
       return;
     }
