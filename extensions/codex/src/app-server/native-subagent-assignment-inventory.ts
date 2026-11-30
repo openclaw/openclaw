@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentHarnessCompletionCustody } from "openclaw/plugin-sdk/agent-harness-completion";
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { defineCodexBuildState } from "../build-state.js";
 import {
   codexNativeSubagentRunId,
   readCodexNativeSubagentRunId,
@@ -32,7 +33,10 @@ type DetachedRead = {
 };
 
 // Only the read can be cancelled across monitors. Each keeps its own completion authority.
-const detachedReads = new Map<AbortController, DetachedRead>();
+const detachedReads = defineCodexBuildState(
+  "openclaw.codexNativeSubagentDetachedReads",
+  () => new Map<AbortController, DetachedRead>(),
+)();
 
 export function watchDetachedSubmission(
   state: ParentState,

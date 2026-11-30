@@ -3,6 +3,7 @@ import path from "node:path";
 import type { AgentHarnessCompletionCustody } from "openclaw/plugin-sdk/agent-harness-completion";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
+import * as inventory from "./native-subagent-assignment-inventory.js";
 import {
   agentMessage,
   collabItem,
@@ -337,7 +338,20 @@ export function registerNativeSubagentDisconnectCases({
             if (scenario === "still running") {
               vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
             }
-            client.close();
+            if (scenario === "registered while running") {
+              // Register through a second plugin copy while the roster and replacement keep theirs.
+              const other = await vi.importActual<typeof inventory>(
+                "./native-subagent-assignment-inventory.ts?detached",
+              );
+              expect(other.watchDetachedSubmission).not.toBe(inventory.watchDetachedSubmission);
+              using watch = vi
+                .spyOn(inventory, "watchDetachedSubmission")
+                .mockImplementation(other.watchDetachedSubmission);
+              client.close();
+              expect(watch).toHaveBeenCalledOnce();
+            } else {
+              client.close();
+            }
             if (activeOverlap) {
               // Observe the old reply even if a broken watcher never starts the fresh read.
               await (activeReadChecked
@@ -411,6 +425,7 @@ export function registerNativeSubagentDisconnectCases({
                 await statusChanged(childThreadId);
                 allowFinal.resolve();
                 await monitor.dispose();
+                expect(closePeer).toHaveBeenCalledOnce();
                 await attempts.settle();
                 expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
                 await expectSaved([assignment], [stopReceipt]);
