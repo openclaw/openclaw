@@ -153,7 +153,6 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
   const replyReference = {
     peek: () => (adoptedThreadId ? undefined : sourceReplyReference.peek()),
     use: () => (adoptedThreadId ? undefined : sourceReplyReference.use()),
-    markSent: () => sourceReplyReference.markSent(),
   };
   const {
     replyPipeline,
@@ -438,6 +437,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       };
     }
     const isFinal = info.kind === "final";
+    const isCompactionNotice = payload.isCompactionNotice;
     if (payload.isReasoning) {
       const raw = (payload.text ?? "").trim();
       const body = raw.startsWith("Reasoning:\n") ? raw.slice("Reasoning:\n".length).trim() : raw;
@@ -465,7 +465,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
         kind: "block",
       });
       if (result.visibleReplySent) {
-        replyReference.markSent();
+        sourceReplyReference.markSent();
       }
       return result;
     }
@@ -499,8 +499,8 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       logSkippedDelivery("internal-only payload");
       return { visibleReplySent: false };
     }
-    if (await draftPreview.adoptProgressDraft(deliverablePayload, info)) {
-      replyReference.markSent();
+    if (!isCompactionNotice && (await draftPreview.adoptProgressDraft(deliverablePayload, info))) {
+      sourceReplyReference.markSent();
       return { visibleReplySent: true };
     }
     if (isFinal && !replyLifecycleStarted && !isRoomEvent && configuredTypingMode !== "never") {
@@ -514,7 +514,7 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
       draftPreview.isProgressMode &&
       info.kind === "block" &&
       !deliverablePayload.isCommentary &&
-      !deliverablePayload.isCompactionNotice &&
+      !isCompactionNotice &&
       !resolveSendableOutboundReplyParts(deliverablePayload).hasMedia &&
       !deliverablePayload.isError
     ) {
@@ -551,13 +551,13 @@ export async function processDiscordMessage(ctx: DiscordMessagePreflightContext)
           ...deliveryOptions,
           replies: [finalPayload],
           target: deliverTarget,
-          replyToId: replyReference.use(),
+          replyToId: isCompactionNotice ? replyReference.peek() : replyReference.use(),
           allowedMentions,
           kind: info.kind,
         });
         return deliveryResult;
       },
-      onNormalDelivered: () => replyReference.markSent(),
+      onNormalDelivered: isCompactionNotice ? undefined : () => sourceReplyReference.markSent(),
     });
     return deliveryResult;
   };

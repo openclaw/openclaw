@@ -117,12 +117,22 @@ describe("processDiscordMessage draft streaming final delivery", () => {
       }
       await sendFinal(params, { text: "final answer" });
     });
-    await runDraft({ discordConfig: { streaming: { mode: "progress" } } });
+    await runDraft({
+      discordConfig: { streaming: { mode: "progress" } },
+      replyToMode: "batched",
+      sourceMessageIds: ["1000", "1001"],
+    });
 
     expect(createDiscordDraftStream).toHaveBeenCalledOnce();
     expect(deliverDiscordReply.mock.calls.map(([delivery]) => delivery)).toEqual([
-      ...notices.map((notice) => expect.objectContaining({ kind: "block", replies: [notice] })),
-      expect.objectContaining({ kind: "final", replies: [{ text: "final answer" }] }),
+      ...notices.map((notice) =>
+        expect.objectContaining({ kind: "block", replies: [notice], replyToId: "1001" }),
+      ),
+      expect.objectContaining({
+        kind: "final",
+        replies: [{ text: "final answer" }],
+        replyToId: "1001",
+      }),
     ]);
   });
 
