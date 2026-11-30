@@ -3,7 +3,11 @@ import type {
   ResponseCreateParamsStreaming,
   ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
-import { codeModeToolSurfaceObserver, type BaseOpenAIStreamOptions } from "../provider-options.js";
+import {
+  codeModeToolSurfaceObserver,
+  providerToolResultObserver,
+  type BaseOpenAIStreamOptions,
+} from "../provider-options.js";
 import { prepareModelRequestBody } from "../transports/model-request-body.js";
 import {
   buildOpenAIResponsesReasoningReplayMetadata,
@@ -178,10 +182,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
   model: Model<TApi>;
   output: AssistantMessage;
   context?: Pick<Context, "tools">;
-  options?: Pick<
-    StreamOptions,
-    "signal" | "timeoutMs" | "onPayload" | "onResponse" | "onProviderToolResult" | "sessionId"
-  > &
+  options?: Pick<StreamOptions, "signal" | "timeoutMs" | "onPayload" | "onResponse" | "sessionId"> &
     Pick<
       BaseOpenAIStreamOptions,
       | "authProfileId"
@@ -291,7 +292,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     await processResponsesStream(hookedOpenAIStream, output, stream, model, {
       ...processStreamOptions,
       getResponseHeaders: () => responseHeaders,
-      onProviderToolResult: options?.onProviderToolResult,
+      onProviderToolResult: providerToolResultObserver.get(options),
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,
       resolveServiceTier: (responseTier, originalTier) =>
         responseTier ??

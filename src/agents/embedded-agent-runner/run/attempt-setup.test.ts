@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import type { SimpleStreamOptions } from "@openclaw/llm-core";
+import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { startChatSendDiagnostics } from "../../../gateway/server-methods/chat-send-diagnostics.js";
@@ -169,7 +169,6 @@ describe("prepareEmbeddedAttemptSetup", () => {
     outcomes?: Pick<EmbeddedRunAttemptParams, "allocateToolOutcomeOrdinal" | "onToolOutcome">,
   ) {
     const agent: {
-      onProviderToolResult?: SimpleStreamOptions["onProviderToolResult"];
       transformContext?: (messages: unknown[], signal?: AbortSignal) => Promise<unknown[]>;
     } = {};
     const settingsManager = { getBlockImages: () => false };
@@ -213,7 +212,10 @@ describe("prepareEmbeddedAttemptSetup", () => {
     });
     try {
       for (let i = 0; i < 2; i++) {
-        agent.onProviderToolResult?.({ toolName: "web_search", resultContentSource: "network" });
+        providerToolResultObserver.get(agent)?.({
+          toolName: "web_search",
+          resultContentSource: "network",
+        });
       }
       const ordinal = summaries.allocateOrdinal();
       summaries.observe({

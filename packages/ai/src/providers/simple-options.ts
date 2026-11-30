@@ -1,4 +1,4 @@
-import { reasoningTagTextPolicy } from "../provider-options.js";
+import { providerToolResultObserver, reasoningTagTextPolicy } from "../provider-options.js";
 import {
   PROVIDER_CONTEXT_HANDOFF,
   PROVIDER_DEFERRED_TOOL_NAMES,
@@ -46,13 +46,13 @@ export function buildBaseOptions(
     onPayload: options?.onPayload,
     onResponse: options?.onResponse,
     onProviderWait: options?.onProviderWait,
-    onProviderToolResult: options?.onProviderToolResult,
     timeoutMs: options?.timeoutMs,
     firstEventTimeoutMs: firstEventOptions?.firstEventTimeoutMs,
     onFirstEventTimeout: firstEventOptions?.onFirstEventTimeout,
     maxRetryDelayMs: options?.maxRetryDelayMs,
     metadata: options?.metadata,
   };
+  providerToolResultObserver.copy(options, baseOptions);
   reasoningTagTextPolicy.copy(options, baseOptions);
   responsesServiceTierObserver.copy(options, baseOptions);
   modelRequestBodyState(baseOptions, options);

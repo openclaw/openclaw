@@ -1,3 +1,4 @@
+import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentLoopConfig, AgentMessage, ToolResultContentSource } from "./types.js";
@@ -61,13 +62,11 @@ export function createLoopTurnTaint(messages: readonly AgentMessage[]) {
     },
     markAssistant: (message: AssistantMessage) => withAssistantTurnTaint(message, tainted),
     streamConfig(config: AgentLoopConfig): AgentLoopConfig {
-      return {
-        ...config,
-        onProviderToolResult(result) {
-          tainted = true;
-          config.onProviderToolResult?.(result);
-        },
-      };
+      const observe = providerToolResultObserver.get(config);
+      return providerToolResultObserver.set({ ...config }, (result) => {
+        tainted = true;
+        observe?.(result);
+      });
     },
   };
 }

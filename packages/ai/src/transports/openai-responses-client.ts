@@ -3,7 +3,7 @@ import type { AssistantMessage, Model, ModelRequestHeaders, StreamFn } from "@op
 import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
-import { codeModeToolSurfaceObserver } from "../provider-options.js";
+import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
 import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
@@ -550,7 +550,7 @@ function createResponsesTransportExecutor(config: {
               }),
               asyncToolExecution: asyncTools,
               getResponseHeaders: () => responseHeaders,
-              onProviderToolResult: options?.onProviderToolResult,
+              onProviderToolResult: providerToolResultObserver.get(options),
               ...responseModelTracker.terminalOptions,
             },
           );

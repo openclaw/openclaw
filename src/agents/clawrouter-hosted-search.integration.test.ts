@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import type { OpenAIResponsesOptions } from "@openclaw/ai/internal/openai";
+import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
 import { expectDefined } from "@openclaw/normalization-core";
 import MarkdownIt from "markdown-it";
 import { Type } from "typebox";
@@ -658,10 +659,11 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
       expect(prepared.assembled.map((tool) => tool.name)).toEqual(["read"]);
       const allowed = new Set<string>();
       const onProviderToolResult = vi.fn();
-      const { result, events } = await call(prepared, {
-        openclawCodeModeAllowedHostedToolTypes: allowed,
+      const options = providerToolResultObserver.set(
+        { openclawCodeModeAllowedHostedToolTypes: allowed },
         onProviderToolResult,
-      });
+      );
+      const { result, events } = await call(prepared, options);
       expect(onProviderToolResult).toHaveBeenCalledExactlyOnceWith({
         toolName: "web_search",
         resultContentSource: "network",
@@ -896,7 +898,7 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
       const workspaceDir = path.join(state.workspaceDir, failure);
       await fs.mkdir(workspaceDir);
       const turn = createAgentTurnTaintState();
-      const { result } = await call(undefined, { onProviderToolResult: turn.observe });
+      const { result } = await call(undefined, providerToolResultObserver.set({}, turn.observe));
       expect(result.stopReason).toBe("error");
       expect(result.errorMessage).toContain(error);
       const codingTools = createOpenClawCodingTools({
@@ -935,10 +937,10 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
       const turn = createAgentTurnTaintState();
       const before = requests.length;
       const request = { ...prepared, assembled: [] };
-      const options = {
-        headers: { "OpenAI-Organization": failure },
-        onProviderToolResult: turn.observe,
-      };
+      const options = providerToolResultObserver.set(
+        { headers: { "OpenAI-Organization": failure } },
+        turn.observe,
+      );
       const { result } = await call(request, options);
       expect(requests).toHaveLength(before + 1);
       expect(requests.at(-1)?.body.tools ?? []).toEqual(withSearch ? [{ type: "web_search" }] : []);

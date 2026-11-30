@@ -137,8 +137,6 @@ export interface StreamOptions {
    * its body stream is consumed.
    */
   onResponse?: (response: ProviderResponse, model: Model) => void | Promise<void>;
-  /** Host-observed content from tools executed by the provider, not by the agent. */
-  onProviderToolResult?: (result: { toolName: string; resultContentSource: "network" }) => void;
   /** Local-provider wait observation. Slot waits require request-correlated backend evidence. */
   onProviderWait?: (reason: "response" | "slot" | null) => void;
   /**
