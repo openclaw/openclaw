@@ -321,7 +321,9 @@ keep these invariants. Implementation details and rationale are
   run normal plugin maintenance only after core readiness and trial settlement.
   Plugin work uses its existing lifecycle and capability consent, reports its own
   warnings, and must not delay or rewrite core success, send a second notice,
-  or trigger core rollback. Owners: `src/update/gateway-trial.ts`,
+  or trigger core rollback. Reload receipts hash the same JSON form as the
+  installed-index writer; a record changed by another operation is still refused.
+  Owners: `src/update/gateway-trial.ts`,
   `src/gateway/stale-install.ts`, `src/update/plugins.test.ts`.
 - **Updates always work.** Treat operator state as input, record recoverable
   failures as warnings, and refuse destructive work only for a named data risk
