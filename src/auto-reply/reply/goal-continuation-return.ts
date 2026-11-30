@@ -68,10 +68,10 @@ const { goalReturns, goalSettlements, cohortReturns, retainedReturns, goalStarte
     cohortReturns: new WeakMap<object, GoalReturn>(),
     retainedReturns: new Set<GoalReturn>(),
     // Who started each Goal, by canonical session key and Goal id: the identity admitted for the
-    // turn that started it. Goal ids are fresh per Goal, so a reset or new Goal never matches an
-    // older one, and a successor created in the same turn leaves the running Goal's starter. In
-    // memory only; a restart forgets it, and on a miss only an administrator or the session
-    // creator can stop that Goal's turns.
+    // turn that started it. A successor created in the same turn leaves the running Goal's starter.
+    // Entries live until the Gateway restarts. That is safe: there is one per Goal started in this
+    // Gateway's lifetime, and Goal ids are fresh UUIDs, so an entry can never match a later Goal.
+    // On a miss only an administrator or the session creator can stop that Goal's turns.
     goalStarters: new Map<string, AdmittedRunOperatorAuthority>(),
   }));
 
