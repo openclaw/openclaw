@@ -22,6 +22,7 @@ import {
   type captureChatComposerOwner,
 } from "./composer-persistence-state.ts";
 import { connectCreatedComposerQueue } from "./creation-composer-recovery.ts";
+import { activeChatInputRecall } from "./input-history.ts";
 import { publishQueuedMessageEdit } from "./queued-message-edit.ts";
 import type { ChatSplitLayout } from "./split-layout-types.ts";
 import { visiblePanesOf } from "./split-layout.ts";
@@ -258,7 +259,8 @@ export class ChatPaneComposerHandoff {
       [attachments, ...Object.values(fallbacks).map((fallback) => fallback.attachments)],
     );
     targetState.chatMessage = sourceState.chatMessage;
-    targetState.chatInputRecall = sourceState.chatInputRecall;
+    const recall = activeChatInputRecall(sourceState);
+    targetState.chatInputRecall = recall && { ...recall, sessionKey: targetState.sessionKey };
     targetState.chatMentions = sourceState.chatMentions;
     targetState.chatGoalDraftMode = sourceState.chatGoalDraftMode;
     targetState.chatReplyTarget = sourceState.chatReplyTarget;

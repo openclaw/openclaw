@@ -116,6 +116,7 @@ describe("cross-region Home composer ownership", () => {
     region: "page" | "dock",
     sessionKey = "global",
     agentId = "main",
+    sessionScope: "global" | "per-sender" = "per-sender",
   ) {
     if (!context.chatAttachmentHandoff) {
       const stagedHandoff = createChatAttachmentHandoff(createApplicationGateway().gateway);
@@ -124,6 +125,7 @@ describe("cross-region Home composer ownership", () => {
     }
     const current = state([], sessionKey);
     current.assistantAgentId = agentId;
+    current.agentsList!.scope = sessionScope;
     current.client = owner;
     current.connected = false;
     const persistence = new ChatComposerPersistence(() => current);
@@ -224,10 +226,13 @@ describe("cross-region Home composer ownership", () => {
     expect(other.notify).not.toHaveBeenCalled();
   }
 
-  it("keeps the unsent draft while browsing recalled prompts across Home presentations", () => {
-    const fixture = home("agent:main:main");
-    const { page } = fixture;
-    const dock = dockFrom(fixture);
+  it("keeps the unsent draft when the global Home dock and page use different keys", () => {
+    const context = {} as ApplicationContext;
+    const owner = { recoveryScope: "profile-a" } as GatewayBrowserClient;
+    const page = presentation(context, owner, "page", "agent:work:main", "work", "global");
+    const dock = presentation(context, owner, "dock", "global", "work", "global");
+    page.view.presented = false;
+    dock.handoff.claim();
     const draft = "Ask @Sam tomorrow";
     const mentions = [{ profileId: "sam", start: 4, end: 8 }];
     dock.current.chatMentions = mentions;
