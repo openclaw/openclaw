@@ -350,13 +350,6 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     this.catalogRenderer?.revealSidebarCatalogSelection(this, this.sidebarSessionCatalogs());
   }
 
-  toggleSessionPin(session: SidebarRecentSession): void {
-    this.sessionOrganizer.setPersonalSessionPin(
-      session.key,
-      !this.sessionOrganizer.isPersonalSessionPin(session.key),
-    );
-  }
-
   toggleSessionMenu(session: SidebarRecentSession, trigger: HTMLElement): void {
     if (this.sidebarMenus.sessionMenu?.session.key === session.key) {
       this.sidebarMenus.closeSessionMenu();
