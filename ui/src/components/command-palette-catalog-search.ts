@@ -53,6 +53,7 @@ export type CommandPaletteItem = {
   search?: string;
   hash?: string;
   agentId?: string;
+  skillKey?: string;
   pluginId?: string;
   catalogId?: string;
   hasPluginIcon?: boolean;
@@ -319,6 +320,8 @@ export async function loadCommandPaletteCatalogItems(params: {
       icon: "zap" as const,
       category: "skills" as const,
       action: "nav:skills",
+      skillKey: skill.skillKey,
+      search: `?agent=${encodeURIComponent(params.agentId)}`,
       description: skill.description,
       searchText: [skill.skillKey, skill.source].filter(Boolean).join(" "),
     })),
