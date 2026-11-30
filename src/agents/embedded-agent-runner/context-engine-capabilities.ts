@@ -22,7 +22,6 @@ export function resolveContextEngineCapabilities(params: {
   return {
     llm: {
       complete: async (request) => {
-        params.abortSignal?.throwIfAborted();
         const { createRuntimeLlm } = await import("../../plugins/runtime/runtime-llm.runtime.js");
         params.abortSignal?.throwIfAborted();
         return await createRuntimeLlm({

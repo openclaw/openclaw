@@ -207,15 +207,12 @@ function scheduleDeferredTurnMaintenance(
       await params.runInContext(() => runContextEngineMaintenanceWork(run, maintenance.signal));
     } finally {
       try {
-        // Close before cleanup waits on predecessors, so later requests cannot join a dying run.
         state.closing = true;
-        await maintenance.runCleanup(async () => {
-          while (state.engines.length > 0) {
-            const engine = state.engines[0]!;
-            await disposeRetainedEngine(state, engine.contextEngine);
-          }
-          await Promise.all(state.disposals);
-        });
+        while (state.engines.length > 0) {
+          const engine = state.engines[0]!;
+          await disposeRetainedEngine(state, engine.contextEngine);
+        }
+        await Promise.all(state.disposals);
       } finally {
         activeDeferredTurnMaintenanceRuns.delete(sessionKey);
         schedulerAbort.dispose();

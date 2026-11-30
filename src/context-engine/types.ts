@@ -384,11 +384,11 @@ export interface ContextEngine {
     runtimeContext?: ContextEngineRuntimeContext;
     /**
      * Caller cancellation for maintenance work that may block. Background
-     * maintenance is canceled when any foreground turn needs the session,
-     * not only voice consults. Host-provided LLM calls inherit this signal;
-     * engines must forward it to other blocking operations and check it before
-     * publication. Stop optional work, release claims/resources, and reject
-     * after actual cleanup; cancellation must not mark unfinished work complete.
+     * maintenance is canceled when a foreground turn needs the session.
+     * Host-provided LLM calls inherit this signal; engines must forward it to
+     * other blocking operations and check it before publication. Stop optional
+     * work, release claims/resources, and reject after actual cleanup;
+     * cancellation must not mark unfinished work complete.
      */
     abortSignal?: AbortSignal;
   }): Promise<ContextEngineMaintenanceResult>;

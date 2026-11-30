@@ -313,7 +313,10 @@ After accepted-turn finalization acknowledges `committed` or `duplicate`, the ho
 also offers `maintain()` through the same maintenance scheduler. Engines declaring
 `turnMaintenanceMode: "background"` run deferred maintenance. Background work
 retains the logical turn's engine and supplying resources until it settles, without
-making reply completion wait for maintenance. Engines declaring `"foreground"` or
+making reply completion wait for maintenance. A new turn in the same session
+cancels background maintenance through `maintain({ abortSignal })`, which also
+aborts host LLM requests made through `runtimeContext.llm`; the turn starts once
+the engine has settled and been disposed. Engines declaring `"foreground"` or
 omitting the mode run maintenance inline: accepted-turn finalization and reply
 completion wait for it to settle. Inline maintenance receives the committed
 session target, provider/model/token budget, LLM capability, and transcript rewrite
