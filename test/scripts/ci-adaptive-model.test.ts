@@ -76,6 +76,42 @@ it("scores project-qualified inventory without consuming terminal outcomes or ch
   expect(input.current.invocations[0]!.files).toMatchObject(files);
 });
 
+it("does not search dependencies unused by the model", () => {
+  const input = {
+    ...options(),
+    modelBytes: model({ feature: 1, threshold: 0.5, left: { score: 0 }, right: { score: 1 } }),
+  };
+  const dependencies = ["src/shared/string.ts"];
+  for (const file of input.baseline.invocations[0]!.files) {
+    file.complete = true;
+    file.dependencies = dependencies;
+  }
+  const expected = captureAdaptiveModelRanking(input);
+  let searches = 0;
+  dependencies.includes = (value, fromIndex) => {
+    searches++;
+    return Array.prototype.includes.call(dependencies, value, fromIndex);
+  };
+  const actual = captureAdaptiveModelRanking(input);
+  expect(actual.rows).toEqual(expected.rows);
+  expect(actual.inputSha256).toBe(expected.inputSha256);
+  expect(actual.modelSha256).toBe(expected.modelSha256);
+  expect(searches).toBe(0);
+});
+
+it.each([0, 2, 4])("computes feature %i when the model uses it", (feature) => {
+  const input = options();
+  const modelBytes = model({ feature, threshold: 0.5, left: { score: 0 }, right: { score: 1 } });
+  expect(
+    captureAdaptiveModelRanking({ ...input, modelBytes }).rows.map((row) => row.score),
+  ).toEqual([1, 1]);
+  expect(
+    captureAdaptiveModelRanking({ ...input, modelBytes, changedFiles: [] }).rows.map(
+      (row) => row.score,
+    ),
+  ).toEqual([0, 0]);
+});
+
 it("keeps unknown dependency features unknown and rejects malformed model data", () => {
   const input = options();
   const dependencyTree = { feature: 3, threshold: 0.5, left: { score: 0 }, right: { score: 1 } };
