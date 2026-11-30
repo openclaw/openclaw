@@ -8,6 +8,8 @@ export function buildCronToolDescription(params: {
   nextCheckEnabled?: boolean;
   managementOnly?: boolean;
   allowCommandJobs?: boolean;
+  /** A Gateway or owner-agent default destination routes announce jobs that name no route. */
+  defaultDestinationConfigured?: boolean;
 }): string {
   if (params.selfRemoveOnly) {
     return params.managementOnly
@@ -54,6 +56,15 @@ STREAM CONSENT: creation, source changes and reactivation require current creato
   const triggerSection = params.triggersEnabled
     ? `TRIGGER (condition watcher on every/cron): {script}. Never model-poll. Headless check: 30s/5 tool calls/16KB state. Read frozen trigger.state; return json({fire,message?,state?}) with new state for dedupe. fire:false saves state without a model call; fire:true runs payload with self-contained message. Fire on failures/timeouts too. Keep checks read-only; actions belong in payload. once:true disables after first fire. Code Mode: await exec({command:"..."}).`
     : `TRIGGERS DISABLED (cron.triggers.enabled=false): triggers, script payloads, stream schedules, and event sources are unavailable. For a conditional watcher, say it is unsupported; never model-poll or silently substitute an unconditional job. Plain time-based schedules remain available.`;
+  const resultRoute = params.defaultDestinationConfigured
+    ? "the configured default destination when the job names no route, else this conversation"
+    : "this conversation by default";
+  const reminderRoute = params.defaultDestinationConfigured
+    ? " A reminder the user should receive at a saved time needs no delivery route: the configured default destination delivers it, not this conversation."
+    : "";
+  const deliveryDefault = params.defaultDestinationConfigured
+    ? ' This Gateway configures a default destination: an announce job with no channel (or "last"), to, threadId, accountId, or owner target goes there. Naming any route field, even channel alone, opts out of it; set one only when the user asks for a specific destination.'
+    : "";
   const silentWatcherCue = params.triggersEnabled ? ' Silent watcher=>mode:"none".' : "";
   const scriptCue = params.triggersEnabled
     ? " Use triggers/script payloads to skip the model on quiet checks. Scripts reach MCP only through toolsAllow entries <server>__tool or <server>__*. Throw to record script failure (returning {error} succeeds); failures notify from the first one, run output follows delivery."
@@ -75,10 +86,10 @@ SCHEDULE:
 - {kind:"cron",expr,tz?:"IANA"}: wall time in tz, never UTC-convert; omitted tz=Gateway host local.${streamScheduleLine}${eventScheduleLine}
 
 TARGET+PAYLOAD:
-- "current" (agentTurn default) = this conversation's context, for watchers and delayed work. For user-requested standalone recurring duties, prefer a dedicated named session targeting "session:<key>", not Main/Home, unless requested otherwise. Current runs are detached with bounded chat context and their own identity, not resumed parent turns. While this conversation is current, the run works at this conversation's saved workspace root with its sandbox (otherwise the scheduled agent workspace); resetting the conversation ends the run. Cloud worker placement is not inherited. Reassigning the stable cron key cancels its in-flight turns. Verify checkout/tool access for repository work. Results go to the resolved destination (this conversation by default); delivery does not resume the original agent.
+- "current" (agentTurn default) = this conversation's context, for watchers and delayed work. For user-requested standalone recurring duties, prefer a dedicated named session targeting "session:<key>", not Main/Home, unless requested otherwise. Current runs are detached with bounded chat context and their own identity, not resumed parent turns. While this conversation is current, the run works at this conversation's saved workspace root with its sandbox (otherwise the scheduled agent workspace); resetting the conversation ends the run. Cloud worker placement is not inherited. Reassigning the stable cron key cancels its in-flight turns. Verify checkout/tool access for repository work. Results go to the resolved destination (${resultRoute}); delivery does not resume the original agent.
 - "isolated" = fresh detached session; standalone background work recorded in cron run history.
 - "main" = heartbeat lane; payload {kind:"systemEvent",text} (systemEvent default target).
-- "session:<key>" + agentTurn runs a turn inside that existing conversation (same history, saved workspace/worktree). To resume a conversation at a saved time (a reminder, or follow-up from another session), add an at + agentTurn job with sessionTarget "session:<your session key from Runtime>" and message = instructions for your next turn. If that one-shot turn still needs to wait, call next_check in:"5m" to rearm this same job after successful run completion (minimum 2s); target, payload, and tool cap stay unchanged. Without a proposal it completes normally.
+- "session:<key>" + agentTurn runs a turn inside that existing conversation (same history, saved workspace/worktree). To resume a conversation at a saved time (a reminder, or follow-up from another session), add an at + agentTurn job with sessionTarget "session:<your session key from Runtime>" and message = instructions for your next turn. If that one-shot turn still needs to wait, call next_check in:"5m" to rearm this same job after successful run completion (minimum 2s); target, payload, and tool cap stay unchanged. Without a proposal it completes normally.${reminderRoute}
 - {kind:"agentTurn",message,includeReasoning?}; includeReasoning includes reasoning only alongside a meaningful delivered result; timeoutSeconds 0=none.
 - Inherited MCP authority covers model-callable tools, not interactive app-view-only capabilities.${scriptPayloadLine}
 
@@ -88,7 +99,7 @@ AUTHORING: keep repeatable logic in workspace scripts and detailed instructions 
 
 ${triggerSection}
 
-DELIVERY: omitted=announce. Agent, command, and script jobs send their final visible result to the destination, then add confirmed delivery once to that conversation, independently of isolated/current/persistent execution. Set channel/to/accountId/threadId to select another destination; the creating conversation is the fallback when no external route exists. Verified matching message-tool delivery suppresses the notification resend, not the conversation result. Failed or uncertain external sends are not added to conversation history; a failed history write after confirmed delivery records a warning without failing delivery. With no external route, the conversation commit completes delivery and appears live and after reconnect. Use none for no automatic result or notification. ${silentWatcherCue} webhook posts finished-run event (successful empty summary is intentional silence, no POST) to URL in \`to\`. To keep announce delivery and also POST completion, use mode:"announce" with completionDestination:{mode:"webhook",to:"https://..."}.
+DELIVERY: omitted=announce. Agent, command, and script jobs send their final visible result to the destination, then add confirmed delivery once to that conversation, independently of isolated/current/persistent execution. Set channel/to/accountId/threadId to select another destination; the creating conversation is the fallback when no external route exists.${deliveryDefault} Verified matching message-tool delivery suppresses the notification resend, not the conversation result. Failed or uncertain external sends are not added to conversation history; a failed history write after confirmed delivery records a warning without failing delivery. With no external route, the conversation commit completes delivery and appears live and after reconnect. Use none for no automatic result or notification. ${silentWatcherCue} webhook posts finished-run event (successful empty summary is intentional silence, no POST) to URL in \`to\`. To keep announce delivery and also POST completion, use mode:"announce" with completionDestination:{mode:"webhook",to:"https://..."}.
 
 FAILURE ALERTS: routed jobs notify on the first execution failure (1h cooldown; the same failure repeats at most daily); jobs owned by a conversation send that notice to its agent instead. failureAlert:false disables execution/delivery alerts, not auto-disable notices. bestEffort suppresses inherited execution alerts. Required-delivery failures use an alternate route, bypass after, and share the cooldown without incrementing the execution streak.
 
