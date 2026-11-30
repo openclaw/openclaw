@@ -408,7 +408,8 @@ it("preserves the replacement projection when an older rebuild resumes", () => {
   runSqliteImmediateTransactionSync(db, () => {
     deleteProjectionChunk(db, { ...claim, maxRowsPerTable: 2 });
     expect(hits(db)).toEqual(before);
-    appendProjectionChunk(db, { ...claim, activeRows: plan.activeRows, ftsRows: plan.ftsRows });
+    appendProjectionChunk(db, { ...claim, activeRows: plan.activeRows });
+    appendProjectionChunk(db, { ...claim, ftsRows: plan.ftsRows });
     expect(finalizeProjection(db, plan, claim.claimId)).toBe(false);
   });
   expect(hits(db)).toEqual(before);
