@@ -1,0 +1,2 @@
+# Exact net regression-test lines for #208520: npm-global packages nested in a foreign git repo classify as package installs, never as the owning repo checkout.
+135

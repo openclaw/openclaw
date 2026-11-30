@@ -40,17 +40,23 @@ export async function resolveUpdateInstallationIdentity(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<CheckoutIdentity> {
-  const git = await runCommandWithTimeout(
-    ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs: 10_000 },
-  ).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
+  // Git identity only exists once the running root owns a Git checkout. An enclosing repository
+  // (Homebrew's prefix repo, a user's own project) answers Git questions from a package root but
+  // says nothing about this installation, so the same exact-root classifier the updater uses
+  // decides first and identity follows it.
+  if ((await resolveUpdateInstallKind(root)) === "git") {
+    const git = await runCommandWithTimeout(
+      ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+      { timeoutMs: 10_000 },
+    ).catch((error: unknown) => {
+      if (!hasErrnoCode(error, "ENOENT")) {
+        throw error;
+      }
+      return undefined;
+    });
+    if (git?.code === 0) {
+      return { gitCommonDir: await fs.realpath(git.stdout.trim()) };
     }
-    return undefined;
-  });
-  if (git?.code === 0) {
-    return { gitCommonDir: await fs.realpath(git.stdout.trim()) };
   }
   const canonicalRoot = await fs.realpath(root);
   const prefix = await fs.realpath(resolvePrefix(env)).catch((error: unknown) => {
