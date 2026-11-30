@@ -282,11 +282,17 @@ describe("sessions view", () => {
 
   it("opens the session menu from the kebab and row context-menu shortcuts", async () => {
     const onOpenSessionMenu = vi.fn();
-    const session = createRow("agent:main:dashboard:1", { updatedAt: Date.now() });
+    const session = createRow("agent:main:dashboard:1", {
+      displayName: "Launch notes",
+      updatedAt: Date.now(),
+    });
     await renderSettled(session, { onOpenSessionMenu });
+    expect(getInput('input[aria-label="Select session: Launch notes"]')).not.toBeNull();
+    expect(getButton('button[aria-label="Show session details for Launch notes"]')).not.toBeNull();
+    expect(query(".session-key-cell")?.getAttribute("data-tooltip")).toBe("Launch notes");
 
     const menuButton = expectDefined(
-      getButton('button[aria-label="Open session menu: agent:main:dashboard:1"]'),
+      getButton('button[aria-label="Open session menu: Launch notes"]'),
       "session menu",
     );
     expect(menuButton.getAttribute("aria-haspopup")).toBe("menu");
@@ -595,7 +601,7 @@ describe("session category controls", () => {
         { key: "agent:main:discord:channel:1", kind: "group", updatedAt: 2 },
         createRow("agent:main:main", { updatedAt: 1, category }),
       ],
-      { groupBy: "category", knownCategories: [category], onAssignCategory, onRequestNewCategory },
+      { groupBy: "category", categoryCatalog: [category], onAssignCategory, onRequestNewCategory },
     );
 
     expectTexts(".session-group-row__label", [category, "Ungrouped"]);
@@ -627,7 +633,7 @@ describe("session category controls", () => {
     const reason = "Operator write access is required.";
     await renderSettled([createRow("agent:main:main", { updatedAt: 1, category: "Research" })], {
       groupBy: "category",
-      knownCategories: ["Research"],
+      categoryCatalog: ["Research"],
       groupWriteDisabledReason: reason,
       onAssignCategory,
     });

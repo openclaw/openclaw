@@ -28,6 +28,7 @@ import {
   isRpcSourceActive,
   isRpcSourceQueued,
   listRpcSourceEntries,
+  listRpcSourceEntriesForTarget,
   listRpcSourceEntriesForSession as sessionSources,
   requestRpcSourceCancellation as cancelSource,
   setRpcSourceProjectSessionActive as setProjectedActive,
@@ -238,6 +239,25 @@ it("keeps protocol IDs unique while selecting independent physical targets", () 
   expect(getRpcSource("shared-run")).toBeUndefined();
   expect(getRpcSource("second-run")).toBe(second.entry);
   second.cleanup();
+});
+
+it("selects a chat's sources from a reader that holds the physical store path", () => {
+  const source = reserve("physical-reader-run");
+  const physicalStore = "/synthetic/rpc-source-contracts/openclaw-agent.sqlite";
+  // The controller captured the store locator; the reader's topology maps it to the database.
+  const physicalPaths = (locator: string) => (locator === storeScope ? [physicalStore] : [locator]);
+  const reader = (store: string, agentId: string) =>
+    captureSessionTarget({ storeScope: store, physicalPaths, sessionKey, agentId });
+
+  expect(gatewaySource("physical-reader-run", undefined, reader(physicalStore, "main"))).toBe(
+    source.entry,
+  );
+  expect(listRpcSourceEntriesForTarget(reader(physicalStore, "main"))).toEqual([
+    ["physical-reader-run", source.entry],
+  ]);
+  expect(listRpcSourceEntriesForTarget(reader(physicalStore, "other"))).toEqual([]);
+  expect(listRpcSourceEntriesForTarget(reader("/synthetic/other.sqlite", "main"))).toEqual([]);
+  source.cleanup();
 });
 
 it("keeps duplicate and reserved registrations inside their captured Gateway scope", () => {

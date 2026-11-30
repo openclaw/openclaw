@@ -3,6 +3,7 @@ import OpenClawKit
 import SwiftUI
 import Testing
 import UIKit
+import XCTest
 @testable import OpenClawChatUI
 
 /// An image in the transcript holds one box from the first frame: the bytes arriving never change
@@ -260,5 +261,35 @@ struct ChatMediaImageBoxTests {
         try await Task.sleep(for: .milliseconds(300))
         #expect(counter.loads == 1)
         release.continuation.finish()
+    }
+}
+
+@MainActor
+final class TranscriptImageShareTests: XCTestCase {
+    func testReducedPreviewIsNotOfferedForSharingWhileOriginalLoads() async throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let preview = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 3), format: format).image { _ in }
+        let original = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 6), format: format).pngData { _ in }
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        let viewer = ChatImageViewerController(
+            items: [.init(artifactId: "report", label: "Report", title: nil, pixelSize: nil)],
+            index: 0,
+            thumbnail: preview,
+            usesReducedThumbnails: true,
+            load: { _ in
+                for await _ in release.stream {
+                    break
+                }
+                return .data(.init(data: original, mimeType: "image/png"))
+            })
+        viewer.loadViewIfNeeded()
+        XCTAssertNil(viewer.chrome.shareImage, "The preview can be displayed but must not be exported.")
+        release.continuation.yield()
+        for _ in 0..<100 where viewer.chrome.shareImage?.cgImage?.width != 8 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(viewer.chrome.shareImage?.cgImage?.width, 8)
     }
 }

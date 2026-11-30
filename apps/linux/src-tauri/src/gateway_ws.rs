@@ -167,7 +167,7 @@ enum QuickChatAck {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChatRoutingTarget {
     pub(crate) session_key: String,
@@ -250,6 +250,15 @@ enum GatewayRequest {
         params: ChatSendParams,
         generation: GatewayGeneration,
     },
+    ChatAbort {
+        target: ChatRoutingTarget,
+        run_id: String,
+        generation: GatewayGeneration,
+    },
+    AgentWait {
+        run_id: String,
+        generation: GatewayGeneration,
+    },
     RefreshCanvasSurface {
         observed_url: String,
         generation: GatewayGeneration,
@@ -277,6 +286,8 @@ impl GatewayRequest {
         match self {
             Self::AgentsList => "agents.list",
             Self::ChatSend { .. } => "chat.send",
+            Self::ChatAbort { .. } => "chat.abort",
+            Self::AgentWait { .. } => "agent.wait",
             Self::RefreshCanvasSurface { .. } => "plugin.surface.refresh",
             Self::ChatHistory { .. } => "chat.history",
             #[cfg(target_os = "linux")]
@@ -786,13 +797,14 @@ impl GatewayClient {
             .map_err(|error| format!("Could not report Gateway connectivity: {error}"))
     }
 
-    pub async fn agents_list(&self) -> Result<AgentsListResult, String> {
+    pub async fn agents_list(&self, refresh: bool) -> Result<AgentsListResult, String> {
         let generation = self.generation();
         if !self.is_connected() {
             return Err("Gateway unreachable — retrying".to_string());
         }
-        let cached = {
-            self.inner
+        if !refresh {
+            let cached = self
+                .inner
                 .agents_cache
                 .lock()
                 .map_err(|_| "Gateway agent cache is unavailable.".to_string())?
@@ -801,10 +813,10 @@ impl GatewayClient {
                     cached.generation == generation
                         && cached.fetched_at.elapsed() < AGENTS_CACHE_TTL
                 })
-                .map(|cached| cached.result.clone())
-        };
-        if let Some(result) = cached {
-            return self.with_generation(generation, || Ok(result));
+                .map(|cached| cached.result.clone());
+            if let Some(result) = cached {
+                return self.with_generation(generation, || Ok(result));
+            }
         }
         let result: AgentsListResult = self.request(GatewayRequest::AgentsList).await?;
         self.cache_agents(generation, result.clone())?;
@@ -814,16 +826,20 @@ impl GatewayClient {
     pub async fn chat_send(
         &self,
         message: String,
-        selected_agent_id: &str,
-        scope: &str,
-        main_key: &str,
+        target: ChatRoutingTarget,
         idempotency_key: &str,
+        retry_run_id: Option<String>,
         generation: GatewayGeneration,
     ) -> Result<ChatSendResult, String> {
         self.with_generation(generation, || Ok(()))?;
-        let target = routing_target(scope, selected_agent_id, main_key);
-        let ack: QuickChatAck = self
-            .request(GatewayRequest::ChatSend {
+        let request = if let Some(run_id) = retry_run_id {
+            GatewayRequest::ChatAbort {
+                target: target.clone(),
+                run_id,
+                generation,
+            }
+        } else {
+            GatewayRequest::ChatSend {
                 params: ChatSendParams {
                     session_key: target.session_key.clone(),
                     agent_id: target.agent_id.clone(),
@@ -831,8 +847,9 @@ impl GatewayClient {
                     idempotency_key: idempotency_key.to_string(),
                 },
                 generation,
-            })
-            .await?;
+            }
+        };
+        let ack: QuickChatAck = self.request(request).await?;
         match &ack {
             QuickChatAck::Run(run) => {
                 classify_chat_ack(run)?;
@@ -851,6 +868,22 @@ impl GatewayClient {
             ack,
             gateway_generation: generation,
         })
+    }
+
+    pub(crate) async fn confirm_silent_reply(
+        &self,
+        run_id: String,
+        generation: GatewayGeneration,
+    ) -> Result<bool, String> {
+        let receipt: Value = self
+            .request(GatewayRequest::AgentWait {
+                run_id: run_id.clone(),
+                generation,
+            })
+            .await?;
+        Ok(receipt["runId"] == run_id
+            && receipt["status"] == "ok"
+            && receipt["terminalReply"]["disposition"] == "silent")
     }
 
     pub(crate) async fn chat_history(
@@ -1591,7 +1624,11 @@ fn driver_should_run(window_exists: bool, sleep_active: bool) -> bool {
     window_exists || sleep_active
 }
 
-fn routing_target(scope: &str, selected_agent_id: &str, main_key: &str) -> ChatRoutingTarget {
+pub(crate) fn routing_target(
+    scope: &str,
+    selected_agent_id: &str,
+    main_key: &str,
+) -> ChatRoutingTarget {
     if scope.trim().eq_ignore_ascii_case("global") {
         ChatRoutingTarget {
             session_key: "global".to_string(),
@@ -1832,6 +1869,8 @@ async fn perform_session_request(
     let generation = match &request {
         GatewayRequest::AgentsList => GatewayGeneration(connection_generation),
         GatewayRequest::ChatSend { generation, .. }
+        | GatewayRequest::ChatAbort { generation, .. }
+        | GatewayRequest::AgentWait { generation, .. }
         | GatewayRequest::ChatHistory { generation, .. }
         | GatewayRequest::RefreshCanvasSurface { generation, .. } => *generation,
         #[cfg(target_os = "linux")]
@@ -1863,6 +1902,16 @@ async fn perform_session_request(
                 RequestFailure::transport(format!("Could not encode chat.send: {error}"))
             })?
         }
+        GatewayRequest::ChatAbort { target, run_id, .. } => {
+            let mut params =
+                json!({ "sessionKey": target.session_key, "runId": run_id, "userInitiated": true });
+            if let Some(agent_id) = target.agent_id {
+                params["agentId"] = Value::String(agent_id);
+            }
+            params
+        }
+        // The final can precede the chat settlement receipt. Wait briefly, within the RPC deadline.
+        GatewayRequest::AgentWait { run_id, .. } => json!({ "runId": run_id, "timeoutMs": 5000 }),
         GatewayRequest::ChatHistory { target, offset, .. } => {
             let mut params = json!({
                 "sessionKey": target.session_key,
@@ -2459,10 +2508,9 @@ pub(crate) mod tests {
             .client
             .chat_send(
                 "old draft".into(),
-                "work",
-                "global",
-                "main",
+                routing_target("global", "work", "main"),
                 "old-key",
+                None,
                 caller,
             )
             .await
@@ -2472,10 +2520,9 @@ pub(crate) mod tests {
             client
                 .chat_send(
                     "new draft".into(),
-                    "work",
-                    "global",
-                    "main",
+                    routing_target("global", "work", "main"),
                     "new-key",
+                    None,
                     current,
                 )
                 .await
@@ -2590,7 +2637,7 @@ pub(crate) mod tests {
         for replace in [false, true] {
             let mut fixture = RpcFixture::new().await;
             let client = fixture.client.clone();
-            let blocking = tokio::spawn(async move { client.agents_list().await });
+            let blocking = tokio::spawn(async move { client.agents_list(false).await });
             let (_, release) = fixture.request("agents.list").await;
             let client = fixture.client.clone();
             let generation = client.generation();
@@ -2808,10 +2855,9 @@ pub(crate) mod tests {
             .await;
             let mut send = Box::pin(client.chat_send(
                 "route-bound fixture message".into(),
-                "main",
-                "per-sender",
-                "main",
+                routing_target("per-sender", "main", "main"),
                 "fixture-chat-request",
+                None,
                 GatewayGeneration(generation),
             ));
             assert!(futures_util::poll!(send.as_mut()).is_pending());

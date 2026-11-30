@@ -854,13 +854,9 @@ describe("channel progress presentation through an isolated Gateway", () => {
     const toolResultCounts = chats.map(
       (messages) => messages.filter((message) => message.role === "tool").length,
     );
-    // The final completion check sees both receipts; it must not run another tool.
-    expect(toolResultCounts).toEqual([0, 1, 2, 2]);
-    const check = chats.at(-1)?.at(-1);
-    expect(check?.role).toBe("user");
-    expect(JSON.stringify(check?.content)).toContain(
-      "Continue unfinished work from the current results",
-    );
+    // A direct tool turn ends at its answer: no hidden completion check, no repeated tool.
+    expect(toolResultCounts).toEqual([0, 1, 2]);
+    expect(chats.at(-1)?.at(-1)?.role).toBe("tool");
   }, 120_000);
 
   it("records suppressed Slack announcements without claiming delivery", async () => {

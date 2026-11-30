@@ -215,6 +215,11 @@ use it to keep the prompt and its terminal answer summary with the correct agent
 turn, including after reconnecting and recovering the question with
 `question.list` or `question.get`.
 
+Gateway clients that advertise `question-form-message` receive an MCP form's
+explanation in the optional `message` field. Display it above the current
+question. Other clients receive the explanation at the start of each question's
+text, including when they reopen a pending form.
+
 ## Tool schema
 
 ```ts

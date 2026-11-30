@@ -1,5 +1,6 @@
 import { attachPluginCommandCreation } from "../../cron/plugin-command-creation.js";
 import type { CronStreamExecPolicy } from "../../cron/stream-exec-authority.js";
+import { GatewayClientRequestError } from "../../gateway/client.js";
 import { attachCronStreamExecPolicy } from "../../gateway/cron-creator-authority-grant.js";
 import type {
   bindCronManagementGrant,
@@ -78,4 +79,18 @@ export function createCronToolGatewayCaller({
     assertCurrent?.();
     return result;
   };
+}
+
+/** True when an older Gateway rejects a newer optional request param as unknown. */
+export function isOlderGatewayRejectingParam(
+  error: unknown,
+  method: string,
+  param: string,
+): boolean {
+  return (
+    error instanceof GatewayClientRequestError &&
+    error.gatewayCode === "INVALID_REQUEST" &&
+    error.message.includes(`invalid ${method} params`) &&
+    error.message.includes(`unexpected property '${param}'`)
+  );
 }

@@ -375,6 +375,7 @@ src/agents/core-tool-facts.ts
 src/agents/tool-catalog.ts
 src/agents/tool-description-presets.ts
 src/agents/tool-display-call.ts
+src/agents/tool-input-error.ts
 src/agents/tool-policy-match.ts
 src/agents/tool-policy-shared.ts
 src/agents/tool-policy.ts
@@ -2922,6 +2923,7 @@ src/sessions/provider-review.ts
 src/sessions/sessions-send-failure-notice.ts
 src/sessions/transcript-anchor-page.ts
 src/sessions/transcript-display-position.ts
+src/sessions/transcript-display-row.ts
 src/sessions/transcript-record-visibility.ts
 src/sessions/transcript-visible-record.ts
 src/sessions/user-turn-transcript.metadata.ts
@@ -2935,6 +2937,7 @@ src/shared/keyboard-shortcuts.generated.ts
 src/shared/keyboard-shortcuts.ts
 src/shared/markdown-code.ts
 src/shared/provider-login-command.ts
+src/shared/provider-rejection-text.ts
 src/shared/session-list-visibility.ts
 src/shared/text/assistant-internal-scaffolding.ts
 src/shared/text/assistant-text-transforms.ts

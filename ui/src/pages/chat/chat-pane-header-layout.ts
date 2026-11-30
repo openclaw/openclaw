@@ -440,7 +440,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                 }
               : undefined,
           },
-          mobile: this.mergedChrome && !this.onBackToSubagents,
+          mobile: this.viewport?.mergedChrome === true && !this.onBackToSubagents,
           nativePresentation: this.sessionPresentation,
           mobileHost,
           contentPending:
@@ -451,6 +451,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
             this.sessionPresentation === "desktop" ? headerPresentation : panePresentation,
           conversationVisible,
           conversationMain,
+          emptySidebar: !sidebarLayout.open && !sidebarLayout.columns.length,
           externalTrigger: !conversationMain,
           setRef: (details) => {
             this.headerDetailsRef.value = details;
