@@ -46,7 +46,7 @@ import type {
   SubagentSessionEffects,
 } from "./subagent-registry.types.js";
 import { hasRequesterCompletionCohort } from "./subagent-requester-settle-identity.js";
-import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused, isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
   getSubagentRunRuntimeKey,

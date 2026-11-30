@@ -1,13 +1,23 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import path from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../config/runtime-snapshot.js";
+import { upsertSessionEntryCore as upsertSessionEntry } from "../../../config/sessions/session-accessor.js";
+import { GatewayScheduler } from "../../../infra/gateway-scheduler.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
+import { recordNativeChildRateLimitResume } from "../../command/native-child-rate-limit-resume.js";
+import { FailoverError } from "../../failover/error.js";
 import { prepareSubagentTerminalObservation } from "./subagent-registry-completion-runtime.js";
 import { createRunEntry } from "./subagent-registry-lifecycle-controller.test-support.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
+import { readPendingChildRateLimitResume } from "./subagent-registry-rate-limit-pause.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import {
   isSubagentPaused,
@@ -44,7 +54,7 @@ const failed = buildAgentRunTerminalOutcomeFromLifecycleEvent({
 
 async function observe(
   entry: SubagentRunRecord,
-  readRateLimitResume: (() => Promise<{ dueAtMs: number; notice: string } | undefined>) | undefined,
+  readRateLimitResume: typeof readPendingChildRateLimitResume | undefined,
 ) {
   subagentRuns.set(entry.runId, entry);
   const resumePaused = vi.fn();
@@ -62,6 +72,50 @@ async function observe(
   });
   return { result, resumePaused, row: subagentRuns.get(entry.runId)! };
 }
+
+describe("native child failure through the real producer", () => {
+  const SOURCE = { kind: "gateway", snapshot: { scopes: ["operator.sessions.write"] } } as never;
+  let stop: (() => Promise<void>) | undefined;
+  let scheduler: GatewayScheduler;
+  afterEach(async () => {
+    await stop?.();
+    await scheduler?.stop();
+    clearRuntimeConfigSnapshot();
+  });
+
+  it("records the resume before the terminal event, then the registry parks the run", async () => {
+    const storePath = path.join(state.stateDir, "agents", "main", "sessions", "sessions.json");
+    const child = run({ requesterOperatorSource: SOURCE });
+    const scope = { agentId: "main", sessionKey: child.childSessionKey, storePath };
+    setRuntimeConfigSnapshot({ session: { store: storePath } } as never);
+    await upsertSessionEntry(scope, { sessionId: "child-s1", updatedAt: 1 });
+    scheduler = new GatewayScheduler();
+    const { startRateLimitResumeRuntime } =
+      await import("../../../gateway/rate-limit-resume-runtime.js");
+    stop = startRateLimitResumeRuntime({
+      scheduler,
+      context: { resolveGatewayContext: () => undefined } as never,
+      log: { warn: vi.fn() },
+    });
+    subagentRuns.set(child.runId, child);
+    // No record exists until the native command failure owner produces one.
+    expect(await readPendingChildRateLimitResume(child)).toBeUndefined();
+    await recordNativeChildRateLimitResume({
+      error: new FailoverError("limited", {
+        reason: "rate_limit",
+        provider: "claude-cli",
+        model: "sonnet",
+        soonestCooldownExpiry: Date.now() + 3_600_000,
+      } as never),
+      runId: "child-turn",
+      sessionKey: child.childSessionKey,
+      storePath,
+    });
+    const { result, row } = await observe(child, readPendingChildRateLimitResume);
+    expect(result).toBeUndefined();
+    expect(row.pauseReason).toBe("rate_limit_resume");
+  });
+});
 
 describe("subagent rate-limit pause", () => {
   it("parks the run instead of failing it and tells the parent when it resumes", async () => {
@@ -97,6 +151,17 @@ describe("subagent rate-limit pause", () => {
     );
     expect(killed.result?.outcome.status).toBe("error");
     expect(killed.row.pauseReason).toBeUndefined();
+  });
+
+  it("a stored child without a pause reason loads unpaused and settles as it did before", async () => {
+    const legacy = run();
+    expect("pauseReason" in legacy).toBe(false);
+    expect(isSubagentPaused(legacy)).toBe(false);
+    expect(isSubagentPausedOnRateLimit(legacy)).toBe(false);
+    // A failure with no recorded resume still ends as an ordinary error.
+    const { result, row } = await observe(legacy, readPendingChildRateLimitResume);
+    expect(result).toMatchObject({ reason: "subagent-error", outcome: { status: "error" } });
+    expect(row.pauseReason).toBeUndefined();
   });
 
   it("keeps the two pause reasons distinct but both count as paused", () => {

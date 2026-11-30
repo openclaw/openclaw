@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { recordNativeChildRateLimitResume } from "../agents/command/native-child-rate-limit-resume.js";
 import { FailoverError } from "../agents/failover/error.js";
 import { cancelChildRateLimitResume } from "../agents/subagents/registry/subagent-control-kill-runtime.js";
 import { createRunEntry } from "../agents/subagents/registry/subagent-registry-lifecycle-controller.test-support.js";
@@ -330,6 +331,19 @@ describe("rate-limit resume runtime", () => {
         turnId: "child-turn",
         operatorSource: SOURCE,
       });
+    });
+
+    it("native child recording ignores non-child sessions", async () => {
+      start();
+      expect(
+        await recordNativeChildRateLimitResume({
+          error: limited(Date.now() + HOUR),
+          runId: "t",
+          sessionKey: scope.sessionKey,
+          storePath: scope.storePath,
+        }),
+      ).toBeUndefined();
+      expect((await read())?.rateLimitResume).toBeUndefined();
     });
 
     it("writes nothing when no delegated authority was recorded", async () => {

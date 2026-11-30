@@ -62,6 +62,7 @@ import { persistAgentSession } from "./attempt-execution.shared.js";
 import { createCommandCompactionAccounting } from "./compaction-accounting.js";
 import { createAgentCommandLifecycle, resolveAgentRunFailureNotice } from "./lifecycle.js";
 import { withCommandThinkingClamp } from "./model-selection.js";
+import { recordNativeChildRateLimitResume } from "./native-child-rate-limit-resume.js";
 import {
   markRunNeverStarted,
   shouldReportPreStartFailure,
@@ -661,6 +662,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
         );
         continue;
       }
+      await recordNativeChildRateLimitResume({ error: err, runId, sessionKey, storePath, cfg });
       lifecycle.emitBasicError(err instanceof Error ? err : new Error("Agent run failed"), {
         ...resolveAgentRunErrorLifecycleFields(err, params.opts.abortSignal),
         ...(!executionStarted ? { executionStarted: false, providerStarted: false } : {}),

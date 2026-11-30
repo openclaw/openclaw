@@ -410,7 +410,7 @@ describe("executeAgentTurn: provider failures", () => {
     scheduleRateLimitResumeMock.mockReset();
     scheduleRateLimitResumeMock.mockResolvedValueOnce("Resuming automatically at 2am.");
     const scheduled = await rejectedPayload(failure());
-    expect(scheduled.text.endsWith("\n\nResuming automatically at 2am.")).toBe(true);
+    expect(scheduled.text?.endsWith("\n\nResuming automatically at 2am.")).toBe(true);
     expect(scheduleRateLimitResumeMock).toHaveBeenCalledWith(
       expect.objectContaining({
         error: expect.objectContaining({ soonestCooldownExpiry }),

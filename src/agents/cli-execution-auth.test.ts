@@ -168,7 +168,10 @@ function rotationFixture() {
   };
   mocks.order = ["acct1", "acct2"];
 }
-const rateLimited = { cooldownUntil: Date.now() + 3_600_000, cooldownReason: "rate_limit" };
+const rateLimited: ProfileUsageStats = {
+  cooldownUntil: Date.now() + 3_600_000,
+  cooldownReason: "rate_limit",
+};
 function resolveBound(source: "auto" | "user") {
   return resolve(C, "anthropic", "acct1", {
     selected: { authProfileId: "acct1", authProfileIdSource: source },
@@ -187,7 +190,9 @@ it("rotates an auto-selected bound account in rate_limit cooldown to the next el
 it("keeps the bound account while it is healthy or after its cooldown expired", async () => {
   rotationFixture();
   await expect(resolveBound("auto")).resolves.toBe("acct1");
-  mocks.usageStats = { acct1: { cooldownUntil: Date.now() - 1_000, cooldownReason: "rate_limit" } };
+  mocks.usageStats = {
+    acct1: { cooldownUntil: Date.now() - 1_000, cooldownReason: "rate_limit" as const },
+  };
   await expect(resolveBound("auto")).resolves.toBe("acct1");
 });
 
