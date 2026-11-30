@@ -12,7 +12,7 @@ extensions/amazon-bedrock-mantle/discovery.ts	1
 extensions/amazon-bedrock-mantle/mantle-anthropic.runtime.ts	3
 extensions/amazon-bedrock/config-compat.ts	5
 extensions/amazon-bedrock/register.sync.runtime.ts	10
-extensions/amazon-bedrock/stream.runtime.ts	8
+extensions/amazon-bedrock/stream.runtime.ts	6
 extensions/anthropic-vertex/region.ts	1
 extensions/anthropic-vertex/stream-runtime.ts	4
 extensions/anthropic/cli-backend.ts	1
