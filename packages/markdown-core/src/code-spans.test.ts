@@ -73,6 +73,57 @@ describe("buildCodeSpanIndex", () => {
     expect(word < cut ? first.isInside(word) : second.isInside(word - cut)).toBe(true);
     expect(second.isInside(text.indexOf("after") - cut)).toBe(false);
   });
+
+  it("does not close on the matching prefix of a longer literal backtick run", () => {
+    const seed = 201_266;
+    let random = seed;
+    const pick = (limit: number) => {
+      random = (Math.imul(random, 1_664_525) + 1_013_904_223) >>> 0;
+      return Math.floor((random / 2 ** 32) * limit);
+    };
+    const prefix = "Use ";
+    const suffix = " next.";
+    for (const [width, extra] of [
+      [1, 2],
+      [2, 1],
+      [3, 2],
+      [4, 5],
+    ] as const) {
+      const marker = "`".repeat(width);
+      const left = `${marker}left${marker}`;
+      const right = `${"`".repeat(extra)}right`;
+      const text = prefix + left + right + marker + suffix;
+      const oneShot = buildCodeSpanIndex(text);
+      const end = text.length - suffix.length;
+      const expected = Array.from(text, (_, at) => at >= prefix.length && at < end);
+      const oneShotMembership = Array.from(text, (_, at) => oneShot.isInside(at));
+      expect(oneShotMembership, text).toEqual(expected);
+
+      // End the next chunk inside the remainder, after it, or in the following word.
+      const rightCuts = [
+        ...(extra > 1 ? [1 + pick(extra - 1)] : []),
+        extra,
+        extra + 1 + pick(right.length - extra - 1),
+      ];
+      for (const rightCut of rightCuts) {
+        // Keep the real delimiters whole; only the literal run is split.
+        const chunks = [
+          prefix + left,
+          right.slice(0, rightCut),
+          right.slice(rightCut) + marker + suffix,
+        ];
+        let previous: ReturnType<typeof buildCodeSpanIndex> | undefined;
+        const streamed = chunks.flatMap((chunk) => {
+          const scan = buildCodeSpanIndex(chunk, previous?.inlineState, previous?.fenceState);
+          previous = scan;
+          return Array.from(chunk, (_, at) => scan.isInside(at));
+        });
+        expect(streamed, `seed ${seed}, chunks ${JSON.stringify(chunks)}`).toEqual(
+          oneShotMembership,
+        );
+      }
+    }
+  });
 });
 
 describe("markdown-core code spans", () => {
