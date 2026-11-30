@@ -5,36 +5,43 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { acpSessionActorKey, resolveAcpSessionTarget } from "./manager.utils.js";
 
 it.each([
-  ["agent:main:signal:group:AbC123", "agent:main:signal:group:abc123"],
-  [
-    "agent:main:matrix:channel:!AbC123:example.org",
-    "agent:main:matrix:channel:!abc123:example.org",
-  ],
-])("keeps case-distinct ACP peers %s and %s on their own sessions", async (upper, lower) => {
+  ["agent:main:signal:group:", ""],
+  ["agent:main:matrix:channel:!", ":example.org"],
+])("preserves opaque peer case and structural aliases for %s", async (prefix, suffix) => {
   await withOpenClawTestState({ label: "acp-case-sensitive-peers" }, async (state) => {
     const storePath = state.statePath("sessions.sqlite");
     const cfg = {
       agents: { defaults: {} },
       session: { store: storePath },
     } satisfies OpenClawConfig;
-    for (const [sessionKey, sessionId] of [
-      [upper, "upper-session"],
-      [lower, "lower-session"],
-    ] as const) {
+    const peers = Array.from(
+      { length: 8 },
+      (_, mask) =>
+        [..."abc"]
+          .map((letter, index) => (mask & (1 << index) ? letter.toUpperCase() : letter))
+          .join("") + "123",
+    );
+    for (const [index, peer] of peers.entries()) {
       await sessionAccessor.replaceSessionEntry(
-        { sessionKey, storePath },
-        { sessionId, updatedAt: Date.now() },
+        { sessionKey: `${prefix}${peer}${suffix}`, storePath },
+        { sessionId: `peer-${index}`, updatedAt: 1 },
       );
     }
 
-    const a = resolveAcpSessionTarget({ cfg, sessionKey: upper });
-    const b = resolveAcpSessionTarget({ cfg, sessionKey: lower });
-
-    expect([a.sessionKey, b.sessionKey]).toEqual([upper, lower]);
-    expect(acpSessionActorKey(a)).not.toBe(acpSessionActorKey(b));
-    // The mixed-case target names its own persisted row, not its lowercase neighbor's.
-    expect(
-      sessionAccessor.loadSessionEntry({ sessionKey: a.sessionKey, storePath })?.sessionId,
-    ).toBe("upper-session");
+    const actors = new Set<string>();
+    for (const [index, peer] of peers.entries()) {
+      const sessionKey = `${prefix}${peer}${suffix}`;
+      const actor = acpSessionActorKey({ agentId: "main", sessionKey });
+      actors.add(actor);
+      for (const requestKey of [sessionKey, `${prefix.toUpperCase()}${peer}${suffix}`]) {
+        const target = resolveAcpSessionTarget({ cfg, sessionKey: requestKey });
+        expect(target).toEqual({ agentId: "main", sessionKey });
+        expect(
+          sessionAccessor.loadSessionEntry({ sessionKey: target.sessionKey, storePath })?.sessionId,
+        ).toBe(`peer-${index}`);
+        expect(acpSessionActorKey({ agentId: "main", sessionKey: requestKey })).toBe(actor);
+      }
+    }
+    expect(actors.size).toBe(8);
   });
 });
