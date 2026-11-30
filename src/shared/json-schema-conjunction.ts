@@ -14,6 +14,7 @@ export function readSchemaTypeNames(value: unknown): Set<string> | undefined {
     return new Set([value]);
   }
   if (Array.isArray(value) && value.every((entry) => typeof entry === "string")) {
+    // SAFETY: The array guard above verified every entry is a string.
     return new Set(value as string[]);
   }
   return undefined;
@@ -168,6 +169,7 @@ function conjunctsOf(schema: Record<string, unknown>): Record<string, unknown>[]
   if (keywords.length === 1 && keywords[0] === "allOf" && Array.isArray(constraints.allOf)) {
     const branches = constraints.allOf;
     if (branches.length > 0 && branches.every((branch) => isRecord(branch))) {
+      // SAFETY: Every branch passed the shared record guard above.
       return branches as Record<string, unknown>[];
     }
   }
