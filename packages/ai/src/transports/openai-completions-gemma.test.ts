@@ -66,7 +66,7 @@ it.each(
       expectedRecoveredTool("status", {}),
     ]);
     const calls = output.content.filter((block) => block.type === "toolCall");
-    expect(new Set(calls.map((call) => call.id)).size).toBe(2);
+    expect(new Set(calls.map((toolCall) => toolCall.id)).size).toBe(2);
     expect(
       events.flatMap((event) => (event.type === "toolcall_end" ? [event.toolCall] : [])),
     ).toEqual(calls);
