@@ -7,7 +7,6 @@ import { resolveDiscordPreflightPluralKitInfo } from "./message-handler.prefligh
 import { resolveDiscordMessageLocation } from "./message-handler.preflight-thread.js";
 import type { DiscordMessagePreflightParams } from "./message-handler.preflight.types.js";
 import { resolveDiscordPreflightRoute } from "./message-handler.routing-preflight.js";
-import { resolveDiscordMessageText } from "./message-text.js";
 import { resolveDiscordSenderIdentity, resolveDiscordWebhookId } from "./sender-identity.js";
 
 export function hasDiscordOtherAddress(
@@ -15,12 +14,9 @@ export function hasDiscordOtherAddress(
   botId?: string,
 ) {
   const users = message.mentionedUsers ?? [];
-  if (users.some((user) => user.id === botId)) {
-    return false;
-  }
   const referenced = resolveDiscordReferencedReplyMessage(message);
   return (
-    users.length > 0 ||
+    users.some((user) => user.id !== botId) ||
     (message.mentionedRoles?.length ?? 0) > 0 ||
     Boolean(
       botId &&
@@ -52,12 +48,11 @@ export async function prepareDiscordDebounceSource(
     guildId: data.guild_id,
     guildEntries: params.guildEntries,
   });
+  const botMentionMode = author.bot === true && params.discordConfig?.allowBots === "mentions";
   if (
-    !guildInfo ||
-    !(
-      guildInfo.ignoreOtherMentions ||
-      Object.values(guildInfo.channels ?? {}).some((channel) => channel.ignoreOtherMentions)
-    )
+    !botMentionMode &&
+    !guildInfo?.ignoreOtherMentions &&
+    !Object.values(guildInfo?.channels ?? {}).some((channel) => channel.ignoreOtherMentions)
   ) {
     return undefined;
   }
@@ -78,7 +73,7 @@ export async function prepareDiscordDebounceSource(
     ...location,
     guildInfo,
   });
-  if (!ignoreOtherMentions) {
+  if (!ignoreOtherMentions && !botMentionMode) {
     return { source, separate: false };
   }
   const message = source.message;
@@ -100,24 +95,19 @@ export async function prepareDiscordDebounceSource(
     member: data.member,
     pluralkitInfo,
   });
-  const { mentionDecision } = resolveDiscordMessageAddress({
+  const { mentionDecision, meetsBotMentionRequirement } = resolveDiscordMessageAddress({
     preflight: params,
     location,
     route,
-    message,
     author,
     hydratedSources: [source],
     senderIsPluralKit,
-    requiresActiveBotMention:
-      author.bot === true && !senderIsPluralKit && params.discordConfig?.allowBots === "mentions",
+    requiresActiveBotMention: botMentionMode && !senderIsPluralKit,
     mentionRegexes: discordRouteMentionRegexes(
       params,
       route.effectiveRoute.agentId,
       messageChannelId,
     ),
-    mentionText: message.content?.trim()
-      ? resolveDiscordMessageText(message, { includeForwarded: false })
-      : "",
     mentionPolicy: resolveDiscordMentionPolicy({
       isGuildMessage: location.isGuildMessage,
       isThread: Boolean(location.threadChannel),
@@ -130,5 +120,10 @@ export async function prepareDiscordDebounceSource(
     hasControlCommand: false,
     commandAuthorized: false,
   });
-  return { source, separate: !mentionDecision.effectiveWasMentioned };
+  return {
+    source,
+    separate:
+      !meetsBotMentionRequirement ||
+      (ignoreOtherMentions && !mentionDecision.effectiveWasMentioned),
+  };
 }

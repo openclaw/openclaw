@@ -390,15 +390,14 @@ export async function preflightDiscordMessage(
   if (params.isPolicyCurrent?.() === false) {
     return null;
   }
-  const { hasTypedText, transcript: preflightTranscript } =
-    await resolveDiscordPreflightAudioMentionContext({
-      message: messages.length === 1 ? message : { content: baseText },
-      isDirectMessage,
-      shouldRequireMention: shouldRequireMention || requiresActiveBotMention,
-      mentionRegexes,
-      cfg: params.cfg,
-      abortSignal: params.abortSignal,
-    });
+  const { transcript: preflightTranscript } = await resolveDiscordPreflightAudioMentionContext({
+    message: messages.length === 1 ? message : { content: baseText },
+    isDirectMessage,
+    shouldRequireMention: shouldRequireMention || requiresActiveBotMention,
+    mentionRegexes,
+    cfg: params.cfg,
+    abortSignal: params.abortSignal,
+  });
   if (params.abortSignal?.aborted || params.isPolicyCurrent?.() === false) {
     return null;
   }
@@ -408,21 +407,19 @@ export async function preflightDiscordMessage(
   const {
     groupThread,
     hasAnyMention,
-    hasActiveBotMention,
+    meetsBotMentionRequirement,
     wasMentioned,
     canDetectMention,
     mentionDecision,
   } = resolveDiscordMessageAddress({
     preflight: params,
     location,
-    message,
     author,
     hydratedSources,
     route: routeState,
     senderIsPluralKit: sender.isPluralKit,
     requiresActiveBotMention,
     mentionRegexes,
-    mentionText: hasTypedText ? baseText : "",
     transcript: preflightTranscript,
     mentionPolicy: { ...mentionPolicy, requireMention: shouldRequireMention },
     allowTextCommands,
@@ -452,15 +449,9 @@ export async function preflightDiscordMessage(
     return null;
   }
 
-  if (requiresActiveBotMention) {
-    const botMentioned =
-      isDirectMessage ||
-      hasActiveBotMention ||
-      mentionDecision.matchedImplicitMentionKinds.some((kind) => kind !== "reply_to_bot");
-    if (!botMentioned) {
-      logVerbose("discord: drop bot message (allowBots=mentions, missing mention)");
-      return null;
-    }
+  if (!meetsBotMentionRequirement) {
+    logVerbose("discord: drop bot message (allowBots=mentions, missing mention)");
+    return null;
   }
   if (
     isGuildMessage &&
