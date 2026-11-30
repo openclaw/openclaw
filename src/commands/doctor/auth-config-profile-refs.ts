@@ -93,9 +93,7 @@ export function finishGeminiAuthConfigRepair(params: {
   });
   const config = models.config;
   const removedGemini =
-    deferred.size === 0 &&
-    retainedRefs.size === 0 &&
-    removeGeminiPlugin(config as Record<string, unknown>);
+    deferred.size === 0 && retainedRefs.size === 0 && removeGeminiPlugin(config);
   const geminiChanged =
     (params.changed && migrated.size > 0) || models.changes.length > 0 || removedGemini;
   const summary = `Migrated Google AI Ultra plan sign-ins to the Google provider: ${migrated.size} profiles, ${models.changes.length} config model refs; ${deferred.size} profiles deferred, ${retainedRefs.size} config model refs deferred; ${removedGemini ? "removed" : "retained"} the gemini plugin.`;

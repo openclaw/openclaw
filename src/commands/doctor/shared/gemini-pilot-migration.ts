@@ -60,7 +60,7 @@ export function migrateGeminiModelRef(
 }
 
 /** Remove registration only; never remove a plugin checkout from disk. */
-export function removeGeminiPlugin(raw: Record<string, unknown>): boolean {
+export function removeGeminiPlugin(raw: { plugins?: unknown }): boolean {
   if (!isRecord(raw.plugins)) {
     return false;
   }

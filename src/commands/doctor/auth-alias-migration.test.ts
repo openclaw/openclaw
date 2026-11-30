@@ -120,10 +120,10 @@ describe("Doctor stored auth alias migration", () => {
       modelFallback: {
         prevProvider: "gemini",
         prevModel: "gemini-4-carbon",
-        prevProviderOverride: "gemini",
-        prevModelOverride: "gemini/gemini-4-neon@gemini:pilot",
         prevModelOverrideFallbackOriginProvider: "gemini",
         prevModelOverrideFallbackOriginModel: "gemini-4-carbon",
+        ts: 1,
+        source: "agent-patch" as const,
       },
     };
     const params = {
@@ -142,10 +142,9 @@ describe("Doctor stored auth alias migration", () => {
       modelFallback: {
         prevProvider: "google",
         prevModel: "gemini-4-carbon",
-        prevProviderOverride: "google",
-        prevModelOverride: "gemini-4-neon@google:pilot",
         prevModelOverrideFallbackOriginProvider: "google",
         prevModelOverrideFallbackOriginModel: "gemini-4-carbon",
+        ts: 1,
       },
     });
     expect(repairCodexSessionStoreRoutes(params)).toEqual([]);
