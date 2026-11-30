@@ -237,7 +237,7 @@ realtime Talk. See [Talk realtime migration](/gateway/doctor/config-migrations#t
 
 ## Notes
 
-- ElevenLabs `talk.speak` uses the resolved output format unless the request specifies one. Browser Talk can play `pcm_44100` without changing the raw PCM returned to other RPC clients.
+- ElevenLabs `talk.speak` uses the resolved Talk format unless the request specifies one. Browser Talk can play raw PCM, μ-law, and A-law without changing the bytes returned to RPC clients. Read Aloud and native Chat Listen use `tts.speak` and keep the standard ElevenLabs MP3 format.
 - Native speech recognition requires the platform's speech and microphone access. Standalone Watch realtime requires microphone access, not local speech recognition.
 - Native Talk uses the active Gateway session. macOS observes the accepted run through Gateway completion and retrieves its complete matching reply from history before speaking.
 - The gateway resolves Talk playback through `talk.speak` using the active Talk provider. Android falls back to local system TTS only when that RPC is unavailable.

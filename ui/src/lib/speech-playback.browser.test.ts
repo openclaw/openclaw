@@ -4,12 +4,15 @@ import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { bytesToBase64 } from "./bytes-base64.ts";
 import { GatewaySpeechPlayback } from "./speech-playback.ts";
 
-it("plays raw ElevenLabs PCM at the sample rate reported by Talk", async () => {
+it.each([
+  ["pcm_16000", 3_200],
+  ["ulaw_8000", 800],
+  ["alaw_8000", 800],
+] as const)("plays raw ElevenLabs %s at the reported rate", async (outputFormat, size) => {
   const client = createTestGatewayClient(async () => ({
     provider: "elevenlabs",
-    outputFormat: "pcm_16000",
-    fileExtension: ".pcm",
-    audioBase64: bytesToBase64(new Uint8Array(3_200)),
+    outputFormat,
+    audioBase64: bytesToBase64(new Uint8Array(size)),
   }));
   const playback = new GatewaySpeechPlayback();
   const button = document.body.appendChild(document.createElement("button"));

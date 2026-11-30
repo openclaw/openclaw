@@ -162,9 +162,7 @@ const ELEVENLABS_OUTPUT_FAMILIES = new Set(["opus", "mp3", "pcm", "ulaw", "alaw"
 function resolveElevenLabsOutputPlan(req: SpeechSynthesisRequest) {
   const outputFormat =
     trimToUndefined(req.providerOverrides?.outputFormat) ??
-    (req.target === "voice-note"
-      ? "opus_48000_64"
-      : (trimToUndefined(req.providerConfig.outputFormat) ?? "mp3_44100_128"));
+    (req.target === "voice-note" ? "opus_48000_64" : "mp3_44100_128");
   const family = outputFormat.trim().toLowerCase().split("_", 1)[0];
   return {
     outputFormat,
@@ -204,7 +202,6 @@ function normalizeElevenLabsProviderConfig(rawConfig: Record<string, unknown>) {
       path: "tts.providers.elevenlabs.apiKey",
     }),
     baseUrl: normalizeElevenLabsBaseUrl(trimToUndefined(raw?.baseUrl)),
-    outputFormat: trimToUndefined(raw?.outputFormat),
     voiceId: trimToUndefined(raw?.voiceId) ?? DEFAULT_ELEVENLABS_VOICE_ID,
     modelId:
       normalizeElevenLabsTtsModelId(trimToUndefined(raw?.modelId)) ?? DEFAULT_ELEVENLABS_MODEL_ID,

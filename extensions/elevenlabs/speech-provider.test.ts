@@ -88,11 +88,11 @@ describe("elevenlabs speech provider", () => {
     expect(config).toHaveProperty("outputFormat", "mp3_44100_128");
   });
 
-  it("uses the resolved provider format for audio files without a request override", async () => {
+  it("keeps general speech playable when a raw output format is saved", async () => {
     const config = provider.resolveConfig?.({
       cfg: {},
       rawConfig: {
-        providers: { elevenlabs: { ...request.providerConfig, outputFormat: "mp3_44100_96" } },
+        providers: { elevenlabs: { ...request.providerConfig, outputFormat: "pcm_44100" } },
       },
       timeoutMs: request.timeoutMs,
     });
@@ -101,8 +101,8 @@ describe("elevenlabs speech provider", () => {
       target: "audio-file",
       providerConfig: expectDefined(config, "resolved ElevenLabs config"),
     });
-    expect(sentRequest().url.searchParams.get("output_format")).toBe("mp3_44100_96");
-    expect(result.outputFormat).toBe("mp3_44100_96");
+    expect(sentRequest().url.searchParams.get("output_format")).toBe("mp3_44100_128");
+    expect(result.outputFormat).toBe("mp3_44100_128");
   });
 
   it("forwards the core-resolved voice-list timeout", async () => {
