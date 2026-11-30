@@ -20,6 +20,7 @@ import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
 import { buildSandboxContainerEngineArgv } from "./container-engine.js";
 import { containerHasTerminated, dockerSandboxIsStopped } from "./container-inspect.js";
 import {
+  beginSandboxContainerExec,
   captureSandboxContainerTermination,
   removeSandboxContainerRuntime,
 } from "./container-lifecycle.js";
@@ -219,6 +220,7 @@ async function createContainerSandboxBackend(
             containerEnv.OPENCLAW_PREPEND_PATH = prependPath;
           }
           const envFile = await createContainerEnvFile(containerEnv);
+          const endExecActivity = beginSandboxContainerExec(containerName);
           try {
             await stateGuard?.prepareHost?.();
             assertCurrent();
@@ -278,9 +280,13 @@ async function createContainerSandboxBackend(
               stdinMode: usePty || stdin ? "pipe-open" : "pipe-closed",
               prepareCurrent: stateGuard?.prepareHost,
               assertCurrent,
-              finalizeToken: envFile.cleanup satisfies ContainerExecFinalizeToken,
+              finalizeToken: (async () => {
+                endExecActivity();
+                await envFile.cleanup();
+              }) satisfies ContainerExecFinalizeToken,
             };
           } catch (error) {
+            endExecActivity();
             await envFile.cleanup();
             throw error;
           }

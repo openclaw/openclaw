@@ -11,9 +11,32 @@ import { containerHasTerminated } from "./container-inspect.js";
 const log = createSubsystemLogger("docker");
 const sandboxContainerLifecycleQueue = new KeyedAsyncQueue();
 const pendingLifecycles = new Map<string, number>();
+const activeExecs = new Map<string, number>();
 
 export function isSandboxContainerLifecycleBusy(name: string): boolean {
   return pendingLifecycles.has(name);
+}
+
+/** Ordinary exec keeps its container live until the returned release runs. */
+export function beginSandboxContainerExec(name: string): () => void {
+  activeExecs.set(name, (activeExecs.get(name) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    const remaining = (activeExecs.get(name) ?? 1) - 1;
+    if (remaining > 0) {
+      activeExecs.set(name, remaining);
+    } else {
+      activeExecs.delete(name);
+    }
+  };
+}
+
+export function hasActiveSandboxContainerExec(name: string): boolean {
+  return activeExecs.has(name);
 }
 
 export type ContainerSourceLease = {
