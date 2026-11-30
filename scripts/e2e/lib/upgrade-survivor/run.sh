@@ -23,6 +23,7 @@ if [ "$SCENARIO" = "pnpm-first-hop" ]; then
   SCENARIO=base
   export OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=base
 fi
+resident_install=0
 WORKER_CELL=0
 if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ]; then
   WORKER_CELL=1
@@ -620,6 +621,10 @@ run_plugin_fixture_phase() {
 }
 
 package_root() {
+  if [ "$resident_install" = 1 ]; then
+    realpath "$OPENCLAW_STATE_DIR/git-install/openclaw"
+    return "$?"
+  fi
   if [ "$BASELINE_MANAGER" = pnpm ]; then
     corepack pnpm list --global --json | node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8"))[0].dependencies.openclaw.path'
   else
@@ -980,6 +985,11 @@ assert_legacy_runtime_deps_symlink_repaired() {
 }
 
 read_installed_version() {
+  if [ "$resident_install" = 1 ]; then
+    node "$OPENCLAW_STATE_DIR/git-install/openclaw/openclaw.mjs" --version |
+      sed -nE 's/^OpenClaw ([^ ]+).*/\1/p'
+    return "$?"
+  fi
   if [ "${1:-}" = "resident" ]; then
     openclaw --version | sed -nE 's/^OpenClaw ([^ ]+).*/\1/p'
     return "$?"
@@ -1649,24 +1659,20 @@ ensure_candidate_selector_registry() {
 }
 
 has_pending_update_activation() {
-  node --input-type=module - "$1" "$OPENCLAW_STATE_DIR" <<'NODE'
+  node --input-type=module - "$1" <<'NODE'
 import fs from "node:fs";
-import path from "node:path";
 const result = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
-if (result.phase !== "activating" || result.status !== "running" || !result.runId) process.exit(1);
-let trial;
-try {
-  trial = JSON.parse(fs.readFileSync(path.join(process.argv[3], "git-install/releases/.trial"), "utf8"));
-} catch (error) {
-  if (error.code === "ENOENT") process.exit(1);
-  throw error;
-}
-process.exit(trial.phase === "pending" && trial.runId === result.runId ? 0 : 1);
+process.exit(result.phase === "activating" && result.status === "running" && result.runId ? 0 : 1);
 NODE
 }
 
 activate_pending_update() {
-  local receipt="$1" status_json="${1}.status" settled_json="${1}.settled"
+  local receipt="$1" expected_version="$2" before="$3"
+  local status_json="${1}.status" settled_json="${1}.settled" probe_json="${1}.probe"
+  local GATEWAY_LOG="$ARTIFACT_ROOT/pending-activation-launcher.log"
+  local fixture=scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs
+  node "$fixture" prepared "$before" "$receipt" "$expected_version" "$OPENCLAW_STATE_DIR" "${receipt}.trial" || return "$?"
+  resident_install=1
   start_gateway || return "$?"
   # The release-update lane grants this same twelve-minute settlement budget.
   node --input-type=module - "$receipt" "$OPENCLAW_STATE_DIR" <<'NODE' || return "$?"
@@ -1689,7 +1695,8 @@ while (Date.now() < deadline) {
 assert(terminal && terminal.status !== "running", "release update did not finish");
 assertTerminalUpdateReceipt({ ...terminal, runId: terminal.run_id }, "succeeded");
 NODE
-  openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update status --json \
+  local cli=(node "$OPENCLAW_STATE_DIR/git-install/openclaw/openclaw.mjs")
+  openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" update status --json \
     >"$status_json" || return "$?"
   node --input-type=module - "$receipt" "$status_json" "$settled_json" <<'NODE' || return "$?"
 import assert from "node:assert/strict";
@@ -1701,7 +1708,16 @@ assert.equal(lastRun?.runId, original.runId, "activation settled a different upd
 assertTerminalUpdateReceipt(lastRun, "succeeded");
 fs.writeFileSync(process.argv[4], `${JSON.stringify(lastRun, null, 2)}\n`);
 NODE
-  # Retain the lane's offline post-update checks before its normal serving probes.
+  openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" "${cli[@]}" gateway probe \
+    --url ws://127.0.0.1:18789 --token "$GATEWAY_AUTH_TOKEN_REF" --json \
+    >"$probe_json" 2>"${probe_json}.err" || return "$?"
+  node "$fixture" activated "$receipt" "$settled_json" "$probe_json" "$expected_version" \
+    "$ARTIFACT_ROOT/pending-activation.json" || return "$?"
+  if [ -f "$OPENCLAW_STATE_DIR/git-install/releases/.trial" ]; then
+    cp "$OPENCLAW_STATE_DIR/git-install/releases/.trial" "${receipt}.trial.after" || return "$?"
+  fi
+  last_update_restart_route=resident
+  # Retain offline checks before the lane's normal serving probes.
   stop_gateway
 }
 
@@ -1808,6 +1824,11 @@ update_candidate() {
     "OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT=$observation_root"
     "NODE_OPTIONS=$update_node_options"
   )
+  local serving_before="${update_json}.serving-before"
+  if [ "$verify_restart" != 1 ]; then
+    node scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs snapshot \
+      "$(package_root)" "$OPENCLAW_STATE_DIR" "$serving_before" || return "$?"
+  fi
   local update_status=0
   local update_phase="${CURRENT_PHASE:-}"
   # Keep outer phase events unchanged; failed recovery exposes only fixed coordinates.
@@ -1832,8 +1853,8 @@ update_candidate() {
   # classifying the result; an unreadable package must not retain the baseline.
   installed_version="$(read_installed_version)" || installed_version=""
   update_exit_code="$update_status"
-  if [ "$update_status" -eq 0 ] && [ -s "$update_json" ] && has_pending_update_activation "$update_json"; then
-    activate_pending_update "$update_json" || return "$?"
+  if [ "$verify_restart" != 1 ] && [ "$update_status" -eq 0 ] && [ -s "$update_json" ] && has_pending_update_activation "$update_json"; then
+    activate_pending_update "$update_json" "$expected_version" "$serving_before" || return "$?"
     update_json="${update_json}.settled"
     installed_version="$(read_installed_version)" || return "$?"
   fi
@@ -2446,8 +2467,12 @@ start_gateway() {
   local start_epoch
   local ready_epoch
   start_epoch="$(node -e "process.stdout.write(String(Date.now()))")" || return "$?"
+  local cli=(openclaw)
+  if [ "$resident_install" = 1 ]; then
+    cli=(node "$OPENCLAW_STATE_DIR/git-install/openclaw-launcher.mjs")
+  fi
   env -u OPENCLAW_GATEWAY_TOKEN -u OPENCLAW_GATEWAY_PASSWORD OPENCLAW_GATEWAY_STARTUP_TRACE=1 \
-    openclaw gateway --port "$port" --bind loopback --allow-unconfigured >"$GATEWAY_LOG" 2>&1 &
+    "${cli[@]}" gateway --port "$port" --bind loopback --allow-unconfigured >"$GATEWAY_LOG" 2>&1 &
   gateway_pid="$!"
   local readiness_mode="strict"
   if [ "${SCENARIO:-}" = "watchos-direct-node" ]; then
