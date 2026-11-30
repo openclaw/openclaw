@@ -212,7 +212,7 @@ it.each(["finalize", "repair", "resume", "resume-unowned", "resume-write-failure
           expect(latest.steps).not.toContainEqual(expectedStep);
         }
         const runStatus = await readUpdateRunStatus();
-        if (runStatus.runStatusError !== undefined) {
+        if ("runStatusError" in runStatus) {
           throw new Error(runStatus.runStatusError);
         }
         expect(runStatus.lastRun?.runId).toBe(latest.runId);

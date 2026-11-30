@@ -110,6 +110,7 @@ suite.define(() => {
             const frame = await takeControlUiScreenshotFrame(page, device, [deviceHeading], {
               elements: [device],
               animations: "disabled",
+              scrollTo: device,
             });
             await writeFile(path.join(dir, "clean.png"), frame.png);
             const hasChimes = await device.getByRole("heading", { name: "Status chimes" }).count();

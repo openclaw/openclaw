@@ -142,6 +142,26 @@ if (workerNode.type === "state-admission-pending") {
   void narrowedPid;
 }
 void holderPid;
+if ("refusal" in workerNode) {
+  const tag: "session-transcript-writer-claim-rebound" = workerNode.type;
+  void tag;
+}
+if ("blockedByRun" in workerNode) {
+  const tag: "worktree-removal-contention" = workerNode.type;
+  void tag;
+}
+if ("blobCode" in workerNode) {
+  const tag: "plugin-blob" = workerNode.type;
+  void tag;
+}
+if ("libraryCode" in workerNode) {
+  const tag: "skill-library" = workerNode.type;
+  void tag;
+}
+if ("currentRevision" in workerNode) {
+  const tag: "skill-library" = workerNode.type;
+  void tag;
+}
 
 type SendParams = Parameters<typeof sendDurableMessageBatch>[0];
 type KeysOfUnion<T> = T extends unknown ? keyof T : never;

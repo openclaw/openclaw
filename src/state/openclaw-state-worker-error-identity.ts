@@ -164,14 +164,38 @@ type ErrorVariant =
   | { type: "agent-media-migration"; pathname: string; schemaVersion: number }
   | { type: "maintenance"; kind: StartupMaintenanceRequiredError["kind"] };
 
-// The SDK exposes this union through SessionManager. Preserve the inferred union's
-// readable absent fields without emitting every optional field on every variant.
-type UnionKeys<T> = T extends unknown ? keyof T : never;
-type WithAbsentFields<T, Keys extends PropertyKey = UnionKeys<T>> = T extends unknown
-  ? T & { [K in Exclude<Keys, keyof T>]?: undefined }
+// These fields were readable without narrowing on the published union. Other fields
+// belong only to their variants so plugins can use property presence to narrow them.
+type SharedErrorField =
+  | "aliasPath"
+  | "currentWorkspacePath"
+  | "databasePath"
+  | "environmentId"
+  | "goalCode"
+  | "holderPid"
+  | "kind"
+  | "leaseCode"
+  | "leaseLoss"
+  | "managerId"
+  | "missingTables"
+  | "operation"
+  | "operationLabel"
+  | "owner"
+  | "path"
+  | "pathname"
+  | "reason"
+  | "schemaVersion"
+  | "secretCode"
+  | "sessionId"
+  | "sessionKey"
+  | "stateCode"
+  | "storedWorkspacePath";
+
+type WithSharedErrorFields<T> = T extends unknown
+  ? T & { [K in Exclude<SharedErrorField, keyof T>]?: undefined }
   : never;
 
-export type ErrorIdentity = WithAbsentFields<ErrorVariant>;
+export type ErrorIdentity = WithSharedErrorFields<ErrorVariant>;
 
 export function identifyError(error: Error): ErrorIdentity {
   if (error instanceof SandboxStateOwnerRequiredError) {
