@@ -13,6 +13,7 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { readAgentRunProviderReview } from "../sessions/provider-review-terminal.js";
 import {
@@ -56,7 +57,13 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
   if (!phase) {
     return async () => {};
   }
-  const gatewayShutdown = getGatewayRestartDrainSignal().aborted ? true : undefined;
+  // An interrupted scheduled occurrence stays with cron unless accepted human input owns a reply.
+  const run = params.event.runId ? getAgentRunContext(params.event.runId) : undefined;
+  const gatewayShutdown =
+    getGatewayRestartDrainSignal().aborted &&
+    !(run?.cronRunsByJobId?.size && !run.acceptedUserReply)
+      ? true
+      : undefined;
   const prepared = loadGatewaySessionEntryReadOnlyInWorker({
     cfg: getRuntimeConfig(),
     key: params.sessionKey,
