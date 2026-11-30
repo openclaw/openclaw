@@ -2,6 +2,7 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   type ResponsesInputItem,
+  QA_PLAN_COMPLETION_PROMPT,
   QA_STRANDED_FINAL_RECOVERY_PROMPT_RE,
   QA_STRANDED_FINAL_RETRY_PROMPT_RE,
   QA_SUBAGENT_DIRECT_FALLBACK_WORKER_RE,
@@ -153,6 +154,12 @@ export function buildImageGenerationCompletionReply(input: ResponsesInputItem[])
     : `${reply}\nMEDIA:${completedImageMediaPath}`;
 }
 
+export function buildThreadMemoryReply(prompt: string, codename: string): string {
+  return prompt === QA_PLAN_COMPLETION_PROMPT
+    ? "NO_REPLY"
+    : `Protocol note: I checked memory in-thread and the hidden thread codename is ${codename}.`;
+}
+
 export function buildAssistantText(input: ResponsesInputItem[], body: Record<string, unknown>) {
   const prompt = extractLastUserText(input);
   const imageCompletionReply = buildImageGenerationCompletionReply(input);
@@ -205,6 +212,12 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
   const toolError = typeof toolJson?.error === "string" ? toolJson.error.trim() : "";
 
   const slackMpimHistoryReply = buildSlackMpimHistoryReply(prompt);
+  if (
+    prompt === QA_PLAN_COMPLETION_PROMPT &&
+    QA_TOOL_PROGRESS_PROMPT_RE.test(extractLatestScenarioFamilyPrompt(userTexts.slice(0, -1)))
+  ) {
+    return "NO_REPLY";
+  }
   if (slackMpimHistoryReply !== undefined) {
     return slackMpimHistoryReply;
   }
@@ -309,7 +322,7 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
     return `Protocol note: I checked memory and the current Project Nebula codename is ${orbitCode}.`;
   }
   if (/thread memory check/i.test(allInputText) && orbitCode) {
-    return `Protocol note: I checked memory in-thread and the hidden thread codename is ${orbitCode}.`;
+    return buildThreadMemoryReply(prompt, orbitCode);
   }
   if (/switch(?:ing)? models?/i.test(prompt)) {
     return `Protocol note: model switch acknowledged. Continuing on ${model || "the requested model"}.`;
@@ -450,13 +463,6 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
   }
   if (finishExactlyDirective) {
     return finishExactlyDirective;
-  }
-  if (
-    prompt ===
-      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status." &&
-    QA_TOOL_PROGRESS_PROMPT_RE.test(extractLatestScenarioFamilyPrompt(userTexts.slice(0, -1)))
-  ) {
-    return "NO_REPLY";
   }
   if (prompt) {
     return `Protocol note: acknowledged. Continue with the QA scenario plan and report worked, failed, and blocked items.`;

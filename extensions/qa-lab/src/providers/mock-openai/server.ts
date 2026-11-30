@@ -21,6 +21,7 @@ import { adaptAnthropicToolCallIds } from "./mock-anthropic-wire.js";
 import { resolveAfterToolHttpFailure } from "./mock-openai-after-tool-failures.js";
 import {
   buildAssistantText,
+  buildThreadMemoryReply,
   buildImageGenerationCompletionReply,
   buildImageInspectionReply,
   readForkedContextCompletion,
@@ -1603,9 +1604,7 @@ async function buildResponsesPayload(
         : "";
     const memoryGetOrbitCode = extractOrbitCode(memoryGetText);
     if (memoryGetOrbitCode) {
-      return buildAssistantEvents(
-        `Protocol note: I checked memory in-thread and the hidden thread codename is ${memoryGetOrbitCode}.`,
-      );
+      return buildAssistantEvents(buildThreadMemoryReply(prompt, memoryGetOrbitCode));
     }
     return buildAssistantEvents("NONE");
   }

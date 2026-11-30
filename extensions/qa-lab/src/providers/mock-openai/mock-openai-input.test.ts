@@ -147,6 +147,10 @@ describe("authored tool-output boundaries", () => {
     ["Continue.", true],
     ["Resume", true],
     ["Continue from the tool result.", true],
+    [
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+      true,
+    ],
     ["Continue after compaction.", true],
     ["Your turn ended without a final reply. Continue from the current state.", true],
     ["Your turn ended without a final result. Continue from the current state.", true],

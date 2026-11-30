@@ -10,6 +10,9 @@ import type { QaMockRequestSnapshot } from "../shared/types.js";
 
 export type ResponsesInputItem = Record<string, unknown>;
 
+export const QA_PLAN_COMPLETION_PROMPT =
+  "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.";
+
 export type MockOpenAiRequestKind =
   | "agent-initial"
   | "compaction-summary"
