@@ -184,9 +184,10 @@ describe("CLI execution cancellation", () => {
     async (protocol) => {
       // Reach the fixture's explicit abort even when policy workers start cold.
       vi.useFakeTimers({ toFake: ["Date"] });
+      const stop = createAgentRunDirectAbortError(true);
       context.backendResolved.parseJsonlEvent = (line) => {
         if (JSON.parse(line).type === "parser-failure") {
-          controller.abort();
+          controller.abort(stop);
           throw new Error("Unrelated parser failure");
         }
         return null;
@@ -198,7 +199,7 @@ describe("CLI execution cancellation", () => {
           if (!protocol) {
             yield { type: "parser-failure" };
           }
-          controller.abort();
+          controller.abort(stop);
           throw new Error("Interrupted fixture");
         },
         process.execPath,
@@ -207,16 +208,17 @@ describe("CLI execution cancellation", () => {
       await expect(executePreparedCliRun(context)).rejects.toMatchObject(
         protocol
           ? { code: CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE }
-          : { name: "AbortError", message: "CLI run aborted" },
+          : { name: "AbortError", message: "CLI run aborted", cause: stop },
       );
     },
   );
 
   it("does not start approval after a node response races with cancellation", async () => {
+    const stop = createAgentRunDirectAbortError(true);
     const invokeNode = vi
       .spyOn(nodeRuntime, "invokeNodeClaudeCliRun")
       .mockImplementation(async () => {
-        controller.abort();
+        controller.abort(stop);
         return {
           ok: true,
           payloadJSON: JSON.stringify({
@@ -241,6 +243,7 @@ describe("CLI execution cancellation", () => {
     await expect(executePreparedCliRun(context)).rejects.toMatchObject({
       name: "AbortError",
       message: "CLI run aborted",
+      cause: stop,
     });
     expect(invokeNode).toHaveBeenCalledOnce();
     expect(registerApproval).not.toHaveBeenCalled();
