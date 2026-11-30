@@ -12,7 +12,6 @@ import {
 } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { createRequireRecord } from "../../../test/helpers/record.js";
-import type { ConfigSnapshot } from "../api/types.ts";
 import { modelCatalogEventInvalidation } from "../lib/model-catalog-cache.ts";
 import { getControlUiContextHandle } from "../test-helpers/control-ui-e2e-context.ts";
 import {
@@ -22,7 +21,6 @@ import {
 import { takeControlUiViewportScreenshot } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { pickerValue } from "../test-helpers/select-picker-e2e.ts";
 import { createCatalogAcquisitionDiagnostics } from "./catalog-acquisition.test-support.ts";
-import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const requireRecord = createRequireRecord("record", "expected-object-value");
@@ -580,15 +578,13 @@ suite.define(() => {
     }
   }, 120_000);
 
-  it("refreshes open search after publication and retains results through a failed read", async (t) => {
+  it("refreshes open search after publication and retains results through a failed read", async () => {
     const handoff = await instance.cli(["dashboard", "--json"]);
     expect(handoff.code).toBe(0);
     const browserUrl = requireRecord(JSON.parse(handoff.stdout)).browserUrl;
     if (typeof browserUrl !== "string") {
       throw new Error("Dashboard did not return a browser handoff");
     }
-    const publisher = await connectChatGateway(instance, t.signal);
-    t.onTestFinished(() => publisher.stopAndWait());
     const frames: Array<{
       direction: "sent" | "received";
       frame: Record<string, unknown>;
@@ -616,17 +612,19 @@ suite.define(() => {
           });
           return { observed, stop };
         });
+        const args = [
+          "config",
+          "set",
+          "models.providers.fixture.models",
+          JSON.stringify(models(id)),
+          "--strict-json",
+          "--replace",
+        ];
         try {
           const startedAt = Date.now();
-          const { hash } = await publisher.request<ConfigSnapshot>("config.get", {});
-          expect(typeof hash).toBe("string");
-          await publisher.request("config.patch", {
-            baseHash: hash,
-            raw: JSON.stringify({ models: { providers: { fixture: { models: models(id) } } } }),
-            replacePaths: ["models.providers.fixture.models"],
-            response: "summary",
-          });
-          commands.push({ method: "config.patch", model: id, elapsedMs: Date.now() - startedAt });
+          const result = await instance.cli(args);
+          commands.push({ args, elapsedMs: Date.now() - startedAt, ...result });
+          expect(result.code, result.stderr).toBe(0);
           // Runtime rows can arrive before this accepted-config event retires them.
           await expect
             .poll(() => publication.evaluate(({ observed }) => observed.committed))
@@ -785,9 +783,10 @@ suite.define(() => {
         redact(
           JSON.stringify({
             rejectCatalogReplies,
-            commands: commands.map(({ method, model, elapsedMs }) => ({
-              method,
-              model,
+            commands: commands.map(({ args, code, signal, elapsedMs }) => ({
+              args,
+              code,
+              signal,
               elapsedMs,
             })),
             gatewayLogLength: gatewayLog.length,
