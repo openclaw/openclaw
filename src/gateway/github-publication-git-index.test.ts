@@ -14,6 +14,7 @@ import {
   recoverGitHubPublicationBranchAndIndex,
   updateGitHubPublicationBranchAndIndex,
 } from "./github-publication-git-index.js";
+import { assertGitHubPublicationIndexHasNoFilters } from "./github-publication-git-metadata.js";
 import {
   assertSafeGitPublicationWorkspace,
   captureGitHubPublicationWorkspaceSnapshot,
@@ -439,6 +440,30 @@ describe("GitHub publication index update", () => {
 
     expect(await git(remote, ["rev-parse", "refs/heads/publication"])).toBe(f.headCommit);
     await expect(fs.access(marker)).rejects.toThrow();
+  });
+
+  it("fails the workspace check when Git does not report an attribute path", async () => {
+    // A failed `rev-parse --git-path` prints nothing, so the probe must not read that empty
+    // answer as the working directory and pass the attribute check.
+    const answers = (code: number) => ({
+      code,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.alloc(0),
+      termination: "exit" as const,
+    });
+    const runPublicationCommand: Parameters<
+      typeof assertGitHubPublicationIndexHasNoFilters
+    >[2] = async (argv) =>
+      argv.join(" ") === "git rev-parse --git-path info/attributes" ? answers(1) : answers(0);
+
+    await expect(
+      assertGitHubPublicationIndexHasNoFilters(
+        f.cwd,
+        f.file(".git", "index"),
+        runPublicationCommand,
+        64 * 1024,
+      ),
+    ).rejects.toThrow("GitHub publication workspace attributes could not be verified.");
   });
 
   it("rejects global attribute filters when system attributes are disabled", async () => {

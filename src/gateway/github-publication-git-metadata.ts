@@ -26,6 +26,26 @@ export async function readOptionalAttributeFile(file: string): Promise<Buffer | 
   }
 }
 
+/**
+ * `git rev-parse --git-path <name>` result contract: a successful probe prints the path, and a
+ * failed probe prints nothing, so the exit code is the only signal. Callers resolve the answer
+ * through this probe instead of reading empty stdout as the working directory.
+ */
+export async function resolveGitPathProbe(
+  run: (
+    argv: string[],
+    options: { cwd: string; env?: NodeJS.ProcessEnv; maxOutputBytes?: number },
+  ) => Promise<Pick<BufferedCommandResult, "code" | "stdout">>,
+  cwd: string,
+  name: string,
+): Promise<string> {
+  const result = await run(["git", "rev-parse", "--git-path", name], { cwd });
+  if (result.code !== 0) {
+    throw new Error(`Git did not report the ${name} path.`);
+  }
+  return path.resolve(cwd, result.stdout.toString("utf8").trim());
+}
+
 export async function assertGitHubPublicationIndexHasNoFilters(
   cwd: string,
   indexFile: string,
@@ -71,13 +91,10 @@ export async function assertGitHubPublicationIndexHasNoFilters(
     assertNoGitFilterAttributes(blob.stdout);
   }
 
-  const infoPath = await runPublicationCommand(
-    ["git", "rev-parse", "--git-path", "info/attributes"],
-    {
-      cwd,
-    },
-  );
-  if (infoPath.code !== 0) {
+  let infoPath: string;
+  try {
+    infoPath = await resolveGitPathProbe(runPublicationCommand, cwd, "info/attributes");
+  } catch {
     throw new Error("GitHub publication workspace attributes could not be verified.");
   }
   const attributeFiles = await Promise.all(
@@ -102,7 +119,7 @@ export async function assertGitHubPublicationIndexHasNoFilters(
     throw new Error("GitHub publication workspace attributes could not be verified.");
   }
   const paths = [
-    path.resolve(cwd, infoPath.stdout.toString("utf8").trim()),
+    infoPath,
     ...attributeFiles.flatMap((result) =>
       result.stdout.length > 0 ? [result.stdout.toString("utf8").trim()] : [],
     ),

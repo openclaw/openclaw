@@ -24,6 +24,7 @@ import { createGitHubPublicationGitError } from "./github-publication-git-error.
 import {
   assertGitHubPublicationIndexHasNoFilters,
   readOptionalAttributeFile,
+  resolveGitPathProbe,
 } from "./github-publication-git-metadata.js";
 
 type GitCommandOptions = {
@@ -354,16 +355,17 @@ export async function assertSafeGitPublicationWorkspace(
   if (worktreeUnsafe && (worktreeUnsafe.code !== 1 || worktreeUnsafe.stdout.length > 0)) {
     throw new Error("GitHub publication workspace has unsupported Git transport configuration.");
   }
-  const [replacements, graftPath] = await Promise.all([
-    run(["git", "for-each-ref", "--count=1", "--format=%(refname)", "refs/replace"], { cwd }),
-    run(["git", "rev-parse", "--git-path", "info/grafts"], { cwd }),
-  ]);
-  if (replacements.code !== 0 || replacements.stdout.length > 0 || graftPath.code !== 0) {
+  const replacements = await run(
+    ["git", "for-each-ref", "--count=1", "--format=%(refname)", "refs/replace"],
+    { cwd },
+  );
+  if (replacements.code !== 0 || replacements.stdout.length > 0) {
     throw new Error("GitHub publication workspace has unsupported Git replacement metadata.");
   }
-  const grafts = await readOptionalAttributeFile(
-    path.resolve(cwd, graftPath.stdout.toString("utf8").trim()),
-  );
+  const graftPath = await resolveGitPathProbe(run, cwd, "info/grafts").catch(() => {
+    throw new Error("GitHub publication workspace has unsupported Git replacement metadata.");
+  });
+  const grafts = await readOptionalAttributeFile(graftPath);
   if (grafts && grafts.length > 0) {
     throw new Error("GitHub publication workspace has unsupported Git replacement metadata.");
   }

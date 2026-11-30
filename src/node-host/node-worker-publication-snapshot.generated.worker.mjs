@@ -55,6 +55,11 @@ function git(args, options = {}) {
 function text(args) {
   return git(args).toString("utf8").trim();
 }
+function gitPath(name) {
+  const reported = text(["rev-parse", "--git-path", name]);
+  if (!reported) throw new Error("Publication snapshot Git did not report the " + name + " path");
+  return path.resolve(cwd, reported);
+}
 function noFilters(raw) {
   for (const line of raw.toString("latin1").split(/\r?\n/)) {
     const fields = line.trimStart().split(/[\t ]+/);
@@ -118,7 +123,7 @@ if (text(["for-each-ref", "--count=1", "--format=%(refname)", "refs/replace"])) 
   throw new Error("Publication snapshot has unsupported Git replacement metadata");
 }
 for (const name of ["info/grafts", "info/attributes"]) {
-  const file = path.resolve(cwd, text(["rev-parse", "--git-path", name]));
+  const file = gitPath(name);
   if (!fs.existsSync(file)) continue;
   const bytes = fs.readFileSync(file);
   if (name === "info/grafts" && bytes.length)
@@ -127,7 +132,7 @@ for (const name of ["info/grafts", "info/attributes"]) {
 }
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-publication-index-"));
 try {
-  const index = path.resolve(cwd, text(["rev-parse", "--git-path", "index"]));
+  const index = gitPath("index");
   env.GIT_INDEX_FILE = path.join(temporary, "index");
   // Keep explicitly staged ignored paths and cached removals; stage changes only in the copy.
   const indexStat = fs.statSync(index, { bigint: true });
