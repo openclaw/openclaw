@@ -168,6 +168,12 @@ The producer must have completed and published before the current run began.
 Restore has a shared ten-second deadline and does not retry requests. Missing
 history or unavailable APIs produce an empty bundle and preserve full execution.
 
+Within each eligible run, restore prefers larger archives, breaking ties by
+publication time and artifact ID. Compressed size is a coverage heuristic, not a
+guarantee of file count, complete results or compatible inputs. Invalid sizes and
+archives above the download limit are ineligible. Larger transfers can consume
+more of the same restore deadline; this preference does not change test execution.
+
 The bundle is shared through a same-run artifact. Test jobs download it without
 additional token permissions. Each bundle binds the current workflow run,
 attempt and actual checkout commit/tree; the reporter also freezes the bundle
