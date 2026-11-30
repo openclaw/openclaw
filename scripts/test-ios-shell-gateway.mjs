@@ -154,8 +154,11 @@ const picture = {
 const paletteWebP =
   "UklGRgoBAABXRUJQVlA4TP4AAAAvm8AZAC9AJm3j31AVVMvufWNOiLRt5t/gbAydXjEkSYzH+hukQzqG9Jj/6Pk8KdQibAOwGkmSXPVPAfAxBNoQTMDvIDAtFX8wO9vTVvk+pIj+T8Cx8uCVVnn6r/xiExxfCCZxCZiGHiehxmloxRy1WAilqKASS6ETNdRhMVSiiirMb5Z9gAuwGXehSLWVzYJ6m/Wuw2xLbBZQ22S7SmRaakOSN8Um30V4FrzytRxvDab6JWgZXgImukzk2hqHpsaVfik46NTxmTxugDiD3QBeh5sgykzEqyATRSbjNRCKEhPyCkhFgUn5HMR8BqbmOZieZ2CXwGPF8kLuVvmtCA==";
 function catalogReply(send) {
-  if (holdCatalogs) heldCatalogs.push(send);
-  else send();
+  if (holdCatalogs) {
+    heldCatalogs.push(send);
+  } else {
+    send();
+  }
 }
 const attachmentMode = process.argv.includes("--attachments");
 const attachmentMessage = attachmentMode
@@ -393,7 +396,9 @@ const server = createServer((req, res) => {
   ) {
     holdCatalogs = url.pathname.endsWith("/hold");
     const held = heldCatalogs.length;
-    if (!holdCatalogs) heldCatalogs.splice(0).forEach((send) => send());
+    if (!holdCatalogs) {
+      heldCatalogs.splice(0).forEach((send) => send());
+    }
     const historyReads = requests.filter(({ method }) => method === "chat.history").length;
     res.end(JSON.stringify({ held, thumbnailReads, historyReads }));
     return;
@@ -928,8 +933,11 @@ wss.on("connection", (ws) => {
         break;
       }
       case "artifacts.list":
-        if (chatInfoMode) catalogReply(() => reply({ artifacts: [picture] }));
-        else fail("Unsupported synthetic method");
+        if (chatInfoMode) {
+          catalogReply(() => reply({ artifacts: [picture] }));
+        } else {
+          fail("Unsupported synthetic method");
+        }
         break;
       case "artifacts.download":
         if (chatInfoMode && params.artifactId === picture.id && params.previewWidth) {
@@ -981,7 +989,9 @@ wss.on("connection", (ws) => {
             schedule: { kind: "every", everyMs: 3600000 },
           }));
           catalogReply(() => reply({ jobs, total: jobs.length }));
-        } else reply({ jobs: [] });
+        } else {
+          reply({ jobs: [] });
+        }
         break;
       case "cron.status":
         reply({ enabled: true, jobs: 0 });
