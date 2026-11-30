@@ -1,6 +1,7 @@
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { clampText } from "../../lib/format.ts";
 import {
   isUiSelectedGlobalSessionKey,
   resolveUiSelectedGlobalAgentId,
@@ -19,8 +20,8 @@ import {
   type ChatCommandTarget,
 } from "./chat-commands.ts";
 import { clearChatHistory } from "./chat-history-actions.ts";
+import { CHAT_RESIDENT_WEIGHT_TARGET, messageWeight } from "./chat-history-cost.ts";
 import { readChatHistoryStartCapability, setChatError } from "./chat-history-state.ts";
-import { boundChatLocalOutput } from "./chat-history-window.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { readChatQueueForScope } from "./chat-queue.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
@@ -225,4 +226,23 @@ function injectCommandResult(host: ChatCommandHost, content: string) {
     },
     { emptySource },
   );
+}
+
+/** Local text can be clipped; it must never borrow the intrinsic native-source exemption. */
+export function boundChatLocalOutput<T extends { content: string }>(message: T): T {
+  if (messageWeight(message) + 1 <= CHAT_RESIDENT_WEIGHT_TARGET) {
+    return message;
+  }
+  let low = 0;
+  let high = message.content.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    const candidate = { ...message, content: clampText(message.content, middle) };
+    if (messageWeight(candidate) + 1 <= CHAT_RESIDENT_WEIGHT_TARGET) {
+      low = middle;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return { ...message, content: clampText(message.content, low) };
 }

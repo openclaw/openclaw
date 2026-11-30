@@ -73,20 +73,38 @@ export function requiresChatHistoryReload(
   );
 }
 
-/** A successful page read has loaded this owner before bookmark admission. */
-export async function finishBookmarkRestore({
+/** Restore a saved reader through its preclaimed page owner and current pane. */
+export async function restoreChatHistoryBookmark({
   state,
   bookmark,
-  result,
+  read,
+  isCurrent,
   containsBookmark,
   signal,
 }: {
   state: ChatHistoryHost;
   bookmark: ChatReadingBookmark;
-  result: ChatHistoryResult;
+  read: NonNullable<ReturnType<typeof createChatHistoryPageRead>>;
+  isCurrent: () => boolean;
   containsBookmark: () => boolean;
-  signal?: AbortSignal;
+  signal: AbortSignal;
 }): Promise<boolean | undefined> {
+  if (!isCurrent()) {
+    return signal.aborted ? undefined : false;
+  }
+  // A saved inner offset needs neighboring rows, not a one-source boundary reopen.
+  const result = await read.read(
+    { messageId: bookmark.messageId, sessionId: bookmark.sessionId },
+    signal,
+    undefined,
+    isCurrent,
+  );
+  if (!isCurrent()) {
+    return signal.aborted ? undefined : false;
+  }
+  if (!result) {
+    throw new Error(t("chat.thread.earlierInterrupted"));
+  }
   if (requiresChatHistoryReload(result, bookmark.sessionId)) {
     await reloadChatHistoryWindow(state);
     return signal?.aborted ? undefined : false;

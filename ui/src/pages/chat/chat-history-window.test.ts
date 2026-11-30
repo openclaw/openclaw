@@ -4,6 +4,7 @@ import { t } from "../../i18n/index.ts";
 import { nativeHistoryMessageSourceIdentity } from "../../lib/chat/history-message-identity.ts";
 import { visibleChatHistoryMessages } from "../../lib/chat/message-visibility.ts";
 import { readPairingQrContent } from "../../lib/chat/pairing-qr.ts";
+import { boundChatLocalOutput } from "./chat-command-dispatch.runtime.ts";
 import {
   prepareChatHistoryPages,
   extendChatHistoryWindow,
@@ -15,7 +16,6 @@ import {
   prepareChatHistoryPacket,
   projectResidentChatHistory,
   selectChatHistoryResidency,
-  boundChatLocalOutput,
 } from "./chat-history-window.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import {

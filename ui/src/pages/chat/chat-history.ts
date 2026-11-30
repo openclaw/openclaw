@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import type { ChatEvent } from "../../../../packages/gateway-protocol/src/schema/logs-chat.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
@@ -13,7 +14,11 @@ import { resolveChatAgentId } from "./chat-agent-id.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
 import { hydrateChatHistory } from "./chat-history-hydration.ts";
-import { loadOlderChatHistoryPage, readChatHistoryPageRuntime } from "./chat-history-request.ts";
+import {
+  createChatHistoryPageRead,
+  loadChatHistoryPageRuntime,
+  readChatHistoryPageRuntime,
+} from "./chat-history-request.ts";
 import { formatChatHistoryLoadError } from "./chat-history-retry.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { clearHistoryCursor, historySessionId } from "./chat-history-snapshot.ts";
@@ -97,27 +102,26 @@ export async function restoreChatHistoryBookmark(
     return true;
   }
   try {
-    // A saved inner offset needs surrounding rows. A boundary's one-source
-    // reopen can clamp a short target to the bottom before that offset is reached.
-    const result = await loadOlderChatHistoryPage(
-      state,
-      { messageId: bookmark.messageId, sessionId: bookmark.sessionId },
-      signal,
-      isCurrent,
-    );
-    if (!isCurrent()) {
-      return signal?.aborted ? undefined : false;
-    }
-    if (!result) {
+    // Claim before loading code: a newer page or tail must retire this bookmark.
+    const read = createChatHistoryPageRead(state);
+    if (!read) {
       throw new Error(t("chat.thread.earlierInterrupted"));
     }
-    // This successful wire read already loaded the shared navigation runtime.
-    return await readChatHistoryPageRuntime()!.finishBookmarkRestore({
+    const readSignal = signal ?? new AbortController().signal;
+    const runtime =
+      readChatHistoryPageRuntime() ??
+      (await racePromiseWithAbortSignal(
+        loadChatHistoryPageRuntime,
+        readSignal,
+        (aborted) => aborted.reason,
+      ));
+    return await runtime.restoreChatHistoryBookmark({
       state,
       bookmark,
-      result,
+      read,
+      isCurrent,
       containsBookmark,
-      signal,
+      signal: readSignal,
     });
   } catch (error) {
     if (isCurrent()) {

@@ -229,7 +229,8 @@ export function prepareChatHistoryProjectionMessages(
     messages,
     scope,
   );
-  const pins = chatProjectionScopeChanged(current.scope, scope)
+  const scopeChanged = chatProjectionScopeChanged(current.scope, scope);
+  const pins = scopeChanged
     ? []
     : reduceSessionProjection(current, {
         type: "residencyChanged",
@@ -238,9 +239,7 @@ export function prepareChatHistoryProjectionMessages(
           ? [owner.lastLocalTerminalReconcile.runId]
           : [],
       }).messages;
-  const ordinaryMessages = chatProjectionScopeChanged(current.scope, scope)
-    ? []
-    : ordinaryChatSendMessages(current.entries);
+  const ordinaryMessages = scopeChanged ? [] : ordinaryChatSendMessages(current.entries);
   return { messages: prepared, pins, ordinaryMessages, changedSources };
 }
 

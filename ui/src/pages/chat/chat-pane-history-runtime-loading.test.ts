@@ -2,6 +2,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { t } from "../../i18n/index.ts";
 import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -137,6 +138,26 @@ it("keeps cold paging claims fenced and releases retired staged bodies before mo
   installTranscriptDomMocks();
   const frames = stubAnimationFrames();
   onTestFinished(resetTranscriptTestDom);
+  const retainedRequest = vi.fn();
+  const retained = createStagedPrefetchPane(retainedRequest);
+  retained.state.currentSessionId = "cold-session";
+  const retainedMessage = { ...nativeHistoryMessage(7), __openclaw: { id: "retained", seq: 7 } };
+  retained.state.chatMessages = [retainedMessage];
+  const retainedBookmark = {
+    sessionId: "cold-session",
+    source: "id:retained",
+    messageId: "retained",
+    messageKey: buildMessageItems([retainedMessage])[0]!.key,
+    rowKey: null,
+    offset: 0,
+  };
+  const retainedVersion = chatHistoryRequests(retained.state).historyVersion;
+  await expect(
+    restoreChatHistoryBookmark(retained.state, retainedBookmark, () => true),
+  ).resolves.toBe(true);
+  expect(loadingRuntime.attempts).toBe(0);
+  expect(retainedRequest).not.toHaveBeenCalled();
+  expect(chatHistoryRequests(retained.state).historyVersion).toBe(retainedVersion);
   const hiddenBookmark = await coldBookmark("cold-hidden");
   const rapidBookmark = await coldBookmark("cold-rapid");
   const refreshRequest = vi.fn(async (_method: string, params: { cursor?: string }) => {
@@ -211,6 +232,36 @@ it("keeps cold paging claims fenced and releases retired staged bodies before mo
     new AbortController().signal,
   );
 
+  const supersededBookmarks = ["page", "tail"].map((next) => {
+    const request = vi.fn(async (_method: string, _params: unknown) =>
+      historyPage([9, 10], { hasMore: false, sessionId: "cold-session" }),
+    );
+    const fixture = createStagedPrefetchPane(request);
+    fixture.state.currentSessionId = "cold-session";
+    const restoring = restoreChatHistoryBookmark(
+      fixture.state,
+      {
+        ...retainedBookmark,
+        source: "id:obsolete-bookmark",
+        messageKey: "obsolete-bookmark",
+        messageId: "obsolete-bookmark",
+      },
+      () => true,
+    );
+    const newer =
+      next === "page"
+        ? loadOlderChatHistoryPage(fixture.state, { cursor: "newer-page" })
+        : loadChatHistory(fixture.state, { supersedeInFlight: true });
+    return {
+      state: fixture.state,
+      next,
+      request,
+      restoring,
+      newer,
+      version: chatHistoryRequests(fixture.state).historyVersion,
+    };
+  });
+
   const retired = heldStagedBody();
   const reversing = createStagedPrefetchPane(
     vi.fn(async (_method: string, params: { cursor?: string }) => {
@@ -283,6 +334,18 @@ it("keeps cold paging claims fenced and releases retired staged bodies before mo
     expect(staged.request).not.toHaveBeenCalled();
 
     loadingRuntime.release.resolve();
+    for (const fixture of supersededBookmarks) {
+      await expect(fixture.restoring).resolves.toBe(false);
+      await fixture.newer;
+      expect(chatHistoryRequests(fixture.state).historyVersion).toBe(fixture.version);
+      expect(fixture.request).toHaveBeenCalledOnce();
+      expect(fixture.request.mock.calls[0]?.[1]).not.toHaveProperty("messageId");
+      expect(fixture.state.lastError).toBe(t("chat.thread.earlierInterrupted"));
+      expect(fixture.state.currentSessionId).toBe("cold-session");
+      expect(fixture.state.chatMessages.map(nativeHistorySeq)).toEqual(
+        fixture.next === "tail" ? [9, 10] : [7, 8],
+      );
+    }
     await expect(staleRead).resolves.toBeUndefined();
     await expect(heldRead).resolves.toEqual({});
     expect(staleRequest).not.toHaveBeenCalled();
@@ -320,6 +383,20 @@ it("keeps cold paging claims fenced and releases retired staged bodies before mo
     const warm = autofill.pane.loadOlderMessages(false);
     expect(autofillRequest).toHaveBeenCalledTimes(before + 1);
     await expect(warm).resolves.toBe(true);
+    const warmBookmarkRequest = vi.fn(async () => ({
+      messages: [retainedMessage],
+      sessionId: "cold-session",
+      hasMore: false,
+    }));
+    const warmBookmark = createStagedPrefetchPane(warmBookmarkRequest);
+    warmBookmark.state.currentSessionId = "cold-session";
+    const warmRestoring = restoreChatHistoryBookmark(
+      warmBookmark.state,
+      retainedBookmark,
+      () => true,
+    );
+    expect(warmBookmarkRequest).toHaveBeenCalledOnce();
+    await expect(warmRestoring).resolves.toBe(true);
     const directRequest = stagedPagesRequest();
     const direct = createStagedPrefetchPane(directRequest);
     const warmWire = loadOlderChatHistoryPage(direct.state, { cursor: "older-2" });
@@ -343,6 +420,7 @@ it("keeps cold paging claims fenced and releases retired staged bodies before mo
       newDirection,
       fill,
       staged.pending,
+      ...supersededBookmarks.flatMap(({ restoring, newer }) => [restoring, newer]),
     ]);
   }
 });

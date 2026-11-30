@@ -7,4 +7,6 @@
 # Reviewed companions add 34 net LF: 24 search E2E + 24 dual cold-import coverage,
 # minus 14 shared memory-fixture LF, minus 4 prefetch-fixture LF, plus 4 other
 # fixture/contract LF. No assertions removed. 7055 + 13 + 34 = 7102.
-7102
+# Add 78 LF for cold-bookmark no-op, preclaimed newer page/tail ordering,
+# warm dispatch, and retained cancellation assertions: 7102 + 78 = 7180.
+7180
