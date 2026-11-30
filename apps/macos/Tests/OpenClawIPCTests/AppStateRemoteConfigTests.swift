@@ -55,7 +55,7 @@ struct AppStateRemoteConfigTests {
     @Test
     func `settings stored by the previous stable release carry an explicit Phase sounds opt-out to the chimes`() async {
         // The previous stable release stored no chime keys. A user who explicitly turned Phase sounds
-        // off inherits off for all three chimes; reading writes nothing.
+        // off inherits off for all three chimes, independently of later Phase sounds edits.
         await TestIsolation.withIsolatedState(defaults: [
             talkPhaseSoundsEnabledKey: false,
             TalkChimePlayer.startPreferenceKey: nil,
@@ -68,14 +68,14 @@ struct AppStateRemoteConfigTests {
             #expect(!state.talkEndChimeEnabled)
             #expect(!state.talkReplyChimeEnabled)
             #expect(AppDefaults.standard.object(forKey: talkPhaseSoundsEnabledKey) as? Bool == false)
-            #expect(AppDefaults.standard.object(forKey: TalkChimePlayer.startPreferenceKey) == nil)
-            #expect(AppDefaults.standard.object(forKey: TalkChimePlayer.endPreferenceKey) == nil)
-            #expect(AppDefaults.standard.object(forKey: TalkChimePlayer.replyPreferenceKey) == nil)
+            #expect(AppDefaults.standard.object(forKey: TalkChimePlayer.startPreferenceKey) as? Bool == false)
+            #expect(AppDefaults.standard.object(forKey: TalkChimePlayer.endPreferenceKey) as? Bool == false)
+            #expect(AppDefaults.standard.object(forKey: TalkChimePlayer.replyPreferenceKey) as? Bool == false)
         }
     }
 
     @Test
-    func `settings stored by the previous stable release with Phase sounds unset keep the chimes on`() async {
+    func `first-load chime defaults stay independent of later Phase sounds changes`() async {
         await TestIsolation.withIsolatedState(defaults: [
             talkPhaseSoundsEnabledKey: nil,
             TalkChimePlayer.startPreferenceKey: nil,
@@ -87,6 +87,12 @@ struct AppStateRemoteConfigTests {
             #expect(state.talkStartChimeEnabled)
             #expect(state.talkEndChimeEnabled)
             #expect(state.talkReplyChimeEnabled)
+            AppDefaults.standard.set(false, forKey: talkPhaseSoundsEnabledKey)
+            let restored = AppState(preview: true)
+            #expect(!restored.talkPhaseSoundsEnabled)
+            #expect(restored.talkStartChimeEnabled)
+            #expect(restored.talkEndChimeEnabled)
+            #expect(restored.talkReplyChimeEnabled)
         }
     }
 

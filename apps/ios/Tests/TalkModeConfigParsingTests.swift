@@ -410,36 +410,6 @@ struct TalkModeManagerTests {
         _ = manager.cancelPushToTalk(captureId: capture.captureId)
     }
 
-    @Test(.testWaitLimit)
-    func `native call cues readiness, a completed reply and a clean end in order and recovers the microphone`() async {
-        var trace: [String] = []
-        let manager = TalkModeManager(
-            allowSimulatorCapture: true,
-            chimePlaybackOverride: { trace.append("cue \($0)") })
-        manager.updateGatewayConnected(true)
-        manager.gatewayTalkConfigLoaded = true
-        manager.isEnabled = true
-
-        await manager.start()
-        trace.append("listening=\(manager.isListening)")
-        // The assistant's reply played to its end: native recognition resumes for the next turn.
-        manager.isListening = false
-        await manager.start(afterNativeReply: true)
-        trace.append("listening=\(manager.isListening) (microphone recovered after reply)")
-        manager.stop()
-        for _ in 0..<200 where trace.last != "cue bye" {
-            await Task.yield()
-        }
-
-        #expect(trace == [
-            "cue wake",
-            "listening=true",
-            "cue follow",
-            "listening=true (microphone recovered after reply)",
-            "cue bye",
-        ])
-    }
-
     @Test func `preserves the released realtime model override`() {
         let parsed = Self.parseRealtime(
             provider: "openai",

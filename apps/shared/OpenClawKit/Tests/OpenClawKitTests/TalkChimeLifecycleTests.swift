@@ -57,7 +57,7 @@ struct TalkChimeLifecycleTests {
 struct TalkChimePreferenceUpgradeTests {
     private func makeDefaults() throws -> (UserDefaults, String) {
         let name = "talk-chime-upgrade-\(UUID().uuidString)"
-        return (try #require(UserDefaults(suiteName: name)), name)
+        return try (#require(UserDefaults(suiteName: name)), name)
     }
 
     @Test func `defaults saved before chimes existed read all three cues on`() throws {

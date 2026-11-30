@@ -94,17 +94,20 @@ suite.define(() => {
             talkReplyChimeAvailable: canReply,
           });
           await installDeviceSettingsBridge(page, snapshot);
-          await installMockGateway(page, { operatorScopes: ["operator.read"] });
+          await installMockGateway(page, {
+            operatorScopes: ["operator.read"],
+            methodResponses: { "voicewake.get": { triggers: ["openclaw"] } },
+          });
           await page.goto(`${suite.server.baseUrl}settings/talk`);
           const surface = page.locator(".talk-page");
+          const deviceHeading = page.getByRole("heading", { name: "This Mac", exact: true });
           const device = surface.locator("section.settings-section", {
-            has: page.getByRole("heading", { name: "This Mac", exact: true }),
+            has: deviceHeading,
           });
-          const phase = device.getByRole("switch", { name: "Phase sounds", exact: true });
-          await phase.waitFor();
+          await deviceHeading.waitFor();
           if (captureUiProof) {
             const dir = createControlUiE2eArtifactDir(`native-talk-chimes-${canReply}`);
-            const frame = await takeControlUiScreenshotFrame(page, device, [phase], {
+            const frame = await takeControlUiScreenshotFrame(page, device, [deviceHeading], {
               elements: [device],
               animations: "disabled",
             });
@@ -127,6 +130,7 @@ suite.define(() => {
             await writeFile(path.join(dir, "annotated.png"), annotated);
           }
           const reply = device.getByRole("switch", { name: "Ready for reply", exact: true });
+          expect(await reply.count()).toBe(1);
           await expect.poll(() => reply.isChecked()).toBe(canReply);
           expect(await reply.isDisabled()).toBe(!canReply);
           if (!canReply) {
@@ -146,6 +150,13 @@ suite.define(() => {
           await replyToDeviceSetting(page, snapshot);
           await expect.poll(() => end.isChecked()).toBe(false);
           expect(snapshot.voice.talkReplyChimeEnabled).toBe(true);
+          expect(
+            await page.evaluate(
+              () => (window as DeviceSettingsTestWindow).nativeDeviceSettingsMessages,
+            ),
+          ).not.toContainEqual(
+            expect.objectContaining({ type: "set", key: "voice.talkReplyChimeEnabled" }),
+          );
         },
       );
     },
