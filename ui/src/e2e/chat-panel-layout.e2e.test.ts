@@ -157,9 +157,11 @@ async function expectPaneHeaderGeometry(page: Page, dock: "left" | "right" | "bo
       toolbar: bounds(".chat-pane__header"),
       tabs: bounds('[data-region-header="side"]'),
       toggle: bounds(".chat-pane__panels-toggle"),
+      // Docked tabs reach the header's bottom edge; their labels and close
+      // marks hold the centerline shared by the other header controls.
       tabControlCenters: Array.from(
         document.querySelectorAll<HTMLElement>(
-          '[data-region-header="side"] button:not(.oc-overlay button)',
+          '[data-region-header="side"] :is(button:not(.oc-overlay button, .tabstrip-tab, .tabstrip-tab__close), .tabstrip-tab__label, .tabstrip-tab__close svg)',
         ),
       )
         .map((button) => button.getBoundingClientRect())

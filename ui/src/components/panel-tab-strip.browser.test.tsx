@@ -10,6 +10,7 @@ import {
   type PanelTabStripProps,
 } from "./panel-tab-strip-solid.tsx";
 import sidePanelStyles from "../styles/chat/side-panel.css?inline";
+import railHeaderStyles from "../styles/rail-header.css?inline";
 import panelTabStripCss from "./panel-tab-strip.css?inline";
 
 type RenderedTab = HTMLButtonElement;
@@ -211,6 +212,40 @@ describe.skipIf(!hasBrowserLayout)("panel tab strip browser lifecycle", () => {
       expect(window.scrollY).toBe(scrollY);
     },
   );
+
+  it("docks desktop side-panel tabs onto the header edge", async () => {
+    const style = document.createElement("style");
+    style.id = "panel-tab-strip-browser-test-styles";
+    style.textContent = `${railHeaderStyles}\n${panelTabStripCss}\n${sidePanelStyles}`;
+    document.head.append(style);
+    const header = host();
+    header.className = "side-panel__header";
+    header.style.cssText =
+      "--radius-sm: 6px; display: flex; align-items: center; box-sizing: border-box; width: 480px; height: 44px; border-bottom: 1px solid";
+    const container = header.appendChild(document.createElement("div"));
+    container.className = "side-panel__header-tabs";
+    await renderControlledStrip(container, [tab("a"), tab("b")], { presentation: "desktop" });
+    await settleTabLayout();
+
+    const headerRect = header.getBoundingClientRect();
+    const centerline = headerRect.top + (headerRect.height - 1) / 2;
+    const centerOf = (element: Element | null) => {
+      const rect = element!.getBoundingClientRect();
+      return rect.top + rect.height / 2;
+    };
+    const active = await expectControlledSelection(container, "a");
+    const activeStyle = getComputedStyle(active);
+    expect(active.getBoundingClientRect().bottom).toBeCloseTo(headerRect.bottom - 1, 0);
+    expect(activeStyle.borderTopLeftRadius).toBe("6px");
+    expect(activeStyle.borderBottomLeftRadius).toBe("0px");
+    expect(activeStyle.borderBottomRightRadius).toBe("0px");
+    for (const glyph of [
+      active.querySelector(".tabstrip-tab__label"),
+      active.nextElementSibling!.querySelector("svg"),
+    ]) {
+      expect(Math.abs(centerOf(glyph) - centerline)).toBeLessThanOrEqual(1);
+    }
+  });
 
   it.each(["shared", "per-tab"])("restores close focus (%s targets)", async (targets) => {
     const neighbor = host();

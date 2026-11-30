@@ -8,6 +8,7 @@
   display: flex;
   min-width: 0;
   flex: 1 1 auto;
+  align-self: stretch;
   align-items: center;
 }
 
@@ -115,6 +116,28 @@
 
 .side-panel__header .tabstrip-tab.is-drop-after::after {
   inset-inline-end: 0;
+}
+
+/* Desktop tabs dock onto the header's bottom edge, so the active tab reads as
+   the top of the panel below instead of a floating chip. Each tab keeps the
+   same inset above and inside its bottom edge, which holds labels and close
+   marks on the header's centerline with the separators and new-tab control. */
+.side-panel__header .tabstrip.tabstrip--desktop {
+  --side-panel-tab-inset: 7px;
+
+  align-self: stretch;
+  align-items: stretch;
+}
+
+.side-panel__header .tabstrip.tabstrip--desktop .tabstrip-tab,
+.side-panel__header .tabstrip.tabstrip--desktop .tabstrip-tab__close {
+  height: auto;
+  margin-block-start: var(--side-panel-tab-inset);
+  padding-block-end: var(--side-panel-tab-inset);
+}
+
+.side-panel__header .tabstrip.tabstrip--desktop .tabstrip-tab {
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
 }
 
 .side-panel__header .tabstrip:not(.tabstrip--desktop) .tabstrip-tab:not([active]):hover,
