@@ -223,7 +223,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
             message_type: "input_audio_chunk",
             audio_base_64: audio.toString("base64"),
             sample_rate: sampleRate,
-            ...(commit ? { commit: true } : {}),
+            commit,
           });
         },
         onClose: (transport) => {

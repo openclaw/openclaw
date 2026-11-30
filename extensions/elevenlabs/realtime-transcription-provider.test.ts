@@ -139,9 +139,10 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
       }
       session.close();
       await vi.waitFor(() => expect(chunks).toHaveLength(frames.length + 1));
-      expect(chunks.flatMap((chunk, index) => (chunk.commit ? [index] : []))).toEqual(
-        commitStrategy === "manual" ? [6, frames.length] : [frames.length],
-      );
+      expect(chunks.map((chunk) => chunk.commit)).toEqual([
+        ...frames.map((_, index) => commitStrategy === "manual" && index === 6),
+        true,
+      ]);
       expect(chunks.map((chunk) => chunk.audio_base_64)).toEqual([
         ...frames.map((frame) => frame.toString("base64")),
         "",
