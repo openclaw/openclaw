@@ -20,6 +20,7 @@ import { readCronRunRecordsInDatabase } from "./run-history.kernel.js";
 import { queueJob } from "./run-queue.test-support.js";
 import { cancelCronRequestsInWorker } from "./run-queue.worker.js";
 import { ensureCronRunReceiptSchema } from "./run-receipt-store.js";
+import { recoverCronRunsInWorker } from "./run-recovery.worker.js";
 import type { CronRunFinalizationOutcome } from "./runtime-worker.types.js";
 import { saveCronStoreInDatabase } from "./save.kernel.js";
 import type { CronSchedulerOperations, CronSchedulerSnapshot } from "./scheduler-actor.types.js";
@@ -203,6 +204,41 @@ function observeWakes(channelName: string) {
     },
   };
 }
+
+it.each([
+  { label: "backward-clock catch-up", skip: false, runOffset: 1_000 },
+  { label: "skip after edit", skip: true, runOffset: -301_000 },
+  { label: "backward-clock skip", skip: true, runOffset: 1_000 },
+  { label: "unedited skip control", skip: true, runOffset: undefined },
+])("admits the first live interval slot: $label", ({ skip, runOffset, label }) => {
+  const interval = 5 * minute;
+  const anchorMs = now - 2 * interval;
+  const first = anchorMs + interval;
+  const restartMs = now - 10;
+  const scheduler = singleJobScheduler(label, first, {
+    schedule: { kind: "every", everyMs: interval, anchorMs },
+    state: {
+      ...(runOffset === undefined
+        ? {}
+        : { runningAtMs: first + runOffset, runningScheduleChangeId: "committed-edit" }),
+      scheduleActivatedAtMs: anchorMs,
+      nextRunAtMs: first,
+    },
+  });
+  const recovery = withinWorker(() =>
+    recoverCronRunsInWorker(database, { storeKey: scheduler.storeKey, nowMs: restartMs }),
+  );
+  const started = scheduler.start(restartMs, {
+    skipJobIds: recovery.skipJobIds,
+    snapshot: { config: { ...snapshot.config, cronConfig: { skipMissedJobs: skip } } },
+  });
+  expect(started.launches).toHaveLength(skip ? 0 : 1);
+  for (const launch of started.launches) {
+    finishRun(scheduler.storeKey, launch, restartMs);
+  }
+  expect(scheduler.read()[0]?.state.nextRunAtMs).toBe(now);
+  expect(scheduler.tick(now, 10).launches).toHaveLength(1);
+});
 
 it.each(["every", "cron"] as const)(
   "advances a cancelled %s slot across scheduler and database restart",

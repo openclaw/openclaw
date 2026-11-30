@@ -7,7 +7,7 @@ import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
 import { LINK_SOURCE } from "./link-source.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
 
-const LAUNCHER_FORMAT = 5;
+const LAUNCHER_FORMAT = 4;
 // Both starts share the wall-clock ceiling; migration keeps the full allowance.
 export const TRIAL_BUDGET_MS = 20 * 60 * 1000;
 // A reported healthy host needed 496 seconds for agent preparation before ready.

@@ -8,6 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectProviderError } from "../../../../packages/ai/src/utils/provider-error.js";
 import { createTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../../../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../../../infra/backoff.js";
 import { flushDiagnosticsTimeline } from "../../../infra/diagnostics-timeline.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
@@ -119,6 +124,10 @@ function handleAssistantFailureAfterRecovery(
     previousRetryFailoverReason,
     traceAttempts: [],
     suspensionSessionId: "session:transport-drop",
+    transcriptContinuationFallback:
+      fixture.recovery.action === "proceed"
+        ? fixture.recovery.transcriptContinuationFallback
+        : undefined,
   });
 }
 
@@ -594,6 +603,51 @@ describe("recoverEmbeddedRunAttempt", () => {
         }),
       );
     }
+  });
+
+  describe("over-cap rate limit after settled tool work", () => {
+    const runId = "run:transport-drop";
+    // The shared provider gate rejects the next request before it streams anything.
+    const overCap = {
+      errorMessage:
+        "429 Shared model rate limit. Retry-After: 30467.4 seconds exceeds maxRetryDelayMs=60000.",
+      fallbackConfigured: true,
+      isFinalFallbackAttempt: false,
+      providerRetryMaxDelayMs: 60_000,
+      diagnostics: [],
+      content: [],
+    } satisfies TransportDropScenario;
+    beforeEach(() => registerAgentRunContext(runId, {}));
+    afterEach(() => clearAgentRunContext(runId));
+
+    it("hands the turn to the next model fallback in continuation mode", async () => {
+      const fixture = await recoverAfterTransportDrop(overCap);
+      expect(fixture.recovery).toEqual({
+        action: "proceed",
+        transcriptContinuationFallback: { unsettledTail: false },
+      });
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+      await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+        name: "FailoverError",
+        reason: "rate_limit",
+        status: 429,
+      });
+      // Rotation would resend the request on the same model.
+      expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: false });
+    });
+
+    it.each<[string, TransportDropScenario]>([
+      ...unsettledBatches,
+      ["the model yielded", { yieldDetected: true }],
+      ["this is the final fallback candidate", { isFinalFallbackAttempt: true }],
+      ["no model fallback is configured", { fallbackConfigured: false }],
+      ["the run omits history", { promptMode: "none" }],
+    ])("keeps the existing surfaced error when %s", async (_name, scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...overCap, ...scenario });
+      expect(fixture.recovery).toEqual({ action: "proceed" });
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    });
   });
 
   it("surfaces over-cap rate limits after tool work without replay or rotation", async () => {

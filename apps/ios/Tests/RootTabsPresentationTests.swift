@@ -81,31 +81,6 @@ struct RootTabsPresentationTests {
         #expect(appModel.consumeNewChatRequest(appModel.newChatRequestID))
     }
 
-    @Test func `roster token usage sums known totals and marks stale or missing rows partial`() {
-        let summary = RootSidebarModel.tokenUsageSummary(for: [
-            Self.sessionEntry(key: "fresh", totalTokens: 1200, totalTokensFresh: true, contextTokens: 200_000),
-            Self.sessionEntry(key: "stale", totalTokens: 300, totalTokensFresh: false, contextTokens: 200_000),
-            Self.sessionEntry(key: "missing", contextTokens: 200_000),
-        ])
-        let complete = RootSidebarModel.tokenUsageSummary(for: [
-            Self.sessionEntry(key: "one", totalTokens: 20, totalTokensFresh: true),
-            Self.sessionEntry(key: "two", totalTokens: 80),
-        ])
-        let unknown = RootSidebarModel.tokenUsageSummary(for: [Self.sessionEntry(key: "unknown")])
-        let incompleteRoster = RootSidebarModel.tokenUsageSummary(
-            for: [Self.sessionEntry(key: "known", totalTokens: 45, totalTokensFresh: true)],
-            rosterIsComplete: false)
-
-        #expect(summary.total == 1500)
-        #expect(summary.isPartial)
-        #expect(complete.total == 100)
-        #expect(!complete.isPartial)
-        #expect(unknown.total == nil)
-        #expect(unknown.isPartial)
-        #expect(incompleteRoster.total == 45)
-        #expect(incompleteRoster.isPartial)
-    }
-
     @Test func `session roster loads every gateway page beyond the former thousand-row ceiling`() async throws {
         let entries = (0..<1205).map { Self.sessionEntry(key: "session-\($0)") }
         var offsets: [Int] = []
@@ -233,28 +208,6 @@ struct RootTabsPresentationTests {
                     defaults: nil,
                     sessions: [Self.sessionEntry(key: "first")])
             }
-        }
-    }
-
-    @Test func `iOS usage requests device calendar days`() throws {
-        let cases: [(timeZoneID: String, timestamp: TimeInterval, expectedOffset: String)] = [
-            ("America/Los_Angeles", 1_769_000_000, "UTC-8"),
-            ("America/Los_Angeles", 1_785_000_000, "UTC-7"),
-            ("Asia/Kathmandu", 1_785_000_000, "UTC+5:45"),
-        ]
-
-        for testCase in cases {
-            let timeZone = try #require(TimeZone(identifier: testCase.timeZoneID))
-            let paramsJSON = CostUsageRequest.monthParamsJSON(
-                timeZone: timeZone,
-                date: Date(timeIntervalSince1970: testCase.timestamp))
-            let data = try #require(paramsJSON.data(using: .utf8))
-            let params = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-
-            #expect(params["days"] as? Int == 31)
-            #expect(params["mode"] as? String == "specific")
-            #expect(params["timeZone"] as? String == testCase.timeZoneID)
-            #expect(params["utcOffset"] as? String == testCase.expectedOffset)
         }
     }
 

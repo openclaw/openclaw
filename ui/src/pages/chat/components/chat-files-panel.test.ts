@@ -187,6 +187,8 @@ describe("workspace file tabs", () => {
         expect(button("reports")?.getAttribute("aria-expanded")).toBe("true"),
       );
       button(path)!.click();
+      // Let the lazy preview modules load before waiting for the DOM update.
+      await vi.dynamicImportSettled();
       await waitForSolid(() => expect(panel.textContent).toContain("current report"));
       expect(button(path)?.getAttribute("aria-current")).toBe("true");
       expect(getFile).toHaveBeenCalledExactlyOnceWith(state.sessionKey, `/workspace/${path}`, {

@@ -642,6 +642,35 @@ Settings routes that use schema-backed deep links accept `?section=<section>`,
 `?advanced=1`, and `#<setting-id>`. These values select content within the page;
 they do not change the route identity.
 
+A setting ID is the setting's config path, such as
+`/settings/infrastructure#gateway.publicOrigin`. The link opens the section and
+advanced group that hold the setting, centers the row, moves keyboard focus to
+it, and briefly highlights it in your accent color. The highlight clears on its
+own, or sooner if you click, tap, or press a key. With reduced motion, the page
+jumps to the setting and the highlight stays still until it clears. Opening the
+link does not change any setting or saved preference. If the config does not
+define the setting's parent yet, the link lands on the nearest enclosing setting.
+
+Quote an MCP server name that contains a literal dot with the bracket syntax used for config paths.
+For example, `/settings/mcp#mcp.servers.docs.command` opens the Command row for
+the server named `docs`. The Command row for a server named `docs.command` is at
+`/settings/mcp#mcp.servers["docs.command"].command`.
+
+`/settings/cloud-workers#cloudWorkersPage.profile.ttl` opens **Max lifetime** in
+the current profile draft. If you can edit profiles and have no draft open, the
+link opens an unsaved **Add profile** form.
+
+Models and Agents rows take the same form:
+`/settings/model-providers#agents.defaults.model.fallbacks` opens the default
+fallback model, and `/settings/agents/<agent-id>#agent.model.fallbacks` opens one
+agent's fallbacks.
+
+Settings that plugins draw use the IDs their manifests declare.
+`/settings/channels?channel=<channel-id>` opens that channel's detail, so
+`/settings/channels?channel=whatsapp#plugin.whatsapp.linkedPhone` opens WhatsApp and
+marks the linked phone, and `/settings/memory#plugin.memory-core.dreamingPhase.deep`
+marks the deep dreaming phase.
+
 Links to Settings sections that moved to another page replace the old URL with
 the current destination while keeping the setting anchor. Back returns to the
 page before the link, and Forward returns to the current destination.

@@ -122,6 +122,15 @@ export function handleChatGatewayEvent(
         : payload.errorDetail?.providerRuntimeFailureKind === "auth_refresh"
           ? "auth_refresh"
           : chatgptUsageLimitKind;
+  const recoveryProvider = errorKind === "auth_refresh" ? payload.errorDetail?.provider : undefined;
+  const publishError = (message: Record<string, unknown> | null) =>
+    setChatRunError(
+      state,
+      resolveGatewayErrorText(payload, message),
+      payload.runId,
+      errorKind,
+      recoveryProvider,
+    );
   const injectedMessageId =
     payload.state === "final" && payload.seq === 0 && payload.runId?.startsWith("inject-")
       ? payload.runId.slice("inject-".length)
@@ -327,11 +336,12 @@ export function handleChatGatewayEvent(
         diagnosticOwnerRunId === payload.runId &&
         payload.errorMessage?.trim() &&
         (projectedRun.currentRun?.errorMessage !== previousTerminalRun.errorMessage ||
-          (errorKind && state.chatRunError?.kind !== errorKind))
+          (errorKind && state.chatRunError?.kind !== errorKind) ||
+          (errorKind === "auth_refresh" && state.chatRunError?.provider !== recoveryProvider))
       ) {
         // Late diagnostics belong to the active, pending, or latest locally terminal run;
         // publishing them over a newer response falsely marks the new run failed.
-        setChatRunError(state, resolveGatewayErrorText(payload, null), payload.runId, errorKind);
+        publishError(null);
       }
       if (payload.state === "error") {
         reconcileOwnedTerminalRun();
@@ -498,7 +508,7 @@ export function handleChatGatewayEvent(
       publishInterruptedStream();
     }
     if (payload.errorMessage?.trim()) {
-      setChatRunError(state, resolveGatewayErrorText(payload, null), payload.runId, errorKind);
+      publishError(null);
     }
     reconcileOwnedTerminalRun();
   } else if (payload.state === "error") {
@@ -535,12 +545,7 @@ export function handleChatGatewayEvent(
     // when publishing selected-session and sidebar terminal status.
     reconcileOwnedTerminalRun();
     if (!payload.suppressErrorNotice) {
-      setChatRunError(
-        state,
-        resolveGatewayErrorText(payload, projectedErrorMessage ? visiblePayloadMessage : null),
-        payload.runId,
-        errorKind,
-      );
+      publishError(projectedErrorMessage ? visiblePayloadMessage : null);
     }
   }
   if (payload.state !== "delta") {

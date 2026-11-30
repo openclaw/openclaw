@@ -500,6 +500,9 @@ adds a newline, and `Ctrl+Enter` sends and opens the dashboard. **Open dashboard
 is also available beside the composer controls. Press `Esc` to dismiss the bar
 and its reply.
 
+Sending `/stop` clears the composer once the Gateway acknowledges the command,
+including when there was nothing to stop. It does not start a new reply.
+
 If the connection drops mid-reply, Quick Chat shows **Interrupted** and keeps the
 partial text. If the same Gateway delivers the complete reply after reconnecting,
 it replaces the partial text without resending your message or changing your next draft.

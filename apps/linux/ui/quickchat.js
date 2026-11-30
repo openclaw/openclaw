@@ -1264,13 +1264,14 @@ async function send(openDashboard) {
     if (!result || typeof result.sessionKey !== "string") {
       throw new Error("Gateway accepted the message without a routing target.");
     }
-    if (typeof result.runId !== "string" || !result.runId) {
+    const stopReceipt = typeof result.aborted === "boolean";
+    if (!stopReceipt && (typeof result.runId !== "string" || !result.runId)) {
       throw new Error("Gateway accepted the message without a run ID.");
     }
     if (result.gatewayGeneration !== sendGeneration || gatewayGeneration !== sendGeneration) {
       throw new Error("Gateway changed before the Quick Chat reply was accepted.");
     }
-    if (pendingChatTarget && !chatRunMatches(pendingChatTarget, result)) {
+    if (!stopReceipt && pendingChatTarget && !chatRunMatches(pendingChatTarget, result)) {
       throw new Error("Gateway acknowledged a different Quick Chat reply.");
     }
     sending = false;
@@ -1282,18 +1283,19 @@ async function send(openDashboard) {
       return;
     }
     accepted = true;
-    startReply(result, message,
-      sendDisclosureRevision === disclosureRevision ? true : replyExpanded);
-    activeReply.textIncomplete = pendingChatOverflow;
-    const bufferedEvents = pendingChatEvents;
+    if (!stopReceipt) {
+      startReply(result, message,
+        sendDisclosureRevision === disclosureRevision ? true : replyExpanded);
+      activeReply.textIncomplete = pendingChatOverflow;
+      for (const payload of pendingChatEvents) {
+        applyChatEvent(payload);
+      }
+      applyRecoveredReply(result);
+      if (gatewayDisconnectSequence !== sendDisconnectSequence || gatewayState !== "up") {
+        terminalizeDisconnectedReply();
+      }
+    }
     clearPendingChat();
-    for (const payload of bufferedEvents) {
-      applyChatEvent(payload);
-    }
-    applyRecoveredReply(result);
-    if (gatewayDisconnectSequence !== sendDisconnectSequence || gatewayState !== "up") {
-      terminalizeDisconnectedReply();
-    }
     updateSendButton();
     if (openDashboard) {
       void showDashboard();
