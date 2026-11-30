@@ -19,6 +19,7 @@ import * as externalContent from "../security/external-content.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { createPluginInlineViewResult, bindPluginInlineViewInvocation } from "./inline-view.js";
 import {
+  importRecoverySessionCatalogHistory,
   importSessionCatalogHistory,
   preserveSessionCatalogHistory,
 } from "./session-catalog-history-import.js";
@@ -154,8 +155,8 @@ it("replays an ID-less catalog import after its retained history window shifts",
     });
     // The first import fills the 200-item retained window; one newer source item then
     // shifts every retained index by one before the replay.
-    await importSessionCatalogHistory(importParams(200));
-    await importSessionCatalogHistory(importParams(201));
+    await importRecoverySessionCatalogHistory(importParams(200));
+    await importRecoverySessionCatalogHistory(importParams(201));
 
     const imported = await readMessages(scope);
     expect(imported).toHaveLength(201);
@@ -165,6 +166,35 @@ it("replays an ID-less catalog import after its retained history window shifts",
       ]),
     );
     expect(new Set(imported.map((entry) => entry.idempotencyKey)).size).toBe(201);
+  });
+});
+
+it("keeps gateway-copy idempotency keys for ID-less catalog imports unchanged across replays", async () => {
+  await withTempHome(async (home) => {
+    const { scope, config } = catalogStore(home, "gateway-copy-keys");
+    await initializeStore(scope);
+    const history: SessionCatalogTranscriptItem[] = Array.from({ length: 3 }, (_, turn) => ({
+      type: "userMessage" as const,
+      text: `turn ${turn}`,
+      timestamp: new Date(Date.UTC(2026, 0, 1) + turn * 1000).toISOString(),
+    }));
+    const importHistory = () =>
+      importSessionCatalogHistory({
+        agentId: scope.agentId,
+        sessionId: scope.sessionId,
+        sessionKey: scope.sessionKey,
+        catalogId: "fixture-catalog",
+        threadId: "source-thread",
+        config,
+        read: catalogReader(history),
+      });
+    const expectedKeys = [0, 1, 2].map((index) => `fixture-catalog-catalog:source-thread:${index}`);
+
+    await importHistory();
+    expect((await readMessages(scope)).map((entry) => entry.idempotencyKey)).toEqual(expectedKeys);
+
+    await importHistory();
+    expect((await readMessages(scope)).map((entry) => entry.idempotencyKey)).toEqual(expectedKeys);
   });
 });
 

@@ -205,7 +205,7 @@ function sessionCatalogContentIdentity(
   return ["content", hash, ordinal];
 }
 
-export async function importSessionCatalogHistory(params: {
+type SessionCatalogHistoryImportParams = {
   catalogId: string;
   threadId: string;
   read: (params: { cursor?: string; limit: number }) => Promise<SessionsCatalogReadResult>;
@@ -216,7 +216,36 @@ export async function importSessionCatalogHistory(params: {
   config: OpenClawConfig;
   continuationNotice?: string;
   commitGuard?: () => void;
-}): Promise<void> {
+};
+
+type SessionCatalogItemIdentity = (
+  item: SessionCatalogTranscriptItem,
+  index: number,
+  occurrences: Map<string, number>,
+) => string | number;
+
+// Gateway copy writes index-keyed replays on main; its keys must not change.
+export async function importSessionCatalogHistory(
+  params: SessionCatalogHistoryImportParams,
+): Promise<void> {
+  await importSessionCatalogItems(params, (item, index) => item.id ?? index);
+}
+
+// Recovery adoption re-reads a retained window that shifts, so ID-less items are keyed by content.
+export async function importRecoverySessionCatalogHistory(
+  params: SessionCatalogHistoryImportParams,
+): Promise<void> {
+  await importSessionCatalogItems(
+    params,
+    (item, _index, occurrences) =>
+      item.id ?? JSON.stringify(sessionCatalogContentIdentity(item, occurrences)),
+  );
+}
+
+async function importSessionCatalogItems(
+  params: SessionCatalogHistoryImportParams,
+  identityOf: SessionCatalogItemIdentity,
+): Promise<void> {
   const { items } = await readBoundedSessionCatalogHistory({
     read: params.read,
     limits: SESSION_CATALOG_CONTINUATION_LIMITS,
@@ -233,8 +262,7 @@ export async function importSessionCatalogHistory(params: {
       if (!imported) {
         continue;
       }
-      const itemIdentity =
-        item.id ?? JSON.stringify(sessionCatalogContentIdentity(item, occurrences));
+      const itemIdentity = identityOf(item, index, occurrences);
       const message = {
         ...imported,
         idempotencyKey: `${params.catalogId}-catalog:${params.threadId}:${itemIdentity}`,
