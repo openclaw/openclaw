@@ -6,6 +6,7 @@ import {
   runAgentHarnessBeforeMessageWriteHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  copyInternalToolResultState,
   isActiveTurnTainted,
   messageTaintsTurn,
   withAssistantTurnTaint,
@@ -111,7 +112,8 @@ export function createAttemptTranscriptJournal(params: {
   if (currentUser) {
     replaceTailUser(currentUser, projectDisplay(currentUser));
   }
-  let turnTainted = isActiveTurnTainted(messagesSnapshot);
+  let turnTainted =
+    params.attempt.isTurnTainted?.() === true || isActiveTurnTainted(messagesSnapshot);
   const manager = params.attempt.sessionManager;
   // Ephemeral callers own their transcript. A durable manager is not a substitute
   // for the exact runtime target required by ordinary persistent attempts.
@@ -615,10 +617,10 @@ export function createAttemptTranscriptJournal(params: {
         }
         group.results.set(input.message.toolCallId, {
           eventId: input.eventId,
-          message: {
+          message: copyInternalToolResultState(input.message, {
             ...input.message,
             idempotencyKey: `copilot-sdk:${params.sdkSessionId}:${input.eventId}`,
-          } as TranscriptMessage,
+          }),
         });
         replayInvalid ||= input.replayIncomplete === true;
         if (!group.order.every((toolCallId) => group.results.has(toolCallId))) {
@@ -631,6 +633,12 @@ export function createAttemptTranscriptJournal(params: {
           ownAssistant(group.assistantKey, false);
         } else {
           for (const result of results) {
+            if (result.message.role === "toolResult" && result.appended) {
+              copyInternalToolResultState(
+                group.results.get(result.message.toolCallId)!.message,
+                result.message,
+              );
+            }
             appended = accept(result as AppendResult) || appended;
           }
           ownAssistant(group.assistantKey, true, results.at(-1)?.anchor);

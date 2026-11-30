@@ -52,6 +52,7 @@ export function createCliDispatchTranscriptRecorder(params: {
   let lastWrittenAssistantText = "";
   let finalized = false;
   let turnTainted = false;
+  let hostResultTainted = false;
   let toolRecordSequence = 0;
 
   const scope = {
@@ -143,6 +144,10 @@ export function createCliDispatchTranscriptRecorder(params: {
   }));
 
   return {
+    noteToolResultTaint: () => {
+      // The host can finish before the CLI emits the assistant that requested the tool.
+      hostResultTainted = true;
+    },
     noteToolEvent: (event: CliDispatchTranscriptToolEvent) => {
       if (finalized) {
         return;
@@ -168,7 +173,7 @@ export function createCliDispatchTranscriptRecorder(params: {
         );
         return;
       }
-      turnTainted ||= event.resultContentSource !== undefined;
+      turnTainted ||= hostResultTainted || event.resultContentSource !== undefined;
       enqueue(() =>
         withToolResultContentSource(
           {
@@ -204,7 +209,7 @@ export function createCliDispatchTranscriptRecorder(params: {
         appendAssistantSnapshot(
           text || lastAssistantText.trim(),
           "stop",
-          text ? turnTainted : lastAssistantTainted,
+          text ? turnTainted || hostResultTainted : lastAssistantTainted,
         );
       }
       await tail;

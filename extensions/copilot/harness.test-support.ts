@@ -12,6 +12,16 @@ import {
   type CopilotSessionBinding as Binding,
 } from "./harness.js";
 import { createCopilotTestHostCapabilities as createTestHost } from "./src/host-capability.test-support.js";
+import type { CopilotClientPool } from "./src/runtime.js";
+
+export function makeCopilotHarnessPool() {
+  return {
+    acquire: vi.fn(),
+    release: vi.fn(),
+    dispose: vi.fn().mockResolvedValue([]),
+    size: vi.fn().mockReturnValue(0),
+  } satisfies CopilotClientPool;
+}
 
 type CanonicalAttemptResult = Extract<AgentHarnessAttemptResult, { terminal: unknown }>;
 

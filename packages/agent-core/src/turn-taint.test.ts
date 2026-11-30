@@ -1,7 +1,64 @@
 import { expect, it } from "vitest";
-import { user } from "./agent-loop.test-support.js";
+import { captureAgent, makeAssistantMessage, makeCall, user } from "./agent-loop.test-support.js";
 import { isActiveTurnTainted, withToolResultContentSource } from "./turn-taint.js";
 import type { AgentMessage } from "./types.js";
+
+it.each([
+  ["memory_get", {}, true],
+  ["dispatch_action", { tool: { name: "memory_search" } }, true],
+  ["dispatch_action", { tool: { name: "read" } }, false],
+  ["exec", { telemetry: { callCount: 1 }, value: { exitCode: 0, durationMs: 1 } }, true],
+  ["wait", { telemetry: { callCount: 0 } }, false],
+  ["exec", { exitCode: 0, durationMs: 1 }, false],
+] as const)("recovers %s from host result details %j", async (name, details, unknown) => {
+  const result = withToolResultContentSource(
+    {
+      role: "toolResult" as const,
+      toolName: name,
+      toolCallId: "call",
+      details,
+      content: [{ type: "text" as const, text: "same content" }],
+      isError: false,
+      timestamp: 1,
+    },
+    undefined,
+  );
+  const rows = [user(), makeAssistantMessage([makeCall(name, "call")]), result];
+  for (const [messages, tainted] of [
+    [rows, false],
+    [structuredClone(rows), unknown],
+    [[...structuredClone(rows), user("fresh")], false],
+  ] as const) {
+    const { agent } = captureAgent([], { initialState: { messages: [...messages] } }, [
+      [{ type: "text", text: "answer" }],
+    ]);
+    await agent.continue();
+    const answer = agent.state.messages.at(-1);
+    expect(answer?.role).toBe("assistant");
+    if (tainted) {
+      expect(answer).toHaveProperty("__openclaw.turnTainted", true);
+    } else {
+      expect(answer).not.toHaveProperty("__openclaw.turnTainted");
+    }
+  }
+});
+
+it("does not treat a sibling fragment of the same response as observing an async result", () => {
+  const call = { ...makeCall("memory_get", "call"), async: true };
+  const requested = { ...makeAssistantMessage([call]), turnId: "stream" };
+  const sibling = { ...makeAssistantMessage([makeCall("read")]), turnId: "stream" };
+  const result = {
+    role: "toolResult" as const,
+    toolCallId: "call",
+    toolName: "memory_get",
+    content: [],
+    isError: false,
+    timestamp: 1,
+  };
+  const rows = [user(), requested, result, sibling];
+  expect(isActiveTurnTainted(rows)).toBe(true);
+  expect(isActiveTurnTainted([...rows, { ...sibling, turnId: "later" }])).toBe(false);
+});
 
 it("checks current turn taint without reading history before its user boundary", () => {
   const result = {

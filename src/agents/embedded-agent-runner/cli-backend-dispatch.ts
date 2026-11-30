@@ -252,6 +252,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       onBlockReply: params.onBlockReply,
       onPartialReply: params.onPartialReply,
       onExecutionPhase: params.onExecutionPhase,
+      onToolResultTaint: transcript?.noteToolResultTaint,
       cliToolAvailability,
       // One-shot helper run: fresh CLI process, no warm live session left
       // behind, and no implicit message sends without an explicit target.

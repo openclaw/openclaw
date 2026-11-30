@@ -107,6 +107,19 @@ it.each(["wrapped", "bare-array", "quarantined"])(
   },
 );
 
+it("does not relabel an earlier assistant or guess an ambiguous tool result", async () => {
+  const recorder = createRecorder();
+  recorder.noteToolResultTaint();
+  recorder.noteToolEvent({ phase: "start", ...recallCall });
+  recorder.noteToolEvent({ phase: "result", ...recallCall });
+  await recorder.finalize("after recall");
+  expect(
+    messages()
+      .slice(1)
+      .map((m) => m["__openclaw"]),
+  ).toEqual([undefined, undefined, { turnTainted: true }]);
+});
+
 it("survives a failed append and publishes later tool records before finalization", async () => {
   appendTranscriptMessage.mockRejectedValueOnce(new Error("store unavailable"));
   const recorder = createRecorder();
