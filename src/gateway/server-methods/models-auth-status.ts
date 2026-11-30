@@ -71,6 +71,7 @@ const PROFILE_PLAN_LABELS = new Map([
   ["business", "Business"],
   ["enterprise", "Enterprise"],
   ["edu", "Edu"],
+  ["google-ai-ultra", "Google AI Ultra plan"],
 ]);
 
 const PROVIDER_REVOKE_TIMEOUT_MS = 30_000;
@@ -593,6 +594,8 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
             };
             if (includeProfileIdentity) {
               const credential = store.profiles[prof.profileId];
+              profile.refreshExpiresAt =
+                credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;
               const planLabel =
                 credential?.type === "oauth"
                   ? (PROFILE_PLAN_LABELS.get(credential.chatgptPlanType?.toLowerCase() ?? "") ??

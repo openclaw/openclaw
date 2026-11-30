@@ -5,7 +5,6 @@ import {
   type ResponsesInputItem,
   type StreamEvent,
   parseJsonObjectBody,
-  QA_PLAN_COMPLETION_CHECK,
 } from "./mock-openai-contracts.js";
 import {
   findNamedToolDefinition,
@@ -18,9 +17,6 @@ import {
 import { buildAssistantEvents, extractPlannedTool } from "./mock-openai-events.js";
 import {
   extractAllRequestTexts,
-  extractLastUserText,
-  extractLastMatchingUserTurn,
-  splitMockConversationContext,
   hasToolOutput,
   extractToolOutput,
   extractToolOutputValue,
@@ -313,25 +309,20 @@ export function unwrapScenarioCatalogOutput(
     : output;
 }
 
-export function buildFailedReadRecoveryEvents(
+export function buildFailedReadScenarioEvents(
   input: ResponsesInputItem[],
-  prompt: string,
-  toolDeclarationBody: Record<string, unknown>,
+  task: string,
+  tools: Record<string, unknown>,
 ) {
-  const checking = prompt === QA_PLAN_COMPLETION_CHECK;
-  const taskInput = checking ? input.slice(0, extractLastMatchingUserTurn(input)?.index) : input;
-  const task = splitMockConversationContext(
-    checking ? extractLastUserText(taskInput) : prompt,
-  ).current;
   if (!/failed tool terminal recovery qa check/i.test(task)) {
     return undefined;
   }
-  if (!checking && !hasToolOutput(taskInput)) {
-    return buildScenarioToolCallEvents(toolDeclarationBody, "read", {
+  if (!hasToolOutput(input)) {
+    return buildScenarioToolCallEvents(tools, "read", {
       path: "qa-failed-terminal-missing-file.txt",
     });
   }
-  const receipt = extractToolOutput(taskInput);
+  const receipt = extractToolOutput(input);
   if (!hasToolErrorOutput(parseToolOutputJson(receipt), receipt)) {
     return buildAssistantEvents("BUG-TOOL-DID-NOT-FAIL");
   }

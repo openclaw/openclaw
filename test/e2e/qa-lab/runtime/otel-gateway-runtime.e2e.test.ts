@@ -32,6 +32,7 @@ async function waitFor<T>(
 }
 
 const levels = ["openclaw.harness.run", "openclaw.run", "openclaw.model.call"];
+const failedReadSpanCounts = [1, 1, 2];
 function traceLayers(spans: CapturedSpan[]) {
   const terminal = spans.find(
     (span) =>
@@ -120,7 +121,6 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     gatewayLogs = gateway.logs;
     const conversation = { id: "qa-operator", kind: "direct" as const };
     const send = async (text: string, expectedText: string, targetConversation = conversation) => {
-      const spanCursor = activeReceiver.capturedSpans.length;
       const inbound = state.addInboundMessage({
         conversation: targetConversation,
         senderId: "qa-user",
@@ -129,29 +129,68 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
       });
       const reply = await transport.waitForCompletedReply({ inbound, gateway, timeoutMs: 30_000 });
       expect(reply.text).toContain(expectedText);
-      await waitFor(
-        () => traceLayers(activeReceiver.capturedSpans.slice(spanCursor)).terminal,
-        45_000,
-        () => activeReceiver.recentTraceSummary(),
-      );
       return reply;
     };
+
+    const waitForReadTrace = (failed: boolean) =>
+      waitFor(
+        () => {
+          const tool = activeReceiver.capturedSpans.find(
+            (span) =>
+              span.name === "openclaw.tool.execution" &&
+              span.attributes["openclaw.toolName"] === "read" &&
+              (failed
+                ? span.statusCode === 2 && Boolean(span.attributes["openclaw.errorCategory"])
+                : span.statusCode !== 2),
+          );
+          if (!tool?.traceId) {
+            return undefined;
+          }
+          const spans = activeReceiver.capturedSpans.filter(
+            (span) => span.traceId === tool.traceId,
+          );
+          const { terminal, layers } = traceLayers(spans);
+          return terminal &&
+            layers.every(
+              (group, index) => group.length >= (failed ? failedReadSpanCounts[index]! : 1),
+            )
+            ? { spans, tool }
+            : undefined;
+        },
+        45_000,
+        () => ({
+          requests: activeReceiver.capturedRequests.slice(-8),
+          traces: activeReceiver.recentTraceSummary(),
+        }),
+      );
 
     await send(
       "Tool progress QA check: use the read tool exactly once on `QA_KICKOFF_TASK.md` before answering. After that read completes, reply with only this exact marker and no other text: `OTEL-GATEWAY-SUCCESS-OK`.",
       "OTEL-GATEWAY-SUCCESS-OK",
     );
+    // The channel can complete before its spans reach the receiver.
+    const success = await waitForReadTrace(false);
+    expectTraceParents(success.spans, success.tool);
     const requestCursor = await readDebug<{ cursor: number }>("request-cursor");
-    const recovered = await send(
+    const failedReply = await send(
       "Failed tool terminal recovery QA check: read the missing workspace file, then respond with exact marker: `QA-FAILED-TOOL-FINALIZED-OK`.",
       "QA-FAILED-TOOL-FINALIZED-OK",
     );
-    expect(recovered.text).toContain("The requested file could not be read: ENOENT.");
+    expect(failedReply.text).toContain("The requested file could not be read: ENOENT.");
+    const failure = await waitForReadTrace(true);
+    expect(failure.tool.traceId).not.toBe(success.tool.traceId);
+    expectTraceParents(failure.spans, failure.tool, failedReadSpanCounts);
+    expect(
+      failure.spans.filter(
+        (span) =>
+          span.name === "openclaw.tool.execution" &&
+          span.attributes["openclaw.toolName"] === "read",
+      ),
+    ).toHaveLength(1);
 
     type ProviderRequest = {
       allInputText?: string;
       body?: { input?: Array<Record<string, unknown>>; tools?: Array<{ name?: string }> };
-      prompt?: string;
       plannedToolCallId?: string;
       plannedToolName?: string;
       plannedWireToolName?: string;
@@ -161,17 +200,10 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     const scenarioRequests = await readDebug<ProviderRequest[]>(
       `requests?after=${requestCursor.cursor}`,
     );
-    expect(scenarioRequests.map((request) => request.plannedToolName)).toEqual([
-      "read",
-      undefined,
-      undefined,
-    ]);
+    expect(scenarioRequests.map((request) => request.plannedToolName)).toEqual(["read", undefined]);
     const readCallId = scenarioRequests[0]?.plannedToolCallId;
     expect(readCallId).toBeTruthy();
     expect(scenarioRequests[0]?.plannedWireToolName).toBe("exec");
-    expect(scenarioRequests[2]?.prompt).toContain(
-      "Continue unfinished work from the current results",
-    );
     const continuation = scenarioRequests[1]!;
     expect(continuation.toolOutputCallId).toBe(readCallId);
     expect(continuation.toolOutput).toMatch(/ENOENT|no such file/i);
@@ -185,57 +217,6 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
         continuationInput.filter((item) => item.type === type && item.call_id === readCallId),
       ).toHaveLength(1);
     }
-    const failureLayerCounts = [1, 1, scenarioRequests.length];
-    const failureEvidence = await waitFor(
-      () => {
-        const toolError = activeReceiver.capturedSpans.find(
-          (span) =>
-            span.name === "openclaw.tool.execution" &&
-            span.statusCode === 2 &&
-            span.attributes["openclaw.toolName"] === "read" &&
-            Boolean(span.attributes["openclaw.errorCategory"]),
-        );
-        if (!toolError?.traceId) {
-          return undefined;
-        }
-        const sameTrace = activeReceiver.capturedSpans.filter(
-          (span) => span.traceId === toolError.traceId,
-        );
-        const { terminal, layers } = traceLayers(sameTrace);
-        return terminal &&
-          layers.every((group, index) => group.length >= failureLayerCounts[index]!)
-          ? { sameTrace, toolError }
-          : undefined;
-      },
-      45_000,
-      () => ({
-        requests: activeReceiver.capturedRequests.slice(-8),
-        traces: activeReceiver.recentTraceSummary(),
-      }),
-    );
-
-    expectTraceParents(failureEvidence.sameTrace, failureEvidence.toolError, failureLayerCounts);
-    expect(
-      failureEvidence.sameTrace.filter(
-        (span) =>
-          span.name === "openclaw.tool.execution" &&
-          span.attributes["openclaw.toolName"] === "read",
-      ),
-    ).toHaveLength(1);
-
-    const successEvidence = activeReceiver.capturedSpans.find(
-      (span) =>
-        span.name === "openclaw.tool.execution" &&
-        span.statusCode !== 2 &&
-        span.attributes["openclaw.toolName"] === "read" &&
-        span.traceId !== failureEvidence.toolError.traceId,
-    );
-    expect(successEvidence).toBeTruthy();
-    const successTrace = activeReceiver.capturedSpans.filter(
-      (span) => span.traceId === successEvidence?.traceId,
-    );
-    expectTraceParents(successTrace, successEvidence!);
-
     const llmTaskSpanCursor = activeReceiver.capturedSpans.length;
     const llmTaskCursor = await readDebug<{ cursor: number }>("request-cursor");
     await send(
