@@ -1,6 +1,6 @@
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
-import { extractGatewayMessageText } from "../../gateway-log-sentinel.js";
+import { isModelSwitchReadId, packReadText } from "../../model-switch-mission.js";
 import {
   type MockOpenAiCodeModeExecSurface,
   type ResponsesInputItem,
@@ -402,10 +402,12 @@ export function readSuccessfulScenarioRead(
 ) {
   const call = findToolCallByCallId(turn, extractToolOutputCallId(turn));
   const target = readScenarioCompletedTool(call, turn);
+  const isRead =
+    call?.name === "dispatch_action" ? isModelSwitchReadId(target?.name) : target?.name === "read";
   if (
     !call ||
-    target?.name !== "read" ||
-    !target.args ||
+    !isRead ||
+    !target?.args ||
     target.args.path !== expected.path ||
     target.args.offset !== expected.offset ||
     target.args.limit !== expected.limit ||
@@ -439,9 +441,9 @@ export function readSuccessfulScenarioRead(
     ) {
       return undefined;
     }
-    return extractGatewayMessageText(value);
+    return packReadText(value.content);
   }
-  return extractGatewayMessageText({ content: value });
+  return packReadText(value);
 }
 
 function readProgressCommandOutput(input: ResponsesInputItem[], command: string, isPoll: boolean) {

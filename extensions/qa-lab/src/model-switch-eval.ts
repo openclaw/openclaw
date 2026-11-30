@@ -4,9 +4,10 @@ import path from "node:path";
 import { resolveQaReadPathToCwd } from "openclaw/plugin-sdk/qa-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isScalar, LineCounter, parseDocument } from "yaml";
-import { extractGatewayMessageText } from "./gateway-log-sentinel.js";
 import {
   findQaMissionInstruction,
+  isModelSwitchReadId,
+  packReadText,
   missionFromPackRead,
   modelSwitchPackPath,
 } from "./model-switch-mission.js";
@@ -42,7 +43,7 @@ export function hasModelSwitchReadEvidence(
   events: readonly unknown[],
   alternateStart: number,
   workspaceDir: string,
-  mission: string,
+  mission: Awaited<ReturnType<typeof readModelSwitchMission>>,
 ): boolean {
   // Code Mode's store survives a turn even when the conversation history does not.
   if (
@@ -64,13 +65,20 @@ export function hasModelSwitchReadEvidence(
   const reads = calls.filter((call) => call.toolName === "read");
   if (
     !reads.some((call) => {
-      if (call.callIndex < alternateStart || !call.result) {
+      if (
+        call.callIndex < alternateStart ||
+        !call.result ||
+        !isRecord(call.input) ||
+        call.input.offset !== mission.line ||
+        call.input.limit !== mission.limit
+      ) {
         return false;
       }
-      const limit =
-        isRecord(call.input) && typeof call.input.limit === "number" ? call.input.limit : undefined;
-      const text = extractGatewayMessageText(call.result);
-      return text === mission || missionFromPackRead(text, limit) === mission;
+      const text = packReadText(call.result.content);
+      return (
+        text.trim() === mission.instruction ||
+        missionFromPackRead(text, mission.limit) === mission.instruction
+      );
     })
   ) {
     return false;
@@ -98,7 +106,7 @@ export function hasModelSwitchReadEvidence(
     }
     const target = typeof input?.id === "string" ? input.id.trim() : undefined;
     return (
-      (target === "read" || target === "openclaw:core:read") &&
+      isModelSwitchReadId(target) &&
       (call.toolName === "tool_describe" ||
         (call.toolName === "dispatch_action" &&
           Boolean(call.toolCallId) &&

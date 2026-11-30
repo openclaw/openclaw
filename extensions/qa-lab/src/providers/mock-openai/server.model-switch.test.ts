@@ -16,45 +16,51 @@ import {
 
 const { startMockServer } = createMockServerTestHarness();
 
-it("rereads the candidate mission range and reports a dispatched result", async () => {
-  const server = await startMockServer();
-  const first =
-    "Read repo/qa/scenarios/index.yaml. Start your answer with this handoff label: Model handoff de1e6a7e:";
-  const followup =
-    "Tool continuity check: reread repo/qa/scenarios/index.yaml starting at line 120 for 4 lines. Report the handoff.";
-  const args = { path: "repo/qa/scenarios/index.yaml", offset: 120, limit: 4 };
-  const planned = await respond(
-    server,
-    userInputs(
-      first,
-      makeToolOutputWithCallId("earlier", "QA mission:\nEarlier instruction."),
-      `<conversation_context>\n[user]\nRead \`repo/package.json\`. Tool continuity check: starting at line 2 for 3 lines.\n</conversation_context>\n\nCurrent user request:\n${followup}`,
-    ),
-  );
-  expect(outputToolArgsFromItem(outputToolCall(planned, "read"))).toEqual(args);
-  const completed = await respond(
-    server,
-    userInputs(
-      first,
-      followup,
-      {
-        type: "function_call",
-        name: "dispatch_action",
-        call_id: "read-mission",
-        arguments: JSON.stringify({ id: "read", args }),
-      },
-      makeToolOutputWithCallId("read-mission", {
-        tool: { name: "read" },
-        result: {
-          content: [
-            { type: "text", text: "  kickoffTask: |-\n    QA mission:\n\n    Read source first." },
-          ],
+it.each(["read", "openclaw:core:read"])(
+  "rereads the candidate mission range through %s",
+  async (id) => {
+    const server = await startMockServer();
+    const first =
+      "Read repo/qa/scenarios/index.yaml. Start your answer with this handoff label: Model handoff de1e6a7e:";
+    const followup =
+      "Tool continuity check: reread repo/qa/scenarios/index.yaml starting at line 120 for 4 lines. Report the handoff.";
+    const args = { path: "repo/qa/scenarios/index.yaml", offset: 120, limit: 4 };
+    const planned = await respond(
+      server,
+      userInputs(
+        first,
+        makeToolOutputWithCallId("earlier", "QA mission:\nEarlier instruction."),
+        `<conversation_context>\n[user]\nRead \`repo/package.json\`. Tool continuity check: starting at line 2 for 3 lines.\n</conversation_context>\n\nCurrent user request:\n${followup}`,
+      ),
+    );
+    expect(outputToolArgsFromItem(outputToolCall(planned, "read"))).toEqual(args);
+    const completed = await respond(
+      server,
+      userInputs(
+        first,
+        followup,
+        {
+          type: "function_call",
+          name: "dispatch_action",
+          call_id: "read-mission",
+          arguments: JSON.stringify({ id, args }),
         },
-      }),
-    ),
-  );
-  expect(outputText(completed)).toBe("Model handoff de1e6a7e: Read source first.");
-});
+        makeToolOutputWithCallId("read-mission", {
+          tool: { name: "read", id: "openclaw:core:read" },
+          result: {
+            content: [
+              {
+                type: "text",
+                text: "  kickoffTask: |-\n    QA mission:\n\n    Read source first.",
+              },
+            ],
+          },
+        }),
+      ),
+    );
+    expect(outputText(completed)).toBe("Model handoff de1e6a7e: Read source first.");
+  },
+);
 
 it("does not apply a quoted continuity request to a fresh read", async () => {
   const server = await startMockServer();
@@ -91,7 +97,7 @@ it("returns the decoded folded instruction from the current pack read", async ()
   const server = await startMockServer();
   const args = { path: "repo/qa/scenarios/index.yaml", offset: 2, limit: 5 };
   const content =
-    "  kickoffTask: >-\n    QA mission:\n\n    Read the candidate\n    instructions.\n\n[3 more lines in file. Use offset=7 to continue.]";
+    "  kickoffTask: >2-\n    QA mission:\n\n    Read the candidate\n    instructions.\n\n[3 more lines in file. Use offset=7 to continue.]";
   const payload = await respond(
     server,
     userInputs(

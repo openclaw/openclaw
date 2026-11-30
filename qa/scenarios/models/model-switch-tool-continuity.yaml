@@ -122,6 +122,6 @@ flow:
             - ref: env
             - ref: sessionKey
         - assert:
-            expr: "hasModelSwitchReadEvidence(transcript.events, primaryTranscript.eventCursor, env.gateway.workspaceDir, mission.instruction)"
+            expr: "hasModelSwitchReadEvidence(transcript.events, primaryTranscript.eventCursor, env.gateway.workspaceDir, mission)"
             message: model-switch turns must read only the scenario pack and keep the handoff label in conversation history
       detailsExpr: alternateRun.waited.terminalReply.text

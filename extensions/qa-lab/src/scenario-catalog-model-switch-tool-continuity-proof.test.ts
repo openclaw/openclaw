@@ -26,8 +26,12 @@ async function runToolContinuity(
     savedToMemory?: boolean;
     codeModeStored?: boolean;
     alternateRead?: string;
+    readOffset?: number;
+    readLimit?: number;
+    location?: Awaited<ReturnType<typeof readModelSwitchMission>>;
   } = {},
 ) {
+  const location = params.location ?? { instruction: mission, line: 120, limit: 4 };
   const state = createQaBusState();
   const send = (text: string) =>
     state.addOutboundMessage({ accountId: "qa-channel", to: "dm:qa-operator", text });
@@ -87,6 +91,12 @@ async function runToolContinuity(
               toolCallId: `read-${i}`,
               input: {
                 path: i === 0 ? "@repo/qa/scenarios/index.yaml" : "repo/qa/scenarios/index.yaml",
+                ...(i === 0
+                  ? {}
+                  : {
+                      offset: params.readOffset ?? location.line,
+                      limit: params.readLimit ?? location.limit,
+                    }),
               },
               text,
             }),
@@ -116,7 +126,7 @@ async function runToolContinuity(
       normalizeModelRef,
       normalizeLowercaseStringOrEmpty,
       resolveQaLiveTurnTimeoutMs: (_env: unknown, timeoutMs: number) => timeoutMs,
-      readModelSwitchMission: async () => ({ instruction: mission, line: 120, limit: 4 }),
+      readModelSwitchMission: async () => location,
       runAgentPrompt,
     },
   });
@@ -143,7 +153,7 @@ describe("model-switch tool continuity terminal evidence", () => {
     const pack = path.join(root, "qa/scenarios");
     await fs.mkdir(pack, { recursive: true });
     const source =
-      "pack:\n  kickoffTask: >-\n    QA mission:\n\n    Check the candidate workspace\n    before running scenarios.\n";
+      "pack:\n  kickoffTask: >2-\n    QA mission:\n\n    Check the candidate workspace\n    before running scenarios.\n";
     await fs.writeFile(path.join(pack, "index.yaml"), source);
     const location = await readModelSwitchMission(root);
     expect(location.instruction).toBe(mission);
@@ -151,7 +161,7 @@ describe("model-switch tool continuity terminal evidence", () => {
       .split("\n")
       .slice(location.line - 1, location.line - 1 + location.limit)
       .join("\n");
-    await expect(runToolContinuity({ alternateRead: text })).resolves.toBeDefined();
+    await expect(runToolContinuity({ location, alternateRead: text })).resolves.toBeDefined();
   });
 
   it("invokes the canonical alias target and accepts run-owned delivery", async () => {
@@ -182,6 +192,8 @@ describe("model-switch tool continuity terminal evidence", () => {
   });
 
   it.each([
+    { readOffset: 121 },
+    { readLimit: 1 },
     { savedToMemory: true },
     { codeModeStored: true },
     { alternateRead: "title: OpenClaw QA Scenario Pack" },
