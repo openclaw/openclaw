@@ -170,14 +170,15 @@ it.each(
     { kind: "truncated four-byte sequence", bytes: [0xf0, 0x9f, 0x92] },
     { kind: "encoded surrogate", bytes: [0xed, 0xa0, 0x80] },
     { kind: "code point above Unicode range", bytes: [0xf4, 0x90, 0x80, 0x80] },
-  ].flatMap((sample) =>
+  ].flatMap(({ kind, bytes }) =>
     (["start", "middle", "end"] as const).flatMap((position) =>
-      (["append", "delete"] as const).map((operation) => ({ ...sample, position, operation })),
+      (["append", "delete"] as const).map((operation) => ({ kind, bytes, position, operation })),
     ),
   ),
 )("preserves $kind at $position during $operation", async ({ bytes, position, operation }) => {
   const valid = Buffer.from(original);
-  const offset = position === "start" ? 0 : position === "middle" ? Math.floor(valid.length / 2) : valid.length;
+  const offset =
+    position === "start" ? 0 : position === "middle" ? Math.floor(valid.length / 2) : valid.length;
   const malformed = Buffer.concat([
     valid.subarray(0, offset),
     Buffer.from(bytes),
