@@ -21,7 +21,7 @@ import { shortenHomePath } from "../utils.js";
 import { extractAttachmentsFromPrompt, extractTextFromPrompt } from "./event-mapper.js";
 import { parseSessionMeta } from "./session-mapper.js";
 import { AcpTranslatorAgentEvents } from "./translator.agent-events.js";
-import { AcpTranslatorDisconnects } from "./translator.disconnects.js";
+import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disconnects.js";
 import type {
   AcpAgentWaitResult,
   AcpPendingApprovalRelay,
@@ -58,11 +58,6 @@ function isAdminScopeProvenanceRejection(err: unknown): boolean {
     err.gatewayCode === "INVALID_REQUEST" &&
     err.message.includes("system provenance fields require admin scope")
   );
-}
-
-function isGatewayCloseError(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err);
-  return message.startsWith("gateway closed (");
 }
 
 export class AcpTranslatorPromptStream {
@@ -513,17 +508,7 @@ export class AcpTranslatorPromptStream {
       pending.resolve({ stopReason: "cancelled" });
     }
 
-    try {
-      const abortParams = {
-        sessionKey: session.sessionKey,
-        runId: scopedRunId,
-      };
-      await (abortTimeoutMs === undefined
-        ? this.gateway.request("chat.abort", abortParams)
-        : this.gateway.request("chat.abort", abortParams, { timeoutMs: abortTimeoutMs }));
-    } catch (err) {
-      this.log(`cancel error: ${String(err)}`);
-    }
+    await this.disconnects.abortGatewayRun(session.sessionKey, scopedRunId, abortTimeoutMs);
     await Promise.all(closingAdmissions);
   }
 

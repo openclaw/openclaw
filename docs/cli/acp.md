@@ -49,7 +49,7 @@ The bridge does not relay structured user questions. Its turns omit `ask_user`,
 so the assistant asks in ordinary text. A later turn from a supported client,
 such as the Control UI, restores structured questions in the same Gateway session.
 
-Gateway failure explanations appear as `[OpenClaw interruption]` message updates before the prompt settles and are included in session replay. A partial answer that reaches the model output token limit returns the ACP stop reason `max_tokens`; user cancellation returns `cancelled`.
+Gateway failure explanations appear as `[OpenClaw interruption]` message updates before the prompt settles and are included in session replay. A partial answer that reaches the model output token limit returns the ACP stop reason `max_tokens`; user cancellation returns `cancelled`. If you press Stop during a bridge disconnect, keep the bridge open: it sends the Stop for that specific run when it reconnects.
 
 ## Known limitations
 
