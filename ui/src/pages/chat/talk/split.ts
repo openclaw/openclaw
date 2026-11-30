@@ -138,7 +138,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       },
     });
     let prefix = "";
-    const queued: Array<{ end: number; withdraw: AbortController }> = [];
+    const queued: Array<{ text: string; withdraw: AbortController }> = [];
     const enqueue = (text: string, final: boolean) => {
       if (this.closed) {
         return;
@@ -147,19 +147,22 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         if (!final) {
           return; // Wait for the authoritative reply after a rewrite.
         }
-        // Keep only the complete sentences that still agree with the final reply.
+        // Keep the queued sentences the final reply still starts with; separators may differ.
+        let kept = 0;
         let unchanged = 0;
         for (const { index, segment } of segmentReply(text)) {
-          if (prefix.slice(index, index + segment.length) !== segment) {
+          if (!segment.trim()) {
+            continue;
+          }
+          if (queued[kept]?.text !== segment.trim()) {
             break;
           }
+          kept += 1;
           unchanged = index + segment.length;
         }
         // Withdraw queued or prefetched speech the final reply no longer contains.
-        for (const item of queued) {
-          if (item.end > unchanged) {
-            item.withdraw.abort();
-          }
+        for (const item of queued.splice(kept)) {
+          item.withdraw.abort();
         }
         prefix = text.slice(0, unchanged);
       }
@@ -171,7 +174,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         prefix += segment;
         if (segment.trim()) {
           const withdraw = new AbortController();
-          queued.push({ end: prefix.length, withdraw });
+          queued.push({ text: segment.trim(), withdraw });
           output.enqueue({ text: segment.trim(), signal: withdraw.signal });
         }
       }

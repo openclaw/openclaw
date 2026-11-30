@@ -335,6 +335,44 @@ it("withdraws prefetched speech the final reply corrects", async () => {
   await h.nextCapture.promise;
 });
 
+it.each([
+  ["a changed separator", "Opening sentence.\nSecond sentence. Third sentence."],
+  ["a dropped unfinished tail", "Opening sentence. Second sentence."],
+])("keeps queued speech when the final reply only has %s", async (_case, final) => {
+  const h = harness();
+  await h.state.toggleRealtimeTalk();
+  const sent = observeSend(h);
+  h.utterance();
+  await sent;
+  h.emit("chat", {
+    runId: h.getRunId(),
+    state: "delta",
+    message: {
+      role: "assistant",
+      content: [{ type: "text", text: "Opening sentence. Second sentence. Working" }],
+    },
+  });
+  await speechStarted.promise;
+  h.answer(final);
+  await vi.advanceTimersByTimeAsync(0);
+  const audio = expectDefined(audios[0], "speech playback");
+  for (let i = 0; i < 3; i++) {
+    audio.dispatchEvent(new Event("ended"));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  const spoken = h.request.mock.calls
+    .filter(([method]) => method === "tts.speak")
+    .map(([, params]) => params);
+  // Each sentence is synthesized and played once: no repeat, no lost prefetched clip.
+  expect(spoken).toEqual(
+    final.endsWith("Third sentence.")
+      ? [{ text: "Opening sentence." }, { text: "Second sentence." }, { text: "Third sentence." }]
+      : [{ text: "Opening sentence." }, { text: "Second sentence." }],
+  );
+  expect(audio.play).toHaveBeenCalledTimes(spoken.length + 1); // unlock clip + spoken clips
+  await h.nextCapture.promise;
+});
+
 it("keeps a fenced code block in one speech request", async () => {
   const h = harness();
   await h.state.toggleRealtimeTalk();
