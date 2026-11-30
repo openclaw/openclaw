@@ -82,20 +82,25 @@ suite.define(() => {
         const rowFor = (key: string) =>
           sidebar.locator(`.sidebar-recent-session[data-session-key="${key}"]`);
         const revealLastResearch = async () => {
-          for (let remaining = research.length; remaining > 0; remaining -= 1) {
-            if (await rowFor(lastResearch.key).count()) {
-              break;
-            }
-            const showMore = ui.button(sidebar, "Show more");
-            if (!(await showMore.count())) {
-              break;
-            }
-            const before = await viewport.evaluate((element) => element.scrollHeight);
-            await showNextSidebarPage(showMore);
-            await expect
-              .poll(() => viewport.evaluate((element) => element.scrollHeight))
-              .toBeGreaterThan(before);
-          }
+          // The last open group also grows on scroll, so Show more can leave between reads.
+          const showMore = sidebar.getByRole("button", { name: "Show more", exact: true });
+          await expect
+            .poll(
+              async () => {
+                if (
+                  (await rowFor(lastResearch.key).count()) ||
+                  (await sidebar.locator(`[aria-setsize="${research.length}"]`).count())
+                ) {
+                  return true;
+                }
+                await showMore
+                  .evaluate((button: HTMLElement) => button.click(), undefined, { timeout: 1_000 })
+                  .catch(() => undefined);
+                return false;
+              },
+              { timeout: 30_000 },
+            )
+            .toBe(true);
           await revealSidebarTarget(viewport, rowFor(lastResearch.key));
         };
         const sidebarState = () =>
@@ -121,6 +126,10 @@ suite.define(() => {
         };
         const pageKeys = async () => (await sidebarState()).keys;
         const settledResearchRevision = async () => (await sidebarState()).revision;
+        // Flat view pages the shared roster window under test here.
+        await page.addInitScript(() =>
+          localStorage.setItem("openclaw:sidebar:sessions:grouping", "none"),
+        );
         await page.goto(`${suite.server.baseUrl}chat`);
         await filter("Archived");
         for (const target of targets) {
@@ -136,8 +145,19 @@ suite.define(() => {
         await ui.button(sidebar, /Switch agent/, false).click();
         await ui.menuItem(sidebar.locator(".sidebar-agent-menu"), "Research").click();
         await revealSidebarTarget(viewport, rowFor(research[0]!.key));
-        const loadMore = sidebar.locator(".sidebar-session-pagination--roster > button");
+        const loadMore = sidebar.getByRole("button", { name: "Show more", exact: true });
         await loadMore.waitFor({ state: "visible" });
+        // Show more reveals the held page before it reads older sessions.
+        const revealHeldPage = () =>
+          expect
+            .poll(async () => {
+              if (await sidebar.locator(`[aria-setsize="${pageSize}"]`).count()) {
+                return true;
+              }
+              await showNextSidebarPage(loadMore);
+              return false;
+            })
+            .toBe(true);
         await expect.poll(settledResearchRevision).toBeGreaterThan(0);
         const revision = await settledResearchRevision();
         // Both deletes settle before the mutation owner reconciles the current
@@ -163,7 +183,6 @@ suite.define(() => {
           match: filteredQuery,
         });
         await expect.poll(settledResearchRevision).toBeGreaterThan(revision);
-        await expect.poll(() => loadMore.isDisabled()).toBe(true);
         expect((await gateway.getRequests("sessions.delete")).map(({ params }) => params)).toEqual(
           targets.map((target) =>
             expect.objectContaining({
@@ -174,6 +193,7 @@ suite.define(() => {
             }),
           ),
         );
+        await revealHeldPage();
         await loadMore.scrollIntoViewIfNeeded();
         const bounds = await loadMore.boundingBox();
         if (!bounds) {
@@ -183,13 +203,9 @@ suite.define(() => {
         expect(
           await gateway.getRequests("sessions.list", { agentId: "research", offset: pageSize }),
         ).toHaveLength(0);
-        await ui.expectAttribute(loadMore, "aria-busy", "true");
-        await ui.pollAttribute(loadMore, "aria-label").toContain("Loading");
         await gateway.resolveDeferred("sessions.list");
-        await expect.poll(() => loadMore.isDisabled()).toBe(false);
-        await ui.expectAttribute(loadMore, "aria-busy", "false");
-        await ui.expectAttribute(loadMore, "aria-label", "Load more sessions");
-        await loadMore.click();
+        await ui.expectAttribute(loadMore, "aria-label", "Show more");
+        await showNextSidebarPage(loadMore);
         await expect
           .poll(() =>
             gateway.getRequests("sessions.list", { agentId: "research", offset: pageSize }),
@@ -203,7 +219,8 @@ suite.define(() => {
         await filter("Archived");
         await revealSidebarTarget(viewport, rowFor(research[0]!.key));
         if (!(await pageKeys()).includes(lastResearch.key)) {
-          await loadMore.click();
+          await revealHeldPage();
+          await showNextSidebarPage(loadMore);
         }
         await expect.poll(pageKeys).toContain(lastResearch.key);
         await revealLastResearch();

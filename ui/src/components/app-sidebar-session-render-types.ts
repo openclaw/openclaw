@@ -17,6 +17,7 @@ import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { NewSessionTarget } from "../pages/new-session/location.ts";
 import type { ContributionsElement } from "../plugins/control-ui-contributions.solid.tsx";
 import type { SidebarSessionCatalog } from "./app-sidebar-session-catalogs.ts";
+import type { SidebarSessionNavigationState } from "./app-sidebar-session-navigation-logic.ts";
 import type { SessionPullRequestIndicators } from "./app-sidebar-session-pr-indicators.ts";
 import type {
   SidebarSessionProjection,
@@ -43,7 +44,6 @@ export interface SessionListHost {
     pathname: string,
     profileRelation?: SessionCatalogProfileRelation,
   ): void;
-  loadMoreSidebarSessions(): Promise<void>;
   readonly presencePeople?: Map<string, HTMLElement>;
   readonly sidebarSnapshot?: import("./sidebar-snapshot-model.ts").SidebarSnapshotModel | null;
   readonly sidebarAgentsMode?: "chip" | "roster";
@@ -72,7 +72,6 @@ export interface SessionListHost {
     | "childSessionErrorsByParent"
     | "dismissSessionListError"
     | "loadMoreSessionCatalog"
-    | "loadMoreSidebarSessions"
     | "presenceInstanceId"
     | "presencePayload"
     | "refreshSessionCatalogs"
@@ -189,11 +188,23 @@ export type SidebarSessionListHost = SessionListHost & {
       | "sessionsLoading"
       | "sessionsStartingUp"
       | "sessionsResult"
+      | "sessionResultsByAgent"
+      | "sessionsAgentId"
+      | "sessionsStartupPending"
+      | "sessionMutationError"
+      | "sessionListError"
+      | "expandedAgentId"
+      | "sessionListQuery"
+      | "requestSessionDataUpdate"
+      | "sidebarPages"
       | "sessionCatalogs"
       | "sessionCatalogLive"
       | "loadingMoreSessionCatalogIds"
     >;
   projectHomeSession(row: GatewaySessionRow, agentId: string): SidebarRecentSession;
+  getSessionNavigationState(): SidebarSessionNavigationState;
+  selectedAgentSessionRows(state: SidebarSessionNavigationState): SidebarRecentSession[];
+  zonedVisibleSections(rows: SidebarRecentSession[]): SidebarVisibleSections;
   reconciledSidebarZone(): {
     entries: readonly SidebarZoneEntry[];
     sessionRows: ReadonlyMap<string, SidebarRecentSession>;

@@ -607,6 +607,7 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
   const query = normalizeManagedSessionListQuery(options);
   return (
     query.archived === undefined &&
+    query.group === undefined &&
     !query.spawnedBy &&
     (query.boardFace ?? query.hasBoard) === undefined &&
     !query.activeMinutes &&

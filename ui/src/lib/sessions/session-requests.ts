@@ -125,6 +125,9 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
   if (options.boardFace) {
     params.boardFace = options.boardFace;
   }
+  if (options.group !== undefined) {
+    params.group = options.group;
+  }
   if (options.offset !== undefined && options.offset > 0) {
     params.offset = Math.floor(options.offset);
   }

@@ -210,7 +210,10 @@ export function memoizedSidebarSections(
         sectionOrder: host.knownSectionOrder(),
         catalogIds: catalogs.map((catalog) => catalog.id),
         collapsedSections,
-        emptyGroupsMode: host.sessionsEmptyGroupsMode,
+        // A group with no loaded rows may still hold older sessions on the Gateway.
+        emptyGroupsMode: host.sessionData.sessionsResult?.hasMore
+          ? "never"
+          : host.sessionsEmptyGroupsMode,
         showEmptyOther,
         draggingPinToOther,
         ownerFilter: host.sessionOwnerFilterActive
@@ -256,7 +259,7 @@ export function projectSidebarNavigation(
   const navigation = buildSidebarSessionNavigationState({
     context: host.sessionDataContext,
     routeSessionKey: admittedKey,
-    sessionsResult: roster?.result ?? host.sessionData.sessionsResult,
+    sessionsResult: roster?.result ?? host.sessionData.sidebarPages.result(),
     activeSession: findActiveSidebarLineageRow(host.sessionData, admittedKey),
     sessionsAgentId: host.sessionData.sessionsAgentId,
     showCron: host.sessionsShowCron,

@@ -34,6 +34,7 @@ export function renderSessionSection(params: {
   host: SidebarSessionListHost;
   section: RenderableSessionSection;
   personHeaders: PersonHeaders | undefined;
+  continuesOnScroll?: boolean;
 }) {
   const host = createMemo(() => params.host),
     section = createMemo(() => params.section),
@@ -424,11 +425,19 @@ export function renderSessionSection(params: {
           <Show
             when={
               section().visibleRowCount < section().totalRowCount ||
-              section().visibleRowCount > section().collapsedVisibleRowCount
+              section().visibleRowCount > section().collapsedVisibleRowCount ||
+              // Show more decides whether this section's own source has more.
+              (!/^(?:pinned|agent:)/u.test(section().id) &&
+                host().sessionData.sessionsResult?.hasMore) ||
+              host().sessionData.sidebarPages.status.has(section().id)
             }
           >
             <SidebarViewBoundary fallback={false}>
-              <SessionPagination host={host()} section={section()} />
+              <SessionPagination
+                host={host()}
+                section={section()}
+                continuesOnScroll={params.continuesOnScroll}
+              />
             </SidebarViewBoundary>
           </Show>
         </>

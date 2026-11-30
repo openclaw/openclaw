@@ -130,6 +130,10 @@ suite.define(() => {
           sessionKey: archived.key,
         });
 
+        // Flat view pages the shared roster window under test here.
+        await page.addInitScript(() =>
+          localStorage.setItem("openclaw:sidebar:sessions:grouping", "none"),
+        );
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, archived.key));
         const sidebar = page.locator("openclaw-app-sidebar");
         const rowFor = ui.sessionRows(sidebar);
@@ -163,7 +167,7 @@ suite.define(() => {
         }
 
         await ui.visible(rowFor(researchRows[1].key));
-        await ui.button(sidebar, "Load more sessions").click();
+        await ui.button(sidebar, "Show more").click();
         await gateway.waitForRequest("sessions.list", {
           match: { agentId: "research", offset: 2 },
         });

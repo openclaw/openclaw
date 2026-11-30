@@ -13,6 +13,7 @@ import {
 import type { SessionGateway } from "../lib/sessions/session-capability.ts";
 import * as toast from "../lib/toast.ts";
 import { createFrameClock } from "../test-helpers/animation-frame-clock.ts";
+import { readSidebarPage } from "./app-sidebar-session-paging.ts";
 import { createSessionDataHost } from "./session-data-controller.test-support.ts";
 import { SessionDataOwner } from "./session-data.ts";
 
@@ -392,7 +393,7 @@ describe("filtered sidebar session event refresh", () => {
         true,
       );
 
-      await controller.loadMoreSidebarSessions();
+      await readSidebarPage(controller);
       expectRows(pageSize * 2);
       expectQuery({ involvingMe: true, offset: pageSize });
       await controller.refreshSidebarSessions();
@@ -429,7 +430,7 @@ describe("filtered sidebar session event refresh", () => {
       controller.refreshPresentation();
       expect(list).toHaveBeenCalledTimes(readsAfterMutation);
       expect(controller.sessionsAgentId).toBe("research");
-      await controller.loadMoreSidebarSessions();
+      await readSidebarPage(controller);
       expectQuery({ agentId: "research", involvingMe: true, offset: pageSize });
       expectRows(pageSize * 2);
 

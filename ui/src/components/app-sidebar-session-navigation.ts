@@ -381,7 +381,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   getSessionNavigationState(): SidebarSessionNavigationState {
     const data = this.sessionData;
-    const currentResult = this.rosterSessionSource?.result ?? data.sessionsResult;
+    const currentResult = this.rosterSessionSource?.result ?? data.sidebarPages.result();
     return this.navigationMemo.read(
       () => sidebarNavigationInputs(this, currentResult),
       () => {
@@ -466,7 +466,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   };
 
   /** Collapsed zones keep full rows for true header counts and status dots. */
-  protected zonedVisibleSections(rows: SidebarRecentSession[]): SidebarVisibleSections {
+  zonedVisibleSections(rows: SidebarRecentSession[]): SidebarVisibleSections {
     if (this.sidebarSnapshot) {
       return this.readSnapshotNavigation(this.sidebarSnapshot);
     }
@@ -650,9 +650,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   }
 
   /** Personal windows retain their configured-agent scope while the chat selection changes. */
-  protected selectedAgentSessionRows(
-    navigationState: SidebarSessionNavigationState,
-  ): SidebarRecentSession[] {
+  selectedAgentSessionRows(navigationState: SidebarSessionNavigationState): SidebarRecentSession[] {
     if (this.sidebarSnapshot) {
       return this.readSnapshotNavigation(this.sidebarSnapshot).visibleRows;
     }

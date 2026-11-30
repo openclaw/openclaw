@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import { readPresenceEntries, resolveCurrentSelfUser } from "../app/user-profile.ts";
 import {
   presenceViewerActivity,
@@ -7,7 +7,6 @@ import {
   projectPresenceViewers,
 } from "../lib/presence-users.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { createIntersectionObserver } from "../lib/reactive/observers.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
 import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
 import { nextSessionSnoozeWakeAt } from "../lib/sessions/session-snooze.ts";
@@ -26,57 +25,6 @@ import { renderChildSessionLoadError } from "./app-sidebar-session-row-render.ts
 import { renderSessionSection as SessionSection } from "./app-sidebar-session-section-render.tsx";
 import { sidebarPinnedSessionRows } from "./app-sidebar-session-types.ts";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
-
-function RosterLoadMore(props: {
-  host: SidebarSessionListHost;
-  hasMore: boolean;
-  loading: boolean;
-}) {
-  const [button, setButton] = createSignal<HTMLButtonElement>();
-  // One page per entry into view: the button has to leave and come back before
-  // the next load, so a page whose rows land off-screen or a failed load never
-  // turns into a request loop. The button stays as the manual fallback.
-  // Grouped and people-sorted views place older rows inside earlier sections,
-  // so they keep the explicit button. The flat list mostly appends; when
-  // Created order or catalog sections put a page above the fold, this still
-  // loads at most one page per entry into view.
-  createIntersectionObserver(
-    () => {
-      const target = button();
-      return target ? [target] : [];
-    },
-    (entries) => {
-      const host = props.host;
-      if (
-        host.effectiveSessionsGrouping() === "none" &&
-        host.effectiveSessionSortMode() !== "people" &&
-        entries.some((entry) => entry.isIntersecting)
-      ) {
-        void host.loadMoreSidebarSessions();
-      }
-    },
-  );
-  return (
-    <Show when={props.hasMore}>
-      <div class="sidebar-session-pagination sidebar-session-pagination--roster">
-        <button
-          ref={setButton}
-          type="button"
-          class="sidebar-session-pagination__button"
-          aria-label={
-            props.loading ? t("common.loading") : t("chat.selectors.loadMoreRosterSessions")
-          }
-          disabled={props.loading}
-          aria-busy={props.loading ? "true" : "false"}
-          onClick={() => void props.host.loadMoreSidebarSessions()}
-        >
-          {props.loading ? <span class="session-run-spinner" aria-hidden="true" /> : undefined}
-          {props.loading ? t("common.loading") : t("chat.selectors.loadMoreRosterSessions")}
-        </button>
-      </div>
-    </Show>
-  );
-}
 
 function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) {
   const host = createMemo(() => params.host);
@@ -107,6 +55,10 @@ function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) 
   const catalogsBySectionId = createMemo(
     () => new Map(params.catalogs.catalogs.map((catalog) => [`catalog:${catalog.id}`, catalog])),
   );
+  // Only the last open group grows on scroll, so groups below never move away.
+  const lastOpenId = createMemo(
+    () => params.sections.findLast((section) => section.visibleRowCount > 0)?.id,
+  );
   return (
     <For each={params.sections} keyed={(section) => section.id}>
       {(section) => (
@@ -114,7 +66,12 @@ function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) 
           when={section().id.startsWith("catalog:")}
           fallback={
             // The projection decides which empty sections render.
-            <SessionSection host={host()} section={section()} personHeaders={personHeaders()} />
+            <SessionSection
+              host={host()}
+              section={section()}
+              personHeaders={personHeaders()}
+              continuesOnScroll={section().id === lastOpenId()}
+            />
           }
         >
           <Show when={catalogsBySectionId().get(section().id)}>
@@ -136,7 +93,6 @@ export function renderSessionList(params: {
   empty: boolean;
   sections: RenderableSessionSection[];
   nativeSessionsHaveMore: boolean;
-  nativeSessionsLoading: boolean;
   catalogs: SessionCatalogRenderSnapshot;
   catalogRenderer: SessionCatalogGroupsRenderer;
 }) {
@@ -145,11 +101,6 @@ export function renderSessionList(params: {
     host,
     <div class="sidebar-recent-sessions">
       {renderSessionListBody(params)}
-      <RosterLoadMore
-        host={host()}
-        hasMore={params.nativeSessionsHaveMore}
-        loading={params.nativeSessionsLoading}
-      />
       {renderPersonalSessionEmpty(
         host(),
         params.empty && params.sections.every((section) => section.totalRowCount === 0),

@@ -1,5 +1,11 @@
 import { createMemo, onSettled, useContext } from "solid-js";
-import { t } from "../lib/reactive/i18n.ts";
+import { registerSidebarPagingEnglish } from "../i18n/locales/en-sidebar-paging.ts";
+import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
+import {
+  createSidebarSearch,
+  loadMoreSidebarSection,
+  sidebarSectionHasMore,
+} from "./app-sidebar-session-paging.ts";
 import type {
   RenderableSessionSection,
   SidebarSessionListHost,
@@ -7,25 +13,66 @@ import type {
 import { SIDEBAR_SESSION_PAGE_SIZE } from "./app-sidebar-session-types.ts";
 import { SidebarScrollContext } from "./sidebar-context-controller.ts";
 
-/** Section paging only reveals rows the roster already holds. Fetching the next
- *  roster page is a list-level action because it feeds every section at once --
- *  bolting it to one section left the others unable to recover missing rows. */
+registerEnglishCatalog(registerSidebarPagingEnglish);
+
+/** Show more reveals held rows first, then reads this section's older rows.
+ *  One button keeps focus through the search: Show more, Cancel, then Retry. */
 export default function SessionPagination(params: {
   host: SidebarSessionListHost;
   section: RenderableSessionSection;
+  continuesOnScroll?: boolean;
 }) {
   const host = createMemo(() => params.host),
     section = createMemo(() => params.section);
-  const canShowMore = createMemo(() => section().visibleRowCount < section().totalRowCount);
+  let search: ReturnType<typeof createSidebarSearch> | undefined;
+  const canReveal = createMemo(() => section().visibleRowCount < section().totalRowCount);
+  const canShowMore = createMemo(() => canReveal() || sidebarSectionHasMore(host(), section().id));
   const canShowLess = createMemo(
     () => section().visibleRowCount > section().collapsedVisibleRowCount,
   );
-  const showMore = () =>
-    host().setVisibleSessionLimit(section().id, section().visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+  const status = createMemo(() =>
+    canReveal() ? undefined : host().sessionData.sidebarPages.status.get(section().id),
+  );
+  const label = createMemo(() =>
+    status() === "searching"
+      ? t("common.cancel")
+      : status() === "failed"
+        ? t("common.retry")
+        : t("chat.selectors.loadMoreSessions"),
+  );
+  const showMore = async () => {
+    if (canReveal()) {
+      host().setVisibleSessionLimit(
+        section().id,
+        section().visibleLimit + SIDEBAR_SESSION_PAGE_SIZE,
+      );
+      return;
+    }
+    if (search) {
+      search.stop();
+      return;
+    }
+    search = createSidebarSearch();
+    await loadMoreSidebarSection(host(), section().id, search);
+    search = undefined;
+    // When Show more leaves, keyboard focus stays on this group's status.
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) {
+        statusElement?.focus({ preventScroll: true });
+      }
+    });
+  };
   const scroll = useContext(SidebarScrollContext);
   let end: HTMLDivElement;
+  let statusElement: HTMLSpanElement | undefined;
   const onScroll = (delta: number) => {
-    if (delta <= 0 || !section().continuesOnScroll || !canShowMore()) {
+    if (
+      delta <= 0 ||
+      !params.continuesOnScroll ||
+      !canShowMore() ||
+      search ||
+      status() === "failed"
+    ) {
       return;
     }
     const scroller = scroll?.element();
@@ -42,20 +89,50 @@ export default function SessionPagination(params: {
       bounds.top < viewportBottom &&
       bounds.top + delta >= viewportBottom
     ) {
-      showMore();
+      void showMore();
     }
   };
-  onSettled(() => scroll?.subscribeScroll(onScroll));
+  onSettled(() => {
+    const stop = scroll?.subscribeScroll(onScroll);
+    // Closing the group or leaving the view ends its search.
+    return () => {
+      stop?.();
+      search?.stop();
+    };
+  });
   return (
     <div ref={(element) => (end = element)} class="sidebar-session-pagination">
+      {status() ? (
+        <span
+          ref={(element) => (statusElement = element)}
+          class={[
+            "sidebar-session-empty-hint",
+            { "sidebar-session-team-state__failure": status() === "failed" },
+          ]}
+          style={{ padding: 0, "flex-basis": "100%" }}
+          role={status() === "failed" ? "alert" : "status"}
+          tabindex={-1}
+        >
+          {status() === "searching" ? (
+            <>
+              <span class="session-run-spinner" aria-hidden="true" />{" "}
+            </>
+          ) : undefined}
+          {status() === "searching"
+            ? t("common.loading")
+            : status() === "failed"
+              ? t("sidebarPaging.failed")
+              : t("sidebarPaging.end")}
+        </span>
+      ) : undefined}
       {canShowMore() ? (
         <button
           type="button"
           class="sidebar-session-pagination__button"
-          aria-label={t("chat.selectors.loadMoreSessions")}
-          onClick={showMore}
+          aria-label={label()}
+          onClick={() => void showMore()}
         >
-          {t("chat.selectors.loadMoreSessions")}
+          {label()}
         </button>
       ) : undefined}
       {canShowLess() ? (
