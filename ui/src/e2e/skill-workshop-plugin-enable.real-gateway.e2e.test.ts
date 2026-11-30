@@ -109,17 +109,17 @@ suite.define(() => {
       async ({ page }) => {
         const sent: Array<{ id: string; method?: string }> = [];
         const responses = new Set<string>();
-        const observedMethods = [
+        const observedMethods = new Set([
           "plugins.setEnabled",
           "plugins.uiDescriptors",
           "skills.workshop.list",
           "skills.workshop.changes",
-        ];
+        ]);
         page.on("websocket", (socket) => {
           socket.on("framesent", ({ payload }) => {
             const frame = JSON.parse(payload.toString()) as { id: string; method?: string };
             sent.push(frame);
-            if (frame.method && observedMethods.includes(frame.method)) {
+            if (frame.method && observedMethods.has(frame.method)) {
               recordControlUiE2eFailureFacts(page, { [frame.method]: "sent" });
             }
           });
@@ -135,7 +135,7 @@ suite.define(() => {
               recordControlUiE2eFailureFacts(page, { workshopRegistryChanged: true });
             }
             const method = sent.find(({ id }) => id === frame.id)?.method;
-            if (frame.type === "res" && method && observedMethods.includes(method)) {
+            if (frame.type === "res" && method && observedMethods.has(method)) {
               recordControlUiE2eFailureFacts(page, { [method]: frame.ok ? "ok" : "error" });
               if (method === "plugins.uiDescriptors" && frame.ok && isRecord(frame.payload)) {
                 recordControlUiE2eFailureFacts(page, {
