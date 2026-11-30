@@ -12,7 +12,8 @@ import { writeArtifacts } from "./public-surface.test-support.js";
 import { resolvePluginWebContentExtractors } from "./web-content-extractors.runtime.js";
 import {
   resolvePluginWebFetchProviders,
-  resolveRuntimeWebFetchProvidersAsync,
+  resolvePluginWebFetchProvidersAsync,
+  resolveRuntimeWebFetchProviders,
 } from "./web-fetch-providers.runtime.js";
 import { resolveBundledWebSearchProvidersFromPublicArtifacts } from "./web-provider-public-artifacts.js";
 import {
@@ -125,7 +126,8 @@ const resolvers: ReadonlyArray<readonly [string, Resolver]> = [
       [artifact, (params: Resolution) => resolve({ ...params, mode: "setup" })] as const,
   ),
   ["web-search-contract-api.js", resolveRuntimeWebSearchProviders],
-  ["web-fetch-provider.js", resolveRuntimeWebFetchProvidersAsync],
+  ["web-fetch-provider.js", resolveRuntimeWebFetchProviders],
+  ["web-fetch-provider.js", resolvePluginWebFetchProvidersAsync],
   ["document-extractor.js", fromProcess(resolvePluginDocumentExtractors)],
   ["web-content-extractor.js", fromProcess(resolvePluginWebContentExtractors)],
 ];
@@ -155,7 +157,7 @@ describe("public artifact environment ownership", () => {
     },
   );
 
-  it.each(resolvers)("loads and reuses each caller's %s artifact", async (artifact, resolve) => {
+  it.each(resolvers)("reuses caller-owned %s artifacts (%#)", async (artifact, resolve) => {
     const ambient = environment("ambient");
     const caller = environment("caller");
     useProcessEnvironment(ambient);

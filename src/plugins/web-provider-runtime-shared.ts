@@ -1,3 +1,4 @@
+import { hasSetupAutoEnableRelevantConfig } from "../config/plugin-auto-enable.shared.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { withActivatedPluginIds } from "./activation-context.js";
 import {
@@ -6,6 +7,7 @@ import {
 } from "./active-runtime-registry.js";
 import { normalizePluginId } from "./config-state.js";
 import {
+  isAsyncPluginRegistryLoadBlocked,
   isPluginRegistryLoadInFlight,
   loadOpenClawPlugins,
   loadOpenClawPluginsAsync,
@@ -14,8 +16,9 @@ import type { PluginLoadOptions } from "./loader.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { hasCompletedPluginRuntimeRegistration } from "./plugin-runtime-artifact-binding.js";
 import { hasExplicitPluginIdScope, normalizePluginIdScope } from "./plugin-scope.js";
+import { withPreparedPluginSetupRead } from "./plugin-setup-module.js";
 import type { PluginRegistry } from "./registry.js";
-import { getActivePluginRegistryWorkspaceDir, getPluginRegistrationContext } from "./runtime.js";
+import { getActivePluginRegistryWorkspaceDir } from "./runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "./runtime/gateway-request-scope.js";
 import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 import {
@@ -95,45 +98,46 @@ export function resolvePluginWebProviders<TEntry>(
   params: ResolvePluginWebProvidersParams,
   deps: WebProviderRuntimeResolution<TEntry>,
 ): TEntry[] {
-  const steps = resolvePluginWebProviderSteps(params, deps, false);
-  let step = steps.next();
-  while (!step.done) {
-    try {
-      step = steps.next(step.value(loadOpenClawPlugins));
-    } catch (error) {
-      step = steps.throw(error);
-    }
-  }
-  return step.value;
+  return resolvePluginWebProvidersWithLoader(
+    params,
+    deps,
+    loadOpenClawPlugins,
+    (registry, select) => select(registry),
+  );
 }
 
-/** Runtime callers await source preparation without changing provider selection. */
 export async function resolvePluginWebProvidersAsync<TEntry>(
-  params: ResolvePluginWebProvidersParams,
+  params: ResolveRuntimeWebProvidersParams,
   deps: WebProviderRuntimeResolution<TEntry>,
 ): Promise<TEntry[]> {
-  const steps = resolvePluginWebProviderSteps(params, deps, true);
-  let step = steps.next();
-  while (!step.done) {
-    try {
-      step = steps.next(await step.value(loadOpenClawPluginsAsync));
-    } catch (error) {
-      step = steps.throw(error);
-    }
+  // Only auto-enable consults setup hooks. Keep runtime registration outside setup source custody.
+  let resolution = deps;
+  if (params.config && hasSetupAutoEnableRelevantConfig(params.config)) {
+    const activation = await withPreparedPluginSetupRead(() =>
+      deps.resolveBundledResolutionConfig({
+        ...params,
+        env: params.env ?? process.env,
+        workspaceDir: params.workspaceDir ?? getActivePluginRegistryWorkspaceDir(),
+      }),
+    );
+    resolution = { ...deps, resolveBundledResolutionConfig: () => activation };
   }
-  return step.value;
+  return resolvePluginWebProvidersWithLoader(
+    params,
+    resolution,
+    loadOpenClawPluginsAsync,
+    async (registry, select) => select(await registry),
+    isAsyncPluginRegistryLoadBlocked,
+  );
 }
 
-type WebProviderLoadStep = <T>(load: (options: PluginLoadOptions) => T) => T;
-
-function* resolvePluginWebProviderSteps<TEntry>(
+function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
   params: ResolvePluginWebProvidersParams,
   deps: WebProviderRuntimeResolution<TEntry>,
-  asyncLoad: boolean,
-): Generator<WebProviderLoadStep, TEntry[], PluginRegistry> {
-  // Async requests join the loader's pending work; synchronous register() must not join itself.
-  const isLoadBlocked = (options: PluginLoadOptions) =>
-    isPluginRegistryLoadInFlight(options) && (!asyncLoad || getPluginRegistrationContext());
+  loadRegistry: (options: PluginLoadOptions) => TLoaded,
+  selectLoaded: (loaded: TLoaded, select: (registry: PluginRegistry) => TEntry[]) => TResult,
+  isLoadBlocked: (options: PluginLoadOptions) => boolean = isPluginRegistryLoadInFlight,
+): TEntry[] | TResult {
   const env = params.env ?? process.env;
   const workspaceDir = params.workspaceDir ?? getActivePluginRegistryWorkspaceDir();
   if (params.mode === "setup") {
@@ -160,33 +164,34 @@ function* resolvePluginWebProviderSteps<TEntry>(
     if (bundledArtifactProviders) {
       return bundledArtifactProviders;
     }
-    const registry = yield (load) =>
-      load(
-        buildPluginRuntimeLoadOptions(
-          {
-            config: withActivatedPluginIds({
-              config: params.config,
-              pluginIds,
-            }),
-            activationSourceConfig: params.config,
-            autoEnabledReasons: {},
-            workspaceDir,
-            env,
-            logger: pluginRuntimeLoaderLogger,
-            installRecords: params.installRecords,
-            ...(params.manifestRecords
-              ? { manifestRegistry: { plugins: [...params.manifestRecords], diagnostics: [] } }
-              : {}),
-          },
-          {
-            onlyPluginIds: pluginIds,
-            cache: true,
-            activate: false,
-            pendingStateMigrations: params.pendingStateMigrations,
-          },
-        ),
-      );
-    return deps.mapRegistryProviders({ registry, onlyPluginIds: pluginIds });
+    const loaded = loadRegistry(
+      buildPluginRuntimeLoadOptions(
+        {
+          config: withActivatedPluginIds({
+            config: params.config,
+            pluginIds,
+          }),
+          activationSourceConfig: params.config,
+          autoEnabledReasons: {},
+          workspaceDir,
+          env,
+          logger: pluginRuntimeLoaderLogger,
+          installRecords: params.installRecords,
+          ...(params.manifestRecords
+            ? { manifestRegistry: { plugins: [...params.manifestRecords], diagnostics: [] } }
+            : {}),
+        },
+        {
+          onlyPluginIds: pluginIds,
+          cache: true,
+          activate: false,
+          pendingStateMigrations: params.pendingStateMigrations,
+        },
+      ),
+    );
+    return selectLoaded(loaded, (registry) =>
+      deps.mapRegistryProviders({ registry, onlyPluginIds: pluginIds }),
+    );
   }
 
   const shouldFilterProviders =
@@ -335,40 +340,40 @@ function* resolvePluginWebProviderSteps<TEntry>(
       preferBuiltPluginArtifacts: current.loadContext.preferBuiltPluginArtifacts,
       expectedSourceDigests: current.loadContext.expectedSourceDigests,
     };
-    let supplemental: PluginRegistry | undefined;
-    if (
-      missingPluginIds.length &&
-      !current.inspection.withSupplementalCache(() => isLoadBlocked(supplementalOptions))
-    ) {
-      supplemental = yield (load) =>
-        current.inspection.withSupplementalCache(() => load(supplementalOptions));
-    }
-    current.inspection.assertCurrent();
-    // Registration order, not inspection selection order, decides duplicate provider ids.
-    const registry: PluginRegistry = {
-      ...current.registry,
-      plugins: [
-        ...current.registry.plugins.filter((plugin) => retainedPluginIds.has(plugin.id)),
-        ...(supplemental?.plugins ?? []),
-      ],
-      webSearchProviders: mergeInspectedProviderEntries(
-        inspectedManifests,
-        retainedPluginIds,
-        current.registry.webSearchProviders,
-        supplemental?.webSearchProviders ?? [],
-      ),
-      webFetchProviders: mergeInspectedProviderEntries(
-        inspectedManifests,
-        retainedPluginIds,
-        current.registry.webFetchProviders,
-        supplemental?.webFetchProviders ?? [],
-      ),
+    const supplementalLoad = missingPluginIds.length
+      ? current.inspection.withSupplementalCache(() =>
+          isLoadBlocked(supplementalOptions) ? undefined : loadRegistry(supplementalOptions),
+        )
+      : undefined;
+    const selectInspected = (supplemental?: PluginRegistry) => {
+      current.inspection.assertCurrent();
+      // Registration order, not inspection selection order, decides duplicate provider ids.
+      const registry: PluginRegistry = {
+        ...current.registry,
+        plugins: [
+          ...current.registry.plugins.filter((plugin) => retainedPluginIds.has(plugin.id)),
+          ...(supplemental?.plugins ?? []),
+        ],
+        webSearchProviders: mergeInspectedProviderEntries(
+          inspectedManifests,
+          retainedPluginIds,
+          current.registry.webSearchProviders,
+          supplemental?.webSearchProviders ?? [],
+        ),
+        webFetchProviders: mergeInspectedProviderEntries(
+          inspectedManifests,
+          retainedPluginIds,
+          current.registry.webFetchProviders,
+          supplemental?.webFetchProviders ?? [],
+        ),
+      };
+      return deps.mapRegistryProviders({ registry, onlyPluginIds });
     };
-    return deps.mapRegistryProviders({ registry, onlyPluginIds });
+    return supplementalLoad === undefined
+      ? selectInspected()
+      : selectLoaded(supplementalLoad, selectInspected);
   }
-  const registry = yield (load) => load(loadOptions);
-  return deps.mapRegistryProviders({
-    registry,
-    onlyPluginIds,
-  });
+  return selectLoaded(loadRegistry(loadOptions), (registry) =>
+    deps.mapRegistryProviders({ registry, onlyPluginIds }),
+  );
 }

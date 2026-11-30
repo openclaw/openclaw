@@ -25,6 +25,7 @@ import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
+import { readVisibleSessionActivityAt } from "./session-row-transcript-backfill.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 type GatewaySessionLifecycleEventParams = {
@@ -33,6 +34,7 @@ type GatewaySessionLifecycleEventParams = {
   clientRunId?: string;
   event: LifecycleEventLike;
   assertCommitAllowed?: () => void;
+  onFailureNoticeRecorded?: () => void;
   expectedWriter?: {
     allowUnstartedFailure?: true;
     requireYielded?: true;
@@ -144,6 +146,17 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     matchesProviderReviewWriter(sessionEntry.entry, terminalReview)
       ? terminalReview
       : undefined;
+  // Incognito transcripts stay in the Gateway process; the agent database has no row to read.
+  const visibleActivityAt =
+    phase === "start" || isIncognitoSessionKey(sessionEntry.canonicalKey)
+      ? undefined
+      : await readVisibleSessionActivityAt({
+          agentId: sessionEntry.agentId,
+          storePath: sessionEntry.storePath,
+          sessionKey: sessionEntry.canonicalKey,
+          sessionId: sessionEntry.entry.sessionId,
+          sessionEntry: sessionEntry.entry,
+        });
   let effects: SessionLifecyclePatchEffects | undefined;
   const persisted = await applySessionEntryTargetOperation(
     {
@@ -165,7 +178,6 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           runId: params.event.runId,
           clientRunId: params.clientRunId ?? params.event.clientRunId,
           lifecycleGeneration: params.event.lifecycleGeneration,
-          controlUiVisible: params.event.controlUiVisible,
           contextClaimId: params.event.contextClaimId,
           data: params.event.data,
         },
@@ -175,6 +187,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         lifecycleRevision,
         exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
         gatewayShutdown,
+        visibleActivityAt,
         expectedWriter: params.expectedWriter,
         providerReview: providerReview
           ? {
@@ -225,6 +238,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       suppressErrorNotice,
       notice,
       desktopNotice,
+      summaryAsTitle,
       errorObservation,
     } = failedRun;
     // Only accepted errors pay for branch navigation; assistant detection and
@@ -244,6 +258,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       suppressErrorNotice,
       notice,
       desktopNotice,
+      summaryAsTitle,
       errorObservation,
       assertCommitAllowed: params.assertCommitAllowed,
     };
@@ -256,5 +271,6 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       },
       () => recordGatewaySessionRunFailure(receipt),
     );
+    params.onFailureNoticeRecorded?.();
   }
 }

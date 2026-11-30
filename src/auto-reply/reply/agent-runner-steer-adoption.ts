@@ -27,6 +27,7 @@ import {
   isCurrentSessionControllerOperation,
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
+import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
 import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -139,7 +140,6 @@ export async function runActiveReplySteer(
   const assertReadCurrent = () => {
     resolveFollowupAbortSignal(followupRun)?.throwIfAborted();
     params.opts?.abortSignal?.throwIfAborted();
-    followupRun.operatorAuthority?.assertCurrent();
   };
   let delivery: ReturnType<typeof prepareSteeringDelivery> | undefined;
   let releaseToolAuthority: (() => void) | undefined;
@@ -360,14 +360,9 @@ export async function runActiveReplySteer(
         throw new Error("Automatic model fallback changed during steering admission");
       }
     };
-    const assertPolicy = (fingerprint: string) => {
-      assertSourceCurrent();
-      if (fingerprint !== steeringAuthority.toolAuthorityFingerprint) {
-        throw new Error("Steering tool authority changed");
-      }
-    };
     const text = followupRun.prompt;
-    const assertLegacyPolicyCurrent = () => assertPolicy(steeringAuthority.toolAuthority.read());
+    const queueIdentity = resolveAcceptedSteerRunId(params);
+    const steerNow = { target: injectionTarget, queueIdentity };
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
       currentInboundContext: followupRun.currentInboundContext,
       inboundAudio: followupRun.currentInboundAudio === true,
@@ -376,10 +371,9 @@ export async function runActiveReplySteer(
         bindWorkerToolPreparation({
           authorityKind: "source-bound" as const,
           assertCurrent: assertSourceCurrent,
-          compatAssertCurrent: assertLegacyPolicyCurrent,
+          compatAssertCurrent: assertSourceCurrent,
           prepareCurrent: async () => {
             await steeringAuthority.prepareCurrent();
-            assertPolicy(steeringAuthority.toolAuthority.read());
             await steeringDelivery.prepareCurrent();
             assertSourceCurrent();
           },
@@ -413,9 +407,9 @@ export async function runActiveReplySteer(
       ...(followupRun.imageOrder?.length ? { imageOrder: followupRun.imageOrder } : {}),
       ...(followupRun.media?.length ? { media: followupRun.media } : {}),
       waitForTranscriptCommit: true,
-      queueIdentity: resolveAcceptedSteerRunId(params),
+      queueIdentity,
       abortSignal: resolveFollowupAbortSignal(followupRun),
-      onQueueAccepted: parked.accepted,
+      onQueueAccepted: (accepted) => parked.accepted(accepted, steerNow),
       ...(resolvedQueue.debounceMs !== undefined ? { debounceMs: resolvedQueue.debounceMs } : {}),
       ...(followupRun.run.sourceReplyDeliveryMode
         ? { sourceReplyDeliveryMode: followupRun.run.sourceReplyDeliveryMode }
@@ -458,8 +452,12 @@ export async function runActiveReplySteer(
     parked.consume("consumed");
     custodyFinished = true;
     if (finalization.status === "indeterminate") {
+      // The runtime's error describes its receipt transport; the sender needs only the outcome.
+      diagnosticLogger.warn("steering receipt unconfirmed; input kept without replay", {
+        error: finalization.outcome.errorMessage.slice(0, 512),
+      });
       return markReplyPayloadForSourceSuppressionDelivery({
-        text: finalization.outcome.errorMessage,
+        text: AGENT_INPUT_UNCONFIRMED_MESSAGE,
         isError: true,
       });
     }

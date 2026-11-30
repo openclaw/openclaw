@@ -342,8 +342,13 @@ function projectCurrentChannelContext(
 ) {
   const currentChannelProvider = options?.currentChannelProvider;
   const currentChannelId = options?.currentChannelId;
+  // WebChat turns address their own session; only a target-less internal context means
+  // the ambient channel drifted, so the session key's external route stands in for it.
   const sessionDelivery =
-    normalizeMessageChannel(currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL ? inferred : null;
+    normalizeMessageChannel(currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL &&
+    currentChannelId !== options?.agentSessionKey
+      ? inferred
+      : null;
 
   if (!sessionDelivery?.to) {
     return {
@@ -568,8 +573,10 @@ function* buildMessageToolSchemaSteps(
   const includePresentation = yield* resolveIncludeCapabilitySteps(params, "presentation");
   const includeDeliveryPin = yield* resolveIncludeCapabilitySteps(params, "delivery-pin");
   const includeBestEffort = resolveIncludeBestEffort(params);
+  const schemaActions = actions.length > 0 ? actions : ["send"];
   const extraProperties = yield* resolveChannelMessageToolSchemaPropertiesSteps({
     channels: resolveMessageToolDiscoveryChannels(params),
+    advertisedActions: schemaActions,
     ...buildMessageActionDiscoveryInput(
       params,
       normalizeMessageChannel(params.currentChannelProvider) ?? undefined,
@@ -579,7 +586,7 @@ function* buildMessageToolSchemaSteps(
           resolveDiscoveryAccountId(params, channel, contextualAccountId)
       : undefined,
   });
-  return buildMessageToolSchemaFromActions(actions.length > 0 ? actions : ["send"], {
+  return buildMessageToolSchemaFromActions(schemaActions, {
     includeClawHub:
       normalizeMessageChannel(params.currentChannelProvider) === INTERNAL_MESSAGE_CHANNEL,
     includePresentation,

@@ -12,7 +12,6 @@ import {
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
-import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { isRecordedModelFallbackStop } from "../../agents/model-fallback-stop.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
 import { SessionTranscriptMessageCommittedError } from "../../agents/sessions/session-manager-message-error.js";
@@ -45,8 +44,6 @@ import { waitForSessionRunEnd } from "../../sessions/session-controller.native-r
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
-import type { WorkerLaunchPlan } from "../../worker/launch-descriptor.js";
-import { roundTripWorkerLaunchDescriptor } from "../../worker/launch-descriptor.test-support.js";
 import { createNodeSession } from "../node-invoke-plugin-policy.test-helpers.js";
 import { NodeRegistry } from "../node-registry.js";
 import { createGatewayRequestContext } from "../server-request-context.js";
@@ -211,6 +208,28 @@ describe("worker turn execution", () => {
   beforeEach(setupWorkerTurnLauncherTest);
   afterEach(() => cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
   afterEach(resetGlobalHookRunner);
+
+  it("offers neither the sessions_yield tool nor yield guidance to a worker turn", async () => {
+    await seedActivePlacement();
+    const authorize = vi.spyOn(placements, "authorizeWorkerTurnTools");
+    const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
+      throw new WorkerRunnerCapacityError();
+    });
+    const provider = credentialedProvider(unusedTunnel({ launchTurn }));
+    const input = turn("worker-yield-withheld");
+    try {
+      await expect(execute(provider, input)).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+      const authorized = authorize.mock.calls[0]?.[1];
+      expect(authorized).toContain("sessions_spawn");
+      expect(authorized).not.toContain("sessions_yield");
+      const launch = launchTurn.mock.calls[0]?.[0];
+      assert(launch);
+      expect(launch.plan.assignment.systemPrompt).not.toContain("sessions_yield");
+    } finally {
+      authorize.mockRestore();
+      input.preparedRunAdmission.close();
+    }
+  });
 
   it.each([
     { throws: false, revokeAtCommit: false },
@@ -952,64 +971,6 @@ describe("worker turn execution", () => {
       }
     },
   );
-
-  it("honors nonreasoning worker Ultra effort in merge mode with scheduled tools", async () => {
-    await seedActivePlacement();
-    let descriptor: WorkerLaunchPlan | undefined;
-    const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async ({ plan }) => {
-      descriptor = roundTripWorkerLaunchDescriptor({
-        ...plan,
-        connectionEndpoint: { kind: "unix", socketPath: "/tmp/worker-approval.sock" },
-      });
-      throw new WorkerRunnerCapacityError();
-    });
-    const provider = credentialedProvider(
-      unusedTunnel({ launchTurn, stop: vi.fn(async () => {}) }),
-    );
-    const runLocal = vi.fn();
-    await expect(
-      execute(
-        provider,
-        {
-          ...turn("run-scheduled"),
-          thinkLevel: "ultra",
-          provider: "custom",
-          model: "plain",
-          config: {
-            models: {
-              mode: "merge",
-              providers: {
-                custom: {
-                  baseUrl: "https://example.invalid/v1",
-                  api: "openai-completions",
-                  apiKey: "synthetic-worker-api-key",
-                  models: [modelDefinition("plain", { reasoning: false })],
-                },
-              },
-            },
-          },
-          permissionMode: "full",
-          execSession: { permissionMode: "full" },
-          execOverrides: { host: "gateway", security: "full", ask: "off" },
-          toolsAllow: ["exec", "process"],
-          scheduledToolPolicy: {
-            version: 1,
-            mode: "trusted",
-            execTarget: { host: "gateway", ask: "always" },
-          },
-        },
-        runLocal,
-      ),
-    ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
-    expect(descriptor?.assignment.inferenceOptions.reasoning).toBe("off");
-    expect(descriptor?.assignment.systemPrompt).toContain("Ultra active for this turn");
-    expect(descriptor?.assignment.systemPrompt).not.toContain("Use `sessions_spawn`");
-    expect(runLocal).not.toHaveBeenCalled();
-    expect(descriptor?.assignment.toolAuthority).toMatchObject({
-      allowedToolNames: ["exec", "process"],
-      exec: { host: "gateway", security: "full", ask: "always" },
-    });
-  });
 
   registerWorkerTurnInferenceTests();
 

@@ -27,7 +27,6 @@ const providerResolution = {
     }),
   mapRegistryProviders: ({ registry, onlyPluginIds }) =>
     mapRegistryProviders({ registry, entries: registry.webFetchProviders, onlyPluginIds }),
-  resolveBundledPublicArtifactProviders: resolveBundledWebFetchProvidersFromPublicArtifacts,
   resolveBundledRuntimeArtifactProviders: resolveBundledRuntimeWebFetchProvidersFromPublicArtifacts,
 } satisfies WebProviderRuntimeResolution<PluginWebFetchProviderEntry>;
 
@@ -35,18 +34,20 @@ const providerResolution = {
 export function resolvePluginWebFetchProviders(
   params: ResolvePluginWebProvidersParams,
 ): PluginWebFetchProviderEntry[] {
+  return resolvePluginWebProviders(params, {
+    ...providerResolution,
+    resolveBundledPublicArtifactProviders: resolveBundledWebFetchProvidersFromPublicArtifacts,
+  });
+}
+
+/** Resolves already-eligible runtime web fetch providers without setup-mode activation. */
+export function resolveRuntimeWebFetchProviders(
+  params: ResolveRuntimeWebProvidersParams,
+): PluginWebFetchProviderEntry[] {
   return resolvePluginWebProviders(params, providerResolution);
 }
 
-/** Resolves fetch providers with yielding preparation for cold plugin sources. */
 export function resolvePluginWebFetchProvidersAsync(
-  params: ResolvePluginWebProvidersParams,
-): Promise<PluginWebFetchProviderEntry[]> {
-  return resolvePluginWebProvidersAsync(params, providerResolution);
-}
-
-/** Resolves runtime fetch providers without synchronously capturing cold plugin sources. */
-export function resolveRuntimeWebFetchProvidersAsync(
   params: ResolveRuntimeWebProvidersParams,
 ): Promise<PluginWebFetchProviderEntry[]> {
   return resolvePluginWebProvidersAsync(params, providerResolution);

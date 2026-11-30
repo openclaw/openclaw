@@ -25,7 +25,7 @@ import { showInputDialog } from "./input-dialog.tsx";
 import {
   confirmWithBoundAutomations,
   withBoundAutomationNotice,
-} from "./session-automation-confirm.ts";
+} from "./session-automation-confirm.tsx";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
 import { archiveSessionsWithUndo } from "./session-organizer-archive.runtime.ts";
 import {
@@ -441,7 +441,7 @@ export async function assignSessionCategory(
   session: SessionActionRow,
   category: string | null,
   scope: SidebarSessionMutationScope,
-  options: { resolveSession?: () => SessionActionRow | null } = {},
+  options: { resolveSession?: () => SessionActionRow | null; unpinOnMove?: boolean } = {},
 ): Promise<SidebarSessionMutationResult> {
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     return "stale";
@@ -461,7 +461,12 @@ export async function assignSessionCategory(
     });
     return "failed";
   }
+  // Keep the session in Pinned until its shared placement is durable, including queued moves.
+  const unpin = options.unpinOnMove
+    ? () => deps.pruneSidebarSessionEntry(currentSession.key)
+    : undefined;
   if ((currentSession.category ?? null) === category && !needsGroupPromotion(currentSession)) {
+    unpin?.();
     return "completed";
   }
   return patchSession(
@@ -469,6 +474,7 @@ export async function assignSessionCategory(
     currentSession,
     { category, ...(needsGroupPromotion(currentSession) ? { sidebarRoot: true } : {}) },
     scope,
+    { onConfirmed: unpin },
   );
 }
 

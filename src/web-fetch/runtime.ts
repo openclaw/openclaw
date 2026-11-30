@@ -10,7 +10,6 @@ import type {
 import {
   resolvePluginWebFetchProviders,
   resolvePluginWebFetchProvidersAsync,
-  resolveRuntimeWebFetchProvidersAsync,
 } from "../plugins/web-fetch-providers.runtime.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
 import type { RuntimeWebFetchMetadata } from "../secrets/runtime-web-tools.types.js";
@@ -113,18 +112,7 @@ export async function resolveWebFetchDefinition(
       return cached.providers;
     }
     const entries = sortPluginEntriesForAutoDetect(
-      options?.sandboxed
-        ? await resolvePluginWebFetchProvidersAsync({
-            config: options?.config,
-            sandboxed: true,
-          })
-        : options?.preferRuntimeProviders
-          ? await resolveRuntimeWebFetchProvidersAsync({
-              config: options?.config,
-            })
-          : await resolvePluginWebFetchProvidersAsync({
-              config: options?.config,
-            }),
+      await resolvePluginWebFetchProvidersAsync({ config, sandboxed: options?.sandboxed }),
     );
     if (config && entries.length > 0) {
       webFetchProviderCache.set(config, { cacheKey, configFingerprint, providers: entries });
