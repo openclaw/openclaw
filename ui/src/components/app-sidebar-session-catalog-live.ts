@@ -20,6 +20,7 @@ import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import {
   preserveExpandedCatalogHost,
+  reconcileCatalogFirstPage,
   sessionCatalogPageFailed,
 } from "./app-sidebar-session-catalog-state.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
@@ -440,70 +441,36 @@ export async function refreshSessionCatalogsLive(params: {
       return;
     }
     let catalogs = live.mergeFinal(result.catalogs, params.catalogs());
-    let pageDepths = params.pageDepths;
-    do {
-      // A complete first page is already reconciled; publish it without waiting for paging code.
-      // Partial or failed listings still need the previous hosts even at depth zero.
-      if (
-        !pageDepths.size &&
-        catalogs.every(
-          (catalog) =>
-            !catalog.pending &&
-            !catalog.error &&
-            catalog.hosts.every((host) => !host.pending && !host.error),
-        )
-      ) {
-        break;
-      }
-      const observed = params.catalogs();
-      const { refetchExpandedSessionCatalogPages } =
-        await import("./app-sidebar-session-catalog-pages.ts");
+    const previous = params.catalogs();
+    if (params.pageDepths.size) {
+      const { replayLiveCatalogs } = await import("./app-sidebar-session-catalog-pages.ts");
       if (!requestIsCurrent()) {
         return;
       }
-      catalogs = await refetchExpandedSessionCatalogPages({
-        catalogs,
-        previousCatalogs: observed,
-        client,
-        agentId: params.agentId,
-        profileRelation: params.profileRelation,
-        pageDepths,
-        isCurrent: requestIsCurrent,
-        canRequestPage: () => requestIsCurrent() && document.visibilityState !== "hidden",
-      });
+      catalogs = await replayLiveCatalogs(
+        {
+          catalogs,
+          previousCatalogs: previous,
+          client,
+          agentId: params.agentId,
+          profileRelation: params.profileRelation,
+          pageDepths: params.pageDepths,
+          isCurrent: requestIsCurrent,
+          canRequestPage: () => requestIsCurrent() && document.visibilityState !== "hidden",
+        },
+        params.catalogs,
+      );
       if (!requestIsCurrent()) {
         return;
       }
-      const changedDepths = new Map<string, number>();
-      // A slower sibling's replay must not overwrite a host published during
-      // that await. Replay only those new hosts, retaining already completed pages.
-      catalogs = catalogs.map((catalog) => {
-        const latest = params.catalogs().find((entry) => entry.id === catalog.id);
-        if (!catalog.requiresFreshList || !latest) {
-          return catalog;
-        }
-        const previous = observed.find((entry) => entry.id === catalog.id);
-        const hosts = new Map(catalog.hosts.map((host) => [host.hostId, host]));
-        let changed = false;
-        for (const host of latest.hosts) {
-          if (
-            host === previous?.hosts.find((entry) => entry.hostId === host.hostId) ||
-            (!hosts.has(host.hostId) && !catalog.pending)
-          ) {
-            continue;
-          }
-          hosts.set(host.hostId, host);
-          changed = true;
-          const key = sessionCatalogHostKey(catalog.id, host.hostId);
-          const depth = params.pageDepths.get(key);
-          if (depth && host.nextCursor && !host.pending && !sessionCatalogPageFailed(host)) {
-            changedDepths.set(key, depth);
-          }
-        }
-        return changed ? { ...latest, hosts: [...hosts.values()] } : catalog;
-      });
-      pageDepths = changedDepths;
-    } while (pageDepths.size > 0);
+    } else {
+      catalogs = catalogs.map((catalog) =>
+        reconcileCatalogFirstPage(
+          catalog,
+          previous.find((entry) => entry.id === catalog.id),
+        ),
+      );
+    }
     live.resetRetry();
     params.applyFinal(catalogs);
     live.requestGeneration = null;
