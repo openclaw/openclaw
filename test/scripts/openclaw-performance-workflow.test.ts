@@ -347,6 +347,17 @@ describe("OpenClaw performance workflow", () => {
     expect(run.run).toContain("scripts/vitest-pair-benchmark.mts");
     expect(run.env?.BENCHMARK_MODE).toBe("${{ inputs.mode }}");
     expect(run.run).toContain("--prebuilt-pair");
+    const containment = findStep("Prepare prebuilt UI containment", "vitest_pair");
+    expect(containment.if).toBe("${{ inputs.mode == 'ui-prebuilt-pair' }}");
+    expect(containment.run).toBe(
+      'bash "$VITEST_PAIR_ROOT/helper/.github/actions/setup-node-env/semantic-memory.sh"',
+    );
+    expect(benchmark?.steps?.findIndex((step) => step.name === helper.name)).toBeLessThan(
+      benchmark?.steps?.findIndex((step) => step.name === containment.name) ?? -1,
+    );
+    expect(benchmark?.steps?.findIndex((step) => step.name === containment.name)).toBeLessThan(
+      benchmark?.steps?.findIndex((step) => step.name === run.name) ?? -1,
+    );
     expect(run.run).toContain("--property='Delegate=cpu memory'");
     expect(run.run).toContain('--baseline "$1/baseline" --baseline-sha "$2"');
     expect(run.run).toContain('--candidate "$1/candidate" --candidate-sha "$3"');
@@ -935,7 +946,7 @@ describe("OpenClaw performance workflow", () => {
       const context = {
         eventName: "workflow_dispatch",
         inputs: { mode, dispatch_id: "", publish_reports: true, live_openai_candidate: true },
-      };
+      } as const;
       for (const [name, job] of Object.entries(readWorkflow().jobs ?? {})) {
         if (name === "vitest_pair" || name === "vitest_pair_guard") {
           expect(evaluateWorkflow(job.if, context), name).toBe(true);

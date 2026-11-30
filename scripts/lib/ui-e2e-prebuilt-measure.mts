@@ -258,7 +258,13 @@ export async function measurePrebuiltUiPair(argv: string[]) {
           bin,
           args,
           cwd: root,
-          env,
+          env: {
+            ...env,
+            CI: "1",
+            PATH: [path.dirname(values["pnpm-bin"]!), env.PATH]
+              .filter(Boolean)
+              .join(path.delimiter),
+          },
           deadline,
           logPath: path.join(output, `${name}.log`),
           timeoutMs: 30 * 60_000,

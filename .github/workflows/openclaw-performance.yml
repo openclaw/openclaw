@@ -2202,6 +2202,11 @@ jobs:
           [[ "$("$pnpm_bin" --version)" == "12.15.0" ]]
           echo "VITEST_PAIR_PNPM_BIN=$pnpm_bin" >> "$GITHUB_ENV"
 
+      - name: Prepare prebuilt UI containment
+        if: ${{ inputs.mode == 'ui-prebuilt-pair' }}
+        shell: bash
+        run: bash "$VITEST_PAIR_ROOT/helper/.github/actions/setup-node-env/semantic-memory.sh"
+
       - name: Run Vitest pair benchmark
         env:
           BASELINE_REF: ${{ inputs.baseline_ref }}
