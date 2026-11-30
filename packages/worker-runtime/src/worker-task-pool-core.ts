@@ -647,7 +647,7 @@ export class WorkerTaskPoolCore<Input, Output> {
     }
   }
 
-  private fail(slot: Slot<Input, Output>, error: Error, nativeFailure?: true): void {
+  private fail(slot: Slot<Input, Output>, error: Error, nativeFailure?: true | "resource"): void {
     if (slot.retiring) {
       return;
     }
@@ -664,39 +664,39 @@ export class WorkerTaskPoolCore<Input, Output> {
           void closeOwnedWorkerTask(slot.task, this.ownedSettlement, true).catch(() => undefined);
         }
       } else {
-        this.finish(slot.task, error, undefined, true);
+        this.finish(slot.task, error, undefined, nativeFailure ?? true);
       }
     } else if (this.options.restartOnError === false) {
+      if (nativeFailure === "resource" && slot.task) {
+        // Stop admission before a synchronous retirement can dispatch the queue.
+        this.closedError ??= error;
+        this.finish(slot.task, error, undefined, "resource");
+      }
       void (this.publicDispatch?.close(error) ?? this.close(error)).catch(() => undefined);
     } else if (slot.task) {
-      this.finish(slot.task, error, undefined, true);
+      this.finish(slot.task, error, undefined, nativeFailure ?? true);
     } else {
       void this.retirement.retire(slot).catch(() => undefined);
     }
   }
 
-  private finish(task: Task<Input, Output>, error?: Error, value?: Output, retire = false): void {
+  private finish(
+    task: Task<Input, Output>,
+    error?: Error,
+    value?: Output,
+    retire: boolean | "resource" = false,
+  ): void {
     if (task.done) {
       return;
     }
-    finishWorkerTaskWaits(task, this.memory.budget);
-    task.done = true;
-    task.observation?.completed();
-    task.observation = undefined;
-    task.runInContext(() => task.controller?.abort(error));
-    clearTimeout(task.timer);
-    task.deadline = undefined;
-    task.options.signal?.removeEventListener("abort", task.abort);
-    const slot = task.slot;
-    const { complete, resolveFailure } = createWorkerTaskCompletion(
+    const { slot, complete, resolveFailure } = createWorkerTaskCompletion(
       task,
       this.completion,
       error,
       value,
+      { budget: this.memory.budget, retire },
     );
     if (task.owner) {
-      task.owner.complete = complete;
-      task.owner.retire ||= retire || Boolean(error && task.slot && task.preparedAt !== undefined);
       if (!error) {
         // SAFETY: A validated successful reply supplies Output; custody remains held separately.
         task.resolve(value as Output);

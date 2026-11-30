@@ -18,7 +18,7 @@ export function startCloseWorkerPoolResources<Input, Output>(
   resourceClosures: WeakMap<WorkerLifecycle, WorkerResourceClosures>,
   owner: {
     retire: (slot: Slot<Input, Output>) => RetainedOperation<void>;
-    fail: (slot: Slot<Input, Output>, error: Error) => void;
+    fail: (slot: Slot<Input, Output>, error: Error, source: "resource") => void;
   },
   runInPoolContext: <T>(operation: () => T) => T,
   key?: string,
@@ -30,6 +30,7 @@ export function startCloseWorkerPoolResources<Input, Output>(
       owner.fail(
         slot,
         workerTaskUnavailableError(slot, "worker resource cleanup closed without a receipt"),
+        "resource",
       );
     }
     return owner.retire(slot);
