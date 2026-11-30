@@ -1,3 +1,4 @@
+import OpenClawKit
 import SwiftUI
 import Testing
 import UIKit
@@ -63,6 +64,21 @@ struct OpenClawBrandTests {
                 }
             }
         }
+    }
+
+    @Test(arguments: [UIUserInterfaceStyle.light, .dark])
+    func `switch track when on is saturated red and meets contrast`(style: UIUserInterfaceStyle) {
+        let traits = UITraitCollection(userInterfaceStyle: style)
+        let track = OpenClawIOSBrand.switchOn
+        let rgb = Self.rgbComponents(track, traits: traits)
+        #expect(rgb.red > max(rgb.green, rgb.blue))
+        #expect((rgb.red - min(rgb.green, rgb.blue)) / rgb.red >= 0.65)
+        if style == .light {
+            #expect(Self.contrastRatio(track, .white, traits: traits)
+                > Self.contrastRatio(OpenClawBrand.uiAccent, .white, traits: traits))
+        }
+        #expect(Self.contrastRatio(track, .white, traits: traits) >= 3)
+        #expect(Self.contrastRatio(track, .secondarySystemGroupedBackground, traits: traits) >= 3)
     }
 
     @Test func `semantic foreground colors meet text contrast in both appearances`() {

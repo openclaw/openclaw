@@ -31,7 +31,7 @@ struct AutomationsScreen: View {
         .navigationTitle("Automations")
         .toolbar {
             if let header {
-                OpenClawSidebarToolbarItem(action: header, placement: .topBarLeading, glass: .regular.interactive())
+                OpenClawSidebarToolbarItem(action: header, placement: .topBarLeading)
             }
         }
         .task(id: self.retry) {

@@ -79,6 +79,7 @@ enum OpenClawBrand {
     static let uiInfo = adaptiveUIColor(light: (29, 78, 216), dark: (96, 165, 250))
 
     static let accent = Color(uiColor: Self.uiAccent)
+    static let switchOn = Color(uiColor: OpenClawIOSBrand.switchOn)
     static let accentFill = Color(uiColor: Self.uiAccentFill)
     // periphery:ignore - Keep the legacy SwiftUI hot-accent fill name for source compatibility.
     static let accentHot = Color(uiColor: Self.uiAccentHot)
@@ -219,7 +220,7 @@ extension View {
     func openClawSheetChrome() -> some View {
         self
             .openClawSheetHeaderEdge()
-            .tint(OpenClawBrand.accent)
+            .tint(.primary)
             .background {
                 OpenClawBrand.sheetBackground
                     .ignoresSafeArea()

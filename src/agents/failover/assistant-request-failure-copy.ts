@@ -12,6 +12,7 @@ import {
   formatTransportErrorCopy,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
 import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
@@ -223,7 +224,7 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
       return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
     }
     const bounded = detail.length > 600 ? `${truncateUtf16Safe(detail, 600)}…` : detail;
-    return `LLM request rejected: ${escapeMarkdownText(bounded)}`;
+    return formatProviderRejectionMarkdown(bounded);
   }
   return "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
 }

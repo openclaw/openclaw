@@ -680,6 +680,54 @@ test("a cached terminal retry presents the recovered reply and unlocks without a
   expectState(harness, { readOnly: false, sendDisabled: false, draft: "A prepared follow-up" });
 });
 
+test("/stop can interrupt the reply streaming in Quick Chat", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "first");
+  harness.event("first", "delta", { message: { content: "Partial" } });
+  await harness.advanceTime(450);
+  harness.setMessage("/stop");
+  assert.equal(harness.sendDisabled(), false);
+  const stopping = harness.send(false);
+  expect(harness.callsFor("quickchat_send").at(-1)?.args.expectedReply).toEqual({
+    sessionKey: "global",
+    agentId: "work",
+    gatewayGeneration: 1,
+  });
+  harness.event("first", "aborted");
+  harness.resolveSend({ sessionKey: "global", ok: true, aborted: true, runIds: ["first"] });
+  await stopping;
+  expectState(harness, {
+    activeRunId: "first",
+    replyState: "Stopped",
+    replyText: "Partial\n\n(stopped)",
+    draft: "",
+  });
+});
+
+test("retrying an unchanged /stop after reconnect keeps the interrupted reply as its target", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "first");
+  await harness.advanceTime(450);
+  harness.setMessage("/stop");
+  const first = harness.send(false);
+  harness.emitGatewayState({ state: "down" });
+  harness.setDefaultAgent("writer", "Writer");
+  harness.rejectSend("Connection lost");
+  await first;
+  harness.setGatewayUp();
+  await harness.drain();
+  expectState(harness, { draft: "/stop", replyState: "Interrupted", composerAgentName: "Writer" });
+  const retry = harness.send(false);
+  expect(harness.callsFor("quickchat_send").at(-1)?.args.expectedReply).toEqual({
+    retryRunId: "first",
+    sessionKey: "global",
+    agentId: "work",
+    gatewayGeneration: 1,
+  });
+  harness.rejectSend("Stop not sent");
+  await retry;
+});
+
 test("a reconnected reply accepts only its own complete final, once", async () => {
   const harness = readyHarness("answer");
   await acknowledge(harness, "reply");

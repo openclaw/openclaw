@@ -150,14 +150,17 @@ export function controlUiPluginDistributionsPlugin(repoRoot: string, inputs: Set
         if (build.directory !== `dist/control-ui/${generation}`) {
           throw new Error(`Incomplete or invalid packaged native UI generation for ${id}`);
         }
-        if (controlUi.panelIcon) {
-          consume(path.join(rootDir, controlUi.panelIcon));
+        for (const icon of new Set([controlUi.panelIcon, controlUi.navigationIcon])) {
+          if (icon) {
+            consume(path.join(rootDir, icon));
+          }
         }
         const revision = pluginControlUiRevision(
           controlUi,
           uiCapabilities,
           build.assets,
           build.panelIcon?.dataUrl,
+          build.navigationIcon?.dataUrl,
         );
         const urls = new Map<string, string>();
         for (const [name, asset] of build.assets) {

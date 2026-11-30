@@ -8,6 +8,7 @@ import type { ControlUiAction } from "../../../src/plugin-sdk/control-ui.js";
 import { isIconName, type IconName } from "../components/icon-data.ts";
 import type { SidebarMenus } from "../components/sidebar-menus.tsx";
 import { Icon } from "../components/solid/icon.tsx";
+import { PluginSvgIcon } from "../components/solid/plugin-svg-icon.tsx";
 import { formatUiError } from "../lib/format-error.ts";
 import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { useApplication } from "../lib/reactive/context.ts";
@@ -139,6 +140,10 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
     const appearance = icon && !isIconName(icon) ? normalizeSessionIconValue(icon) : null;
     return appearance?.startsWith(SESSION_ICON_SVG_DATA_URL_PREFIX) ? null : appearance;
   };
+  // Manifest artwork replaces only the generic fallback: a registered built-in icon name or
+  // emoji, including one inherited from the parent, still wins.
+  const navigationArtwork = (entry: Navigation["entry"], fallback?: string) =>
+    isIconName(entry.value.icon) || isIconName(fallback) ? undefined : entry.navigationIcon;
   function NavigationLink(link: { item: Navigation; child?: boolean; fallbackIcon?: string }) {
     const menu: JSX.EventHandler<HTMLAnchorElement, MouseEvent | KeyboardEvent> = (event) => {
       if (!link.item.entry.value.actions?.length) {
@@ -184,7 +189,12 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
           <Show
             when={emojiIcon(link.item.entry)}
             fallback={
-              <Icon name={iconName(link.item.entry, link.fallbackIcon)} filled={link.item.active} />
+              <PluginSvgIcon
+                icon={iconName(link.item.entry, link.fallbackIcon)}
+                iconSvg={navigationArtwork(link.item.entry, link.fallbackIcon)}
+                size={16}
+                filled={link.item.active}
+              />
             }
           >
             {(icon) => <span class="session-glyph__emoji">{icon()}</span>}
