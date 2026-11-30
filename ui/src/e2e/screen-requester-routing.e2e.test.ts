@@ -3,7 +3,10 @@ import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
 } from "../../../packages/gateway-protocol/src/client-info.js";
-import { validateUiCommandParams } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  validateUiCommandParams,
+  validateUiCommandReportParams,
+} from "../../../packages/gateway-protocol/src/index.js";
 import { createGatewayToolCallerWrapper } from "../../../src/agents/tools/gateway-caller-context.js";
 import * as gatewayTransport from "../../../src/agents/tools/in-process-gateway.js";
 import { createScreenTool } from "../../../src/agents/tools/screen-tool.js";
@@ -100,56 +103,82 @@ suite.define(() => {
     const destination = "agent:main:session-b";
     const browsers = await Promise.all(
       ["requester", "other-user"].map(async (connId) => {
-        const context = await suite.newBrowserContext({ viewport: { width: 1100, height: 800 } });
-        const page = await context.newPage();
+        const browser = await suite.newBrowserContext({ viewport: { width: 1100, height: 800 } });
+        const page = await browser.newPage();
         if (connId === "requester") {
           await installNativeWebChrome(page);
         }
-        const gateway = await installMockGateway(page, {
-          sessionKey: source,
-          featureMethods: [
-            ...defaultControlUiFeatureMethods,
-            "agents.list",
-            "browser.request",
-            "config.get",
-            "desktop.observe",
-            "environments.status",
-            "portal.list",
-            "tools.catalog",
-            "tools.effective",
-            "ui.command.result",
-          ],
-          methodResponses: {
-            "sessions.list": chatSessionListResponse(),
-            "browser.request": {
-              cases: [{ match: { path: "/tabs" }, response: { running: true, tabs: [] } }],
+        const gateway = await installMockGateway(
+          page,
+          {
+            sessionKey: source,
+            featureMethods: [
+              ...defaultControlUiFeatureMethods,
+              "agents.list",
+              "browser.request",
+              "config.get",
+              "desktop.observe",
+              "environments.status",
+              "portal.list",
+              "tools.catalog",
+              "tools.effective",
+              "ui.command.result",
+            ],
+            methodResponses: {
+              "sessions.list": chatSessionListResponse(),
+              "browser.request": {
+                cases: [{ match: { path: "/tabs" }, response: { running: true, tabs: [] } }],
+              },
+              "environments.status": {
+                id: "preview-desktop",
+                type: "worker",
+                status: "starting",
+                desktop: false,
+              },
+              "desktop.observe": observe("synthetic"),
+              "portal.list": {
+                portals: [
+                  {
+                    id: "preview-web",
+                    title: "Crabbox web app",
+                    port: 3000,
+                    listenPort: 43210,
+                    tokenQuery: "openclaw_portal=synthetic",
+                    publicUrl: "http://127.0.0.1:43210/",
+                    url: "http://127.0.0.1:43210/?openclaw_portal=synthetic",
+                    createdAtMs: 1,
+                  },
+                ],
+              },
             },
-            "environments.status": {
-              id: "preview-desktop",
-              type: "worker",
-              status: "starting",
-              desktop: false,
-            },
-            "desktop.observe": observe("synthetic"),
-            "portal.list": {
-              portals: [
-                {
-                  id: "preview-web",
-                  title: "Crabbox web app",
-                  port: 3000,
-                  listenPort: 43210,
-                  tokenQuery: "openclaw_portal=synthetic",
-                  publicUrl: "http://127.0.0.1:43210/",
-                  url: "http://127.0.0.1:43210/?openclaw_portal=synthetic",
-                  createdAtMs: 1,
-                },
-              ],
+            historyMessages: [
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Synthetic navigation proof." }],
+              },
+            ],
+          },
+          {
+            requestHandlers: {
+              "ui.command.result": async (params) => {
+                if (!validateUiCommandReportParams(params)) {
+                  throw new Error("Invalid renderer report");
+                }
+                const respond = vi.fn();
+                await expectDefined(
+                  uiCommandHandlers["ui.command.result"],
+                  "ui.command.result",
+                )({
+                  params,
+                  client,
+                  respond,
+                  context,
+                } as never);
+                return expectDefined(respond.mock.calls[0], "Gateway report response")[1];
+              },
             },
           },
-          historyMessages: [
-            { role: "assistant", content: [{ type: "text", text: "Synthetic navigation proof." }] },
-          ],
-        });
+        );
         await page.route("http://127.0.0.1:43210/**", (route) =>
           route.fulfill({
             contentType: "text/html",
@@ -178,7 +207,10 @@ suite.define(() => {
       }),
     );
     const deliveries: Promise<void>[] = [];
-    const context = {
+    const context: Pick<
+      GatewayRequestContext,
+      "getRuntimeConfig" | "getClientConnIds" | "broadcastToConnIds"
+    > = {
       getRuntimeConfig: () => ({}),
       getClientConnIds: (filter?: (client: GatewayClient) => boolean) =>
         new Set(
@@ -187,33 +219,11 @@ suite.define(() => {
       broadcastToConnIds: (event, payload, connIds) => {
         for (const browser of browsers) {
           if (connIds.has(browser.connId)) {
-            deliveries.push(
-              (async () => {
-                await browser.gateway.emitGatewayEvent(event, payload);
-                if (
-                  event === "ui.command" &&
-                  validateUiCommandParams(payload) &&
-                  payload.requestId &&
-                  // Only foreground requests expect a renderer report. The test checks the
-                  // actual outbound requests separately so a stray background report fails.
-                  payload.sessionKey === destination
-                ) {
-                  const report = await browser.gateway.waitForRequest("ui.command.result", {
-                    match: { requestId: payload.requestId },
-                  });
-                  const respond = vi.fn();
-                  await expectDefined(
-                    uiCommandHandlers["ui.command.result"],
-                    "ui.command.result",
-                  )({ params: report.params, client: browser.client, respond, context } as never);
-                  expect(respond).toHaveBeenCalledWith(true, { ok: true });
-                }
-              })(),
-            );
+            deliveries.push(browser.gateway.emitGatewayEvent(event, payload));
           }
         }
       },
-    } satisfies Partial<GatewayRequestContext>;
+    };
     callGateway.mockImplementation(
       async <T>(_method: string, params: Record<string, unknown>): Promise<T> => {
         const respond = vi.fn();
@@ -272,6 +282,38 @@ suite.define(() => {
 
     const requester = expectDefined(browsers[0], "requester");
     const other = expectDefined(browsers[1], "other user");
+    const showBrowser = (sessionKey: string) =>
+      screen.execute("show-browser", { action: "browser_show", sessionKey });
+    // The requester stays connected and on destination. A request for source is
+    // delivered, but intentionally ignored by the shell rather than stealing focus.
+    expect((await showBrowser(source)).details).toEqual({
+      ok: true,
+      delivery: "dispatched",
+      presentation: { panel: "browser", status: "unverified", reason: "client-timeout" },
+    });
+    await Promise.all(deliveries);
+    expect(await requester.gateway.getRequests("ui.command.result")).toHaveLength(0);
+    expect(new URL(requester.page.url()).pathname).toBe(controlUiSessionPath(destination));
+    // Both browser contexts are open. Only a foreground document can attest to display.
+    await requester.page.bringToFront();
+    expect(await requester.page.evaluate(() => document.visibilityState)).toBe("visible");
+    const foreground = showBrowser(destination);
+    const panel = requester.page.locator("openclaw-browser-panel[embedded]");
+    await expect
+      .poll(async () => (await panel.getByRole("status").allInnerTexts()).join("\n"), {
+        timeout: 8_000,
+      })
+      .toContain("A shared browser for you and the agent.");
+    expect((await foreground).details).toEqual({
+      ok: true,
+      delivery: "dispatched",
+      presentation: { panel: "browser", status: "opened-empty" },
+    });
+    await Promise.all(deliveries);
+    expect(await other.gateway.getRequests("ui.command.result")).toHaveLength(0);
+    await screen.execute("hide-browser", { action: "browser_hide", sessionKey: destination });
+    await Promise.all(deliveries);
+
     await captureUiProof(suite, requester.page, "github-reconnect", "before.png");
     await screen.execute("reconnect-github", { action: "github_identity_settings" });
     await Promise.all(deliveries);
@@ -448,32 +490,5 @@ suite.define(() => {
     await Promise.all(deliveries);
     await portal.waitFor({ state: "detached" });
     expect(await requester.gateway.getRequests("portal.close")).toHaveLength(0);
-
-    const reportsBefore = (await requester.gateway.getRequests("ui.command.result")).length;
-    const showBrowser = (sessionKey: string) =>
-      screen.execute("show-browser", { action: "browser_show", sessionKey });
-    // The requester stays connected and on destination. A request for source is
-    // delivered, but intentionally ignored by the shell rather than stealing focus.
-    expect((await showBrowser(source)).details).toEqual({
-      ok: true,
-      delivery: "dispatched",
-      presentation: { panel: "browser", status: "unverified", reason: "client-timeout" },
-    });
-    await Promise.all(deliveries);
-    expect(await requester.gateway.getRequests("ui.command.result")).toHaveLength(reportsBefore);
-    expect(new URL(requester.page.url()).pathname).toBe(controlUiSessionPath(destination));
-    // Both browser contexts are open. Only a foreground document can attest to display.
-    await requester.page.bringToFront();
-    expect(await requester.page.evaluate(() => document.visibilityState)).toBe("visible");
-    const foreground = showBrowser(destination);
-    const panel = requester.page.locator("openclaw-browser-panel:visible");
-    await panel.getByText("A shared browser for you and the agent.", { exact: true }).waitFor();
-    expect((await foreground).details).toEqual({
-      ok: true,
-      delivery: "dispatched",
-      presentation: { panel: "browser", status: "opened-empty" },
-    });
-    await Promise.all(deliveries);
-    expect(await other.gateway.getRequests("ui.command.result")).toHaveLength(0);
   });
 });
