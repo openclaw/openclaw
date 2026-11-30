@@ -313,6 +313,19 @@ export function ToolCardRow(props: ToolCardProps) {
           )}
         </span>
       </Show>
+      <Show
+        when={
+          !inline() &&
+          !props.options.expanded &&
+          !launch() &&
+          ["browser", "nodes"].includes(unwrapToolCallForDisplay(card()).name) &&
+          (outcome() === "blocked" || outcome() === "unknown")
+        }
+      >
+        <span class="chat-activity-group__outcome" role="status">
+          {t(outcome() === "blocked" ? "chat.toolCards.blocked" : "chat.toolCards.outcomeUnknown")}
+        </span>
+      </Show>
       <Show when={props.options.interrupted && outcome() === "unrecorded"}>
         <span class="muted">{t("chat.toolCards.interrupted")}</span>
       </Show>

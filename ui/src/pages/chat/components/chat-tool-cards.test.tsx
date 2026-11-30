@@ -413,8 +413,8 @@ it.each([
     itemId: "collaboration-call",
     toolCallId: "collaboration-call",
     kind: "tool",
-    name: "subagents",
-    title: "Delegate task",
+    name: "browser",
+    title: "Browse page",
     phase: "end",
     ...(status ? { status } : { summary: "Outcome unknown" }),
   } satisfies AgentActivityItem);
@@ -429,8 +429,8 @@ it.each([
       {
         type: "toolCall",
         id: "collaboration-call",
-        name: "subagents",
-        arguments: { task: "Check the report" },
+        name: "browser",
+        arguments: { action: "snapshot" },
       },
     ],
   };
@@ -445,8 +445,17 @@ it.each([
     [history.messages[0], false],
   ] as const) {
     const group = createToolGroup("outcome", [createMessageEntry("call", message)]);
-    view.render([group], { showReasoning: false, runActive, isToolMessageExpanded: () => false });
+    view.render([group], {
+      showReasoning: false,
+      runActive,
+      isToolMessageExpanded: () => true,
+      isToolExpanded: () => false,
+    });
     await settleToolBridges(container);
+    if (status === "blocked" || status === undefined) {
+      expect(textOf(container, ".chat-tool-row [role=status]")).toBe(label);
+      expect(query(container, "button.chat-tool-row[aria-expanded=false]")).not.toBeNull();
+    }
     view.render([group], {
       showReasoning: false,
       runActive,
