@@ -125,7 +125,7 @@ on:
         default: ""
         type: string
       published_upgrade_survivor_scenarios:
-        description: Optional scenario list for published-upgrade-survivor/update-migration; use reported-issues for known upgrade failure shapes
+        description: "Optional survivor scenarios; base runs npm, pnpm-first-hop runs 11.5/11.12/12.1-beta.2, git-release runs release-tag first hops from 11.12/12.1-beta.2"
         required: false
         default: ""
         type: string
@@ -272,7 +272,7 @@ on:
         default: ""
         type: string
       published_upgrade_survivor_scenarios:
-        description: Optional scenario list for published-upgrade-survivor/update-migration; use reported-issues for known upgrade failure shapes
+        description: "Optional survivor scenarios; base runs npm, pnpm-first-hop runs 11.5/11.12/12.1-beta.2, git-release runs release-tag first hops from 11.12/12.1-beta.2"
         required: false
         default: ""
         type: string

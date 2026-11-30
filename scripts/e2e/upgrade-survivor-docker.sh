@@ -187,8 +187,8 @@ SURVIVOR_RUNTIME_ROOT="${OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT:-/tmp/openclaw-u
 UPDATE_RESTART_MODE="${OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE:-manual}"
 if [ "$SCENARIO" = "git-release" ]; then
   export OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1
-  # The lane's package label; the Git baseline is OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA.
-  BASELINE_SPEC="${BASELINE_SPEC:-openclaw@2026.11.5}"
+  # Each published package label selects its corresponding published Git tag.
+  BASELINE_SPEC="${BASELINE_SPEC:-openclaw@2026.11.12}"
   # Every candidate update builds a release, and the kill points rerun their updates.
   DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-14400s}"
   COMMAND_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT:-1800s}"
@@ -420,16 +420,15 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
   CANDIDATE_SPEC=""
 
   if [ "$SCENARIO" = "git-release" ]; then
-    if [ "$BASELINE_SPEC" != "openclaw@2026.11.5" ] || [ "$CANDIDATE_RAW" != current ] ||
+    if [ "$CANDIDATE_RAW" != current ] ||
       [ "$UPDATE_RESTART_MODE" != manual ] || [ "$LIVE_ENABLED" != 0 ]; then
-      echo "git-release requires the 2026.11.5 lane label, candidate current, manual restart, and no live models" >&2
+      echo "git-release requires candidate current, manual restart, and no live models" >&2
       exit 2
     fi
     CANDIDATE_KIND="git"
     CANDIDATE_SPEC="$(git -C "$ROOT_DIR" rev-parse HEAD)"
     source_git="$(git -C "$ROOT_DIR" rev-parse --path-format=absolute --git-common-dir)"
-    # A tag (v2026.11.5), a commit (7db69bedeab6, the default), or main (origin/main).
-    git_baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-7db69bedeab658dd83749dd3c45fe0239701632a}"
+    git_baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-v${BASELINE_SPEC#openclaw@}}"
     git_baseline_ref="$git_baseline_label"
     [ "$git_baseline_ref" != main ] || git_baseline_ref=origin/main
     git_baseline_fetch_args=()

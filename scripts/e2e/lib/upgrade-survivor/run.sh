@@ -17,6 +17,12 @@ source scripts/e2e/lib/upgrade-survivor/missing-load-path.sh
 source scripts/e2e/lib/upgrade-survivor/paths.sh
 
 SCENARIO="${OPENCLAW_UPGRADE_SURVIVOR_SCENARIO:-base}"
+BASELINE_MANAGER=npm
+if [ "$SCENARIO" = "pnpm-first-hop" ]; then
+  BASELINE_MANAGER=pnpm
+  SCENARIO=base
+  export OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=base
+fi
 WORKER_CELL=0
 if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ]; then
   WORKER_CELL=1
@@ -614,7 +620,11 @@ run_plugin_fixture_phase() {
 }
 
 package_root() {
-  printf '%s\n' "$BASELINE_PACKAGE_ROOT"
+  if [ "$BASELINE_MANAGER" = pnpm ]; then
+    corepack pnpm list --global --json | node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8"))[0].dependencies.openclaw.path'
+  else
+    printf '%s\n' "$BASELINE_PACKAGE_ROOT"
+  fi
 }
 
 legacy_runtime_deps_symlink_plugin() {
@@ -999,11 +1009,21 @@ reset_run_state() {
 
 install_baseline() {
   normalize_baseline
-  echo "Installing baseline package: $baseline_spec"
-  if ! openclaw_prepublish_plugin_registry_run_published openclaw_e2e_maybe_timeout "${OPENCLAW_E2E_NPM_INSTALL_TIMEOUT:-600s}" npm install -g --prefix "$npm_config_prefix" "$baseline_spec" --no-fund --no-audit >"$BASELINE_INSTALL_LOG" 2>&1; then
-    echo "baseline npm install failed" >&2
+  echo "Installing baseline package with $BASELINE_MANAGER: $baseline_spec"
+  local install_args=(npm install -g --prefix "$npm_config_prefix" "$baseline_spec" --no-fund --no-audit)
+  if [ "$BASELINE_MANAGER" = pnpm ]; then
+    export PNPM_HOME="$RUNTIME_ROOT/pnpm-home"
+    export PATH="$PNPM_HOME/bin:$PATH"
+    install_args=(corepack pnpm add --global "$baseline_spec")
+  fi
+  if ! openclaw_prepublish_plugin_registry_run_published openclaw_e2e_maybe_timeout "${OPENCLAW_E2E_NPM_INSTALL_TIMEOUT:-600s}" "${install_args[@]}" >"$BASELINE_INSTALL_LOG" 2>&1; then
+    echo "baseline $BASELINE_MANAGER install failed" >&2
     openclaw_e2e_print_log "$BASELINE_INSTALL_LOG" >&2
     return 1
+  fi
+  if [ "$BASELINE_MANAGER" = pnpm ]; then
+    openclaw_prepublish_plugin_registry_run_published openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" \
+      corepack pnpm approve-builds --global "$baseline_spec" >>"$BASELINE_INSTALL_LOG" 2>&1 || return "$?"
   fi
   if ! command -v openclaw >/dev/null; then
     echo "baseline install did not expose openclaw on PATH" >&2
@@ -2992,6 +3012,20 @@ fi
 phase validate-baseline-config validate_baseline_config
 run_missing_load_path_fixture baseline
 phase resolve-candidate resolve_candidate_version
+if [ "$SCENARIO" = base ] && [[ "$baseline_version" == *-beta.* ]] && [ "$CANDIDATE_KIND" = tarball ]; then
+  phase prepare-first-hop-candidate node scripts/e2e/lib/upgrade-survivor/first-hop-candidate.mjs \
+    package "$CANDIDATE_SPEC" "$baseline_version" "$RUNTIME_ROOT/first-hop" >"$ARTIFACT_ROOT/first-hop-fixture.json"
+  CANDIDATE_SPEC="$(node -p 'require(process.argv[1]).tarball' "$ARTIFACT_ROOT/first-hop-fixture.json")"
+  candidate_tarball="$CANDIDATE_SPEC"
+  phase resolve-first-hop-candidate resolve_candidate_version
+  first_hop_registry="$(node -p 'require(process.argv[1]).registryDir || ""' "$ARTIFACT_ROOT/first-hop-fixture.json")"
+  if [ -n "$first_hop_registry" ]; then
+    export OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR="$first_hop_registry"
+    OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256="$(node -p 'require(process.argv[1]).manifestSha256' "$ARTIFACT_ROOT/first-hop-fixture.json")"
+    export OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256
+    export OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION="$candidate_version"
+  fi
+fi
 phase resolve-candidate-install-mode resolve_candidate_install_mode
 if [ "$SCENARIO" = "legacy-operator-state" ] && [ "$baseline_version" = "2026.9.4" ] &&
   [ "$UPDATE_RESTART_MODE" = "manual" ] && [ "$CANDIDATE_KIND" = "tarball" ]; then
