@@ -410,9 +410,6 @@ function runner(opts: Opts) {
     const words = argv.filter((arg) => !/^([/-]|\d+$|[0-9a-f]{40}$|gui\/)/u.test(arg));
     const name = [role, ...words].join(" ").trim();
     calls.push(name);
-    if (name === "pnpm build" && options?.env?.OPENCLAW_UPDATE_IN_PROGRESS !== "1") {
-      return { code: 1, output: "strict source-build size gate" };
-    }
     if (name === "pnpm install" && fail.throw) {
       throw new Error("synthetic");
     }

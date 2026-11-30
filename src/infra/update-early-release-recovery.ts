@@ -55,7 +55,7 @@ export const runRecoveryCommand: RunCommand = (argv, options = {}) =>
   new Promise((resolve) => {
     const child = spawn(argv[0]!, argv.slice(1), {
       cwd: options.cwd,
-      env: options.env ?? process.env,
+      env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
       // Its own group, so a timeout stops the build's descendants too.
       detached: true,
@@ -160,7 +160,7 @@ type RunnerDeps = {
 /** `downtimeMs` is left out when a restart of the runner lost the first switch's timing. */
 type FinishFacts = { downtimeMs?: number; runId?: string };
 
-const REBUILD = "pnpm install --frozen-lockfile && OPENCLAW_UPDATE_IN_PROGRESS=1 pnpm build";
+const REBUILD = "pnpm install --frozen-lockfile && pnpm build";
 /** The command that finishes a recovery that stopped after migrating, run from the checkout. */
 const FINISH = `${REBUILD} && openclaw gateway install --force`;
 /** Each file of the Gateway's definition as it was before the recovery, kept beside it. */
@@ -532,7 +532,6 @@ export async function runEarlyGitReleaseRecovery(
     ]) {
       const built = await run(argv, {
         cwd: plan.checkout,
-        env: argv[1] === "build" ? { ...process.env, OPENCLAW_UPDATE_IN_PROGRESS: "1" } : undefined,
         stream: true,
         timeoutMs: COMMAND_TIMEOUT_MS,
       });

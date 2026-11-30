@@ -418,8 +418,7 @@ NODE
         [[ "$1" == "$repo" && "$2" == "main" ]] || return 1
         GIT_REF_KIND=moving
       }
-      unset OPENCLAW_UPDATE_IN_PROGRESS
-      run_pnpm() { [[ "$3" != build || "\${OPENCLAW_UPDATE_IN_PROGRESS:-}" == 1 ]]; }
+      run_pnpm() { :; }
       ensure_user_local_bin_on_path() {
         mkdir -p "$HOME/.local/bin"
         export PATH="$HOME/.local/bin:$PATH"
