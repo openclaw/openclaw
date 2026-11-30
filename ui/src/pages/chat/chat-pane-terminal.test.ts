@@ -50,7 +50,7 @@ function createTerminalPane(client = gateway(), compact = false) {
     client,
     sessions: createSessionCapabilityFixture(),
   });
-  getPaneTestRuntime(pane).mergedChrome = compact;
+  getPaneTestRuntime(pane).viewport = { mergedChrome: compact };
   getPaneTestRuntime(pane).compact = compact;
   const container = document.body.appendChild(document.createElement("div"));
   onTestFinished(() => container.remove());

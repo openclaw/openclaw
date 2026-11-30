@@ -112,6 +112,30 @@ function emitCommandResult(
   }
 }
 
+function terminalHarness(id: string) {
+  let persistence: Promise<void> | undefined;
+  const h = createAgentEventTestHarness({
+    lifecycleErrorRetryGraceMs: 0,
+    persistGatewaySessionLifecycleEventForEvent: (params) =>
+      persistGatewaySessionLifecycleEvent({ ...params, ...target }),
+    trackTrackedRunTerminalPersistence: (params) => {
+      persistence = params.persistence;
+    },
+  });
+  onTestFinished(() => h.handler.dispose());
+  h.register(id, target.sessionKey, id, { agentId: target.agentId });
+  const deliveries: Promise<void>[] = [];
+  function deliver({ stream, data }: Pick<AgentEventPayload, "stream" | "data">) {
+    deliveries.push(Promise.resolve(h.emit(id, stream, data, { ...target, seq: 2, ts: 2_000 })));
+  }
+  async function persisted() {
+    await Promise.all(deliveries);
+    assert(persistence);
+    await persistence;
+  }
+  return { h, deliver, persisted };
+}
+
 describe("durable pre-reply run failure", () => {
   it.each(["embedded", "command-rpc"] as const)(
     "keeps an internal missing result failed without blaming the prior successful user request through %s",
@@ -155,18 +179,7 @@ describe("durable pre-reply run failure", () => {
             terminalReplyExpectation: "result-required",
             error: { kind: "incomplete_turn" },
           });
-          let persistence: Promise<void> | undefined;
-          const h = createAgentEventTestHarness({
-            lifecycleErrorRetryGraceMs: 0,
-            persistGatewaySessionLifecycleEventForEvent: (params) =>
-              persistGatewaySessionLifecycleEvent({ ...params, ...target }),
-            trackTrackedRunTerminalPersistence: (params) => {
-              persistence = params.persistence;
-            },
-          });
-          onTestFinished(() => h.handler.dispose());
-          h.register(attemptRunId, target.sessionKey, attemptRunId, { agentId: target.agentId });
-          const deliveries: Promise<void>[] = [];
+          const { h, deliver, persisted } = terminalHarness(attemptRunId);
           const onTerminalEvent = (terminalEvent: Pick<AgentEventPayload, "stream" | "data">) => {
             expect(
               classifyAgentRunTerminalOutcome(
@@ -176,15 +189,7 @@ describe("durable pre-reply run failure", () => {
                 }),
               ),
             ).toBe("failure");
-            deliveries.push(
-              Promise.resolve(
-                h.emit(attemptRunId, terminalEvent.stream, terminalEvent.data, {
-                  ...target,
-                  seq: 2,
-                  ts: 2_000,
-                }),
-              ),
-            );
+            deliver(terminalEvent);
           };
           if (route === "command-rpc") {
             emitCommandResult(resolved.result, attemptRunId, onTerminalEvent);
@@ -203,8 +208,7 @@ describe("durable pre-reply run failure", () => {
               resolveAgentLifecycleTerminalMetadata(resolved.result.meta),
             );
           }
-          await Promise.all(deliveries);
-          await persistence;
+          await persisted();
           expect(h.chat().map(([, payload]) => payload)).toMatchObject([
             { state: "error", suppressErrorNotice: true },
           ]);
@@ -285,33 +289,9 @@ describe("durable pre-reply run failure", () => {
       assert(resolved.action === "complete");
       const result = resolved.result;
       const notice = "No answer was returned. Ask again if you still need one.";
-      let persistence: Promise<void> | undefined;
-      const h = createAgentEventTestHarness({
-        lifecycleErrorRetryGraceMs: 0,
-        persistGatewaySessionLifecycleEventForEvent: (params) =>
-          persistGatewaySessionLifecycleEvent({ ...params, ...target }),
-        trackTrackedRunTerminalPersistence: (params) => {
-          persistence = params.persistence;
-        },
-      });
-      onTestFinished(() => h.handler.dispose());
-      h.register(runId, target.sessionKey, runId, {
-        agentId: target.agentId,
-      });
-      const deliveries: Promise<void>[] = [];
-      emitCommandResult(result, runId, (terminalEvent) => {
-        deliveries.push(
-          Promise.resolve(
-            h.emit(runId, terminalEvent.stream, terminalEvent.data, {
-              ...target,
-              seq: 2,
-              ts: 2_000,
-            }),
-          ),
-        );
-      });
-      await Promise.all(deliveries);
-      await persistence;
+      const { h, deliver, persisted } = terminalHarness(runId);
+      emitCommandResult(result, runId, deliver);
+      await persisted();
 
       expect(h.chat().map(([, payload]) => payload)).toEqual([
         expect.objectContaining({ runId, state: "error", errorMessage: notice }),
@@ -473,7 +453,7 @@ describe("durable pre-reply run failure", () => {
         id: "failure-goal",
         status: "paused",
         pausedAt: 2_000,
-        lastStatusNote: `Paused after an error. Resume to continue. ${error}`,
+        lastStatusNote: `Paused after an error. ${error}`,
       });
       expect(await reports()).toMatchObject([
         {
@@ -563,6 +543,39 @@ describe("durable pre-reply run failure", () => {
         });
         expect(JSON.stringify(report)).not.toContain(secret);
         expect(JSON.stringify(visible)).not.toContain(secret);
+      });
+    },
+  );
+
+  it.each(["full", "incomplete"])(
+    "presents a %s placeholder refusal through a goal failure",
+    async (kind) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({});
+        await seed();
+        const prefix =
+          "unexpected status 403 Forbidden: A credential placeholder in the request body cannot be forwarded.";
+        const full = kind === "full";
+        const raw = full
+          ? `${prefix} Remove the reference from conversation history or restore provider access; body credential rewriting is disabled., url: https://example.invalid/responses, request id: req_fixture`
+          : prefix;
+        const guidance =
+          "A credential placeholder blocked the request. Check what ran. If the placeholder is in history, start a new chat without that output.";
+        const expected = full ? guidance : prefix;
+        const { h, deliver, persisted } = terminalHarness(runId);
+        deliver({ stream: "lifecycle", data: { ...event.data, error: raw } });
+        await persisted();
+        expect(h.chat().map(([, payload]) => payload)).toMatchObject([
+          { state: "error", errorMessage: expected },
+        ]);
+        expect(loadSessionEntry(target)).toMatchObject({
+          status: "failed",
+          lastRunError: expected,
+          goal: { status: "paused", lastStatusNote: `Paused after an error. ${expected}` },
+        });
+        expect(await reports()).toMatchObject([
+          { content: full ? guidance : expect.not.stringContaining(guidance) },
+        ]);
       });
     },
   );

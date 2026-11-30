@@ -17,7 +17,7 @@ import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   loadSessionEntry,
   replaceSessionEntry,
-  upsertSessionEntryCore,
+  replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
 import { readOperatorToolGatewayAuthority } from "../../gateway/operator-tool-gateway-authority.js";
 import type { GatewayRequestHandler } from "../../gateway/server-methods/types.js";
@@ -113,7 +113,7 @@ it.each([
       outcome === "personal permission denied";
     const config = { agents: { entries: { main: { workspace: state.workspaceDir } } } };
     setRuntimeConfigSnapshot(config);
-    await upsertSessionEntryCore({ agentId: "main", sessionKey }, { sessionId, updatedAt: 1 });
+    replaceSessionEntrySync({ agentId: "main", sessionKey }, { sessionId, updatedAt: 1 });
     const runAbort = new AbortController();
     const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
     const operation = runningOperation(sessionKey, sessionId, storePath);

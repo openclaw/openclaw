@@ -90,6 +90,7 @@ export function NodeSection(props: {
   host: ControlUiHost;
   link: Link;
   disabled: boolean;
+  onlyInvite?: NodeInvite;
   canCreate: boolean;
   error?: string;
   onCreate: (label: string) => Promise<CreatedNodeInvite | undefined>;
@@ -102,40 +103,50 @@ export function NodeSection(props: {
   return (
     <section class="ocid-access__section" aria-labelledby="ocid-nodes">
       <div class="ocid-access__header">
-        <h2 id="ocid-nodes">Nodes</h2>
-        <button
-          type="button"
-          class="btn btn--sm"
-          disabled={props.disabled}
-          onClick={() => setSelected("new")}
-        >
-          Add node
-        </button>
+        <h2 id="ocid-nodes">{props.onlyInvite ? "Node join request" : "Nodes"}</h2>
+        <Show when={!props.onlyInvite}>
+          <button
+            type="button"
+            class="btn btn--sm"
+            disabled={props.disabled}
+            onClick={() => setSelected("new")}
+          >
+            Add node
+          </button>
+        </Show>
       </div>
-      <p class="ocid-access__hint">
-        Computers connected through OpenClaw ID. Removing only their pairing in Devices makes the
-        next pairing manual; it does not remove OpenClaw ID access.
-      </p>
+      <Show when={!props.onlyInvite}>
+        <p class="ocid-access__hint">
+          Computers connected through OpenClaw ID. Removing only their pairing in Devices makes the
+          next pairing manual; it does not remove OpenClaw ID access.
+        </p>
+      </Show>
       <ul class="ocid-access__list">
+        <Show when={!props.onlyInvite}>
+          <For
+            each={props.link.nodes ?? []}
+            keyed={(node) => node.peerKey}
+            fallback={<li class="ocid-access__row ocid-access__empty">No nodes added yet.</li>}
+          >
+            {(node) => (
+              <NodeRow
+                node={node()}
+                link={props.link}
+                locale={props.host.locale}
+                disabled={props.disabled}
+                onRemove={props.onRemove}
+              />
+            )}
+          </For>
+        </Show>
         <For
-          each={props.link.nodes ?? []}
-          keyed={(node) => node.peerKey}
-          fallback={<li class="ocid-access__row ocid-access__empty">No nodes added yet.</li>}
-        >
-          {(node) => (
-            <NodeRow
-              node={node()}
-              link={props.link}
-              locale={props.host.locale}
-              disabled={props.disabled}
-              onRemove={props.onRemove}
-            />
-          )}
-        </For>
-        <For
-          each={(props.link.nodeInvites ?? []).filter(
-            (invite) => invite.status === "pending" || invite.status === "open",
-          )}
+          each={
+            props.onlyInvite
+              ? [props.onlyInvite]
+              : (props.link.nodeInvites ?? []).filter(
+                  (invite) => invite.status === "pending" || invite.status === "open",
+                )
+          }
           keyed={(invite) => invite.inviteId}
         >
           {(invite) => (

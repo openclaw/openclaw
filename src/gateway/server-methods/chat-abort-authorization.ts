@@ -1,9 +1,14 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
+import { readGoalStarter } from "../../auto-reply/reply/goal-continuation-return.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
+import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
+import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import {
   getRpcSourceIdentity,
   listRpcSourceEntriesForSession,
@@ -21,6 +26,7 @@ import {
   pendingChatSendDedupeKey,
   type DedupeEntry,
 } from "../server-shared.js";
+import { canManageSessionSharing, prepareSessionSharingRole } from "../session-sharing-policy.js";
 import type { ChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
@@ -46,7 +52,29 @@ export type ChatAbortRequester = {
     target: NonNullable<SessionMutationAuthorization["admittedTarget"]>;
     assertCurrent: () => void;
   };
+  /** Whether the caller created or administers a loaded session; Stop binds it once per plan. */
+  managesSession?: (snapshot: {
+    cfg: OpenClawConfig;
+    canonicalKey: string;
+    entry: SessionEntry;
+  }) => boolean;
+  /** The caller created or administers the session this Stop loaded and selects work from. */
+  managesLoadedSession?: true;
 };
+
+/** Bind the session-wide Stop's loaded session when the caller may manage it. */
+export function bindChatAbortManagedSession(
+  requester: ChatAbortRequester,
+  session: ChatAbortSessionSnapshot | undefined,
+): ChatAbortRequester {
+  const value = session?.ok ? session.value : undefined;
+  const entry = value?.entry;
+  return value &&
+    entry &&
+    requester.managesSession?.({ cfg: value.cfg, canonicalKey: value.canonicalKey, entry })
+    ? { ...requester, managesLoadedSession: true }
+    : requester;
+}
 
 export function captureSessionAbortRequestOrigin(
   params: {
@@ -153,6 +181,10 @@ export function resolveChatAbortRequester(
     ...(assertCurrent && sessionTarget
       ? { sessionAuthority: { target: sessionTarget, assertCurrent } }
       : {}),
+    managesSession: ({ cfg, canonicalKey, entry }) =>
+      canManageSessionSharing(
+        prepareSessionSharingRole({ cfg, client })({ canonicalKey, entry }, false),
+      ),
   };
 }
 
@@ -187,6 +219,15 @@ export function getChatRunAbortAuthority(source: RpcSourceRef): ChatRunAbortAuth
     requester: source.adapter.requester,
     initiatingPersonalOperator: source.adapter.initiatingPersonalOperator,
   };
+}
+
+/** A Goal turn's starter is recorded per Goal; any other input carries its own on its adapter. */
+export function inputStartedBy(input: SessionControllerInput, adapter = input.sourceAdapter) {
+  const goal = input.source?.goalContinuation;
+  const sessionKey = getSessionControllerSourceIdentity(input).sessionKey;
+  return goal
+    ? readGoalStarter({ sessionKey, goalId: goal.goalId })
+    : adapter?.initiatingPersonalOperator;
 }
 
 export function canRequesterAbortChatRun(
@@ -227,8 +268,13 @@ export function canRequesterAbortChatRun(
   }
   const ownerDeviceId = normalizeOptionalString(entry.requester?.deviceId);
   const ownerConnId = normalizeOptionalString(entry.requester?.connectionId);
+  if (!ownerDeviceId && !ownerConnId) {
+    // Work no connection owns (scheduled, channel and hook turns) belongs to its session:
+    // only that session's creator or an administrator stops it, never another member. The
+    // Stop already selected this work by the loaded session's key and scope.
+    return !options.requireOwnerMatch && requester.managesLoadedSession === true;
+  }
   return Boolean(
-    (!options.requireOwnerMatch && !ownerDeviceId && !ownerConnId) ||
     (ownerDeviceId && requester.deviceId && ownerDeviceId === requester.deviceId) ||
     (ownerConnId && requester.connId && ownerConnId === requester.connId),
   );

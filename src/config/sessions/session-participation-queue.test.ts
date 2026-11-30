@@ -114,6 +114,7 @@ it.each(["native", "worker"] as const)(
         );
       for (const operation of ["downgrade", "remove"] as const) {
         seed(operation);
+        const beforeRollback = read();
         expect(() =>
           runOpenClawAgentWriteTransaction(() => {
             if (operation === "downgrade") {
@@ -124,6 +125,7 @@ it.each(["native", "worker"] as const)(
             throw new Error("rollback reduction");
           }, scope),
         ).toThrow("rollback reduction");
+        expect(read()).toEqual(beforeRollback);
         if (operation === "downgrade") {
           await (
             writer === "worker" ? sharingWorker.setSessionMemberAccess : setSessionMemberAccess

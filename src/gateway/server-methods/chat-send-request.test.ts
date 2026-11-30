@@ -34,7 +34,7 @@ function copilotClient(caps: string[] = []): NonNullable<Client> {
   } as unknown as NonNullable<Client>;
 }
 
-function requestParams(overrides: Record<string, unknown> = {}) {
+function requestParams(overrides: Record<string, unknown>) {
   return {
     sessionKey: "agent:main:main",
     message: " hello ",

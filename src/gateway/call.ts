@@ -3,6 +3,7 @@ import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensit
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
 import { resolvePreauthHandshakeTimeoutMs } from "../../packages/gateway-client/src/timeouts.js";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
@@ -40,7 +41,6 @@ import type {
   CallGatewayBaseOptions,
   CallGatewayCliOptions,
   CallGatewayOptions,
-  GatewayRequestFunction,
 } from "./call-options.js";
 import { ensureGatewaySupportsRequiredFeatures } from "./call-required-features.js";
 import { fitScopesToStoredDeviceGrant, resolveCliScopeRetry } from "./call-scopes.js";
@@ -709,9 +709,8 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         stopAfterAbortHook();
         return;
       }
-      const request: GatewayRequestFunction = client.request.bind(client);
       void Promise.resolve()
-        .then(() => opts.onSignalAbort?.(request))
+        .then(() => opts.onSignalAbort?.(client.request.bind(client)))
         .catch(() => {})
         .finally(stopAfterAbortHook);
     };
@@ -730,7 +729,12 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       clientName: opts.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
       clientDisplayName: resolveGatewayClientDisplayName(opts),
       clientVersion: opts.clientVersion ?? VERSION,
-      caps: ["ultrafast", ...(opts.caps ?? [])],
+      caps: [
+        GATEWAY_CLIENT_CAPS.ULTRAFAST,
+        GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
+        ...(opts.caps ?? []),
+      ],
+      onEvent: opts.onEvent,
       platform: opts.platform,
       mode: opts.mode ?? GATEWAY_CLIENT_MODES.CLI,
       ...(opts.approvalRuntimeToken ? { approvalRuntimeToken: opts.approvalRuntimeToken } : {}),
