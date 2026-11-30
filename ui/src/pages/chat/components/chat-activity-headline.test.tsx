@@ -133,13 +133,14 @@ function nestedStep(childName: string, parent: AgentActivityItem, child: AgentAc
 
 it.each([
   ["exec", { title: "Inspect", code: "return null" }, "start", "Inspect"],
-  ["web_search", { query: "new plugin APIs" }, "start", 'Web Search for "new plugin APIs"'],
+  ["web_search", { query: "new plugin APIs" }, "start", "Searching the web for “new plugin APIs”"],
   [
     "browser",
     { action: "navigate", targetUrl: "https://example.com/docs" },
     "start",
-    "Browser https://example.com/docs",
+    "Navigating browser · https://example.com/docs",
   ],
+  ["automations", { action: "update", id: "routine" }, "result", "Updated automation · routine"],
   ["lookup_record", { query: "release notes" }, "start", "Lookup Record release notes"],
   ["exec", { title: "Inspect source", code: "return null" }, "result", "Inspect source"],
   ["exec", {}, "result", "Script execution"],
@@ -150,7 +151,7 @@ it.each([
     name,
     args,
     phase,
-    ...(name === "session_status"
+    ...(name === "session_status" || name === "automations"
       ? { isError: false }
       : phase === "result"
         ? { status: "unknown" }
@@ -256,7 +257,7 @@ it("keeps the icon paired with the current action and restores the aggregate ico
   await settleToolBridges(container);
   expect(icon()?.getAttribute("aria-label")).toBe("exec");
   advanceTimersByTime(900);
-  expect(label()).toBe('Web Search for "API docs"');
+  expect(label()).toBe("Searching the web for “API docs”");
   expect(icon()?.getAttribute("aria-label")).toBe("web_search");
   await draw([exec, search], false);
   expect(label()).toBe("Running commands, searching");

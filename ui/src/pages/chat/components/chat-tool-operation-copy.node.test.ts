@@ -19,6 +19,19 @@ it.each([
   ).toBe(expected);
 });
 
+it.each([
+  ["create", "Created Crabbox box-1.\nState: running", "Created Crabbox"],
+  ["create", "Reusing Crabbox box-1.\nState: running", "Reused Crabbox"],
+  ["stop", "Crabbox box-1 is detached from this conversation.\nState: stopping", "Stopped Crabbox"],
+  ["stop", "No Crabbox is attached to this conversation. Nothing to stop.", "No Crabbox to stop"],
+] as const)(
+  "keeps the Crabbox %s outcome from the recorded result after reload",
+  (action, outputText, expected) => {
+    const card = { id: "crabbox", name: "crabbox", args: { action }, outputText };
+    expect(catalogToolOperation(card, "succeeded")?.label).toBe(expected);
+  },
+);
+
 it("does not label a model override as a status check", () => {
   const card = { id: "status", name: "session_status", args: { model: "example/model" } };
   expect(catalogToolOperation(card, "running")).toBeUndefined();

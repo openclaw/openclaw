@@ -234,9 +234,11 @@ export function resolveToolOperationLabel(
         ? byOutcome(outcome, "searchingChats", "searchedChats", "chatSearch")
         : undefined;
   const context = name === "sessions_history" || addressed ? addressed?.name : detail;
-  const action = !sessionLabel && !context ? catalogToolOperation(card, outcome)?.label : undefined;
+  const action = !sessionLabel ? catalogToolOperation(card, outcome, addressed) : undefined;
   if (action) {
-    return action;
+    return context && !action.hasTarget
+      ? t("chat.toolCards.namedOperation", { action: action.label, name: context })
+      : action.label;
   }
   return [
     sessionLabel
