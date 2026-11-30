@@ -115,6 +115,7 @@ export async function runSetupModelAuthStep(params: {
   pendingAgent?: { name: string; workspaceDir: string };
   preserveExistingModelSelection?: boolean;
   assertCurrent?: () => void;
+  signal?: AbortSignal;
 }): Promise<SetupModelAuthCandidate> {
   const { opts, prompter, runtime } = params;
   const env = params.stateDir ? { ...process.env, OPENCLAW_STATE_DIR: params.stateDir } : undefined;
@@ -276,6 +277,7 @@ export async function runSetupModelAuthStep(params: {
         preserveExistingDefaultModel: true,
         env,
         assertCurrent,
+        ...(params.signal ? { signal: params.signal } : {}),
         opts: {
           ...opts,
           token: opts.authChoice === "apiKey" && opts.token ? opts.token : undefined,

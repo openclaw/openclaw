@@ -51,6 +51,7 @@ export async function completeSetupModelAuth(params: {
   importedInferenceVerified: boolean;
   configTarget: SetupInferenceConfigTarget;
   assertCurrent?: () => void;
+  signal?: AbortSignal;
 }): Promise<{ config: OpenClawConfig; verified: boolean; persisted: boolean }> {
   const { stagedCandidate, opts, baseConfig } = params;
   const replacementTarget = resolveOnboardingSetupTarget(baseConfig);
@@ -91,6 +92,7 @@ export async function completeSetupModelAuth(params: {
       configTarget: params.configTarget,
       required: params.usedImportFlow && params.keepExistingModelConfig,
       assertCurrent: params.assertCurrent,
+      ...(params.signal ? { signal: params.signal } : {}),
     });
     let config = verification.config;
     if (!verification.verified && verification.attempted && stagedCandidate) {
@@ -120,6 +122,7 @@ export async function offerLiveModelVerification(params: {
   configTarget: SetupInferenceConfigTarget;
   required?: boolean;
   assertCurrent?: () => void;
+  signal?: AbortSignal;
 }): Promise<{
   config: OpenClawConfig;
   attempted: boolean;
@@ -413,6 +416,7 @@ export async function offerLiveModelVerification(params: {
       prompter: params.prompter,
       runtime: params.runtime,
       assertCurrent,
+      ...(params.signal ? { signal: params.signal } : {}),
       ...(params.agentDir ? { agentDir: params.agentDir } : {}),
       ...(params.stateDir ? { stateDir: params.stateDir } : {}),
     });

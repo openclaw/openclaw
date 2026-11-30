@@ -4,7 +4,7 @@ import type { AuthChoice, OnboardOptions } from "./onboard-types.js";
 
 export type ApplyAuthChoiceParams = Omit<
   Parameters<typeof applyAuthChoiceLoadedPluginProvider>[0],
-  "authChoice" | "opts" | "signal" | "isRemote" | "beforePersistentEffect"
+  "authChoice" | "opts" | "isRemote" | "beforePersistentEffect"
 > & {
   authChoice: AuthChoice;
   opts?: Partial<OnboardOptions>;
