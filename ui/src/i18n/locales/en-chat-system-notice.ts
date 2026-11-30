@@ -15,6 +15,14 @@ const catalog = {
         failed: "This message could not be started. Send it again.",
       },
     },
+    projectMoveNotice: {
+      label: "Continued in {project}",
+      copiedOneFile:
+        "A copy of your edits to 1 file came along. Files from before stay where they were.",
+      copiedFiles:
+        "A copy of your edits to {count} files came along. Files from before stay where they were.",
+      filesStayed: "Files from before stay where they were.",
+    },
   },
 } satisfies TranslationMap;
 

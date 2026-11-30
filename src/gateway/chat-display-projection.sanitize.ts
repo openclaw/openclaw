@@ -18,6 +18,7 @@ import {
   readTerminalSourceReplyDeliveryMirror,
   resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
+import { readProjectMoveNotice } from "../shared/project-move-notice.js";
 import { findNativeToolMarkerTextBlocks } from "../shared/text/native-tool-marker.js";
 import {
   isToolHistoryBlockType,
@@ -516,7 +517,11 @@ export function sanitizeChatHistoryMessage(
         ? { from: modelChange.from, to: modelChange.to }
         : undefined;
     const projectedDetails =
-      conflictDetails ?? toolResultDetails?.details ?? runFailureDetails ?? modelChangeDetails;
+      conflictDetails ??
+      toolResultDetails?.details ??
+      runFailureDetails ??
+      modelChangeDetails ??
+      readProjectMoveNotice(entry);
     if (projectedDetails) {
       entry.details = projectedDetails;
     } else {
