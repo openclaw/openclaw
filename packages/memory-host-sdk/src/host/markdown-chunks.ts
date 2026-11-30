@@ -19,7 +19,7 @@ export type MemoryChunk = {
 };
 
 // Persisted with index metadata so boundary changes rebuild unchanged files.
-export const MEMORY_CHUNKING_VERSION = 7;
+export const MEMORY_CHUNKING_VERSION = 8;
 
 type CuratedMarkdownEntry = {
   startLine: number;
@@ -89,7 +89,16 @@ export function createMarkdownChunker(
     if (!firstEntry || !lastEntry) {
       return;
     }
-    const text = current.map((entry) => entry.line).join("\n");
+    let text = "";
+    let lineNo = firstEntry.lineNo;
+    for (const entry of current) {
+      // Weighted splits can place consecutive fragments of one source line here.
+      if (entry.lineNo !== lineNo) {
+        text += "\n";
+        lineNo = entry.lineNo;
+      }
+      text += entry.line;
+    }
     const startLine = firstEntry.lineNo;
     const endLine = lastEntry.lineNo;
     onChunk({

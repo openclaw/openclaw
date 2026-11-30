@@ -24,6 +24,52 @@ function* documents() {
 }
 
 describe("weighted memory chunk budgets", () => {
+  it("preserves heading text and source line spans across weighted splits", () => {
+    const seed = 0x306722;
+    let state = seed;
+    const pick = (count: number) => {
+      state ^= state << 13;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      return (state >>> 0) % count;
+    };
+    const subjects = ["项目进度", "设计评审", "测试计划", "发布说明"];
+    const suffixes = [" A", " B2", " (QA)", " v2"];
+
+    for (let sample = 0; sample < 24; sample += 1) {
+      const tokens = 8 + pick(6);
+      const count = 3 + pick(4);
+      const longHeading = pick(count);
+      const lines = Array.from({ length: count }, (_, index) => {
+        const prefix = "#".repeat(1 + pick(6)) + " ";
+        const length =
+          index === longHeading ? tokens * 4 - prefix.length + pick(5) - 2 : 2 + pick(6);
+        const subject = Array.from({ length: Math.ceil(length / 4) }, () =>
+          subjects.at(pick(subjects.length)),
+        ).join("");
+        return prefix + subject.slice(0, length) + suffixes.at(pick(suffixes.length));
+      });
+      const content = lines.join("\n");
+      const chunks = chunkMarkdown(content, { tokens, overlap: 0 });
+
+      const reconstructed: string[] = [];
+      let lastEnd = 0;
+      for (const { text, startLine, endLine } of chunks) {
+        const context = JSON.stringify({ seed, sample, tokens, content, text, startLine, endLine });
+        const parts = text.split("\n");
+        expect(startLine, context).toBeGreaterThanOrEqual(1);
+        expect([lastEnd, lastEnd + 1], context).toContain(startLine);
+        expect(parts, context).toHaveLength(endLine - startLine + 1);
+        for (const [offset, line] of parts.entries()) {
+          const index = startLine + offset - 1;
+          reconstructed[index] = (reconstructed[index] ?? "") + line;
+        }
+        lastEnd = endLine;
+      }
+      expect(reconstructed, JSON.stringify({ seed, sample, tokens, content })).toEqual(lines);
+    }
+  });
+
   it("preserves generated single lines within their weighted budget without overlap", () => {
     for (const { text, tokens, budget, alphabet, size } of documents()) {
       const context = JSON.stringify({ budget, alphabet, size });
