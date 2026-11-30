@@ -135,19 +135,6 @@ export function prepareChatSessionAbort(
   // represents the only worker owner instead of inventing a second owner.
   const hasControllerRepresentedWorkerRun =
     hasWorkerRun && matchedActiveRunIds.some((runId) => workerCancellation?.runIds.includes(runId));
-  const hasUnauthorizedOwner =
-    hasUnauthorizedActiveRuns ||
-    queuedPlan.hasUnauthorizedRuns ||
-    (hasWorkerRun && !hasControllerRepresentedWorkerRun && !params.requester.isAdmin);
-  const hasProtectedLifecycleRuns = hasProtectedActiveRuns || queuedPlan.hasProtectedRuns;
-  const hasUnauthorizedProtectedOwner =
-    hasUnauthorizedProtectedActiveRuns || queuedPlan.hasUnauthorizedProtectedRuns;
-  const hasUnauthorizedLifecycleOwner = isLifecycleAbort && hasUnauthorizedProtectedOwner;
-  const canRunLifecycleCleanup =
-    !params.requester.participationOnly && !hasUnauthorizedOwner && !hasProtectedLifecycleRuns;
-  // Keep ordinary chat.abort's admin worker behavior; only the injected broad
-  // lifecycle path must preserve hidden or explicitly preserved Gateway runs.
-  const canCancelWorkerSession = !isLifecycleAbort || !hasProtectedLifecycleRuns;
   const capturedTargets = [...queuedPlan.authorized, ...authorizedRuns];
   const targetByInput = new Map(capturedTargets.map((target) => [target.entry.input, target]));
   const targets =
@@ -165,20 +152,74 @@ export function prepareChatSessionAbort(
         ]
       : []);
   const candidates = captureSessionControllerStop({ targets, resolveGatewayContext });
+  const candidateInputs = candidates.inputs.filter(
+    (input) =>
+      input.target?.storeScope === storePath && matchesGateway(input) && includesSource(input),
+  );
+  const candidateOperations = params.requester.participationOnly
+    ? []
+    : candidates.operations.filter(
+        (operation) =>
+          getSessionControllerEntryForOperation(operation).target?.storeScope === storePath &&
+          matchesGateway(operation) &&
+          (params.requiredSessionId === undefined || sessionKeys.includes(operation.key)),
+      );
+  // Native inputs and bare operations that record no owner follow the RPC sources' rule: a refused
+  // one is reported as unauthorized and never selected, announced or stopped.
+  const rpcInputs = new Set(listRpcSourceEntries().map(([, entry]) => entry.input));
+  const refusedInputs = new Set(
+    candidateInputs.filter((input) => {
+      const adapter = input.sourceAdapter;
+      return (
+        !rpcInputs.has(input) &&
+        !adapter?.requester?.deviceId &&
+        !adapter?.requester?.connectionId &&
+        !(
+          params.includeProtectedRuns !== true &&
+          (adapter?.controlUiVisible === false ||
+            (params.preserveSideRuns && adapter?.turnKind === "btw"))
+        ) &&
+        !canRequesterAbortChatRun(
+          {
+            ...getSessionControllerSourceIdentity(input),
+            requester: adapter?.requester,
+            initiatingPersonalOperator: adapter?.initiatingPersonalOperator,
+          },
+          requester,
+        )
+      );
+    }),
+  );
+  const isBareOperation = (operation: ReplyOperation) =>
+    !candidates.inputs.some((input) => input.claim?.operation === operation);
+  const canStopOperation = (operation: ReplyOperation) =>
+    !isBareOperation(operation) ||
+    canRequesterAbortChatRun(
+      { sessionKey: operation.key, sessionId: operation.sessionId },
+      requester,
+    );
+  const refusedOperations = new Set(
+    candidateOperations.filter((operation) => !canStopOperation(operation)),
+  );
+  const hasUnauthorizedOwner =
+    hasUnauthorizedActiveRuns ||
+    queuedPlan.hasUnauthorizedRuns ||
+    refusedInputs.size > 0 ||
+    refusedOperations.size > 0 ||
+    (hasWorkerRun && !hasControllerRepresentedWorkerRun && !params.requester.isAdmin);
+  const hasProtectedLifecycleRuns = hasProtectedActiveRuns || queuedPlan.hasProtectedRuns;
+  const hasUnauthorizedProtectedOwner =
+    hasUnauthorizedProtectedActiveRuns || queuedPlan.hasUnauthorizedProtectedRuns;
+  const hasUnauthorizedLifecycleOwner = isLifecycleAbort && hasUnauthorizedProtectedOwner;
+  const canRunLifecycleCleanup =
+    !params.requester.participationOnly && !hasUnauthorizedOwner && !hasProtectedLifecycleRuns;
+  // Keep ordinary chat.abort's admin worker behavior; only the injected broad
+  // lifecycle path must preserve hidden or explicitly preserved Gateway runs.
+  const canCancelWorkerSession = !isLifecycleAbort || !hasProtectedLifecycleRuns;
   const controllerStop = captureSessionControllerStop({
     pendingCaptures: [candidates],
-    inputs: candidates.inputs.filter(
-      (input) =>
-        input.target?.storeScope === storePath && matchesGateway(input) && includesSource(input),
-    ),
-    operations: params.requester.participationOnly
-      ? []
-      : candidates.operations.filter(
-          (operation) =>
-            getSessionControllerEntryForOperation(operation).target?.storeScope === storePath &&
-            matchesGateway(operation) &&
-            (params.requiredSessionId === undefined || sessionKeys.includes(operation.key)),
-        ),
+    inputs: candidateInputs.filter((input) => !refusedInputs.has(input)),
+    operations: candidateOperations.filter((operation) => !refusedOperations.has(operation)),
     effects: canRunLifecycleCleanup
       ? candidates.effects.filter(
           (effect) =>
@@ -388,6 +429,7 @@ export function prepareChatSessionAbort(
       cancelOperation: (operation, cancel) => {
         if (
           !canRunLifecycleCleanup ||
+          !canStopOperation(operation) ||
           (params.requiredSessionId !== undefined &&
             (operation.sessionId !== params.requiredSessionId ||
               !sessionKeys.includes(operation.key)))

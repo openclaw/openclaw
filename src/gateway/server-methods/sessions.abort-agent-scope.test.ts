@@ -408,7 +408,12 @@ describe("sessions.abort agent scope", () => {
     projectSession(context, { key, agentId: "main", sessionId: "weixin-session" });
 
     try {
-      const respond = await abort({ key }, context);
+      // The channel reply records no owner; an administrator stops it.
+      const respond = await callSessions(
+        "sessions.abort",
+        { key },
+        { context, client: { connect: { scopes: ["operator.admin"] } } as never },
+      );
       expectAbortResponse(respond);
 
       expect(weixinOperation.abortSignal.aborted).toBe(true);

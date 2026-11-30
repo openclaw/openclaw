@@ -46,15 +46,15 @@ it("lets only an administrator, the session's creator or the starter stop work n
     profileId: "starter",
     scopes: [],
   });
+  // A remote Control UI run records an empty requester and only its starter.
+  const remote = { ...ownerless, requester: {}, initiatingPersonalOperator: starter };
   expect(
-    canRequesterAbortChatRun(
-      { ...ownerless, initiatingPersonalOperator: starter },
-      {
-        isAdmin: false,
-        personalAuthority: { profileId: "starter", target, assertCurrent() {} },
-      },
-    ),
+    canRequesterAbortChatRun(remote, {
+      isAdmin: false,
+      personalAuthority: { profileId: "starter", target, assertCurrent() {} },
+    }),
   ).toBe(true);
+  expect(canRequesterAbortChatRun(remote, member(false))).toBe(false);
 });
 
 it("keeps a connection-owned run stoppable only by its owner, even for the session's creator", () => {

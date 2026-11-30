@@ -264,13 +264,15 @@ it.each(["chat.abort", "sessions.abort", "controller-backed"] as const)(
     const method = mode === "sessions.abort" ? mode : "chat.abort";
     try {
       await withExecRequestTurn({ identity: { runId, ...parentIdentity } }, async () => {
-        // The controller-backed parent records no owner; only an administrator or the session's
-        // creator may stop it, so that mode stops as an administrator.
-        const stopper =
-          mode === "controller-backed"
-            ? sharingPolicyClient({ scopes: ["operator.admin"] })
-            : roleClient("write", "http-stop-operator");
-        const sendStop = () => requestStop(method, stopper, context, respond);
+        // The embedded turn records no owner and the session no creator, so an administrator
+        // stops it.
+        const sendStop = () =>
+          requestStop(
+            method,
+            sharingPolicyClient({ scopes: ["operator.admin"] }),
+            context,
+            respond,
+          );
         await (registration?.entry
           ? withSessionControllerSource(registration.entry.input, sendStop)
           : sendStop());

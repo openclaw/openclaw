@@ -76,13 +76,13 @@ it("keeps a session member from stopping the owner's scheduled turn, while the o
       await holdScheduledTurn(fixture, sessionKey, "hold-scheduled");
       await until(() => stream.held("hold-scheduled"), "scheduled turn streaming");
 
-      await expect(fixture.invited.request("chat.abort", { sessionKey })).resolves.toMatchObject({
-        aborted: false,
-      });
-      await expect(
-        fixture.invited.request("sessions.abort", { key: sessionKey }),
-      ).resolves.not.toMatchObject({ status: "aborted" });
-      // Both Stop responses arrive after the plan ran; a stopped turn would already be closing.
+      await expect(fixture.invited.request("chat.abort", { sessionKey })).rejects.toThrow(
+        "unauthorized",
+      );
+      await expect(fixture.invited.request("sessions.abort", { key: sessionKey })).rejects.toThrow(
+        "unauthorized",
+      );
+      // Both refusals arrive after the plan ran; a stopped turn would already be closing.
       expect(stream.held("hold-scheduled")).toBe(true);
 
       await expect(fixture.sender.request("chat.abort", { sessionKey })).resolves.toMatchObject({
@@ -147,9 +147,9 @@ it("keeps a capped invitee from stopping the owner's scheduled turn", async ({ s
       });
       await holdScheduledTurn(fixture, sessionKey, "hold-capped");
       await until(() => stream.held("hold-capped"), "scheduled turn streaming");
-      await expect(fixture.invited.request("chat.abort", { sessionKey })).resolves.toMatchObject({
-        aborted: false,
-      });
+      await expect(fixture.invited.request("chat.abort", { sessionKey })).rejects.toThrow(
+        "unauthorized",
+      );
       expect(stream.held("hold-capped")).toBe(true);
       await fixture.sender.request("chat.abort", { sessionKey });
       await until(() => stream.closed("hold-capped"), "owner stopped the scheduled turn");
