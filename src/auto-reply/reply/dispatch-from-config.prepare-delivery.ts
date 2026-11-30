@@ -3,6 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { withAcpSessionEntryRead } from "../../acp/runtime/session-meta-read.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
+import { normalizeExplicitSessionKey } from "../../config/sessions/explicit-session-key-normalization.js";
 import { logVerbose } from "../../globals.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { INTERNAL_MESSAGE_CHANNEL, normalizeMessageChannel } from "../../utils/message-channel.js";
@@ -40,6 +41,7 @@ function resolveReplyPolicyConversationType(ctx: GatherDispatchRequestReadyState
 
 export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyState) {
   const {
+    boundAcpDispatchSessionKey,
     cfg,
     ctx,
     groupId,
@@ -50,28 +52,36 @@ export async function prepareDispatchDelivery(state: GatherDispatchRequestReadyS
   } = state;
   const assertPreparationCurrent = () => state.getPreDispatchAbortSignal()?.throwIfAborted();
   // Delivery uses the current parent fields after gather's runtime preparation.
-  // A session without a parent cannot need the ACP child-delivery restriction.
-  const suppressAcpChildUserDelivery = sessionStoreEntry.sessionKey
-    ? await withAcpSessionEntryRead(
-        {
-          cfg,
-          agentId: sessionStoreEntry.agentId,
-          sessionKey: sessionStoreEntry.sessionKey,
-          assertCurrent: assertPreparationCurrent,
-        },
-        (session) =>
-          isParentOwnedBackgroundAcpSession(
-            session?.entry ? { ...session.entry, acp: session.acp } : undefined,
-          ),
-        {
-          includeMetadata: (entry) =>
-            Boolean(
-              normalizeOptionalString(entry?.spawnedBy) ||
-              normalizeOptionalString(entry?.parentSessionKey),
+  // A session without a parent cannot need the ACP child-delivery restriction,
+  // and an ACP child bound to the active conversation owns user delivery there.
+  const hasMatchingBoundAcpSession = Boolean(
+    boundAcpDispatchSessionKey &&
+    sessionStoreEntry.sessionKey &&
+    normalizeExplicitSessionKey(boundAcpDispatchSessionKey, ctx) ===
+      normalizeExplicitSessionKey(sessionStoreEntry.sessionKey, ctx),
+  );
+  const suppressAcpChildUserDelivery =
+    !hasMatchingBoundAcpSession && sessionStoreEntry.sessionKey
+      ? await withAcpSessionEntryRead(
+          {
+            cfg,
+            agentId: sessionStoreEntry.agentId,
+            sessionKey: sessionStoreEntry.sessionKey,
+            assertCurrent: assertPreparationCurrent,
+          },
+          (session) =>
+            isParentOwnedBackgroundAcpSession(
+              session?.entry ? { ...session.entry, acp: session.acp } : undefined,
             ),
-        },
-      )
-    : false;
+          {
+            includeMetadata: (entry) =>
+              Boolean(
+                normalizeOptionalString(entry?.spawnedBy) ||
+                normalizeOptionalString(entry?.parentSessionKey),
+              ),
+          },
+        )
+      : false;
   assertPreparationCurrent();
   const effectiveExplicitDeliverRoute =
     ctx.ExplicitDeliverRoute === true || replyRoute.inheritedExternalRoute === true;
