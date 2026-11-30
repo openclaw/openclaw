@@ -1856,7 +1856,7 @@ describe("anthropic transport stream", () => {
     }
     function repairEvents(
       blocks: Array<{ id: string; name: string; partialJson: string }>,
-      chunking: string = "whole",
+      chunking = "whole",
     ) {
       return [
         startMessage("msg_loopback", 4, "claude-opus-5"),
@@ -1892,11 +1892,13 @@ describe("anthropic transport stream", () => {
       { name: "raw CR", malformed: "x = 1\ry = 2", expected: "x = 1\ry = 2" },
       { name: "raw NUL", malformed: "before\0after", expected: "before\0after" },
       { name: "invalid escape", malformed: "pattern\\d+", expected: "pattern\\d+" },
-    ].flatMap((damaged) =>
+    ].flatMap(({ name, malformed, expected }) =>
       ["C:\nnext", "C:\tnext", "C:\rnext", "C:\bnext"].flatMap((oldText) =>
         ["first", "last"].flatMap((order) =>
           ["whole", "characters"].map((chunking) => ({
-            ...damaged,
+            name,
+            malformed,
+            expected,
             oldText,
             order,
             chunking,
