@@ -55,8 +55,8 @@ export type ChatAbortRequester = {
     canonicalKey: string;
     entry: SessionEntry;
   }) => boolean;
-  /** The loaded session incarnation this caller created or administers. */
-  managedSessionId?: string;
+  /** The caller created or administers the session this Stop loaded and selects work from. */
+  managesLoadedSession?: true;
 };
 
 /** Bind the session-wide Stop's loaded session when the caller may manage it. */
@@ -66,11 +66,10 @@ export function bindChatAbortManagedSession(
 ): ChatAbortRequester {
   const value = session?.ok ? session.value : undefined;
   const entry = value?.entry;
-  if (!value || !entry?.sessionId || !requester.managesSession) {
-    return requester;
-  }
-  return requester.managesSession({ cfg: value.cfg, canonicalKey: value.canonicalKey, entry })
-    ? { ...requester, managedSessionId: entry.sessionId }
+  return value &&
+    entry &&
+    requester.managesSession?.({ cfg: value.cfg, canonicalKey: value.canonicalKey, entry })
+    ? { ...requester, managesLoadedSession: true }
     : requester;
 }
 
@@ -259,14 +258,9 @@ export function canRequesterAbortChatRun(
   const ownerConnId = normalizeOptionalString(entry.requester?.connectionId);
   if (!ownerDeviceId && !ownerConnId) {
     // Work no connection owns (scheduled, channel and hook turns) belongs to its session:
-    // only that session's creator or an administrator stops it, never another member.
-    // Session ids are unique per incarnation; the plan already scoped the selection, so input
-    // still preparing (no incarnation bound yet) belongs to the session it was selected from.
-    return Boolean(
-      !options.requireOwnerMatch &&
-      requester.managedSessionId &&
-      (!entry.sessionId || entry.sessionId === requester.managedSessionId),
-    );
+    // only that session's creator or an administrator stops it, never another member. The
+    // Stop already selected this work by the loaded session's key and scope.
+    return !options.requireOwnerMatch && requester.managesLoadedSession === true;
   }
   return Boolean(
     (ownerDeviceId && requester.deviceId && ownerDeviceId === requester.deviceId) ||

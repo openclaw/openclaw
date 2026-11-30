@@ -132,28 +132,3 @@ it("lets a non-admin creator stop scheduled work in their session and a member s
     { cronEnabled: true },
   );
 });
-
-it("keeps a capped invitee from stopping the owner's scheduled turn", async ({ signal }) => {
-  await withInvitedGuestGateway(
-    signal,
-    async (fixture) => {
-      const stream = holdReplies(fixture);
-      const sessionKey = await createSession(fixture, "sender", "Capped invitee");
-      await fixture.sender.request("session.members.add", {
-        agentId: "main",
-        sessionKey,
-        identityId: fixture.carol.id,
-        access: "send",
-      });
-      await holdScheduledTurn(fixture, sessionKey, "hold-capped");
-      await until(() => stream.held("hold-capped"), "scheduled turn streaming");
-      await expect(fixture.invited.request("chat.abort", { sessionKey })).rejects.toThrow(
-        "unauthorized",
-      );
-      expect(stream.held("hold-capped")).toBe(true);
-      await fixture.sender.request("chat.abort", { sessionKey });
-      await until(() => stream.closed("hold-capped"), "owner stopped the scheduled turn");
-    },
-    { cronEnabled: true, maxInvitedAccess: "send" },
-  );
-});

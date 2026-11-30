@@ -35,14 +35,10 @@ it("lets only an administrator, the session's creator or the starter stop work n
   expect(canRequesterAbortChatRun(ownerless, { isAdmin: true })).toBe(true);
   expect(canRequesterAbortChatRun(ownerless, member(true))).toBe(true);
   expect(canRequesterAbortChatRun(ownerless, member(false))).toBe(false);
-  // The managed session is the loaded incarnation; another one or an exact-owner check stays closed.
-  expect(canRequesterAbortChatRun({ ...ownerless, sessionId: "old" }, member(true))).toBe(false);
+  // An exact-owner check (a run addressed outside its session) stays closed for the creator.
   expect(canRequesterAbortChatRun(ownerless, member(true), { requireOwnerMatch: true })).toBe(
     false,
   );
-  // Input still preparing has no incarnation yet: its session's creator may stop it, a member not.
-  expect(canRequesterAbortChatRun({ ...ownerless, sessionId: "" }, member(true))).toBe(true);
-  expect(canRequesterAbortChatRun({ ...ownerless, sessionId: "" }, member(false))).toBe(false);
 
   const starter = createTestOperatorAuthority({
     canonicalIdentity: null,
