@@ -2245,6 +2245,7 @@
                       "providers/anthropic",
                       "plugins/reference/anthropic-vertex",
                       "providers/arcee",
+                      "providers/atlara",
                       "providers/baseten",
                       "providers/bedrock",
                       "providers/bedrock-mantle",

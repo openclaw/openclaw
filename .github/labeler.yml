@@ -598,6 +598,12 @@
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/arcee/**"
+"extensions: atlara":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "extensions/atlara/**"
+          - "docs/providers/atlara.md"
+          - "docs/plugins/reference/atlara.md"
 "extensions: byteplus":
   - changed-files:
       - any-glob-to-any-file:

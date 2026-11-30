@@ -8,6 +8,7 @@ const PROVIDER_ICON_NAMES = new Set([
   "antigravity",
   "arcee",
   "augment",
+  "atlara",
   "baseten",
   "bedrock",
   "byteplus",
