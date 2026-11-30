@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { readSessionMessageIdentity } from "../../packages/gateway-client/src/session-projection-message-identity.js";
-import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import type { RunEmbeddedAgentParams } from "../agents/embedded-agent-runner/run/params.js";
 import type { AgentHarnessResetParams } from "../agents/harness/types.js";
 import { resolveAgentRunSessionTarget } from "../agents/run-session-target.js";
@@ -11,6 +11,7 @@ import { guardSessionManager } from "../agents/session-tool-result-guard-wrapper
 import { SessionManager } from "../agents/sessions/index.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import type { SessionGoal } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import saveSessionMemory, {
   flushSessionMemoryWritesForTest,
@@ -104,6 +105,17 @@ describe("voice consult concrete store ownership", () => {
     const noon = new Date(2026, 9, 27, 12).getTime(); // clear of the 04:00 daily boundary
     const daily = { reset: { mode: "daily", atHour: 4 } } as const;
     const stale = noon - 2 * 24 * 60 * MINUTE;
+    const goal: SessionGoal = {
+      schemaVersion: 1,
+      id: "day-one-goal",
+      objective: "finish",
+      status: "active",
+      createdAt: 1,
+      updatedAt: 1,
+      tokenStart: 0,
+      tokensUsed: 0,
+      continuationTurns: 0,
+    };
     beforeEach(() => void vi.useFakeTimers({ now: noon, toFake: ["Date"] }));
     afterEach(() => void vi.useRealTimers());
 
@@ -121,6 +133,7 @@ describe("voice consult concrete store ownership", () => {
         lifecycleRevision: "day-one",
         nativeRuntimeConsent: "codex",
         elevatedLevel: "full",
+        goal,
         ...times,
       };
       await replaceSessionEntry(target, { ...entry, ...fields });
@@ -188,9 +201,9 @@ describe("voice consult concrete store ownership", () => {
       const after = revision();
       expect(after === "day-one").toBe(!reset);
       // Grants of the ended conversation do not carry into the new one.
-      const { nativeRuntimeConsent, elevatedLevel } = loadSessionEntry(target) ?? {};
-      expect([nativeRuntimeConsent, elevatedLevel]).toEqual(
-        reset ? [undefined, undefined] : ["codex", "full"],
+      const kept = loadSessionEntry(target);
+      expect([kept?.nativeRuntimeConsent, kept?.elevatedLevel, kept?.goal?.id]).toEqual(
+        reset ? [undefined, undefined, undefined] : ["codex", "full", "day-one-goal"],
       );
       // The next consult continues the rolled-over session instead of resetting again.
       await expect(consult({ ...target, sessionKey, messageProvider })).resolves.toEqual({
@@ -303,15 +316,41 @@ describe("voice consult concrete store ownership", () => {
       },
     );
 
+    it("refuses a consult without a question before resetting its session", async () => {
+      const { consult, revision, runEmbeddedAgent, target } = await seed(daily, stale);
+      await expect(consult({ ...target, args: { question: " " } })).rejects.toThrow(
+        "question required",
+      );
+      expect(harnessReset).not.toHaveBeenCalled();
+      expect(runEmbeddedAgent).not.toHaveBeenCalled();
+      expect(revision()).toBe("day-one");
+    });
+
+    it("leaves an agent-turn consult's reset and activity to the command owner", async () => {
+      const { agentRuntime, consult, revision, runEmbeddedAgent, target } = await seed(
+        daily,
+        stale,
+      );
+      const runCommandFromIngress = vi.fn(async () => checkedResult() as never);
+      agentRuntime.runCommandFromIngress = runCommandFromIngress;
+      await expect(consult({ ...target, runner: "agent-turn" })).resolves.toEqual({
+        text: "Checked",
+      });
+      expect(runCommandFromIngress).toHaveBeenCalledTimes(1);
+      expect(runEmbeddedAgent).not.toHaveBeenCalled();
+      expect(harnessReset).not.toHaveBeenCalled();
+      expect(revision()).toBe("day-one");
+      expect(loadSessionEntry(target)?.lastInteractionAt).toBe(stale);
+    });
+
     it("leaves a session its Access program refuses to the caller untouched", async () => {
       const { consult, revision, runEmbeddedAgent, target } = await seed(daily, stale, {
         cyberAccessProgram: "daybreak_blue",
       });
-      const operatorAuthority = createAdmittedRunOperatorAuthority({
+      const operatorAuthority = createTestOperatorAuthority({
         profileId: "restricted-role",
         scopes: ["operator.write"],
         rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents: "*" },
-        assertCurrent() {},
       });
       await expect(consult({ ...target, operatorAuthority })).rejects.toThrow("Access level");
       expect(harnessReset).not.toHaveBeenCalled();

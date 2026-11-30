@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-operator-authority.types.js";
 import {
   buildAgentRunTerminalOutcomeFromLifecycleEvent,
   classifyAgentRunTerminalOutcome,
@@ -37,7 +36,10 @@ import {
   collectRealtimeVoiceAgentConsultVisibleText,
   type RealtimeVoiceAgentConsultTranscriptEntry,
 } from "./agent-consult-tool.js";
-import { rollOverStaleConsultSession } from "./voice-session-reset.js";
+import {
+  resetConsultSessionBeforeAdmission,
+  type ConsultSessionResetHooks,
+} from "./voice-session-reset.js";
 
 type RealtimeVoiceAgentConsultRuntime = PluginRuntimeCore["agent"];
 
@@ -260,9 +262,7 @@ function assertRealtimeVoiceConsultNotInterrupted(
   }
 }
 
-type ConsultRealtimeVoiceAgentParams = {
-  /** The Gateway caller's authority; a voice reset checks the session's Access program with it. */
-  operatorAuthority?: AdmittedRunOperatorAuthority;
+type ConsultRealtimeVoiceAgentParams = ConsultSessionResetHooks & {
   cfg: OpenClawConfig;
   agentRuntime: RealtimeVoiceAgentConsultRuntime;
   logger: Pick<RuntimeLogger, "warn">;
@@ -274,10 +274,6 @@ type ConsultRealtimeVoiceAgentParams = {
   runIdPrefix: string;
   args: unknown;
   transcript: RealtimeVoiceAgentConsultTranscriptEntry[];
-  onSessionReset?: () => Promise<void>;
-  getTranscript?: () => Promise<RealtimeVoiceAgentConsultTranscriptEntry[]>;
-  /** Owner-held caller authority (operator and device), rechecked when the reset commits. */
-  assertSourceCurrent?: () => void;
   surface: string;
   userLabel: string;
   assistantLabel?: string;
@@ -445,24 +441,8 @@ async function consultRealtimeVoiceAgentInternal(
     storePath,
   };
   await assertConsultModelSelectionUnlocked(modelLockParams);
-  // Reset before admission: rollover cleanup interrupts work bound to the old incarnation.
-  const sessionReset = await rollOverStaleConsultSession({
-    cfg: params.cfg,
-    agentId,
-    sessionKey: params.sessionKey,
-    storePath,
-    cwd: cwd ?? workspaceDir,
-    entry: initialSessionEntry,
-    logger: params.logger,
-    abortSignal: params.abortSignal,
-    assertSourceCurrent: params.assertSourceCurrent,
-    operatorAuthority: params.operatorAuthority,
-    messageProvider: params.messageProvider,
-  });
-  if (sessionReset) {
-    await params.onSessionReset?.();
-  }
-  params.abortSignal?.throwIfAborted();
+  const resetContext = { cwd: cwd ?? workspaceDir, entry: initialSessionEntry, runsAgentTurn };
+  await resetConsultSessionBeforeAdmission({ ...params, ...modelLockParams, ...resetContext });
   const lifecycleAbortController = new AbortController();
   const lifecycleInterruption = new Error(
     "Realtime voice agent consult interrupted by a session lifecycle change.",
@@ -530,6 +510,8 @@ async function consultRealtimeVoiceAgentInternal(
       const sessionEntry = await (async () => {
         const { cfg, sessionKey, spawnedBy, contextMode, agentRuntime, logger } = params;
         const now = Date.now();
+        // Spoken requests are idle-reset activity; the command owner stamps its own turns.
+        const activity = runsAgentTurn ? {} : { lastInteractionAt: now };
         const deliveryFields = resolveDeliverySessionFields(resolvedDeliveryContext);
         const requesterSessionKey = spawnedBy?.trim();
         const requesterAgentId = parseAgentSessionKey(requesterSessionKey)?.agentId;
@@ -568,8 +550,6 @@ async function consultRealtimeVoiceAgentInternal(
         if (shouldFork) {
           const { forkSessionEntryFromParent } =
             await import("../auto-reply/reply/session-fork.js");
-          // An existing session counts this request as activity; only a current caller may.
-          params.assertSourceCurrent?.();
           const forked = await forkSessionEntryFromParent({
             storePath,
             parentSessionKey: requesterSessionKey,
@@ -583,7 +563,7 @@ async function consultRealtimeVoiceAgentInternal(
             },
             entryPatch: {
               skipExisting: true,
-              skipped: { ...deliveryFields, updatedAt: now, lastInteractionAt: now },
+              skipped: { ...deliveryFields, updatedAt: now, ...activity },
               forked: { ...deliveryFields, ...spawnLineage, updatedAt: now },
             },
           });
@@ -617,10 +597,7 @@ async function consultRealtimeVoiceAgentInternal(
           },
           prepare: (entry) => {
             if (entry.sessionId?.trim()) {
-              // A spoken request is user interaction for idle reset, whichever voice surface sent it;
-              // a caller that lost its authority must not extend the session's activity.
-              params.assertSourceCurrent?.();
-              return { ...deliveryFields, updatedAt: now, lastInteractionAt: now };
+              return { ...deliveryFields, updatedAt: now, ...activity };
             }
             return {
               ...deliveryFields,

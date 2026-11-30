@@ -4,6 +4,10 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { RuntimeLogger } from "../plugins/runtime/types-core.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
+import {
+  parseRealtimeVoiceAgentConsultArgs,
+  type RealtimeVoiceAgentConsultTranscriptEntry,
+} from "./agent-consult-tool.js";
 
 // The configured session reset for voice consults (#185942), kept beside the consult runtime.
 
@@ -40,8 +44,8 @@ async function resolveDueConsultReset(params: {
     resetType: resolveSessionResetType({ sessionKey }),
     resetOverride: resolveChannelResetConfig({
       sessionCfg: cfg.session,
-      // The consult's own surface picks the policy (browser Talk: webchat; phone and FaceTime:
-      // voice), as typed turns use their ingress channel; stored delivery routes replies only.
+      // The consult's own surface picks the policy (browser Talk: webchat; an SDK bridge: its
+      // messageProvider), as typed turns use their ingress channel; stored delivery routes replies only.
       channel: params.messageProvider,
     }),
   });
@@ -65,7 +69,10 @@ export async function rollOverStaleConsultSession(params: {
   assertSourceCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   messageProvider: string;
+  args: unknown;
 }): Promise<boolean> {
+  // A consult its own prompt builder would refuse must not mutate the session first.
+  parseRealtimeVoiceAgentConsultArgs(params.args);
   const { agentId, storePath, entry } = params;
   if (!entry || !(await resolveDueConsultReset(params))) {
     return false;
@@ -168,6 +175,11 @@ export async function rollOverStaleConsultSession(params: {
           const now = Date.now();
           return {
             ...clearRotatedSessionMetadata(currentEntry),
+            // Grants and the goal belong to the ended conversation; typed rollover leaves them out
+            // of its retained state, and this in-place reset keeps the same row.
+            nativeRuntimeConsent: undefined,
+            elevatedLevel: undefined,
+            goal: undefined,
             lifecycleRevision: randomUUID(),
             agentHarnessId: undefined,
             sessionStartedAt: now,
@@ -202,4 +214,34 @@ export async function rollOverStaleConsultSession(params: {
       return true;
     },
   });
+}
+
+/** Consult callbacks the reset needs; the consult runtime takes them as part of its params. */
+export type ConsultSessionResetHooks = {
+  /** The Gateway caller's authority; a voice reset checks the session's Access program with it. */
+  operatorAuthority?: AdmittedRunOperatorAuthority;
+  onSessionReset?: () => Promise<void>;
+  getTranscript?: () => Promise<RealtimeVoiceAgentConsultTranscriptEntry[]>;
+  /** Owner-held caller authority (operator and device), rechecked when the reset commits. */
+  assertSourceCurrent?: () => void;
+};
+
+/**
+ * Reset before admission: rollover cleanup interrupts work bound to the old incarnation. Agent
+ * turns reach the command owner without a pinned session id, and that owner applies the typed
+ * automatic reset; the embedded runner (browser Talk, SDK bridges) has no other owner.
+ */
+export async function resetConsultSessionBeforeAdmission(
+  params: Parameters<typeof rollOverStaleConsultSession>[0] &
+    ConsultSessionResetHooks & { runsAgentTurn: boolean },
+): Promise<void> {
+  if (params.runsAgentTurn) {
+    return;
+  }
+  if (await rollOverStaleConsultSession(params)) {
+    await params.onSessionReset?.();
+  }
+  // Not admitted yet: a caller that left during the reset does not start this consult.
+  params.abortSignal?.throwIfAborted();
+  params.assertSourceCurrent?.();
 }
