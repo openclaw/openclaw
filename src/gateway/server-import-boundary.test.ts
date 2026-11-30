@@ -148,8 +148,15 @@ const result = await listManualSetupInferenceDetection("main");
 console.log(JSON.stringify({ utilityModel: result.utilityModel, setupComplete: result.setupComplete }));
 `,
           ],
-          { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...state.envVars },
-          30_000,
+          {
+            PATH: process.env.PATH,
+            SystemRoot: process.env.SystemRoot,
+            ...state.envVars,
+            // The configured fixture provider needs no bundled catalog discovery.
+            OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+          },
+          // This child transpiles the setup graph from scratch; the probe checks imports, not latency.
+          60_000,
         );
         expect(result.error).toBeUndefined();
         expect(result.status, result.stderr).toBe(0);

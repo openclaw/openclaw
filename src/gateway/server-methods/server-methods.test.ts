@@ -67,6 +67,7 @@ import {
   withAcceptedExecApproval,
   withRequestedExecApproval,
 } from "./exec-approval.test-support.js";
+import { seedOutboundFailureAndRetainedHistory } from "./health-delivery-queue.test-support.js";
 import { logsHandlers } from "./logs.js";
 
 const AGENT_RUN_CACHE_ENTRY_LIMIT = 5_000;
@@ -2176,8 +2177,6 @@ describe("gateway healthHandlers.health cache freshness", () => {
       ingressReads.mock.calls.filter(([, command]) => command.type === "channelIngress.health")
         .length;
     try {
-      const queue = await import("../../infra/delivery-queue-sqlite.kernel.js");
-      const { openOpenClawStateDatabase } = await import("../../state/openclaw-state-db.js");
       const cachedPressure = [
         {
           channelId: "slack",
@@ -2189,20 +2188,7 @@ describe("gateway healthHandlers.health cache freshness", () => {
           oldestReceivedAt: 500,
         },
       ];
-      const entry = {
-        id: "dead-1",
-        enqueuedAt: 1_000,
-        retryCount: 5,
-        retainOnFailure: true as const,
-      };
-      const database = openOpenClawStateDatabase();
-      queue.upsertDeliveryQueueEntryInDatabase({ queueName: "outbound", entry }, database);
-      expect(
-        queue.terminalizePendingDeliveryQueueEntryInDatabase(
-          database,
-          queue.prepareDeliveryQueueTerminalEntry({ queueName: "outbound", id: entry.id, entry }),
-        ),
-      ).toMatchObject({ status: "terminalized" });
+      await seedOutboundFailureAndRetainedHistory();
       const { createChannelIngressQueue } = await import("../../channels/message/ingress-queue.js");
       const { DEFAULT_INGRESS_RETRY_MAX_ATTEMPTS } =
         await import("../../channels/message/ingress-retry-policy.js");
