@@ -16,12 +16,7 @@ import type { SessionOrganizer } from "./session-organizer.ts";
 type SidebarSessionAction = Exclude<
   SessionMenuAction,
   {
-    kind:
-      | "open-pr"
-      | Parameters<typeof runSessionNavigationAction>[0]
-      | "open-in"
-      | "move-session"
-      | "plugin";
+    kind: Parameters<typeof runSessionNavigationAction>[0] | "open-in" | "move-session" | "plugin";
   }
 >;
 
@@ -208,6 +203,15 @@ export async function renameSessionGroupFromMenu(
       organizer.notify();
     });
   });
+}
+
+export function archiveSessionGroupFromMenu(
+  organizer: SessionOrganizer,
+  group: string,
+): Promise<void> {
+  return organizer.runOperation((operations, scope) =>
+    operations.archiveSessionGroupWithUndo(organizer.deps, group, scope),
+  );
 }
 
 export function deleteSessionGroupFromMenu(

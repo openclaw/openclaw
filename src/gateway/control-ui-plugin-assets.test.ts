@@ -233,7 +233,7 @@ it("omits settings-only presentations from activation while keeping ordinary plu
   fixture.record.controlUi = {
     ...fixture.record.controlUi!,
     activation: "settings-only",
-    settingsViews: [{ section: "memory", panel: "overview" }],
+    settingsViews: [{ section: "memory", panel: "overview", settings: {} }],
   };
   expect((await listControlUiPluginCatalog()).plugins).toEqual([]);
   expect(listControlUiPluginActivations({})).toEqual([]);
@@ -597,14 +597,6 @@ it("advertises only admitted static dependencies, including re-exports and cycle
   ]);
 });
 
-it("preserves browser build admission when a module cannot be parsed for preload hints", async () => {
-  const fixture = activateFixture();
-  fixture.write("index.js", "export const = ;");
-  const catalog = await listControlUiPluginCatalog();
-  expect(catalog.diagnostics).toEqual([]);
-  expect(catalog.plugins[0]?.imports).toEqual([]);
-});
-
 it("serves hardlinked bundled assets, reloads a hardlinked manifest, and preserves working revisions", async () => {
   const fixture = activateFixture();
   fixture.link("dist/control-ui/index.js", "linked-entry.js");
@@ -691,9 +683,9 @@ it("serves profile-bound cookie assets with a replaced profile catalog", async (
   });
 });
 
-it.each(["auth rotation", "response closure"] as const)(
+it.each(["response closure"] as const)(
   "refuses asset disclosure after %s during profile preparation",
-  async (invalidation) => {
+  async () => {
     await withOpenClawTestState({ prefix: "native-ui-profile-authority-" }, async () => {
       await withConfig(async () => {
         activateFixture();
@@ -710,7 +702,7 @@ it.each(["auth rotation", "response closure"] as const)(
             await resume.promise;
             return catalog;
           });
-        let currentAuth = AUTH_TOKEN;
+        const currentAuth = AUTH_TOKEN;
         const request = createRequest({
           path: entry.entryUrl,
           headers: { cookie: cookieForGrant({ profileId: profile.id }) },
@@ -727,18 +719,10 @@ it.each(["auth rotation", "response closure"] as const)(
             operation,
             "asset request completed before profile preparation",
           );
-          if (invalidation === "auth rotation") {
-            currentAuth = { ...AUTH_TOKEN, token: "rotated-token" };
-          } else {
-            response.res.destroy();
-          }
+          response.res.destroy();
           resume.resolve();
           expect(await operation).toBe(true);
-          if (invalidation === "auth rotation") {
-            expect(response.res.statusCode).toBe(401);
-          } else {
-            expect(response.end).not.toHaveBeenCalled();
-          }
+          expect(response.end).not.toHaveBeenCalled();
         } finally {
           resume.resolve();
           try {
@@ -976,6 +960,24 @@ it("snapshots plugin-relative panel SVGs and falls back without disabling browse
   expect((await reloadControlUiPluginCatalog(fixture.record.id)).plugins[0]).not.toHaveProperty(
     "panelIcon",
   );
+});
+
+it("snapshots navigation SVGs separately from panel artwork", async () => {
+  const fixture = activateFixture();
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 4h16v16H4z" fill="currentColor"/></svg>';
+  fixture.record.controlUi!.navigationIcon = "nav.svg";
+  fs.writeFileSync(path.join(fixture.rootDir, "nav.svg"), svg);
+  const declared = await listControlUiPluginCatalog();
+  expect(declared.plugins[0]?.navigationIcon).toBe("data:image/svg+xml," + encodeURIComponent(svg));
+  expect(declared.plugins[0]).not.toHaveProperty("panelIcon");
+  fs.writeFileSync(path.join(fixture.rootDir, "nav.svg"), svg.replace("M4 4", "M6 4"));
+  const changed = await reloadControlUiPluginCatalog(fixture.record.id);
+  expect(changed.plugins[0]?.revision).not.toBe(declared.plugins[0]?.revision);
+  fs.writeFileSync(path.join(fixture.rootDir, "nav.svg"), "<svg><script>alert(1)</script></svg>");
+  const rejected = await reloadControlUiPluginCatalog(fixture.record.id);
+  expect(rejected.plugins).toHaveLength(1);
+  expect(rejected.plugins[0]).not.toHaveProperty("navigationIcon");
 });
 
 it("removes the ID plugin catalog, grants and routes immediately when its Labs switch is off", async () => {

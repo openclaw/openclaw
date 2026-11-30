@@ -7,6 +7,7 @@ import {
   sessionPlacementActionReason,
   sessionPlacementRetry,
 } from "../../components/session-placement-action.ts";
+import { isCloudWorkerPlacementState } from "../../components/session-row-badge-presentation.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-session-runtime.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";
@@ -19,6 +20,13 @@ registerSessionOrganizationSharedEnglish();
 registerNewSessionRuntimeEnglish();
 
 registerSessionPlacementEnglish();
+
+export function showsChatMachineMenu(session: GatewaySessionRow | undefined) {
+  return (
+    isCloudWorkerPlacementState(session?.placement?.state ?? "local") ||
+    repositorySessionNeedsWorker(session)
+  );
+}
 
 type ChatPanePlacementComposerState =
   | { kind: "ready" }
@@ -151,10 +159,7 @@ export function resolvePlacementComposer(params: {
       placement?.state === "active" || placement?.state === "provisioning"
         ? placement.workerRuntimeInstall
         : undefined,
-    runError:
-      failureReason && !controls.restarting
-        ? { summary: t("chat.cloudWorkerFailed", { error: failureReason }) }
-        : null,
+    runError: failureReason && !controls.restarting ? { summary: failureReason } : null,
     failedUnavailableMessage: t("sessionsView.failedSessionUnavailable"),
   };
   if (params.startupPending || !params.row || canRecoverOnSend) {

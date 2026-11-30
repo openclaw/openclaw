@@ -1,3 +1,5 @@
+import { SUBAGENT_ENDED_REASON_ERROR } from "../agents/subagents/registry/subagent-lifecycle-events.js";
+import { completeSubagentRunWithRecovery } from "../agents/subagents/registry/subagent-registry.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { formatErrorMessageWithCode, readErrorName } from "../infra/errors.js";
@@ -6,10 +8,11 @@ import {
   truncateSessionRunError,
 } from "../sessions/session-run-error-format.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
+import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 
 /** A recorded wait with no surviving source ends through its exact lifecycle owner. */
-export async function recordRestartYieldFailure(params: {
+export async function recordUnreachableYieldFailure(params: {
   sessionKey: string;
   agentId: string;
   entry: InternalSessionEntry;
@@ -21,7 +24,7 @@ export async function recordRestartYieldFailure(params: {
     return;
   }
   const error =
-    "The Gateway restarted, but the child completion this run was waiting for can no longer arrive. Inspect the saved child work, then send a new message to continue.";
+    "This turn yielded, but no registered continuation can resume it. The run has ended. Inspect its saved work, then send a message to continue.";
   await persistGatewaySessionLifecycleEvent({
     sessionKey: params.sessionKey,
     agentId: params.agentId,
@@ -39,6 +42,20 @@ export async function recordRestartYieldFailure(params: {
       data: { phase: "error", error, errorNotice: error },
     },
   });
+  signal.throwIfAborted();
+  await completeSubagentRunWithRecovery(
+    {
+      runId,
+      endedAt: entry.endedAt,
+      outcome: { status: "error", error },
+      reason: SUBAGENT_ENDED_REASON_ERROR,
+      settleYielded: true,
+      // The exact session lifecycle above already owns the visible failure.
+      suppressSessionEffects: true,
+      triggerCleanup: true,
+    },
+    "yield-source-unavailable",
+  );
 }
 
 /** Admission can fail before a reply owner exists to record its terminal outcome. */
@@ -70,6 +87,10 @@ export async function recordRestartResumeFailure(params: {
     ),
   );
   try {
+    const reason =
+      error instanceof OperatorRefusalError
+        ? operatorRefusalText(error.refusal, "resume this run after the Gateway restarted")
+        : `The Gateway restarted, but this run could not resume. ${diagnostic} Resolve this error, then send a new message to continue.`;
     await recordGatewaySessionRunFailure({
       target: {
         ...target,
@@ -81,9 +102,7 @@ export async function recordRestartResumeFailure(params: {
       },
       runId: `restart-resume:${runId ?? `${entry.sessionId}:${entry.updatedAt}`}`,
       error: diagnostic,
-      notice:
-        `The Gateway restarted, but this run could not resume. ${diagnostic} ` +
-        "Resolve this error, then send a new message to continue.",
+      notice: `Before retrying, check whether earlier actions took effect or any workers are still running. ${reason}`,
       assertCommitAllowed: () => signal.throwIfAborted(),
     });
   } catch (noticeError) {

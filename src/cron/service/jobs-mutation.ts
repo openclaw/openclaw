@@ -105,6 +105,17 @@ export function finalizeUpdatedJob(params: {
   const schedulingInputsChanged =
     params.schedulingInputsRequested && !cronSchedulingInputsEqual(job, nextJob);
 
+  // The occurrence is still due. Let admission check the edited window and own
+  // its next backoff, without resetting the waiting episode or the schedule.
+  const deferred = nextJob.state.admissionDeferred;
+  if (
+    deferred &&
+    nextJob.schedule.kind === "at" &&
+    !isDeepStrictEqual(job.activeHours, nextJob.activeHours)
+  ) {
+    deferred.retryAtMs = now;
+  }
+
   if (params.scheduleChanged && nextJob.schedule.kind === "cron" && !isJobEnabled(nextJob)) {
     computeJobNextRunAtMs({ ...nextJob, enabled: true }, now);
   }
@@ -139,6 +150,13 @@ export function finalizeUpdatedJob(params: {
         Object.assign(nextJob.state, { runningAtMs: undefined, runningReceiptId: undefined });
         delete nextJob.state.runningScheduleChangeId;
       }
+    }
+    if (
+      !isDeepStrictEqual(job.schedule, nextJob.schedule) ||
+      nextJob.state.nextRunAtMs !== undefined ||
+      (isJobEnabled(nextJob) && nextJob.schedule.kind === "on-exit")
+    ) {
+      delete nextJob.state.oneShotEnded;
     }
   } else if (isJobEnabled(nextJob) && !hasScheduledNextRunAtMs(nextJob.state.nextRunAtMs)) {
     nextJob.state.nextRunAtMs = computeJobNextRunAtMs(nextJob, now);
