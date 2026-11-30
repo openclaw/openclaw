@@ -49,7 +49,7 @@ Keep Talk, Send, Stop, unread dots, and failure labels in their existing accent 
 
 ## Liquid Glass rules
 
-Use `openClawGlassButton` for primary actions and navigation-adjacent controls. Use the prominent style for one primary action per region. Wrap nearby controls in `OpenClawGlassControlGroup`. In the chat header, the sidebar button and Chat actions use matching circles of interactive glass. On other screens, the sidebar button keeps its hit target without a background.
+Use `openClawGlassButton` for primary actions and navigation-adjacent controls. Use the prominent style for one primary action per region. Wrap nearby controls in `OpenClawGlassControlGroup`. The sidebar button is a circle of interactive glass on every screen that shows it, matching the Chat actions and the other bar buttons.
 
 Do not place Liquid Glass behind reading content, forms, metrics, or every card in a scroll view. Excess glass weakens hierarchy, increases rendering cost, and competes with the sidebar and navigation chrome.
 
