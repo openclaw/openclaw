@@ -62,7 +62,7 @@ export function normalizeHeartbeatRepairSource(snapshot: ConfigFileSnapshot) {
 }
 
 /** Admission may inspect Doctor's result, but cannot receive its writable repair plan. */
-export async function projectHeartbeatConfigForUpdateAdmission(
+export async function projectLegacyConfigForUpdateAdmission(
   snapshot: ConfigFileSnapshot,
   env: NodeJS.ProcessEnv,
   pluginContracts: boolean,

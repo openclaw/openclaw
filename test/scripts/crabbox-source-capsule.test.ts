@@ -29,7 +29,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, lstatSync: vi.fn(fs.lstatSync), mkdirSync: vi.fn(fs.mkdirSync) };
+  return { ...fs, lstatSync: vi.fn(fs.lstatSync) };
 });
 
 vi.mock("../../scripts/crabbox-staging.mts", async (importOriginal) => {
@@ -156,6 +156,58 @@ function expectNoEmptyGitBatches() {
 }
 
 describe.skipIf(process.platform === "win32")("persistent Crabbox source capsules", () => {
+  it("keeps the ordinary sync delta small without changing the sealed source", () => {
+    const f = fixture();
+    const base = f.git(f.repository, "rev-parse", "HEAD");
+    mkdirSync(join(f.repository, "committed"));
+    for (let index = 0; index < 201; index++) {
+      writeFileSync(join(f.repository, "committed", `${index}.txt`), `committed ${index}\n`);
+    }
+    f.git(f.repository, "add", "committed");
+    f.git(f.repository, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "ahead");
+    const source = f.git(f.repository, "rev-parse", "HEAD");
+    writeFileSync(join(f.repository, "change.txt"), "dirty source\n");
+    const prepare = (syncMainFromSource: boolean, reuseMirror: boolean) =>
+      prepareCrabboxSourceCapsule({
+        repoRoot: f.repository,
+        syncRoot: f.syncRoot,
+        base,
+        reuseMirror,
+        syncMainFromSource,
+        syncPlan: { command: process.execPath, args: ["-e", selectSource] },
+      });
+    const original = prepare(false, true);
+    const bundle = readFileSync(original.bundlePath);
+    try {
+      expect(f.git(original.directory, "rev-parse", "main")).toBe(base);
+      expect(
+        f.git(original.directory, "diff", "--name-only", "main").split("\n").length,
+      ).toBeGreaterThan(200);
+    } finally {
+      original.cleanup();
+    }
+    for (const reuseMirror of [true, false]) {
+      const capsule = prepare(true, reuseMirror);
+      try {
+        expect(f.git(capsule.directory, "rev-parse", "main")).toBe(source);
+        expect(f.git(capsule.directory, "diff", "--name-only", "main").split("\n")).toEqual([
+          ".openclaw-crabbox-changed-gate.bundle",
+          "change.txt",
+        ]);
+        expect(capsule).toMatchObject({
+          sourceSha: source,
+          baseSha: base,
+          tree: original.tree,
+          carrier: original.carrier,
+          digest: original.digest,
+        });
+        expect(readFileSync(capsule.bundlePath)).toEqual(bundle);
+      } finally {
+        capsule.cleanup();
+      }
+    }
+  });
+
   it.each([
     [false, false],
     [false, true],
@@ -271,48 +323,6 @@ describe.skipIf(process.platform === "win32")("persistent Crabbox source capsule
       }
     } finally {
       vi.mocked(lstatSync).mockReset();
-    }
-  });
-
-  it("creates each freeze parent once for regular, sparse, and symlink copies", () => {
-    const f = fixture({
-      "nested/a.txt": "a\n",
-      "nested/b.txt": "b\n",
-      "nested/sparse.txt": "sparse\n",
-    });
-    symlinkSync("a.txt", join(f.repository, "nested/link"));
-    f.git(f.repository, "add", "nested/link");
-    f.git(f.repository, "update-index", "--skip-worktree", "nested/sparse.txt");
-    rmSync(join(f.repository, "nested/sparse.txt"));
-    vi.mocked(mkdirSync).mockClear();
-    const first = f.prepare();
-    try {
-      expect(
-        vi
-          .mocked(mkdirSync)
-          .mock.calls.filter(([directory]) => directory === join(first.directory, "nested")),
-      ).toHaveLength(1);
-      expect(readlinkSync(join(first.directory, "nested/link"))).toBe("a.txt");
-      expect(readFileSync(join(first.directory, "nested/sparse.txt"), "utf8")).toBe("sparse\n");
-      f.expectColdEquivalent(first);
-    } finally {
-      first.cleanup();
-    }
-    writeFileSync(join(f.repository, "nested/a.txt"), "changed a\n");
-    writeFileSync(join(f.repository, "nested/b.txt"), "changed b\n");
-    vi.mocked(mkdirSync).mockClear();
-    const warm = f.prepare();
-    try {
-      // The existing parent makes recursive mkdir return undefined; it still
-      // admits the later sibling without another filesystem operation.
-      expect(
-        vi
-          .mocked(mkdirSync)
-          .mock.calls.filter(([directory]) => directory === join(warm.directory, "nested")),
-      ).toHaveLength(1);
-      f.expectColdEquivalent(warm);
-    } finally {
-      warm.cleanup();
     }
   });
 

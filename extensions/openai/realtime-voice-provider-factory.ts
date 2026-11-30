@@ -27,6 +27,7 @@ import {
   OPENAI_QUICKSILVER_CAPABILITIES,
   isOpenAIGptLiveModel,
   isOpenAIGptLiveSubscriptionModel,
+  requiresOpenAIGptLiveSubscriptionAuth,
   resolveOpenAIQuicksilverVoiceCapabilities,
 } from "./realtime-quicksilver.js";
 import { OpenAIRealtimeBridge } from "./realtime-voice-bridge.js";
@@ -49,7 +50,6 @@ import {
   normalizeProviderConfig,
   requireOpenAIRealtimePlatformAuth,
   resolveOpenAIRealtimePlatformAuth,
-  resolveOpenAIBrowserAuthOrder,
   resolveOpenAIQuicksilverBridgeAuth,
   type OpenAIRealtimeVoiceProviderConfig,
 } from "./realtime-voice-session-policy.js";
@@ -146,7 +146,8 @@ export function buildOpenAIRealtimeVoiceProvider(
     }
     return {
       authParams: { configuredApiKey: config.apiKey, cfg, agentId },
-      authOrder: resolveOpenAIBrowserAuthOrder(model),
+      model,
+      allowsPlatform: !requiresOpenAIGptLiveSubscriptionAuth(model),
       allowsSubscription: hasBroker && (!isGptLive || isOpenAIGptLiveSubscriptionModel(model)),
     };
   };
@@ -164,6 +165,9 @@ export function buildOpenAIRealtimeVoiceProvider(
     resolveConfigAsync: (params) => resolveOpenAIRealtimeVoiceConfigAsync(params, context),
     isConfigured: ({ cfg, providerConfig, agentId }) => {
       const config = normalizeProviderConfig(providerConfig);
+      if (requiresOpenAIGptLiveSubscriptionAuth(config.model)) {
+        return false;
+      }
       if (config.azureEndpoint || config.azureDeployment) {
         return hasOpenAIRealtimeApiKeyInput(config.apiKey);
       }
@@ -178,6 +182,9 @@ export function buildOpenAIRealtimeVoiceProvider(
     },
     isConfiguredAsync: async ({ cfg, providerConfig, agentId }) => {
       const config = normalizeProviderConfig(providerConfig);
+      if (requiresOpenAIGptLiveSubscriptionAuth(config.model)) {
+        return false;
+      }
       if (config.azureEndpoint || config.azureDeployment) {
         return hasOpenAIRealtimeApiKeyInput(config.apiKey);
       }
@@ -224,6 +231,11 @@ export function buildOpenAIRealtimeVoiceProvider(
                 resolveOpenAIQuicksilverBridgeAuth({ ...authParams, model }, context),
             },
             context,
+          );
+        }
+        if (requiresOpenAIGptLiveSubscriptionAuth(model)) {
+          throw new Error(
+            "gpt-live-1.1-codex requires the ChatGPT voice route in Talk or a Gateway relay",
           );
         }
         return new OpenAIQuicksilverVoiceBridge(
@@ -401,10 +413,7 @@ export function buildOpenAIRealtimeVoiceProvider(
       }
       const auth = await resolveOpenAIRealtimePlatformAuth(authParams, context);
       if (!auth) {
-        if (
-          resolveOpenAIBrowserAuthOrder(model).at(1) !== "chatgpt-sign-in" ||
-          (await hasOpenAIRealtimePlatformAuthInputAsync(authParams, context))
-        ) {
+        if (await hasOpenAIRealtimePlatformAuthInputAsync(authParams, context)) {
           throw new Error(OPENAI_REALTIME_PLATFORM_AUTH_REQUIRED);
         }
         const subscriptionAuth = await resolveOpenAIChatGptSubscriptionAuth(
@@ -471,7 +480,8 @@ export function buildOpenAIRealtimeVoiceProvider(
     const prepared = prepareBrowserSessionAuth({ cfg, providerConfig, agentId });
     return (
       prepared &&
-      ((await hasOpenAIRealtimePlatformAuthInputAsync(prepared.authParams, context)) ||
+      ((prepared.allowsPlatform &&
+        (await hasOpenAIRealtimePlatformAuthInputAsync(prepared.authParams, context))) ||
         (prepared.allowsSubscription &&
           (await hasOpenAIChatGptSubscriptionAuthInputAsync({ cfg, agentId }, context))))
     );
@@ -488,7 +498,8 @@ export function buildOpenAIRealtimeVoiceProvider(
       const prepared = prepareBrowserSessionAuth({ cfg, providerConfig, agentId });
       return (
         prepared &&
-        (hasOpenAIRealtimePlatformAuthInput(prepared.authParams, context) ||
+        ((prepared.allowsPlatform &&
+          hasOpenAIRealtimePlatformAuthInput(prepared.authParams, context)) ||
           (prepared.allowsSubscription &&
             hasOpenAIChatGptSubscriptionAuthInput({ cfg, agentId }, context)))
       );
@@ -499,9 +510,15 @@ export function buildOpenAIRealtimeVoiceProvider(
       if (!prepared) {
         return undefined;
       }
-      for (const route of prepared.authOrder) {
+      const routes = isOpenAIGptLiveSubscriptionModel(prepared.model)
+        ? (["chatgpt-sign-in", "api-key"] as const)
+        : (["api-key", "chatgpt-sign-in"] as const);
+      for (const route of routes) {
         if (route === "api-key") {
-          if (await hasOpenAIRealtimePlatformAuthInputAsync(prepared.authParams, context)) {
+          if (
+            prepared.allowsPlatform &&
+            (await hasOpenAIRealtimePlatformAuthInputAsync(prepared.authParams, context))
+          ) {
             return route;
           }
         } else if (prepared.allowsSubscription) {
@@ -598,10 +615,11 @@ export function buildOpenAIRealtimeVoiceProvider(
         return false;
       }
       return (
-        hasOpenAIRealtimePlatformAuthInput(
-          { configuredApiKey: config.apiKey, cfg, agentId },
-          context,
-        ) ||
+        (!requiresOpenAIGptLiveSubscriptionAuth(config.model) &&
+          hasOpenAIRealtimePlatformAuthInput(
+            { configuredApiKey: config.apiKey, cfg, agentId },
+            context,
+          )) ||
         (isOpenAIGptLiveSubscriptionModel(config.model) &&
           hasOpenAIChatGptSubscriptionAuthInput({ cfg, agentId }, context))
       );
@@ -615,10 +633,11 @@ export function buildOpenAIRealtimeVoiceProvider(
         return false;
       }
       return (
-        (await hasOpenAIRealtimePlatformAuthInputAsync(
-          { configuredApiKey: config.apiKey, cfg, agentId },
-          context,
-        )) ||
+        (!requiresOpenAIGptLiveSubscriptionAuth(config.model) &&
+          (await hasOpenAIRealtimePlatformAuthInputAsync(
+            { configuredApiKey: config.apiKey, cfg, agentId },
+            context,
+          ))) ||
         (isOpenAIGptLiveSubscriptionModel(config.model) &&
           (await hasOpenAIChatGptSubscriptionAuthInputAsync({ cfg, agentId }, context)))
       );

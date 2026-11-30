@@ -269,7 +269,15 @@ secret prompts, and other privileged question workflows retain their existing
 ## Named operator roles
 
 Team Gateways enable named-role enforcement by setting `gateway.roles.default`.
-This binds authenticated durable profiles to named operator roles.
+This binds authenticated durable profiles to named operator roles, including the
+administrator who sets it: a profile without an assignment gets the default too.
+Before turning on a default, assign yourself a role that includes `operator.admin`.
+The Gateway refuses a role change (a config write to `gateway.roles` or `users.setRole`)
+that would leave the profile making it without `operator.admin`, and the Control UI
+Roles page asks who stays an administrator before it sets a default. The gateway owner
+and shared-token connections are never under roles, so `openclaw config unset
+gateway.roles.default` on the Gateway host always turns enforcement back off.
+When a role change widens someone's access, their open connections reconnect to pick it up.
 Each role controls access to other people's sessions,
 agents available for session creation and agent runs, a maximum set of operator
 scopes, and whether newly created sessions require sandboxing. It can also require
@@ -301,6 +309,11 @@ an access policy supplied by a plugin.
 }
 ```
 
+Administrators can also manage roles in the Control UI under **Settings → Team →
+Roles**: create, duplicate, edit and delete definitions, choose the default
+role, and assign people. Edits use `config.patch` against the loaded
+configuration, so a concurrent change is reported instead of overwritten.
+
 Use the administrator-scoped `users.setRole` Gateway method with
 `{ profileId, role }` to assign a configured role while named-role enforcement is
 enabled. Set `role: null` to clear an assignment, even when enforcement is disabled. Assignment changes immediately invalidate and close that profile's
@@ -312,8 +325,8 @@ connection closes.
 When the full `gateway` tool is available in chat, use `users.getRole` with an exact email alias or profile ID to inspect the assigned role, effective role, and source. An administrator can then use `users.setRole` with that profile ID and a configured role name, or an explicit `null` to clear the assignment and return to the mapped or default role. These actions use the requesting operator on the current Gateway, not a remote URL or token. A maintenance-only tool profile does not expose them.
 
 The Control UI distinguishes a role ceiling from limited browser pairing. When
-the authenticated role does not allow administrator access, its limited-access
-notice explains that device approval cannot grant it and does not offer
+the authenticated role does not allow administrator access, **Settings > Profile > Your access**
+explains that device approval cannot grant it and does not offer
 **Request admin**. Ask a Gateway administrator to change the role if more access
 is needed, then reconnect. A role that permits administrator access can still
 request an upgrade for a pairing-limited browser; approval and RPC authorization
@@ -341,8 +354,8 @@ the catalog governs only current OpenClaw ID members through their canonical lin
 profile, including that same person's ordinary trusted-proxy, HTTP, channel, and
 background access. A stored identity link alone is not membership. Other people keep
 the same authentication, scopes, attribution, and session access as a Gateway without
-`roles`; named `users.setRole` assignments for them require a default, while clearing
-an assignment remains allowed.
+`roles`. `users.setRole` can still save a named assignment for them; it takes effect
+only once a default turns enforcement on, which lets administrators be chosen first.
 An enforced person with no resolvable role, or a role that grants no scopes, cannot
 connect. An otherwise permitted connection with an empty device or header scope
 ceiling may still connect for health and scope-upgrade recovery. The Control UI
@@ -653,9 +666,8 @@ sign-in transport.
 OpenClaw ID identifies the member's linked Gateway profile. That profile's effective
 role is the single authority across OpenClaw ID, trusted proxy, Tailscale, and other
 identified sign-in routes. Invite approval assigns the invite's role to the profile.
-An owner or an `operator.admin` administrator can change it with `users.setRole`.
-**Access → Change role** uses an owner-signed membership change to request the same
-profile assignment. The membership role is a display label: Discovery and Access
+An owner or an `operator.admin` administrator can change it with `users.setRole`,
+including from **Settings → Team → Roles**. The membership role is a display label: Discovery and Access
 publish the current profile role, not a separate permission ceiling.
 
 On upgrade, the Gateway imports each existing member's membership role into an
@@ -670,19 +682,21 @@ An individual request already admitted may finish. Automations and other fresh
 starts recheck their saved source before running. Owner-device authority is unchanged.
 
 Enabling OpenClaw ID, or starting a Gateway with it enabled, installs missing
-`operator`, `viewer`, and `guest` presets. Existing definitions, defaults, and assignments
+`admin`, `operator`, `viewer`, and `guest` presets. Existing definitions, defaults, and assignments
 are preserved. Installing presets rewrites the config file as JSON through the
 standard config writer and removes JSON5 comments. Startup installs them before
 publishing runtime policy, even with `gateway.reload.mode: "off"`. A saved
 activation that cannot apply at runtime is reported in OpenClaw ID service status
 with a request to restart the Gateway.
 
-The operator preset grants read, write, approvals, questions, and
+The admin preset grants `operator.admin` with all agents and writable shared sessions;
+it is assigned to nobody until an administrator chooses who gets it. The operator preset grants read, write, approvals, questions, and
 talk scopes with all agents and writable shared sessions. The viewer preset
 allows all agents and viewable shared sessions but grants only
 `operator.sessions.read`: conversation browsing, not logs, `users.list`, or general
-Gateway diagnostics. The guest preset grants `operator.sessions.write`, all agents,
-viewable shared sessions, and `sandbox: "required"`. Operator remains the default
+Gateway diagnostics. The guest preset grants `operator.sessions.read` and `operator.sessions.write`,
+all agents, `sandbox: "required"`, and other people's sessions only when invited,
+up to Send (`maxInvitedAccess: "send"`). Operator remains the default
 invite role. These are editable definitions; custom member roles may
 include `operator.admin` and pairing scopes with no built-in ceiling.
 
@@ -840,10 +854,16 @@ not establish which model a native runtime actually uses. Isolated prompt-only
 completions keep their separate exact-route contract and bind the selected model
 through completion and cleanup.
 
-Bounded automatic metadata, operator-configured
-inbound media preprocessing, and host-owned execution approval keep their
-existing service authority. Omitting `modelPolicy` preserves the role's existing
-model access, and shared-secret System access is unchanged.
+Progress narration uses the turn's role: execution skips utility models the role
+refuses, and a role that refuses every utility model gets no narration. Session
+observer digests use the session owner's role, resolved once when a run's
+observation starts. An owner role that refuses every utility model or excludes
+the agent turns observation off for that run. A session whose owner profile was
+deleted, or that has no assigned human owner or authenticated profile creator, is
+observed on Gateway service authority. Automatically generated session and thread
+titles, operator-configured inbound media preprocessing, and host-owned execution
+approval keep their existing service authority. Omitting `modelPolicy` preserves
+the role's existing model access, and shared-secret System access is unchanged.
 
 Activity recaps use the owning agent's utility route under the session's assigned
 human owner's model policy, or its authenticated profile creator's policy when
@@ -1178,6 +1198,20 @@ independent of the connecting client's `client.id` or `client.mode`. Client
 identity can still affect connection and device-auth policy, but it neither
 grants nor removes session mutation authority.
 
+At the Gateway boundary, native app UI connections can receive the same
+capability-supported presentation commands and display-safe plugin guidance as
+browser Control UI connections. Agent UI commands target only the requesting
+connection, never another person’s tab or device. Native dashboard command
+recipients must also advertise UI-command support; an operator connection alone
+does not prove that the app renders dashboards. Native node connections remain
+separate and do not gain operator authority.
+
+Native mobile shells retain their chat-first presentation policy and do not
+advertise agent-driven UI commands. This is separate from operator permissions:
+OS device access, browser-origin authentication, and host-owned navigation remain
+platform-specific. Native and CLI avatar responses also retain their inline-image
+contract instead of requiring browser-authenticated image requests.
+
 `audit.run.inspect` intentionally uses `operator.read`. Every client with that
 scope in a Gateway operator domain may receive the retained execution-identity
 context, including bounded pseudonymized references and secret-redacted display
@@ -1193,7 +1227,7 @@ that asks for a broader role or broader scopes creates a new pending upgrade
 request.
 
 A connected limited Control UI with broad read access can file that same pending request through
-**Inbox > System > Limited access > Request admin** without attempting a broader
+**Settings > Profile > Your access > Request admin** without attempting a broader
 reconnect. The request is bound to the signed device identity on the live connection. Approval still
 comes from `device.pair.approve` and therefore requires `operator.pairing` plus
 authority for every requested scope. After approval rotates the operator token,

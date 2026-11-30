@@ -5,9 +5,9 @@ import type {
   MigrationsMemoryApplyResult,
 } from "../../../../packages/gateway-protocol/src/schema/migrations.js";
 import { hasOperatorAdminAccess } from "../../app/operator-access.ts";
+import { Checkbox } from "../../components/solid/checkbox.tsx";
 import "../../components/agent-select-registration.ts";
 import "../../components/modal-dialog.tsx";
-import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { DialogHeader } from "../../components/solid/dialog-header.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -26,6 +26,7 @@ import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
+import { ImportFileLabel } from "./import-file-label.tsx";
 import "../../styles/memory-import.css";
 import type { MemoryImportViewProps } from "./view-types.ts";
 
@@ -134,7 +135,7 @@ function Collection(props: {
                 <span class="memory-import__file-icon" aria-hidden="true">
                   <Icon name="fileText" />
                 </span>
-                <code title={item().source ?? artifactLabel(item())}>{artifactLabel(item())}</code>
+                <ImportFileLabel path={artifactLabel(item())} source={item().source} />
                 <span
                   class={[
                     "memory-import__file-status",
@@ -440,7 +441,12 @@ function IntroSection(props: { view: MemoryImportViewProps }) {
         />
       }
     >
-      <Show when={props.view.agents.length > 1}>
+      <Show
+        when={
+          props.view.agents.length > 1 ||
+          (props.view.agents.length === 1 && !props.view.selectedAgentId)
+        }
+      >
         <SettingsRow
           title={t("memoryImport.agent")}
           control={
@@ -453,6 +459,7 @@ function IntroSection(props: { view: MemoryImportViewProps }) {
                 agent,
               }))}
               prop:value={props.view.selectedAgentId ?? ""}
+              prop:placeholder={t("memoryImport.chooseAgent")}
               prop:accessibleLabel={t("memoryImport.agent")}
               prop:disabled={busy()}
               prop:onSelect={props.view.onSelectAgent}
@@ -665,7 +672,9 @@ export function MemoryImport(props: MemoryImportViewProps) {
       <div class="memory-import" data-test-id="memory-import-page">
         <SettingsPage>
           <IntroSection view={props} />
-          <BackfillSection view={props} />
+          <Show when={props.selectedAgentId}>
+            <BackfillSection view={props} />
+          </Show>
           <Show when={props.error}>
             <InlineAlert tone="danger" role="alert">
               <div>{t("memoryImport.loadFailed")}</div>

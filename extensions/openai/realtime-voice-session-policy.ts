@@ -40,14 +40,15 @@ import {
 import {
   OPENAI_GPT_LIVE_AUTH_REQUIRED,
   OPENAI_GPT_LIVE_AUTHORED_PLATFORM_AUTH_UNAVAILABLE,
+  OPENAI_GPT_LIVE_CHATGPT_AUTH_REQUIRED,
   OPENAI_GPT_LIVE_PUBLIC_AUTH_REQUIRED,
   OPENAI_GPT_LIVE_PUBLIC_AUTHORED_PLATFORM_AUTH_UNAVAILABLE,
 } from "./realtime-quicksilver-redaction.js";
 import {
   OPENAI_GPT_LIVE_MODELS,
   OPENAI_GPT_LIVE_MODEL_PREFIX,
-  isOpenAIGptLiveModel,
   isOpenAIGptLiveSubscriptionModel,
+  requiresOpenAIGptLiveSubscriptionAuth,
   resolveOpenAIQuicksilverVoiceCapabilities,
 } from "./realtime-quicksilver.js";
 
@@ -482,23 +483,13 @@ export async function requireOpenAIRealtimePlatformAuth(
   throw new Error(OPENAI_REALTIME_PLATFORM_AUTH_REQUIRED);
 }
 
-export function resolveOpenAIBrowserAuthOrder(model: string) {
-  if (isOpenAIGptLiveSubscriptionModel(model)) {
-    return ["chatgpt-sign-in", "api-key"] as const;
-  }
-  if (isOpenAIGptLiveModel(model)) {
-    return ["api-key"] as const;
-  }
-  return ["api-key", "chatgpt-sign-in"] as const;
-}
-
 export async function resolveOpenAIQuicksilverBridgeAuth(
   params: Parameters<typeof resolveOpenAIRealtimePlatformAuth>[0] & {
     model: string;
   },
   runtime: OpenAIRealtimeHost,
 ) {
-  if (resolveOpenAIBrowserAuthOrder(params.model)[0] === "chatgpt-sign-in") {
+  if (isOpenAIGptLiveSubscriptionModel(params.model)) {
     const { resolveAgentDir } = runtime;
     const subscriptionAuth = await resolveOpenAIChatGptSubscriptionAuth(
       {
@@ -511,6 +502,9 @@ export async function resolveOpenAIQuicksilverBridgeAuth(
     if (subscriptionAuth) {
       return subscriptionAuth;
     }
+  }
+  if (requiresOpenAIGptLiveSubscriptionAuth(params.model)) {
+    throw new Error(OPENAI_GPT_LIVE_CHATGPT_AUTH_REQUIRED);
   }
   const platformAuth = await resolveOpenAIRealtimePlatformAuth(params, runtime);
   if (platformAuth) {

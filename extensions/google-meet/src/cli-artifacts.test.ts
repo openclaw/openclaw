@@ -75,6 +75,21 @@ it("prints calendar event previews", async () => {
   cli.expectText(output(), "meet events: 1", "* Project sync", MEET_URL);
 });
 
+function calendarListUrl(timeMin: Date, timeMax: Date, pageToken?: string) {
+  const query = new URLSearchParams({
+    maxResults: "50",
+    orderBy: "startTime",
+    showDeleted: "false",
+    singleEvents: "true",
+    timeMin: timeMin.toISOString(),
+    timeMax: timeMax.toISOString(),
+  });
+  if (pageToken) {
+    query.set("pageToken", pageToken);
+  }
+  return `https://www.googleapis.com/calendar/v3/calendars/primary/events?${query}`;
+}
+
 it("selects the first current Meet when another event ends at the same instant", async () => {
   const noon = new Date(2026, 10, 25, 12);
   const at = (minutes: number) => ({
@@ -88,19 +103,8 @@ it("selects the first current Meet when another event ends at the same instant",
   const starting = { start: at(0), end: at(30), hangoutLink: MEET_URL };
   const tied = { ...starting, hangoutLink: "https://meet.google.com/ccc-cccc-ccc" };
   const events = [ending, starting, tied];
-  const listUrl = (timeMin: Date, timeMax: Date) => {
-    const query = new URLSearchParams({
-      maxResults: "50",
-      orderBy: "startTime",
-      showDeleted: "false",
-      singleEvents: "true",
-      timeMin: timeMin.toISOString(),
-      timeMax: timeMax.toISOString(),
-    });
-    return `https://www.googleapis.com/calendar/v3/calendars/primary/events?${query}`;
-  };
-  const todayUrl = listUrl(new Date(2026, 10, 25), new Date(2026, 10, 26));
-  const defaultUrl = listUrl(noon, new Date(2026, 11, 2, 12));
+  const todayUrl = calendarListUrl(new Date(2026, 10, 25), new Date(2026, 10, 26));
+  const defaultUrl = calendarListUrl(noon, new Date(2026, 11, 2, 12));
   const fetchMock = cli.stubJsonRoutes({
     [todayUrl]: { items: events },
     [defaultUrl]: { items: [starting, tied] },
@@ -125,6 +129,111 @@ it("selects the first current Meet when another event ends at the same instant",
     vi.useRealTimers();
   }
 });
+
+it.each([
+  // Local day has begun in Kiritimati and is still in progress in Los Angeles.
+  ["Pacific/Kiritimati", "2024-02-28T10:00:15Z", "2024-02-29", "2024-03-01"],
+  ["America/Los_Angeles", "2024-03-01T04:00:15Z", "2024-02-29", "2024-03-01"],
+  // Equal future starts, including Havana's first occurrence of midnight.
+  ["Pacific/Kiritimati", "2024-02-28T09:59:00Z", "2024-02-29", "2024-03-01"],
+  ["America/Havana", "2024-11-03T03:59:00Z", "2024-11-03", "2024-11-04"],
+  // Sep 7 ends when Santiago jumps directly to 01:00 on Sep 8.
+  ["America/Santiago", "2024-09-08T03:58:00Z", "2024-09-07", "2024-09-08"],
+  ["UTC", "2024-02-29T00:00:15Z", "2024-02-29", "2024-03-01"],
+])("selects the all-day Meet in calendar zone %s at %s", async (timeZone, clock, start, end) => {
+  const now = new Date(clock);
+  const week = new Date(now);
+  week.setDate(week.getDate() + 7);
+  const allDay = {
+    start: { date: start },
+    end: { date: end },
+    hangoutLink: MEET_URL,
+  };
+  const timed = {
+    start: { dateTime: new Date(now.getTime() + 60_000).toISOString() },
+    end: { dateTime: new Date(now.getTime() + 90_000).toISOString() },
+    hangoutLink: "https://meet.google.com/bbb-bbbb-bbb",
+  };
+  cli.stubJsonRoutes({
+    [calendarListUrl(now, week)]: { timeZone, items: [allDay], nextPageToken: "next" },
+    [calendarListUrl(now, week, "next")]: { items: [timed] },
+  });
+  vi.useFakeTimers({ toFake: ["Date"] }).setSystemTime(now);
+  try {
+    await runApiCommand("calendar-events", ["--json"]);
+    expect(json()).toMatchObject({
+      events: [
+        { event: allDay, meetingUri: MEET_URL, selected: true },
+        { meetingUri: timed.hangoutLink, selected: false },
+      ],
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// Both zones use these offsets throughout the generated Jan–early Mar 2024 dates.
+it.each([
+  ["Asia/Kathmandu", "+05:45"],
+  ["America/St_Johns", "-03:30"],
+])(
+  "hands selection from an all-day Meet to a timed Meet at local midnight in %s",
+  async (timeZone, offset) => {
+    const seed = 205339;
+    let state = seed;
+    const draw = (limit: number) => {
+      state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+      return Math.floor((state / 2 ** 32) * limit);
+    };
+    const date = (day: number) => new Date(Date.UTC(2024, 0, day)).toISOString().slice(0, 10);
+
+    vi.stubEnv("TZ", "UTC");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      for (let sample = 0; sample < 12; sample++) {
+        const startDay = 27 + draw(32);
+        const start = date(startDay);
+        const end = date(startDay + 1 + draw(4));
+        // Explicit wire offsets provide an independent instant for the date-only end.
+        const midnight = `${end}T00:00:00${offset}`;
+        const items = [
+          { id: "all-day", start: { date: start }, end: { date: end }, hangoutLink: MEET_URL },
+          {
+            id: "timed",
+            start: { dateTime: midnight },
+            end: {
+              dateTime: new Date(Date.parse(midnight) + 60_000 * (15 + draw(46))).toISOString(),
+            },
+            hangoutLink: "https://meet.google.com/bbb-bbbb-bbb",
+          },
+        ];
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async () => Response.json({ timeZone, items })),
+        );
+
+        const secondsBefore = 1 + draw(59);
+        for (const [seconds, expected] of [
+          [-secondsBefore, "all-day"],
+          [0, "timed"],
+        ] as const) {
+          const now = new Date(Date.parse(midnight) + seconds * 1000);
+          vi.setSystemTime(now);
+          await runApiCommand("calendar-events", ["--today", "--json"]);
+          expect(json(), JSON.stringify({ seed, sample, timeZone, now, items })).toMatchObject({
+            events: [
+              { event: { id: "all-day" }, selected: expected === "all-day" },
+              { event: { id: "timed" }, selected: expected === "timed" },
+            ],
+          });
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 it("ends an active conference for a Meet space", async () => {
   const endUrl = "https://meet.googleapis.com/v2/spaces/space-resource-123:endActiveConference";
@@ -244,6 +353,61 @@ it("writes an export bundle to the literal CLI output directory", async () => {
   });
   const zip = await JSZip.loadAsync(readFileSync(`${outputDir}.zip`));
   expect(await zip.file("summary.md")?.async("string")).toContain("# Google Meet Artifacts");
+});
+
+it("keeps namesakes distinct across a conference's transcript exports", async () => {
+  const conference = (name: string, repeat: boolean) => {
+    const first = `${name}/participants/p1`;
+    const second = `${name}/participants/p2`;
+    const entry = (id: string, text: string, participant?: string) => ({
+      name: id,
+      text,
+      participant,
+    });
+    return {
+      conferenceRecord: { name },
+      recordings: [],
+      transcripts: [],
+      smartNotes: [],
+      participants: [
+        { name: second, anonymousUser: { displayName: "Sam" } },
+        { name: first, signedinUser: { displayName: "Sam" } },
+        { name: "phone", phoneUser: { displayName: "Caller" } },
+      ],
+      transcriptEntries: [
+        { transcript: "first", entries: repeat ? [entry("a", "First commitment.", first)] : [] },
+        {
+          transcript: "next",
+          entries: [
+            entry("b", "Second commitment.", second),
+            entry("c", "Phone remark.", "phone"),
+            entry("d", "Missing roster entry.", "unlisted"),
+            entry("e", "Unattributed."),
+          ],
+        },
+      ],
+    };
+  };
+  const records = [conference(record, true), conference("conferenceRecords/rec-2", false)];
+  const artifacts = {
+    conferenceRecords: records.map((entry) => entry.conferenceRecord),
+    artifacts: records,
+  };
+  await writeMeetExportBundle({
+    outputDir: tempDir,
+    artifacts,
+    attendance: { conferenceRecords: [], attendance: [] },
+  });
+  for (const file of ["summary.md", "transcript.md"]) {
+    const [first, next] = readOutput(file).split("## conferenceRecords/rec-2");
+    expect(first).toContain("Sam: First commitment.");
+    expect(first).toContain("Sam (2): Second commitment.");
+    expect(next).toContain("Sam: Second commitment.");
+    expect(first).toContain("Caller: Phone remark.");
+    expect(first).toContain("unlisted: Missing roster entry.");
+    expect(first).toContain(file === "summary.md" ? "- Unattributed." : "- unknown: Unattributed.");
+  }
+  expect(JSON.parse(readOutput("artifacts.json"))).toEqual(artifacts);
 });
 
 it("includes artifact warnings in export summaries and manifests", async () => {

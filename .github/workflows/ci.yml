@@ -324,6 +324,7 @@ jobs:
           import sys
           import tempfile
           import time
+          from contextlib import nullcontext
           from types import TracebackType
 
           linux = os.environ.get("RUNNER_OS", sys.platform) in ("Linux", "linux")
@@ -719,21 +720,37 @@ jobs:
 
 
           def fetch(directory, *refs, prune=False, max_attempts=3, depth=1,
-                    blobless=False, retry_failures=False, retry_codes=()):
+                    blobless=False, retry_failures=False, retry_codes=(), retry_receive_error=False):
               for attempt in range(1, max_attempts + 1):
-                  try:
-                      run_git(directory, "-c", "protocol.version=2", "fetch", "--no-tags",
-                              *(["--prune"] if prune else []), "--no-recurse-submodules", f"--depth={depth}",
-                              *(["--filter=blob:none"] if blobless else []), "origin", *refs,
-                              timeout=fetch_timeout_seconds, reclaim_locks=True)
-                      return
-                  except (FetchTimeout, GitFailure) as error:
-                      check_cancelled()
-                      retryable = isinstance(error, FetchTimeout) or retry_failures or error.code in retry_codes
-                      if not retryable or attempt == max_attempts:
-                          raise
-                      print(f"::warning::checkout fetch failed on attempt {attempt}; retrying", flush=True)
-                      backoff(5)
+                  # A regular file cannot fill a pipe while run_git waits for its child.
+                  with tempfile.TemporaryFile() if retry_receive_error else nullcontext() as stderr:
+                      try:
+                          run_git(directory, "-c", "protocol.version=2", "fetch", "--no-tags",
+                                  *(["--prune"] if prune else []), "--no-recurse-submodules", f"--depth={depth}",
+                                  *(["--filter=blob:none"] if blobless else []), "origin", *refs,
+                                  timeout=fetch_timeout_seconds, reclaim_locks=True, stderr=stderr,
+                                  env={"LC_ALL": "C"} if stderr is not None else None)
+                          return
+                      except (FetchTimeout, GitFailure) as error:
+                          check_cancelled()
+                          if attempt == max_attempts:
+                              raise
+                          retryable = isinstance(error, FetchTimeout) or retry_failures or error.code in retry_codes
+                          if not retryable and stderr is not None and isinstance(error, GitFailure) and error.code == 128:
+                              # Status 128 alone also covers permanent errors like missing refs or locks.
+                              start = max(0, stderr.seek(0, os.SEEK_END) - 16384)
+                              stderr.seek(start)
+                              tail = stderr.read(16384)
+                              retryable = b"\nerror: RPC failed; curl 56 " in (tail if start else b"\n" + tail)
+                          if not retryable:
+                              raise
+                      finally:
+                          if stderr is not None and not closed:
+                              stderr.seek(0)
+                              shutil.copyfileobj(stderr, sys.stderr.buffer)
+                              sys.stderr.flush()
+                  print(f"::warning::checkout fetch failed on attempt {attempt}; retrying", flush=True)
+                  backoff(5)
 
 
           def git_output(directory, *arguments, timeout=None, env=None):
@@ -912,7 +929,7 @@ jobs:
               # credential scope ends and test workers create historical worktrees.
               refs.extend(prerequisites)
               fetch(workspace, *refs, prune=True, max_attempts=1 if reset else 3,
-                    retry_codes=(124, 137) if kind == "skills" else ())
+                    retry_codes=(124, 137) if kind == "skills" else (), retry_receive_error=kind == "platform")
               run_git(workspace, "checkout", *(["--force"] if reset else []), "--detach",
                       sha if kind in ("linux-node", "android") else target)
               if kind == "android":
@@ -1816,6 +1833,7 @@ jobs:
       published_driver_artifact_id: ${{ steps.published_driver_package_upload.outputs.artifact-id }}
       published_driver_sha256: ${{ steps.published_driver_package.outputs.sha256 }}
       native_runtime_artifact_id: ${{ steps.native_runtime_upload.outputs.artifact-id }}
+      bundled_recovery_runtime: ${{ steps.native_runtime_package.outputs.bundled-recovery }}
     runs-on: ${{ (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' && fromJSON(format('{{"group":{0},"labels":{1}}}', toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04')))) || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' && 'ubuntu-24.04' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) && 'ubuntu-24.04' || ((github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && github.run_attempt > 1)) && 'ubuntu-24.04' || (github.repository == 'openclaw/openclaw' && (needs.preflight.outputs.effective_runner_backend == 'boat' && github.run_attempt == 1 && 'boat-large' || 'blacksmith-4vcpu-ubuntu-2404') || 'ubuntu-24.04')) }}
     timeout-minutes: ${{ (needs.preflight.outputs.effective_runner_backend == 'boat' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || (contains(fromJSON('["hybrid","runson"]'), (github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend)) && github.run_attempt > 1) || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_shape != 'main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))) && 35 || 20 }}
     # Keep hosted/Boat budgets and cache ownership distinct.
@@ -1981,7 +1999,16 @@ jobs:
         if: ${{ !cancelled() && (steps.dist_build.outcome == 'success' || steps.dist_build_cache.outputs.cache-hit == 'true') && needs.preflight.outputs.run_macos_swift == 'true' && hashFiles('apps/macos/Sources/OpenClaw/NativeExecPolicyOwner.swift') != '' }}
         env:
           TARGET_SHA: *checkout_sha
-        run: node .ci-harness/scripts/macos-native-runtime-artifact.mjs pack .artifacts/macos-native-runtime "$TARGET_SHA"
+          BUNDLED_RECOVERY: ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && hashFiles('scripts/test-macos-app-host.sh') != '' }}
+        run: |
+          set -euo pipefail
+          operation=pack
+          # Older selected sources retain their local build and original artifact contract.
+          if [[ "$BUNDLED_RECOVERY" == "true" ]] && grep -q 'native-runtime-bundled-recovery-v1' scripts/macos-native-runtime-artifact.mjs; then
+            operation=pack-recovery
+          fi
+          node .ci-harness/scripts/macos-native-runtime-artifact.mjs "$operation" .artifacts/macos-native-runtime "$TARGET_SHA"
+          echo "bundled-recovery=$([[ "$operation" == "pack-recovery" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Upload runtime for native policy tests
         id: native_runtime_upload
@@ -3234,11 +3261,10 @@ jobs:
               test "$(git rev-parse refs/remotes/origin/ci-ratchet-base^{commit})" = "$PROTOCOL_SINCE_BASE_SHA"
               run_check protocol pnpm protocol:check
               ;;
-            contracts-plugins-ci-routing)
-              run_check plugin-contracts pnpm test:contracts:plugins
-              pnpm test src/scripts/ci-changed-scope*.test.ts test/scripts/changed-lanes.test.ts test/scripts/changed-path-facts.test.ts test/scripts/ci-changed-node-test-plan.test.ts test/scripts/ci-changed-node-test-plan.config-fallback.test.ts test/scripts/ci-changed-node-test-plan.dependency-inputs.test.ts test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts test/scripts/ci-changed-node-test-plan.policy.test.ts test/scripts/ci-changed-node-test-plan.process-owners.test.ts test/scripts/ci-changed-node-test-plan.source-owners.test.ts test/scripts/ci-docker-seed-plan.test.ts test/scripts/ci-run-node-test-shard.test.ts test/scripts/ci-hourly.test.ts test/scripts/ci-workflow-guards.test.ts test/scripts/ci-workflow-planning.test.ts test/scripts/ci-workflow-evidence.test.ts test/scripts/run-vitest.test.ts test/scripts/test-projects.test.ts
-              ;;
-            ci-routing)
+            contracts-plugins-ci-routing|ci-routing)
+              if [[ "$TASK" == "contracts-plugins-ci-routing" ]]; then
+                run_check plugin-contracts pnpm test:contracts:plugins
+              fi
               pnpm test src/scripts/ci-changed-scope*.test.ts test/scripts/changed-lanes.test.ts test/scripts/changed-path-facts.test.ts test/scripts/ci-changed-node-test-plan.test.ts test/scripts/ci-changed-node-test-plan.config-fallback.test.ts test/scripts/ci-changed-node-test-plan.dependency-inputs.test.ts test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts test/scripts/ci-changed-node-test-plan.policy.test.ts test/scripts/ci-changed-node-test-plan.process-owners.test.ts test/scripts/ci-changed-node-test-plan.source-owners.test.ts test/scripts/ci-docker-seed-plan.test.ts test/scripts/ci-run-node-test-shard.test.ts test/scripts/ci-hourly.test.ts test/scripts/ci-workflow-guards.test.ts test/scripts/ci-workflow-planning.test.ts test/scripts/ci-workflow-evidence.test.ts test/scripts/run-vitest.test.ts test/scripts/test-projects.test.ts
               ;;
             coercion-helpers)
@@ -5167,6 +5193,7 @@ jobs:
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && needs.preflight.outputs.compatibility_target != 'true' && matrix.phase == 'tests' && 75 || 30 }}
     env:
       NATIVE_RUNTIME_ARTIFACT_ID: ${{ needs.build-artifacts.outputs.native_runtime_artifact_id }}
+      BUNDLED_RECOVERY_RUNTIME: ${{ needs.build-artifacts.outputs.bundled_recovery_runtime }}
       HISTORICAL_TARGET: *historical_target
       MACOS_PRIMARY_PHASE: &macos_primary_phase ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.validation_tier != 'main' && !inputs.release_gate && needs.preflight.outputs.release_scope == 'full' && 'release' || 'tests' }}
       OPENCLAWKIT_TEST_EXECUTION: &openclawkit_test_execution ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && needs.preflight.outputs.ci_shape != 'main') || github.run_attempt > 1) && 'serial' || 'parallel' }}
@@ -5626,7 +5653,15 @@ jobs:
         if: ${{ !cancelled() && steps.recovery-runtime-setup.outcome == 'success' }}
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-        run: pnpm build:ci-artifacts
+          NATIVE_RUNTIME_PREPARED: ${{ steps.native-test-cli.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "$BUNDLED_RECOVERY_RUNTIME" == "true" ]]; then
+            [[ "$NATIVE_RUNTIME_PREPARED" == "success" ]] || exit 1
+            echo "Reusing the exact-source bundled recovery runtime from build-artifacts."
+          else
+            pnpm build:ci-artifacts
+          fi
 
       - name: Prove bundled app recovery and relaunch
         id: bundled-recovery
@@ -6341,12 +6376,9 @@ jobs:
       - *linux_node_checkout_step
 
       - name: Setup screenshot evidence Node
-        uses: ./.ci-harness/.github/actions/setup-node-env
-        with:
-          cache-mode: *cache_mode
-          install-bun: "false"
-          install-deps: "false"
-          node-version: ${{ env.IOS_SCREENSHOT_NODE_VERSION }}
+        env:
+          REQUESTED_NODE_VERSION: ${{ env.IOS_SCREENSHOT_NODE_VERSION }}
+        run: *ensure_node_run
 
       - name: Download iOS screenshot capture evidence
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -6829,6 +6861,7 @@ jobs:
   published-driver-update:
     permissions:
       contents: read
+      actions: read
     needs: [preflight, build-artifacts]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.build-artifacts.outputs.published_driver_artifact_id != '' && needs.preflight.outputs.run_published_driver_update == 'true' && needs.preflight.outputs.checkout_revision == github.sha }}
     uses: ./.github/workflows/ci-published-driver-update.yml
@@ -6922,8 +6955,7 @@ jobs:
         run: |
           set -euo pipefail
           pnpm clean:dist
-          pnpm build:ci-artifacts
-          OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0 node --import ./scripts/tsx.mjs scripts/write-unified-entry-dts.ts
+          OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=0 pnpm build
           package_dir="${RUNNER_TEMP}/docker-seed-package"
           node scripts/package-openclaw-for-docker.mjs --skip-build \
             --allow-unreleased-changelog --output-dir "$package_dir" \
@@ -6932,6 +6964,7 @@ jobs:
 
       - name: Run Docker seed tier
         env:
+          OPENCLAW_DOCKER_E2E_CHANNEL_SWITCH_SOURCE_SHA: *checkout_sha
           npm_config_logs_dir: ${{ runner.temp }}/docker-seed-npm-logs
           OPENCLAW_DOCKER_ALL_LANES: ${{ needs.preflight.outputs.docker_seed_lanes }}
           OPENCLAW_DOCKER_ALL_LIVE_MODE: skip

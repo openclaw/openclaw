@@ -22,7 +22,7 @@ import {
 import { deferWorktreeCleanup } from "./registry-retirement.js";
 import { deleteRegistryWorktree, createWorktreeRemovalClaimsGuard } from "./registry.js";
 import { assertExactStateSourceIdentity } from "./removal-git.js";
-import { resolveRepository } from "./repository-paths.js";
+import { resolveRegisteredRepository } from "./repository-paths.js";
 import { captureWorktreeRunEndContext, withWorktreeRunEnd } from "./run-end-lifecycle.js";
 import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
@@ -328,7 +328,7 @@ async function prepareExactSnapshotRetirement(params: {
   };
   await requireGit(record.repoRoot, ["check-ref-format", ref], options);
   await requireGit(record.repoRoot, ["check-ref-format", expected.retainedSourceRef], options);
-  const repository = await resolveRepository(record.repoRoot);
+  const repository = await resolveRegisteredRepository(record.repoRoot);
   assertCurrent();
   if (
     repository.repoRoot !== record.repoRoot ||

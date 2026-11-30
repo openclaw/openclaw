@@ -845,6 +845,9 @@ even if reporters duplicate their summaries. Multiple processes and older
 verbose-only logs retain the existing summary or summed-case fallback.
 Those case costs exclude import/setup and can exceed wall time for concurrent
 cases, so they are packing weights rather than claims of per-file wall time.
+Direct-target jobs contribute complete single-config process spans, bound to
+the declared target/config pairs and the job's completion receipt. Missing or
+ambiguous evidence is ignored; direct-target samples never create compact-group prices.
 Retries contribute one median per file, profile and run. Ordinary refits require
 two independent runs and retain the 15% write threshold. Partial PR plans do not
 prove that absent files disappeared, so tooling maps retain unobserved files.
