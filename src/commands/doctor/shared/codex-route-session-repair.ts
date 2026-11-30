@@ -269,9 +269,21 @@ function repairCodexSessionStoreRoutes(params: {
       params.onConstrainedSelection?.();
     }
     if (params.authProfileOnly) {
+      if (isValidAgentHarnessSessionStoreEntry(sessionKey, entry)) {
+        continue;
+      }
+      // An accepted credential import moves the pilot's routes together with its account pins.
+      const changedGeminiRoute = rewriteGeminiSessionRoutes(
+        entry,
+        params.authProfileIdMap,
+        params.migrateUnpinnedGemini,
+      );
+      if (changedGeminiRoute) {
+        params.onGeminiRoute?.();
+      }
       if (
-        !isValidAgentHarnessSessionStoreEntry(sessionKey, entry) &&
-        repairSessionAuthProfileReferences(entry, params.authProfileIdMap)
+        repairSessionAuthProfileReferences(entry, params.authProfileIdMap) ||
+        changedGeminiRoute
       ) {
         entry.updatedAt = now;
         sessionKeys.push(sessionKey);

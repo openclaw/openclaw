@@ -96,7 +96,7 @@ function exampleCredential<T extends Record<string, unknown>>(type: string, fiel
 }
 
 describe("Doctor stored auth alias migration", () => {
-  it("rewrites pilot cron and session model/account pins idempotently", () => {
+  it.each([false, true])("rewrites pilot cron and session pins (%s)", (authProfileOnly) => {
     const payload = {
       kind: "agentTurn",
       model: "gemini/gemini-4-neon@gemini:pilot",
@@ -126,10 +126,7 @@ describe("Doctor stored auth alias migration", () => {
         source: "agent-patch" as const,
       },
     };
-    const params = {
-      store: { "agent:main:main": entry },
-      authProfileIdMap: new Map([["gemini:pilot", "google:pilot"]]),
-    };
+    const params = { store: { "agent:main:main": entry }, authProfileIdMap, authProfileOnly };
     expect(repairCodexSessionStoreRoutes(params)).toEqual(["agent:main:main"]);
     expect(entry).toMatchObject({
       modelProvider: "google",
