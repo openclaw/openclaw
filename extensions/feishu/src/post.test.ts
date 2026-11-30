@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseFeishuMarkdown } from "./markdown.js";
+import { parseFeishuMarkdown, type FeishuMarkdownNode } from "./markdown.js";
 import { parsePostContent } from "./post.js";
 
 function post(content: unknown[][], title = "", extra: Record<string, unknown> = {}) {
@@ -74,6 +74,59 @@ describe("parsePostContent", () => {
         },
       ],
     });
+  });
+
+  it("preserves visible text and emphasis spans across native text runs (seed 0x306351ac)", () => {
+    const markSets = [[], ["bold"], ["italic"], ["bold", "italic"]];
+    const phrases = ["review notes", "café", "早餐", "plan"] as const;
+    let state = 0x306351ac;
+    const pick = (limit: number) => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return (state >>> 16) % limit;
+    };
+    const pickPhrase = () => phrases[pick(phrases.length)] ?? phrases[0];
+
+    for (const leftMarks of markSets) {
+      for (const rightMarks of markSets) {
+        const left = pickPhrase();
+        const right = pickPhrase();
+        const gap = 1 + pick(3);
+        const split = pick(gap + 1);
+        const prefix = "Start ";
+        const suffix = " end";
+        const rightStart = prefix.length + left.length + gap;
+        const row = [
+          text(prefix),
+          text(left + " ".repeat(split), leftMarks.toReversed()),
+          text(" ".repeat(gap - split) + right, rightMarks),
+          text(suffix),
+        ];
+        const expectedSpans = [
+          { start: prefix.length, end: prefix.length + left.length, marks: leftMarks },
+          { start: rightStart, end: rightStart + right.length, marks: rightMarks },
+        ].filter(({ marks }) => marks.length > 0);
+        const spans: typeof expectedSpans = [];
+        let visible = "";
+        const visit = (node: FeishuMarkdownNode, marks: string[] = []) => {
+          if (node.type === "text" && "value" in node && typeof node.value === "string") {
+            const start = visible.length;
+            visible += node.value;
+            if (marks.length > 0) {
+              spans.push({ start, end: visible.length, marks: marks.toSorted() });
+            }
+          }
+          const mark = node.type === "strong" ? "bold" : node.type === "emphasis" ? "italic" : null;
+          for (const child of node.children ?? []) {
+            visit(child, mark ? [...marks, mark] : marks);
+          }
+        };
+        visit(parseFeishuMarkdown(parseRow(row).textContent));
+        expect({ visible, spans }, JSON.stringify(row)).toEqual({
+          visible: `${prefix}${left}${" ".repeat(gap)}${right}${suffix}`,
+          spans: expectedSpans,
+        });
+      }
+    }
   });
 
   it("renders optional placeholders and preserves mixed attachment order and duplicates", () => {
