@@ -7,6 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { stampFixtureVersion } from "../update-first-hop-package-fixtures.mjs";
 import {
@@ -396,6 +397,12 @@ try {
           const { step, target } = receipt;
           const targetFile = index === 0 ? candidateFile : secondFile;
           receipt.status = "failed";
+          receipt.instrumentation = {
+            tool: "strace",
+            syscalls:
+              "execve,execveat,open,openat,openat2,creat,chown,fchown,fchownat,lchown,mkdir,mkdirat",
+            downtimeIncludesTracingOverhead: true,
+          };
           const samples = path.join(cellDir, `${step}-availability.jsonl`);
           // A separate process keeps sampling while synchronous npm/update runs.
           const monitor = spawn(
@@ -435,7 +442,17 @@ try {
               run(
                 name,
                 "strace",
-                ["-f", "-s", "4096", "-e", "trace=%file", "-o", trace, command, ...args],
+                [
+                  "-f",
+                  "-s",
+                  "4096",
+                  "-e",
+                  `trace=${receipt.instrumentation.syscalls}`,
+                  "-o",
+                  trace,
+                  command,
+                  ...args,
+                ],
                 { env: rootEnv, timeout: 900_000 },
               );
             if (step.startsWith("A-")) {
@@ -482,7 +499,17 @@ try {
             );
             assert.deepEqual(installed, target, "Global package was not replaced");
             assert.equal(fs.statSync(packageRoot).uid, 0, "Global package lost root ownership");
-            assertNativeRootPackageOnly(fs.readFileSync(trace, "utf8"), state);
+            const traceInput = fs.createReadStream(trace, { encoding: "utf8" });
+            try {
+              for await (const line of createInterface({
+                input: traceInput,
+                crlfDelay: Infinity,
+              })) {
+                assertNativeRootPackageOnly(line, state);
+              }
+            } finally {
+              traceInput.destroy();
+            }
             receipt.rootStateCreated = fs.existsSync("/root/.openclaw");
             assert.equal(receipt.rootStateCreated, false, "Route created /root/.openclaw");
             receipt.state = inspectState(step);
