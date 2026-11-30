@@ -33,8 +33,30 @@ export async function resolveSlackThreadMentionPolicy(params: {
     channel: "slack",
     accountId: account.accountId,
   });
+  const requireMentionInBotThreads =
+    channelConfig?.requireMentionInBotThreads ?? account.config.requireMentionInBotThreads;
+  let isBotOwnedThread = false;
+  if (isRoom && thread.isThreadReply && requireMentionInBotThreads !== undefined) {
+    const parentUserId = normalizeOptionalString(message.parent_user_id);
+    if (parentUserId) {
+      isBotOwnedThread = Boolean(ctx.botUserId && parentUserId === ctx.botUserId);
+    } else {
+      const starter = await params.getThreadStarter();
+      isBotOwnedThread = Boolean(
+        starter &&
+        starter.ts === thread.threadTs &&
+        isSlackThreadAuthorCurrentBot({ identity: ctx, author: starter }),
+      );
+    }
+  }
+
   const implicitMentionKinds: InboundImplicitMentionKind[] = [];
-  if (!isDirectMessage && message.thread_ts && !params.wasMentioned) {
+  if (
+    !isDirectMessage &&
+    message.thread_ts &&
+    !params.wasMentioned &&
+    !(isBotOwnedThread && requireMentionInBotThreads)
+  ) {
     const repliesToBot = Boolean(ctx.botUserId && message.parent_user_id === ctx.botUserId);
     if (repliesToBot) {
       implicitMentionKinds.push("reply_to_bot");
@@ -50,23 +72,6 @@ export async function resolveSlackThreadMentionPolicy(params: {
       }))
     ) {
       implicitMentionKinds.push("bot_thread_participant");
-    }
-  }
-
-  const requireMentionInBotThreads =
-    channelConfig?.requireMentionInBotThreads ?? account.config.requireMentionInBotThreads;
-  let isBotOwnedThread = false;
-  if (isRoom && thread.isThreadReply && requireMentionInBotThreads !== undefined) {
-    const parentUserId = normalizeOptionalString(message.parent_user_id);
-    if (parentUserId) {
-      isBotOwnedThread = Boolean(ctx.botUserId && parentUserId === ctx.botUserId);
-    } else {
-      const starter = await params.getThreadStarter();
-      isBotOwnedThread = Boolean(
-        starter &&
-        starter.ts === thread.threadTs &&
-        isSlackThreadAuthorCurrentBot({ identity: ctx, author: starter }),
-      );
     }
   }
   return {

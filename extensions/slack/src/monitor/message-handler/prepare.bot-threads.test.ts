@@ -8,6 +8,7 @@ import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runti
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mergeSlackAccountConfig } from "../../accounts.js";
 import { SlackConfigSchema } from "../../config-schema.js";
+import { getSlackRuntime } from "../../runtime.js";
 import {
   clearSlackThreadParticipationCache,
   recordSlackThreadParticipation,
@@ -162,6 +163,18 @@ it("admits a bot-started thread by participation only after the bot replies", as
   recordSlackThreadParticipation("default", "C123", test.threadTs);
   const prepared = await test.prepare();
   expect(prepared?.ctxPayload.ImplicitMentionKinds).toEqual(["bot_thread_participant"]);
+});
+
+it("skips the participation store when a bot-started thread requires an explicit mention", async () => {
+  const test = fixture({
+    ...botThreads(true),
+    implicitMentions: { replyToBot: false, threadParticipation: true },
+  });
+  expect(await test.prepare()).toBeNull();
+  test.expectDrop("missing-mention");
+  expect(getSlackRuntime().state.openKeyedStoreV2).not.toHaveBeenCalledWith(
+    expect.objectContaining({ namespace: "slack.thread-participation" }),
+  );
 });
 
 it("requires an explicit mention despite reply and participation exemptions when the channel overrides true", async () => {
