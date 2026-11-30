@@ -30,7 +30,7 @@ const QA_STREAMING_TOOL_PROGRESS_FAMILY_PROMPT_RE =
 const QA_STREAMING_TOOL_PROGRESS_CONTINUATION_RE =
   /^Continue with (?:the current Matrix QA scenario|the QA scenario plan and report worked, failed, and blocked items)\.$/i;
 
-function isScenarioFamilyContinuationText(text: string) {
+function isStreamingToolProgressContinuationText(text: string) {
   const trimmed = text.trim();
   return (
     QA_STREAMING_TOOL_PROGRESS_CONTINUATION_RE.test(trimmed) ||
@@ -49,12 +49,16 @@ function appendProjectedUserTexts(texts: string[], history: string) {
 }
 
 export function isImageGenerationRequest(currentPrompt: string, userTexts: string[]) {
-  if (!isScenarioFamilyContinuationText(currentPrompt)) {
-    return QA_IMAGE_GENERATION_PROMPT_RE.test(currentPrompt);
+  if (QA_IMAGE_GENERATION_PROMPT_RE.test(currentPrompt)) {
+    return true;
+  }
+  if (!isContinuationUserText(currentPrompt)) {
+    return false;
   }
   const prompts = userTexts.slice(0, -1).map((text) => splitMockConversationContext(text).current);
   appendProjectedUserTexts(prompts, splitMockConversationContext(userTexts.at(-1) ?? "").history);
-  return Boolean(extractLatestScenarioFamilyPrompt(prompts, QA_IMAGE_GENERATION_PROMPT_RE));
+  const task = prompts.findLast((text) => !isContinuationUserText(text));
+  return QA_IMAGE_GENERATION_PROMPT_RE.test(task ?? "");
 }
 
 function isSystemPromptUpdateText(text: string) {
@@ -73,7 +77,7 @@ export function extractLatestScenarioFamilyPrompt(
       envelope = text;
       break;
     }
-    if (!isScenarioFamilyContinuationText(text)) {
+    if (!isStreamingToolProgressContinuationText(text)) {
       return "";
     }
   }

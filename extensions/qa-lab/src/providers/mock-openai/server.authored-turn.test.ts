@@ -108,6 +108,6 @@ it("does not revive a finished image request after a different authored task", a
     { tools: [{ type: "function", name: "image_generate", parameters: { type: "object" } }] },
   );
   expect(outputItems(response)).not.toContainEqual(
-    expect.objectContaining({ type: "function_call" }),
+    expect.objectContaining({ type: "function_call", name: "image_generate" }),
   );
 });

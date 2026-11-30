@@ -313,26 +313,10 @@ export function unwrapScenarioCatalogOutput(
     : output;
 }
 
-export function buildCompletedToolScenarioEvents(
-  input: ResponsesInputItem[],
-  currentPrompt: string,
-  tools: Record<string, unknown>,
-) {
-  const checking = currentPrompt.trim().replace(/^\[System\]\s*/u, "") === QA_PLAN_COMPLETION_CHECK;
-  // Inspect the finished task without attributing its tool output to the check itself.
-  const taskInput = checking ? input.slice(0, extractLastMatchingUserTurn(input)?.index) : input;
-  const task = checking
-    ? splitMockConversationContext(extractLastUserText(taskInput)).current
-    : currentPrompt;
-  if (!/failed tool terminal recovery qa check/i.test(task)) {
-    return checking ? buildAssistantEvents("NO_REPLY") : undefined;
-  }
-  if (!checking && !hasToolOutput(taskInput)) {
-    return buildScenarioToolCallEvents(tools, "read", {
-      path: "qa-failed-terminal-missing-file.txt",
-    });
-  }
-  const receipt = extractToolOutput(taskInput);
+const FAILED_READ_SCENARIO = /failed tool terminal recovery qa check/i;
+
+function buildFailedReadReply(task: string, input: ResponsesInputItem[]) {
+  const receipt = extractToolOutput(input);
   if (!hasToolErrorOutput(parseToolOutputJson(receipt), receipt)) {
     return buildAssistantEvents("BUG-TOOL-DID-NOT-FAIL");
   }
@@ -341,6 +325,31 @@ export function buildCompletedToolScenarioEvents(
     extractExactReplyDirective(task) ??
     "QA-FAILED-TOOL-FINALIZED-OK";
   return buildAssistantEvents(`The requested file could not be read: ENOENT. ${marker}`);
+}
+
+export function buildCompletionCheckEvents(input: ResponsesInputItem[], currentPrompt: string) {
+  if (currentPrompt.trim().replace(/^\[System\]\s*/u, "") !== QA_PLAN_COMPLETION_CHECK) {
+    return undefined;
+  }
+  // Inspect the finished task without attributing its tool output to the check itself.
+  const taskInput = input.slice(0, extractLastMatchingUserTurn(input)?.index);
+  const task = splitMockConversationContext(extractLastUserText(taskInput)).current;
+  return FAILED_READ_SCENARIO.test(task)
+    ? buildFailedReadReply(task, taskInput)
+    : buildAssistantEvents("NO_REPLY");
+}
+
+export function buildFailedReadScenarioEvents(
+  input: ResponsesInputItem[],
+  task: string,
+  tools: Record<string, unknown>,
+) {
+  if (!FAILED_READ_SCENARIO.test(task)) {
+    return undefined;
+  }
+  return hasToolOutput(input)
+    ? buildFailedReadReply(task, input)
+    : buildScenarioToolCallEvents(tools, "read", { path: "qa-failed-terminal-missing-file.txt" });
 }
 
 export function readScenarioToolCompletion(

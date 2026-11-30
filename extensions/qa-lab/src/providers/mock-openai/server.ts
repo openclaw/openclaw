@@ -194,7 +194,8 @@ import {
   resolveCodeModeExecSurface,
   canCallScenarioTool,
   buildCommandProgressEvents,
-  buildCompletedToolScenarioEvents,
+  buildCompletionCheckEvents,
+  buildFailedReadScenarioEvents,
   readScenarioToolCompletion,
   resolveCurrentToolDeclarationSurface,
   readRestartCheckpointProgress,
@@ -391,21 +392,14 @@ async function buildResponsesPayload(
   } = readScenarioToolCompletion(toolDeclarationBody, input, allInputText);
   const buildToolCallEventsWithArgs = (name: string, args: Record<string, unknown>) =>
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
-  const hasCompactionRetryDurableContext = allInputText.includes(
-    QA_COMPACTION_RETRY_DURABLE_MARKER,
-  );
   const hasCompactionRetryMarker =
     QA_COMPACTION_RETRY_PROMPT_RE.test(allInputText) ||
-    hasCompactionRetryDurableContext ||
+    allInputText.includes(QA_COMPACTION_RETRY_DURABLE_MARKER) ||
     allInputText.includes(QA_COMPACTION_RETRY_BULKY_MARKER);
   if (options.requestKind === "compaction-summary") {
     return buildCompactionSummaryEvents(allInputText, options.compactionSummaryFaultMode);
   }
-  const completedScenario = buildCompletedToolScenarioEvents(
-    input,
-    currentPrompt,
-    toolDeclarationBody,
-  );
+  const completedScenario = buildCompletionCheckEvents(input, currentPrompt);
   if (completedScenario) {
     return completedScenario;
   }
@@ -954,6 +948,10 @@ async function buildResponsesPayload(
       });
     }
     return buildAssistantEvents("");
+  }
+  const failedRead = buildFailedReadScenarioEvents(input, currentPrompt, toolDeclarationBody);
+  if (failedRead) {
+    return failedRead;
   }
   const heartbeatReply = resolveHeartbeatPromptReply(prompt);
   if (heartbeatReply) {
