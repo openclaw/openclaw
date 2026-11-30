@@ -421,7 +421,7 @@ export async function executeCliProcess(params: {
       const assertProcessCurrent = () => {
         params.assertCurrent();
         if (processCancelled) {
-          throw new Error("CLI process authority is no longer active");
+          throw new Error("The CLI process was stopped.");
         }
       };
       const abortManagedRun = () => {

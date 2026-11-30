@@ -258,15 +258,14 @@ export async function compactNativeCliSession(params: {
       });
       compactedMeta = result.meta.agentMeta;
       const binding = compactedMeta?.cliSessionBinding;
-      if (entry && target?.storePath && target.sessionKey && binding?.resumeCheckpointId) {
+      if (entry && target?.storePath && target.sessionKey && binding) {
         await persistCliCompactionCheckpoint({
           agentId: sessionAgentId,
           provider: runtime,
           storePath: target.storePath,
           sessionKey: target.sessionKey,
           expectedSession: entry,
-          expectedCliSessionId: binding.sessionId,
-          checkpoint: binding.resumeCheckpointId,
+          binding,
           assertCommitAllowed: () => params.compactParams.abortSignal?.throwIfAborted(),
         });
       }

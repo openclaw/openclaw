@@ -195,32 +195,40 @@ export function buildCliSessionForkRunParams(
   };
 }
 
+/** A native result can update continuity only for the binding it resumed. */
+function getResumedCliSessionBinding(
+  entry: SessionEntry,
+  provider: string,
+  resultBinding: CliSessionBinding | undefined,
+): CliSessionBinding | undefined {
+  const stored = getCliSessionBinding(entry, provider);
+  return stored?.sessionId === resultBinding?.sessionId ? stored : undefined;
+}
+
 /** Publish a native compaction checkpoint without replacing the resumed binding. */
 export async function persistCliCompactionCheckpoint(
   params: CliSessionStoreTarget & {
     expectedSession: InternalSessionEntry;
-    expectedCliSessionId: string;
-    checkpoint: string;
+    binding: CliSessionBinding;
     assertCommitAllowed?: SessionSourceAssertion;
   },
 ): Promise<void> {
+  const checkpoint = params.binding.resumeCheckpointId;
+  if (!checkpoint) {
+    return;
+  }
   await patchCliSessionBindingInStore({
     ...params,
     preserveActivity: true,
     skipMaintenance: true,
     update: (entry) => {
-      const current = getCliSessionBinding(entry, params.provider);
-      if (
-        !current ||
-        current.sessionId !== params.expectedCliSessionId ||
-        current.forkNextResume ||
-        current.resumeCheckpointId === params.checkpoint
-      ) {
+      const current = getResumedCliSessionBinding(entry, params.provider, params.binding);
+      if (!current || current.forkNextResume || current.resumeCheckpointId === checkpoint) {
         return false;
       }
       setCliSessionBinding(entry, params.provider, {
         ...current,
-        resumeCheckpointId: params.checkpoint,
+        resumeCheckpointId: checkpoint,
       });
       return true;
     },
@@ -276,15 +284,10 @@ export async function persistCliSessionBindingResult(
         if (!params.preserveBinding) {
           return applyCliSessionBindingResult(entry, params.provider, meta);
         }
-        const binding = getCliSessionBinding(entry, params.provider);
         const resultBinding = meta?.cliSessionBinding;
+        const binding = getResumedCliSessionBinding(entry, params.provider, resultBinding);
         const transcriptCursor = resultBinding?.transcriptCursor;
-        if (
-          meta?.clearCliSessionBinding === true ||
-          !binding ||
-          binding.sessionId !== resultBinding?.sessionId ||
-          !transcriptCursor
-        ) {
+        if (meta?.clearCliSessionBinding === true || !binding || !transcriptCursor) {
           return false;
         }
         // Preserved completions acknowledge input only in the native session they resumed.
