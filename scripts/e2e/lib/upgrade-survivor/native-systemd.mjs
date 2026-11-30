@@ -677,6 +677,10 @@ try {
         run("disable-linger", "loginctl", ["disable-linger", user]);
       }
       if (system) {
+        fs.rmSync("/etc/systemd/system/openclaw-gateway.service.d/10-wrapper.conf", {
+          force: true,
+        });
+        run("wrapper-cleanup-reload", "systemctl", ["daemon-reload"]);
         for (const directory of [state, workspace, prefix, "/root/.openclaw"]) {
           fs.rmSync(directory, { recursive: true, force: true });
         }
