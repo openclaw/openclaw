@@ -9,6 +9,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   captureMirrorBaseline,
+  createMirrorShadowMatcher,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
   replaceDirectoryContents,
   stageDirectoryContents,
@@ -41,11 +42,37 @@ afterEach(async () => {
 });
 
 describe("replaceDirectoryContents", () => {
+  it("protects a physical shadow alias but publishes deletions of distinct siblings", async () => {
+    const shadow = ".openclaw/sandbox-skills";
+    // ext4 casefold treats the Unicode long s as s; ordinary ext4 keeps both names.
+    const spelling = ".openclaw/ſandbox-skills";
+    await writeFiles(target, { [spelling + "/note"]: "host" });
+    await writeFiles(target, { [shadow + "/protected"]: "host" });
+    const aliases = (await fs.readdir(path.join(target, ".openclaw"))).length === 1;
+    await stageDirectoryContents({ sourceDir: target, targetDir: outside });
+    const isShadow = await createMirrorShadowMatcher(target, [shadow]);
+    const baseline = new Map<string, string>();
+    await captureMirrorBaseline(outside, { entries: baseline, isShadow });
+    await replaceDirectoryContents({
+      sourceDir: source,
+      targetDir: target,
+      isShadow,
+      merge: { baseline, recoveryRoot: fixtureRoot },
+    });
+    await expectFiles(target, { [shadow + "/protected"]: "host" });
+    if (aliases) {
+      await expectFiles(target, { [spelling + "/note"]: "host" });
+    } else {
+      await expectPathMissing(path.join(target, spelling));
+    }
+    expect(baseline.has(spelling + "/note")).toBe(!aliases);
+  });
+
   it("keeps an editor save during file publication and reports the complete sandbox copy", async () => {
     const targetFile = path.join(target, "report");
     await writeFiles(target, { report: "original" });
     const baseline = new Map<string, string>();
-    await captureMirrorBaseline(target, { entries: baseline, shadowPaths: [] });
+    await captureMirrorBaseline(target, { entries: baseline });
     await writeFiles(source, { report: "sandbox edit" });
     const savedFile = path.join(outside, "editor-save");
     await fs.writeFile(savedFile, "host edit");
@@ -74,7 +101,7 @@ describe("replaceDirectoryContents", () => {
       await writeFiles(target, { report: "original" });
       await writeFiles(source, { report: "original" });
       const baseline = new Map<string, string>();
-      await captureMirrorBaseline(target, { entries: baseline, shadowPaths: [] });
+      await captureMirrorBaseline(target, { entries: baseline });
       await fs.unlink(report);
       const marker = path.join(outside, "marker");
       await fs.writeFile(marker, "untouched");
