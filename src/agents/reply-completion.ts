@@ -58,10 +58,6 @@ export function createMissingReplyNotice(text = MISSING_REPLY_NOTICE_TEXT): Repl
 
 const EMPTY_REPLY_CONFIG: OpenClawConfig = {};
 
-export function isSubagentSettleInput(provenance: InputProvenance | undefined): boolean {
-  return provenance?.kind === "inter_session" && provenance.sourceTool === "subagent_settle";
-}
-
 export function resolveCompletionInputReplyExpectation(
   sourceTool: string,
   params: { expectsCompletionMessage: boolean; requireVisibleReply?: boolean },
