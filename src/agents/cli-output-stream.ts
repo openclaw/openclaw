@@ -9,7 +9,7 @@ import type {
 } from "./cli-output-contracts.js";
 import type { CliEventProjectionState, ThinkingTracker } from "./cli-output-events.js";
 import {
-  claudeVisibleRecordText,
+  claudeNativeReply,
   claudeVisibleText,
   createLeadingTaggedReasoningRouter,
   createToolUseTracker,
@@ -377,10 +377,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       const nativeId = pickCliResumeCheckpointId({ ...params, parsed });
       resumeCheckpointId = nativeId ?? resumeCheckpointId;
-      const nativeText = nativeId && sessionId ? claudeVisibleRecordText(parsed) : "";
-      if (nativeId && sessionId && nativeText) {
+      const nativeReply = nativeId && sessionId && claudeNativeReply(parsed, sessionId, nativeId);
+      if (nativeReply) {
         pendingNativeText = "";
-        params.onNativeReply?.({ text: nativeText, cliSessionId: sessionId, externalId: nativeId });
+        params.onNativeReply?.(nativeReply);
       }
       params.onAssistantMessage?.(parsed.message);
       if (claudeStreamJson && isClaudeSyntheticNoResponse(parsed)) {

@@ -31,7 +31,13 @@ export type CliTerminalInterruption = {
 };
 
 /** A completed visible Claude text record; canonical history mirrors it by native identity. */
-export type CliNativeReply = { text: string; cliSessionId: string; externalId: string };
+export type CliNativeReply = {
+  text: string;
+  cliSessionId: string;
+  externalId: string;
+  /** When Claude recorded it, so the canonical copy keeps its native position. */
+  timestamp: number;
+};
 
 /** Normalized result from a CLI-backed model provider turn. */
 export type CliOutput = {

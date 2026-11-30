@@ -83,7 +83,7 @@ export function resolveCliAssistantRows(params: {
   sourceReplyWasDelivered: boolean;
 }): {
   text: string;
-  nativeIdentity?: Omit<CliNativeReply, "text">;
+  nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
   nativeReplies: CliNativeReply[];
 } {
   const { output } = params;
@@ -260,6 +260,8 @@ export async function persistCliAssistantTranscript(params: {
   nativeIdentity?: { cliSessionId: string; externalId: string };
   /** Held answers commit before the final run-owned row and retain their own retry identity. */
   interim?: true;
+  /** When the native record was written; it orders this row among native tool records. */
+  timestamp?: number;
   /** Completed native text records; each gets its own native-keyed row, final excluded. */
   nativeReplies?: Iterable<CliNativeReply>;
 }): Promise<{
@@ -288,6 +290,7 @@ export async function persistCliAssistantTranscript(params: {
         nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
         interim: true,
         stopReason: params.stopReason,
+        timestamp: reply.timestamp,
       });
     }
   }
@@ -357,6 +360,7 @@ export async function persistCliAssistantTranscript(params: {
           content: [{ type: "text", text: params.text }],
           stopReason: params.stopReason,
           usage: params.usage ?? buildUsageWithNoCost({}),
+          timestamp: params.timestamp,
         }),
         // A paused turn owns visible progress, not a final answer. Keep the
         // existing keyed-segment contract without hiding narration or media.

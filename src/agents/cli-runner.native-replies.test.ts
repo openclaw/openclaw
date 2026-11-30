@@ -119,7 +119,7 @@ async function createSession(name: string) {
   return { run, history, target };
 }
 
-it("keeps earlier replies across a native session rotation", async () => {
+it("keeps earlier replies across a native session rotation, in native order", async () => {
   const session = await createSession("rotation");
   await session.run([
     init("native-a"),
@@ -127,10 +127,15 @@ it("keeps earlier replies across a native session rotation", async () => {
     reply("native-a", "a-2", "First final."),
     result("native-a", "First final."),
   ]);
-  // The next turn binds a new native Claude session, as a CLI session reset does.
+  // The next turn binds a new native Claude session, as a CLI session reset does. Its
+  // narration is recorded before a tool call that Claude keeps only in its own log.
+  const narratedAt = Date.now() + 1;
   await session.run([
     init("native-b"),
-    reply("native-b", "b-1", "Checking option two."),
+    {
+      ...reply("native-b", "b-1", "Checking option two."),
+      timestamp: new Date(narratedAt).toISOString(),
+    },
     reply("native-b", "b-2", "Second final."),
     result("native-b", "Second final."),
   ]);
@@ -140,23 +145,25 @@ it("keeps earlier replies across a native session rotation", async () => {
     { text: "Checking option two.", stop: "stop" },
     { text: "Second final.", stop: "stop" },
   ]);
-  // chat.history now merges canonical rows with the bound native-b log only; each reply shows once.
+  // chat.history merges canonical rows with the bound native-b log only: each reply shows
+  // once, and the native tool call stays between the narration and the final answer.
   const local = await loadCliSessionHistoryMessages({ sessionTarget: session.target });
   const index = new MemoryCliSessionHistoryIndex();
   index.appendLocal(local.map((message, i) => ({ message, seq: i + 1 })));
-  for (const [uuid, text] of [
-    ["b-1", "Checking option two."],
-    ["b-2", "Second final."],
-  ]) {
+  for (const [uuid, content, at] of [
+    ["b-1", [{ type: "text", text: "Checking option two." }], narratedAt],
+    ["b-tool", [{ type: "toolcall", id: "read-1", name: "Read", arguments: {} }], narratedAt + 1],
+    ["b-2", [{ type: "text", text: "Second final." }], narratedAt + 2],
+  ] as const) {
     index.appendImported({
       role: "assistant",
-      content: [{ type: "text", text }],
-      timestamp: Date.now(),
+      content,
+      timestamp: at,
       __openclaw: { importedFrom: "claude-cli", cliSessionId: "native-b", externalId: uuid },
     });
   }
   index.finish();
-  expect(index.rows(0, index.count).map((row) => row.local_seq)).toEqual([1, 2, 3, 4]);
+  expect(index.rows(0, index.count).map((row) => row.local_seq)).toEqual([1, 2, 3, null, 4]);
   index.close();
 });
 
