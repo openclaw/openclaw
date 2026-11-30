@@ -196,6 +196,9 @@ export async function runLegacyCronHealth(ctx: DoctorHealthFlowContext): Promise
       cfg: ctx.cfg,
       env: ctx.env,
       shouldRepair: ctx.prompter.shouldRepair,
+      ...(ctx.configResult.openAICodexAuthProfileIdMap?.size
+        ? { authProfileIdMap: ctx.configResult.openAICodexAuthProfileIdMap }
+        : {}),
     }),
   );
   noteDoctorRepairResult(inference);
