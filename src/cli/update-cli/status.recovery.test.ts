@@ -133,7 +133,7 @@ async function capture(runId = firstId) {
       { kind: "missing", sourcePath: databasePath, sqlite: true, directory: false },
     ],
   };
-  const directory = `${stateDir}.update-captures/${runId}`;
+  const directory = path.join(`${stateDir}.update-captures`, runId);
   const manifestPath = path.join(directory, "manifest.json");
   await fs.mkdir(directory, { recursive: true });
   await markCapture(directory);
@@ -325,7 +325,7 @@ it("reuses a capture recorded through an alternate state path identity", async (
   };
   const raw = JSON.stringify(manifest);
   await fs.writeFile(c.manifestPath, raw);
-  const directory = `${aliasStateDir}.update-captures/${manifest.runId}`;
+  const directory = path.join(`${aliasStateDir}.update-captures`, manifest.runId);
   await expect(
     readBaseline({
       manifest,
