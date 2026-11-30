@@ -26,11 +26,13 @@ import { runAgentAttempt } from "./attempt-execution.js";
 const runCliAgentMock = vi.hoisted(() => vi.fn());
 const hasClaudeSessionMock = vi.hoisted(() => vi.fn(() => true));
 
-vi.mock("../cli-runner.js", () => ({
+vi.mock("../cli-runner.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli-runner.js")>()),
   runCliAgent: runCliAgentMock,
 }));
 
-vi.mock("../cli-runner/cli-live-session-registry.js", () => ({
+vi.mock("../cli-runner/cli-live-session-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli-runner/cli-live-session-registry.js")>()),
   getCliLiveSessionGeneration: vi.fn(() => undefined),
   hasCliLiveSession: hasClaudeSessionMock,
 }));
@@ -42,14 +44,11 @@ vi.mock("../model-selection.js", async () => ({
   normalizeProviderId: (provider: string) => provider.trim().toLowerCase(),
 }));
 
-vi.mock("../model-runtime-aliases.js", async () => {
-  const actual = await vi.importActual<typeof import("../model-runtime-aliases.js")>(
-    "../model-runtime-aliases.js",
-  );
+vi.mock("../model-runtime-aliases.js", async (importOriginal) => {
   const { createCliRuntimeExecutionProviderMock } =
     await import("./attempt-execution.model-runtime.test-support.js");
   return {
-    ...actual,
+    ...(await importOriginal<typeof import("../model-runtime-aliases.js")>()),
     resolveCliRuntimeExecutionProvider: createCliRuntimeExecutionProviderMock(),
   };
 });
