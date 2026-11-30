@@ -86,9 +86,9 @@ export function compareCliGatewayStateDirs(params: {
     params.gatewayConfigPath ?? path.join(gatewayStateDir, "openclaw.json"),
   );
   const differences = [
-    path.relative(cliStateDir, gatewayStateDir) !== "" &&
+    cliStateDir !== gatewayStateDir &&
       `state directories (CLI: ${params.cliStateDir}; Gateway: ${gatewayStateDir})`,
-    path.relative(cliConfigPath, gatewayConfigPath) !== "" &&
+    cliConfigPath !== gatewayConfigPath &&
       `config paths (CLI: ${params.cliConfigPath}; Gateway: ${gatewayConfigPath})`,
   ].filter((difference): difference is string => Boolean(difference));
   if (differences.length === 0) {
