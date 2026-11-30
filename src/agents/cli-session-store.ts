@@ -195,6 +195,38 @@ export function buildCliSessionForkRunParams(
   };
 }
 
+/** Publish a native compaction checkpoint without replacing the resumed binding. */
+export async function persistCliCompactionCheckpoint(
+  params: CliSessionStoreTarget & {
+    expectedSession: InternalSessionEntry;
+    expectedCliSessionId: string;
+    checkpoint: string;
+    assertCommitAllowed?: SessionSourceAssertion;
+  },
+): Promise<void> {
+  await patchCliSessionBindingInStore({
+    ...params,
+    preserveActivity: true,
+    skipMaintenance: true,
+    update: (entry) => {
+      const current = getCliSessionBinding(entry, params.provider);
+      if (
+        !current ||
+        current.sessionId !== params.expectedCliSessionId ||
+        current.forkNextResume ||
+        current.resumeCheckpointId === params.checkpoint
+      ) {
+        return false;
+      }
+      setCliSessionBinding(entry, params.provider, {
+        ...current,
+        resumeCheckpointId: params.checkpoint,
+      });
+      return true;
+    },
+  });
+}
+
 /** A rejected continuity write cannot erase completed effects or reopen model fallback. */
 export async function settleCliSessionResult(
   result: EmbeddedAgentRunResult,

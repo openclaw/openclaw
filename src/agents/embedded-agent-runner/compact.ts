@@ -29,7 +29,10 @@ import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
 } from "../cli-execution-auth.js";
-import { buildCliSessionForkRunParams } from "../cli-session-store.js";
+import {
+  buildCliSessionForkRunParams,
+  persistCliCompactionCheckpoint,
+} from "../cli-session-store.js";
 import type { CompactionSummaryRefusalMode } from "../compaction-summary-refusal.js";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../defaults.js";
 import { coerceToFailoverError, hasModelFallbackStop } from "../failover-error.js";
@@ -224,6 +227,19 @@ export async function compactNativeCliSession(params: {
         abortSignal: params.compactParams.abortSignal,
       });
       compactedMeta = result.meta.agentMeta;
+      const binding = compactedMeta?.cliSessionBinding;
+      if (entry && target?.storePath && target.sessionKey && binding?.resumeCheckpointId) {
+        await persistCliCompactionCheckpoint({
+          agentId: sessionAgentId,
+          provider: runtime,
+          storePath: target.storePath,
+          sessionKey: target.sessionKey,
+          expectedSession: entry,
+          expectedCliSessionId: binding.sessionId,
+          checkpoint: binding.resumeCheckpointId,
+          assertCommitAllowed: () => params.compactParams.abortSignal?.throwIfAborted(),
+        });
+      }
     };
     await (params.runControlOperation
       ? params.runControlOperation(runControlOperation)

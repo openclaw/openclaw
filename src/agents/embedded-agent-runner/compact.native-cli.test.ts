@@ -186,6 +186,48 @@ describe("session pin conversion for the CLI child", () => {
   });
 });
 
+it("persists the indicated summary checkpoint without replacing native account binding", async () => {
+  await withTempSessionStore(async ({ storePath }) => {
+    const sessionKey = "agent:main:compacted";
+    const sessionId = "local-session";
+    const binding = {
+      sessionId: "native-session",
+      resumeCheckpointId: "old",
+      authProfileId: "anthropic:subscription",
+    };
+    await seedSessionStore(storePath, {
+      [sessionKey]: { sessionId, updatedAt: 1, cliSessionBindings: { "claude-cli": binding } },
+    });
+    runCliAgentMock.mockResolvedValueOnce({
+      meta: {
+        durationMs: 1,
+        agentMeta: {
+          sessionId,
+          provider: "anthropic",
+          model: "opus",
+          cliSessionBinding: {
+            sessionId: binding.sessionId,
+            resumeCheckpointId: "summary-id",
+          },
+        },
+      },
+    });
+    const result = await compactEmbeddedAgentSessionDirect(
+      compactParams({
+        sessionKey,
+        sessionId,
+        sessionTarget: { agentId: "main", sessionKey, sessionId, storePath },
+        agentHarnessId: "claude-cli",
+        cliSessionBinding: binding,
+      }),
+    );
+    expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
+    expect(
+      loadPersistedSessionEntry(storePath, sessionKey)?.cliSessionBindings?.["claude-cli"],
+    ).toEqual({ ...binding, resumeCheckpointId: "summary-id" });
+  });
+});
+
 it("branches an inherited checkpoint and keeps the successor for the next child turn", async () => {
   await withTempSessionStore(async ({ storePath }) => {
     const sessionKey = "agent:main:fork";

@@ -22,7 +22,9 @@ import type { RunExit } from "../../process/supervisor/types.js";
 import { truncateUtf8Suffix } from "../../utils/utf8-truncate.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
+import { readClaudeCompactionResumeCheckpoint } from "../cli-compaction-checkpoint.js";
 import type { CliOutput, CliTerminalInterruption } from "../cli-output-contracts.js";
+import { isClaudeStreamJsonDialect } from "../cli-output-records.js";
 import { transformCliResultText } from "../cli-output-results.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { formatCliOutputError, parseCliOutput } from "../cli-output.js";
@@ -680,9 +682,18 @@ export async function executeCliProcess(params: {
     if (!validation.ok) {
       throw createCliFailoverError(validation.reason, "unknown", failoverContext);
     }
+    const checkpoint =
+      stdoutCapture.truncatedBytes === 0 &&
+      isClaudeStreamJsonDialect({
+        backend: params.backend,
+        providerId: context.backendResolved.id,
+      })
+        ? readClaudeCompactionResumeCheckpoint(readStdout())
+        : undefined;
     return {
       text: "",
       rawText: "",
+      ...(checkpoint && checkpoint.sessionId === params.cliSessionIdToUse ? checkpoint : {}),
       diagnostics: { process: processDiagnostics },
       finalPromptText: params.prompt,
     };
