@@ -13,6 +13,7 @@ const SIDEBAR_ATTENTION_DISMISSAL_KINDS = [
   "cronFailed",
   "cronOverdue",
   "modelAuthExpired",
+  "modelAuthDeadline",
   "openClawIdKeys",
   "openClawIdRequest",
   "openClawIdBrowserRequest",
@@ -203,10 +204,15 @@ export function reconcileSidebarAttentionDismissals(params: {
       continue;
     }
     const current = stored.filter((signature) => {
-      // A recovery use is an immutable event, not a nag that can recur. Other inventories
-      // and a pending owner history read cannot re-arm an already dismissed event.
+      // A recovery use is an immutable event, not a nag that can recur. A grant deadline
+      // cannot recur either. Other inventories and a pending owner history read cannot
+      // re-arm an already dismissed event.
       // A v2 failure ID is pending migration. Only the authenticated gateway can retire it.
-      if (kind === "openClawIdRecoveryUse" || kind === "cronFailed") {
+      if (
+        kind === "openClawIdRecoveryUse" ||
+        kind === "cronFailed" ||
+        kind === "modelAuthDeadline"
+      ) {
         return true;
       }
       // Selected-agent responses are partial: they may re-arm their own auth
