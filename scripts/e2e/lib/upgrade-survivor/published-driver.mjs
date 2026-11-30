@@ -736,6 +736,8 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         return resolved[0] === "releases" ? resolved[1] : undefined;
       };
       const before = describeLinkedRoot();
+      // A retained published release can have the candidate's version; keep the selected identity.
+      const firstSelectedRelease = selectedRelease();
       writeJson("release-layout-before-follow-up", before);
       if (followUp === "rebind" || followUp === "in-place") {
         // The state under test: the published updater bound the service to a release path.
@@ -762,7 +764,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       const second = path.join(runtime, "openclaw-follow-up.tgz");
       const fixture =
         followUp === "rollback"
-          ? packFailingDoctorUpdateFixture(candidatePackage, second, state, 1)
+          ? packFailingDoctorUpdateFixture(candidatePackage, second, 1)
           : packFirstHopUpdateFixture(candidatePackage, second, 1);
       writeJson("follow-up-candidate", fixture);
       const npmLauncher = "../lib/node_modules/openclaw/openclaw.mjs";
@@ -939,7 +941,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
           !JSON.stringify(status.lastRun ?? {}).includes("packageRelease"),
           "Public run history exposed the release record",
         );
-        const firstRelease = releaseOf(build.version);
+        const firstRelease = firstSelectedRelease ?? releaseOf(build.version);
         assert(firstRelease, "The first candidate is not retained as a release");
         // The service must name the package path; a release path would pin it. In "rebind" a
         // published updater wrote a release path, and the candidate's restart rebinds it.
@@ -954,12 +956,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         assert.deepEqual(
           ["package.json", "dist/build-info.json"].map((file) =>
             fs.readFileSync(
-              path.join(
-                ownedPrefix && !linkedRoot
-                  ? path.join(prefix, "releases", firstRelease, "lib/node_modules/openclaw")
-                  : firstReleaseRoot,
-                file,
-              ),
+              path.join(prefix, "releases", firstRelease, "lib/node_modules/openclaw", file),
               "utf8",
             ),
           ),

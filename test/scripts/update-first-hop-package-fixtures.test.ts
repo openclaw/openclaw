@@ -9,6 +9,7 @@ import {
   LEGACY_UPDATE_COMPAT_CHUNKS as legacyChunks,
   listFirstHopSourceVersions as listSources,
   markFutureUpdateFixture as markFuture,
+  packFailingDoctorUpdateFixture as packFailingDoctor,
   packFirstHopUpdateFixture as packFirstHop,
   packFuturePluginFixture as packFuturePlugin,
   packFutureUpdateFixture as packFuture,
@@ -92,6 +93,26 @@ function makePackageFixture({
   writeJson(path.join(root, "dist/postinstall-inventory.json"), inventory);
   return root;
 }
+
+it("faults only the post-activation Doctor without requiring a state override", () => {
+  const root = tempDirs.make("openclaw-failing-doctor-");
+  const workerPath = "infra/update-migrated-finalize.worker.js";
+  makePackageFixture({
+    root: path.join(root, "package"),
+    distFiles: { [workerPath]: 'process.stdout.write("worker reached\\n");\n' },
+  });
+  const output = path.join(root, "faulted.tgz");
+  packFailingDoctor(archive(root), output, 1);
+  tar("-xzf", output, "-C", root);
+  const worker = path.join(root, "package/dist", workerPath);
+  const env = { ...process.env, OPENCLAW_STATE_DIR: undefined };
+  for (const mode of ["--check", "doctor"]) {
+    expect(runProcess(process.execPath, [worker, mode], env).status).toBe(0);
+  }
+  const doctor = runProcess(process.execPath, [worker, "--doctor"], env);
+  expect(doctor.status).toBe(1);
+  expect(doctor.stderr).toContain("fixture: post-activation Doctor fails");
+});
 
 it("excludes newer-schema sources while retaining supported releases", () => {
   const root = makePackageFixture();
