@@ -34,14 +34,19 @@ export function hasRoutineOAuthExpiry(
   status: "expired" | "expiring",
   profiles: readonly ModelAuthStatusProfile[],
 ): boolean {
-  const expiring = profiles.filter((profile) => profile.status === status);
-  return (
-    expiring.length > 0 &&
-    !profiles.some(
-      (profile) => profile.status === "missing" && profile.reasonCode !== "setup_inactive",
-    ) &&
-    expiring.every((profile) => isAccessTokenExpiry(profile) || isOAuthRefreshPending(profile))
-  );
+  let routine = false;
+  for (const profile of profiles) {
+    if (profile.status === "missing" && profile.reasonCode !== "setup_inactive") {
+      return false;
+    }
+    if (profile.status === status) {
+      if (!isAccessTokenExpiry(profile) && !isOAuthRefreshPending(profile)) {
+        return false;
+      }
+      routine = true;
+    }
+  }
+  return routine;
 }
 
 const EMPTY_AUTH_STATUS: ModelAuthStatusResult = { ts: 0, providers: [] };
@@ -147,12 +152,16 @@ export async function loadModelAuthStatus(
             if (deadline === undefined) {
               continue;
             }
-            for (const margin of [24 * 60 * 60_000, 5 * 60_000, 0]) {
-              const at = deadline - margin;
-              // Map the Gateway clock onto this request's local start, preserving time in transport.
-              if (at > snapshot.ts) {
-                next = Math.min(next ?? Infinity, requestedAt + at - snapshot.ts);
-              }
+            const remainingMs = deadline - snapshot.ts;
+            if (remainingMs > 0) {
+              const margin =
+                remainingMs > 24 * 60 * 60_000
+                  ? 24 * 60 * 60_000
+                  : remainingMs > 5 * 60_000
+                    ? 5 * 60_000
+                    : 0;
+              // Map only the next warning window onto the request's local start.
+              next = Math.min(next ?? Infinity, requestedAt + remainingMs - margin);
             }
           }
         }

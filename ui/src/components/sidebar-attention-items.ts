@@ -19,15 +19,14 @@ export function buildSidebarAttentionEntries(params: {
   now: number;
 }): SidebarAttentionItem[] {
   const entries: SidebarAttentionItem[] = [];
-  const monitored = listEffectiveModelAuthProviders(params.modelAuthStatus?.providers ?? []).filter(
-    isMonitoredAuthProvider,
-  );
-  const expired = monitored.filter(
-    (provider) =>
-      provider.status === "missing" ||
-      (provider.status === "expired" && !hasRoutineOAuthExpiry("expired", provider.profiles)),
-  );
-  for (const provider of expired) {
+  for (const provider of listEffectiveModelAuthProviders(params.modelAuthStatus?.providers ?? [])) {
+    if (
+      !isMonitoredAuthProvider(provider) ||
+      (provider.status !== "missing" &&
+        (provider.status !== "expired" || hasRoutineOAuthExpiry("expired", provider.profiles)))
+    ) {
+      continue;
+    }
     // Auth is agent-scoped; one agent's dismissal must not hide another's warning.
     const signature = params.modelAuthAgentId
       ? `agent:${params.modelAuthAgentId}\n${provider.provider}`
