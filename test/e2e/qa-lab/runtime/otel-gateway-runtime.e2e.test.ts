@@ -151,7 +151,10 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
           return traceLayers(spans).terminal ? { spans, tool } : undefined;
         },
         45_000,
-        () => activeReceiver.recentTraceSummary(),
+        () => ({
+          requests: activeReceiver.capturedRequests.slice(-8),
+          traces: activeReceiver.recentTraceSummary(),
+        }),
       );
 
     await send(
