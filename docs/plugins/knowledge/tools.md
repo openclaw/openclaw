@@ -382,7 +382,9 @@ Before authoring:
   relationships.
 - `knowledge_annotate` adds revision-fenced metadata (source page, identity
   uncertainty, attribution confidence, continuity links, fixture classification,
-  or extra evidence) without changing assertion text or lifecycle. `entities` and
+  or extra evidence) without changing assertion text or lifecycle. Identity
+  candidates are set only here; saves, creates, and batch items accept identity
+  `status` and `context`. `entities` and
   `addEvidence` are top-level siblings beside `annotations`, not fields inside it.
   Omit `annotations` for entity-only or evidence-only changes; `entities: []`
   unlinks a claim. A call with no changes is rejected. Nested `entities` or

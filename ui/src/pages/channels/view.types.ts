@@ -7,7 +7,7 @@ import type { createChannelSetup } from "./wizard-setup.ts";
 export type ChannelSettingsPresentation = {
   has: (channelId: string) => boolean;
   sync: () => void;
-  reset: () => void;
+  reset: (nativeEditor?: string) => void;
   attach: (channelId: string, container: HTMLElement) => () => void;
 };
 

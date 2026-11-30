@@ -63,25 +63,25 @@ struct NativeChatSettingsScreen: View {
                     Text("Reasoning")
                         .font(SettingsType.label)
                 }
-                .tint(OpenClawBrand.ok)
+                .tint(OpenClawBrand.switchOn)
                 .accessibilityIdentifier("chat-show-reasoning-toggle")
                 Toggle(isOn: self.binding(ChatPreferences.showsToolCallsKey)) {
                     Text("Tool calls")
                         .font(SettingsType.label)
                 }
-                .tint(OpenClawBrand.ok)
+                .tint(OpenClawBrand.switchOn)
                 .accessibilityIdentifier("chat-show-tool-calls-toggle")
                 Toggle(isOn: self.binding(ChatPreferences.keepsCommentaryKey)) {
                     Text("Keep commentary")
                         .font(SettingsType.label)
                 }
-                .tint(OpenClawBrand.ok)
+                .tint(OpenClawBrand.switchOn)
                 .accessibilityIdentifier("chat-keep-commentary-toggle")
                 Toggle(isOn: self.$wrapsCodeLines) {
                     Text("Wrap code lines")
                         .font(SettingsType.label)
                 }
-                .tint(OpenClawBrand.ok)
+                .tint(OpenClawBrand.switchOn)
                 .accessibilityIdentifier("chat-wrap-code-lines")
             } header: {
                 SettingsSectionTitle("Display")
