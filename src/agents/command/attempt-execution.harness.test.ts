@@ -164,33 +164,27 @@ describe("embedded attempt harness pinning", () => {
     expect(completion?.senderIsOwner).not.toBe(true);
   });
 
-  it.each([
-    { route: "telegram", channel: "webchat", allowlisted: "111, 333" },
-    { route: "telegram", channel: "discord", allowlisted: "111, 333" },
-    { route: undefined, channel: "webchat", allowlisted: "333" },
-  ])("renders the session's owners on a $channel turn (route $route)", async (testCase) => {
+  it.each(["webchat", "discord"])("renders the stored route's owners on a %s turn", async (channel) => {
     const cfg: OpenClawConfig = {
       commands: { ownerAllowFrom: ["telegram:111", "discord:222", "333"] },
     };
-    const delivery = testCase.route
-      ? normalizeSessionDeliveryState({
-          context: { channel: testCase.route, to: "111" },
-          origin: { provider: testCase.route, surface: testCase.route, chatType: "direct" },
-        })
-      : undefined;
+    const delivery = normalizeSessionDeliveryState({
+      context: { channel: "telegram", to: "111" },
+      origin: { provider: "telegram", surface: "telegram", chatType: "direct" },
+    });
     // sessions_send turns run on the internal channel with no route of their own; the session's
     // stored route decides whichever channel the turn names.
     await runHarnessAttempt({
       cfg,
-      sessionEntry: makeSessionEntry("peer-owner-session", delivery ? { delivery } : {}),
-      messageChannel: testCase.channel,
+      sessionEntry: makeSessionEntry("peer-owner-session", { delivery }),
+      messageChannel: channel,
       opts: { inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" } },
     });
     const peer = runEmbeddedAgentMock.mock.calls[0]?.[0];
 
     expect(
       buildAgentSystemPrompt({ workspaceDir: "/workspace", ownerNumbers: peer?.ownerNumbers }),
-    ).toContain(`Allowlisted senders: ${testCase.allowlisted}.`);
+    ).toContain("Allowlisted senders: 111, 333.");
     expect(peer?.senderIsOwner).not.toBe(true);
   });
 

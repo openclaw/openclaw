@@ -10,8 +10,8 @@ export function buildCommandAttemptToolContext(
     "cfg" | "messageChannel" | "opts" | "runContext" | "sessionEntry" | "spawnedBy"
   >,
 ) {
-  // Owners are a config fact of the session's conversation, so turns without a route of their
-  // own (completions, sessions_send) render the user turn's prompt section.
+  // Owners are a config fact of the session's conversation: a session with a stored external
+  // route shows that route's owners on every turn source (completions, sessions_send).
   const ownerRoute = resolveSessionPromptRoute(params.sessionEntry?.delivery, {
     channel: params.messageChannel,
     accountId: params.runContext.accountId,
