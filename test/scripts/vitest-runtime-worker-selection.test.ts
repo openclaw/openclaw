@@ -27,6 +27,27 @@ const gatewayAggregate = "test/vitest/vitest.gateway.config.ts";
 const githubReadTarget = "src/gateway/server-methods/sessions-github-read.target.test.ts";
 const cronCompletion = "src/gateway/server-cron-completion.test.ts";
 const cronService = "src/gateway/server-cron.test.ts";
+const cronCohort = [
+  "src/gateway/server-close.cron.test.ts",
+  "src/gateway/server-cron-completion.test.ts",
+  "src/gateway/server-cron-failure-repair.final-effect.test.ts",
+  "src/gateway/server-cron-lazy.shutdown.test.ts",
+  "src/gateway/server-cron-lazy.test.ts",
+  "src/gateway/server-cron-notice-delivery.test.ts",
+  "src/gateway/server-cron-notice-repair-silence.test.ts",
+  "src/gateway/server-cron-notifications.repair.test.ts",
+  "src/gateway/server-cron-notifications.test.ts",
+  "src/gateway/server-cron-primary-webhook.test.ts",
+  "src/gateway/server-cron-reconciled.test.ts",
+  "src/gateway/server-cron.drain.test.ts",
+  "src/gateway/server-cron.mcp-reload.test.ts",
+  "src/gateway/server-cron.session-target.test.ts",
+  "src/gateway/server-cron.stream-lifecycle.test.ts",
+  "src/gateway/server-cron.test.ts",
+  "src/gateway/server-reload-hot.cron-lazy.test.ts",
+  "src/gateway/server.cron-schedule-validation.test.ts",
+  "src/gateway/server.cron.test.ts",
+];
 const gatewayLifecycle = [
   "src/gateway/server.sessions.fixture-lifecycle.test.ts",
   "src/gateway/server.startup-fixture-lifetime.test.ts",
@@ -77,6 +98,13 @@ it.each([
   { name: "Gateway lifecycle", config: gatewayServer, files: gatewayLifecycle, runtime: true },
   { name: "cron completion", config: gatewayServer, files: [cronCompletion], runtime: true },
   { name: "cron service", config: gatewayServer, files: [cronService], runtime: true },
+  { name: "complete cron cohort", config: gatewayServer, files: cronCohort, runtime: true },
+  {
+    name: "mixed cron cohort",
+    config: gatewayServer,
+    files: [...cronCohort, "src/gateway/unknown.test.ts"],
+    runtime: false,
+  },
   {
     name: "mixed cron service",
     config: gatewayServer,
@@ -274,11 +302,12 @@ it.each([
 });
 
 it.each([
-  { name: "GitHub publication target", target: githubReadTarget, config: gatewayAggregate },
-  { name: "cron completion", target: cronCompletion, config: gatewayServer },
-  { name: "cron service", target: cronService, config: gatewayServer },
-])("uses runtime workers for the planned $name", ({ target, config }) => {
-  const plans = buildVitestRunPlans([target]);
+  { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
+  { name: "cron completion", targets: [cronCompletion], config: gatewayServer },
+  { name: "cron service", targets: [cronService], config: gatewayServer },
+  { name: "complete cron cohort", targets: cronCohort, config: gatewayServer },
+])("uses runtime workers for the planned $name", ({ targets, config }) => {
+  const plans = buildVitestRunPlans(targets);
   expect(plans).toHaveLength(1);
   const plan = plans[0]!;
   expect(plan.config).toBe(config);
@@ -306,6 +335,8 @@ it.each([
   { targets: [cronCompletion], extraArgs: false, preset: "runtime" },
   { targets: [cronCompletion, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [cronService], extraArgs: false, preset: "runtime" },
+  { targets: cronCohort, extraArgs: false, preset: "runtime" },
+  { targets: [...cronCohort, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [cronService, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [...gatewayLifecycle, gatewayAcquisition], extraArgs: false, preset: "runtime" },
   { targets: [execApproval, delivery], extraArgs: false, preset: "runtime" },
