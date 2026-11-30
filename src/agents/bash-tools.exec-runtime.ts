@@ -482,7 +482,12 @@ export async function runExecProcess({
           message: joinExecFailureOutput(outcome.message, detail),
           reason: joinExecFailureOutput(outcome.reason, detail),
         };
-        logWarn(`exec: finalization after process failure failed (${detail}).`);
+        // Name the call by ids, never its command: logs exclude tool arguments (docs/logging.md).
+        // The process session id resolves to the command via the process tool or the transcript.
+        const owner = opts.sessionKey ? `, agent session ${opts.sessionKey}` : "";
+        logWarn(
+          `exec: finalization after process failure failed (${detail}); process session ${sessionId}${owner}.`,
+        );
       }
       // Failed commands retain cleanup failures in the same bounded tool output.
       appendOutput(session, "stderr", `\n${detail}\n`);
