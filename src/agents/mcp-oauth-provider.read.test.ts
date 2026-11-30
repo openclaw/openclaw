@@ -58,7 +58,10 @@ it.each(
 
       await withMcpOAuthProviderForTest({ identity, config: { redirectUrl } }, async (provider) => {
         expect(await provider.clientInformation()).toEqual(clientInformation);
-        const save = expectDefined(provider.saveClientInformation, "client information writer");
+        const save = expectDefined(
+          provider.saveClientInformation?.bind(provider),
+          "client information writer",
+        );
         await save({ ...clientInformation, redirect_uris: unrelated });
         expect(await provider.clientInformation()).toBeUndefined();
         await save(clientInformation);
