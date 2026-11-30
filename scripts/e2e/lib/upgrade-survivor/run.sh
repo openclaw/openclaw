@@ -1628,6 +1628,63 @@ ensure_candidate_selector_registry() {
   candidate_selector_registry=1
 }
 
+has_pending_update_activation() {
+  node --input-type=module - "$1" "$OPENCLAW_STATE_DIR" <<'NODE'
+import fs from "node:fs";
+import path from "node:path";
+const result = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+if (result.phase !== "activating" || result.status !== "running" || !result.runId) process.exit(1);
+let trial;
+try {
+  trial = JSON.parse(fs.readFileSync(path.join(process.argv[3], "git-install/releases/.trial"), "utf8"));
+} catch (error) {
+  if (error.code === "ENOENT") process.exit(1);
+  throw error;
+}
+process.exit(trial.phase === "pending" && trial.runId === result.runId ? 0 : 1);
+NODE
+}
+
+activate_pending_update() {
+  local receipt="$1" status_json="${1}.status" settled_json="${1}.settled"
+  start_gateway || return "$?"
+  # The release-update lane grants this same twelve-minute settlement budget.
+  node --input-type=module - "$receipt" "$OPENCLAW_STATE_DIR" <<'NODE' || return "$?"
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { readDatabase } from "./scripts/e2e/lib/upgrade-survivor/observations.mjs";
+import { assertTerminalUpdateReceipt } from "./scripts/lib/update-receipt.mjs";
+const { runId } = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const database = path.join(process.argv[3], "state/openclaw.sqlite");
+const deadline = Date.now() + 12 * 60_000;
+let terminal;
+while (Date.now() < deadline) {
+  terminal = readDatabase(database, (db) =>
+    db.prepare("SELECT run_id, phase, status FROM update_runs WHERE run_id = ?").get(runId));
+  if (terminal && terminal.status !== "running") break;
+  await delay(250);
+}
+assert(terminal && terminal.status !== "running", "release update did not finish");
+assertTerminalUpdateReceipt({ ...terminal, runId: terminal.run_id }, "succeeded");
+NODE
+  openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update status --json \
+    >"$status_json" || return "$?"
+  node --input-type=module - "$receipt" "$status_json" "$settled_json" <<'NODE' || return "$?"
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { assertTerminalUpdateReceipt } from "./scripts/lib/update-receipt.mjs";
+const original = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const { lastRun } = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
+assert.equal(lastRun?.runId, original.runId, "activation settled a different update");
+assertTerminalUpdateReceipt(lastRun, "succeeded");
+fs.writeFileSync(process.argv[4], `${JSON.stringify(lastRun, null, 2)}\n`);
+NODE
+  # Retain the lane's offline post-update checks before its normal serving probes.
+  stop_gateway
+}
+
 update_candidate() {
   last_update_restart_route=""
   local after_repair="${1:-0}"
@@ -1755,6 +1812,11 @@ update_candidate() {
   # classifying the result; an unreadable package must not retain the baseline.
   installed_version="$(read_installed_version)" || installed_version=""
   update_exit_code="$update_status"
+  if [ "$update_status" -eq 0 ] && [ -s "$update_json" ] && has_pending_update_activation "$update_json"; then
+    activate_pending_update "$update_json" || return "$?"
+    update_json="${update_json}.settled"
+    installed_version="$(read_installed_version)" || return "$?"
+  fi
   node -e 'const steps = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).steps ?? [];
     console.log(`update steps: ${steps.map((s) => `${s.name}=${Math.round(s.durationMs / 1000)}s`).join(", ")}`);' \
     "$update_json" >&3 2>/dev/null || true
