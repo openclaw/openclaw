@@ -176,29 +176,34 @@ export async function prepareCodexContextEngineHistory(params: {
       : await buildSeed(messages);
   // A returning thread receives, once, the turns other models added since it last ran,
   // bounded by the same host handoff as a fresh thread. The assembled view is a cheap check.
+  const coveredThrough =
+    configured && startupBinding?.threadId ? startupBinding.historyCoveredThrough : undefined;
+  const stale =
+    prepareSeed && startupBinding && coveredThrough
+      ? selectCodexStaleBindingDelta(messages, startupBinding)
+      : [];
   const delta =
-    configured &&
-    prepareSeed &&
-    startupBinding?.threadId &&
-    startupBinding.historyCoveredThrough &&
-    selectCodexStaleBindingDelta(messages, startupBinding).length
+    prepareSeed && stale.length
       ? (
           await prepareSeed({
             assertCurrent,
             signal: params.runtimeParams.abortSignal,
             tokenBudget: params.historyTokenBudget,
             historyToolAvailable,
-            historyCoveredThrough: startupBinding.historyCoveredThrough,
+            historyCoveredThrough: coveredThrough,
           })
         ).filter(includeMessage)
       : [];
-  // Coverage ends at the newest delivered entry, never at acknowledgement time: a turn
-  // written after this read stays in the next delta. The pointer carries timestamp 0.
-  const deltaThrough = Math.max(0, ...delta.map((message) => Number(message.timestamp) || 0));
+  // Coverage ends at the newest entry the delta accounts for, never at acknowledgement time:
+  // a turn written after this read stays in the next delta. A pointer-only delta (no history
+  // fits; the pointer carries timestamp 0) still covers the turns it names.
+  const newest = (list: AgentMessage[]) =>
+    Math.max(0, ...list.map((message) => Number(message.timestamp) || 0));
+  const deltaThrough = delta.length ? newest(delta) || newest(stale) : 0;
   const historyDeltaItems =
     configured && selection?.prefixLength !== undefined && !projectionDecision.project
       ? await buildSeed(messages.slice(selection.prefixLength))
-      : deltaThrough
+      : delta.length
         ? await buildSeed(delta)
         : undefined;
   assertCurrent();

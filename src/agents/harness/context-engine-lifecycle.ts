@@ -236,7 +236,6 @@ export async function assembleHarnessContextEngine(params: HarnessContextEngineA
         ? undefined
         : resolveContextEngineTranscriptByteLimit(contextEngine),
       tokenBudget,
-      undefined,
       params.clearsTurnScopedSystemUpdates,
     );
     return { result: bounded, snapshot: assembly.snapshot };
@@ -393,7 +392,6 @@ export async function prepareHarnessContextEnginePrompt(
         },
         resolveContextEngineTranscriptByteLimit(contextEngine),
         tokenBudget,
-        undefined,
         params.clearsTurnScopedSystemUpdates,
       );
     let bounded: AssembleResult;

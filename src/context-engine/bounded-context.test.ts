@@ -48,16 +48,16 @@ describe("bounded context assembly", () => {
       const assembled: AssembleResult = { messages, estimatedTokens: 90_000 };
       const cap = 64 * 1024;
       expect(boundContextEngineAssembly(assembled, cap).messages).not.toEqual(messages);
-      const bounded = boundContextEngineAssembly(assembled, cap, 10_000, undefined, true);
+      const bounded = boundContextEngineAssembly(assembled, cap, 10_000, true);
       if (retained) {
         expect(bounded).toBe(assembled);
         const withOldHistory: AssembleResult = {
           ...assembled,
           messages: [user("older history ".repeat(10_000)), ...messages],
         };
-        expect(
-          boundContextEngineAssembly(withOldHistory, cap, 10_000, undefined, true).messages,
-        ).toEqual(messages);
+        expect(boundContextEngineAssembly(withOldHistory, cap, 10_000, true).messages).toEqual(
+          messages,
+        );
       } else {
         expect(bounded.messages).not.toEqual(messages);
       }

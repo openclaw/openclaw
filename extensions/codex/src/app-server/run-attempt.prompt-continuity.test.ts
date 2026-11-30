@@ -146,4 +146,25 @@ describe("Codex resumed-thread delta", () => {
 
     expect(binding?.historyCoveredThrough).toBe(new Date(deltaAssistant.timestamp).toISOString());
   });
+
+  it("delivers a pointer-only delta and covers the turns it names", async () => {
+    const { sessionFile, params, prepareBoundedSeed, deltaAssistant } = await resumeWithDelta();
+    // No missed history fits the allowance: the host returns only its pointer.
+    prepareBoundedSeed.mockResolvedValue([
+      userMessage("[OpenClaw context handoff] POINTER_ONLY_DELTA", 0),
+    ]);
+    const harness = createResumeHarness();
+
+    const run = runCodexAppServerAttempt(params);
+    await harness.waitForMethod("turn/start");
+    const binding = await readCodexAppServerBinding(sessionFile);
+    await harness.completeTurn({ threadId: "thread-existing", turnId: "turn-1" });
+    await run;
+
+    const injected = JSON.stringify(
+      harness.requests.filter((request) => request.method === "thread/inject_items"),
+    );
+    expect(injected).toContain("POINTER_ONLY_DELTA");
+    expect(binding?.historyCoveredThrough).toBe(new Date(deltaAssistant.timestamp).toISOString());
+  });
 });

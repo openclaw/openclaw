@@ -9,7 +9,6 @@ export function boundContextEngineAssembly(
   assembled: AssembleResult,
   maxBytes: number | undefined,
   tokenBudget?: number,
-  additionalBytes?: ReadonlyMap<AssembleResult["messages"][number], number>,
   clearsTurnScopedSystemUpdates = false,
 ): AssembleResult {
   if (maxBytes === undefined) {
@@ -21,15 +20,11 @@ export function boundContextEngineAssembly(
     : undefined;
   const cut = selectBoundedContextStart(messages, maxBytes, tokenBudget, (index) => {
     const message = messages[index]!;
-    const extraBytes = additionalBytes?.get(message) ?? 0;
     return {
       bytes:
-        Buffer.byteLength(JSON.stringify(message), "utf8") +
-        extraBytes -
+        Buffer.byteLength(JSON.stringify(message), "utf8") -
         (expiredContentBytes?.get(message) ?? 0),
-      tokens:
-        (expiredContentBytes?.has(message) ? 0 : estimateTokens(message)) +
-        (extraBytes ? Math.ceil(extraBytes / 4) : 0),
+      tokens: expiredContentBytes?.has(message) ? 0 : estimateTokens(message),
     };
   });
   if (!cut) {
@@ -50,14 +45,10 @@ export function boundContextEngineAssembly(
   return {
     ...assembled,
     messages: retained,
-    estimatedTokens: retained.reduce((sum, message) => {
-      const extraBytes = additionalBytes?.get(message) ?? 0;
-      return (
-        sum +
-        (expiredContentBytes?.has(message) ? 0 : estimateTokens(message)) +
-        (extraBytes ? Math.ceil(extraBytes / 4) : 0)
-      );
-    }, 0),
+    estimatedTokens: retained.reduce(
+      (sum, message) => sum + (expiredContentBytes?.has(message) ? 0 : estimateTokens(message)),
+      0,
+    ),
     promptAuthority: "assembled",
     // Persistent backends must replace the old native context, not append a
     // bounded view to a thread that still contains the omitted messages.
