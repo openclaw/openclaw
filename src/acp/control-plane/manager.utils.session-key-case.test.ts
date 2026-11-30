@@ -17,7 +17,7 @@ it.each([
     const peers = Array.from(
       { length: 8 },
       (_, mask) =>
-        [..."abc"]
+        ["a", "b", "c"]
           .map((letter, index) => (mask & (1 << index) ? letter.toUpperCase() : letter))
           .join("") + "123",
     );
