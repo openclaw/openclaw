@@ -70,8 +70,12 @@ describe("state-dir-gateway-check", () => {
     "preserves Windows identity at depth $depth with $casing case for $source/$mode",
     async ({ depth, casing, source, mode }) => {
       const renderCase = (value: string) => {
-        if (casing === "upper") return value.toUpperCase();
-        if (casing === "lower") return value.toLowerCase();
+        if (casing === "upper") {
+          return value.toUpperCase();
+        }
+        if (casing === "lower") {
+          return value.toLowerCase();
+        }
         return Array.from(value, (char, index) =>
           (index % 2 === 0) === (casing === "alternating")
             ? char.toUpperCase()
