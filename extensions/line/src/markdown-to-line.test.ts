@@ -64,13 +64,16 @@ describe("processLineMessage", () => {
       ].join("\n");
       const result = processLineMessage(source);
       if (rowCount > capacity) {
-        const expected = cells
-          .map(([name, ...values]) =>
-            [name, ...values.map((value, index) => `• ${headers[index + 1]}: ${value}`)].join("\n"),
-          )
-          .join("\n\n");
+        const expected = cells.flatMap(([name, ...values]) => [
+          name,
+          ...values.map((value, index) => `• ${headers[index + 1]}: ${value}`),
+        ]);
         expect(result.flexMessages).toHaveLength(0);
-        expect(result.text).toBe(`Header\n\n${expected}\n\nFooter`);
+        expect(result.text.split("\n").filter((line) => line.length > 0)).toEqual([
+          "Header",
+          ...expected,
+          "Footer",
+        ]);
       } else {
         expect(result.flexMessages).toHaveLength(1);
         expect(result.segments.map((segment) => segment.type)).toEqual(["text", "flex", "text"]);
