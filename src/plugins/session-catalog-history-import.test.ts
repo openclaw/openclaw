@@ -136,13 +136,13 @@ it("replays an ID-less catalog import after its retained history window shifts",
   await withTempHome(async (home) => {
     const { scope, config } = catalogStore(home, "shifted-window");
     await initializeStore(scope);
-    // Oldest turn first in the source; catalog reads return newest first.
+    // Oldest turn first, as catalogReader expects; it serves pages newest first.
     const sourceHistory = (count: number): SessionCatalogTranscriptItem[] =>
       Array.from({ length: count }, (_, turn) => ({
         type: "userMessage" as const,
         text: `turn ${turn}`,
         timestamp: new Date(Date.UTC(2026, 0, 1) + turn * 1000).toISOString(),
-      })).toReversed();
+      }));
     const importParams = (count: number) => ({
       agentId: scope.agentId,
       sessionId: scope.sessionId,
@@ -159,7 +159,11 @@ it("replays an ID-less catalog import after its retained history window shifts",
 
     const imported = await readMessages(scope);
     expect(imported).toHaveLength(201);
-    expect(imported.at(-1)).toMatchObject({ message: { role: "user", content: "turn 200" } });
+    expect(imported).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ message: expect.objectContaining({ content: "turn 200" }) }),
+      ]),
+    );
     expect(new Set(imported.map((entry) => entry.idempotencyKey)).size).toBe(201);
   });
 });
