@@ -98,9 +98,23 @@ suite.define(() => {
       );
       await page.locator('.sidebar-rail [data-navigation-view="sessions"]').click();
       await page.waitForURL((location) => /^\/(?:chat|new)(?:\/|$)/u.test(location.pathname));
-      await page
-        .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
-        .waitFor();
+      // A previous sidebar capture may already be saved while the pin writes settle.
+      await page.waitForFunction(async () => {
+        const result = <T>(request: IDBRequest<T>) =>
+          new Promise<T>((resolve, reject) => {
+            request.addEventListener("success", () => resolve(request.result));
+            request.addEventListener("error", () => reject(request.error));
+          });
+        const db = await result(indexedDB.open("openclaw-chat-snapshots"));
+        try {
+          const rows: { model: { entries: string[] } }[] = await result(
+            db.transaction("sidebarSnapshots").objectStore("sidebarSnapshots").getAll(),
+          );
+          return rows.some(({ model }) => model.entries.includes("plugin:workboard/board-ops"));
+        } finally {
+          db.close();
+        }
+      });
       await page.waitForFunction(() =>
         Object.keys(localStorage).some((key) => key.startsWith("openclaw.control.bootRecord.v1:")),
       );
