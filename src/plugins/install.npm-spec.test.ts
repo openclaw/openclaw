@@ -1422,6 +1422,7 @@ describe("installPluginFromNpmSpec", () => {
       ...compatible,
       nested: { ...compatible.nested, alias: "npm:@scope/alias@1.0.0" },
       "node-domexception": "npm:@nolyfill/domexception@1.0.28",
+      "werift-ice@0.2.2": { ip: "npm:neoip@3.1.0" },
     };
     mockPackage({ spec: "@openclaw/voice-call@0.0.1", version: "0.0.1", pluginId: "voice-call" });
     const delegate = npmDelegate();
@@ -1429,8 +1430,7 @@ describe("installPluginFromNpmSpec", () => {
     runCommandMock.mockImplementation(async (argv: string[], options?: { cwd?: string }) => {
       if (isNpmPeerPlannerInstallCommand(argv)) {
         const manifest = readManifest(options?.cwd ?? "");
-        expect(manifest.overrides).not.toHaveProperty("werift-ice@0.2.2>ip");
-        expect(manifest.overrides?.["range-target@>1"]).toBe("2.0.0");
+        expect(manifest.overrides).toEqual(attempts === 0 ? aliases : compatible);
       }
       if (isManagedNpmInstallCommand(argv)) {
         attempts++;
