@@ -10,6 +10,7 @@ import {
   projectSessionDisplayMessage,
 } from "../../gateway/session-display-projection.js";
 import {
+  SessionTranscriptSourceMessageTooLargeError,
   SOURCE_PAGE_MAX_BYTES,
   SOURCE_PAGE_MAX_MESSAGES,
 } from "../../gateway/session-transcript-source-pages.js";
@@ -579,18 +580,23 @@ export function readSessionActorMemoryHistoryFacts(
       return readSessionActorMemoryBoundedTail(window, navigation, query.input.options);
     case "session.history.visitor-source": {
       const rows = navigation.visibleMessages;
+      const standInAboveBytes =
+        query.input.purpose === "artifacts" ? SOURCE_PAGE_MAX_BYTES : Number.POSITIVE_INFINITY;
       const start = resolveIntegerOption(query.input.offset, 0, { min: 0, max: rows.length });
       const messages: Array<{ message: unknown; seq: number }> = [];
       let end = start;
       let bytes = 0;
       for (const row of rows.slice(start, start + SOURCE_PAGE_MAX_MESSAGES)) {
-        const rowBytes = memoryHistoryDisplayRowBytes(row, SOURCE_PAGE_MAX_BYTES);
+        const rowBytes = memoryHistoryDisplayRowBytes(row, standInAboveBytes);
+        if (rowBytes > SOURCE_PAGE_MAX_BYTES) {
+          throw new SessionTranscriptSourceMessageTooLargeError();
+        }
         if (bytes + rowBytes > SOURCE_PAGE_MAX_BYTES) {
           break;
         }
         bytes += rowBytes;
         end++;
-        const event = memoryHistoryDisplayEvent(row, SOURCE_PAGE_MAX_BYTES);
+        const event = memoryHistoryDisplayEvent(row, standInAboveBytes);
         const message = asOptionalRecord(event)?.message;
         if (message !== undefined) {
           messages.push({ message, seq: row.messagePosition! + 1 });

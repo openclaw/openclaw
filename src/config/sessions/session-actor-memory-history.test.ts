@@ -300,7 +300,7 @@ describe("memory actor history", () => {
       });
       expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThan(8 * 1024 * 1024);
     }
-    expect(await read("visitor-source", {})).toMatchObject({
+    expect(await read("visitor-source", { purpose: "artifacts" })).toMatchObject({
       messages: [
         { seq: 1, message: { content: "Before" } },
         {
