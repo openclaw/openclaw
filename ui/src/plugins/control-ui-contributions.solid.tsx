@@ -247,6 +247,9 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
     return card?.kind === "working" && card.actionKey === action.entry.key;
   };
   const actionLabel = (action: Action) => action.state?.label ?? action.entry.value.label;
+  // Attach handles its own completion. Only a user-invoked action exposes a task.
+  function invokeAction(current: Action, phase: "attach"): undefined;
+  function invokeAction(current: Action, phase: "run"): Promise<void> | undefined;
   function invokeAction(current: Action, phase: "run" | "attach") {
     const runtime = context?.plugins;
     if (
