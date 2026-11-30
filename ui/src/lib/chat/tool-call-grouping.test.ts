@@ -189,16 +189,16 @@ describe("summarizeToolGroup", () => {
     },
   );
 
-  it("labels saved subagent delivery reports in singular and plural", () => {
-    const first = prepared("delivery:1", "Saved subagent result", {
+  it("labels background delivery failures in singular and plural", () => {
+    const first = prepared("delivery:1", "Couldn’t deliver subagent result", {
       kind: "subagent-delivery",
       status: "failed",
     });
-    const second = prepared("delivery:2", "Saved subagent result", {
+    const second = prepared("delivery:2", "Couldn’t deliver subagent result", {
       kind: "subagent-delivery",
       status: "failed",
     });
-    expect(summarizeToolGroup([first])).toBe("Saved subagent result");
-    expect(summarizeToolGroup([first, second])).toBe("Saved subagent results");
+    expect(summarizeToolGroup([first])).toBe("Couldn’t deliver subagent result");
+    expect(summarizeToolGroup([first, second])).toBe("Couldn’t deliver subagent results");
   });
 });
