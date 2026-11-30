@@ -386,10 +386,10 @@ describe("managed attachment SQLite visibility", () => {
           },
         )) {
           selected.push(
-            ...page.messages.map((row) => (row as { __openclaw: { id: string } }).__openclaw.id),
+            ...page.messages.map((row) => (row as { __openclaw: { id: string } })["__openclaw"].id),
           );
         }
-        expect(selected.sort()).toEqual(["message-a", "message-b"]);
+        expect(selected.toSorted()).toEqual(["message-a", "message-b"]);
         await cleanup({ sessionKey: f.scope.sessionKey });
         const artifacts = [
           { ...f, body: Buffer.from("synthetic managed original\n") },
