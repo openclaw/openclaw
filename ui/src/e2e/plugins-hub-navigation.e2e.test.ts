@@ -648,6 +648,101 @@ suite.define(() => {
       }
     },
   );
+  it.each([390, 1280])(
+    "contains long Installed labels inside their reachable link at %ipx",
+    async (width) => {
+      const mobile = width === 390;
+      await suite.withPage(
+        {
+          viewport: { width, height: mobile ? 844 : 900 },
+          hasTouch: mobile,
+          reducedMotion: "reduce",
+          serviceWorkers: "block",
+          locale: "en-US",
+        },
+        async ({ page }) => {
+          const name =
+            "Zürich Release Evidence and Cross-Platform Accessibility Review for Maintenance";
+          const plugins = Array.from({ length: 26 }, (_, index) => ({
+            id: "release-tool-" + index,
+            name: index === 25 ? name : "Release verification " + (index + 1),
+            installed: true,
+            enabled: true,
+            state: "enabled",
+            origin: "bundled",
+            category: "tool",
+            removable: false,
+            installedAt: 1_800_000_000_000 - index,
+          }));
+          await installMockGateway(page, {
+            featureMethods: [
+              "plugins.list",
+              "plugins.catalog.browse",
+              "plugins.catalog.categories",
+            ],
+            methodResponses: {
+              ...methodResponses,
+              "plugins.list": { plugins, diagnostics: [], mutationAllowed: false },
+            },
+          });
+          await page.goto(suite.server.baseUrl + "plugins");
+          if (mobile) await page.getByRole("button", { name: "Expand sidebar", exact: true }).tap();
+          const list = page.locator(".sidebar-customize__plugins");
+          const last = list.getByRole("link", { name, exact: true });
+          await expect.poll(() => list.getByRole("link").count()).toBe(26);
+          const scroll = list.locator(
+            'xpath=ancestor::*[contains(@class,"sidebar-shell__body")][1]',
+          );
+          await scroll.hover();
+          await page.mouse.wheel(0, 2500);
+          await expect
+            .poll(() =>
+              scroll.evaluate((el) => el.scrollTop + el.clientHeight >= el.scrollHeight - 1),
+            )
+            .toBe(true);
+          await last.scrollIntoViewIfNeeded();
+          const facts = await last.evaluate((link) => {
+            const label = link.querySelector(".nav-item__text")!;
+            const box = link.getBoundingClientRect();
+            const text = label.getBoundingClientRect();
+            const content = link.closest(".sidebar-shell__body")!.getBoundingClientRect();
+            const winner = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+            return {
+              box: box.toJSON(),
+              text: text.toJSON(),
+              content: content.toJSON(),
+              hit: link.contains(winner),
+              textOverflow: getComputedStyle(label).textOverflow,
+              labelWidth: label.clientWidth,
+              naturalWidth: label.scrollWidth,
+            };
+          });
+          if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+            await page.screenshot({
+              path: path.join(suite.artifactDir, "installed-label-" + width + ".png"),
+              animations: "disabled",
+            });
+            await writeFile(
+              path.join(suite.artifactDir, "installed-label-" + width + ".json"),
+              JSON.stringify(facts, null, 2),
+            );
+          }
+          expect(
+            facts.text.right,
+            "Installed text must not escape its link into the drawer clipping edge",
+          ).toBeLessThanOrEqual(facts.box.right);
+          expect(facts.text.right).toBeLessThanOrEqual(facts.content.right);
+          expect(facts.naturalWidth).toBeGreaterThan(facts.labelWidth);
+          expect(facts.textOverflow).toBe("ellipsis");
+          expect(facts.hit).toBe(true);
+          if (mobile) await last.tap();
+          else await last.click();
+          await page.waitForURL((u) => u.pathname.endsWith("/release-tool-25"));
+        },
+      );
+    },
+  );
+
   it("lists the Customize pages in its sidebar", async () => {
     const context = await createContext({ width: 1280, height: 800 });
     const page = await context.newPage();
