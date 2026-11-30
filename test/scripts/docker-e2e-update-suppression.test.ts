@@ -15,7 +15,7 @@ printf '%s\\n' "\${DOCKER_E2E_RUN_RESOURCE_ARGS[@]}"
 `;
   return execFileSync("bash", ["-lc", script], {
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    env: { ...process.env, OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS: "32", ...env },
   })
     .split("\n")
     .filter(Boolean);

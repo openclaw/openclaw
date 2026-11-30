@@ -64,7 +64,7 @@ function runDockerRunArgs(pathPrefix: string) {
     "openclaw_live_init_docker_run_args ARGS 42s || exit $?",
     printArgs,
   ];
-  return runBash(script, { PATH: pathPrefix });
+  return runBash(script, { PATH: pathPrefix, OPENCLAW_LIVE_DOCKER_AVAILABLE_CPUS: "32" });
 }
 
 function resolveDockerRunArgs(pathPrefix: string) {
@@ -209,6 +209,7 @@ describe("scripts/lib/live-docker-auth.sh", () => {
 
   it("rejects invalid live Docker pids limits before live Docker setup", () => {
     const result = runBash(initArgs.slice(0, -1), {
+      OPENCLAW_LIVE_DOCKER_AVAILABLE_CPUS: "32",
       OPENCLAW_DOCKER_E2E_PIDS_LIMIT: "",
       OPENCLAW_LIVE_DOCKER_PIDS_LIMIT: "many",
       PATH: makeTimeoutBin(),

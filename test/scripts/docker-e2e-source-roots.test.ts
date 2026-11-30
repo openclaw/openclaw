@@ -48,7 +48,11 @@ function fixture(root: string) {
     file,
     bin,
     log: file("commands", ""),
-    env: { PATH: `${bin}${path.delimiter}${process.env.PATH}`, TMPDIR: root },
+    env: {
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+      TMPDIR: root,
+      OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS: "2",
+    },
   };
 }
 

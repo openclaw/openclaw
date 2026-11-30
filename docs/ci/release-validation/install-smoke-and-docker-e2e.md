@@ -47,6 +47,12 @@ A lane heavier than its effective cap can still start from an empty pool, then r
 
 ### Reusable live/E2E workflow
 
+The Docker E2E and live container launchers cap their default 16-CPU limit to
+the selected Docker daemon's reported capacity. If the capacity query fails or
+returns an invalid count, they retry once before failing without starting a
+container. Check `docker info --format '{{.NCPU}}'` against the same daemon
+before retrying the lane.
+
 Repository E2E runs as nine independent jobs: four duration-weighted Gateway shards, four
 duration-weighted Control UI shards, and the standalone agent-plugin Gateway
 test. Two independent producers build the selected source once per profile:

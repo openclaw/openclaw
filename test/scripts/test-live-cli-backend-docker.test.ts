@@ -30,6 +30,7 @@ function runDockerFixture(prefix: string, env: Record<string, string>) {
       PATH: `${path.join(root, "bin")}:${process.env.PATH}`,
       CAPTURE: capture,
       OPENCLAW_LIVE_DOCKER_TRUSTED_HARNESS_DIR: root,
+      OPENCLAW_LIVE_DOCKER_AVAILABLE_CPUS: "4",
       OPENCLAW_LIVE_CLI_BACKEND_MODEL: "claude-cli/fixture",
       ...env,
     },

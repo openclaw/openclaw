@@ -135,18 +135,27 @@ docker_e2e_resource_value_disabled() {
 
 docker_e2e_detect_available_cpus() {
   local available="${1:-${OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS:-}}"
-  if [ -n "$available" ]; then
+  if [[ "$available" =~ ^[1-9][0-9]*$ ]]; then
     printf '%s\n' "$available"
     return 0
   fi
-  docker_e2e_timeout_cmd 5s docker info --format '{{.NCPU}}' </dev/null
+  local attempt
+  for ((attempt = 0; attempt < 2; attempt++)); do
+    if available="$(docker_e2e_timeout_cmd 5s docker info --format '{{.NCPU}}' </dev/null 2>/dev/null)" &&
+      [[ "$available" =~ ^[1-9][0-9]*$ ]]; then
+      printf '%s\n' "$available"
+      return 0
+    fi
+  done
+  echo "Cannot determine CPU capacity for the selected Docker daemon after two attempts. Check that docker info --format '{{.NCPU}}' reports a positive CPU count before retrying." >&2
+  return 1
 }
 
 docker_e2e_resolve_cpus() {
   local requested="$1"
   local available=""
-  available="$(docker_e2e_detect_available_cpus "${2:-}" 2>/dev/null)" || available=""
-  if [[ "$requested" =~ ^[0-9]+$ ]] && [[ "$available" =~ ^[1-9][0-9]*$ ]] && [ "$requested" -gt "$available" ]; then
+  available="$(docker_e2e_detect_available_cpus "${2:-}")" || return $?
+  if [[ "$requested" =~ ^[0-9]+$ ]] && [ "$requested" -gt "$available" ]; then
     printf '%s\n' "$available"
     return 0
   fi
@@ -195,7 +204,7 @@ docker_e2e_docker_run_resource_args() {
     DOCKER_E2E_RUN_RESOURCE_ARGS+=(--memory "$memory")
   fi
   if ! docker_e2e_resource_value_disabled "$cpus" && ! docker_e2e_run_arg_present --cpus "$@"; then
-    cpus="$(docker_e2e_resolve_cpus "$cpus")"
+    cpus="$(docker_e2e_resolve_cpus "$cpus")" || return $?
     DOCKER_E2E_RUN_RESOURCE_ARGS+=(--cpus "$cpus")
   fi
   if ! docker_e2e_resource_value_disabled "$pids_limit" && ! docker_e2e_run_arg_present --pids-limit "$@"; then

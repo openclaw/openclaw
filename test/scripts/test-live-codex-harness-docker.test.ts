@@ -53,6 +53,7 @@ esac
       CAPTURE: capture,
       OPENAI_API_KEY: "test-openai-key",
       OPENCLAW_LIVE_CODEX_HARNESS_AUTH: "api-key",
+      OPENCLAW_LIVE_DOCKER_AVAILABLE_CPUS: "4",
       OPENCLAW_LIVE_DOCKER_TRUSTED_HARNESS_DIR: root,
     };
     for (const [env, expected] of cases) {

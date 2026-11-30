@@ -398,12 +398,11 @@ openclaw_live_docker_run_resource_args() {
   if [ -z "${OPENCLAW_LIVE_DOCKER_PIDS_LIMIT:-}" ]; then
     pids_limit_env="OPENCLAW_DOCKER_E2E_PIDS_LIMIT"
   fi
-  cpus="$(docker_e2e_resolve_cpus "$cpus" "${OPENCLAW_LIVE_DOCKER_AVAILABLE_CPUS:-${OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS:-}}")"
-
   if ! docker_e2e_resource_value_disabled "$memory"; then
     eval "${target_array}+=(--memory \"\$memory\")"
   fi
   if ! docker_e2e_resource_value_disabled "$cpus"; then
+    cpus="$(docker_e2e_resolve_cpus "$cpus" "${OPENCLAW_LIVE_DOCKER_AVAILABLE_CPUS:-}")" || return $?
     eval "${target_array}+=(--cpus \"\$cpus\")"
   fi
   if ! docker_e2e_resource_value_disabled "$pids_limit"; then
