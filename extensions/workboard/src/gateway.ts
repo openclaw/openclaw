@@ -19,6 +19,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { z } from "zod";
 import type { OpenClawPluginApi } from "../api.js";
+import { WorkboardCardConflictError, WorkboardCardNotFoundError } from "./card-errors.js";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
 import {
@@ -31,7 +32,7 @@ import type { WorkboardSessionsBoardService } from "./sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./sqlite-store-paths.js";
 import { registerWorkboardStoreLifecycle } from "./store-lifecycle.js";
 import { assertSupportedMetadataKeys } from "./store-metadata-keys.js";
-import { WorkboardCardConflictError, WorkboardStore } from "./store.js";
+import { WorkboardStore } from "./store.js";
 import {
   assertWorkboardWorkspaceMutationAccess,
   canonicalizeWorkboardWorkspaceAccess,
@@ -81,6 +82,9 @@ function respondError(respond: GatewayRespond, error: unknown) {
   respond(false, undefined, {
     code: "workboard_error",
     message: formatErrorMessage(error),
+    ...(error instanceof WorkboardCardNotFoundError
+      ? { details: { type: "workboard_card_not_found", cardId: error.cardId } }
+      : {}),
   });
 }
 

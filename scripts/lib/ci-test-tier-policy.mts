@@ -17,6 +17,7 @@ export const RELEASE_ONLY_UI_TEST_FILES: ReadonlySet<string> = new Set(
     "ui/src/components/app-sidebar.stress.browser.test.ts",
     "ui/src/e2e/control-ui-stale-build-reload.e2e.test.ts",
     "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
+    "ui/src/pages/workboard/workboard-live-deletion.real-gateway.e2e.test.ts",
     "ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts",
     "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",
     "ui/src/e2e/quota-reset-status.real-gateway.e2e.test.ts",
