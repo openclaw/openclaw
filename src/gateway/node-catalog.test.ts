@@ -18,7 +18,7 @@ import {
 import { NodeRegistry, type NodeSession } from "./node-registry.js";
 import { makeClient } from "./node-registry.test-helpers.js";
 
-function pairedDevice(overrides: Partial<PairedDevice> = {}): PairedDevice {
+function pairedDevice(overrides: Partial<PairedDevice>): PairedDevice {
   return {
     deviceId: "mac-1",
     publicKey: "public-key",
@@ -61,7 +61,7 @@ function pendingSurface(
 }
 
 function createCatalogFixture(
-  devices: Partial<PairedDevice> | PairedDevice[] = {},
+  devices: Partial<PairedDevice> | PairedDevice[],
   connections: Partial<NodeSession>[] = [],
 ) {
   const paired = Array.isArray(devices) ? devices : [pairedDevice(devices)];
