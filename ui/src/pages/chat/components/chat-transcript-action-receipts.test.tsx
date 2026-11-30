@@ -89,12 +89,8 @@ it.each(["same", "different"] as const)(
         yield held.promise;
       });
       const publication = createMemo(() => {
-        const next = frame();
         // A new view frame creates function-backed props before its render settles.
-        createTranscriptActions(
-          context,
-          merge(() => next),
-        );
+        createTranscriptActions(context, merge(frame));
         publications++;
         return null;
       });
