@@ -4,6 +4,7 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.ui.usageRefreshVisible
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -146,6 +147,39 @@ class GatewaySummaryRuntimeTest {
             .id,
         )
         assertFalse(runtime.channelsState.value.refreshing)
+      }
+    }
+
+  @Test
+  fun capturedRefreshCancellationLeavesAnotherCallersRequestActive() =
+    runBlocking {
+      val gateway = createGateway()
+      gateway.controlRuntimeTime()
+      val response = CompletableDeferred<String>()
+      gateway.respond = { request -> if (request.method == "channels.status") response.await() else null }
+      var other: Job? = null
+      try {
+        val captured =
+          gateway.captureRefresh {
+            runBlocking(Dispatchers.Default) {
+              other = gateway.captureRefresh { gateway.runtime.refreshChannels() }
+            }
+            gateway.runtime.refreshChannels()
+          }
+        gateway.request("channels.status")
+        gateway.request("channels.status")
+        val otherRequest = checkNotNull(other)
+        assertTrue(captured.isActive)
+        assertTrue(otherRequest.isActive)
+
+        captured.cancel()
+        gateway.await { captured.isCompleted }
+        assertTrue("Cancelling the captured request must leave the other caller active", otherRequest.isActive)
+        response.complete(channelSummary("other"))
+        gateway.await { otherRequest.isCompleted }
+        assertFalse(otherRequest.isCancelled)
+      } finally {
+        response.complete("{}")
       }
     }
 

@@ -264,11 +264,8 @@ class SessionCatalogRuntimeTest {
           assertEquals("Pagination must wait at the held data lock", Thread.State.BLOCKED, paginationThread.state)
           val replacement =
             gateway.captureRefresh { runtime.refreshSessionCatalog("work") }
-          val replacementDeadline = System.nanoTime() + 2_000_000_000L
-          while (!replacement.isCompleted && System.nanoTime() < replacementDeadline) {
-            gateway.clock.runCurrent()
-            Thread.yield()
-          }
+          // Service caller continuations while the replacement reenters this thread's monitor.
+          runBlocking { gateway.await { replacement.isCompleted } }
           assertTrue("The replacement refresh must finish before pagination resumes", replacement.isCompleted)
           assertEquals("work", runtime.sessionCatalogState.value.agentId)
           assertFalse(runtime.sessionCatalogState.value.loading)

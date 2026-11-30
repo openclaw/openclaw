@@ -3,8 +3,11 @@ package ai.openclaw.app
 import ai.openclaw.app.gateway.GatewayEndpoint
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.node.ConnectionManager
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -21,8 +24,9 @@ import kotlinx.serialization.json.buildJsonObject
 import org.robolectric.util.ReflectionHelpers
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.coroutines.CoroutineContext
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, InternalCoroutinesApi::class)
 internal class NodeRuntimeGatewayTestFixture(
   val runtime: NodeRuntime,
   val clock: TestCoroutineScheduler = TestCoroutineScheduler(),
@@ -31,6 +35,7 @@ internal class NodeRuntimeGatewayTestFixture(
   private val session = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
   private val consumed = mutableSetOf<GatewayWireRequest>()
   private var controlledScope: CoroutineScope? = null
+  private val capturedLaunches = ThreadLocal<MutableList<Job>>()
   private val hellos = ConcurrentHashMap<String, Hello>()
   private val servers = mutableListOf<GatewayWireTestServer>()
   private val wire = createServer()
@@ -94,19 +99,34 @@ internal class NodeRuntimeGatewayTestFixture(
 
   fun controlRuntimeTime() {
     check(controlledScope == null)
-    val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(clock))
+    val dispatcher = StandardTestDispatcher(clock)
+    val recordingDispatcher =
+      object : CoroutineDispatcher(), Delay by dispatcher {
+        override fun dispatch(
+          context: CoroutineContext,
+          block: Runnable,
+        ) {
+          // Capture the caller's launch, not concurrent callbacks using the same runtime scope.
+          capturedLaunches.get()?.add(context.job)
+          dispatcher.dispatch(context, block)
+        }
+      }
+    val scope = CoroutineScope(SupervisorJob() + recordingDispatcher)
     controlledScope = scope
     ReflectionHelpers.setField(runtime, "scope", scope)
   }
 
   fun captureRefresh(action: () -> Unit): Job {
-    val scope = checkNotNull(controlledScope)
-    val previous =
-      scope.coroutineContext.job.children
-        .toSet()
-    action()
-    return scope.coroutineContext.job.children
-      .single { it !in previous }
+    checkNotNull(controlledScope)
+    check(capturedLaunches.get() == null) { "Refresh capture is already active on this caller" }
+    val launched = mutableListOf<Job>()
+    capturedLaunches.set(launched)
+    try {
+      action()
+    } finally {
+      capturedLaunches.remove()
+    }
+    return launched.single()
   }
 
   suspend fun request(

@@ -1202,7 +1202,10 @@ class NodeRuntimeAgentSelectionTest {
         assertEquals(originalSessionKey, runtime.chat.sessionKey.value)
 
         releaseResponse.complete(Unit)
-        assertTrue(withTimeout(2_000) { runtime.continueSessionCatalogEntry(entry) })
+        val retry = async { runtime.continueSessionCatalogEntry(entry) }
+        gateway.request("sessions.catalog.continue")
+        gateway.await { retry.isCompleted }
+        assertTrue(retry.await())
         assertEquals(2, gateway.requests.count { it.method == "sessions.catalog.continue" })
         assertEquals("agent:main:catalog", runtime.chat.sessionKey.value)
         assertEquals(null, runtime.sessionCatalogState.value.continuingEntryId)
@@ -1231,7 +1234,10 @@ class NodeRuntimeAgentSelectionTest {
           )
         gateway.respond = { request -> if (request.method == "sessions.catalog.continue") "{}" else null }
 
-        assertFalse(withTimeout(2_000) { runtime.continueSessionCatalogEntry(entry) })
+        val continuation = async { runtime.continueSessionCatalogEntry(entry) }
+        gateway.request("sessions.catalog.continue")
+        gateway.await { continuation.isCompleted }
+        assertFalse(continuation.await())
         assertEquals(1, gateway.requests.count { it.method == "sessions.catalog.continue" })
         assertEquals(null, runtime.sessionCatalogState.value.continuingEntryId)
         assertEquals("Could not open this session.", runtime.sessionCatalogState.value.errorText)
@@ -1273,7 +1279,8 @@ class NodeRuntimeAgentSelectionTest {
         assertEquals(null, runtime.sessionCatalogState.value.continuingEntryId)
         releaseResponse.complete(Unit)
 
-        assertFalse(withTimeout(2_000) { continuation.await() })
+        gateway.await { continuation.isCompleted }
+        assertFalse(continuation.await())
         assertEquals("agent:main:user", runtime.chat.sessionKey.value)
       } finally {
         gateway.close()
@@ -1423,7 +1430,8 @@ class NodeRuntimeAgentSelectionTest {
         assertEquals(mainSessionKey, runtime.chat.sessionKey.value)
 
         releaseContinue.complete(Unit)
-        assertTrue(withTimeout(2_000) { continuation.await() })
+        gateway.await { continuation.isCompleted }
+        assertTrue(continuation.await())
         assertEquals("agent:scout:catalog", runtime.chat.sessionKey.value)
       } finally {
         releaseLookup.complete(Unit)
