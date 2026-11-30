@@ -981,8 +981,14 @@ install_node() {
     fail "Node tarball sha256 mismatch for ${tarball} (expected ${expected_sha}, got ${actual_sha})"
   fi
 
-  rm -rf "$dir"
+  # The runtime doubles as an npm prefix. Replace bundled npm (including its
+  # old dependencies), but leave global packages and their launchers in place.
+  if [[ -L "$dir" || -L "$dir/lib" || -L "$dir/lib/node_modules" ]]; then
+    fail "Cannot repair Node through a symlinked runtime or library directory: $dir"
+  fi
   (umask 077; mkdir -p "$dir")
+  chmod 700 "$dir"
+  rm -rf "$dir/lib/node_modules/npm"
   tar -xzf "$tmp/node.tgz" -C "$dir" --strip-components=1
   rm -rf "$tmp"
 
