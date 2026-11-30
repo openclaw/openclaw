@@ -99,7 +99,9 @@ it("requires lifecycle budgets for new and retargeted core entrypoints", () => {
   git("add", lifecycleFile);
   expect(main(root, ["--staged", "--base", "HEAD"])).toBe(1);
   expect(error).toHaveBeenLastCalledWith(
-    expect.stringContaining(`added/queued was removed without changing its lifecycle owner ${pluginOwner}`),
+    expect.stringContaining(
+      `added/queued was removed without changing its lifecycle owner ${pluginOwner}`,
+    ),
   );
   git("add", pluginOwner);
   expect(main(root, ["--staged", "--base", "HEAD"])).toBe(0);
