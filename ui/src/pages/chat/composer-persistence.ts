@@ -124,10 +124,11 @@ export class ChatComposerPersistence {
     const { revisions, snapshot: stored } = loadChatComposerState(state, state.sessionKey);
     this.#committedDraftRevision = revisions.committed;
     this.#latestDraftRevision = revisions.latestAttempt;
+    const draft = chatDraftForPersistence(state);
     this.#durableRestoreProtected =
       (state.chatAttachments?.length ?? 0) > 0 ||
-      (stored?.draft ?? "") !== state.chatMessage ||
-      JSON.stringify(stored?.mentions ?? []) !== JSON.stringify(state.chatMentions ?? []) ||
+      (stored?.draft ?? "") !== draft.chatMessage ||
+      JSON.stringify(stored?.mentions ?? []) !== JSON.stringify(draft.chatMentions ?? []) ||
       JSON.stringify(stored?.goalMode ?? null) !==
         JSON.stringify(state.chatGoalDraftMode ?? null) ||
       JSON.stringify(stored?.replyTarget ?? null) !== JSON.stringify(state.chatReplyTarget ?? null);
@@ -567,9 +568,19 @@ export class ChatComposerPersistence {
         const displaced = state.chatAttachments ?? [];
         const newerCaption = !forceOwnerRestore && draft.revision < this.#latestDraftRevision;
         if (!newerCaption) {
-          resetChatInputHistoryNavigation(state);
-          state.chatMessage = normalizeChatComposerDraft(draft.text);
-          state.chatMentions = draft.mentions;
+          const current = chatDraftForPersistence(state);
+          const text = normalizeChatComposerDraft(draft.text);
+          // Rehydrating the same saved input must not end live prompt navigation.
+          if (
+            current === state ||
+            forceOwnerRestore ||
+            normalizeChatComposerDraft(current.chatMessage) !== text ||
+            JSON.stringify(current.chatMentions ?? []) !== JSON.stringify(draft.mentions ?? [])
+          ) {
+            resetChatInputHistoryNavigation(state);
+            state.chatMessage = text;
+            state.chatMentions = draft.mentions;
+          }
           state.chatGoalDraftMode = draft.goalMode ?? null;
           state.chatReplyTarget = draft.replyTarget ?? null;
         }

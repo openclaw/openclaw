@@ -258,6 +258,7 @@ export class ChatPaneComposerHandoff {
       [attachments, ...Object.values(fallbacks).map((fallback) => fallback.attachments)],
     );
     targetState.chatMessage = sourceState.chatMessage;
+    targetState.chatInputRecall = sourceState.chatInputRecall;
     targetState.chatMentions = sourceState.chatMentions;
     targetState.chatGoalDraftMode = sourceState.chatGoalDraftMode;
     targetState.chatReplyTarget = sourceState.chatReplyTarget;
@@ -265,6 +266,7 @@ export class ChatPaneComposerHandoff {
     targetState.chatAttachments = attachments;
     targetState.chatComposerFallbackByScope = fallbacks;
     sourceState.chatMessage = "";
+    sourceState.chatInputRecall = undefined;
     sourceState.chatMentions = [];
     sourceState.chatGoalDraftMode = null;
     sourceState.chatReplyTarget = null;
