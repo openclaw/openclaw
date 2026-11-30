@@ -9,11 +9,8 @@ import { getRuntimeConfig } from "../../../config/io.js";
 import { captureAuthenticatedNodePairingState } from "../../../infra/device-pairing-node-state.js";
 import { compareOpenClawReleaseVersions } from "../../../infra/npm-registry-spec.js";
 import { upsertPresence } from "../../../infra/system-presence.js";
-import { loadVoiceWakeRoutingConfig } from "../../../infra/voicewake-routing.js";
-import { loadVoiceWakeConfig } from "../../../infra/voicewake.js";
 import { resolveLocalNodeId } from "../../../node-host/local-id.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../../../shared/operator-scope-compat.js";
-import { recordRemoteNodeInfo, refreshRemoteNodeBins } from "../../../skills/runtime/remote.js";
 import { classifyTailscaleLogin } from "../../../state/user-profiles-tailscale-login.js";
 import {
   isBrowserCopilotClient,
@@ -34,7 +31,6 @@ import {
   prepareGatewayLocalUserIngress,
 } from "../../local-user-ingress.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE } from "../../method-scopes.js";
-import { serializeEventPayload } from "../../node-registry.js";
 import { resolveOpenClawIdOwnerProfile } from "../../openclaw-id/owner-account.js";
 import { openclawIdSubjectRolePolicy } from "../../openclaw-id/tunnel-principal.js";
 import { isOperatorApprovalRuntimeToken } from "../../operator-approval-runtime-token.js";
@@ -60,7 +56,7 @@ import {
 } from "./connect-admission.js";
 import { completeGatewayConnectDeviceTokens } from "./connect-device-tokens.js";
 import { sendGatewayHello } from "./connect-hello.js";
-import { prepareGatewayNodeConnect } from "./connect-node-session.js";
+import { prepareGatewayNodeConnect, registerGatewayNodeSession } from "./connect-node-session.js";
 import {
   bindGatewayConnectOperatorAccess,
   prepareGatewayConnectOperatorAccess,
@@ -98,7 +94,6 @@ export async function attachAuthenticatedGatewayConnect(
     remoteAddr,
     pluginSurfaceBaseUrl,
     pluginNodeCapabilities = [],
-    buildRequestContext,
     close,
     isClosed,
     clearHandshakeTimer,
@@ -652,79 +647,7 @@ export async function attachAuthenticatedGatewayConnect(
     );
   }
   if (admittedNodePairing) {
-    const pairingGeneration = admittedNodePairing.generation?.key;
-    const requestContext = buildRequestContext();
-    const nodeSession = requestContext.nodeRegistry.register(nextClient, {
-      remoteIp: reportedClientIp,
-      pairingIdentity: admittedNodePairing.identity.key,
-      approvedSurface: admittedNodePairing.approvedSurface,
-      ...(pairingGeneration ? { pairingGeneration } : {}),
-    });
-    recordRemoteNodeInfo({
-      nodeId: nodeSession.nodeId,
-      connId: nodeSession.connId,
-      displayName: nodeSession.displayName,
-      platform: nodeSession.platform,
-      deviceFamily: nodeSession.deviceFamily,
-      commands: nodeSession.commands,
-      remoteIp: nodeSession.remoteIp,
-      pairingGeneration: nodeSession.pairingGeneration,
-    });
-    runDetachedConnectWork(
-      async () => {
-        await refreshRemoteNodeBins({
-          nodeId: nodeSession.nodeId,
-          platform: nodeSession.platform,
-          deviceFamily: nodeSession.deviceFamily,
-          commands: nodeSession.commands,
-          cfg: getRuntimeConfig(),
-          // The node socket is registered before macOS app command handlers finish warming.
-          // Delay only the connect-time probe; later skill refreshes use the live session.
-          readinessDelayMs: 5_000,
-          readinessSignal: context.handler.connectionWork.signal,
-        });
-      },
-      (err) =>
-        logGateway.warn(`remote bin check failed for ${nodeSession.nodeId}: ${formatForLog(err)}`),
-    );
-    const sendConnectSnapshot = async (event: string, payload: unknown) => {
-      if (pairingGeneration) {
-        await requestContext.nodeRegistry.sendEventRawForPairingGeneration(
-          nodeSession.nodeId,
-          pairingGeneration,
-          event,
-          serializeEventPayload(payload),
-        );
-        return;
-      }
-      await requestContext.nodeRegistry.sendEventForPairingIdentity({
-        nodeId: nodeSession.nodeId,
-        connId: nodeSession.connId,
-        pairingIdentity: admittedNodePairing.identity.key,
-        event,
-        payload,
-      });
-    };
-    runDetachedConnectWork(
-      async () => {
-        const cfg = await loadVoiceWakeConfig();
-        await sendConnectSnapshot("voicewake.changed", { triggers: cfg.triggers });
-      },
-      (err) =>
-        logGateway.warn(
-          `voicewake snapshot failed for ${nodeSession.nodeId}: ${formatForLog(err)}`,
-        ),
-    );
-    runDetachedConnectWork(
-      async () => {
-        const routing = await loadVoiceWakeRoutingConfig();
-        await sendConnectSnapshot("voicewake.routing.changed", { config: routing });
-      },
-      (err) =>
-        logGateway.warn(
-          `voicewake routing snapshot failed for ${nodeSession.nodeId}: ${formatForLog(err)}`,
-        ),
-    );
+    registerGatewayNodeSession(context, nextClient, admittedNodePairing);
   }
 
   await sendGatewayHello(context, state, pluginSurfaceUrls, authenticatedUserProfile?.profileId);
