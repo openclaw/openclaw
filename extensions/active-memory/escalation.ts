@@ -46,7 +46,7 @@ function chinesePastOutcomeTopic(message: string): string | undefined {
   const topic = outcome?.[1]?.trim();
   if (
     topic === undefined ||
-    /[這这][次回]|[現现]在|今天|通常|平[時时]/u.test(topic) ||
+    /(?:本|[這这]一?)[次回]|[現现]在|今天|通常|平[時时]/u.test(topic) ||
     /^(?:[請请把將将幫帮]|翻[譯译]|解[釋释])/u.test(topic)
   ) {
     return undefined;
@@ -54,18 +54,18 @@ function chinesePastOutcomeTopic(message: string): string | undefined {
   return topic;
 }
 
+const CHINESE_RECALL = {
+  intent:
+    /[还還][记記]得|[记記]得(?=.{0,24}(?:[吗嗎]|[?？]))|(?:[之以]前|上(?:次|回)|曾[经經])[\s,，、:：]{0,3}(?:(?:我们|我們|我|你|您)?(?:(?:聊|[说說]|[谈談]|[讨討][论論]|提)(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|[了的])|[决決]定(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了)|[记記][录錄](?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了))|(?:的)?(?:聊天|[对對][话話])[记記][录錄]|的[资資]料)/u,
+  future:
+    /明(?:天|日|晚|年|早)|今(?:晚|夜|后|後)|[后後](?:天|日)|下(?:周|週|星期|(?:个|個)?月|次|回|礼拜|禮拜)|以(?:后|後)|之(?:后|後)|将来|將來|未来|未來|稍(?:后|後|晚)|待(?:会|會)|等(?:会|會|下)/u,
+  retrospective:
+    /(?:上(?:次|回|周|週|星期|(?:个|個)?月)|曾[经經]|昨(?:天|日))[\s,，、:：]{0,3}(?:我们|我們|我|你|您)?[\s,，、:：]{0,3}(?:聊|[说說]|[谈談]|[讨討][论論]|提|[决決]定|[记記][录錄])/u,
+};
+
 // Future reminders stay quiet unless a completed past discussion or decision
 // shows that its future topic is itself the subject of retrospective recall.
 const LOCALIZED_RECALL_INTENT_PATTERNS = [
-  {
-    intent:
-      /[还還][记記]得|[记記]得(?=.{0,24}(?:[吗嗎]|[?？]))|(?:[之以]前|上(?:次|回)|曾[经經])[\s,，、:：]{0,3}(?:(?:我们|我們|我|你|您)?(?:(?:聊|[说說]|[谈談]|[讨討][论論]|提)(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|[了的])|[决決]定(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了)|[记記][录錄](?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了))|(?:的)?(?:聊天|[对對][话話])[记記][录錄]|的[资資]料)/u,
-    outcomeTopic: chinesePastOutcomeTopic,
-    future:
-      /明(?:天|日|晚|年|早)|今(?:晚|夜|后|後)|[后後](?:天|日)|下(?:周|週|星期|(?:个|個)?月|次|回|礼拜|禮拜)|以(?:后|後)|之(?:后|後)|将来|將來|未来|未來|稍(?:后|後|晚)|待(?:会|會)|等(?:会|會|下)/u,
-    retrospective:
-      /(?:上(?:次|回|周|週|星期|(?:个|個)?月)|曾[经經]|昨(?:天|日))[\s,，、:：]{0,3}(?:我们|我們|我|你|您)?[\s,，、:：]{0,3}(?:聊|[说說]|[谈談]|[讨討][论論]|提|[决決]定|[记記][录錄])/u,
-  },
   {
     intent:
       /覚えて(?:る|ます|い(?:る|ます))(?!ように|状態に|ことに|ままに)|(?:前回|この前|この間|以前)(?!\s*より).{0,24}(?:話(?:した|していた(?!だ)|してた)|言った|伝えた|相談した|決めた)(?![いくが])/u,
@@ -146,23 +146,31 @@ export function resolveRecallEscalationDecision(params: {
   if (RECALL_INTENT_PATTERNS.some((pattern) => pattern.test(normalized))) {
     return { decision: "recall" };
   }
-  for (const { intent, outcomeTopic, future, retrospective } of LOCALIZED_RECALL_INTENT_PATTERNS) {
-    if (
-      outcomeTopic &&
-      /^(?:[請请](?:你|您)?|[幫帮]我)?(?:翻[譯译]|解[釋释]|改[寫写]|朗[讀读])/u.test(normalized)
-    ) {
-      continue;
-    }
-    const topic = outcomeTopic?.(normalized);
-    const utterance = outcomeTopic
-      ? normalized.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/gu, " ")
-      : normalized;
-    if (
-      (topic !== undefined || intent.test(utterance)) &&
-      (!future.test(utterance) || retrospective.test(utterance))
-    ) {
-      return { decision: "recall", searchTopic: topic || undefined };
-    }
+  // Quoted or explicitly supplied text is not evidence of a recall request.
+  // Its dates still count when distinguishing a future reminder from recall.
+  const unquoted = normalized.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/gu, " ");
+  const [lead] = unquoted.split(/[:：]/u, 1);
+  const request =
+    lead &&
+    lead.length < unquoted.length &&
+    /^(?:[請请](?:你|您)?)?(?:[幫帮]我)?(?:翻[譯译]|改[寫写]|朗[讀读]|解[釋释])/u.test(lead) &&
+    /(?:下列|以下|下面|[這这]|原文)|(?:翻[譯译]|朗[讀读]|改[寫写])\s*$/u.test(lead)
+      ? lead
+      : unquoted;
+  const topic = chinesePastOutcomeTopic(normalized);
+  if (
+    (topic !== undefined || CHINESE_RECALL.intent.test(request)) &&
+    (!CHINESE_RECALL.future.test(normalized) || CHINESE_RECALL.retrospective.test(request))
+  ) {
+    return { decision: "recall", searchTopic: topic || undefined };
+  }
+  if (
+    LOCALIZED_RECALL_INTENT_PATTERNS.some(
+      ({ intent, future, retrospective }) =>
+        intent.test(normalized) && (!future.test(normalized) || retrospective.test(normalized)),
+    )
+  ) {
+    return { decision: "recall" };
   }
   return params.mode === "always" ? { decision: "recall" } : { decision: "no-recall-intent" };
 }
