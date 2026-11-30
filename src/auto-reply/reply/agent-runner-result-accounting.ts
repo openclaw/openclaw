@@ -12,16 +12,14 @@ import { reduceSessionActorEntry } from "../../config/sessions/session-actor-red
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import { logVerbose } from "../../globals.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { captureModelCostPricing } from "../../model-catalog/usage-pricing.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { MODEL_FALLBACK_NOTICE_KIND } from "../../shared/model-fallback-notice.js";
-import {
-  captureModelCostPricing,
-  estimateAggregateUsageCostAsync,
-} from "../../utils/usage-format.js";
+import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import { resolveFallbackTransition } from "../fallback-state.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeVerboseLevel } from "../thinking.js";
-import type { ReplyPayload } from "../types.js";
 import type { AgentTurnCompletion } from "./agent-runner-completion.types.js";
 import { resolveFallbackOriginModel } from "./agent-runner-core.js";
 import type { AgentTurnCompaction } from "./agent-runner-execution.types.js";
@@ -476,10 +474,18 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   }
   activeSessionEntry = completion?.current() ?? activeSessionEntry;
 
+  let compactionNotice;
+  if (verboseEnabled && autoCompactionCount > 0) {
+    const suffix = compactionCount !== undefined ? ` (count ${compactionCount})` : "";
+    compactionNotice = setReplyPayloadMetadata(
+      { text: `🧹 Auto-compaction complete${suffix}.` },
+      { hostNotice: true },
+    );
+  }
   return {
     activeSessionEntry,
     autoCompactionCount,
-    compactionCount,
+    compactionNotice,
     expectedSession,
     configuredFallbackModel,
     contextTokensUsed,
@@ -578,23 +584,13 @@ export async function accountFollowupTurn(params: {
       nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(entry),
     });
   }
-  let compactionNotice: ReplyPayload | undefined;
-  if (accounting.autoCompactionCount > 0) {
-    const previousSessionId = turn.queued.run.sessionId;
-    const count = accounting.compactionCount;
-    const refreshed = accounting.activeSessionEntry;
-    if (refreshed) {
-      refreshQueuedFollowupSession({
-        key: queueKey ?? "",
-        previousSessionId,
-        nextSessionId: refreshed.sessionId,
-        nextSessionFile: queueKey ?? sessionKey,
-      });
-    }
-    if (accounting.verboseEnabled) {
-      const suffix = count !== undefined ? ` (count ${count})` : "";
-      compactionNotice = { text: `🧹 Auto-compaction complete${suffix}.` };
-    }
+  if (accounting.autoCompactionCount > 0 && accounting.activeSessionEntry) {
+    refreshQueuedFollowupSession({
+      key: queueKey ?? "",
+      previousSessionId: turn.queued.run.sessionId,
+      nextSessionId: accounting.activeSessionEntry.sessionId,
+      nextSessionFile: queueKey ?? sessionKey,
+    });
   }
   const diagnosticsPayload = await buildReplyDiagnosticsPayload({
     activeSessionEntry: accounting.activeSessionEntry,
@@ -607,5 +603,5 @@ export async function accountFollowupTurn(params: {
     resolvedBlockStreamingBreak: turn.queued.run.blockReplyBreak,
     preflightCompactionApplied: turn.preflightCompactionApplied,
   });
-  return { ...accounting, compactionNotice, diagnosticsPayload };
+  return { ...accounting, diagnosticsPayload };
 }

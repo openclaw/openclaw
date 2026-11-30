@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { captureAdaptiveModelRanking } from "../../scripts/lib/ci-adaptive-model.mts";
+import { planAdaptiveSelection } from "../../scripts/lib/ci-adaptive-selection.mjs";
 import { collectTestObservations } from "../../scripts/lib/ci-test-observations.mjs";
 
 const context = {
@@ -75,6 +76,42 @@ it("scores project-qualified inventory without consuming terminal outcomes or ch
   expect(input.current.invocations[0]!.files).toMatchObject(files);
 });
 
+it("does not search dependencies unused by the model", () => {
+  const input = {
+    ...options(),
+    modelBytes: model({ feature: 1, threshold: 0.5, left: { score: 0 }, right: { score: 1 } }),
+  };
+  const dependencies = ["src/shared/string.ts"];
+  for (const file of input.baseline.invocations[0]!.files) {
+    file.complete = true;
+    file.dependencies = dependencies;
+  }
+  const expected = captureAdaptiveModelRanking(input);
+  let searches = 0;
+  dependencies.includes = (value, fromIndex) => {
+    searches++;
+    return Array.prototype.includes.call(dependencies, value, fromIndex);
+  };
+  const actual = captureAdaptiveModelRanking(input);
+  expect(actual.rows).toEqual(expected.rows);
+  expect(actual.inputSha256).toBe(expected.inputSha256);
+  expect(actual.modelSha256).toBe(expected.modelSha256);
+  expect(searches).toBe(0);
+});
+
+it.each([0, 2, 4])("computes feature %i when the model uses it", (feature) => {
+  const input = options();
+  const modelBytes = model({ feature, threshold: 0.5, left: { score: 0 }, right: { score: 1 } });
+  expect(
+    captureAdaptiveModelRanking({ ...input, modelBytes }).rows.map((row) => row.score),
+  ).toEqual([1, 1]);
+  expect(
+    captureAdaptiveModelRanking({ ...input, modelBytes, changedFiles: [] }).rows.map(
+      (row) => row.score,
+    ),
+  ).toEqual([0, 0]);
+});
+
 it("keeps unknown dependency features unknown and rejects malformed model data", () => {
   const input = options();
   const dependencyTree = { feature: 3, threshold: 0.5, left: { score: 0 }, right: { score: 1 } };
@@ -106,4 +143,85 @@ it("keeps unknown dependency features unknown and rejects malformed model data",
       [null, ["model-unavailable-or-invalid"]],
     ]);
   }
+});
+
+it.each([
+  "skipped",
+  "missing-file",
+  "interrupted",
+  "unhandled",
+  "missing-terminal",
+  "count-mismatch",
+])("uses native per-file completeness with %s evidence", (state) => {
+  const record = (kind: string, data: unknown) => `[vitest:${kind}] ${JSON.stringify(data)}`;
+  const log = [
+    record("inventory", {
+      ...current.invocations[0],
+      version: 1,
+      invocation: "history",
+      files,
+    }),
+    ...files.flatMap((file, index) =>
+      state === "missing-file" && index === 1
+        ? []
+        : [
+            record("module", {
+              ...file,
+              observationFile: file.file,
+              invocation: "history",
+              state: index === 0 ? "passed" : "skipped",
+              cases: {
+                passed: Number(index === 0),
+                failed: 0,
+                skipped: Number(index === 1),
+                pending: 0,
+              },
+            }),
+          ],
+    ),
+  ];
+  if (state !== "missing-terminal") {
+    log.push(
+      record("run", {
+        invocation: "history",
+        reason: state === "interrupted" ? "interrupted" : "passed",
+        unhandledErrors: Number(state === "unhandled"),
+        files: state === "count-mismatch" ? 1 : 2,
+      }),
+    );
+  }
+  const baseline = collectTestObservations(log.join("\n"), context, {
+    version: 1,
+    projects: Object.fromEntries(
+      files.map((file, index) => [
+        file.project,
+        {
+          modules: [`src/${index === 0 ? "first" : "second"}.ts`],
+          files: { [file.file]: [0] },
+        },
+      ]),
+    ),
+  });
+  const hasCompleteFile = state === "skipped" || state === "missing-file";
+  const plan = planAdaptiveSelection(baseline, {
+    version: 1,
+    context,
+    baselineRevision: context.revision,
+    baselineTree: context.tree,
+    files,
+    changedFiles: ["src/second.ts"],
+    audit: false,
+  });
+  expect(plan.scheduledFiles).toEqual(files);
+  expect(plan.candidateFiles.map(({ file, project, pool }) => ({ file, project, pool }))).toEqual(
+    hasCompleteFile ? [files[1]] : files,
+  );
+  const ranking = captureAdaptiveModelRanking({
+    current,
+    baseline,
+    changedFiles: ["src/second.ts"],
+    prior: {},
+    modelBytes: model({ feature: 3, threshold: 0.5, left: { score: 0 }, right: { score: 1 } }),
+  });
+  expect(ranking.rows.map((row) => row.score)).toEqual(hasCompleteFile ? [0, null] : [null, null]);
 });

@@ -292,7 +292,6 @@ export async function buildBrowserGatewayConnectPlan({
         caps: [
           "agent-kind",
           "approvals",
-          "task-suggestions",
           "terminal-offset-seq",
           "terminal-session-metadata",
           "terminal-upload-path-style",
@@ -303,6 +302,7 @@ export async function buildBrowserGatewayConnectPlan({
           "health-summary",
           "hello-presence-self",
           "session-scoped-events",
+          "personal-session-pins",
           "presence-deltas",
           ...(!nativeAuth
             ? ["session-row-deltas", "session-event-field-refs", "roster-message-bodies-optional"]

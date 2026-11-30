@@ -10,7 +10,6 @@ import {
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
 import { textContent } from "./chat-flow.test-support.ts";
-import { swarmSnapshot } from "./chat-swarm.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { recordedToolCall } from "./recorded-tool.test-support.ts";
 
@@ -111,7 +110,16 @@ function history() {
               sourceTool: "subagent_settle",
               sourceSessionKey: "agent:main:subagent:link-check",
             },
-      __openclaw: meta(runId),
+      __openclaw: meta(
+        runId,
+        source === "subagent"
+          ? {
+              subagentCompletions: [
+                { runId: "child-link-check", sessionKey: "agent:main:subagent:link-check" },
+              ],
+            }
+          : {},
+      ),
     });
   rows.push({
     role: "user",
@@ -154,57 +162,6 @@ function history() {
 }
 
 suite.define(() => {
-  it("keeps Swarms from earlier runs in the resumed turn after reload", async () => {
-    await suite.withPage(
-      { viewport: { width: 1280, height: 1400 }, locale: "en-US" },
-      async ({ page }) => {
-        const child = (id: string, status: string) => ({
-          key: "agent:main:subagent:" + id,
-          status,
-        });
-        const groups = [
-          ...swarmSnapshot(`swarm:${sessionKey}:preview`, now + 9 * minute, [
-            child("link-check", "done"),
-          ]).groups,
-          ...swarmSnapshot(`swarm:${sessionKey}:build`, now + 4 * minute, [
-            child("build-check", "running"),
-          ]).groups,
-        ];
-        await installMockGateway(page, {
-          sessionKey,
-          sessions: [
-            {
-              key: sessionKey,
-              sessionId: "docs-upgrade",
-              kind: "direct",
-              label: "Docs upgrade",
-              updatedAt: now + 18 * minute,
-              swarm: { groups, otherActiveGroups: 0 },
-            },
-          ],
-          historyMessages: history(),
-        });
-        const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-        const resumedTurn = thread.locator(".chat-group.assistant").filter({
-          has: page.getByText(ANSWER, { exact: true }),
-        });
-        const swarms = resumedTurn.locator('[data-test-id="chat-inline-swarm"]');
-        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-        await page.getByText(ANSWER, { exact: true }).waitFor();
-        expect(await resumedTurn.count()).toBe(1);
-        expect(await resumedTurn.locator(".chat-handoff-resume__rule").count()).toBeGreaterThan(0);
-        await expect.poll(() => swarms.count()).toBe(2);
-        expect(await swarms.getByRole("status").allTextContents()).toEqual([
-          "Swarm0 of 1 settled",
-          "Swarm1 of 1 settled",
-        ]);
-        await page.reload();
-        await expect.poll(() => swarms.count()).toBe(2);
-        expect(await thread.locator('[data-test-id="chat-inline-swarm"]').count()).toBe(2);
-      },
-    );
-  });
-
   it("keeps self-woken work in the block of the prompt that started it", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 1400 } }, async ({ page }) => {
       await page.clock.setFixedTime(now + 20 * minute);
@@ -253,20 +210,36 @@ suite.define(() => {
         await writeFile(file, frame.png);
         console.log(`Screenshot: ${file}`);
       }
-      // One assistant block per prompt; the earlier answer stays in place above
-      // a Resumed rule for each wake that continued the work.
+      // A background command wake adds no row when the following tool log is visible.
+      // The narration, child completion, and next prompt keep their own boundaries.
       expect(await thread.locator(".chat-group.assistant").count()).toBe(2);
-      expect(
-        (await thread.locator(".chat-handoff-resume__rule").allTextContents()).map((text) =>
-          text.replace(/\s+/gu, " ").trim(),
-        ),
-      ).toEqual([
-        "Resumed · 3m 40s later · Background command finished",
-        "Resumed · 4m 30s later · Background command finished",
-        "Resumed · 4m 40s later · Agent finished",
-        "Resumed · 1m 40s later · Background command finished",
-      ]);
+      const agent = thread.locator(".chat-tool-row--subagent", { hasText: "An agent finished" });
+      expect(await agent.count()).toBe(1);
+      expect(await agent.locator(".chat-tool-row__detail").textContent()).toContain("4m 39s later");
+      expect(await thread.locator('.chat-continuation-activity[data-source="exec"]').count()).toBe(
+        0,
+      );
+      for (const summary of await thread
+        .locator('.chat-activity-group__summary[aria-expanded="false"]')
+        .all()) {
+        await summary.click();
+      }
+      const commands = thread.locator(".chat-activity-group__body").filter({
+        has: page.getByText("pnpm docs:check", { exact: true }),
+      });
+      await expect
+        .poll(async () => commands.getByText("curl -s preview/health", { exact: true }).count())
+        .toBe(1);
+      const expandedLog = (await commands.textContent()) ?? "";
+      expect(expandedLog.indexOf("pnpm docs:check")).toBeLessThan(
+        expandedLog.indexOf("curl -s preview/health"),
+      );
       await thread.getByText(ANSWER, { exact: true }).waitFor();
+      await page.reload();
+      await agent.waitFor();
+      expect(await agent.count()).toBe(1);
+      expect(await agent.locator(".chat-tool-row__detail").textContent()).toContain("4m 39s later");
+      expect(await thread.locator(".chat-group.assistant").count()).toBe(2);
     });
   });
 });

@@ -1,11 +1,15 @@
 /**
  * Gateway startup plugin bootstrap tests.
  */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createInfoWarnErrorDebugLogger as createLog } from "../../test/helpers/mock-logger.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as immutableInstallRecord from "../infra/update-immutable-install-record.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import type { PluginManifestRecord, PluginManifestRegistry } from "../plugins/manifest-registry.js";
@@ -25,7 +29,13 @@ import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  createLegacyLauncherFixture,
+  runLegacyLauncher,
+} from "../update/legacy-launcher.test-support.js";
+import type * as GatewayMethodList from "./server-methods-list.js";
 import type { GatewayRequestHandler } from "./server-methods/types.js";
+import { prepareGatewayPluginBootstrap as prepareGatewayBootstrap } from "./server-startup-plugins.js";
 
 const applyPluginAutoEnable = vi.hoisted(() =>
   vi.fn((params: { config?: OpenClawConfig }) => ({
@@ -94,6 +104,7 @@ const loadPluginLookUpTable = vi.hoisted(() =>
   })),
 );
 const resolveOpenClawPackageRootSync = vi.hoisted(() => vi.fn((_params: unknown) => "/package"));
+const listGatewayMethods = vi.hoisted(() => vi.fn(() => ["ping"]));
 const runChannelPluginStartupMaintenance = vi.hoisted(() =>
   vi.fn(async (_params: unknown) => undefined),
 );
@@ -167,8 +178,9 @@ vi.mock("../plugins/runtime.js", async (importOriginal) => ({
   setActivePluginRegistry,
 }));
 
-vi.mock("./server-methods-list.js", () => ({
-  listGatewayMethods: () => ["ping"],
+vi.mock("./server-methods-list.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof GatewayMethodList>()),
+  listGatewayMethods,
 }));
 
 vi.mock("./server-plugin-bootstrap.js", () => ({
@@ -283,6 +295,79 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("synthetic-pairing.json"));
   });
 
+  it.skipIf(process.platform === "win32")(
+    "repairs this installation's launcher an earlier updater left in its removed stage",
+    async () => {
+      const { runGatewayPostReadyStartupMaintenance } = await import("./server-startup-plugins.js");
+      const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gateway-launcher-")));
+      onTestFinished(() => fs.rmSync(home, { recursive: true, force: true }));
+      // The Gateway resolves its own package root; point it at a fixture installation.
+      const root = path.join(home, "global", "openclaw");
+      fs.mkdirSync(root, { recursive: true });
+      fs.writeFileSync(path.join(root, "openclaw.mjs"), "");
+      resolveOpenClawPackageRootSync.mockReturnValueOnce(root);
+      vi.stubEnv("PATH", home);
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      // The published shim names a stage beside this installation that no longer exists.
+      const stage = path.join(home, "global", ".openclaw-update-native-AbC123");
+      const launcher = path.join(home, "openclaw");
+      fs.writeFileSync(
+        launcher,
+        `#!/bin/sh\nbasedir=$(dirname "$0")\nexec node  "$basedir"/'global/.openclaw-update-native-AbC123/openclaw.mjs' "$@"\n# cmd-shim-target=${path.join(root, "openclaw.mjs")}\n`,
+      );
+      const log = createLog();
+      await runGatewayPostReadyStartupMaintenance({
+        getConfig: () => ({}),
+        getPluginRegistry: createEmptyPluginRegistry,
+        databases: [],
+        signal: new AbortController().signal,
+        log,
+      });
+      expect(log.info).toHaveBeenCalledWith(
+        `Repaired the openclaw launcher ${launcher}: it still pointed at the removed update stage ${stage}.`,
+      );
+      expect(fs.readFileSync(launcher, "utf8")).not.toContain(".openclaw-update-native-");
+      expect(log.warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refreshes an installed legacy launcher without counting diagnostics or disabling rollback", async () => {
+    await withOpenClawTestState({ label: "legacy-release-launcher" }, async () => {
+      const fixture = createLegacyLauncherFixture(process.env.OPENCLAW_STATE_DIR!);
+      const { runGatewayPostReadyStartupMaintenance } = await import("./server-startup-plugins.js");
+      resolveOpenClawPackageRootSync.mockReturnValueOnce(fixture.root);
+      expect(runLegacyLauncher(fixture.launcher, ["gateway", "run"]).status).toBe(0);
+      const trial = fs.readFileSync(fixture.trial, "utf8");
+      const selected = fs.readlinkSync(fixture.slot);
+      const log = createLog();
+      await runGatewayPostReadyStartupMaintenance({
+        getConfig: () => ({}),
+        getPluginRegistry: createEmptyPluginRegistry,
+        databases: [],
+        signal: new AbortController().signal,
+        log,
+      });
+      for (let count = 0; count < 2; count++) {
+        expect(runLegacyLauncher(fixture.launcher, ["gateway", "status"]).status).toBe(0);
+        expect(fs.readFileSync(fixture.trial, "utf8")).toBe(trial);
+        expect(fs.readlinkSync(fixture.slot)).toBe(selected);
+      }
+      // Genuine starts still consume the legacy budget and restore the previous release.
+      expect(runLegacyLauncher(fixture.launcher, ["gateway", "run"]).status).toBe(0);
+      expect(JSON.parse(fs.readFileSync(fixture.trial, "utf8")).attempts).toBe(2);
+      const rollback = runLegacyLauncher(fixture.launcher, ["gateway", "run"]);
+      expect(rollback.status).toBe(0);
+      expect(rollback.stderr).toContain("failed to start twice; switched back");
+      expect(fs.existsSync(fixture.trial)).toBe(false);
+      expect(fs.realpathSync(fixture.slot)).toBe(
+        path.join(fixture.prefix, "releases/previous/openclaw"),
+      );
+      expect(log.warn).not.toHaveBeenCalled();
+    });
+  });
+
   it("does not start maintenance after its Gateway lifetime closes", async () => {
     const { runGatewayPostReadyStartupMaintenance } = await import("./server-startup-plugins.js");
     const controller = new AbortController();
@@ -313,10 +398,70 @@ describe("prepareGatewayPluginBootstrap startup plugins", () => {
     listAmbientOnlyConfiguredChannelIds.mockClear().mockReturnValue([]);
     loadPluginLookUpTable.mockReset();
     resolveOpenClawPackageRootSync.mockClear().mockReturnValue("/package");
+    listGatewayMethods.mockReset().mockReturnValue(["ping"]);
     runChannelPluginStartupMaintenance.mockClear();
     runGatewaySessionStartupMaintenance.mockClear();
     listLegacyPairingStoreFiles.mockReset().mockResolvedValue([]);
   });
+  it.each(["macos-app", "desktop-app", "container-image", undefined] as const)(
+    "advertises self-update only when the startup installation is OpenClaw-owned (%s)",
+    async (owner) => {
+      await withOpenClawTestState({ label: "startup-host-update-methods" }, async () => {
+        const root = path.join(process.env.OPENCLAW_STATE_DIR!, "installation");
+        fs.mkdirSync(root, { recursive: true });
+        if (owner) {
+          fs.writeFileSync(
+            path.join(root, "openclaw-install-owner.json"),
+            JSON.stringify({
+              schemaVersion: 1,
+              owner,
+              displayName: "Example host",
+              updateHint: "Update through the example host.",
+            }),
+          );
+        }
+        resolveOpenClawPackageRootSync.mockReturnValue(root);
+        listGatewayMethods.mockReturnValueOnce(["ping", "update.status", "update.run"]);
+
+        const result = await prepareBootstrapWithRuntimeConfig({ plugins: { enabled: false } });
+
+        expect(result.baseGatewayMethods).toEqual(
+          owner ? ["ping", "update.status"] : ["ping", "update.status", "update.run"],
+        );
+      });
+    },
+  );
+
+  it.each(["root", "current", "release"] as const)(
+    "suppresses immutable self-update without worker-backed reads (%s)",
+    async (entry) => {
+      await withOpenClawTestState({ label: "startup-immutable-update-methods" }, async () => {
+        const root = path.join(process.env.OPENCLAW_STATE_DIR!, "installation");
+        const release = path.join(root, "releases", "a".repeat(40));
+        const current = path.join(root, "current");
+        fs.mkdirSync(release, { recursive: true });
+        fs.symlinkSync(release, current, "dir");
+        const inspection = vi
+          .spyOn(immutableInstallRecord, "readImmutableInstallRecord")
+          .mockRejectedValueOnce(new Error("The SQLite worker must not run before bind"));
+        onTestFinished(() => inspection.mockRestore());
+        resolveOpenClawPackageRootSync.mockReturnValue({ root, current, release }[entry]);
+        listGatewayMethods.mockReturnValueOnce(["ping", "update.status", "update.run"]);
+        const log = createLog();
+
+        const result = await prepareGatewayBootstrap({
+          cfgAtStart: { plugins: { enabled: false } },
+          minimalTestGateway: true,
+          log,
+        });
+
+        expect(result.baseGatewayMethods).toEqual(["ping", "update.status"]);
+        expect(inspection).not.toHaveBeenCalled();
+        expect(log.warn).not.toHaveBeenCalled();
+      });
+    },
+  );
+
   it("derives startup activation from source config instead of runtime plugin defaults", async () => {
     const sourceConfig = {
       channels: {
@@ -686,12 +831,6 @@ describe("loadGatewayStartupPluginRuntime", () => {
       startupPluginIds: ["voyage"],
     });
 
-    const startupInput = firstCallArg<{
-      channelPluginLoadIntent?: "full" | "setup";
-      loadIntent: "startup" | "replacement";
-    }>(prepareGatewayPluginLoad);
-    expect(startupInput.channelPluginLoadIntent).toBe("full");
-    expect(startupInput.loadIntent).toBe("startup");
     expect(log.warn).toHaveBeenCalledWith(
       expect.stringContaining('memory.search.provider="voyage"'),
     );

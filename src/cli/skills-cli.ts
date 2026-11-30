@@ -2,7 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { Command } from "commander";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { listAgentIds } from "../agents/agent-scope.js";
-import { captureRuntimeConfigAsyncReader } from "../config/config.js";
+import { captureRuntimeConfigAsyncReader, readBestEffortConfig } from "../config/config.js";
 import { CLAWHUB_TRUST_ERROR_CODE } from "../infra/clawhub-install-trust.js";
 import {
   CLAWHUB_SKILLS_SH_REF_PREFIX,
@@ -10,9 +10,11 @@ import {
   type ClawHubSkillVerificationResponse,
 } from "../infra/clawhub-skills.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import { resolveSkillStatusEntry, type SkillStatusReport } from "../skills/discovery/status.js";
+import { resolveSkillStatusEntry } from "../skills/discovery/skill-index.js";
+import type { SkillStatusReport } from "../skills/discovery/status.types.js";
 import {
   installSkillFromClawHub,
   readTrackedClawHubSkillSlugs,
@@ -90,14 +92,27 @@ async function loadSkillsStatusReport(
   agentId: string | undefined,
   signal?: AbortSignal,
 ): Promise<SkillStatusReport> {
-  const resolved = await resolveSkillsWorkspace({ agentId, bestEffort: true });
-  try {
-    return await callSkillsGateway<SkillStatusReport>({
-      config: resolved.config,
+  const config = await readBestEffortConfig({ observe: false, pluginValidation: "core-only" });
+  const requestStatus = (id?: string) =>
+    callSkillsGateway<SkillStatusReport>({
+      config,
       method: "skills.status",
-      params: { agentId: resolved.agentId },
+      params: id === undefined ? {} : { agentId: id },
       signal,
     });
+  const { isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
+  if (!(await isImplicitLocalGatewayTarget({ config }))) {
+    if (agentId === undefined) {
+      return requestStatus();
+    }
+    const explicit = normalizeAgentIdStrict(agentId);
+    if (explicit.ok) {
+      return requestStatus(explicit.value);
+    }
+  }
+  const resolved = await resolveSkillsWorkspace({ config, agentId, useSystemAgent: true });
+  try {
+    return await requestStatus(resolved.agentId);
   } catch (error) {
     signal?.throwIfAborted();
     if (

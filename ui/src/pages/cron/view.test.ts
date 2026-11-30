@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { jobToForm } from "../../lib/cron/form.ts";
 import type { CronFormState } from "../../lib/cron/types.ts";
 import { DEFAULT_CRON_FORM } from "../../test-helpers/cron.ts";
 import { updatePickers, openPicker } from "../../test-helpers/select-picker.ts";
@@ -60,7 +61,10 @@ describe("cron view editor", () => {
       editingJob: job,
       form: { ...DEFAULT_CRON_FORM, payloadKind: "agentTurn", payloadText },
     });
-    const preview = getElement(container, ".cron-prompt-preview .chat-text", HTMLDivElement);
+    getElement(container, ".cron-prompt__preview summary", HTMLElement).click();
+    const preview = await waitForSolid(() =>
+      getElement(container, ".cron-prompt-preview .chat-text", HTMLDivElement),
+    );
     expect(preview.querySelector("h1")?.textContent).toBe("Weekly digest");
     expect(preview.querySelector("li strong")?.textContent).toBe("Garden");
     expect(preview.querySelector('script, [onerror], a[href^="javascript:"]')).toBeNull();
@@ -73,9 +77,7 @@ describe("cron view editor", () => {
       { payloadKind: "script" as const, payloadLocked: true, payloadText: "# Source" },
       { payloadKind: "command" as const, payloadLocked: true, payloadText: "# Source" },
     ]) {
-      expect(
-        (await renderEditor(form)).querySelector(".cron-prompt-preview .chat-text"),
-      ).toBeNull();
+      expect((await renderEditor(form)).querySelector(".cron-prompt__preview")).toBeNull();
     }
   });
 
@@ -127,9 +129,9 @@ describe("cron view editor", () => {
       { scheduleKind: "on-exit" },
       { onFormChange: onExitFormChange },
     );
-    expect(onExitContainer.querySelector(testId("cron-schedule-kind-on-exit"))).not.toBeNull();
+    expect(text(onExitContainer, testId("cron-schedule-frequency"))).toBe("On exit");
     expect(findToggleByLabel(onExitContainer, "Delete after it runs")).not.toBeNull();
-    expect(everyContainer.querySelector(testId("cron-schedule-kind-on-exit"))).toBeNull();
+
     selectSchedule(onExitContainer, "at");
     expect(onExitFormChange).toHaveBeenCalledWith({ scheduleKind: "at" });
   });
@@ -152,6 +154,9 @@ describe("cron view editor", () => {
   });
 
   it("shows announce channel/to rows and webhook URL row per delivery mode", async () => {
+    const owner = await renderEditor({ deliveryMode: "announce", deliveryTarget: "owner" });
+    await updatePickers(owner);
+    expect(text(owner, "#cron-delivery-mode")).toContain("The owner’s direct messages");
     const announce = await renderEditor({ deliveryMode: "announce" }, { channels: ["telegram"] });
     await updatePickers(announce);
     expect(announce.querySelector("#cron-delivery-channel")).not.toBeNull();
@@ -160,15 +165,20 @@ describe("cron view editor", () => {
       { deliveryMode: "webhook" },
       { fieldErrors: { deliveryTo: "cron.errors.webhookUrlRequired" }, canSubmit: false },
     );
-    expectInvalidField(webhook, "delivery-to", "deliveryTo", "Webhook URL is required.");
+    expectInvalidField(
+      webhook,
+      "delivery-to",
+      "deliveryTo",
+      "Enter the URL where OpenClaw should send results.",
+    );
   });
 
   it("announces field validation errors as alerts", async () => {
     const container = await renderEditor(
-      { name: "", everyAmount: "0" },
+      { payloadText: "", everyAmount: "0" },
       {
         fieldErrors: {
-          name: "cron.errors.nameRequired",
+          payloadText: "cron.errors.agentMessageRequired",
           everyAmount: "cron.errors.everyAmountInvalid",
         },
         canSubmit: false,
@@ -177,8 +187,10 @@ describe("cron view editor", () => {
     const alerts = Array.from(container.querySelectorAll('[role="alert"]'), (alert) =>
       alert.textContent?.trim(),
     );
-    expect(alerts).toEqual(["Name is required.", "Interval must be greater than 0."]);
-    expectInvalidField(container, "name", "name", "Name is required.");
+    expect(alerts).toEqual(["Agent message is required.", "Interval must be greater than 0."]);
+    const prompt = getElement(container, "#cron-payload-text", HTMLTextAreaElement);
+    expect(prompt.getAttribute("aria-invalid")).toBe("true");
+    expect(prompt.getAttribute("aria-describedby")).toContain("cron-error-payloadText");
   });
 
   it("waits for scheduler status before presenting trigger capability", async () => {
@@ -187,6 +199,11 @@ describe("cron view editor", () => {
     expect(pending.textContent).not.toContain(
       "turned off for this Gateway (cron.triggers.enabled)",
     );
+  });
+
+  it("omits the empty Conditions section on a script copy", async () => {
+    const copy = await renderEditor({ payloadKind: "script", payloadLocked: true });
+    expect(copy.textContent).not.toContain("Conditions");
   });
 
   it("keeps an existing trigger clearable when the operator disabled triggers", async () => {
@@ -211,21 +228,13 @@ describe("cron view editor", () => {
       jobs: [job],
       editingJob: job,
       onFormChange,
-      form: {
-        ...DEFAULT_CRON_FORM,
-        name: job.name,
-        payloadKind: "script",
-        payloadLocked: true,
-        payloadText: script,
-        triggerEnabled: true,
-        triggerScript: "json({ fire: true })",
-      },
+      form: jobToForm(job, DEFAULT_CRON_FORM),
       fieldErrors: { triggerScript: "cron.errors.triggerScriptPayloadUnsupported" },
       canSubmit: false,
     });
     expect(findToggleByLabel(container, "Check a condition first")).toBeNull();
     expect(container.querySelector("#cron-trigger-script")).toBeNull();
-    expect(container.textContent).toContain("Script payloads cannot use condition triggers");
+    expect(container.textContent).toContain("Clear the saved condition check");
     const payload = getElement(container, "#cron-payload-text", HTMLPreElement);
     expect(payload.textContent).toBe(script);
     await waitForSolid(() => expect(text(payload, ".hljs-keyword")).toBe("const"));

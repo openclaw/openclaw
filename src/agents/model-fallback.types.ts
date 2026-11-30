@@ -21,6 +21,8 @@ export type ModelFallbackRouteResolution = "raw" | "resolved";
 export type ModelFallbackCandidate = ModelCandidate & {
   routeOrigin: ModelFallbackRouteOrigin;
   routeResolution: ModelFallbackRouteResolution;
+  /** Account explicitly named by this configured fallback, not the requested route. */
+  configuredFallbackProfileId?: string;
 };
 
 export type FallbackAttempt = ModelCandidate & {

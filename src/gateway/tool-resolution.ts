@@ -83,7 +83,6 @@ export async function resolveGatewayScopedTools(
     | "senderIsOwner"
     | "currentMessageId"
     | "nativeCronCreatorToolAllowlist"
-    | "nodeExecAllowed"
     | "cronCreatorCallerOrigin"
   > & {
     cfg: OpenClawConfig;
@@ -136,10 +135,8 @@ export async function resolveGatewayScopedTools(
   },
   assertPreparationCurrent?: () => void,
 ) {
-  const { assertCurrent, assertInvocationCurrent } = captureGatewayToolResolutionAuthority(
-    params,
-    assertPreparationCurrent,
-  );
+  const { assertCurrent, assertInvocationCurrent, prepareHostFileMutation } =
+    captureGatewayToolResolutionAuthority(params, assertPreparationCurrent);
   assertCurrent();
   const runtimePolicySessionKey = params.runtimePolicySessionKey?.trim() || params.sessionKey;
   const sessionAgentId = resolveSessionAgentIds({
@@ -209,23 +206,24 @@ export async function resolveGatewayScopedTools(
     agentProviderPolicy,
     profilePolicy,
     providerProfilePolicy,
-    gatewayConfigReadAllowed,
+    gatewayManagementActionsAllowed,
   } = configuredToolPolicies;
   const policyAgentId = resolvedPolicyAgentId ?? runtimePolicyAgentId;
   const senderId = params.channelContext?.sender?.id;
   const requesterPolicies = await resolveGatewayRequesterToolPolicies(params, {
     runtimePolicySessionKey,
     policyAgentId,
-    nodeExecSurface,
+    // A capped tool set drops node exec; the CLI run's grant keeps the embedded sender policy.
+    embeddedRunPolicy:
+      nodeExecSurface || (surface === "loopback" && params.nodeExecAllowed === true),
     accountId: gatewayCaller.accountId,
   });
   const { groupPolicy, senderPolicy, subagentPolicy, inheritedToolPolicy } = requesterPolicies;
   const completionHandoff =
     stableSessionSurface && requesterPolicies.requesterPolicySource === "completion-handoff";
-  const sessionPermissionPolicy =
-    requesterPolicies.inheritedToolPolicySource === "sender"
-      ? params.sessionPermissionPolicy
-      : undefined;
+  // The Gateway runs these tools, so it enforces the session's permission mode for every caller,
+  // on every runtime; a runtime's own sandbox only covers that runtime's own tools.
+  const sessionPermissionPolicy = params.sessionPermissionPolicy;
   const sandboxRuntime = await resolveSandboxRuntimeStatusAsync({
     cfg: params.cfg,
     sessionKey: params.sessionKey,
@@ -274,7 +272,7 @@ export async function resolveGatewayScopedTools(
   ];
   // HTTP callers start with additional surface denies because they cross auth only.
   const workspaceDir =
-    (requesterPolicies.inheritedToolPolicySource === "sender"
+    (sessionPermissionPolicy || requesterPolicies.inheritedToolPolicySource === "sender"
       ? params.preparedSessionWorkspaceDir?.trim()
       : undefined) ||
     params.workspaceDir?.trim() ||
@@ -343,6 +341,7 @@ export async function resolveGatewayScopedTools(
   };
   const swarmCollectorContext = resolveSwarmCollectorToolContext(swarmCollectorAdmission);
   const commonToolOptions = () => ({
+    prepareHostFileMutation,
     requesterOrigin: params.requesterOrigin,
     operatorProfileId: params.operatorProfileId,
     conversationId: params.conversationId,
@@ -356,6 +355,7 @@ export async function resolveGatewayScopedTools(
     currentInboundAudio: params.currentInboundAudio,
     sessionId: params.sessionId,
     requireExplicitMessageTarget: params.requireExplicitMessageTarget,
+    toolBindings: params.toolBindings,
     senderIsOwner,
     gitContributorProfileId: params.gitContributorProfileId,
     config: params.cfg,
@@ -389,7 +389,7 @@ export async function resolveGatewayScopedTools(
     },
     computerExecutionId: params.admittedRunContext?.operationalRunInstance.instanceId,
     sessionPortalTarget,
-    gatewayConfigReadAllowed,
+    gatewayManagementActionsAllowed,
     requesterIsSubagent: subagentPolicy !== undefined,
     agentSessionKey: params.sessionKey,
     messageToolTurnCapability:
@@ -420,6 +420,7 @@ export async function resolveGatewayScopedTools(
         }
       : {}),
     execSession: params.execSession,
+    sessionProjectMoveEligible: params.sessionProjectMoveEligible,
     execOverrides: { ...params.execOverrides, ...delegatedExecPolicy },
     // Exported MCP tools do not certify the client's effective execution policy.
     // Explicit OpenClaw Full Access and standing delegation grants remain independent.

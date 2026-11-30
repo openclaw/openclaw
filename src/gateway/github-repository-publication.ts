@@ -102,6 +102,16 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
   };
   const instanceId = placements.workspaceResultInstanceId();
   const active = new Map<string, string>();
+  const sharedRequests = new Set<string>();
+  // A foreground retry and the recovery sweep can see the same durable request
+  // before either claims its workspace. Only one needs to run it.
+  const beginSharedRequest = (id: string): Disposable | undefined => {
+    if (active.has(id) || sharedRequests.has(id)) {
+      return undefined;
+    }
+    sharedRequests.add(id);
+    return { [Symbol.dispose]: () => sharedRequests.delete(id) };
+  };
   const personalStatus = createRepositoryPersonalPublicationStatus(instanceId, active);
   const execute = createRepositoryGitHubPublicationExecution({
     instanceId,
@@ -273,7 +283,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
             placement.sessionKey !== session.sessionKey ||
             !resolvePlacementTurnEnvironment(placement, claim)))
       ) {
-        throw new Error("GitHub publication session authority changed.");
+        throw new Error("GitHub publication session moved. Retry the publication.");
       }
     };
     assertCurrent();
@@ -424,6 +434,10 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
       ) {
         return projectGitHubPublicationResult(row);
       }
+      using operation = beginSharedRequest(row.request_id);
+      if (!operation) {
+        return projectGitHubPublicationResult(row);
+      }
       const prepared = await placements.withRepositoryWorkspaceReservation(
         { sessionId: row.session_id, sessionKey: row.session_key, agentId: row.agent_id },
         (assertReservation) => bindIdleCheckpoint(row, input.requester, assertReservation),
@@ -566,7 +580,7 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
       recovery: params.recovery,
       getCommittedRuntimeConfig,
       assertCurrent: params.assertCurrent,
-      isExecuting: (requestId) => active.has(requestId),
+      beginSharedRequest,
       execute: (row, assertCustody, recoveryResult, captureOnly) =>
         execute(row, { assertCustody, recoveryResult, captureOnly }),
     }),

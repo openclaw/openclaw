@@ -192,6 +192,7 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
         chatMessagesBySession={props.options.chatMessagesBySession}
         sessionSnapshotStore={props.options.sessionSnapshotStore}
         sessionKey={props.sessionKey}
+        catalogProfileRelation={retainedRoute()?.catalogProfileRelation}
         agentId={
           props.options.splitMode ? parseAgentSessionKey(props.sessionKey)?.agentId : undefined
         }
@@ -201,6 +202,9 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
         visuallyPresented={presented()}
         active={active()}
         draft={draft()}
+        routeMessageId={
+          active() && routeData()?.face === "chat" ? routeData()?.messageId : undefined
+        }
         ownsRouteComposer={active() && routeData() !== undefined}
         focusComposer={props.options.draftFocus.shouldFocusPane(
           active(),
