@@ -32,7 +32,7 @@ import { groupSessionRows } from "../../lib/sessions/grouping.ts";
 import { isPinnableUiSessionRow } from "../../lib/sessions/session-key.ts";
 import { isSessionSnoozed } from "../../lib/sessions/session-snooze.ts";
 import { sessionsTableColumnCount } from "./session-row.tsx";
-import { SessionWindow, type SessionEntry } from "./session-window.tsx";
+import { labelAgentGroups, SessionWindow, type SessionEntry } from "./session-window.tsx";
 import { SessionsAdvancedFilters } from "./sessions-filters.tsx";
 import { TranscriptSearchForm, TranscriptSearchResults } from "./transcript-search-view.tsx";
 import "../../styles/sessions.css";
@@ -82,7 +82,6 @@ export function SessionsView(props: SessionsProps) {
   );
   const rows = createMemo(() => props.result?.sessions ?? []);
   const archivedCount = createMemo(() => rows().filter((row) => row.archived === true).length);
-  const transcriptSearch = createMemo(() => props.transcriptSearch);
   const receipt = createMemo(() => ({ promise: props.roster }), {
     equals: (previous, next) => previous.promise === next.promise,
   });
@@ -186,7 +185,7 @@ export function SessionsView(props: SessionsProps) {
         }
       >
         <Show when={props.transcriptSearch !== null}>
-          <TranscriptSearchResults {...props} readSearch={transcriptSearch} />
+          <TranscriptSearchResults {...props} />
         </Show>
         <SessionsTable {...props} readRoster={roster} phoneLayout={phoneLayout()} />
       </SettingsSection>
@@ -293,9 +292,11 @@ function SessionsTable(props: SessionsProps & { readRoster: () => RosterOutcome 
   const page = createMemo(() => Math.min(props.page, totalPages() - 1));
   const groups = createMemo(() => {
     const mode = groupBy();
-    return mode !== "none"
-      ? groupSessionRows({ rows: sorted(), mode, knownCategories: knownCategories() })
-      : null;
+    if (mode === "none") {
+      return null;
+    }
+    const grouped = groupSessionRows({ rows: sorted(), mode, knownCategories: knownCategories() });
+    return mode === "agent" ? labelAgentGroups(grouped, props) : grouped;
   });
   const displayRows = createMemo(() => groups()?.flatMap((group) => group.rows) ?? sorted());
   const paginated = createMemo(() =>

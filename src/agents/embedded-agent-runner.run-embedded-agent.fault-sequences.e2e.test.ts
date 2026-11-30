@@ -794,3 +794,110 @@ it("compacts a provider overflow after settled writes and continues their record
     });
   });
 });
+
+it.each([false, true])(
+  "continues settled tool work on the model fallback after an over-cap shared 429 (unsettled=%s)",
+  async (unsettled) => {
+    await withScenarioWorkspace(async ({ agentDir, workspaceDir }) => {
+      const {
+        appendSessionTranscriptMessageByIdentity: appendMessage,
+        readVisibleSessionTranscriptMessageEntries: readMessages,
+      } = await import("../plugin-sdk/session-transcript-runtime.js");
+      const runId = `shared-429-after-exec-${unsettled ? "unsettled" : "settled"}`;
+      const target = {
+        agentId: "test",
+        sessionId: `session:${runId}`,
+        sessionKey: `agent:test:${runId}`,
+        storePath: path.join(agentDir, "openclaw-agent.sqlite"),
+      };
+      const user = { role: "user" as const, content: "hello", timestamp: 1 };
+      const exec = buildEmbeddedRunnerAssistant({
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "exec-once", name: "exec", arguments: {} }],
+      });
+      const executed = makeTextToolResult("exec-once", "exec", "Deployed.", false, 3);
+      // The shared provider gate rejects the next request before it streams anything.
+      const limited = buildEmbeddedRunnerAssistant({
+        stopReason: "error",
+        errorMessage:
+          "429 Shared model rate limit. Retry-After: 30467.4 seconds exceeds maxRetryDelayMs=60000.",
+      });
+      const messages = [user, exec, executed, limited];
+      writeProfiles(agentDir, { openai: 1, groq: true });
+      runEmbeddedAttemptMock
+        .mockImplementationOnce(async (params) => {
+          for (const message of messages) {
+            await appendMessage({ ...target, message });
+          }
+          params.onUserMessagePersisted?.(user);
+          return makeEmbeddedRunnerAttempt({
+            sessionIdUsed: params.sessionId,
+            messagesSnapshot: messages,
+            lastAssistant: limited,
+            currentAttemptAssistant: limited,
+            providerRetryMaxDelayMs: 60_000,
+            toolMetas: [{ toolName: "exec", toolCallId: "exec-once", replaySafe: false }],
+            itemLifecycle: { startedCount: 1, completedCount: unsettled ? 0 : 1, activeCount: 0 },
+          });
+        })
+        .mockImplementationOnce(async (params) => {
+          // The fallback continues the recorded transcript; it neither resubmits
+          // the user request nor runs the exec again.
+          expect(params.prompt).not.toBe(user.content);
+          expect(params.suppressNextUserMessagePersistence).toBe(true);
+          expect(params.initialReplayState).toMatchObject({
+            replayInvalid: true,
+            hadPotentialSideEffects: true,
+          });
+          expect((await readMessages(target)).map((entry) => entry.message)).toEqual(messages);
+          const assistant = buildEmbeddedRunnerAssistant({
+            provider: params.provider,
+            model: params.modelId,
+            content: [{ type: "text", text: "The deploy finished." }],
+          });
+          await appendMessage({ ...target, message: assistant });
+          return makeEmbeddedRunnerAttempt({
+            sessionIdUsed: params.sessionId,
+            lastAssistant: assistant,
+            currentAttemptCompletedAssistant: assistant,
+            assistantTexts: ["The deploy finished."],
+            assistantTranscriptOwned: true,
+          });
+        });
+
+      const outcome = expectResult(
+        await runScenario({
+          agentDir,
+          workspaceDir,
+          config: makeProviderConfig(["groq/mock-2"]),
+          runId,
+        }),
+      );
+
+      expect(retryDelays()).toEqual([]);
+      const transcript = await readMessages(target);
+      expect(transcript.filter(({ message }) => message.role === "user")).toHaveLength(1);
+      expect(transcript.filter(({ message }) => message.role === "toolResult")).toHaveLength(1);
+      if (unsettled) {
+        // Unproven tool settlement keeps the existing surfaced rate-limit error.
+        expect(runEmbeddedAttemptMock).toHaveBeenCalledOnce();
+        expect(outcome).toMatchObject({ provider: "openai", model: "mock-1", attempts: [] });
+        return;
+      }
+      expect(
+        runEmbeddedAttemptMock.mock.calls.map(([params]) => [params.provider, params.modelId]),
+      ).toEqual([
+        ["openai", "mock-1"],
+        ["groq", "mock-2"],
+      ]);
+      expect(outcome).toMatchObject({
+        provider: "groq",
+        model: "mock-2",
+        attempts: [{ provider: "openai", model: "mock-1", reason: "rate_limit" }],
+      });
+      expect(outcome.result.payloads).toEqual([
+        expect.objectContaining({ text: "The deploy finished." }),
+      ]);
+    });
+  },
+);

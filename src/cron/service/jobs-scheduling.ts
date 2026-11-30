@@ -131,16 +131,27 @@ export function resolveJobLastRunStatus(job: Pick<CronJob, "state">) {
   return job.state.lastRunStatus ?? job.state.lastStatus;
 }
 
+function lastRunAtMsForSchedule(job: CronJob): number | undefined {
+  // Recovery retains the edit marker until the next launch. The interrupted run is
+  // still visible in history, but it cannot anchor or delay the replacement cadence.
+  return job.schedule.kind === "every" &&
+    job.state.runningAtMs === undefined &&
+    job.state.runningScheduleChangeId
+    ? undefined
+    : job.state.lastRunAtMs;
+}
+
 /** Resolves run end using the same persisted duration semantics as retry backoff. */
-export function resolveJobLastRunEndedAtMs(job: Pick<CronJob, "state">): number | undefined {
-  if (!isFiniteTimestamp(job.state.lastRunAtMs)) {
+export function resolveJobLastRunEndedAtMs(job: CronJob): number | undefined {
+  const lastRunAtMs = lastRunAtMsForSchedule(job);
+  if (!isFiniteTimestamp(lastRunAtMs)) {
     return undefined;
   }
   const lastDurationMs =
     typeof job.state.lastDurationMs === "number" && Number.isFinite(job.state.lastDurationMs)
       ? Math.max(0, Math.floor(job.state.lastDurationMs))
       : 0;
-  return job.state.lastRunAtMs + lastDurationMs;
+  return lastRunAtMs + lastDurationMs;
 }
 
 /** Resolves the retry backoff delay for a one-based consecutive error count. */
@@ -399,7 +410,7 @@ export function computeJobNextRunAtMs(
       fallbackAnchorMs,
     });
     // A retry must not become a new anchor for the authored interval.
-    const lastRunAtMs = opts?.preserveEveryAnchor ? undefined : job.state.lastRunAtMs;
+    const lastRunAtMs = opts?.preserveEveryAnchor ? undefined : lastRunAtMsForSchedule(job);
     if (isFiniteTimestamp(lastRunAtMs) && lastRunAtMs >= anchorMs) {
       const nextFromLastRun = Math.floor(lastRunAtMs) + everyMs;
       if (!isFiniteTimestamp(nextFromLastRun)) {
@@ -600,6 +611,7 @@ function isExpiredCronScheduleRepairCandidate(
   active: boolean,
 ): boolean {
   const nextRunAtMs = job.state.nextRunAtMs;
+  const lastRunAtMs = lastRunAtMsForSchedule(job);
   const backoffUntilMs = resolveJobErrorBackoffUntilMs(job, DEFAULT_ERROR_BACKOFF_SCHEDULE_MS);
   return (
     hasScheduledNextRunAtMs(nextRunAtMs) &&
@@ -609,7 +621,7 @@ function isExpiredCronScheduleRepairCandidate(
     !active &&
     job.state.startupCatchupAtMs !== nextRunAtMs &&
     job.state.forcePreservedNextRunAtMs !== nextRunAtMs &&
-    ((isFiniteTimestamp(job.state.lastRunAtMs) && job.state.lastRunAtMs >= nextRunAtMs) ||
+    ((isFiniteTimestamp(lastRunAtMs) && lastRunAtMs >= nextRunAtMs) ||
       (backoffUntilMs !== undefined && nowMs < backoffUntilMs && nextRunAtMs < backoffUntilMs))
   );
 }

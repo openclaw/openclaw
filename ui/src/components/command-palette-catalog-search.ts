@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import type { SessionsSearchHit } from "../../../packages/gateway-protocol/src/index.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type {
   AgentsListResult,
@@ -50,9 +51,11 @@ export type CommandPaletteItem = {
     | "messages";
   action: string;
   session?: GatewaySessionRow;
+  messageHit?: SessionsSearchHit;
   search?: string;
   hash?: string;
   agentId?: string;
+  skillKey?: string;
   pluginId?: string;
   catalogId?: string;
   hasPluginIcon?: boolean;
@@ -311,6 +314,7 @@ export async function loadCommandPaletteCatalogItems(params: {
       icon: "calendarClock" as const,
       category: "automations" as const,
       action: "nav:cron",
+      search: `?job=${encodeURIComponent(job.id)}`,
       searchText: [job.id, job.declarationKey, job.name, job.agentId].filter(Boolean).join(" "),
     })),
     ...(skills?.skills ?? []).map((skill) => ({
@@ -319,6 +323,8 @@ export async function loadCommandPaletteCatalogItems(params: {
       icon: "zap" as const,
       category: "skills" as const,
       action: "nav:skills",
+      skillKey: skill.skillKey,
+      search: `?agent=${encodeURIComponent(params.agentId)}`,
       description: skill.description,
       searchText: [skill.skillKey, skill.source].filter(Boolean).join(" "),
     })),
