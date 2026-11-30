@@ -464,20 +464,21 @@ it.each(["disconnect", "reconnect", "agent scope", "gateway source", "unmount"])
       page.remove();
     }
     await page.settle();
+    expect(callsFor(request, "models.list")).toHaveLength(0);
+    let expectedCalls = request.mock.calls.length;
     if (change === "agent scope") {
-      await waitForCronPage(() => {
-        const writerReads = callsFor(request, "cron.list").filter(
+      const writerReads = () =>
+        callsFor(request, "cron.list").filter(
           ([, params]) => asOptionalRecord(params)?.agentId === "writer",
         );
-        expect(writerReads).toHaveLength(1);
-      });
+      // Only the writer's inventory may still be queued at this point.
+      expectedCalls += 1 - writerReads().length;
+      await waitForCronPage(() => expect(writerReads()).toHaveLength(1));
     }
-    expect(callsFor(request, "models.list")).toHaveLength(0);
-    const count = request.mock.calls.length;
     held.resolve();
     await settle();
     await page.settle();
-    expect(request).toHaveBeenCalledTimes(count);
+    expect(request).toHaveBeenCalledTimes(expectedCalls);
     if (change === "unmount") {
       expect(page.isConnected).toBe(false);
       expect(page.childElementCount).toBe(0);
