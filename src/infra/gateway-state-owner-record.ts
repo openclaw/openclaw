@@ -142,11 +142,15 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
     assertMaintenance();
     return;
   }
-  const maintenancePending = `OpenClaw state at ${databasePath} is undergoing offline maintenance by ${role} process ${owner.pid}, started ${owner.createdAt}; retry when it finishes. For update progress, run \`openclaw update status --json\`. ${describeGatewayLockHolder(owner, ownerPath, namespace === "same" ? "live" : "unknown")}`;
-  if (isTransientStateSchemaOwner(owner)) {
-    throw new StateDatabaseAdmissionPendingError(databasePath, maintenancePending);
-  }
-  throw new StateDatabaseOfflineMaintenanceError(databasePath, maintenancePending);
+  const schema = isTransientStateSchemaOwner(owner);
+  const Refusal = schema
+    ? StateDatabaseAdmissionPendingError
+    : StateDatabaseOfflineMaintenanceError;
+  const activity = schema ? "has a schema lock held" : "is undergoing offline maintenance";
+  throw new Refusal(
+    databasePath,
+    `OpenClaw state ${activity} by ${role} process ${owner.pid}, started ${owner.createdAt}; retry when it finishes. For update progress, run \`openclaw update status --json\`. Database: ${databasePath}. ${describeGatewayLockHolder(owner, ownerPath, namespace === "same" ? "live" : "unknown")}`,
+  );
 }
 
 export function defaultPayload(databasePath: string): LockPayload {
