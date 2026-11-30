@@ -74,7 +74,7 @@ it.each([
         errorShapeFromError("UNAVAILABLE", outcome.error, { message: formatForLog(outcome.error) }),
       ).toMatchObject({
         code: "UNAVAILABLE",
-        message: `StateDatabaseAccessError: ${kind === "schema" ? "Schema lock" : "Offline maintenance"} (holder PID ${pid}).`,
+        message: `StateDatabaseAccessError: ${kind === "schema" ? "Schema lock" : "Offline maintenance"} (holder PID ${pid}). Wait for it to finish before trying again.`,
       });
       expect(isStateDatabaseMaintenanceContention(outcome.error)).toBe(true);
     } finally {

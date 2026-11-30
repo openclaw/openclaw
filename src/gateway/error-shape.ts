@@ -71,7 +71,7 @@ export function errorShapeFromError(
           : errorShape(
               code,
               held?.holderPid !== undefined
-                ? `StateDatabaseAccessError: ${held instanceof StateDatabaseAdmissionPendingError ? "Schema lock" : "Offline maintenance"} (holder PID ${held.holderPid}).`
+                ? `StateDatabaseAccessError: ${held instanceof StateDatabaseAdmissionPendingError ? "Schema lock" : "Offline maintenance"} (holder PID ${held.holderPid}). Wait for it to finish before trying again.`
                 : (message ?? formatErrorMessageWithCode(error)),
               metadata,
             );
