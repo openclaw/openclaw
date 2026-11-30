@@ -23,7 +23,7 @@ let ownedClaim: string | undefined;
 type Invocation =
   NonNullable<AgentRunContext["cronRunsByJobId"]> extends Map<string, infer T> ? T : never;
 
-function createInvocation(nextCheckEnabled = false) {
+function createInvocation(nextCheckEnabled = false, getToolResultMaxBytes?: () => number) {
   const invocation: Invocation = { nextCheckEnabled, assertCurrent: () => {} };
   ownedClaim = claimAgentRunContext(
     runId,
@@ -37,6 +37,7 @@ function createInvocation(nextCheckEnabled = false) {
     invocation,
     tool: createTestCronTool({
       runId,
+      getToolResultMaxBytes,
       selfRemoveOnlyJobId: jobId,
       agentSessionKey: sessionKey,
     }),
@@ -236,6 +237,47 @@ describe("automation invocation tools", () => {
     expect(received === content).toBe(true);
     callGatewayMock.mockResolvedValue({ ...snapshot, currentRevision: 4 });
     await expect(readPage(100)).rejects.toThrow(/discard earlier pages/i);
+  });
+
+  it("keeps a fitting checkpoint whole and fits every continuation to the active reader", async () => {
+    let maxBytes = 16_000;
+    const { tool } = createInvocation(false, () => maxBytes);
+    const content = "x".repeat(12000);
+    const snapshot = {
+      scratch: { content, revision: 1, updatedAtMs: 1 },
+      currentRevision: 1,
+      maxBytes: 262144,
+    };
+    callGatewayMock.mockResolvedValue(snapshot);
+    const read = async (params: Record<string, unknown>) => {
+      const result = await tool.execute("read", { action: "scratch_get", ...params });
+      const block = result.content[0];
+      if (block?.type !== "text") {
+        throw new Error("Expected scratch text");
+      }
+      expect(Buffer.byteLength(JSON.stringify(block.text))).toBeLessThanOrEqual(maxBytes);
+      return JSON.parse(block.text) as {
+        scratch: { content: string };
+        totalChars: number;
+        nextRead?: { offset: number; expectedRevision: number };
+      };
+    };
+    const whole = await read({});
+    expect(whole.nextRead).toBeUndefined();
+    expect(whole.scratch.content).toBe(content);
+    maxBytes = 4096;
+    let page = await read({});
+    let received = page.scratch.content;
+    while (page.nextRead) {
+      expect(page.nextRead.offset).toBe(received.length);
+      page = await read(page.nextRead);
+      received += page.scratch.content;
+    }
+    expect(received.length).toBe(page.totalChars);
+    expect(received === content).toBe(true);
+    const retry = await read({ offset: 0, expectedRevision: 1, maxChars: 128 });
+    expect(retry.nextRead).toMatchObject({ offset: 128, expectedRevision: 1, maxChars: 128 });
+    expect((await read(retry.nextRead ?? {})).scratch.content.length).toBe(128);
   });
 
   it("carries the exact invocation fence and caller revision to the scratch owner", async () => {

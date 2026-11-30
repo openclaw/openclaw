@@ -78,9 +78,17 @@ export function toolResultFitsBudget(text: string, budget?: ToolResultBudget): b
 }
 
 /** Leave room for deferred dispatch to wrap this model-facing text as a JSON string. */
-export function toolResultFitsDispatchBudget(text: string, budget: ToolResultBudget): boolean {
+export function toolResultFitsDispatchBudget(
+  text: string,
+  budget: ToolResultBudget,
+  maxBytes?: number,
+): boolean {
   const reserve = 512;
-  return toolResultFitsBudget(JSON.stringify(text), {
+  const encoded = JSON.stringify(text);
+  if (maxBytes !== undefined && Buffer.byteLength(encoded) + reserve > maxBytes) {
+    return false;
+  }
+  return toolResultFitsBudget(encoded, {
     maxChars: budget.maxChars - reserve,
     maxContextChars: budget.maxContextChars - reserve * 2,
   });

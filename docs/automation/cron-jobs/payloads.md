@@ -424,10 +424,14 @@ job's scratch or settings.
 
 `scratch_get` returns content and the current revision. When a direct tool read is too
 large to return whole, it returns the first page in `scratch.content` with a `nextOffset`.
-Append each page's content in order, calling `automations` with the returned `nextRead`
-arguments until `nextOffset` is `null`. The continuation pins the first page's revision. If the
+Before appending a page, check that `scratch.content.length` matches
+`(nextOffset ?? totalChars) - (offset ?? 0)` (UTF-16 units). If the page is unparseable, contains a native
+truncation notice, or has the wrong length, discard it and retry the same offset and revision with a smaller
+`maxChars`. The returned `nextRead` retains that smaller size until `nextOffset` is null. An explicit Codex
+`tool_output_token_limit` is accounted for before a page is returned. Codex does not
+report every custom model catalog's default history limit. If the
 revision changes, discard the pages and start again. An OpenClaw Code Mode call without
-an offset still receives the complete value. `scratch_set` replaces
+`offset` or `maxChars` still receives the complete value. `scratch_set` replaces
 the complete content, or clears it with `null`, and requires `expectedRevision`
 from that read. If the prompt says scratch was shortened, reread the complete
 content before replacing it. On a revision conflict, read again and reconcile

@@ -250,6 +250,7 @@ export const CronToolOutputSchema = defineToolOutputSchema({
           action: Type.Literal("scratch_get"),
           offset: Type.Integer({ minimum: 1 }),
           expectedRevision: CronScratchGetResultSchema.properties.currentRevision,
+          maxChars: Type.Optional(Type.Integer({ minimum: 1 })),
         }),
       ),
     }),

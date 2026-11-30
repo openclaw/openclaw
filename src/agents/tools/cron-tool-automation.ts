@@ -20,6 +20,7 @@ import {
 import {
   jsonResult,
   readNonNegativeIntegerParam,
+  readPositiveIntegerParam,
   readToolStringParam,
   textResult,
   ToolInputError,
@@ -29,20 +30,11 @@ import type { callGatewayTool, GatewayCallOptions } from "./gateway.js";
 
 const NEXT_CHECK_DURATION_ERROR = 'Set `in` to a duration greater than zero, for example `"5m"`.';
 
-// Native harness history has a separate byte cap after the live result bound.
-const SCRATCH_PAGE_BYTES = 8 * 1024;
-
-function scratchTextFits(text: string, budget: ToolResultBudget) {
-  return (
-    Buffer.byteLength(JSON.stringify(text)) <= SCRATCH_PAGE_BYTES &&
-    toolResultFitsDispatchBudget(text, budget)
-  );
-}
-
 function scratchReadResult(
   snapshot: CronScratchGetResult,
   params: Record<string, unknown>,
   budget: ToolResultBudget,
+  maxBytes?: number,
 ) {
   const offset = readNonNegativeIntegerParam(params, "offset");
   const expectedRevision = readNonNegativeIntegerParam(params, "expectedRevision");
@@ -56,16 +48,22 @@ function scratchReadResult(
   }
   const content = snapshot.scratch?.content ?? "";
   const start = offset ?? 0;
+  const maxChars = readPositiveIntegerParam(params, "maxChars");
   if (start > content.length || (start > 0 && sliceUtf16Safe(content, 0, start).length !== start)) {
     throw new ToolInputError("Invalid scratch offset. Use nextOffset from the previous page.");
   }
-  if (offset === undefined) {
-    const text = JSON.stringify(snapshot);
-    if (scratchTextFits(text, budget)) {
+  if (offset === undefined && maxChars === undefined) {
+    const text = JSON.stringify({ ...snapshot, totalChars: content.length });
+    if (toolResultFitsDispatchBudget(text, budget, maxBytes)) {
       return textResult(text, snapshot);
     }
   }
-  let width = Math.min(content.length - start, budget.maxChars, SCRATCH_PAGE_BYTES - 512);
+  let width = Math.min(
+    content.length - start,
+    maxChars ?? Infinity,
+    budget.maxChars,
+    maxBytes ?? Infinity,
+  );
   for (;;) {
     const pageContent = sliceUtf16Safe(content, start, start + width);
     const end = start + pageContent.length;
@@ -81,16 +79,25 @@ function scratchReadResult(
               action: "scratch_get",
               offset: end,
               expectedRevision: snapshot.currentRevision,
+              ...(maxChars === undefined ? {} : { maxChars }),
             },
           }
         : {}),
     };
     const text = JSON.stringify(page);
-    if ((end > start || end === content.length) && scratchTextFits(text, budget)) {
-      return textResult(text, offset === undefined ? snapshot : page);
+    if (
+      (end > start || end === content.length) &&
+      toolResultFitsDispatchBudget(text, budget, maxBytes)
+    ) {
+      return textResult(text, offset === undefined && maxChars === undefined ? snapshot : page);
     }
     if (width <= 1) {
-      throw new ToolInputError("The output budget is too small to return a scratch page.");
+      const message = "The output budget is too small to return a scratch page.";
+      if (offset === undefined && maxChars === undefined) {
+        // Full-value callers can still consume the admitted snapshot without a direct preview.
+        return textResult(message, snapshot);
+      }
+      throw new ToolInputError(message);
     }
     width = Math.floor(width / 2);
   }
@@ -135,6 +142,7 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
               "scratch actions are only available inside the currently running automation; use the automation editor for other jobs",
             );
           }
+          const maxBytes = await opts?.getToolResultMaxBytes?.();
           if (action === "scratch_get") {
             return scratchReadResult(
               await callGateway<CronScratchGetResult>("cron.scratch.get", gatewayOpts, {
@@ -142,6 +150,7 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
               }),
               params,
               budget,
+              maxBytes,
             );
           }
           if (typeof params.content !== "string" && params.content !== null) {
@@ -158,7 +167,7 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
           });
           const text = JSON.stringify(result);
           return textResult(
-            result.ok && !scratchTextFits(text, budget)
+            result.ok && !toolResultFitsDispatchBudget(text, budget, maxBytes)
               ? JSON.stringify({ ok: true, currentRevision: result.currentRevision })
               : text,
             result,
