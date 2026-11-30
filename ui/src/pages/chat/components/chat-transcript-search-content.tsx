@@ -64,7 +64,23 @@ export function TranscriptSearchContent(props: TranscriptSearchProps & { query: 
           aria-label={t("chat.thread.search")}
           value={props.query}
           ref={(element) => props.search.focusInput(element)}
-          onInput={(event) => props.search.setQuery(event.currentTarget.value)}
+          onInput={(event) => {
+            const value = event.currentTarget.value;
+            const query = value.trim();
+            const search = props.search;
+            const changed = query !== search.snapshot.query.trim();
+            search.setQuery(value);
+            if (query && changed) {
+              void search.resumeEarlierHistory?.();
+              // Reveal the first match after its filtered rows commit, not on Escape.
+              const transcript = props.chat.transcript;
+              onSettled(() => {
+                if (transcript.scrollElement && search.snapshot.query.trim() === query) {
+                  transcript.scrollToOffset(0);
+                }
+              });
+            }
+          }}
         />
         <openclaw-tooltip prop:content={t("chat.thread.closeSearch")}>
           <button

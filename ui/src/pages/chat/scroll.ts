@@ -1,6 +1,6 @@
 import { pruneMapToMaxSize } from "../../../../src/infra/map-size.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import { normalizeDefaultMainSessionAliasForUi } from "../../lib/sessions/session-key.ts";
 import type { RenderLifecycle } from "./render-lifecycle.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
 
@@ -32,20 +32,10 @@ export function getChatSessionScrollPosition(
   paneId: string,
   sessionKey: string,
 ): ChatSessionScrollPosition | undefined {
-  const scrollTops = getPaneScrollTops(paneId);
-  const exact = getSessionCacheValue(scrollTops, sessionKey);
-  if (exact !== undefined) {
-    return exact;
-  }
-  for (const [cachedKey, position] of scrollTops) {
-    if (!areUiSessionKeysEquivalent(cachedKey, sessionKey)) {
-      continue;
-    }
-    scrollTops.delete(cachedKey);
-    setSessionCacheValue(scrollTops, sessionKey, position);
-    return position;
-  }
-  return undefined;
+  return getSessionCacheValue(
+    getPaneScrollTops(paneId),
+    normalizeDefaultMainSessionAliasForUi(sessionKey) || sessionKey,
+  );
 }
 
 export function saveChatSessionScrollPosition(
@@ -53,16 +43,14 @@ export function saveChatSessionScrollPosition(
   sessionKey: string,
   position: ChatSessionScrollPosition,
 ): void {
-  const scrollTops = getPaneScrollTops(paneId);
-  for (const cachedKey of scrollTops.keys()) {
-    if (areUiSessionKeysEquivalent(cachedKey, sessionKey)) {
-      scrollTops.delete(cachedKey);
-    }
-  }
-  setSessionCacheValue(scrollTops, sessionKey, {
-    scrollTop: Math.max(0, position.scrollTop),
-    anchorToEnd: position.anchorToEnd,
-  });
+  setSessionCacheValue(
+    getPaneScrollTops(paneId),
+    normalizeDefaultMainSessionAliasForUi(sessionKey) || sessionKey,
+    {
+      scrollTop: Math.max(0, position.scrollTop),
+      anchorToEnd: position.anchorToEnd,
+    },
+  );
 }
 
 export function captureChatSessionScrollPosition(target: {
