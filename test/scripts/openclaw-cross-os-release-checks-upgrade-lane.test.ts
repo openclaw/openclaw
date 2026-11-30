@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as Installer from "../../scripts/lib/cross-os-release-checks/install.ts";
+import { buildWindowsDevUpdateToolchainCheckScript } from "../../scripts/lib/cross-os-release-checks/installed.ts";
 import type * as Process from "../../scripts/lib/cross-os-release-checks/process.ts";
 import type * as Runtime from "../../scripts/lib/cross-os-release-checks/runtime.ts";
 import { sleep } from "../../scripts/lib/cross-os-release-checks/shared.ts";
@@ -367,7 +368,13 @@ describe("cross-OS manual gateway lane evidence", () => {
       async (outcome) => {
         let port = 0;
         const phases: string[] = [];
-        mocks.runCommand.mockImplementation(async (_command, args: string[]) => {
+        mocks.runCommand.mockImplementation(async (command: string, args: string[]) => {
+          if (
+            command === "powershell.exe" &&
+            args.at(-1) === buildWindowsDevUpdateToolchainCheckScript()
+          ) {
+            return commandResult("__UPDATE_TOOL__=npm");
+          }
           if (args.includes("onboard")) {
             port = Number(args[args.indexOf("--gateway-port") + 1]);
             phases.push("onboard");
