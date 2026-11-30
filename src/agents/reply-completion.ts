@@ -24,8 +24,8 @@ import type {
   ReplyExpectation,
 } from "./reply-completion.types.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
-import type { SilentReplyPromptMode } from "./system-prompt.types.js";
 import { isSubagentSessionFromEntry } from "./subagents/spawn/subagent-depth-policy.js";
+import type { SilentReplyPromptMode } from "./system-prompt.types.js";
 
 export type { ReplyCompletion, ReplyExpectation } from "./reply-completion.types.js";
 
@@ -265,19 +265,18 @@ export function shouldDeliverSilentTurnNotice(
   return isHumanFacingTurnSurface(params) && shouldDeliverMissingReplyNotice(params);
 }
 
-/** Authored silence is only visible where a human is waiting for the turn to end. */
+/**
+ * Authored silence is only visible where a human is waiting for the turn to end.
+ * Peer traffic is not a waiting person. It needs no clause here: inter-session and
+ * internal-system inputs are host-generated (`isSyntheticSourceReplyTurn`), and the
+ * shared reply policy in `shouldDeliverMissingReplyNotice` already declines them, which
+ * is what keeps a peer send silent and the sender responsible for reporting it.
+ */
 function isHumanFacingTurnSurface(params: {
   messageChannel?: string;
   sessionKey?: string;
-  inputProvenance?: InputProvenance;
 }): boolean {
   if (isSubagentSessionKey(params.sessionKey)) {
-    return false;
-  }
-  // A peer agent is not a waiting person: inter-session traffic uses the same internal
-  // channel, and the sender reports the peer's silence itself. Marking it here would
-  // speak to nobody.
-  if (params.inputProvenance?.kind === "inter_session") {
     return false;
   }
   const channel = params.messageChannel;

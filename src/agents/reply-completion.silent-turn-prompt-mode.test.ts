@@ -44,6 +44,8 @@ describe("resolveHumanSilentTurnPromptMode", () => {
       "required",
     ],
     [
+      // Host-generated input: excluded by the shared synthetic-turn predicate, which is what
+      // keeps a peer's silence silent while the waiting human still gets the status line.
       "an inter-session peer send on the internal channel",
       {
         Provider: "webchat",

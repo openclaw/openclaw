@@ -140,6 +140,8 @@ describe("authored silence on a human surface", () => {
       }),
     ],
     [
+      // Host-generated input: the shared reply policy declines it, so a peer send stays silent
+      // and the sender reports the peer's silence itself.
       "an inter-session peer send on the internal channel",
       buildTestCtx({
         ChatType: "direct",
