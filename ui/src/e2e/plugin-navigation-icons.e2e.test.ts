@@ -6,6 +6,7 @@ import {
   defaultControlUiFeatureMethods,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { themeConfigResponse } from "./theme-typography.test-support.ts";
 
@@ -79,6 +80,32 @@ suite.define(() => {
           const link = (name: string) => pages.getByRole("link", { name, exact: true });
           await Promise.all(items.map(({ label }) => link(label).waitFor()));
 
+          // Capture before asserting so the same scenario records the host's prior fallback.
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            const highlighted = [link("Artwork entry"), link("Unknown entry")];
+            const frame = await takeControlUiScreenshotFrame(
+              page,
+              page.locator("openclaw-app"),
+              [pages],
+              { animations: "disabled", elements: [pages, ...highlighted] },
+            );
+            await fs.writeFile(path.join(suite.artifactDir, `navigation-${mode}.png`), frame.png);
+            const annotated = await rasterizeProofAnnotations(suite.browser, {
+              image: frame.png,
+              viewport: page.viewportSize()!,
+              scale: await page.evaluate(() => window.devicePixelRatio),
+              annotations: highlighted.map((_, index) => ({
+                kind: "outline" as const,
+                rect: frame.elements[index + 1]!.bounds,
+                color: "#d97706",
+              })),
+            });
+            await fs.writeFile(
+              path.join(suite.artifactDir, `navigation-annotated-${mode}.png`),
+              annotated,
+            );
+          }
+
           const artwork = link("Artwork entry").locator(".nav-item__icon .session-css-icon");
           await expect.poll(() => artwork.count()).toBe(1);
           expect(await artwork.evaluate((node) => (node as HTMLElement).style.maskImage)).toContain(
@@ -97,20 +124,6 @@ suite.define(() => {
           const box = await artwork.boundingBox();
           expect(box?.width).toBeCloseTo(16, 0);
           expect(box?.height).toBeCloseTo(16, 0);
-
-          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-            const frame = await takeControlUiScreenshotFrame(
-              page,
-              page.locator("openclaw-app"),
-              [pages],
-              { animations: "disabled", elements: [pages] },
-            );
-            await fs.writeFile(path.join(suite.artifactDir, `navigation-${mode}.png`), frame.png);
-            await fs.writeFile(
-              path.join(suite.artifactDir, `navigation-pages-${mode}.png`),
-              frame.elements[0]!.png,
-            );
-          }
         },
       );
     },
