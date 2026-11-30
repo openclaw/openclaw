@@ -646,11 +646,33 @@ records the preparation, activation, and recovery contracts. Existing
 published updaters need explicit adoption after installing an immutable-capable
 release; candidate code cannot change the behavior of an older installed updater.
 
+## Build a local update tarball
+
+To test a source checkout with an installed copy of OpenClaw, run these commands
+from the checkout root:
+
+```sh
+pnpm install --frozen-lockfile
+node scripts/package-openclaw-for-docker.mjs --allow-unreleased-changelog \
+  --output-dir "$HOME/openclaw-local-update" --output-name openclaw.tgz
+```
+
+The helper builds OpenClaw and bundles its workspace dependency, `@openclaw/ai`.
+Don't use plain `npm pack` from the checkout: a `workspace:*` dependency in a
+source archive won't resolve when npm installs it outside the workspace.
+
+Run the installed CLI from the directory containing the finished tarball:
+
+```sh
+cd "$HOME/openclaw-local-update"
+openclaw update --tag ./openclaw.tgz
+```
+
 ## Candidate-owned admission
 
 For package-manager updates, `openclaw update` privately stages the selected
 package once, then lets that candidate decide whether the live installation can
-be updated. Registry targets and explicit artifacts such as `--tag ./openclaw.tgz`
+be updated. Registry targets and [local update tarballs](#build-a-local-update-tarball)
 use the same flow. The stage is reused for verification, the candidate check, and
 activation; a refusal or pre-mutation failure removes it and leaves the installed
 package and serving Gateway in place. After admission and package verification,
