@@ -48,6 +48,8 @@ import {
 } from "./extension-test-plan.mts";
 import { createPluginContractTestShards } from "./plugin-contract-test-plan.mts";
 
+const uiE2eRealGatewayFiles = new Set(uiE2eRealGatewayTestFiles);
+
 // These owners describe scheduled selections only. They must not make runtime
 // configs complete or introduce tracked-file scans into PR planning.
 const SCHEDULED_COVERAGE_CONFIG_OWNERS = new Map<
@@ -112,9 +114,9 @@ const SCHEDULED_COVERAGE_CONFIG_OWNERS = new Map<
     () =>
       scheduledTrackedTestFiles().filter(
         (file) =>
-          [...controlUiE2eTestGlobs, ...uiE2eRealGatewayTestFiles].some((pattern) =>
-            matchesGlob(file, pattern),
-          ) && !scheduledE2eExcludes().some((pattern) => matchesGlob(file, pattern)),
+          (uiE2eRealGatewayFiles.has(file) ||
+            controlUiE2eTestGlobs.some((pattern) => matchesGlob(file, pattern))) &&
+          !scheduledE2eExcludes().some((pattern) => matchesGlob(file, pattern)),
       ),
   ],
   [
@@ -129,12 +131,10 @@ const SCHEDULED_COVERAGE_CONFIG_OWNERS = new Map<
             "src/gateway/gateway.test.ts",
             BUNDLED_PLUGIN_E2E_TEST_GLOB,
           ].some((pattern) => matchesGlob(file, pattern)) &&
-          ![
-            ...scheduledE2eExcludes(),
-            ...tuiPtyTestFiles,
-            ...controlUiE2eTestGlobs,
-            ...uiE2eRealGatewayTestFiles,
-          ].some((pattern) => matchesGlob(file, pattern)),
+          !uiE2eRealGatewayFiles.has(file) &&
+          ![...scheduledE2eExcludes(), ...tuiPtyTestFiles, ...controlUiE2eTestGlobs].some(
+            (pattern) => matchesGlob(file, pattern),
+          ),
       ),
   ],
 ]);
