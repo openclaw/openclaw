@@ -249,25 +249,39 @@ export type SidebarHealthAttention = OpenClawIdAttention & {
   openClawId: OpenClawIdAttention | null;
 };
 
-/** Optional account notices share one lazy owner and the Inbox's health timer. */
-export async function readSidebarHealthAttention(
+/** Publish ready account notices before the independent OpenClaw ID read settles. */
+export function readSidebarHealthAttention(
   client: GatewayBrowserClient,
   current: () => boolean,
   enabled: boolean,
   status: () => ModelAuthStatusResult | null,
   agentId: () => string | null,
   previous: SidebarHealthAttention | null,
-): Promise<SidebarHealthAttention> {
-  const openClawId = enabled
-    ? await readOpenClawIdAttention(client, current).catch(() => previous?.openClawId ?? null)
-    : null;
-  return {
-    openClawId,
+  publish: (attention: SidebarHealthAttention) => void,
+): void {
+  if (!current()) {
+    return;
+  }
+  const attention: SidebarHealthAttention = {
+    openClawId: enabled ? (previous?.openClawId ?? null) : null,
     items: (now) => [
-      ...(openClawId?.items(now) ?? []),
+      ...(attention.openClawId?.items(now) ?? []),
       ...planDeadlineItems(status(), agentId(), now),
     ],
     nextChangeAt: (now) =>
-      Math.min(openClawId?.nextChangeAt(now) ?? Infinity, nextChangeAt(status(), now)),
+      Math.min(attention.openClawId?.nextChangeAt(now) ?? Infinity, nextChangeAt(status(), now)),
   };
+  publish(attention);
+  if (enabled) {
+    void readOpenClawIdAttention(client, current)
+      .then((openClawId) => {
+        if (openClawId && current()) {
+          attention.openClawId = openClawId;
+          publish(attention);
+        }
+      })
+      .catch(() => {
+        // A failed read cannot clear the previously known account notices.
+      });
+  }
 }

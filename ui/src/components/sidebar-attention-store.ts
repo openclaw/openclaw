@@ -508,23 +508,20 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     void (async () => {
       // Timed account presentation stays outside the boot graph.
       const { readSidebarHealthAttention } = await import("./sidebar-attention-health.ts");
-      if (!current()) {
-        return;
-      }
-      const attention = await readSidebarHealthAttention(
+      readSidebarHealthAttention(
         client,
         current,
         enabled,
         () => this.#modelAuthStatus,
         () => this.#modelAuthAgentId,
         this.#healthAttention,
+        (attention) => {
+          this.#healthAttention = attention;
+          // Account notices enter their warning window and expire without a Gateway event.
+          this.#scheduleHealthRefresh();
+          this.onChange();
+        },
       );
-      if (attention && current()) {
-        this.#healthAttention = attention;
-        // Account notices enter their warning window and expire without a Gateway event.
-        this.#scheduleHealthRefresh();
-        this.onChange();
-      }
     })().catch(() => {
       // A failed read is not evidence that a known key problem was repaired.
     });
