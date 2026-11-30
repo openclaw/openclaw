@@ -92,16 +92,6 @@ private struct AutomationList: View {
                     Label { Text("No automations yet").font(OpenClawType.headline) } icon: {
                         Image(systemName: RootTabs.SidebarDestination.cron.systemImage)
                     }
-                } description: {
-                    if self.gateway.canManage {
-                        Text("Choose what your agent should do and when.").font(OpenClawType.body)
-                    }
-                } actions: {
-                    if self.gateway.canManage {
-                        Button { self.showingEditor = true } label: {
-                            Text("New automation").font(OpenClawType.headline)
-                        }
-                    }
                 }
             }
             ForEach(self.jobs) { job in
