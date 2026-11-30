@@ -181,8 +181,22 @@ extension NodeAppModel {
         if let pins = await self.readPersonalSidebarPins(), self.operatorAuthorityGeneration == authority,
            self.sidebarOwner == owner
         {
-            self.personalSidebarPins = pins
+            await self.applyConfirmedSidebarPins(pins, owner: owner)
         }
+    }
+
+    private func applyConfirmedSidebarPins(_ pins: IOSSidebarPins, owner: IOSSidebarOwner?) async {
+        self.personalSidebarPins = pins
+        // Change only an existing confirmed snapshot. A pin event cannot establish a roster after Clear Cache.
+        guard let owner, let cached = await self.loadConfirmedSidebar(), cached.owner == owner,
+              self.sidebarOwner == owner, self.personalSidebarPins == pins,
+              self.sidebarCredentialBinding == cached.binding, cached.pins.orderedKeys != pins.orderedKeys
+        else { return }
+        // Keep the recent window. A newly pinned older row may exist only in the live drawer.
+        let rows = cached.snapshot.sessions
+        let missing = Set(pins.positions.keys).subtracting(rows.map(\.key))
+        let added = self.confirmedSidebarDrawer?.pinnedRows(for: owner, missing: missing) ?? []
+        await self.storeConfirmedSidebar(rows + added, pins: pins, owner: owner)
     }
 
     func readPersonalSidebarPins() async -> IOSSidebarPins? {
@@ -215,11 +229,14 @@ extension NodeAppModel {
         guard let gatewayID = self.chatTranscriptCacheGatewayID,
               let route = await self.operatorSession.currentRoute(ifGatewayID: gatewayID)
         else { throw CancellationError() }
+        let owner = self.sidebarOwner
+        let authority = self.operatorAuthorityGeneration
         let confirmed = try await IOSSidebarPins.set(key, pinned: pinned) {
             try await self.operatorSession.request($0, ifCurrentRoute: route)
         }
-        guard await self.operatorSession.currentRoute(ifGatewayID: gatewayID) == route
+        guard await self.operatorSession.currentRoute(ifGatewayID: gatewayID) == route,
+              self.operatorAuthorityGeneration == authority, self.sidebarOwner == owner
         else { throw CancellationError() }
-        self.personalSidebarPins = confirmed
+        await self.applyConfirmedSidebarPins(confirmed, owner: owner)
     }
 }

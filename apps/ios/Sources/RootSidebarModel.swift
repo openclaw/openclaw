@@ -242,7 +242,7 @@ final class RootSidebarModel {
     private(set) var sessionErrorText: String?
     private(set) var isSessionRosterComplete = false
     private var loadedDrawerRosterAuthority: UInt64?
-    private var attemptedCachedDrawerIdentity: String?
+    private var cachedDrawerAttempt: (identity: String, authority: UInt64)?
     private var loadedDrawerPinsAuthority: UInt64?
     private var liveDrawerOwner: IOSSidebarOwner?
     private var refreshIndicatorOwner: IOSSidebarOwner?
@@ -374,7 +374,7 @@ final class RootSidebarModel {
         guard !appModel.isLocalChatFixtureEnabled else { return false }
         if let owner = self.liveDrawerOwner { return owner != appModel.sidebarOwner }
         if appModel.chatTranscriptCacheGatewayID != nil,
-           self.attemptedCachedDrawerIdentity != appModel.chatViewModelIdentityID
+           self.cachedDrawerAttempt?.identity != appModel.chatViewModelIdentityID
         { return false }
         switch appModel.connection.operator {
         case .connecting(reconnect: false): return true
@@ -392,11 +392,13 @@ final class RootSidebarModel {
     {
         let authority = appModel.operatorAuthorityGeneration
         let sessionIdentity = appModel.chatViewModelIdentityID
-        if self.liveDrawerOwner == nil, self.attemptedCachedDrawerIdentity != sessionIdentity {
+        if self.liveDrawerOwner == nil,
+           self.cachedDrawerAttempt?.identity != sessionIdentity || self.cachedDrawerAttempt?.authority != authority
+        {
             let cached = await appModel.loadConfirmedSidebar()
             guard !Task.isCancelled, authority == appModel.operatorAuthorityGeneration,
                   sessionIdentity == appModel.chatViewModelIdentityID else { return }
-            self.attemptedCachedDrawerIdentity = sessionIdentity
+            self.cachedDrawerAttempt = (sessionIdentity, authority)
             if let cached, !cached.snapshot.sessions.isEmpty {
                 appModel.cachedSidebarOwner = cached.owner
                 appModel.cachedSidebarCredentialBinding = cached.binding
@@ -531,8 +533,14 @@ final class RootSidebarModel {
         self.applyRoster(roster, activeAgentID: appModel.chatDeliveryAgentId)
         if pinsPrepared, !roster.isCached, roster.isComplete, appModel.isOperatorGatewayConnected {
             self.liveDrawerOwner = appModel.sidebarOwner
+            appModel.confirmedSidebarDrawer = self
         }
         return true
+    }
+
+    func pinnedRows(for owner: IOSSidebarOwner, missing keys: Set<String>) -> [OpenClawChatSessionEntry] {
+        guard self.liveDrawerOwner == owner, !keys.isEmpty else { return [] }
+        return self.sessions.filter { keys.contains($0.key) }
     }
 
     func setSessionObserverVisibility(appModel: NodeAppModel, visible: Bool) async {

@@ -154,6 +154,157 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertEqual(retained.map(\.key), [recent.key, pin.key])
     }
 
+    func testColdLaunchKeepsConfirmedPinChangesWithoutRosterRefresh() async throws {
+        let gateway = UUID().uuidString
+        let app = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        app.connectedGatewayID = gateway
+        app.gatewayDefaultAgentId = "main"
+        let device = DeviceIdentityStore.loadOrCreate()
+        DeviceAuthStore.storeToken(
+            deviceId: device.deviceId, role: "operator", token: UUID().uuidString, gatewayID: gateway)
+        defer { DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "operator", gatewayID: gateway) }
+        let account = GatewaySessionInfo(profileID: "viewer")
+        app.apply(.connected(account), to: .operator, route: nil)
+        let rows = (0..<53).map { index in
+            OpenClawChatSessionEntry(key: "agent:main:c\(index)", kind: "direct", updatedAt: Double(index))
+        }
+        let old = rows[0].key
+        let added = rows[1].key
+        let drawer = RootSidebarModel()
+        drawer.testRosterLoad = { .init(sessions: rows, isCached: false) }
+        await drawer.refresh(appModel: app) { _ in IOSSidebarPins(entries: ["session:\(old)"]) }
+
+        let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [])
+        defer { server.stop() }
+        server.acceptedOperatorScopes = []
+        server.requestHandler = { _, method, _ in
+            switch method {
+            case "users.prefs.get": ["status": "ok", "entries": ["ui.railShortcuts": ["session:\(old)"]]]
+            case "users.prefs.set": ["status": "ok"]
+            default: nil
+            }
+        }
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.deviceAuthGatewayID = gateway
+        try await app.operatorSession.connect(
+            url: server.url(),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: nil,
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { .init(
+                id: $0.id,
+                ok: false) })
+
+        func checkRelaunch(pins: [String], file: StaticString = #filePath, line: UInt = #line) async {
+            let cold = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+            cold.connectedGatewayID = gateway
+            cold.gatewayDefaultAgentId = "main"
+            cold.apply(.attemptStarted, to: .operator, route: nil)
+            let restored = RootSidebarModel()
+            await restored.refresh(appModel: cold)
+            XCTAssertEqual(cold.displayedSidebarPins?.orderedKeys, pins, file: file, line: line)
+            XCTAssertEqual(
+                Set(restored.sessions.map(\.key)),
+                Set(rows.suffix(50).map(\.key) + pins),
+                file: file,
+                line: line)
+        }
+
+        try await app.setPersonalSidebarPin(old, pinned: false)
+        await checkRelaunch(pins: [])
+        server.requestHandler = { _, method, _ in
+            guard method == "users.prefs.get" else { return nil }
+            return ["status": "ok", "entries": ["ui.railShortcuts": ["session:\(added)"]]]
+        }
+        await app.refreshPersonalSidebarPins()
+        await checkRelaunch(pins: [added])
+        XCTAssertTrue(drawer.isSessionRosterComplete)
+        await app.operatorSession.disconnect()
+    }
+
+    func testColdLaunchRetriesSidebarWhenGatewayAccessConfigArrives() async throws {
+        let isolation = await GatewayRegistryTestIsolation()
+        defer { isolation.restore() }
+        let state = try TemporaryOpenClawState(instanceID: UUID().uuidString)
+        defer { state.restore() }
+        let gateway = UUID().uuidString
+        let application = try CloudflareAccessTestTokens.application()
+        let principal = try CloudflareAccessPrincipal.verified(
+            from: CloudflareAccessTestTokens().session(application: application))
+        let origin = application.origin
+        let url = URL(string: "wss://gateway.example.test:8443")!
+        XCTAssertTrue(GatewaySettingsStore.upsertGatewayRegistryEntry(
+            .init(
+                stableID: gateway,
+                kind: .manual,
+                name: "Access test",
+                host: url.host,
+                port: url.port,
+                useTLS: true,
+                accessOrigin: origin,
+                lastConnectedAtMs: nil),
+            activate: true))
+        let device = DeviceIdentityStore.loadOrCreate()
+        let token = UUID().uuidString
+        DeviceAuthStore.storeToken(deviceId: device.deviceId, role: "operator", token: token, gatewayID: gateway)
+        defer { DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "operator", gatewayID: gateway) }
+        XCTAssertTrue(GatewayAccessDeviceAuthBindingStore.shared.bind(
+            token,
+            principal: principal,
+            deviceID: device.deviceId,
+            gatewayID: gateway,
+            role: "operator",
+            profile: .primary))
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.deviceAuthGatewayID = gateway
+        let config = GatewayConnectConfig(
+            url: url,
+            stableID: gateway,
+            token: nil,
+            bootstrapToken: nil,
+            password: nil,
+            nodeOptions: options,
+            ingressAuthorization: GatewayIngressAuthorization(
+                origin: origin,
+                principal: principal,
+                revision: 1,
+                registrationID: UUID(),
+                headers: { _ in [:] },
+                isCurrent: { true },
+                dashboardCookie: { _ in nil },
+                checkResponse: { _ in },
+                load: { request, operation in try await operation(request) }))
+        let warm = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        warm.activeGatewayConnectConfig = config
+        warm.selectedAgentId = "main"
+        let binding = try XCTUnwrap(warm.sidebarCredentialBinding)
+        let store = try XCTUnwrap(warm.makeChatOfflineStore())
+        let pin = OpenClawChatSessionEntry(key: "agent:main:atlas", kind: "direct", label: "Atlas")
+        await store.storeSidebarSessions(
+            [pin], agentID: "main", roster: .init(profileID: "viewer", credentialBinding: binding, pinKeys: [pin.key]))
+
+        let cold = NodeAppModel(audioAdmissionInitiallyAllowed: false)
+        cold.connectedGatewayID = gateway
+        cold.selectedAgentId = "main"
+        cold.apply(.attemptStarted, to: .operator, route: nil)
+        let drawer = RootSidebarModel()
+        let identity = cold.chatViewModelIdentityID
+        XCTAssertNil(cold.sidebarCredentialBinding)
+        await drawer.refresh(appModel: cold)
+        XCTAssertNil(cold.cachedSidebarOwner, "The Access principal is not available yet")
+
+        cold.activeGatewayConnectConfig = config
+        XCTAssertEqual(cold.chatViewModelIdentityID, identity, "The saved Gateway and selected agent did not change")
+        XCTAssertEqual(cold.sidebarCredentialBinding, binding)
+        await drawer.refresh(appModel: cold)
+        XCTAssertFalse(cold.isOperatorGatewayConnected)
+        XCTAssertEqual(cold.cachedSidebarOwner?.profileID, "viewer")
+        XCTAssertEqual(cold.displayedSidebarPins?.orderedKeys, [pin.key])
+        XCTAssertEqual(drawer.sessions.map(\.key), [pin.key])
+    }
+
     func testDrawerDoesNotExposePartialPinsWhileReconnecting() async throws {
         for scheme: ColorScheme in [.light, .dark] {
             try await exerciseDrawer(scheme: scheme)

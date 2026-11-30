@@ -749,6 +749,7 @@ final class NodeAppModel {
 
     let sessionGroups = SessionGroupModel()
     private(set) var sidebarProfileID: String?
+    @ObservationIgnored weak var confirmedSidebarDrawer: RootSidebarModel?
     var cachedSidebarOwner: IOSSidebarOwner?
     @ObservationIgnored var cachedSidebarCredentialBinding: String?
     private(set) var personalPinsOwner: IOSSidebarOwner?
