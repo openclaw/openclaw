@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
+import * as processIdentity from "../shared/pid-alive.js";
 import {
   acquireUpdateLock,
   allocateStaging,
@@ -39,36 +40,42 @@ async function seedDeadLock(dir: string): Promise<UpdateLock> {
   return lock;
 }
 
-it("keeps one live owner past its budget and reclaims a dead owner", async () => {
-  const dir = await prefix();
-  const first = await acquireUpdateLock({ runId: "first", deadlineMs: -1 }, dir);
-  expect(first.acquired).toBe(true);
-  if (!first.acquired) {
-    throw new Error("The first preparation did not acquire custody");
-  }
-  expect(first.reclaimedRunId).toBeUndefined();
-  try {
-    expect((await acquireUpdateLock({ runId: "second", deadlineMs: 60_000 }, dir)).acquired).toBe(
-      false,
-    );
-    expect(await readUpdateLock(dir)).toMatchObject({
-      runId: "first",
-      pid: process.pid,
-      dead: false,
-    });
-  } finally {
-    await first.release();
-  }
-  await seedDeadLock(dir);
-  expect(await readUpdateLock(dir)).toMatchObject({ dead: true });
-  const replacement = await acquireUpdateLock({ runId: "replacement", deadlineMs: 60_000 }, dir);
-  expect(replacement).toMatchObject({ acquired: true, reclaimedRunId: "dead-pid" });
-  if (replacement.acquired) {
-    expect(await readUpdateLock(dir)).toMatchObject({ runId: "replacement", dead: false });
-    await replacement.release();
-  }
-  expect(await readUpdateLock(dir)).toBeNull();
-});
+it.each([false, true])(
+  "keeps one live owner past its budget and reclaims a dead owner (unknown identity: %s)",
+  async (unknownIdentity) => {
+    if (unknownIdentity) {
+      vi.spyOn(processIdentity, "getFileLockProcessStartTime").mockReturnValue(null);
+    }
+    const dir = await prefix();
+    const first = await acquireUpdateLock({ runId: "first", deadlineMs: -1 }, dir);
+    expect(first.acquired).toBe(true);
+    if (!first.acquired) {
+      throw new Error("The first preparation did not acquire custody");
+    }
+    expect(first.reclaimedRunId).toBeUndefined();
+    try {
+      expect((await acquireUpdateLock({ runId: "second", deadlineMs: 60_000 }, dir)).acquired).toBe(
+        false,
+      );
+      expect(await readUpdateLock(dir)).toMatchObject({
+        runId: "first",
+        pid: process.pid,
+        dead: false,
+      });
+    } finally {
+      await first.release();
+    }
+    await seedDeadLock(dir);
+    expect(await readUpdateLock(dir)).toMatchObject({ dead: true });
+    const replacement = await acquireUpdateLock({ runId: "replacement", deadlineMs: 60_000 }, dir);
+    expect(replacement).toMatchObject({ acquired: true, reclaimedRunId: "dead-pid" });
+    if (replacement.acquired) {
+      expect(await readUpdateLock(dir)).toMatchObject({ runId: "replacement", dead: false });
+      await replacement.release();
+    }
+    expect(await readUpdateLock(dir)).toBeNull();
+  },
+);
 
 it("serializes contenders while removing one dead owner's lock", async ({ signal }) => {
   const dir = await prefix();
@@ -138,7 +145,7 @@ it("preserves a replacement during late release and stale readiness cleanup", as
   }
 });
 
-it.each(["runId", "pid", "startedAt", "deadlineMs"] as const)(
+it.each(["runId", "pid", "startedAt", "deadlineMs", "starttime"] as const)(
   "preserves a dead successor with different %s custody metadata",
   async (field) => {
     const dir = await prefix();
@@ -149,6 +156,8 @@ it.each(["runId", "pid", "startedAt", "deadlineMs"] as const)(
     } else if (field === "pid") {
       successor.pid = (await seedDeadLock(dir)).pid;
       expect(successor.pid).not.toBe(stale.pid);
+    } else if (field === "starttime") {
+      Object.assign(successor, { starttime: 1 });
     } else {
       successor[field] += 1;
     }
@@ -162,6 +171,42 @@ it.each(["runId", "pid", "startedAt", "deadlineMs"] as const)(
     expect(await fs.readFile(file, "utf8")).toBe(bytes);
   },
 );
+
+it.each([
+  { name: "reused PID", recorded: 1, observed: 2, dead: true },
+  { name: "same process", recorded: 1, observed: 1, dead: false },
+  { name: "unreadable process", recorded: 1, observed: null, dead: false },
+  { name: "uncaptured identity", recorded: null, observed: 2, dead: false },
+  { name: "malformed identity", recorded: "invalid", observed: 2, dead: false },
+  { name: "legacy expired owner", recorded: undefined, observed: 2, dead: true },
+])("uses process identity for an expired lock: $name", async ({ recorded, observed, dead }) => {
+  const dir = await prefix();
+  vi.spyOn(processIdentity, "getFileLockProcessStartTime").mockReturnValue(observed);
+  await fs.mkdir(path.join(dir, "releases"));
+  await fs.writeFile(
+    path.join(dir, "releases", ".update.lock"),
+    JSON.stringify({
+      runId: "prior",
+      pid: process.pid,
+      startedAt: Date.now() - 60_000,
+      deadlineMs: 1,
+      starttime: recorded,
+    }),
+  );
+  expect(await readUpdateLock(dir)).toMatchObject({ runId: "prior", dead });
+  const next = await acquireUpdateLock({ runId: "next", deadlineMs: 60_000 }, dir);
+  try {
+    expect(next.acquired).toBe(dead);
+    if (next.acquired) {
+      expect(next.reclaimedRunId).toBe("prior");
+      expect(next.lock).toMatchObject({ starttime: observed });
+    }
+  } finally {
+    if (next.acquired) {
+      await next.release();
+    }
+  }
+});
 
 it("publishes the prepared tree by rename and admits no overlapping trial", async () => {
   const dir = await prefix();

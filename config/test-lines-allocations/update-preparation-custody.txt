@@ -1,0 +1,5 @@
+# 427 net test lines against b86e2ff658d1e972e53a487a2b89ac32fd1a8f6b; 400 default + 27.
+# Real-store recovery lifetime, failure recording, successor fencing, and Gateway RPC
+# remain distinct boundaries. The identity table covers PID reuse, unavailable and
+# malformed identity, and the shipped legacy expiry contract without duplicate fixtures.
+27

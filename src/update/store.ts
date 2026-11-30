@@ -13,6 +13,8 @@ import {
   capturePackageReleaseSlot,
   switchPackageReleaseLink,
 } from "../infra/package-release-slot.js";
+import { isLockOwnerDefinitelyStale } from "../infra/stale-lock-file.js";
+import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 
 export type ReleaseKind = "git" | "package";
 export type Trial = {
@@ -38,7 +40,14 @@ export type Trial = {
   reported?: boolean;
 };
 export type Staging = { id: string; kind: ReleaseKind; path: string; releaseRoot: string };
-export type UpdateLock = { runId: string; pid: number; startedAt: number; deadlineMs: number };
+export type UpdateLock = {
+  runId: string;
+  pid: number;
+  startedAt: number;
+  deadlineMs: number;
+  /** Absent for older writers; null means this writer could not observe its birth identity. */
+  starttime?: number | null;
+};
 
 export function resolvePrefix(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveStateDir(env), "git-install");
@@ -132,13 +141,19 @@ export async function createTrialPending(
   return trial;
 }
 
-function ownerDead(lock: Pick<UpdateLock, "pid">): boolean {
-  try {
-    process.kill(lock.pid, 0);
-    return false;
-  } catch (error) {
-    return hasErrnoCode(error, "ESRCH");
-  }
+function ownerDead(lock: Record<string, unknown>): boolean {
+  // v2026.12.1-beta.2 wrote no birth identity. Preserve those locks' existing expiry
+  // until retired; new writers include starttime even when identity is unknown.
+  return (
+    isLockOwnerDefinitelyStale({ payload: lock }) ||
+    (lock.starttime === undefined &&
+      typeof lock.pid === "number" &&
+      Number.isSafeInteger(lock.pid) &&
+      lock.pid > 0 &&
+      typeof lock.startedAt === "number" &&
+      typeof lock.deadlineMs === "number" &&
+      Date.now() - lock.startedAt > lock.deadlineMs)
+  );
 }
 
 export async function readUpdateLock(
@@ -166,20 +181,25 @@ async function takeUpdateLock(
 ): Promise<UpdateLockAcquisition> {
   const file = path.join(prefix, "releases", ".update.lock");
   await fs.mkdir(path.dirname(file), { recursive: true });
-  const lock: UpdateLock = { ...input, pid: process.pid, startedAt: Date.now() };
+  const lock: UpdateLock = {
+    ...input,
+    pid: process.pid,
+    startedAt: Date.now(),
+    starttime: getFileLockProcessStartTime(process.pid),
+  };
   let reclaimedRunId: string | undefined;
   const reclaimableLock = (payload: unknown) => {
     const incumbent = asNullableRecord(payload);
     return incumbent &&
       typeof incumbent.pid === "number" &&
       (!expected || Object.entries(expected).every(([key, value]) => incumbent[key] === value)) &&
-      ownerDead({ pid: incumbent.pid })
+      ownerDead(incumbent)
       ? incumbent
       : null;
   };
   try {
-    // Budget expiry cannot evict a live preparer. The provider serializes dead-owner
-    // reclamation and binds release to this acquisition, preserving any successor.
+    // Birth identity protects live owners; the provider serializes reclamation
+    // and binds release to this acquisition, preserving any successor.
     const held = await acquireFileLock(file, {
       managerKey: "openclaw.update.prepare",
       lockPath: file,
@@ -212,11 +232,11 @@ async function takeUpdateLock(
 
 /** A stale readiness observation may retire only that dead owner, never its successor. */
 export async function retireDeadUpdateLock(
-  { runId, pid, startedAt, deadlineMs }: UpdateLock,
+  { runId, pid, startedAt, deadlineMs, starttime }: UpdateLock,
   prefix = resolvePrefix(),
 ) {
   // Observations also carry a derived dead flag; compare only canonical custody metadata.
-  const expected = { runId, pid, startedAt, deadlineMs };
+  const expected = { runId, pid, startedAt, deadlineMs, starttime };
   const held = await takeUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
   if (held.acquired) {
     await held.release();

@@ -40,6 +40,7 @@ import type { SpawnResult } from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { killProcessTree } from "../process/kill-tree.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
+import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -124,10 +125,10 @@ vi.mock("../gateway/update-run-watcher.js", async (importOriginal) => ({
 
 const directories: string[] = [];
 // These records model another process's custody, not a native handle held by this test.
-async function seedPreparationLock(input: Omit<UpdateLock, "startedAt">) {
+async function seedPreparationLock(input: Omit<UpdateLock, "startedAt"> & { startedAt?: number }) {
   const file = path.join(resolvePrefix(), "releases", ".update.lock");
   await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, JSON.stringify({ ...input, startedAt: Date.now() }));
+  await fs.writeFile(file, JSON.stringify({ startedAt: Date.now(), ...input }));
 }
 
 async function seedDeadPreparationLock(runId: string) {
@@ -647,7 +648,7 @@ it.each([true, false])(
   },
 );
 
-it.each(["dead", "same-pid", "own-live", "live"] as const)(
+it.each(["dead", "reused-pid", "same-pid", "own-live", "live"] as const)(
   "settles interrupted preparation at Gateway start without taking a live lock (%s)",
   async (ownerState) => {
     const state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-trial-"));
@@ -677,22 +678,17 @@ it.each(["dead", "same-pid", "own-live", "live"] as const)(
       }
       await seedPreparationLock({
         runId: run.runId,
-        pid: ownerState === "same-pid" || ownerState === "own-live" ? process.pid : owner.pid!,
+        pid: ["reused-pid", "same-pid", "own-live"].includes(ownerState) ? process.pid : owner.pid!,
         deadlineMs: ownerState === "same-pid" ? Number.MAX_SAFE_INTEGER : 60_000,
+        starttime:
+          ownerState === "reused-pid" ? getFileLockProcessStartTime(process.pid)! + 1 : undefined,
+        startedAt:
+          ownerState === "same-pid" ? Date.now() - process.uptime() * 1000 - 1000 : Date.now(),
       });
-      if (ownerState === "same-pid") {
-        // A previous Gateway with this PID took the lock before this process started.
-        const file = path.join(resolvePrefix(), "releases", ".update.lock");
-        const lock = JSON.parse(await fs.readFile(file, "utf8"));
-        await fs.writeFile(
-          file,
-          JSON.stringify({ ...lock, startedAt: Date.now() - process.uptime() * 1000 - 1000 }),
-        );
-      }
 
       await announceReady(null);
 
-      if (ownerState !== "dead") {
+      if (ownerState !== "dead" && ownerState !== "reused-pid") {
         // This Gateway's own update in progress (or a live CLI) keeps running and keeps its lock.
         expect(await getUpdateRunAsync(run.runId, options)).toMatchObject({ status: "running" });
         expect(await readUpdateLock()).toMatchObject({
@@ -746,7 +742,6 @@ it("preserves a new preparer while settling a previously observed dead run", asy
     dead: false,
   });
 });
-
 
 it.each([undefined, true, false])(
   "settles at ready and reports boot plugin maintenance without inherited consent (%s)",
