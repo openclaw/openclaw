@@ -110,6 +110,7 @@ suite.define(() => {
           featureMethods: [
             ...defaultControlUiFeatureMethods,
             "agents.list",
+            "browser.request",
             "config.get",
             "desktop.observe",
             "environments.status",
@@ -120,6 +121,9 @@ suite.define(() => {
           ],
           methodResponses: {
             "sessions.list": chatSessionListResponse(),
+            "browser.request": {
+              cases: [{ match: { path: "/tabs" }, response: { running: true, tabs: [] } }],
+            },
             "environments.status": {
               id: "preview-desktop",
               type: "worker",
@@ -189,7 +193,10 @@ suite.define(() => {
                 if (
                   event === "ui.command" &&
                   validateUiCommandParams(payload) &&
-                  payload.requestId
+                  payload.requestId &&
+                  // Only foreground requests expect a renderer report. The test checks the
+                  // actual outbound requests separately so a stray background report fails.
+                  payload.sessionKey === destination
                 ) {
                   const report = await browser.gateway.waitForRequest("ui.command.result", {
                     match: { requestId: payload.requestId },
@@ -231,7 +238,7 @@ suite.define(() => {
                   }
                 : { status: "unverified", reason: "waiting-for-app" },
           });
-        } else {
+        } else if (!(command.kind === "panel" && command.panel === "browser" && command.open)) {
           expect(respond).toHaveBeenCalledWith(true, { ok: true });
         }
         return expectDefined(respond.mock.calls[0], "Gateway response")[1] as T;
@@ -441,5 +448,30 @@ suite.define(() => {
     await Promise.all(deliveries);
     await portal.waitFor({ state: "detached" });
     expect(await requester.gateway.getRequests("portal.close")).toHaveLength(0);
+
+    const reportsBefore = (await requester.gateway.getRequests("ui.command.result")).length;
+    const showBrowser = (sessionKey: string) =>
+      screen.execute("show-browser", { action: "browser_show", sessionKey });
+    // The requester stays connected and on destination. A request for source is
+    // delivered, but intentionally ignored by the shell rather than stealing focus.
+    expect((await showBrowser(source)).details).toEqual({
+      ok: true,
+      delivery: "dispatched",
+      presentation: { panel: "browser", status: "unverified", reason: "client-timeout" },
+    });
+    await Promise.all(deliveries);
+    expect(await requester.gateway.getRequests("ui.command.result")).toHaveLength(reportsBefore);
+    expect(new URL(requester.page.url()).pathname).toBe(controlUiSessionPath(destination));
+    expect((await showBrowser(destination)).details).toEqual({
+      ok: true,
+      delivery: "dispatched",
+      presentation: { panel: "browser", status: "opened-empty" },
+    });
+    await Promise.all(deliveries);
+    await requester.page
+      .locator("openclaw-browser-panel:visible")
+      .getByText("A shared browser for you and the agent.", { exact: true })
+      .waitFor();
+    expect(await other.gateway.getRequests("ui.command.result")).toHaveLength(0);
   });
 });

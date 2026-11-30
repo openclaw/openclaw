@@ -472,7 +472,6 @@ describe("UI presentation feedback", () => {
   it.each([
     ["portal", "timeout"],
     ["portal", "disconnect"],
-    ["browser", "timeout"],
     ["browser", "disconnect"],
   ] as const)("never reports %s delivery verified after %s", async (panel, end) => {
     vi.useFakeTimers();
