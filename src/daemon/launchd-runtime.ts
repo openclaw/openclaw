@@ -99,7 +99,7 @@ function launchAgentEnvironmentMatches(
   return isDeepStrictEqual(environment, loadedEnvironment);
 }
 
-/** kickstart retains the loaded arguments and inline environment. */
+/** kickstart retains the registered executable, arguments and inline environment. */
 export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2_000): boolean {
   const label = resolveLaunchAgentLabel(env);
   const target = `${resolveLaunchAgentGuiDomain()}/${label}`;
@@ -127,6 +127,16 @@ export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2
     // Only a known difference reloads; otherwise kickstart, which needs no readable plist.
     if (!isStringArray(args) || !args.length || !job.arguments?.length) {
       return false;
+    }
+    const program = definition?.Program ?? args[0];
+    const loadedProgram = job.fields.get("program") ?? "";
+    if (
+      typeof program === "string" &&
+      path.isAbsolute(program) &&
+      path.isAbsolute(loadedProgram) &&
+      program !== loadedProgram
+    ) {
+      return true;
     }
     if (!isDeepStrictEqual(args, job.arguments)) {
       return true;
