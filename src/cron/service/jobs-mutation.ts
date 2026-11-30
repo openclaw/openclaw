@@ -14,7 +14,10 @@ import {
   isJobEnabled,
   resolveJobLastRunStatus,
 } from "./jobs-scheduling.js";
-import { pendingOneShotRetryAtMs, resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
+import {
+  pendingOneShotFollowUpAtMs,
+  resolveForcePreservedOneShotAtMs,
+} from "./one-shot-schedule.js";
 
 /** Keep the harness-owned immutable envelope intact when copying mutable job fields. */
 export function cloneCronJobForMutation(job: CronStoredJob): CronStoredJob {
@@ -153,7 +156,7 @@ export function finalizeUpdatedJob(params: {
         job.state.runningAtMs === undefined &&
         job.state.queuedAtMs === undefined
       ) {
-        nextJob.state.forcePreservedNextRunAtMs ??= pendingOneShotRetryAtMs(
+        nextJob.state.forcePreservedNextRunAtMs ??= pendingOneShotFollowUpAtMs(
           job,
           resolveJobLastRunStatus(job),
         );

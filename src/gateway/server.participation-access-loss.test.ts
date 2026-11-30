@@ -822,7 +822,7 @@ it("refuses a queued message when access is downgraded before its turn", async (
   );
 });
 
-it("stops nothing on an equal access write or a role upgrade, and every session on a role downgrade", async ({
+it("stops nothing on an equal access write or a role upgrade, the lowered session's run on an access downgrade, and every other session on a role downgrade", async ({
   signal,
 }) => {
   await withInvitedGuestGateway(
@@ -831,29 +831,48 @@ it("stops nothing on an equal access write or a role upgrade, and every session 
       const replies = holdReplies(fixture);
       const first = await sharedSession(fixture, signal, "First");
       const second = await sharedSession(fixture, signal, "Second");
+      const third = await sharedSession(fixture, signal, "Third");
+      const runs = ["hold-first", "hold-second", "hold-third"];
       await startHeld(fixture, signal, "invited", first, "hold-first");
       await startHeld(fixture, signal, "invited", second, "hold-second");
-      await until(() => replies.held("hold-first") && replies.held("hold-second"), "runs");
+      await startHeld(fixture, signal, "invited", third, "hold-third");
+      // A streaming run passed admission, which recorded Carol as its requester. Accepted edge
+      // (chat-abort-stop-work.ts): a run admitted in the same instant as a write is not recorded
+      // yet and finishes; no test pins that window.
+      await until(() => runs.every(replies.held), "runs");
 
       await fixture.sender.request(
         "session.members.setAccess",
         { agentId: "main", sessionKey: first, identityId: fixture.carol.id, access: "send" },
         { signal },
       );
+      expect(aborted(fixture, "hold-first")).toBeUndefined();
+
+      await fixture.sender.request(
+        "session.members.setAccess",
+        { agentId: "main", sessionKey: first, identityId: fixture.carol.id, access: "read" },
+        { signal },
+      );
+      expect(aborted(fixture, "hold-first")).toMatchObject({ stopReason: "access-reduced" });
+      for (const runId of runs.slice(1)) {
+        expect(aborted(fixture, runId)).toBeUndefined();
+      }
+
       await fixture.sender.request(
         "users.setRole",
         { profileId: fixture.carol.id, role: "administrator" },
         { signal },
       );
-      expect(aborted(fixture, "hold-first")).toBeUndefined();
-      expect(aborted(fixture, "hold-second")).toBeUndefined();
+      for (const runId of runs.slice(1)) {
+        expect(aborted(fixture, runId)).toBeUndefined();
+      }
 
       await fixture.sender.request(
         "users.setRole",
         { profileId: fixture.carol.id, role: "guest" },
         { signal },
       );
-      for (const runId of ["hold-first", "hold-second"]) {
+      for (const runId of runs.slice(1)) {
         expect(aborted(fixture, runId)).toMatchObject({ stopReason: "access-reduced" });
       }
     },
