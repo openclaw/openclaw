@@ -5,12 +5,34 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as serviceAccounts from "../daemon/systemd-service-account-command.js";
+import * as npmCommand from "../infra/npm-command.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { preflight } from "./preflight.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("explains how to retry when the updater cannot find npm on PATH", async () => {
+  await withOpenClawTestState({ label: "update-preflight-missing-npm" }, async (state) => {
+    vi.spyOn(npmCommand, "resolveNpmCommand").mockImplementation((args) => [
+      path.join(state.root, "npm"),
+      ...args,
+    ]);
+    const result = await preflight({
+      kind: "package",
+      target: { kind: "package", spec: "openclaw@latest", version: "2026.11.21" },
+      prefix: state.root,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "missing-tool",
+      message: expect.stringContaining(
+        `Install npm alongside Node.js in ${path.dirname(process.execPath)}`,
+      ),
+    });
+  });
 });
 
 it.each(["supported", "unsupported"] as const)(

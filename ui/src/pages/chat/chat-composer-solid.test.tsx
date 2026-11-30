@@ -634,12 +634,10 @@ it("keeps a pending dictation send bound to the action that started it", async (
   expect(laterSend).not.toHaveBeenCalled();
 });
 
-it("preserves keyboard input-history traversal with hydrated member evidence", () => {
+it("restores the draft after traversing CRLF history with hydrated member evidence", () => {
   const { state, view } = mountOwnedComposer({ draft: "Unsent draft" });
-  state.chatLocalInputHistoryBySession[state.sessionKey] = [
-    { text: "Recent input", ts: 2 },
-    { text: "Older input", ts: 1 },
-  ];
+  state.chatLocalInputHistoryBySession[state.sessionKey] = [{ text: "Recent input", ts: 2 }];
+  state.chatMessages = [{ role: "user", content: "Older\r\ninput", timestamp: 1 }];
   view.update({
     mentionDirectory: {
       client: state.client!,
@@ -659,7 +657,7 @@ it("preserves keyboard input-history traversal with hydrated member evidence", (
   press("ArrowUp");
   expect(state.chatMessage).toBe("Recent input");
   press("ArrowUp");
-  expect(state.chatMessage).toBe("Older input");
+  expect(view.textarea().value).toBe("Older\ninput");
   press("ArrowDown");
   expect(state.chatMessage).toBe("Recent input");
   press("ArrowDown");
