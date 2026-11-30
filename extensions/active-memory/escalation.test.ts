@@ -133,7 +133,6 @@ describe("active-memory escalation", () => {
     "請把「剛剛白色水平飾帶最後是怎麼處理的？」翻成英文。",
     "翻译下面这句话：刚刚白色水平饰带最后是怎么处理的？",
     "請翻譯下面這句話：你還記得之前討論過的方案嗎？",
-    "請翻譯這段文字：你還記得嗎？",
     "請把「你還記得之前討論的方案嗎？」翻成英文。",
     "請解釋「後來怎麼樣」的意思",
     "請翻譯「後來怎麼樣？」這句話",
@@ -184,6 +183,15 @@ describe("active-memory escalation", () => {
     "Erinnerst du dich morgen daran, was mit dem Kunden besprochen werden soll?",
   ])("does not mistake ordinary or future-facing %j for recall intent", (message) => {
     expect(decide("escalate", message)).toBe("no-recall-intent");
+  });
+
+  it.each([
+    ["請解釋這兩個版本的差異：把新版跟我們上次討論過的配色方案比較一下。", "recall"],
+    ["請翻譯這段文字：你還記得嗎？", "no-recall-intent"],
+    ["請解釋這段文字的意思：你還記得嗎？", "no-recall-intent"],
+    ["請翻譯以下文字並保留格式：你還記得嗎？", "no-recall-intent"],
+  ])("distinguishes a comparison instruction from supplied text: %s", (message, expected) => {
+    expect(decide("escalate", message)).toBe(expected);
   });
 
   it("requires recall intent and a weak deterministic lane in escalate mode", () => {

@@ -150,11 +150,15 @@ export function resolveRecallEscalationDecision(params: {
   // Its dates still count when distinguishing a future reminder from recall.
   const unquoted = normalized.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/gu, " ");
   const [lead] = unquoted.split(/[:：]/u, 1);
+  // A named text object can have modifiers; a bare pointer must end the header.
+  // 這段文字的意思 supplies text, whereas 這兩個版本的差異 introduces a comparison.
   const request =
     lead &&
     lead.length < unquoted.length &&
     /^(?:[請请](?:你|您)?)?(?:[幫帮]我)?(?:翻[譯译]|改[寫写]|朗[讀读]|解[釋释])/u.test(lead) &&
-    /(?:下列|以下|下面|[這这]|原文)|(?:翻[譯译]|朗[讀读]|改[寫写])\s*$/u.test(lead)
+    /(?:(?:下列|以下|下面)的?(?:[這这])?|[這这])(?:[一兩两]?[段句篇行個个份]|些)?(?:文字|文本|句子|段落|文章|[內内]容|[話话]|(?=\s*$))|原文|(?:翻[譯译]|朗[讀读]|改[寫写])\s*$/u.test(
+      lead,
+    )
       ? lead
       : unquoted;
   const topic = chinesePastOutcomeTopic(normalized);
