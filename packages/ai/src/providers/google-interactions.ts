@@ -216,7 +216,7 @@ export const streamGoogleInteractions: StreamFunction<
         }
         headers.Authorization = `Bearer ${apiKey}`;
         headers["Content-Type"] = "application/json";
-        headers["User-Agent"] = googleClientHeaders["User-Agent"];
+        headers["User-Agent"] = googleClientHeaders["User-Agent"] ?? null;
       }
 
       logGoogleInteractionsDebug("request", {
