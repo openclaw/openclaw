@@ -132,9 +132,6 @@ async function scenario(
       },
       async () => {
         const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-        if (!ordinaryExec) {
-          Object.defineProperty(process, "platform", { value: "linux" });
-        }
         const proxy: SecretEgressProxyHandle = {
           caCertPath: "unused",
           proxyOrigin: "http://127.0.0.1:19090",
@@ -153,6 +150,10 @@ async function scenario(
           const broker = createSpawnBrokerHost();
           try {
             await broker.ready();
+            if (!ordinaryExec) {
+              // Host setup loads fs-safe's native binding. Only the systemd scenario needs Linux.
+              Object.defineProperty(process, "platform", { value: "linux" });
+            }
             await runWithSpawnBroker(broker, () => run(state, managerFile));
             if (ordinaryExec) {
               return;

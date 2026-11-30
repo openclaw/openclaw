@@ -191,6 +191,9 @@ failed jobs with scheduled `main` CI. After a run fails:
    `pnpm test:ci-failed <pr> --run` until the selected tests pass locally.
 3. Push the repair once. Let the new head's PR CI provide broad proof.
 
+Each invocation revalidates run and job metadata. It also accepts colored job
+logs for parsing when the installed GitHub CLI supports that option.
+
 Do not run the full local suite or use `gh run rerun` to chase green. Pre-existing
 failures follow the
 [failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures):
