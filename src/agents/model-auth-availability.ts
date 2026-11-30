@@ -917,11 +917,10 @@ export function createModelAuthAvailabilityResolver(
         : resolveProviderModelRouteAuthRequirement(configuredAuthMode),
     });
     if (!routeResolution) {
-      // Provider policy owns route validation. Null preserves the legacy fallback
-      // signal without rebuilding a partial OpenAI policy in core.
+      // A prepared target is a complete ref, so the provider-only path skips the model scan.
       return provider === OPENAI_PROVIDER_ID
         ? { availability: undefined, routeResolution: null }
-        : { ...resolveProviderEvaluation(provider, ref), routeResolution: null };
+        : { ...resolveProviderEvaluation(provider, baseTarget), routeResolution: null };
     }
     if (routeResolution.kind === "incompatible") {
       return { availability: false, routeResolution };
