@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
@@ -197,7 +198,7 @@ it("delivers a burst of workspace changes without exhausting row preparation", a
   await entered.promise;
   const ready = vi.fn();
   const unrelated = withPreparedSessionEventRow(projection, readyKey, "main", ready);
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await nextTurn();
   expect(ready).toHaveBeenCalledOnce();
   await unrelated;
   projection.setEntry(replacedKey, { sessionId: "replacement", updatedAt: 2 });
