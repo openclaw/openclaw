@@ -217,8 +217,8 @@ export async function persistCliCompactionCheckpoint(
 ): Promise<void> {
   const checkpointId = params.binding.resumeCheckpointId;
   let compactionAnchor: CliSessionBinding["compactionAnchor"];
-  if (checkpointId && params.provider === "claude-cli" && params.sessionKey && params.storePath) {
-    // Claude's summary has no local row. Anchor it to the last entry the fork's replay can read.
+  if (checkpointId && params.sessionKey && params.storePath) {
+    // The backend reported a forkable summary. Pair its native pin with the copied transcript.
     try {
       const reader = prepareSessionTranscriptHydration({
         agentId: params.agentId,
@@ -231,7 +231,7 @@ export async function persistCliCompactionCheckpoint(
         compactionAnchor = { checkpointId, entryId: last.id };
       }
     } catch {
-      // Claude has already compacted. Keep its new pin even when local replay is unavailable.
+      // Compaction already succeeded. Keep the new pin even when local replay is unavailable.
       createSubsystemLogger("agents/cli-runner").warn(
         "Could not anchor the native summary in local history",
       );
