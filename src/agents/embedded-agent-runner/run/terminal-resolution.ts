@@ -615,7 +615,7 @@ async function completeEmbeddedRun(
     input.prepared.preparedTerminalReply.text.trim() ===
       input.prepared.finalAssistantVisibleText?.trim() &&
     hasExactMessagingToolText(
-      input.runParams.replyOperation?.sourceReplyProgress,
+      input.runParams.replyOperation?.sourceReplyProgress?.map((post) => post.text),
       input.prepared.finalAssistantVisibleText,
     )
   ) {

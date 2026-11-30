@@ -15,7 +15,9 @@ import {
 } from "./agent-tools.before-tool-call.state.js";
 import {
   normalizeTextForComparison,
+  progressPostKey,
   projectMessagingToolText,
+  visibleMessagingToolEvidence,
 } from "./embedded-agent-helpers/messaging-dedupe.js";
 import {
   isDeliveredCoreCurrentChannelWidgetResult,
@@ -285,6 +287,18 @@ export async function prepareToolExecutionEnd(
 
   const messagingArgs = applyCurrentMessageProvider(toolName, startArgs, ctx.params.messageChannel);
   const isMessagingInvocation = isMessagingTool(toolName);
+  if (toolName === "message" && startArgs.action === "delete") {
+    const { messagingToolSentTargets: targets, messagingToolSentTexts: texts } = ctx.state;
+    const visible = visibleMessagingToolEvidence(targets, texts);
+    ctx.state.currentSourceMessagingToolSentTexts =
+      ctx.state.currentSourceMessagingToolSentTexts.filter(
+        (sent) => sent[progressPostKey]?.size !== 0,
+      );
+    if (visible.messagingToolSentTargets !== targets) {
+      targets.splice(0, targets.length, ...visible.messagingToolSentTargets);
+      texts.splice(0, texts.length, ...visible.messagingToolSentTexts);
+    }
+  }
   const isMessagingSend = isMessagingInvocation && isMessagingToolSendAction(toolName, startArgs);
   const hasMessagingTargetEvidence =
     isMessagingInvocation && isMessagingToolTargetEvidenceAction(toolName, startArgs);
@@ -378,6 +392,9 @@ export async function prepareToolExecutionEnd(
   if (didDeliverMessagingResult && confirmedMessageTarget) {
     ctx.state.messagingToolSentTargets.push({
       ...confirmedMessageTarget,
+      ...(messageDelivery?.[progressPostKey]
+        ? { [progressPostKey]: messageDelivery[progressPostKey] }
+        : {}),
       ...sentText,
       ...(committedMediaUrls.length > 0 ? { mediaUrls: committedMediaUrls.slice() } : {}),
       ...(hasRichContent ? { hasRichContent: true as const } : {}),
@@ -391,6 +408,9 @@ export async function prepareToolExecutionEnd(
       const sourceReplyText = deliveredText ?? readMessageToolSourceReplyText(startArgs);
       if (sourceReplyText) {
         ctx.state.currentSourceMessagingToolSentTexts.push({
+          ...(messageDelivery?.[progressPostKey]
+            ? { [progressPostKey]: messageDelivery[progressPostKey] }
+            : {}),
           text: sourceReplyText.trim(),
           normalized: normalizeTextForComparison(sourceReplyText),
         });

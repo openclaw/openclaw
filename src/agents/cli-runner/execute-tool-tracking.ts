@@ -15,6 +15,7 @@ import type {
   CliToolResultDelta,
   CliToolUseStartDelta,
 } from "../cli-output-contracts.js";
+import { progressPostKey } from "../embedded-agent-helpers/messaging-dedupe.js";
 import { readEmbeddedMessageDeliveryFact } from "../embedded-agent-message-delivery.js";
 import {
   isDeliveredMessageToolOnlySourceReplyResult,
@@ -54,6 +55,7 @@ import {
   extractCliMessagingContent,
   extractCliMessagingTarget,
   isPreparedCliInternalSourceReply,
+  projectVisibleCliMessagingEvidence,
 } from "./execute-messaging.js";
 import { createCliTurnInterruptRequest, createCliYieldTurnEnd } from "./execute-turn-interrupt.js";
 import type { PreparedCliRunContext } from "./types.js";
@@ -290,11 +292,14 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       terminalSourceReplyDelivered = deliveredCurrentSourceReply && sourceReplyFinal === true;
     }
     if (isMessagingSend) {
-      appendUniqueCliMessagingEvidence(messagingToolSentTexts, content.text ? [content.text] : []);
+      if (content.text && !confirmedTarget?.[progressPostKey]) {
+        appendUniqueCliMessagingEvidence(messagingToolSentTexts, [content.text]);
+      }
       appendUniqueCliMessagingEvidence(messagingToolSentMediaUrls, content.mediaUrls ?? []);
     }
     if (deliveredCurrentSourceReply || (sourceReplyPayload && sourceReplyFinal)) {
-      didDeliverSourceReplyViaMessageTool ||= deliveredCurrentSourceReply;
+      didDeliverSourceReplyViaMessageTool ||=
+        deliveredCurrentSourceReply && !confirmedTarget?.[progressPostKey];
       yieldTurnEnd.markDelivered(deliveredCurrentSourceReply);
       const payload = isMessagingSend
         ? sourceReplyPayload
@@ -651,12 +656,14 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   };
 
   const evidence = () => ({
+    ...projectVisibleCliMessagingEvidence(
+      messagingToolSentTargets.values(),
+      messagingToolSentTexts,
+      didDeliverSourceReplyViaMessageTool,
+    ),
     didSendViaMessagingTool,
-    didDeliverSourceReplyViaMessageTool,
     sourceReplyDelivered,
-    messagingToolSentTexts: [...messagingToolSentTexts],
     messagingToolSentMediaUrls: [...messagingToolSentMediaUrls],
-    messagingToolSentTargets: [...messagingToolSentTargets.values()],
     messagingToolSourceReplyPayloads,
     toolMediaUrls: [...toolMediaUrls],
     toolAudioAsVoice,

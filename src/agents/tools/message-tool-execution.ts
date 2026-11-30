@@ -38,7 +38,6 @@ import { resolveSessionAgentId } from "../agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js";
 import { resolveMessageToolSourceReplyFinal } from "../embedded-agent-message-tool-source-reply.js";
-import { MAX_MESSAGING_HISTORY_ENTRIES } from "../embedded-agent-messaging-history.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { captureAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { type AnyAgentTool, jsonResult, readToolStringParam } from "./common.js";
@@ -706,23 +705,23 @@ function* createMessageToolSteps(
             currentSourceReply,
           );
           groupThread.record(result, sourceReply, currentSourceReply, sourceReplyFinal);
-          if (
-            messageDelivery?.status === "settled" &&
-            !messageDelivery.partialDelivery &&
+          const sourceDelivery =
+            currentSourceReply &&
             !result.dryRun &&
-            currentSourceReply
-          ) {
-            if (sourceReplyFinal !== false) {
-              messageDelivery.sourceReplyDelivered = true;
-              // A later stall cannot erase this answer; recovery and its notice read it.
-              sourceReplyOperation?.markSourceReplyDelivered();
-            } else if (sourceReplyProgress && result.kind === "send" && result.deliveredText) {
-              // Use the transport's post-hook text, not the model's requested message.
-              sourceReplyProgress.push(result.deliveredText);
-              if (sourceReplyProgress.length > MAX_MESSAGING_HISTORY_ENTRIES) {
-                sourceReplyProgress.shift();
-              }
-            }
+            messageDelivery?.status === "settled" &&
+            !messageDelivery.partialDelivery
+              ? messageDelivery
+              : undefined;
+          if (sourceDelivery && sourceReplyFinal !== false) {
+            sourceDelivery.sourceReplyDelivered = true;
+            // A later stall cannot erase this answer; recovery and its notice read it.
+            sourceReplyOperation?.markSourceReplyDelivered();
+          } else if (sourceReplyProgress) {
+            embeddedMessageDelivery.reconcileSourceProgressPost(
+              sourceReplyProgress,
+              result,
+              sourceDelivery,
+            );
           }
           if (action === "poll-vote" && pollVoteEchoRoute && pollEchoSessionKey) {
             const details = toolResult?.details as { pollVotedOption?: unknown } | undefined;

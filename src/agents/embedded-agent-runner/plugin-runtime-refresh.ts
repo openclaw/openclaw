@@ -11,7 +11,9 @@ import type { ReplyPayload } from "../../auto-reply/types.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import {
   normalizeTextForComparison,
+  progressPostKey,
   resolveCurrentSourceMessagingToolPartial,
+  visibleMessagingToolEvidence,
 } from "../embedded-agent-helpers/messaging-dedupe.js";
 import {
   captureAgentPluginRuntimeRefresh,
@@ -152,23 +154,35 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         accountId: params.agentAccountId,
         messagingToolSentTargets: delivery.messagingToolSentTargets,
       };
-      const decision = resolveMessagingToolPayloadDedupe(route);
-      const sentTexts = decision.shouldDedupePayloads
-        ? decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
-          ? decision.routeSentTexts
-          : delivery.messagingToolSentTexts
-        : [];
-      const sentMediaUrls = decision.shouldDedupePayloads
-        ? decision.matchingRoute && !decision.useGlobalSentMediaUrlEvidenceFallback
-          ? decision.routeSentMediaUrls
-          : delivery.messagingToolSentMediaUrls
-        : [];
-      const partial: Parameters<typeof resolveCurrentSourceMessagingToolPartial>[0] = {
-        currentSourceMessagingToolHeldPartial: undefined,
-        currentSourceMessagingToolSentTexts: sentTexts.map((text) => ({
-          text: text.trim(),
-          normalized: normalizeTextForComparison(text),
-        })),
+      const projectProgress = () => {
+        const visible = visibleMessagingToolEvidence(
+          delivery.messagingToolSentTargets,
+          delivery.messagingToolSentTexts,
+        );
+        route.messagingToolSentTargets = visible.messagingToolSentTargets;
+        const decision = resolveMessagingToolPayloadDedupe(route);
+        const sentTexts = decision.shouldDedupePayloads
+          ? decision.matchingRoute && !decision.useGlobalSentTextEvidenceFallback
+            ? decision.routeSentTexts
+            : visible.messagingToolSentTexts
+          : [];
+        const sentMediaUrls = decision.shouldDedupePayloads
+          ? decision.matchingRoute && !decision.useGlobalSentMediaUrlEvidenceFallback
+            ? decision.routeSentMediaUrls
+            : delivery.messagingToolSentMediaUrls
+          : [];
+        return {
+          currentSourceMessagingToolSentTexts: sentTexts.map((text) => ({
+            text: text.trim(),
+            normalized: normalizeTextForComparison(text),
+          })),
+          sentMediaUrls,
+          globalTexts: visible.messagingToolSentTexts,
+        };
+      };
+      const partial = {
+        ...projectProgress(),
+        currentSourceMessagingToolHeldPartial: undefined as string | undefined,
       };
       const toolOnlySourceDelivered =
         params.sourceReplyDeliveryMode === "message_tool_only" &&
@@ -178,13 +192,19 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         filterMessagingToolReplyPayload({
           ...route,
           payload,
-          sentTexts: delivery.messagingToolSentTexts,
+          sentTexts: partial.globalTexts,
           sentMediaUrls: delivery.messagingToolSentMediaUrls,
         }).filter((next) => next === payload || hasReplyPayloadContent(next));
 
       return {
         ...params,
         onAssistantMessageStart: () => {
+          // A tool in this generation may have deleted an earlier generation's progress.
+          if (
+            route.messagingToolSentTargets.some((target) => target[progressPostKey]?.size === 0)
+          ) {
+            Object.assign(partial, projectProgress());
+          }
           partial.currentSourceMessagingToolHeldPartial = undefined;
           return callbacks.onAssistantMessageStart?.();
         },
@@ -213,7 +233,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
               };
               const filtered = filterMessagingToolMediaDuplicates({
                 payloads: [next],
-                sentMediaUrls,
+                sentMediaUrls: partial.sentMediaUrls,
               })[0];
               return filtered && hasReplyPayloadContent(filtered)
                 ? callbacks.onPartialReply?.(filtered)

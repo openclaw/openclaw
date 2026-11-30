@@ -3,6 +3,7 @@ import type {
   AdmittedRunOperatorAuthority,
   OperationalRunInstanceRef,
 } from "../agents/admitted-run-context.js";
+import type { ProgressPost } from "../agents/embedded-agent-helpers/messaging-dedupe.js";
 import type { MessagingToolSend } from "../agents/embedded-agent-messaging.types.js";
 import type { ReplyCompletion, ReplyExpectation } from "../agents/reply-completion.types.js";
 import type { RequesterOrigin } from "../agents/requester-origin.js";
@@ -166,7 +167,7 @@ export type ReplyOperation = {
   /** Sticky fact: a final message-tool send already answered this turn's source. */
   readonly sourceReplyDelivered: boolean;
   /** Confirmed text-only progress sends for this input; a steer starts a new history. */
-  readonly sourceReplyProgress?: string[];
+  readonly sourceReplyProgress?: ProgressPost[];
   /** Immutable tool authority accepted by the active backend for steered user turns. */
   readonly toolAuthorityFingerprint?: string;
   readonly requesterPrincipalKey?: string;

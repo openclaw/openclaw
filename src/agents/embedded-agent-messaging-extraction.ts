@@ -17,8 +17,14 @@ import {
   normalizeLegacyInteractiveReply,
   normalizeMessagePresentation,
 } from "../interactive/payload.js";
-import { deliveredMessageTextKey } from "./embedded-agent-helpers/messaging-dedupe.js";
-import { readDeliveredMessageText } from "./embedded-agent-message-delivery.js";
+import {
+  deliveredMessageTextKey,
+  progressPostKey,
+} from "./embedded-agent-helpers/messaging-dedupe.js";
+import {
+  readDeliveredMessageText,
+  readEmbeddedMessageDeliveryFact,
+} from "./embedded-agent-message-delivery.js";
 import { isMessagingToolTargetEvidenceAction } from "./embedded-agent-messaging.js";
 import type {
   MessagingToolSend,
@@ -344,8 +350,12 @@ export function extractMessagingToolSendResult(
       ? normalizeOptionalString(readToolResultDetails(result)?.accountId)
       : undefined;
   const text = readDeliveredMessageText(result);
+  const post = readEmbeddedMessageDeliveryFact(readToolResultDetails(result)?.messageDelivery)?.[
+    progressPostKey
+  ];
   const confirmed = {
     ...pending,
+    ...(post ? { [progressPostKey]: post } : {}),
     ...(routedAccountId ? { accountId: routedAccountId } : {}),
     ...(text ? { [deliveredMessageTextKey]: text } : {}),
   };

@@ -136,8 +136,8 @@ async function withLocalSource(
           config: { resolveAccount: () => ({ enabled: true }), isConfigured: () => true },
         }),
         actions: {
-          describeMessageTool: () => ({ actions: ["send"] }),
-          supportsAction: ({ action }) => action === "send",
+          describeMessageTool: () => ({ actions: ["send", "delete"] }),
+          supportsAction: ({ action }) => action === "send" || action === "delete",
           resolveExecutionMode: () => "local",
           handleAction,
           ...(options.prepared
@@ -479,6 +479,91 @@ it("confirms only the current input's matching automatic final after settled sou
         expect((await finish(text)).sourceReplyDeliveryState).toBe("missing");
       },
       transport,
+    );
+  } finally {
+    operation.complete();
+  }
+});
+
+it("counts only surviving progress posts for final confirmation and duplicate filtering", async () => {
+  const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
+  operation.attachBackend({ kind: "embedded", runId, cancel() {} });
+  try {
+    await withLocalSource(
+      "automatic",
+      async ({ tool, sendDiscord, handleAction }) => {
+        const { ctx } = createTestContext();
+        ctx.consumeToolSendReceipt = (id) => consumeEmbeddedToolReceipt(ctx, id);
+        const target = "channel:12345";
+        const text = "Checks passed.";
+        async function invoke(toolCallId: string, params: Record<string, unknown>) {
+          const args = { channel: "discord", target, ...params };
+          const call = { toolName: "message", toolCallId };
+          await handleToolExecutionStart(ctx, { type: "tool_execution_start", ...call, args });
+          const result = await tool.execute(toolCallId, args);
+          recordEmbeddedToolReceipt(ctx, toolCallId, result.details, true);
+          await endTool(ctx, { ...call, result: { details: {} } });
+        }
+        const expectVisible = async (visible: boolean) => {
+          const resolved = await resolveTerminal({
+            assistant: textAssistant(text),
+            attemptOverrides: {
+              messagingToolSentTexts: ctx.state.messagingToolSentTexts,
+              messagingToolSentTargets: ctx.state.messagingToolSentTargets,
+            },
+            finalAssistantVisibleText: text,
+            payloadsWithToolMedia: [{ text }],
+            sourceReplyDeliveryState: "missing",
+            runParams: {
+              confirmSourceProgress: true,
+              replyOperation: operation,
+              sourceReplyDeliveryMode: "automatic",
+            },
+          });
+          expectComplete(resolved);
+          const remaining = filterMessagingToolReplyPayload({
+            payload: { text },
+            messageProvider: "discord",
+            originatingTo: target,
+            messagingToolSentTargets: resolved.result.messagingToolSentTargets,
+            sentTexts: resolved.result.messagingToolSentTexts,
+          });
+          expect([resolved.result.sourceReplyDeliveryState, remaining]).toEqual(
+            visible ? ["delivered", []] : ["missing", [{ text }]],
+          );
+        };
+        for (const messageId of ["first", "second"]) {
+          sendDiscord.mockResolvedValueOnce({ channelId: "12345", messageId });
+          await invoke(messageId, { action: "send", message: text, final: false });
+        }
+        handleAction.mockResolvedValueOnce(
+          jsonResult({ ok: true, deletedMessage: { channelId: "12345", messageId: "first" } }),
+        );
+        await invoke("remove-first", { action: "delete", messageId: "first" });
+        await expectVisible(true);
+        await expect(
+          tool.execute("remove-elsewhere", {
+            action: "delete",
+            channel: "discord",
+            target: "channel:67890",
+            messageId: "second",
+          }),
+        ).rejects.toThrow("requires the exact current conversation and account");
+        handleAction.mockResolvedValueOnce(
+          jsonResult({ ok: true, deletedMessage: { channelId: "12345", messageId: "other" } }),
+        );
+        await invoke("remove-other", { action: "delete", messageId: "other" });
+        handleAction.mockResolvedValueOnce(jsonResult({ ok: false, error: "not_found" }));
+        await invoke("not-found", { action: "delete", messageId: "second" });
+        await invoke("preview", { action: "delete", messageId: "second", dryRun: true });
+        await expectVisible(true);
+        handleAction.mockResolvedValueOnce(
+          jsonResult({ ok: true, deletedMessage: { channelId: "12345", messageId: "second" } }),
+        );
+        await invoke("remove-second", { action: "delete", messageId: "second" });
+        await expectVisible(false);
+      },
+      { prepared: true },
     );
   } finally {
     operation.complete();

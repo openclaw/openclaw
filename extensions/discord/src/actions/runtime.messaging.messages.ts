@@ -176,7 +176,9 @@ export async function handleDiscordMessageManagementAction(ctx: DiscordMessaging
           ? discordMessagingActionRuntime.pinMessageDiscord
           : discordMessagingActionRuntime.unpinMessageDiscord;
       await mutate(channelId, messageId, ctx.withOpts());
-      return jsonResult({ ok: true });
+      return jsonResult(
+        deleting ? { ok: true, deletedMessage: { channelId, messageId } } : { ok: true },
+      );
     }
     case "searchMessages": {
       if (!ctx.isActionEnabled("search")) {

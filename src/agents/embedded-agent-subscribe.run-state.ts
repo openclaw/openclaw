@@ -7,6 +7,7 @@ import type { ReasoningLevel } from "../auto-reply/thinking.js";
 import type { AgentItemEventData } from "../infra/agent-activity-events.js";
 import type { AssistantHistoryMessage } from "../llm/types.js";
 import type { AcceptedSessionSpawn } from "./accepted-session-spawn.js";
+import type { MessagingToolText } from "./embedded-agent-helpers/messaging-dedupe.js";
 import type { LiveEditDiffProgressState } from "./embedded-agent-live-edit-diff.js";
 import type {
   MessagingToolSend,
@@ -208,7 +209,9 @@ export class EmbeddedAgentSubscribeState {
   pendingEventChain: Promise<void> | null = null;
 
   messagingToolSentTexts: string[] = [];
-  currentSourceMessagingToolSentTexts: Array<{ text: string; normalized: string }> = [];
+  currentSourceMessagingToolSentTexts: Array<
+    MessagingToolText & { text: string; normalized: string }
+  > = [];
   currentSourceMessagingToolHeldPartial?: string = undefined;
   messagingToolSentTargets: MessagingToolSend[] = [];
   messagingToolSentMediaUrls: string[] = [];

@@ -9,7 +9,12 @@ import {
 import type { MessageReceipt } from "../channels/message/types.js";
 import type { MessageActionResult } from "../infra/outbound/message-action-contracts.js";
 import type { MessagePollResult, MessageSendResult } from "../infra/outbound/message.js";
-import { deliveredMessageTextKey } from "./embedded-agent-helpers/messaging-dedupe.js";
+import {
+  deliveredMessageTextKey,
+  progressPostKey,
+  type ProgressPost,
+} from "./embedded-agent-helpers/messaging-dedupe.js";
+import { MAX_MESSAGING_HISTORY_ENTRIES } from "./embedded-agent-messaging-history.js";
 import { normalizeMessageDeliveryStatus } from "./embedded-agent-messaging-status.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { markFinalSourceReplyResult } from "./tool-source-reply-completion.js";
@@ -26,6 +31,7 @@ export function readDeliveredMessageText(result: unknown): string | undefined {
 }
 
 export type EmbeddedMessageDeliveryFact = {
+  [progressPostKey]?: ReadonlySet<string>;
   status: "settled" | "suppressed" | "dryRun" | "failed";
   sourceReplyDelivered?: true;
   primaryPlatformMessageId?: string;
@@ -33,6 +39,70 @@ export type EmbeddedMessageDeliveryFact = {
   partialDelivery: boolean;
   createdThreadIds: string[];
 };
+
+/** Mutate the captured input's history only after the platform operation settles. */
+export function reconcileSourceProgressPost(
+  posts: ProgressPost[],
+  result: MessageActionResult,
+  progressDelivery: EmbeddedMessageDeliveryFact | undefined,
+) {
+  if (result.dryRun) {
+    return;
+  }
+  if (result.kind === "send" && result.deliveredText && progressDelivery) {
+    const physical = result.sendResult?.result;
+    const receipt = physical && "receipt" in physical ? physical.receipt : undefined;
+    const target = physical && "target" in physical ? physical.target : undefined;
+    const post: ProgressPost = {
+      channel: result.channel,
+      accountId: result.accountId,
+      channelId: target?.kind === "channel" ? target.id : undefined,
+      messageIds: new Set(
+        receipt?.platformMessageIds.length
+          ? receipt.platformMessageIds
+          : progressDelivery.primaryPlatformMessageId
+            ? [progressDelivery.primaryPlatformMessageId]
+            : [],
+      ),
+      text: result.deliveredText,
+    };
+    posts.push(post);
+    if (posts.length > MAX_MESSAGING_HISTORY_ENTRIES) {
+      posts.shift();
+    }
+    if (post.messageIds.size) {
+      progressDelivery[progressPostKey] = post.messageIds;
+    }
+  } else if (result.kind === "action" && result.action === "delete" && posts.length) {
+    // A generic ok cannot identify the message the adapter actually removed.
+    const payload = asOptionalRecord(result.payload);
+    const deletion = asOptionalRecord(payload?.deletedMessage);
+    if (
+      payload?.ok !== true ||
+      !deletion ||
+      typeof deletion.messageId !== "string" ||
+      typeof deletion.channelId !== "string"
+    ) {
+      return;
+    }
+    const settled = projectPluginMessageDeliveryFact(payload);
+    if (settled?.status !== "settled" || settled.partialDelivery) {
+      return;
+    }
+    for (let i = posts.length - 1; i >= 0; i--) {
+      const post = posts[i];
+      if (
+        post?.channel === result.channel &&
+        post.accountId === result.accountId &&
+        post.channelId === deletion.channelId &&
+        post.messageIds.has(deletion.messageId)
+      ) {
+        post.messageIds.clear();
+        posts.splice(i, 1);
+      }
+    }
+  }
+}
 
 const NON_DELIVERY_IDS = new Set(["skipped", "suppressed"]);
 const NON_DELIVERY_STATUSES = new Set(["failed", ...NON_DELIVERY_IDS]);
@@ -464,6 +534,10 @@ export function readEmbeddedMessageDeliveryFact(
   }
   return {
     status: fact.status,
+    // Only the live producer can attach this non-serialized receipt to its fact.
+    ...(progressPostKey in fact && fact[progressPostKey] instanceof Set
+      ? { [progressPostKey]: fact[progressPostKey] }
+      : {}),
     ...(fact.status === "settled" && !fact.partialDelivery && fact.sourceReplyDelivered === true
       ? { sourceReplyDelivered: true as const }
       : {}),

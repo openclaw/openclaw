@@ -598,7 +598,7 @@ export async function handleSlackAction(
         await assertReadTargetAllowed(target);
         const writeOpts = buildActionOpts("write", target.teamId);
         await slackActionRuntime.deleteSlackMessage(channelId, messageId, writeOpts);
-        return jsonResult({ ok: true });
+        return jsonResult({ ok: true, deletedMessage: { channelId, messageId } });
       }
       case "readMessages": {
         const target = resolveChannelTarget();

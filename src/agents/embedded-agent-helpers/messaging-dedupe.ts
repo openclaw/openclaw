@@ -2,7 +2,42 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 
 // Copied by host snapshots and object spreads; absent from serialized tool and run results.
 export const deliveredMessageTextKey = Symbol.for("openclaw.messageDelivery.deliveredText");
-export type MessagingToolText = { text?: string; [deliveredMessageTextKey]?: string };
+export const progressPostKey = Symbol.for("openclaw.messageDelivery.progressPost");
+export type ProgressPost = {
+  text: string;
+  channel: string;
+  accountId?: string;
+  channelId?: string;
+  messageIds: Set<string>;
+};
+export type MessagingToolText = {
+  text?: string;
+  [deliveredMessageTextKey]?: string;
+  /** Shared physical ids. The producer clears them after a confirmed delete. */
+  [progressPostKey]?: ReadonlySet<string>;
+};
+
+/** Project the remaining posts, not a blacklist of their text: two posts can say the same thing. */
+export function visibleMessagingToolEvidence<T extends MessagingToolText>(
+  targets: T[],
+  texts: string[],
+) {
+  if (!targets.some((target) => target[progressPostKey]?.size === 0)) {
+    return { messagingToolSentTargets: targets, messagingToolSentTexts: texts };
+  }
+  const remainingTexts = texts.slice();
+  const remainingTargets = targets.filter((target) => {
+    if (target[progressPostKey]?.size !== 0) {
+      return true;
+    }
+    const index = target.text ? remainingTexts.indexOf(target.text) : -1;
+    if (index !== -1) {
+      remainingTexts.splice(index, 1);
+    }
+    return false;
+  });
+  return { messagingToolSentTargets: remainingTargets, messagingToolSentTexts: remainingTexts };
+}
 
 /** Never publish a destination-only rewrite, or claim its requested text was sent. */
 export function projectMessagingToolText(
