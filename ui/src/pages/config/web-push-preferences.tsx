@@ -33,6 +33,18 @@ function detailLevel(value: string): DetailLevel {
   return value === "identified" || value === "detailed" ? value : "private";
 }
 
+type SessionScope = NonNullable<WebPushNotificationPreferences["sessionScope"]>;
+/** Reads a session scope choice; anything else is the default. */
+export function sessionScope(value: string): SessionScope {
+  return value === "all" ? "all" : "involving-me";
+}
+export function sessionScopeOptions(): Array<{ value: SessionScope; label: string }> {
+  return [
+    { value: "involving-me", label: t("configView.notifications.sessionScopeInvolvingMe") },
+    { value: "all", label: t("configView.notifications.sessionScopeAll") },
+  ];
+}
+
 type InheritChoice = "inherit" | "on" | "off";
 type QuietHoursWindow = WebPushNotificationPreferences["quietHours"];
 function detailLevelOptions(): Array<{ value: DetailLevel; label: string }> {
@@ -164,6 +176,14 @@ export function UserNotificationPreferences(
           options={detailLevelOptions()}
           onChange={(value) => void patch({ detailLevel: detailLevel(value) })}
         />
+        <SettingsSelectRow
+          disabled={props.disabled || props.writePending}
+          title={t("configView.notifications.sessionScope")}
+          description={t("configView.notifications.sessionScopeHint")}
+          value={props.preferences.sessionScope ?? "involving-me"}
+          options={sessionScopeOptions()}
+          onChange={(value) => void patch({ sessionScope: sessionScope(value) })}
+        />
         <SettingsToggleRow
           setting="notifications.account.quietHours"
           disabled={props.disabled || props.writePending}
@@ -248,6 +268,18 @@ export function DeviceNotificationPreferences(
         />
         <SettingsSelectRow
           setting="notifications.device.quietHours"
+          disabled={props.disabled || props.writePending}
+          title={t("configView.notifications.sessionScope")}
+          value={props.preferences.sessionScope ?? "inherit"}
+          options={[
+            { value: "inherit", label: t("configView.notifications.inheritSessionScope") },
+            ...sessionScopeOptions(),
+          ]}
+          onChange={(value) =>
+            void patch({ sessionScope: value === "inherit" ? undefined : sessionScope(value) })
+          }
+        />
+        <SettingsSelectRow
           disabled={props.disabled || props.writePending}
           title={t("configView.notifications.quietHours")}
           value={

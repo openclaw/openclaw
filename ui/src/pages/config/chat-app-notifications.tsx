@@ -12,6 +12,7 @@ import {
 } from "./chat-app-notifications-state.ts";
 import { SettingsSectionHeader } from "./settings-section-header.tsx";
 import { SettingsSelectRow } from "./settings-select-row.tsx";
+import { sessionScope, sessionScopeOptions } from "./web-push-preferences.tsx";
 
 function detailLevel(value: string): WebPushDetailLevel {
   return value === "identified" || value === "detailed" ? value : "private";
@@ -68,6 +69,20 @@ export function ChatAppNotifications() {
               ]}
               onChange={(value) =>
                 void state.update(props.account, { detailLevel: detailLevel(value) })
+              }
+            />
+            <SettingsSelectRow
+              disabled={disabled()}
+              title={t("configView.notifications.sessionScope")}
+              value={settings().sessionScope ?? "inherit"}
+              options={[
+                { value: "inherit", label: t("configView.notifications.inheritSessionScope") },
+                ...sessionScopeOptions(),
+              ]}
+              onChange={(value) =>
+                void state.update(props.account, {
+                  sessionScope: value === "inherit" ? undefined : sessionScope(value),
+                })
               }
             />
             <For each={CHAT_APP_CATEGORIES}>

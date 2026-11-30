@@ -11,11 +11,9 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/push.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCronExecutionId } from "../cron/run-id.js";
-import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import { redactToolPayloadText } from "../logging/redact.js";
-import { isCronSessionKey } from "../sessions/session-key-utils.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
@@ -23,6 +21,7 @@ import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import { ADMIN_SCOPE, READ_SCOPE } from "./operator-scopes.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
+import type { NotificationRunFacts } from "./server-methods/shared-types.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import type { prepareProjectedSessionSharing } from "./session-sharing-read.js";
 import type { SessionSharingTarget } from "./session-sharing-target.types.js";
@@ -86,9 +85,16 @@ export type NotificationIntent = {
   /** Extra scopes that widen visibility when the recipient currently holds them. */
   visibilityScopes?: readonly string[];
   recipient?: NotificationRecipient;
+  /**
+   * News about a session rather than a person: each recipient's session scope applies, so
+   * "Sessions involving me" reaches only sessions they own, prompted or were mentioned in.
+   */
+  sessionScoped?: true;
   urgency: "normal" | "high";
   /** The producer's visibility rule. Destinations reach it only through the shared recheck. */
   canReceive: (access: NotificationRecipientAccess) => boolean;
+  /** The chat conversation the run's reply went to; chat apps send nothing into it. */
+  replyOrigin?: NotificationRunFacts["replyOrigin"];
   /** Sanitized conversation content shown only at the `detailed` level, under the body. */
   detail?: string;
   /** What a `detailed` utility-model summary describes; it replaces `detail` when generated. */
@@ -149,19 +155,6 @@ function readChatMessageText(message: unknown): string | undefined {
   return text.length > NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH
     ? text.slice(-NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH)
     : text || undefined;
-}
-
-/**
- * True when an automation started this turn, in its own session or an existing one, and no
- * person's message has since taken it over. An automation's own session counts even after the
- * run has released its automation record.
- */
-function isAutomationTurn(runId: string | undefined, sessionKeys: readonly string[]): boolean {
-  const run = runId === undefined ? undefined : getAgentRunContext(runId);
-  if (run?.acceptedUserReply) {
-    return false;
-  }
-  return Boolean(run?.cronRunsByJobId?.size) || sessionKeys.some((key) => isCronSessionKey(key));
 }
 
 function sessionEventVisibility(params: {
@@ -228,6 +221,7 @@ export function resolveEventNotificationIntent(
       ...(questionId ? { path: `ask/${encodeURIComponent(questionId)}` } : {}),
       requiredScopes: [READ_SCOPE, QUESTIONS_SCOPE],
       urgency: "normal",
+      sessionScoped: true,
       ...routing,
       ...(detail ? { detail } : {}),
       // A short single question is its own gist; longer or several questions get one.
@@ -249,12 +243,17 @@ export function resolveEventNotificationIntent(
     event === "chat" &&
     value.state === "final" &&
     value.yielded !== true &&
+    // Only an agent reply counts: a post addressed to people finalizes with no message, while a
+    // queued reply whose text the session-message stream owns carries the run's replied fact.
+    ((isRecord(value.message) && value.message.role === "assistant") ||
+      opts?.notificationRun?.replied === true) &&
     !isTranscriptOnlyOpenClawAssistantMessage(value.message)
   ) {
     const sessionKey = normalizeOptionalString(value.sessionKey);
-    const rawRunId = normalizeOptionalString(value.runId);
+    // Only a registered agent run finishes; an injected message carries no run facts.
+    const run = opts?.notificationRun;
     // Automation runs report through their own result and scheduled-task-failed alerts.
-    if (isAutomationTurn(rawRunId, sessionKey ? [sessionKey, ...sessionKeys] : sessionKeys)) {
+    if (!run || run.automation) {
       return null;
     }
     const runId = normalizeWebPushDisplayLabel(value.runId) ?? "finished";
@@ -270,6 +269,9 @@ export function resolveEventNotificationIntent(
       requiredScopes: [READ_SCOPE],
       urgency: "normal",
       ...routing,
+      sessionScoped: true,
+      // The reply already reached that chat conversation; it gets no copy there.
+      ...(run.replyOrigin ? { replyOrigin: run.replyOrigin } : {}),
       ...(sessionKey && reply
         ? {
             summarySource: {

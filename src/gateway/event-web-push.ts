@@ -20,6 +20,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveControlUiWebPushUrl } from "./control-ui-shared.js";
 import {
   canNotificationRecipientReceive,
+  isNotificationSessionInScope,
   currentNotificationRecipientProfileId,
   readNotificationAgentName,
   resolveNotificationPath,
@@ -81,10 +82,11 @@ export function createWebPushNotificationDestination(
         const sender = await prepareWebPushNotificationSender();
         stage = "authority";
         const { agentId, sessionKeys, recipient } = intent;
-        // Targeted human notifications are about their sender, so they carry no agent avatar.
-        const preparedIcon = recipient
-          ? undefined
-          : await prepareWebPushAgentIcon(getRuntimeConfig(), agentId);
+        // Mentions are about their sender, so they carry no agent avatar.
+        const preparedIcon =
+          intent.category === "human-mentioned"
+            ? undefined
+            : await prepareWebPushAgentIcon(getRuntimeConfig(), agentId);
         const groupedResults = await withCurrentWebPushAuthority(
           { getRuntimeConfig, sessionKeys, agentId, preparePublication: recipient?.prepare },
           (authority) => {
@@ -130,6 +132,18 @@ export function createWebPushNotificationDestination(
               }
               if (
                 !canNotificationRecipientReceive(intent, authority, webPushTargetClient(target))
+              ) {
+                continue;
+              }
+              if (
+                !isNotificationSessionInScope({
+                  intent,
+                  snapshot: authority,
+                  profileId: target.userProfileId,
+                  scope: preferences.sessionScope,
+                  readProjection: () => getSessionRowProjection?.(),
+                  readProfileId: (id) => authority.profile?.readCurrentIdentity(id)?.profileId,
+                })
               ) {
                 continue;
               }

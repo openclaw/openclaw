@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import { createChatRunState } from "../server-chat-state.js";
 import { broadcastChatDelta, broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
 import { fixedStoreOwnershipConfig } from "./sessions-fixed-store.test-support.js";
@@ -96,4 +97,34 @@ it("emits canonical error payloads without message or agentId", () => {
   const opts = { sessionKeys: ["agent:main:main"] };
   expect(context.broadcast).toHaveBeenCalledWith("chat", payload, opts);
   expect(context.nodeSendToSession).toHaveBeenCalledWith("agent:main:main", "chat", payload, opts);
+});
+
+it("carries the ending run's notification facts with a chat terminal", ({ onTestFinished }) => {
+  const context = createContext();
+  const request = { context, sessionKey: "agent:main:main", agentId: "main" };
+  registerAgentRunContext("run-1", {
+    sessionKey: "agent:main:main",
+    replyOrigin: { channel: "slack", accountId: "work", to: "user:U1" },
+  });
+  onTestFinished(() => clearAgentRunContext("run-1"));
+
+  broadcastChatFinal({ terminalEntry: undefined, ...request, runId: "run-1" });
+  expect(context.broadcast.mock.calls[0]?.[2]?.notificationRun).toEqual({
+    automation: false,
+    replyOrigin: { channel: "slack", accountId: "work", to: "user:U1" },
+  });
+
+  // A finalizer publishing under the client id passes the runtime run's captured facts.
+  const facts = { automation: true };
+  broadcastChatFinal({
+    terminalEntry: undefined,
+    ...request,
+    runId: "client-run",
+    notificationRun: facts,
+  });
+  expect(context.broadcast.mock.calls[1]?.[2]?.notificationRun).toBe(facts);
+
+  // Unregistered runs carry nothing.
+  broadcastChatFinal({ terminalEntry: undefined, ...request, runId: "inject-1" });
+  expect(context.broadcast.mock.calls[2]?.[2]).not.toHaveProperty("notificationRun");
 });

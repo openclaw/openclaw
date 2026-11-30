@@ -51,7 +51,7 @@ function makeSubscription(deviceId: string, userProfileId: string): BoundWebPush
     updatedAtMs: 1,
     deviceId,
     userProfileId,
-    devicePreferences: { enabled: true, label: "", categories: { agentFinished: true } },
+    devicePreferences: { enabled: true, label: "", categories: { scheduledTaskFailed: true } },
   };
 }
 function pairedOperator(deviceId: string, scopes: string[]) {
@@ -186,9 +186,10 @@ describe("Web Push ID canonical profile policy", () => {
             ? undefined
             : () => (membership === "removed" ? undefined : principal),
         );
+        // An untargeted session event: every current member who can read the session.
         createNotificationDelivery([createWebPushNotificationDestination(() => cfg)]).handleEvent(
-          "chat",
-          { state: "final", runId: "membership-run" },
+          "cron",
+          { action: "finished", status: "error", jobId: "membership-job" },
           { agentId: "main", sessionKeys: [sessionKey] },
         );
         await authorityCompleted.promise;

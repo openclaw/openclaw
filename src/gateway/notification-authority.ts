@@ -1,11 +1,21 @@
 // Shared per-recipient authority for notification destinations. Every destination
 // rechecks each recipient here, against current session facts, before it sends.
 import { buildControlUiSessionPath } from "@openclaw/session-url-contract";
+import type { NotificationSessionScope } from "../../packages/gateway-protocol/src/schema/push.js";
 import { resolveAgentIdentity } from "../agents/identity.js";
+import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import type { NotificationIntent } from "./notification-intent.js";
 import type { GatewayClient } from "./server-methods/types.js";
+import {
+  projectSessionOwner,
+  projectSessionPersonalProfileIds,
+  projectSessionProfileInvolvements,
+  projectSessionRelatedProfileIds,
+  type SessionActorProfileIdentity,
+} from "./session-identity-projection.js";
+import type { SessionRowProjection } from "./session-row-projection.js";
 import type { PreparedSessionMutationFacts } from "./session-sharing-policy.js";
 import {
   prepareSessionMutationFacts,
@@ -155,4 +165,76 @@ export function readNotificationAgentName(
     normalizeWebPushDisplayLabel(resolveAgentIdentity(cfg, intent.agentId)?.name) ??
     normalizeWebPushDisplayLabel(intent.agentId)
   );
+}
+
+/** The resident entry of an authorized session, while it is still the authorized session. */
+function readAuthorizedResidentEntry(
+  snapshot: NotificationAuthoritySnapshot,
+  sessionKey: string,
+  projection: Pick<SessionRowProjection, "readCapabilityEntry"> | undefined,
+) {
+  const authorized = snapshot.sessions.get(sessionKey)?.target;
+  const entry = authorized
+    ? projection?.readCapabilityEntry({
+        agentId: authorized.agentId,
+        storePath: authorized.storePath,
+        key: authorized.canonicalKey,
+      })?.entry
+    : undefined;
+  return entry && entry.sessionId === authorized?.entry.sessionId ? entry : undefined;
+}
+
+/**
+ * True when a recipient's session scope lets a session-scoped intent through. "Sessions
+ * involving me" is the sidebar's "Involving me" filter for the recipient's current profile:
+ * sessions they own, prompted or were mentioned in, honoring their personal hide or show.
+ */
+export function isNotificationSessionInScope(params: {
+  intent: NotificationIntent;
+  snapshot: NotificationAuthoritySnapshot;
+  /** The recipient's current profile; a recipient without one is involved in nothing. */
+  profileId: string | null;
+  scope: NotificationSessionScope;
+  /** Maps a stored profile id, which may predate a merge, to the current profile id. */
+  readProfileId: (id: string) => string | undefined;
+  /** Read only for an involving-me check, so other recipients never load resident metadata. */
+  readProjection: () => Pick<SessionRowProjection, "readCapabilityEntry"> | undefined;
+}): boolean {
+  const { intent, snapshot, profileId } = params;
+  if (!intent.sessionScoped || params.scope === "all") {
+    return true;
+  }
+  if (!profileId) {
+    return false;
+  }
+  const projection = params.readProjection();
+  return intent.sessionKeys.some((sessionKey) => {
+    const entry = readAuthorizedResidentEntry(snapshot, sessionKey, projection);
+    if (!entry) {
+      return false;
+    }
+    const identities = new Map<string, SessionActorProfileIdentity | undefined>();
+    for (const id of [
+      entry.owner?.actor.id,
+      sessionCreatorProfileId(entry.createdActor),
+      ...(entry.participants ?? []).flatMap(({ identity }) =>
+        identity.type === "profile" ? [identity.id] : [],
+      ),
+      ...Object.keys(entry.profileInvolvement?.profiles ?? {}),
+    ]) {
+      const current = id ? params.readProfileId(id) : undefined;
+      if (id) {
+        identities.set(
+          id,
+          current ? { kind: "resolved", profileId: current, avatarUrl: "" } : undefined,
+        );
+      }
+    }
+    const owner = projectSessionOwner(entry, identities, snapshot.cfg)?.actor;
+    const states = projectSessionProfileInvolvements(entry, identities);
+    return projectSessionPersonalProfileIds(
+      projectSessionRelatedProfileIds(entry, identities, owner, states),
+      states,
+    ).has(profileId);
+  });
 }
