@@ -76,13 +76,11 @@ describe("runBootOnce", () => {
     return call as Record<string, unknown>;
   };
 
-  const runBootAndReturnCall = async (
-    params: {
-      content?: string;
-      cfg?: OpenClawConfig;
-      agentId?: string;
-    } = {},
-  ): Promise<Record<string, unknown>> => {
+  const runBootAndReturnCall = async (params: {
+    content?: string;
+    cfg?: OpenClawConfig;
+    agentId?: string;
+  }): Promise<Record<string, unknown>> => {
     await writeBoot(params.content ?? "Check status.");
     agentCommand.mockResolvedValue(undefined);
     await expect(runBoot(params.cfg, params.agentId)).resolves.toEqual({ status: "ran" });

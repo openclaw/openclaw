@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { isEphemeralThreadPolicy } from "./client-thread-owner.js";
 import type { CodexAppServerClient } from "./client.js";
 import { codexNativeSubagentHistoryConnectionFingerprint } from "./native-subagent-history-owner.js";
 import { prepareCodexServerNotification } from "./protocol-validators.js";
@@ -237,7 +238,7 @@ export async function prepareCodexAttemptRoute(
           thread.connectionScope ||
           thread.conversationIncognito ||
           connection.params.oneShotCliRun ||
-          thread.liveThreadEphemeralPolicy ||
+          isEphemeralThreadPolicy(thread.liveThreadEphemeralPolicy) ||
           thread.lifecycle.preserveExistingBinding
         ) {
           failClosedRoute();

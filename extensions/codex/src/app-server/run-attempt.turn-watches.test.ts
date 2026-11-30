@@ -16,6 +16,7 @@ import {
   TURN_FINALIZE_DRAIN_ABORT_GRACE_MS,
   TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS,
 } from "./attempt-timeouts.js";
+import { createCodexEphemeralThreadPolicy } from "./client-thread-owner.js";
 import { createFakeCodexAppServerClient } from "./codex-app-server.test-fixtures.js";
 import * as elicitationBridge from "./elicitation-bridge.js";
 import type { CodexServerNotification, JsonObject } from "./protocol.js";
@@ -30,6 +31,7 @@ import {
   tempDir,
   turnStartResult,
 } from "./run-attempt-test-harness.js";
+import * as threadLifecycleIo from "./thread-lifecycle-io.js";
 import * as transcriptMirror from "./transcript-mirror.js";
 
 setupRunAttemptTestHooks();
@@ -587,6 +589,8 @@ it("forbids replay after a WebSocket disconnect while binding the accepted promp
 
 it.each([
   "completed",
+  "no policy",
+  "ephemeral policy",
   "wrong turn",
   "implicit completion",
   "commentary",
@@ -595,6 +599,19 @@ it.each([
   "two live finals",
 ])("recovers only a proven final after a WebSocket disconnect (%s)", async (scenario) => {
   const harness = createStartedThreadHarness();
+  const ephemeral = scenario === "ephemeral policy";
+  if (ephemeral || scenario === "no policy") {
+    // Vary only the live policy so the same recoverable turn exercises each guard.
+    const startFresh = threadLifecycleIo.startFreshCodexThread;
+    vi.spyOn(threadLifecycleIo, "startFreshCodexThread").mockImplementationOnce(
+      async (...args) => ({
+        ...(await startFresh(...args)),
+        liveThreadEphemeralPolicy: ephemeral
+          ? createCodexEphemeralThreadPolicy({ developerInstructions: "Fixture instructions." })
+          : undefined,
+      }),
+    );
+  }
   const completed = ["new ID", "contradiction", "two live finals"].includes(scenario);
   const answer = { type: "agentMessage", phase: "final_answer", text: "Verified final." };
   const peer = createFakeCodexAppServerClient(() => ({
@@ -618,7 +635,8 @@ it.each([
   peer.client.initialize = async () => {};
   const closePeer = vi.fn();
   peer.client.close = closePeer;
-  harness.client.getDisconnectedPeer = () => () => peer.client;
+  const open = vi.fn(() => peer.client);
+  harness.client.getDisconnectedPeer = () => open;
   const run = runCodexAppServerAttempt(makeTestParams(), websocket);
   await run.waitForTurnAccepted();
   if (scenario === "two live finals") {
@@ -641,7 +659,7 @@ it.each([
   );
   harness.close(new Error("abnormal WebSocket disconnect"));
   const result = await run;
-  if (scenario === "completed" || scenario === "new ID") {
+  if (scenario === "completed" || scenario === "no policy" || scenario === "new ID") {
     expectSuccessfulAttempt(result);
     expect(result.assistantTexts).toEqual(["Verified final."]);
   } else {
@@ -654,6 +672,10 @@ it.each([
         ? ["First.", answer.text]
         : [completed ? answer.text : "Verified"],
     );
+  }
+  if (ephemeral) {
+    expect(open).not.toHaveBeenCalled();
+    return;
   }
   expect(peer.request.mock.calls.map(([method]) => method)).toEqual(["thread/turns/list"]);
   expect(closePeer).toHaveBeenCalledOnce();

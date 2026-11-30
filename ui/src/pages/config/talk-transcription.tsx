@@ -173,8 +173,9 @@ function talkRowState(
           link: "voice-call",
         };
   }
-  if (!loaded.source) {
-    // Callers without operator.read are not told which setting chose the provider.
+  if (!loaded.source || loaded.source === "talk") {
+    // Callers without operator.read are not told which setting chose the provider;
+    // a Talk-named provider is changed in the Talk transcription setting itself.
     return {
       ...status,
       description: t("talkPage.transcription.talkUses", { provider }),
@@ -218,6 +219,7 @@ function TalkRow(props: { catalog: CatalogState; preferredProviderId: string | u
   };
   return (
     <SettingsRow
+      setting="talkPage.talkTranscription"
       title={t("talkPage.transcription.talkTitle")}
       description={state().description}
       control={
@@ -314,6 +316,7 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
         }
       />
       <SettingsRow
+        setting="tools.media.audio.preferredModel"
         title={t("talkPage.transcription.voiceNotesTitle")}
         description={
           rejectedModel() === null

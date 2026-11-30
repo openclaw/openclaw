@@ -1,9 +1,13 @@
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
-import { isCronWithinActiveHours } from "../active-hours.js";
+import { isCronWithinActiveHours, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
-import { resolveCronOwnerTransferRecoveryError } from "../human-owner.js";
+import {
+  assertCronOccurrenceHumanOwner,
+  CronHumanOwnerUnavailableError,
+  resolveCronOwnerTransferRecoveryError,
+} from "../human-owner.js";
 import { cronOperatorSourceRefusal } from "../operator-source-error.js";
 import { readDefaultProactiveJobReceiptsByKeyAsync } from "../proactive-job-receipt.js";
 import { isProactiveJobMigrationPending } from "../proactive-job-receipt.kernel.js";
@@ -137,7 +141,7 @@ export async function executeJobCore(
   ) {
     return {
       status: "skipped",
-      summary: "Outside this automation's active hours",
+      summary: OUTSIDE_CRON_ACTIVE_HOURS,
       admissionDeferred: job.schedule.kind === "at",
       admissionDeferredReason: "active-hours",
       executionStarted: false,
@@ -158,7 +162,7 @@ export async function executeJobCore(
       ) {
         return {
           status: "skipped",
-          summary: "Outside this automation's active hours",
+          summary: OUTSIDE_CRON_ACTIVE_HOURS,
           admissionDeferred: job.schedule.kind === "at",
           admissionDeferredReason: "active-hours",
           executionStarted: false,
@@ -254,6 +258,23 @@ export async function executeJobCore(
         return { status: "skipped", error: "stream batch source no longer current" };
       }
     }
+    try {
+      await assertCronOccurrenceHumanOwner(job);
+    } catch (error) {
+      if (!(error instanceof CronHumanOwnerUnavailableError)) {
+        throw error;
+      }
+      return {
+        status: "error",
+        error: error.message,
+        executionStarted: false,
+        ...(error.retryable ? { errorClassification: { kind: "transient-preflight" } } : {}),
+        failureNotificationDetail: {
+          kind: "human-owner-unavailable",
+          catalogUnavailable: error.retryable,
+        },
+      };
+    }
     // One admission per occurrence, shared by its trigger and payload executors.
     occurrence = await admitCronOccurrence(state, job, agentId);
     const paused = resolvePausedOccurrence(job, occurrence);
@@ -324,17 +345,16 @@ export async function executeJobCore(
         };
       }
       if (
-        runSlot === "taken-after-wait" &&
         !isCronWithinActiveHours(
           job.activeHours,
           state.deps.nowMs(),
           state.deps.resolveUserTimezone?.(),
         )
       ) {
-        // The window closed during the wait; the check already spent this occurrence.
+        // The condition already spent this occurrence; skip its payload without replaying it.
         return {
           status: "skipped",
-          summary: "Outside this automation's active hours",
+          summary: OUTSIDE_CRON_ACTIVE_HOURS,
           executionStarted: false,
           delivered: false,
           deliveryAttempted: false,
@@ -589,6 +609,7 @@ async function executeDetachedCronJob(
     agentTerminal: res.agentTerminal,
     diagnostics: res.diagnostics,
     failureNotificationDetail: res.failureNotificationDetail,
+    rateLimitResetAt: res.rateLimitResetAt,
     model: res.model,
     provider: res.provider,
     usage: res.usage,

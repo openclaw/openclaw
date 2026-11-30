@@ -29,6 +29,11 @@ cleanup() {
   if [ -n "$RUNTIME_VOLUME" ]; then
     docker_e2e_docker_cmd volume rm "$RUNTIME_VOLUME" >/dev/null
   fi
+  if [ -n "${ARTIFACT_DIR:-}" ] && [ -d "$ARTIFACT_DIR" ] && [ -n "${OPENCLAW_DOCKER_E2E_REPO_ROOT:-}" ]; then
+    local uploaded_artifacts="$OPENCLAW_DOCKER_E2E_REPO_ROOT/.artifacts/docker-tests/published-driver-${OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP:-update}"
+    mkdir -p "$uploaded_artifacts"
+    cp -R "$ARTIFACT_DIR/." "$uploaded_artifacts/"
+  fi
 }
 trap cleanup EXIT
 # The plugin publication cell drives its own first update with official npm plugins installed,
@@ -54,7 +59,7 @@ IMAGE_NAME="$(docker_e2e_resolve_image openclaw-published-driver-update-e2e)"
 docker_e2e_build_or_reuse "$IMAGE_NAME" published-driver-update \
   "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" bare
 docker_e2e_package_mount_args "$PACKAGE_TGZ"
-DRIVER_ARGS=(-e GITHUB_EVENT_NAME -e OPENCLAW_PUBLISHED_DRIVER_LEGACY_SQLITE -e OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT -e OPENCLAW_PUBLISHED_DRIVER_OWNED_PREFIX -e OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP -e OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE -e OPENCLAW_PUBLISHED_DRIVER_PLUGIN_FAULT)
+DRIVER_ARGS=(-e GITHUB_EVENT_NAME -e OPENCLAW_PUBLISHED_DRIVER_CRASH_GATEWAY -e OPENCLAW_PUBLISHED_DRIVER_LEGACY_SQLITE -e OPENCLAW_PUBLISHED_DRIVER_LINKED_ROOT -e OPENCLAW_PUBLISHED_DRIVER_OWNED_PREFIX -e OPENCLAW_PUBLISHED_DRIVER_FOLLOW_UP -e OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE -e OPENCLAW_PUBLISHED_DRIVER_PLUGIN_FAULT)
 if [ "${OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE:-0}" = "1" ]; then
   fixture_root="${DOCKER_E2E_HARNESS_ROOT_DIR:-$ROOT_DIR}"
   DRIVER_ARGS+=(-v "$fixture_root/test/fixtures/sqlite/openclaw-agent-schema-v26.sql:/app/test/fixtures/sqlite/openclaw-agent-schema-v26.sql:ro")
