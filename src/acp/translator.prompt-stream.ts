@@ -153,6 +153,9 @@ export class AcpTranslatorPromptStream {
         return;
       }
 
+      if (runId && (state === "delta" || state === "final")) {
+        void pending.recordUserPrompt?.();
+      }
       const messageData =
         state === "delta"
           ? mergeChatStreamMessage(pending.streamMessage, payload)
@@ -333,67 +336,46 @@ export class AcpTranslatorPromptStream {
       };
 
       const submitted = new Promise<PromptResponse>((resolve, reject) => {
-        this.pendingPrompts.set(params.sessionId, {
+        const pending: AcpPendingPrompt = {
           sessionId: params.sessionId,
           sessionKey: session.sessionKey,
           ...(session.ledgerSessionId ? { ledgerSessionId: session.ledgerSessionId } : {}),
           idempotencyKey: runId,
+          recordUserPrompt: () => {
+            // The ACK and same-run output can both confirm acceptance. Queue the question once.
+            pending.recordUserPrompt = undefined;
+            return this.sessionUpdates.recordUserPrompt(pending, runId, params.prompt);
+          },
           restoreSubscription: deliver ? restoreSubscription : undefined,
           disconnectContext: this.disconnects.activeContext ?? undefined,
           resolve,
           reject,
-        });
+        };
+        this.pendingPrompts.set(params.sessionId, pending);
         this.disconnects.armForActiveContext();
 
         const sendWithProvenanceFallback = async () => {
-          const markSendAccepted = (): boolean => {
-            const pending = this.getPendingPrompt(params.sessionId, runId);
-            if (!pending) {
-              return false;
-            }
-            pending.sendAccepted = true;
-            return true;
-          };
-          const applyTerminalAck = async (ack: ChatSendAck | undefined): Promise<boolean> => {
-            const status = normalizeTerminalChatSendAckStatus(ack?.status);
-            const pending = () => this.getPendingPrompt(params.sessionId, runId);
-            if (status === "timeout") {
-              const current = pending();
-              if (current) {
-                await this.finishPrompt(params.sessionId, current, "cancelled");
-              }
-              return true;
-            }
-            if (status === "error") {
-              const current = pending();
-              if (current) {
-                await this.rejectPendingPrompt(
-                  current,
-                  new Error("Chat failed before the run started; try again."),
-                );
-              }
-              return true;
-            }
-            if (status === "ok") {
-              if (!markSendAccepted()) {
-                return true;
-              }
-              await this.sessionUpdates.recordUserPrompt(session, runId, params.prompt);
-              const current = pending();
-              if (current) {
-                await this.finishPrompt(params.sessionId, current, "end_turn");
-              }
-              return true;
-            }
-            return false;
-          };
-
           const sendChat = async (payload: Record<string, unknown>): Promise<void> => {
             const ack = await this.gateway.request<ChatSendAck>("chat.send", payload, {
               timeoutMs: null,
             });
-            if (!(await applyTerminalAck(ack)) && markSendAccepted()) {
-              await this.sessionUpdates.recordUserPrompt(session, runId, params.prompt);
+            if (this.getPendingPrompt(params.sessionId, runId) !== pending) {
+              return;
+            }
+            const status = normalizeTerminalChatSendAckStatus(ack?.status);
+            if (status === "timeout") {
+              return this.finishPrompt(params.sessionId, pending, "cancelled");
+            }
+            if (status === "error") {
+              return this.rejectPendingPrompt(
+                pending,
+                new Error("Chat failed before the run started; try again."),
+              );
+            }
+            pending.sendAccepted = true;
+            await pending.recordUserPrompt?.();
+            if (status === "ok") {
+              await this.finishPrompt(params.sessionId, pending, "end_turn");
             }
           };
 
@@ -655,6 +637,7 @@ export class AcpTranslatorPromptStream {
   ): Promise<void> {
     const disposition = result.terminalReply?.disposition;
     if (result.status === "timeout" && (disposition === "empty" || disposition === "silent")) {
+      void pending.recordUserPrompt?.();
       return this.finishPrompt(sessionId, pending, "cancelled", {
         interruption: result.error?.trim() || "The run timed out before replying.",
       });
@@ -680,6 +663,7 @@ export class AcpTranslatorPromptStream {
       await this.rejectPendingPrompt(pending, new Error(message), { claimed: true });
       return;
     }
+    await pending.recordUserPrompt?.();
     const recoveredText = outputText?.slice(sentText.length);
     if (recoveredText) {
       await this.emitPromptChunk(pending, "agent_message_chunk", recoveredText, false);

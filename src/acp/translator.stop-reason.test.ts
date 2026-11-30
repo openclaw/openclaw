@@ -378,6 +378,40 @@ async function recoveryHarness(
   };
 }
 
+it.each(["reconciled", "live final"] as const)(
+  "replays the question before the %s answer when the send acknowledgement was lost",
+  async (completion) => {
+    const text = "Saved answer";
+    const h = harness({
+      send: throwClose,
+      wait: () => (completion === "reconciled" ? visibleReply(text) : timeout),
+      history: (): unknown => ({
+        messages: [{ role: "assistant", content: text, __openclaw: { runId: h.runIds[0] } }],
+      }),
+    });
+    await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+    const prompt = await start(h);
+    reconnect(h.agent);
+    if (completion === "live final") {
+      await h.chat(prompt.runId, { message: { content: [{ type: "text", text }] } });
+    }
+    await expect(prompt.result).resolves.toEqual({ stopReason: "end_turn" });
+    const replay = await h.eventLedger.readReplay({ sessionId, sessionKey });
+    expect(replay.complete).toBe(true);
+    const messages = replay.events
+      .map(({ update }) => update)
+      .filter(
+        (update) =>
+          update.sessionUpdate === "user_message_chunk" ||
+          update.sessionUpdate === "agent_message_chunk",
+      );
+    expect(messages).toEqual([
+      { sessionUpdate: "user_message_chunk", content: { type: "text", text: "hello" } },
+      { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+    ]);
+  },
+);
+
 it.each(["empty", "silent"] as const)(
   "reports an explicitly %s terminal timeout to the editor after reconnect",
   async (disposition) => {
