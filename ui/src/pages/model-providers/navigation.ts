@@ -1,4 +1,9 @@
 import type { ApplicationContext } from "../../app/context.ts";
+import { SAVED_ACCOUNTS_TARGET_ID } from "../config/route-data.ts";
+
+export function openSavedAccounts(context: Pick<ApplicationContext, "navigate"> | undefined) {
+  context?.navigate("profile", { hash: `#${SAVED_ACCOUNTS_TARGET_ID}` });
+}
 
 /** Opening Settings for an existing failure does not choose a credential store. */
 export function openModelProviderSettings(

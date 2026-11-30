@@ -25,7 +25,7 @@ import {
   renderChatModelAccountControl,
 } from "../chat/components/chat-model-account-control.ts";
 import type { ChatModelControlsProps } from "../chat/components/chat-model-controls.types.ts";
-import { navigateToModelProvider } from "../model-providers/navigation.ts";
+import { navigateToModelProvider, openSavedAccounts } from "../model-providers/navigation.ts";
 import { CatalogTargetDiscovery } from "./catalog-target.ts";
 import { resolveHostedEnvironments, resolveHostEnvironmentChoice } from "./hosted-environments.ts";
 import {
@@ -682,7 +682,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
                 }
               }
             : undefined,
-          onManage: () => options.context?.navigate("profile"),
+          onManage: () => openSavedAccounts(options.context),
         }),
       activeRunId: null,
       connected: snapshot?.phase === "connected",
