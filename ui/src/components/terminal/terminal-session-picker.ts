@@ -26,6 +26,7 @@ export function createTerminalSessionPicker(deps: {
   const sessions = createMemo<TerminalSessionInfo[]>(() => request().value);
   const loading = () => isPending(sessions);
   let generation = 0;
+  let reading = false;
   let discoveredSessionCount: number | undefined;
   let inlineTrigger: HTMLButtonElement | undefined;
   let hostedTrigger: HTMLButtonElement | undefined;
@@ -37,10 +38,12 @@ export function createTerminalSessionPicker(deps: {
     const key = ++generation;
     const client = deps.client();
     if (!client || !deps.available()) {
+      reading = false;
       setRequest({ key, value: acceptedSessions });
       return;
     }
     const isCurrent = () => key === generation && client === deps.client() && deps.available();
+    reading = true;
     let restoreFocus = false;
     const value = (async () => {
       try {
@@ -62,8 +65,15 @@ export function createTerminalSessionPicker(deps: {
       // The panel owner routes failures; null and retired reads preserve the accepted list.
       return acceptedSessions;
     })();
-    setRequest({ key, value });
+    // Only a read without rows to show should suspend the picker.
+    if (acceptedSessions.length === 0) {
+      setRequest({ key, value });
+    }
     await value;
+    if (key === generation) {
+      reading = false;
+      setRequest({ key, value: acceptedSessions });
+    }
     if (restoreFocus && isCurrent()) {
       // Focus-triggered discovery must see the completed read, not its pending frame.
       onSettled(() => trigger()?.focus());
@@ -192,7 +202,7 @@ export function createTerminalSessionPicker(deps: {
     onDiscover() {
       // Activation can arrive through both pointer and focus. An open menu
       // already exposes Refresh; background discovery must not interrupt it.
-      if (!loading() && !open()) {
+      if (!reading && !open()) {
         void load({ preserveError: true });
       }
     },
@@ -202,6 +212,7 @@ export function createTerminalSessionPicker(deps: {
     },
     reset() {
       generation += 1;
+      reading = false;
       discoveredSessionCount = undefined;
       setOpen(false);
       acceptedSessions = [];

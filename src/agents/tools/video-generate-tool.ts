@@ -20,7 +20,10 @@ import type {
   VideoGenerationResolution,
   VideoGenerationSourceAsset,
 } from "../../video-generation/types.js";
-import type { AgentGeneratedAttachment } from "../generated-attachments.js";
+import {
+  sanitizeGeneratedMediaDisplayText,
+  type AgentGeneratedAttachment,
+} from "../generated-attachments.js";
 import { buildMediaGenerationRequestKey } from "../media-generation-task-status-shared.js";
 import { getCustomProviderApiKey } from "../model-auth.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
@@ -604,6 +607,13 @@ export function createVideoGenerateTool(
                       "path" in video ? (savedVideoMetadata[savedMetadataIndex++] ?? {}) : {},
                     ),
                   );
+                  const ratio = result.normalization?.aspectRatio;
+                  const ratioMessage =
+                    ratio?.requested && ratio.applied && ratio.requested !== ratio.applied
+                      ? sanitizeGeneratedMediaDisplayText(
+                          `Used ${ratio.applied} instead of the requested ${ratio.requested}.`,
+                        )
+                      : null;
                   const executionResult = await buildMediaGenerateToolExecutionResult({
                     kind: "video",
                     result,
@@ -611,7 +621,7 @@ export function createVideoGenerateTool(
                     mediaUrls: allMediaUrls,
                     sandbox: context.acquireOutputSandbox,
                     maxBytes: mediaMaxBytes,
-                    messages: [duration.message],
+                    messages: [duration.message, ratioMessage],
                     taskHandle,
                     details: {
                       ...buildMediaReferenceDetails(loadedReferenceImages, "image"),

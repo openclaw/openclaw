@@ -470,7 +470,7 @@ async function deleteGatewaySessionInScope(
             if (mutationCleanupError) {
               throw new SessionDeletionError(mutationCleanupError);
             }
-            // Policy publications omit cold snapshots; deletion compares the complete row.
+            // Policy publications omit cold snapshots; read the complete row for cleanup facts.
             const postCleanupTarget = { entry: (await refreshCurrent()).entry, target };
             const postCleanupEntry = postCleanupTarget.entry;
             const deletedWorktreeId = normalizeOptionalString(postCleanupEntry?.worktree?.id);
@@ -492,10 +492,10 @@ async function deleteGatewaySessionInScope(
               },
               deleteDeliveryArtifacts: true,
               deleteTranscriptWithoutArchive: incognito,
-              expectedEntry: memory ? undefined : postCleanupEntry,
-              expectedLifecycleRevision,
+              // Compare the incarnation, not the full row: this delete's own Stop can still
+              // save the stopped reply's partial and usage after the refresh above.
+              expectedLifecycleRevision: initialDeleteEntry?.lifecycleRevision,
               expectedSessionId: initialDeleteEntry?.sessionId ?? null,
-              expectedUpdatedAt: memory ? undefined : postCleanupEntry?.updatedAt,
               storePath,
               target: { canonicalKey: target.canonicalKey, storeKeys: target.storeKeys },
             };

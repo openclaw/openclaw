@@ -82,7 +82,8 @@ export function createWorkboardPage(
     let boardDraft: BoardDraft | null = null;
     let focusTarget: HTMLElement | undefined;
     let heading: HTMLElement | undefined;
-    const automations = new Map<string, BoardAutomationState>();
+    type AutomationRead = { state: BoardAutomationState; needsRefresh: boolean };
+    const automations = new Map<string, AutomationRead>();
     type PagePresentation = {
       workboardProps: WorkboardProps & { onRefresh: () => void };
       selectedBoard: (typeof state.boards)[number] | null | undefined;
@@ -257,16 +258,21 @@ export function createWorkboardPage(
         }
       }
       for (const jobId of activeJobIds) {
-        if (automations.has(jobId)) {
+        const previous = automations.get(jobId);
+        if (previous && !previous.needsRefresh) {
           continue;
         }
-        const pending: BoardAutomationState = { jobId, status: "loading" };
+        const pending: AutomationRead = {
+          state:
+            previous?.state.status === "loaded" ? previous.state : { jobId, status: "loading" },
+          needsRefresh: false,
+        };
         automations.set(jobId, pending);
         void loadBoardAutomation(client, jobId).then((automation) => {
-          if (disposed || automations.get(jobId) !== pending) {
+          if (disposed || pending.needsRefresh || automations.get(jobId) !== pending) {
             return;
           }
-          automations.set(jobId, automation);
+          pending.state = automation;
           publishPresentation();
         });
       }
@@ -305,7 +311,7 @@ export function createWorkboardPage(
         pageError,
         overlayOpen: Boolean(boardDraft),
         presented: context.presented,
-        detailBoardAutomation: detailJobId ? automations.get(detailJobId) : undefined,
+        detailBoardAutomation: detailJobId ? automations.get(detailJobId)?.state : undefined,
         host: workboard,
         client: connected ? client : null,
         connected,
@@ -321,7 +327,9 @@ export function createWorkboardPage(
         showAgentFilter: false,
         onOpenSession: host.sessions.open,
         onRefresh: () => {
-          automations.clear();
+          for (const read of automations.values()) {
+            read.needsRefresh = true;
+          }
           void refreshMetadata();
           sessionResolver.refresh();
           void refreshWorkboard({
@@ -440,7 +448,7 @@ export function createWorkboardPage(
           <Show when={board()?.automationJobId}>
             {(jobId) => (
               <BoardAutomationHeading
-                automation={automations.get(jobId())}
+                automation={automations.get(jobId())?.state}
                 revision={presentation()?.revision}
               />
             )}
@@ -609,15 +617,24 @@ export function createWorkboardPage(
     });
     const unsubscribeCron = host.onEvent("cron", (payload) => {
       if (
-        !disposed &&
-        connected &&
-        context.presented &&
-        isRecord(payload) &&
-        typeof payload.jobId === "string" &&
-        automations.delete(payload.jobId)
+        disposed ||
+        !connected ||
+        !context.presented ||
+        !isRecord(payload) ||
+        typeof payload.jobId !== "string"
       ) {
-        publishPresentation();
+        return;
       }
+      const read = automations.get(payload.jobId);
+      if (!read) {
+        return;
+      }
+      if (payload.action === "removed") {
+        automations.delete(payload.jobId);
+      } else {
+        read.needsRefresh = true;
+      }
+      publishPresentation();
     });
     const stopVisibility = listen(document, "visibilitychange", onVisibilityChange);
     update();

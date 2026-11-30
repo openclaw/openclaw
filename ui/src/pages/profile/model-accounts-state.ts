@@ -45,6 +45,7 @@ export class ModelAccountsState {
   links: UserProfileAuthLink[] = [];
   accounts: UserModelAccount[] = [];
   nextCursor: string | undefined;
+  inventoryLoaded = false;
   inventoryLoading = false;
   inventoryError: string | null = null;
   inventoryReceipt = { result: Promise.resolve<string | null>(null) };
@@ -142,6 +143,7 @@ export class ModelAccountsState {
         client && identityId && profileId ? { client, identityId, profileId, canAdmin } : null;
       this.links = [];
       this.accounts = [];
+      this.inventoryLoaded = false;
       this.nextCursor = undefined;
       this.linkDraft = "";
       this.signIn = null;
@@ -188,6 +190,7 @@ export class ModelAccountsState {
       );
       if (isCurrent()) {
         this.accounts = cursor ? [...this.accounts, ...result.accounts] : result.accounts;
+        this.inventoryLoaded = true;
         this.nextCursor = result.nextCursor;
         this.applyLinks(result.links);
       }

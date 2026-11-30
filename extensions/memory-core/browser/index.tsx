@@ -20,12 +20,11 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
       let current = context.props;
       let active = true;
       let request: object | undefined;
-      let reset = {};
       const [snapshot, setSnapshot] = createSignal(current, { ownedWrite: true });
       const [receipt, setReceipt] = createSignal<
         | {
             result: Promise<DoctorMemoryStatusPayload | null>;
-            probe: boolean;
+            revalidate?: "refresh" | "probe";
             reset: object;
           }
         | undefined
@@ -39,7 +38,7 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
           value.routeIntent,
         ]);
 
-      function load(force = false, probe = false) {
+      function load(revalidate?: "refresh" | "probe") {
         if (!active || context.signal.aborted) {
           return;
         }
@@ -48,18 +47,12 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
           setReceipt(undefined);
           return;
         }
-        if (request && !force) {
-          return;
-        }
         const pending = {};
         request = pending;
-        if (!probe) {
-          reset = {};
-        }
         const result = context
           .request<DoctorMemoryStatusPayload>("doctor.memory.status", {
             agentId: current.agentId,
-            ...(probe ? { probe: true } : {}),
+            ...(revalidate === "probe" ? { probe: true } : {}),
           })
           .then((payload) =>
             active && request === pending && !context.signal.aborted ? payload : null,
@@ -70,7 +63,11 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
             }
             throw error;
           });
-        setReceipt({ result, probe, reset });
+        setReceipt((previous) => ({
+          result,
+          revalidate,
+          reset: revalidate && previous ? previous.reset : pending,
+        }));
         void result.catch(() => undefined);
       }
 
@@ -91,33 +88,36 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
           }
           return latest(receipt)?.result ?? null;
         });
-        // A probe keeps the accepted cards; explicit refreshes show the waking state.
+        // Only a first read, retry or new scope should replace the overview with its fallback.
         const loadingReset = createMemo(() => receipt()?.reset);
-        function Presentation(props: { status: MemoryOverviewStatus; probing?: boolean }) {
+        function Presentation(props: {
+          status: MemoryOverviewStatus;
+          pending?: "refresh" | "probe";
+        }) {
           return (
             <MemoryOverview
               agentId={snapshot().agentId}
               engineSelection={snapshot().engine}
               engineDisabled={snapshot().engine.availability === "disabled"}
               status={props.status}
-              probingEmbeddings={props.probing === true}
+              pending={props.pending}
               onRefresh={() => {
                 if (!active || context.signal.aborted) {
                   return;
                 }
                 if (current.agentId) {
-                  load(true);
+                  load(props.status.kind === "ready" ? "refresh" : undefined);
                 } else {
                   context.refreshAgents();
                 }
               }}
-              onProbeEmbeddings={() => load(true, true)}
+              onProbeEmbeddings={() => load("probe")}
               onNavigate={context.navigate}
             />
           );
         }
         const status = (): MemoryOverviewStatus => {
-          const accepted = latest(receipt)?.probe ? latest(payload) : payload();
+          const accepted = latest(receipt)?.revalidate ? latest(payload) : payload();
           return accepted ? { kind: "ready", payload: accepted } : { kind: "idle" };
         };
         return (
@@ -132,7 +132,7 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
             >
               <Presentation
                 status={status()}
-                probing={latest(receipt)?.probe && isPending(payload)}
+                pending={isPending(payload) ? latest(receipt)?.revalidate : undefined}
               />
             </Errored>
           </Loading>
@@ -150,7 +150,6 @@ export const settingsViews: readonly ControlUiSettingsView[] = [
           current = next;
           setSnapshot(next);
           if (changedScope) {
-            request = undefined;
             load();
           }
         },
