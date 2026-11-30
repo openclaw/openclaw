@@ -132,6 +132,38 @@ it("imports and deduplicates in the supplied config store without polluting runt
   );
 });
 
+it("replays an ID-less catalog import after its retained history window shifts", async () => {
+  await withTempHome(async (home) => {
+    const { scope, config } = catalogStore(home, "shifted-window");
+    await initializeStore(scope);
+    // Oldest turn first in the source; catalog reads return newest first.
+    const sourceHistory = (count: number): SessionCatalogTranscriptItem[] =>
+      Array.from({ length: count }, (_, turn) => ({
+        type: "userMessage" as const,
+        text: `turn ${turn}`,
+        timestamp: new Date(Date.UTC(2026, 0, 1) + turn * 1000).toISOString(),
+      })).toReversed();
+    const importParams = (count: number) => ({
+      agentId: scope.agentId,
+      sessionId: scope.sessionId,
+      sessionKey: scope.sessionKey,
+      catalogId: "fixture-catalog",
+      threadId: "source-thread",
+      config,
+      read: catalogReader(sourceHistory(count)),
+    });
+    // The first import fills the 200-item retained window; one newer source item then
+    // shifts every retained index by one before the replay.
+    await importSessionCatalogHistory(importParams(200));
+    await importSessionCatalogHistory(importParams(201));
+
+    const imported = await readMessages(scope);
+    expect(imported).toHaveLength(201);
+    expect(imported.at(-1)).toMatchObject({ message: { role: "user", content: "turn 200" } });
+    expect(new Set(imported.map((entry) => entry.idempotencyKey)).size).toBe(201);
+  });
+});
+
 it("rechecks authority after awaited content preparation", async () => {
   await withTempHome(async (home) => {
     const { scope, config } = catalogStore(home, "prepared");
