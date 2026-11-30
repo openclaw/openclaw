@@ -748,11 +748,7 @@ export function ChannelsPage() {
     <openclaw-channels-page>
       <SettingsPageHeader
         title={t("tabs.channels")}
-        subtitle={
-          <>
-            <LearnMoreLink url={CHANNELS_DOCS_URL} />
-          </>
-        }
+        subtitle={<LearnMoreLink url={CHANNELS_DOCS_URL} />}
       />
       <SettingsWorkspace>
         <ChannelsView {...presentedProps()} mutationBusy={presentation().busy} />

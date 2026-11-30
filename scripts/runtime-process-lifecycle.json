@@ -7,6 +7,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
+  "computerHost": {
+    "gatewayDesktop": {
+      "owner": "src/gateway/desktop/computer-service.ts",
+      "start": "lazy",
+      "retire": "Retire after one idle minute for discovery or five for an execution. Execution close, provider or desktop replacement, and Gateway shutdown join the helper before releasing any desktop lease.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
+    }
+  },
   "controlUiFile": {
     "assetReads": {
       "owner": "src/gateway/server-control-ui-root.ts",
@@ -81,6 +89,30 @@
       "start": "lazy",
       "retire": "Close the pool after each read, record, or clear operation, including on failure.",
       "memory": { "scope": "worker-heap", "expectedMiB": 96 }
+    }
+  },
+  "nodeWorkspaceGitHistory": {
+    "resultUpload": {
+      "owner": "src/node-host/node-worker-workspace-git.ts",
+      "start": "lazy",
+      "retire": "Start one helper for a version 2 result upload with a Git base. Require successful exit and complete output to use the history. Transfer cancellation or the ten-minute command deadline requests termination.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
+    }
+  },
+  "nodeWorkspaceManifest": {
+    "transferPublication": {
+      "owner": "src/node-host/node-worker-transfer-client.ts",
+      "start": "lazy",
+      "retire": "Publish the downloaded manifest in staging. Require successful exit and the matching acknowledgement before materializing files. Transfer cancellation or the ten-minute command deadline requests termination.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
+    }
+  },
+  "nodeWorkspacePublicationSnapshot": {
+    "repositoryUpload": {
+      "owner": "src/node-host/node-worker-repository-transfers.ts",
+      "start": "lazy",
+      "retire": "Write one snapshot into a temporary publication workspace. Begin upload after successful command exit and release staging when the upload operation ends. Transfer cancellation or the ten-minute command deadline requests termination.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
   "pluginGenerationPreparation": {
@@ -313,6 +345,14 @@
       "start": "eager",
       "retire": "Run once per macOS Gateway process. The worker closes its port after the CA read. Request termination on a failed reply or after ten seconds.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "terminalPty": {
+    "nodeHelper": {
+      "owner": "src/process/terminal-pty-node.ts",
+      "start": "lazy",
+      "retire": "Start one subprocess per terminal routed through the Node helper. Join helper exit, final IPC delivery, and output drain before reporting terminal completion. Broker loss waits for process tree cleanup.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
   "workerNativeLifecycle": {

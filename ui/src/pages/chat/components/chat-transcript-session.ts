@@ -60,7 +60,7 @@ export type TranscriptHeader = {
   height: number;
 };
 
-export type TranscriptSearchProjection = { query: string; empty: boolean } | null;
+type TranscriptSearchProjection = { query: string; empty: boolean } | null;
 
 export type TranscriptProjectionSource = {
   messages: readonly unknown[];
