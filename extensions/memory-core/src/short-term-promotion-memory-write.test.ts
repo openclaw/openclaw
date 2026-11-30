@@ -205,7 +205,7 @@ it("preserves malformed UTF-8 when the parent is read-only", async () => {
 
   await expect(
     commit(memoryPath, `${lossy}- promoted entry\n`, {
-      expectedHash: hashMemoryContent(losssy),
+      expectedHash: hashMemoryContent(lossy),
       expectedContent: lossy,
     }),
   ).rejects.toThrow("not valid UTF-8");
