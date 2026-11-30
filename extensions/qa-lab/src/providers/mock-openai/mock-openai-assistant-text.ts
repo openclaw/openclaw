@@ -13,6 +13,7 @@ import {
   QA_SKILL_WORKSHOP_GIF_PROMPT_RE,
   QA_TOOL_SEARCH_PROMPT_RE,
   QA_TOOL_SEARCH_FAILURE_PROMPT_RE,
+  QA_TOOL_PROGRESS_PROMPT_RE,
 } from "./mock-openai-contracts.js";
 import {
   extractExactReplyDirective,
@@ -24,6 +25,7 @@ import {
 } from "./mock-openai-directives.js";
 import {
   extractLastUserText,
+  extractLatestScenarioFamilyPrompt,
   extractMockSubagentContext,
   splitMockConversationContext,
   extractToolOutput,
@@ -448,6 +450,13 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
   }
   if (finishExactlyDirective) {
     return finishExactlyDirective;
+  }
+  if (
+    prompt ===
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status." &&
+    QA_TOOL_PROGRESS_PROMPT_RE.test(extractLatestScenarioFamilyPrompt(userTexts.slice(0, -1)))
+  ) {
+    return "NO_REPLY";
   }
   if (prompt) {
     return `Protocol note: acknowledged. Continue with the QA scenario plan and report worked, failed, and blocked items.`;

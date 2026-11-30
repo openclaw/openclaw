@@ -369,6 +369,13 @@ openclaw-appearance-background .settings-background-preview .session-background_
   max-height: none;
 }
 
+/* A wrapped subtitle link starts at the inset-free phone header's edge. */
+@media (max-width: 640px) {
+  main.content .content-header--settings:has(.page-subtitle .learn-more-link:focus-visible) {
+    overflow: visible;
+  }
+}
+
 .content-header--settings .page-header-actions {
   flex-wrap: wrap;
   max-width: 100%;
@@ -2424,10 +2431,30 @@ openclaw-settings-save-indicator:empty {
 }
 
 .settings-sidebar__footer .sidebar-footer-build {
+  /* Keep each ASCII advance at the bundled mono face’s 0.6em while its font loads. */
+  letter-spacing: calc(0.6em - 1ch);
   margin-left: auto;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
+}
+
+.sidebar-footer-build__symbol {
+  display: inline-block;
+  min-inline-size: 0.6em;
+  letter-spacing: normal;
+}
+
+/* A local-font copy reserves the width of punctuation, wide glyphs and joined emoji. */
+.sidebar-footer-build__symbol::after {
+  visibility: hidden;
+  content: attr(data-symbol);
+  font-family: ui-monospace, monospace;
+}
+
+.sidebar-footer-build__symbol > span {
+  display: inline-block;
+  inline-size: 0;
 }
 
 /* Schema forms share the workspace stylesheet on every route, including cold Channels
