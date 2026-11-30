@@ -23,7 +23,7 @@ import {
 import type { ControlUiRegistration } from "./control-ui-capability.ts";
 import { observeSolidBridgeProperties } from "./control-ui-properties.ts";
 import { PluginContribution } from "./control-ui-view.solid.tsx";
-import { navigationItemCurrent } from "./navigation-sections.ts";
+import { navigationDestination, navigationItemCurrent } from "./navigation-sections.ts";
 
 type ContributionsProps = {
   kind: "navigation" | "session-header" | "composer" | "composer-toolbar" | "header";
@@ -116,12 +116,15 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
   });
   const navigation = createMemo(() => {
     const registrations = source().read()?.registrations("navigation") ?? [];
-    return registrations.map((entry) => ({
-      entry,
-      href: entry.host.navigation.pageHref(entry.value.page),
+    const destinations = registrations.map((entry) =>
+      Object.assign(navigationDestination(entry), { entry }),
+    );
+    return destinations.map((item) => ({
+      entry: item.entry,
+      href: item.href,
       active: navigationItemCurrent(
-        registrations,
-        entry,
+        destinations,
+        item,
         window.location,
         !props.navigationChildren && props.navigationSection,
       ),

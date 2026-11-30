@@ -36,6 +36,7 @@ import {
   renderSidebarAgentCard,
   renderAppSidebarFooterBar,
   renderAppSidebarPluginTab,
+  sidebarNavigationDestinations,
   type AppSidebarRenderHost,
 } from "./app-sidebar-render.tsx";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
@@ -215,6 +216,17 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
     const stops = [app?.router.subscribe(changed), app?.plugins.subscribe(changed)];
     return () => stops.forEach((stop) => stop?.());
   });
+  const destinations = createMemo(() => {
+    opened();
+    return sidebarNavigationDestinations(host);
+  });
+  const current = (key: string, section: boolean) => {
+    const items = destinations();
+    const item = items.find((candidate) => candidate.key === key);
+    return item
+      ? navigationItemCurrent(items, item, window.location, section)
+      : host.activeRouteId === "plugin" && host.activePluginTabId === key;
+  };
   // "More" marks where you are when the open page lives in its menu and no rail item marks it,
   // read by the rule each item marks itself with.
   const moreHoldsPage = createMemo(() => {
@@ -228,7 +240,6 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
     if (!inMenu) {
       return false;
     }
-    const registrations = host.pluginNavigation();
     return !pins().some((key) => {
       const entry = parseSidebarEntry(key);
       if (entry?.type === "route") {
@@ -237,29 +248,26 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
       if (entry?.type !== "plugin") {
         return false;
       }
-      const item = registrations.find((candidate) => candidate.key === entry.key);
-      return item
-        ? navigationItemCurrent(registrations, item, window.location, true)
-        : route === "plugin" && pluginPage === entry.key;
+      return current(entry.key, true);
     });
   });
   // A section's pin stands for its open children unless the open child is pinned itself:
   // the most specific pin marks where you are.
   const sectionsYielding = createMemo(() => {
     opened();
-    const registrations = host.pluginNavigation();
+    const items = destinations();
     return new Set(
-      registrations
-        .filter(
-          (item) =>
-            item.value.parent &&
-            pins().includes(`plugin:${item.key}`) &&
-            navigationItemCurrent(registrations, item, window.location, false),
-        )
-        .map((item) => `${item.pluginId}/${item.value.parent}`),
+      items.flatMap((item) =>
+        item.parentKey &&
+        pins().includes(`plugin:${item.key}`) &&
+        navigationItemCurrent(items, item, window.location, false)
+          ? [item.parentKey]
+          : [],
+      ),
     );
   });
   const standsForSection = (key: string) => !sectionsYielding().has(key);
+  const pinCurrent = (key: string) => current(key, standsForSection(key));
   return [
     <nav
       ref={elementRef((element: HTMLElement) => attachRailPeek(host, element))}
@@ -379,7 +387,9 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
         onDrop={(event) => host.sessionOrganizer.handleSidebarZoneDrop(event)}
       >
         <For each={sectionPins()}>
-          {(key) => renderRailPin(host, parseSidebarEntry(key)!, zone, standsForSection)}
+          {(key) =>
+            renderRailPin(host, parseSidebarEntry(key)!, zone, standsForSection, pinCurrent)
+          }
         </For>
         <openclaw-tooltip prop:content={t("nav.pages")}>
           <button
@@ -404,7 +414,9 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
           <span class="sidebar-rail__separator" aria-hidden="true" />
         </Show>
         <For each={otherPins()}>
-          {(key) => renderRailPin(host, parseSidebarEntry(key)!, zone, standsForSection)}
+          {(key) =>
+            renderRailPin(host, parseSidebarEntry(key)!, zone, standsForSection, pinCurrent)
+          }
         </For>
       </div>
       <div class="sidebar-rail__bottom">{renderAppSidebarFooterBar(host)}</div>
@@ -440,6 +452,7 @@ function renderRailPin(
   entry: SidebarZoneEntry,
   zone: () => SidebarZone,
   standsForSection: (key: string) => boolean,
+  pinCurrent: (key: string) => boolean,
 ): JSX.Element {
   const serialized = serializeSidebarEntry(entry);
   const session = () => (entry.type === "session" ? zone().sessionRows.get(entry.key) : undefined);
@@ -463,7 +476,8 @@ function renderRailPin(
     entry.type === "plugin"
       ? host.pluginNavigation().find((candidate) => candidate.key === entry.key)
       : undefined;
-  const tab = () => (entry.type === "plugin" ? zone().pluginTabs.get(entry.key) : undefined);
+  const tab = () =>
+    entry.type === "plugin" && !plugin() ? zone().pluginTabs.get(entry.key) : undefined;
   const label = () =>
     entry.type === "route"
       ? titleForRoute(entry.route)
@@ -527,7 +541,9 @@ function renderRailPin(
                 </Show>
               }
             >
-              {(item) => renderAppSidebarPluginTab(host, item, triggerRef)}
+              {(item) =>
+                renderAppSidebarPluginTab(host, item, () => pinCurrent(entry.key), triggerRef)
+              }
             </Show>
           ) : undefined
         }

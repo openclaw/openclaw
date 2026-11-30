@@ -155,6 +155,13 @@ export const sidebarSnapshotSchema = json.object({
       id: text,
       label: text,
       icon: optionalText,
+      href: json.optional(
+        json.refine(text, (href) => {
+          const url = URL.parse(href, "https://sidebar.invalid");
+          return url !== null && !href.startsWith("//") && href === url.pathname + url.search;
+        }),
+      ),
+      parentKey: optionalText,
       placement: optionalText,
       path: optionalText,
       slug: optionalText,
@@ -214,6 +221,10 @@ export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | nul
     !model.ownerScopedPinKeys &&
     model.entries.some((entry) => entry.startsWith("session:"))
   ) {
+    return null;
+  }
+  // Old navigation rows with a shared page id cannot identify the link they opened.
+  if (model?.plugins.some((tab) => !tab.href && tab.key !== `${tab.pluginId}/${tab.id}`)) {
     return null;
   }
   return model;

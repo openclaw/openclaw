@@ -62,6 +62,79 @@ function agentValue(picker: Locator) {
 }
 
 suite.define(() => {
+  it("preserves pinned board destinations while showing the cached sidebar", async () => {
+    await withPage(async (page) => {
+      const sessionKey = "agent:main:board-review";
+      const scenario = {
+        sessions: [{ key: sessionKey, label: "Board review", kind: "direct", updatedAt: 1 }],
+        sessionKey,
+        authMode: "token" as const,
+        presenceUsers: [{ id: "board-reviewer", self: true }],
+      };
+      await installWorkboard(page, scenario);
+      const url = suite.server.baseUrl + "plugin?plugin=workboard&id=workboard#token=test-token";
+      await page.goto(url);
+      for (const key of ["workboard", "board-default", "board-ops"]) {
+        const entry = page.locator(".sidebar-plugin-section .sidebar-pages__entry").filter({
+          has: page.locator(`[data-sidebar-entry="plugin:workboard/${key}"]`),
+        });
+        await entry.hover();
+        await button(entry, "Pin").click();
+      }
+      const selector = '.sidebar-rail [data-sidebar-entry^="plugin:workboard/"] a';
+      const links = (tab: Page) =>
+        tab.locator(selector).evaluateAll((items) =>
+          items.map((item) => ({
+            href: item.getAttribute("href"),
+            current: item.getAttribute("aria-current"),
+          })),
+        );
+      const live = await links(page);
+      expect(live).toEqual(
+        ["/workboard", "/workboard/default", "/workboard/ops"].map((href) => ({
+          href,
+          current: null,
+        })),
+      );
+      await page.locator('.sidebar-rail [data-navigation-view="sessions"]').click();
+      await page.waitForURL((location) => /^\/(?:chat|new)(?:\/|$)/u.test(location.pathname));
+      await page
+        .locator('aside.sidebar[data-snapshot-state="live"][data-snapshot-saved="true"]')
+        .waitFor();
+      await page.waitForFunction(() =>
+        Object.keys(localStorage).some((key) => key.startsWith("openclaw.control.bootRecord.v1:")),
+      );
+      const next = await page.context().newPage();
+      const gateway = await installWorkboard(next, { ...scenario, heldMethods: ["connect"] });
+      await next.goto(url);
+      await gateway.waitForRequest("connect");
+      await next
+        .locator(
+          'aside.sidebar[data-snapshot-state="cached"] .sidebar-rail [data-sidebar-entry="plugin:workboard/board-ops"] a',
+        )
+        .waitFor();
+      expect(await links(next)).toEqual(live);
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        await next.screenshot({
+          path: suite.artifactDir + "/cached-boards.png",
+          clip: { x: 0, y: 0, width: 580, height: 500 },
+          animations: "disabled",
+        });
+      }
+      await next
+        .locator('.sidebar-rail [data-sidebar-entry="plugin:workboard/board-ops"] a')
+        .click();
+      await next.waitForURL((location) => location.pathname === "/workboard/ops");
+      await expect
+        .poll(async () =>
+          (await links(next)).filter((item) => item.current === "page").map((item) => item.href),
+        )
+        .toEqual(["/workboard/ops"]);
+      await gateway.resolveDeferred("connect");
+      await next.locator(".workboard-page-title", { hasText: "Operations" }).waitFor();
+    });
+  }, 120_000);
+
   it("follows a stale pinned board link", async () => {
     await withPage(async (page) => {
       const gateway = await installWorkboard(page);

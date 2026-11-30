@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show } from "solid-js";
-import type { GatewayControlUiPluginTab } from "../api/gateway.ts";
 import {
   parseSidebarEntry,
   serializeSidebarEntry,
@@ -13,10 +12,16 @@ import { t } from "../lib/reactive/i18n.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
 import {
   isNavigationSectionChild,
+  navigationItemCurrent,
   navigationSectionChildren,
   navigationSectionForPage,
 } from "../plugins/navigation-sections.ts";
-import { renderAppSidebarPluginTab, type AppSidebarRenderHost } from "./app-sidebar-render.tsx";
+import {
+  renderAppSidebarPluginTab,
+  sidebarNavigationDestinations,
+  type AppSidebarRenderHost,
+} from "./app-sidebar-render.tsx";
+import type { SidebarPluginTab } from "./sidebar-snapshot-model.ts";
 import { Icon } from "./solid/icon.tsx";
 
 function PinToggle(props: { host: AppSidebarRenderHost; entry: string }) {
@@ -165,7 +170,7 @@ export function SidebarPluginSection(props: { host: AppSidebarRenderHost }): JSX
 function renderAppSidebarPageEntry(
   host: AppSidebarRenderHost,
   entry: SidebarZoneEntry,
-  pluginTabs: () => ReadonlyMap<string, GatewayControlUiPluginTab>,
+  pluginTabs: () => ReadonlyMap<string, SidebarPluginTab>,
   // The pages menu lists a section's parent alone, so the parent stands for its children too.
   section: boolean,
 ): JSX.Element {
@@ -173,7 +178,10 @@ function renderAppSidebarPageEntry(
     return undefined;
   }
   const serialized = serializeSidebarEntry(entry);
-  const pluginTab = () => (entry.type === "plugin" ? pluginTabs().get(entry.key) : undefined);
+  const pluginTab = () =>
+    entry.type === "plugin" && !host.pluginNavigation().some((item) => item.key === entry.key)
+      ? pluginTabs().get(entry.key)
+      : undefined;
   const content =
     entry.type === "route" ? (
       host.sidebarMenus.renderRoute(entry.route, host)
@@ -190,7 +198,13 @@ function renderAppSidebarPageEntry(
           />
         }
       >
-        {(tab) => renderAppSidebarPluginTab(host, tab)}
+        {(tab) =>
+          renderAppSidebarPluginTab(host, tab, () => {
+            const items = sidebarNavigationDestinations(host);
+            const item = items.find((candidate) => candidate.key === entry.key);
+            return Boolean(item && navigationItemCurrent(items, item, window.location, section));
+          })
+        }
       </Show>
     ) : undefined;
   const draggable = () =>

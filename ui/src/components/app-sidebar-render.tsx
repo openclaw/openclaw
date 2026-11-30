@@ -1,7 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onSettled, Show } from "solid-js";
-import type { GatewayControlUiPluginTab } from "../api/gateway.ts";
-import { isRouteId, pluginTabLocation, pluginTabKey } from "../app-route-paths.ts";
+import { isRouteId, pluginTabLocation, pluginTabKey, routeIdFromPath } from "../app-route-paths.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import type { NativeGateway, NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
@@ -18,12 +17,17 @@ import { projectGateway } from "../lib/reactive/application.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { HoverMarquee } from "../lib/solid/hover-marquee.tsx";
+import {
+  navigationDestination,
+  type NavigationDestination,
+} from "../plugins/navigation-sections.ts";
 import { renderSidebarNavLink as SidebarNavLink } from "./app-sidebar-nav-menus.tsx";
 import type { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
 import { iconData, type IconName } from "./icon-data.ts";
 import { HOME_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import { SidebarAttention } from "./sidebar-attention.tsx";
 import { formatSidebarBuildSubtitle } from "./sidebar-build-chip-format.ts";
+import type { SidebarPluginTab } from "./sidebar-snapshot-model.ts";
 import { GatewayIdentityPlaceholder } from "./solid/gateway-connection-view.tsx";
 import { GatewayStatus, gatewayStatusLabel } from "./solid/gateway-status.tsx";
 import { Icon } from "./solid/icon.tsx";
@@ -583,9 +587,24 @@ export function renderAppSidebarFooterBar(host: AppSidebarRenderHost): SolidJSX.
   );
 }
 
+export function sidebarNavigationDestinations(host: AppSidebarRenderHost): NavigationDestination[] {
+  const live: NavigationDestination[] = host.pluginNavigation().map(navigationDestination);
+  const saved = host.sidebarSnapshot ?? host.sidebarPluginSnapshot;
+  if (!saved) {
+    return live;
+  }
+  const registered = new Set(live.map((item) => item.key));
+  return live.concat(
+    saved.plugins.flatMap(({ key, href, parentKey }) =>
+      href && !registered.has(key) ? [{ key, href, parentKey }] : [],
+    ),
+  );
+}
+
 export function renderAppSidebarPluginTab(
   host: AppSidebarRenderHost,
-  tab: () => GatewayControlUiPluginTab,
+  tab: () => SidebarPluginTab,
+  navigationCurrent: () => boolean,
   triggerRef?: (element: HTMLAnchorElement) => void,
 ): SolidJSX.Element {
   const routeId = createMemo(() => {
@@ -593,7 +612,14 @@ export function renderAppSidebarPluginTab(
     const route = placement?.startsWith("route:") ? placement.slice("route:".length) : "";
     return isRouteId(route) ? route : null;
   });
-  const location = createMemo(() => pluginTabLocation(tab(), host.basePath));
+  const location = createMemo(() => {
+    const href = tab().href;
+    if (!href) {
+      return pluginTabLocation(tab(), host.basePath);
+    }
+    const { pathname, search, hash } = new URL(href, window.location.href);
+    return { pathname, search, hash };
+  });
   const iconName = createMemo(() => {
     const icon = tab().icon;
     return icon && Object.hasOwn(iconData, icon)
@@ -601,7 +627,9 @@ export function renderAppSidebarPluginTab(
       : "plug";
   });
   const active = () =>
-    host.activeRouteId === "plugin" && host.activePluginTabId === pluginTabKey(tab());
+    tab().href
+      ? navigationCurrent()
+      : host.activeRouteId === "plugin" && host.activePluginTabId === pluginTabKey(tab());
   const link = (
     <SidebarNavLink
       ref={triggerRef}
@@ -609,7 +637,13 @@ export function renderAppSidebarPluginTab(
       icon={<Icon name={iconName()} filled={active()} />}
       label={tab().label}
       active={active()}
-      onNavigate={() => host.onNavigate?.("plugin", location())}
+      onNavigate={() => {
+        const target = location();
+        host.onNavigate?.(
+          (tab().href && routeIdFromPath(target.pathname, host.basePath)) || "plugin",
+          target,
+        );
+      }}
     />
   );
   return (

@@ -54,7 +54,11 @@ import {
 } from "./app-sidebar-session-types.ts";
 import { resolveCloudWorkerStopAction } from "./cloud-worker-stop.ts";
 import type { SidebarSessionRowProjection } from "./sidebar-projection-cache.ts";
-import { restoreSnapshotSession, type SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
+import {
+  restoreSnapshotSession,
+  type SidebarPluginTab,
+  type SidebarSnapshotModel,
+} from "./sidebar-snapshot-model.ts";
 
 type SessionRow = SessionsListResult["sessions"][number];
 
@@ -372,7 +376,7 @@ export function buildReconciledSidebarZone(input: {
 }) {
   const navigation = input.pluginNavigation;
   const occupiedPlacements = new Set(SIDEBAR_NAV_ROUTES.map((route) => `route:${route}`));
-  const pluginTabs = new Map(
+  const pluginTabs = new Map<string, SidebarPluginTab>(
     sidebarPluginTabs(input.pluginTabs)
       .filter(
         (tab) =>
