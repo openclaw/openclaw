@@ -25,6 +25,16 @@ describe("resolveCronRunErrorReason", () => {
   it("preserves provider error classification for other cron failures", () => {
     expect(resolveCronRunErrorReason("internal_error from provider", "anthropic")).toBe("timeout");
   });
+
+  it("classifies a Codex usage-limit message as rate_limit instead of leaving it unresolved", () => {
+    // Regression for #206434: a cron run that failed with this exact Codex usage-limit text
+    // settled on errorReason "unknown" because the run-level failure path never resolved a
+    // reason from the error before classifying it. This message is already proven to classify
+    // as rate_limit (see failover-classification.legacy-billing-a.cases.ts case 21).
+    const codexUsageLimitMessage =
+      '429 {"type":"error","error":{"type":"rate_limit_error","message":"You\\u0027ve hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), try again after 11:34 AM."}}';
+    expect(resolveCronRunErrorReason(codexUsageLimitMessage, "openai")).toBe("rate_limit");
+  });
 });
 
 it.each([

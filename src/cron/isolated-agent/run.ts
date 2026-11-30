@@ -58,6 +58,7 @@ import { createCronRunDiagnosticsFromError, mergeCronRunDiagnostics } from "../r
 import {
   resolveCronAgentErrorClassification,
   resolveCronAgentTerminalOutcome,
+  resolveCronRunErrorReason,
 } from "../run-error-reason.js";
 import {
   normalizeCronRunErrorText,
@@ -529,8 +530,15 @@ async function runCronIsolatedAgentTurnInTrace(
               if (finalized.status === "error") {
                 outcome = "error";
                 outcomeError = finalized.error;
-                finalized.errorClassification =
-                  resolveCronAgentErrorClassification(terminalOutcome);
+                // Classify from the run's own error text so a recognizable provider failure
+                // (e.g. a Codex usage-limit message) does not settle as "unknown" (#206434).
+                finalized.errorClassification = resolveCronAgentErrorClassification(
+                  terminalOutcome,
+                  resolveCronRunErrorReason(
+                    finalized.error,
+                    prepared.context.liveSelection.provider,
+                  ),
+                );
                 finalized.interruptedByRestart =
                   resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason ===
                   "restart";

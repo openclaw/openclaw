@@ -2,6 +2,7 @@ import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { resolveProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import type { CommandQueueTaskDeadline } from "../../../process/command-queue.types.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
+import { FailoverError } from "../../failover-error.js";
 import { resolvePreparedModelThinkingCompat } from "../../model-catalog-lookup.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import { resolveProviderEndpoint } from "../../provider-attribution.js";
@@ -352,7 +353,7 @@ export async function prepareEmbeddedRunTransport(input: {
     log,
   });
   try {
-    const admitAuthProfile = createEmbeddedAuthProfileAdmission({
+    const { admit: admitAuthProfile, unavailableReason } = createEmbeddedAuthProfileAdmission({
       authStore: attemptAuthProfileStore,
       profileCandidates,
       lockedProfileId,
@@ -423,9 +424,13 @@ export async function prepareEmbeddedRunTransport(input: {
         !admitAuthProfile(initialAttempt?.kind === "profile" ? initialAttempt.profileId : undefined)
       ) {
         if (!(await advancePluginHarnessAuthAttempt())) {
-          throw new Error(
-            `Prepared auth profiles are temporarily unavailable for ${provider}/${modelId}.`,
-          );
+          const message = `Prepared auth profiles are temporarily unavailable for ${provider}/${modelId}.`;
+          // The cooldown probe above already knows why every prepared profile is
+          // unavailable; attach it so the cron notice can name the cause instead of
+          // settling on "unknown" (#206434).
+          throw unavailableReason
+            ? new FailoverError(message, { reason: unavailableReason, provider, model: modelId })
+            : new Error(message);
         }
       } else {
         preparedProfileAttempted = initialAttempt?.kind === "profile";

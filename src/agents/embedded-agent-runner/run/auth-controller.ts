@@ -64,10 +64,10 @@ export function createEmbeddedAuthProfileAdmission(
     provider: string;
     log: Pick<LogLike, "warn">;
   },
-): (candidate: string | undefined) => boolean {
+): { admit: (candidate: string | undefined) => boolean; unavailableReason: FailoverReason | null } {
   const policy = resolveEmbeddedAuthCooldownProbePolicy(params);
   let probed = false;
-  return (candidate) => {
+  const admit = (candidate: string | undefined) => {
     if (
       !candidate ||
       !isProfileInCooldown(params.authStore, candidate, undefined, params.modelId)
@@ -83,6 +83,7 @@ export function createEmbeddedAuthProfileAdmission(
     );
     return true;
   };
+  return { admit, unavailableReason: policy.unavailableReason };
 }
 
 /**
@@ -654,7 +655,7 @@ export function createEmbeddedRunAuthController(params: EmbeddedRunAuthControlle
 
   const initializeAuthProfile = async () => {
     try {
-      const admitCandidate = createEmbeddedAuthProfileAdmission(params);
+      const { admit: admitCandidate } = createEmbeddedAuthProfileAdmission(params);
       while (state.profileIndex < params.profileCandidates.length) {
         if (!admitCandidate(params.profileCandidates[state.profileIndex])) {
           state.profileIndex += 1;
