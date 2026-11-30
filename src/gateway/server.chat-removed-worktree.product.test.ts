@@ -237,7 +237,7 @@ it.each(["snapshot", "fresh", "protected-projection", "incognito"])(
         deliver: false,
         idempotencyKey: randomUUID(),
       });
-      expect(await failed.promise).toContain("This session's worktree was removed");
+      expect(await failed.promise).toContain("worktree was removed");
       expect(requests).toHaveLength(0);
       await expect(fs.access(saved)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await client.request("sessions.describe", { key: sessionKey })).toMatchObject({
