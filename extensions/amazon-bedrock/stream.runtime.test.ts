@@ -614,7 +614,12 @@ describe("Bedrock thinking request composition", () => {
       testCase.expectedEffort === undefined
         ? undefined
         : {
-            thinking: { type: "adaptive", display: "summarized" },
+            thinking: {
+              type: "adaptive",
+              display: "summarized",
+              block_binding: { prefix_mismatch_behavior: "drop_block" },
+            },
+            anthropic_beta: ["thinking-binding-controls-2026-08-01"],
             output_config: { effort: testCase.expectedEffort },
           },
     );
@@ -661,7 +666,12 @@ describe("Bedrock thinking request composition", () => {
         reasoning !== "high"
           ? undefined
           : {
-              thinking: { type: "adaptive", display: "summarized" },
+              thinking: {
+                type: "adaptive",
+                display: "summarized",
+                block_binding: { prefix_mismatch_behavior: "drop_block" },
+              },
+              anthropic_beta: ["thinking-binding-controls-2026-08-01"],
               output_config: { effort: "high" },
             },
       );
@@ -679,7 +689,12 @@ describe("Bedrock thinking request composition", () => {
     );
 
     expect(input.additionalModelRequestFields).toEqual({
-      thinking: { type: "adaptive", display: "summarized" },
+      thinking: {
+        type: "adaptive",
+        display: "summarized",
+        block_binding: { prefix_mismatch_behavior: "drop_block" },
+      },
+      anthropic_beta: ["thinking-binding-controls-2026-08-01"],
       output_config: { effort: "xhigh" },
     });
   });
@@ -727,7 +742,12 @@ describe("Bedrock Fable contract", () => {
       ],
       toolConfig: { toolChoice: { auto: {} } },
       additionalModelRequestFields: {
-        thinking: { type: "adaptive", display: "summarized" },
+        thinking: {
+          type: "adaptive",
+          display: "summarized",
+          block_binding: { prefix_mismatch_behavior: "drop_block" },
+        },
+        anthropic_beta: ["thinking-binding-controls-2026-08-01"],
         output_config: { effort: "high" },
       },
       additionalModelResponseFieldPaths: ["/stop_details"],
@@ -917,7 +937,12 @@ describe("Bedrock canonical Claude aliases", () => {
         modelId: "production-claude",
         inferenceConfig: {},
         additionalModelRequestFields: {
-          thinking: { type: "adaptive", display: "summarized" },
+          thinking: {
+            type: "adaptive",
+            display: "summarized",
+            block_binding: { prefix_mismatch_behavior: "drop_block" },
+          },
+          anthropic_beta: ["thinking-binding-controls-2026-08-01"],
           output_config: { effort: expectedEffort },
         },
       });

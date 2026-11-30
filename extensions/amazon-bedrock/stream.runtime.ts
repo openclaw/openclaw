@@ -1217,12 +1217,16 @@ function buildAdditionalModelRequestFields(
   if (isAnthropicClaudeModel(model)) {
     // GovCloud Bedrock currently rejects the Claude thinking.display field.
     // Omit it there until the GovCloud Converse schema catches up.
-    const display = isGovCloudBedrockTarget(model, options)
-      ? undefined
-      : (options.thinkingDisplay ?? "summarized");
+    const govCloud = isGovCloudBedrockTarget(model, options);
+    const display = govCloud ? undefined : (options.thinkingDisplay ?? "summarized");
     if (supportsAdaptiveThinking(model)) {
       return {
-        thinking: { type: "adaptive", ...(display !== undefined ? { display } : {}) },
+        thinking: {
+          type: "adaptive",
+          ...(display !== undefined ? { display } : {}),
+          ...(!govCloud ? { block_binding: { prefix_mismatch_behavior: "drop_block" } } : {}),
+        },
+        ...(!govCloud ? { anthropic_beta: ["thinking-binding-controls-2026-08-01"] } : {}),
         output_config: { effort: mapThinkingLevelToEffort(model, reasoning) },
       };
     }
