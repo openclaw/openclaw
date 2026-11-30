@@ -545,8 +545,30 @@ it("retains unresolved saved agents through catalog refresh and submission", asy
   flush();
   expect(view.getByRole("dialog").textContent).toContain("Couldn’t load available agents");
   expect(view.getByRole("checkbox", { name: /unlisted/ })).toHaveProperty("checked", true);
-  setAvailable(catalog);
+  const readId = vi.fn(() => "research");
+  setAvailable({
+    ...catalog,
+    agentsList: {
+      ...catalog.agentsList,
+      agents: [
+        {
+          get id() {
+            return readId();
+          },
+          name: "Research",
+        },
+      ],
+    },
+  });
   flush();
+  expect(readId).toHaveBeenCalled();
+  readId.mockClear();
+  const search = view.getByRole("searchbox") as HTMLInputElement;
+  search.value = "research";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  expect(view.queryByRole("checkbox", { name: /unlisted/ })).toBeNull();
+  expect(readId).not.toHaveBeenCalled();
   view.getByRole("checkbox", { name: "Research research" }).click();
   flush();
   view.getByRole("button", { name: "Save" }).click();
