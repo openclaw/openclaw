@@ -1,4 +1,5 @@
 import { VERSION } from "../version.js";
+import { settleWithCleanup } from "./error-graph-internal.js";
 import type { SchemaVersions } from "./update-candidate-check-early-release.js";
 
 /**
@@ -112,19 +113,35 @@ async function openHeldRun(plan: RecoveryPlan) {
     import("../update/store.js"),
   ]);
   const runId = await openRun(plan);
-  const lock = await store.acquireUpdateLock({
-    runId,
-    deadlineMs: LOCK_DEADLINE_MS,
-  });
+  let lock: Awaited<ReturnType<typeof store.acquireUpdateLock>> | undefined;
   try {
+    lock = await store.acquireUpdateLock({ runId, deadlineMs: LOCK_DEADLINE_MS });
     if (lock.acquired && lock.reclaimedRunId) {
       // An interrupted runner's run; the Gateway would otherwise settle it at its next start.
       await finishUpdateRunAsync(lock.reclaimedRunId, { status: "failed", reason: "interrupted" });
     }
     return { runId, lock };
   } catch (error) {
-    if (lock.acquired) {
-      await lock.release();
+    // The row exists before custody is acquired. Settle it before releasing custody,
+    // and retain the initiating failure even if recording or release also fails.
+    try {
+      await settleWithCleanup(
+        finishUpdateRunAsync(runId, { status: "failed", reason: "early-release-recovery-error" }),
+        async () => {
+          if (lock?.acquired) {
+            await lock.release();
+          }
+        },
+        "Recovery outcome and lock release both failed",
+      );
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        `Recovery startup failed (${String(error)})`,
+        {
+          cause: cleanupError,
+        },
+      );
     }
     throw error;
   }

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { captureAdaptiveModelRanking } from "../../scripts/lib/ci-adaptive-model.mts";
+import { planAdaptiveSelection } from "../../scripts/lib/ci-adaptive-selection.mjs";
 import { collectTestObservations } from "../../scripts/lib/ci-test-observations.mjs";
 
 const context = {
@@ -106,4 +107,85 @@ it("keeps unknown dependency features unknown and rejects malformed model data",
       [null, ["model-unavailable-or-invalid"]],
     ]);
   }
+});
+
+it.each([
+  "skipped",
+  "missing-file",
+  "interrupted",
+  "unhandled",
+  "missing-terminal",
+  "count-mismatch",
+])("uses native per-file completeness with %s evidence", (state) => {
+  const record = (kind: string, data: unknown) => `[vitest:${kind}] ${JSON.stringify(data)}`;
+  const log = [
+    record("inventory", {
+      ...current.invocations[0],
+      version: 1,
+      invocation: "history",
+      files,
+    }),
+    ...files.flatMap((file, index) =>
+      state === "missing-file" && index === 1
+        ? []
+        : [
+            record("module", {
+              ...file,
+              observationFile: file.file,
+              invocation: "history",
+              state: index === 0 ? "passed" : "skipped",
+              cases: {
+                passed: Number(index === 0),
+                failed: 0,
+                skipped: Number(index === 1),
+                pending: 0,
+              },
+            }),
+          ],
+    ),
+  ];
+  if (state !== "missing-terminal") {
+    log.push(
+      record("run", {
+        invocation: "history",
+        reason: state === "interrupted" ? "interrupted" : "passed",
+        unhandledErrors: Number(state === "unhandled"),
+        files: state === "count-mismatch" ? 1 : 2,
+      }),
+    );
+  }
+  const baseline = collectTestObservations(log.join("\n"), context, {
+    version: 1,
+    projects: Object.fromEntries(
+      files.map((file, index) => [
+        file.project,
+        {
+          modules: [`src/${index === 0 ? "first" : "second"}.ts`],
+          files: { [file.file]: [0] },
+        },
+      ]),
+    ),
+  });
+  const hasCompleteFile = state === "skipped" || state === "missing-file";
+  const plan = planAdaptiveSelection(baseline, {
+    version: 1,
+    context,
+    baselineRevision: context.revision,
+    baselineTree: context.tree,
+    files,
+    changedFiles: ["src/second.ts"],
+    audit: false,
+  });
+  expect(plan.scheduledFiles).toEqual(files);
+  expect(plan.candidateFiles.map(({ file, project, pool }) => ({ file, project, pool }))).toEqual(
+    hasCompleteFile ? [files[1]] : files,
+  );
+  const ranking = captureAdaptiveModelRanking({
+    current,
+    baseline,
+    changedFiles: ["src/second.ts"],
+    prior: {},
+    modelBytes: model({ feature: 3, threshold: 0.5, left: { score: 0 }, right: { score: 1 } }),
+  });
+  expect(ranking.rows.map((row) => row.score)).toEqual(hasCompleteFile ? [0, null] : [null, null]);
 });

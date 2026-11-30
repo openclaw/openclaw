@@ -501,7 +501,7 @@ struct OpenClawToggleIndicator: View {
         // The native switch's footprint (63x28 on iOS 26), so a Settings row with this indicator
         // is as tall as one with a system Toggle.
         Capsule()
-            .fill(self.isOn ? OpenClawBrand.ok : Color.secondary.opacity(0.35))
+            .fill(self.isOn ? OpenClawBrand.switchOn : Color.secondary.opacity(0.35))
             .frame(width: 63, height: 28)
             .overlay(alignment: self.isOn ? .trailing : .leading) {
                 Circle()
