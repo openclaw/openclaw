@@ -239,8 +239,13 @@ extension OpenClawChatViewModel {
         guard let transcriptCache else { return }
         if sessions.isEmpty, !hasAppliedLiveSessions {
             let rosterRead = self.sidebarData?.beginRead()
+            let loadCachedSessions = self.loadCachedSessions
             Task { [weak self] in
-                let cached = await transcriptCache.loadSessions(agentID: session.deliveryAgentID)
+                let cached: [OpenClawChatSessionEntry] = if let loadCachedSessions {
+                    await loadCachedSessions(session.deliveryAgentID)
+                } else {
+                    await transcriptCache.loadSessions(agentID: session.deliveryAgentID)
+                }
                 guard let self, !cached.isEmpty else { return }
                 // A live sessions response (even an empty one) is authoritative;
                 // a slow cache read must never repaint over it.

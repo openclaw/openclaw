@@ -345,7 +345,11 @@ describe("anonymous published session reader", () => {
     await withPublicTestState(async () => {
       await seed([
         { role: "system", content: "Private system prelude" },
-        { role: "user", content: "Private runtime input", provenance: { kind: "internal" } },
+        {
+          role: "user",
+          content: "Private runtime input".repeat(512 * 1024),
+          provenance: { kind: "internal" },
+        },
         { role: "assistant", content: "Ready to help" },
         "Opening public request",
         ...Array.from({ length: 205 }, (_, index) => `Later request ${index}`),
