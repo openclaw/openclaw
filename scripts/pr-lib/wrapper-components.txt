@@ -2865,6 +2865,7 @@ src/gateway/server-constants.ts
 src/gateway/session-display-projection.ts
 src/gateway/session-row-transcript-preview.ts
 src/gateway/session-transcript-entry-message.ts
+src/gateway/session-transcript-record-parser.ts
 src/gateway/session-transcript-source-pages.ts
 src/gateway/worker-environments/transcript-commit-policy.ts
 src/gateway/worker-environments/worker-ledger-validation.ts
