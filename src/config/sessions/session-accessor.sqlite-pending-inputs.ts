@@ -17,6 +17,7 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { hasSessionPendingInputsSchema } from "../../state/openclaw-agent-pending-inputs-schema.js";
+import { pointCollectedInputReceiptsAtEntry } from "./session-accessor.sqlite-pending-input-receipts.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { MAX_SESSION_ACTOR_COMPLETIONS } from "./session-actor-hydration.types.js";
 import { runWithSessionActorStorage } from "./session-actor-storage-binding.js";
@@ -587,6 +588,14 @@ export function resolveSessionPendingInputAppend(
           ) {
             throw new Error("Pending input relocation requires a transcript write transaction");
           }
+          if (owner.sources) {
+            pointCollectedInputReceiptsAtEntry(
+              database.db,
+              owner.sources.map((source) => source.inputId),
+              transcriptInputId,
+              destinationInputId,
+            );
+          }
         }
       : undefined;
   if (owner.sources) {
@@ -624,7 +633,9 @@ export function resolveSessionPendingInputAppend(
       }
       return accepted;
     });
-    const alreadyPromoted = sources.every((source) => source.consumed_event_id === owner.inputId);
+    const alreadyPromoted = sources.every(
+      (source) => source.consumed_event_id === transcriptInputId,
+    );
     if (!alreadyPromoted) {
       if (sources.some((source) => source.consumed_event_id != null || source.state !== "queued")) {
         throw new SessionPendingInputCustodyError(
@@ -680,20 +691,7 @@ export function consumeSessionPendingInput(
       inputIds.has(candidate.inputId),
   );
   if (pending.sourceInputIds) {
-    const updated = executeSqliteQuerySync(
-      database.db,
-      getSessionKysely(database.db)
-        .updateTable("session_pending_inputs")
-        .set({ consumed_event_id: pending.inputId, origin_source_json: null })
-        .where("input_id", "in", [...pending.sourceInputIds])
-        .where("state", "=", "queued")
-        .where("consumed_event_id", "is", null),
-    );
-    if (updated.numAffectedRows !== BigInt(pending.sourceInputIds.length)) {
-      throw new SessionPendingInputCustodyError(
-        "Collected input custody changed during transcript promotion",
-      );
-    }
+    pointCollectedInputReceiptsAtEntry(database.db, pending.sourceInputIds, null, pending.inputId);
   } else {
     const deleted = executeSqliteQuerySync(
       database.db,
