@@ -20,6 +20,11 @@ private struct WatchChatPreview {
     var statusText: String?
 }
 
+private struct ChatSessionPreview {
+    let gatewayID: String?
+    let entry: OpenClawChatSessionEntry
+}
+
 private struct ExecApprovalGatewayEventPayload: Decodable {
     var id: String
 }
@@ -508,6 +513,7 @@ final class NodeAppModel {
     private var gatewaySessionScope: String?
     var gatewayAccentColorHex: String?
     private var focusedChatSessionKey: String?
+    private var chatSessionPreview: ChatSessionPreview?
     var selectedAgentId: String?
     /// The app's one toast. Views post through the environment; model code posts here.
     let toasts = OpenClawToastPresenter(assistiveTechnologyRunning: {
@@ -3361,9 +3367,24 @@ extension NodeAppModel {
         Self.trimmedOrNil(self.focusedChatSessionKey) ?? self.mainSessionKey
     }
 
-    func openChat(sessionKey: String?) {
+    /// `preview` is the list row that was tapped. The chat header shows its title until the
+    /// opened chat loads its own copy of the row, instead of a placeholder.
+    func openChat(sessionKey: String?, preview: OpenClawChatSessionEntry? = nil) {
+        self.chatSessionPreview = preview.map {
+            ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
+        }
         self.focusChatSession(sessionKey)
         self.openChatRequestID &+= 1
+    }
+
+    /// The tapped row for this chat, when it came from the same Gateway.
+    func chatSessionPreview(for sessionKey: String) -> OpenClawChatSessionEntry? {
+        guard let preview = self.chatSessionPreview,
+              preview.gatewayID == self.chatTranscriptCacheGatewayID ||
+              GatewayStableIdentifier.matches(preview.gatewayID, self.chatTranscriptCacheGatewayID),
+              preview.entry.key.caseInsensitiveCompare(sessionKey) == .orderedSame
+        else { return nil }
+        return preview.entry
     }
 
     func consumeOpenChatRequest(_ requestID: Int) -> Bool {
