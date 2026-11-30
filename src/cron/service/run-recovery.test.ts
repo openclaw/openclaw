@@ -165,6 +165,23 @@ async function record(
 }
 
 describe("worker-owned startup recovery", () => {
+  it("keeps the scheduled retry when an early manual one-shot run is interrupted", async () => {
+    const retryAtMs = now + 30_000;
+    const entry = job("pending-retry", {
+      schedule: { kind: "at", at: new Date(now - 1_000).toISOString() },
+      state: { lastRunAtMs: now - 1_000, lastRunStatus: "error", nextRunAtMs: retryAtMs },
+    });
+    const store = await recoveryStore([entry]);
+    const manual = await activateManual(store, entry);
+    await store.recover();
+
+    expect(store.receiptStatus(manual.receiptId)).toMatchObject({ status: "interrupted" });
+    expect((await loadCronStore(store.storePath)).jobs[0]).toMatchObject({
+      enabled: true,
+      state: { lastDeliveryStatus: "unknown", nextRunAtMs: retryAtMs },
+    });
+  });
+
   it("can re-enable a transferred one-shot after startup recovery", async () => {
     const entry = job("completed", {
       ownerProfileId: "creator",

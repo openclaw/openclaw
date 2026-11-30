@@ -1,10 +1,21 @@
+import type { ConnectParams } from "@openclaw/gateway-client/browser";
 import {
   normalizeGatewayClientId,
   normalizeGatewayClientMode,
 } from "@openclaw/gateway-protocol/client-info";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../i18n/index.ts";
-import type { NativeGatewayAuthorization } from "./native-gateway-auth.ts";
+
+export type NativeGatewayAuthorization = {
+  client: ConnectParams["client"];
+  scopes: string[];
+  auth:
+    | { deviceToken: string; token?: never; password?: never }
+    | { token: string; deviceToken?: never; password?: never }
+    | { password: string; token?: never; deviceToken?: never }
+    | { deviceToken?: never; token?: never; password?: never };
+  device: NonNullable<ConnectParams["device"]>;
+};
 
 export type ChallengeMessage = { id: string; nonce: string; signedAt: number };
 

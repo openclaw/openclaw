@@ -1,25 +1,16 @@
 import {
   DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS,
   gatewayCredentialScope,
-  type ConnectParams,
 } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../i18n/index.ts";
 import { formatConnectionError, formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { generateUUID } from "../lib/uuid.ts";
-import type { ChallengeMessage } from "./native-gateway-authorization.runtime.ts";
-
-export type NativeGatewayAuthorization = {
-  client: ConnectParams["client"];
-  scopes: string[];
-  auth:
-    | { deviceToken: string; token?: never; password?: never }
-    | { token: string; deviceToken?: never; password?: never }
-    | { password: string; token?: never; deviceToken?: never }
-    | { deviceToken?: never; token?: never; password?: never };
-  device: NonNullable<ConnectParams["device"]>;
-};
+import type {
+  ChallengeMessage,
+  NativeGatewayAuthorization,
+} from "./native-gateway-authorization.runtime.ts";
 
 export type NativeGatewayConnectAuth = (challenge: {
   gatewayUrl: string;
