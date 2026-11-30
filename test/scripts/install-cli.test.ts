@@ -1019,6 +1019,7 @@ esac
           "lib/node_modules/openclaw",
         );
     let serviceEntry = join(pkg, "dist/index.js");
+    let entrypoint = serviceEntry;
     if (resident) {
       const stateDir = layout === "resident-custom" ? "separate-state" : "prefix";
       const state = join(home, stateDir, "git-install");
@@ -1032,6 +1033,7 @@ esac
       mkdirSync(pkg, { recursive: true });
       symlinkSync(pkg, slot);
       serviceEntry = join(state, "openclaw-launcher.mjs");
+      entrypoint = join(slot, "dist/index.js");
       const previous =
         layout === "resident-to-resident"
           ? join(state, "releases/previous/openclaw")
@@ -1050,9 +1052,16 @@ esac
           layout:
             layout === "unknown"
               ? undefined
-              : { packageRootReal: pkg, entrypointSourceCheckout: gitCheckout },
+              : { entrypoint, packageRootReal: pkg, entrypointSourceCheckout: gitCheckout },
           command: {
-            programArguments: [runner, "--max-old-space-size=2048", serviceEntry, "gateway"],
+            programArguments: [
+              runner,
+              "--max-old-space-size=2048",
+              serviceEntry,
+              "--profile",
+              "dev",
+              "gateway",
+            ],
           },
         },
       }),

@@ -1275,8 +1275,9 @@ if (service?.loaded !== true) {
   }
   function ownsConvertedPackage() {
     const args = service.command?.programArguments ?? [];
-    const launcher = args[args.indexOf("gateway") - 1];
-    if (!root || !launcher || !path.isAbsolute(launcher) || path.basename(launcher) !== "openclaw-launcher.mjs") return false;
+    const launcher = args.find(arg => path.isAbsolute(arg) && path.basename(arg) === "openclaw-launcher.mjs" &&
+      service.layout?.entrypoint === path.join(path.dirname(arg), "openclaw", "dist", "index.js"));
+    if (!root || !launcher) return false;
     const dir = fs.realpathSync(path.dirname(launcher));
     if (!/^releases\/[^./][^/]*\/openclaw$/.test(path.relative(dir, root)) || fs.realpathSync(path.join(dir, "openclaw")) !== root) return false;
     // The first conversion switches from the serving private package to its release.
