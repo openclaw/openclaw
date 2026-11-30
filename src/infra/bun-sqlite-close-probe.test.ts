@@ -48,7 +48,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function start(stuck = false) {
+async function start(stuck: boolean) {
   const join = createDeferredCore<number>();
   if (stuck) {
     state.join = join.promise;
