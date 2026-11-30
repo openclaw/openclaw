@@ -172,7 +172,6 @@ import {
   extractUserTurnTexts,
   extractInstructionsText,
   extractAllRequestTexts,
-  classifyMockOpenAiRequest,
   buildWhatsAppPendingHistoryReply,
   buildWhatsAppBroadcastReply,
   buildWhatsAppGroupDispatchReply,
@@ -180,6 +179,7 @@ import {
   countImageInputs,
   parseToolOutputJson,
 } from "./mock-openai-input.js";
+import { classifyMockOpenAiRequest } from "./mock-openai-request-kind.js";
 import { createMockOpenAiRequestLog } from "./mock-openai-request-log.js";
 import { writeMockOpenAiResponsesHttp } from "./mock-openai-responses-http.js";
 import { attachQaMockResponsesWebSocketServer } from "./mock-openai-responses-websocket.js";
@@ -1990,22 +1990,22 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
             : shouldFail
               ? buildAssistantEvents("")
               : buildAssistantEvents("ANTHROPIC-THINKING-ERROR-RECOVERED-OK");
-      } else if (uxStream) {
-        events = uxStream.events;
       } else {
-        events = await buildResponsesPayload(body, scenarioState, {
-          subagentTurn,
-          waitForTerminalRequesterSettled: terminalRequesterSettleGate.waitUntilSettled,
-          requestKind,
-          compactionSummaryFaultMode,
-        });
+        events =
+          (requestKind === "fixture-completion-check"
+            ? buildAssistantEvents("NO_REPLY")
+            : uxStream?.events) ??
+          (await buildResponsesPayload(body, scenarioState, {
+            subagentTurn,
+            waitForTerminalRequesterSettled: terminalRequesterSettleGate.waitUntilSettled,
+            requestKind,
+            compactionSummaryFaultMode,
+          }));
       }
     } finally {
       inflightRequests.delete(inflightRequestId);
     }
-    if (request.route === "anthropic-messages") {
-      events = adaptAnthropicToolCallIds(events);
-    }
+    events = request.route === "anthropic-messages" ? adaptAnthropicToolCallIds(events) : events;
     const plannedTool = extractScenarioPlannedTool(events);
     const terminalRequesterCase =
       subagentTurn?.kind === "kickoff" ? subagentTurn.caseName : undefined;

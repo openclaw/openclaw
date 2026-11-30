@@ -12,7 +12,7 @@ scenario:
     - Once the full commentary appears, every subsequent progress revision retains it.
     - Default progress permits only bounded Exec work status, never detailed tool rows or command markers.
     - The detailed case includes an exec row on the same progress message as commentary.
-    - Each case crosses the mock provider boundary twice with one correlated exec result and delivers its final marker exactly once.
+    - Each case runs one correlated exec, consumes one silent completion check, and delivers its final marker exactly once.
   docsRefs:
     - docs/channels/telegram.md
     - docs/concepts/streaming.md
@@ -115,8 +115,8 @@ flow:
                 value:
                   expr: "await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursor}`)"
               - assert:
-                  expr: requests.length === 2 && requests.every((request) => request.outcome === "success")
-                  message: each turn must cross the provider boundary exactly twice without a retry or error
+                  expr: requests.length === 3 && requests.every((request) => request.outcome === "success") && requests[2].requestKind === "fixture-completion-check" && !requests[2].plannedToolName
+                  message: each turn must have two task requests and one completion check without another tool or error
               - assert:
                   expr: requests[0].plannedToolName === "exec" && requests[0].plannedToolArgs?.command === execCommand && requests[0].plannedToolCallId && requests[1].toolOutputCallId === requests[0].plannedToolCallId && !requests[1].plannedToolName && !requests[1].toolOutputStructuredError
                   message: the provider must request the fixture exec once and consume its matching successful result
@@ -160,5 +160,5 @@ flow:
                         message: omitted toolProgress must show only one bounded Exec status row, never tool details or command markers, in every observed message and edit
               - set: proofs
                 value:
-                  expr: "proofs.concat([{ case: fixture.name, toolProgress: fixture.toolProgress === true ? true : 'omitted', providerRequests: requests.length, correlatedExecResult: true, finalMarkerCount: finalEvents.length, observedEvents: turnEvents.map((event) => ({ kind: event.kind, message: event.message.id === finalEvents[0].message.id ? 'final' : 'progress', text: event.message.text })), toolRowEvents: toolEvents.length, noProgressAfterFinal: true }])"
+                  expr: "proofs.concat([{ case: fixture.name, toolProgress: fixture.toolProgress === true ? true : 'omitted', providerRequests: requests.length, completionCheck: true, correlatedExecResult: true, finalMarkerCount: finalEvents.length, observedEvents: turnEvents.map((event) => ({ kind: event.kind, message: event.message.id === finalEvents[0].message.id ? 'final' : 'progress', text: event.message.text })), toolRowEvents: toolEvents.length, noProgressAfterFinal: true }])"
       detailsExpr: "JSON.stringify({ verdict: 'PASS', scenario: scenario.id, transport: 'Telegram Test Server TDLib userbot', deletionObservation: 'unsupported by serve driver', cases: proofs })"

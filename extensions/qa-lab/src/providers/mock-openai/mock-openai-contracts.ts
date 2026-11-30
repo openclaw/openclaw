@@ -14,6 +14,7 @@ export type MockOpenAiRequestKind =
   | "agent-initial"
   | "compaction-summary"
   | "tool-continuation"
+  | "fixture-completion-check"
   | "activity-summary";
 export type MockCompactionSummaryFaultMode =
   | "none"
@@ -248,6 +249,7 @@ export const QA_STRANDED_FINAL_RETRY_PROMPT_RE = /you did not call message\(acti
 const QA_STRANDED_FINAL_RETRY_FAILURE_MARKER = "QA-STRANDED-RETRY-FAIL-RAW";
 export const QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE =
   /telegram current session_status qa check/i;
+export const QA_TELEGRAM_PREPARED_DELIVERY_RE = /Telegram prepared delivery QA: (\{[^\n]+\})/u;
 export const QA_TELEGRAM_STREAM_SINGLE_MARKER = "QA-TELEGRAM-STREAM-SINGLE-OK";
 export const QA_TELEGRAM_LONG_FINAL_THREE_CHUNK_PROMPT_RE =
   /telegram long final three chunk qa check/i;

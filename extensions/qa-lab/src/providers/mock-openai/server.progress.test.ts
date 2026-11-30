@@ -42,6 +42,8 @@ const ERROR_PROMPT =
 const RUNNING_OUTPUT =
   "Command still running (session lucky-slug, pid 3128). Use process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) for follow-up.";
 const EXIT_ZERO = "\n\nProcess exited with code 0.";
+const COMPLETION_CHECK =
+  "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.";
 
 function expectStage(payload: unknown, phase: string, text: string) {
   expect(outputItems(payload)).toMatchObject([{ type: "message", phase, content: [{ text }] }]);
@@ -203,12 +205,52 @@ it("selects commentary, exec, and final delivery for the actual Telegram scenari
   expect(poll.arguments).toBe(
     JSON.stringify({ action: "poll", sessionId: "lucky-slug", timeout: 30_000 }),
   );
-  const final = await request([
+  const completedTurn = [
     ...running,
     poll,
     makeToolOutputWithCallId(String(poll.call_id), `SLACK-QA-OUTPUT-00000000${EXIT_ZERO}`),
-  ]);
+  ];
+  const final = await request(completedTurn);
   expectStage(final, "final_answer", "SLACK-QA-COMMENTARY-DONE-00000000");
+  const check = await request([
+    ...completedTurn,
+    ...outputItems(final),
+    ...userInputs(COMPLETION_CHECK),
+  ]);
+  expectResponseText(check, "NO_REPLY");
+});
+
+it.each([
+  {
+    prompt:
+      "Telegram current session_status QA check. Call session_status with sessionKey current.",
+    tool: "dispatch_action",
+    args: { id: "session_status", args: { sessionKey: "current" } },
+    output: "🧵 Session: agent:qa:telegram:group:-123 • updated just now",
+    final: "QA-TELEGRAM-CURRENT-SESSION-OK agent:qa:telegram:group:-123",
+  },
+  {
+    prompt: 'Telegram prepared delivery QA: {"text":"Prepared answer.","previewText":"Prepared"}',
+    tool: "read",
+    args: { path: "QA_KICKOFF_TASK.md" },
+    output: "QA mission",
+    final: "Prepared answer.",
+  },
+])("keeps the completed Telegram $tool answer through the completion check", async (fixture) => {
+  const server = await startMockServer();
+  const completedTool = userInputs(
+    fixture.prompt,
+    functionCall(fixture.tool, fixture.args, "fixture-call"),
+    makeToolOutputWithCallId("fixture-call", fixture.output),
+  );
+  const final = await respond(server, completedTool);
+  expectResponseText(final, fixture.final);
+  const check = await respond(server, [
+    ...completedTool,
+    ...outputItems(final),
+    ...userInputs(COMPLETION_CHECK),
+  ]);
+  expectResponseText(check, "NO_REPLY");
 });
 
 async function completeProgress(prompt: string, result: ProgressResult) {

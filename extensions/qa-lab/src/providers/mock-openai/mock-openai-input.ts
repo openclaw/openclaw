@@ -3,7 +3,6 @@ import { countImageInputs } from "../shared/image-inputs.js";
 import { isInternalRuntimeContextCarrierText } from "../shared/runtime-context.js";
 import {
   type ResponsesInputItem,
-  type MockOpenAiRequestKind,
   QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
   QA_SUBAGENT_TERMINAL_MATRIX_PROMPT_RE,
   QA_SUBAGENT_TERMINAL_MATRIX_WORKER_RE,
@@ -548,27 +547,6 @@ function extractAllInputTexts(input: ResponsesInputItem[]) {
     ])
     .filter(Boolean)
     .join("\n");
-}
-
-export function classifyMockOpenAiRequest(
-  input: ResponsesInputItem[],
-  body: Record<string, unknown>,
-): MockOpenAiRequestKind {
-  const instructionText = extractAllRequestTexts(
-    input.filter((item) => item.role === "developer" || item.role === "system"),
-    body,
-  );
-  if (instructionText.startsWith("Write an Activity recap for someone scanning their tasks:")) {
-    return "activity-summary";
-  }
-  if (
-    /context summarization assistant[\s\S]*structured summary[\s\S]*do not continue/i.test(
-      instructionText,
-    )
-  ) {
-    return "compaction-summary";
-  }
-  return hasToolOutput(input) ? "tool-continuation" : "agent-initial";
 }
 
 export function extractInstructionsText(body: Record<string, unknown>) {

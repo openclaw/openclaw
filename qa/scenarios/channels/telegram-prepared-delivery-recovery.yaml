@@ -278,8 +278,8 @@ flow:
                 value:
                   expr: "await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursor}`)"
               - assert:
-                  expr: 'requests.length === (caseName === "media" ? 2 : 1) && requests.every((request) => request.outcome === "success") && (caseName === "media" ? requests[0].plannedToolName === "read" && requests[0].plannedToolArgs?.path === "QA_KICKOFF_TASK.md" && requests[0].plannedToolCallId && requests[1].toolOutputCallId === requests[0].plannedToolCallId && !requests[1].toolOutputStructuredError && !requests[1].plannedToolName : !requests[0].plannedToolName)'
-                  message: the media case must cross two successful provider requests with one correlated read; other cases must answer once without tools
+                  expr: 'requests.length === (caseName === "media" ? 3 : 1) && requests.every((request) => request.outcome === "success") && (caseName === "media" ? requests[0].plannedToolName === "read" && requests[0].plannedToolArgs?.path === "QA_KICKOFF_TASK.md" && requests[0].plannedToolCallId && requests[1].toolOutputCallId === requests[0].plannedToolCallId && !requests[1].toolOutputStructuredError && !requests[1].plannedToolName && requests[2].requestKind === "fixture-completion-check" && !requests[2].plannedToolName : !requests[0].plannedToolName)'
+                  message: the media case must have one correlated read and one completion check without a second tool; other cases must answer once without tools
               - set: proofs
                 value:
                   expr: "proofs.concat([{ case: caseName, providerRequests: requests.length, hookRewrites: caseName === 'stream' ? 0 : rewrites.length, cancelledFullBlocks: caseName === 'media' ? 1 : 0, correctlyTargeted: true, nativeMessages: received.map(({ text, contentType }) => ({ text, contentType })), codeBlocks: observedCode, sameMessageEdited: caseName === 'stream', previewDeletion: 'not claimed' }])"
