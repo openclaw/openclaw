@@ -5,7 +5,7 @@ import {
   unwrapToolCallForDisplay,
   unwrapToolResultTextForDisplay,
 } from "../../../../../src/agents/tool-display-call.js";
-import { resolveWebSearchDetail } from "../../../../../src/agents/tool-display-common.js";
+import { resolveWebSearchDetail } from "../../../../../src/agents/tool-display-web-search.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automations-tool-name.js";
 import { truncateUtf16WithEllipsis } from "../../../../../src/shared/text-truncate.js";
 import { registerChatToolOperationsEnglish } from "../../../i18n/locales/en-chat-tool-operations.ts";

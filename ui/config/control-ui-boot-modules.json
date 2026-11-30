@@ -1328,6 +1328,7 @@
   "src/agents/mcp-connect-action.ts",
   "src/agents/tool-display-call.ts",
   "src/agents/tool-display-name.ts",
+  "src/agents/tool-display-web-search.ts",
   "src/auto-reply/reply/abort-trigger-text.ts",
   "src/chat/automation-job-result.ts",
   "src/chat/canvas-render.ts",
