@@ -34,7 +34,6 @@ import {
   QA_COMPACTION_EMPTY_OUTPUT_ONCE_MARKER_RE,
   QA_COMPACTION_REASONING_ONLY_OUTPUT_ONCE_MARKER_RE,
   hasCompactionOutputRecoveryMarker,
-  resolveCompactionRecoverySummary,
 } from "./mock-openai-compaction-summaries.js";
 import {
   type StreamEvent,
@@ -135,6 +134,7 @@ import {
   resolveHeartbeatPromptReply,
 } from "./mock-openai-directives.js";
 import {
+  buildCompactionSummaryEvents,
   buildRemoteCompactionV2Events,
   buildReleaseAuditJson,
   buildReleaseHandoffMarkdown,
@@ -399,16 +399,14 @@ async function buildResponsesPayload(
     hasCompactionRetryDurableContext ||
     allInputText.includes(QA_COMPACTION_RETRY_BULKY_MARKER);
   if (options.requestKind === "compaction-summary") {
-    if (options.compactionSummaryFaultMode === "empty-output-once") {
-      return buildAssistantEvents("");
-    }
-    if (options.compactionSummaryFaultMode === "reasoning-only-output-once") {
-      return buildReasoningOnlyEvents(
-        "Compaction summary reasoning completed without final summary text.",
-        "reasoning_compaction_summary_fault",
-      );
-    }
-    return buildAssistantEvents(resolveCompactionRecoverySummary(allInputText));
+    return buildCompactionSummaryEvents(allInputText, options.compactionSummaryFaultMode);
+  }
+  // A completion check follows the scripted answer. Don't dispatch its scenario from history again.
+  if (
+    prompt ===
+    "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status."
+  ) {
+    return buildAssistantEvents("NO_REPLY");
   }
   if (
     QA_COMPACTION_RETRY_PROMPT_RE.test(allInputText) ||
