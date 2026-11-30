@@ -235,22 +235,34 @@ node --import tsx "$ROOT_DIR/scripts/e2e/lib/npm-telegram-live/prepare-package.m
 cleanup() {
   local rc=$?
   trap - EXIT
-  # The harness has stopped; return its private output to the host uploader
-  # without widening modes or following links outside this run's directory.
+  # Return the two mounts written by appuser to the host without following links.
   if ! docker_e2e_docker_with_timeout 30s run --rm --network none --user 0:0 \
-    -v "$OUTPUT_DIR_HOST:/output" "$IMAGE_NAME" \
-    find -P /output -exec chown -h "$(id -u):$(id -g)" '{}' +; then
-    echo "Could not return Telegram artifacts to the host user." >&2
+    -v "$OUTPUT_DIR_HOST:/output" -v "$npm_prefix_host:/npm-global" "$IMAGE_NAME" \
+    find -P /output /npm-global -exec chown -h "$(id -u):$(id -g)" '{}' +; then
+    echo "Could not return Telegram artifacts and npm prefix to the host user." >&2
     if [ "$rc" -eq 0 ]; then
       rc=1
     fi
   fi
-  printf 'schema=1\nexit_code=%s\nlive_output=job_log\n' "$rc" > "$OUTPUT_DIR_HOST/run-metadata.txt"
-  rm -rf "$npm_prefix_host"
-  rm -rf "$harness_root"
+  if ! rm -rf -- "$npm_prefix_host" "$harness_root" 2>/dev/null; then
+    echo "Could not fully remove Telegram npm prefix or harness scratch directory." >&2
+    if [ "$rc" -eq 0 ]; then
+      rc=1
+    fi
+  fi
+  if ! printf 'schema=1\nexit_code=%s\nlive_output=job_log\n' "$rc" > "$OUTPUT_DIR_HOST/run-metadata.txt"; then
+    echo "Could not write Telegram run metadata." >&2
+    if [ "$rc" -eq 0 ]; then
+      rc=1
+    fi
+  fi
   exit "$rc"
 }
 trap cleanup EXIT
+
+# A bind mount keeps the host owner even when the suite runs as appuser.
+docker_e2e_docker_with_timeout 30s run --rm --network none --user 0:0 \
+  -v "$OUTPUT_DIR_HOST:/output" "$IMAGE_NAME" chown -h appuser:appuser /output
 
 docker_env=(
   -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0

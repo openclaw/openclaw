@@ -559,9 +559,15 @@ if (args[0] === 'run' && args.includes('-i') && process.env.CHECK_WRITABLE_PREFI
   const mode = fs.statSync(mount.slice(0, -':/npm-global'.length)).mode & 0o007;
   if (mode !== 0o007) throw new Error('npm prefix is inaccessible to the container user: ' + mode);
 }
+if (process.env.CHECK_OUTPUT_HANDOFF === '1' && args.includes('--cidfile')) {
+  const previous = fs.readFileSync(process.env.DOCKER_CALLS, 'utf8').trim().split('\\n').map(line => JSON.parse(line));
+  if (!previous.some(call => call.slice(-4).join(' ') === 'chown -h appuser:appuser /output')) {
+    throw new Error('artifact output is inaccessible to the container user');
+  }
+}
 fs.appendFileSync(process.env.DOCKER_CALLS, JSON.stringify(args) + '\\n');
 if (args.includes('--cidfile')) process.exit(Number(process.env.SUITE_EXIT_CODE || 0));
-if (args.includes('/output')) process.exit(Number(process.env.ARTIFACT_EXIT_CODE || 0));
+if (args.includes('find') && args.includes('/output')) process.exit(Number(process.env.ARTIFACT_EXIT_CODE || 0));
 `,
   );
   const result = run({
@@ -582,7 +588,7 @@ if (args.includes('/output')) process.exit(Number(process.env.ARTIFACT_EXIT_CODE
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line) as string[])
-        .filter((args) => args[0] === "run")
+        .filter((args) => args[0] === "run" && !args.includes("appuser:appuser"))
     : [];
   return { root, candidate, result, runs };
 }
@@ -590,6 +596,14 @@ if (args.includes('/output')) process.exit(Number(process.env.ARTIFACT_EXIT_CODE
 it("makes the disposable npm prefix writable to the container user", () => {
   const { result } = captureDocker({ CHECK_WRITABLE_PREFIX: "1" });
   expect(result.status, result.stderr).toBe(0);
+});
+
+it("hands the output to the suite user before execution and returns both mounts at cleanup", () => {
+  const { result, root, runs } = captureDocker({ CHECK_OUTPUT_HANDOFF: "1" });
+  expect(result.status, result.stderr).toBe(0);
+  const cleanup = runs.at(-1)!;
+  expect(cleanup).toContain(`${path.join(root, "output")}:/output`);
+  expect(cleanup.some((arg) => arg.endsWith(":/npm-global"))).toBe(true);
 });
 
 it.each([false, true])("isolates install and runtime credentials (upgrade=%s)", (upgrade) => {
@@ -639,7 +653,9 @@ it.each([0, 7])("reports artifact handoff failure without masking suite exit %s"
   });
   const expectedExit = suiteExit || 1;
   expect(result.status, result.stderr).toBe(expectedExit);
-  expect(result.stderr).toContain("Could not return Telegram artifacts to the host user.");
+  expect(result.stderr).toContain(
+    "Could not return Telegram artifacts and npm prefix to the host user.",
+  );
   expect(readFileSync(path.join(root, "output/run-metadata.txt"), "utf8")).toContain(
     `exit_code=${expectedExit}\n`,
   );
