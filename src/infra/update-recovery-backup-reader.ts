@@ -564,7 +564,7 @@ export async function readUpdateRecoveryBaselineIdentity(params: {
   return result;
 }
 
-type UpdateRecoveryBackupRead =
+export type UpdateRecoveryBackupRead =
   | {
       kind: "sealed";
       ref: UpdateRecoveryBackupRef;

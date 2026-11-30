@@ -2,7 +2,7 @@ import { createMemo, onSettled } from "solid-js";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { selectApplicationSession } from "../../app/agent-selection.ts";
-import type { ApplicationContext } from "../../app/context.ts";
+import type { ApplicationContext, ApplicationNavigationOptions } from "../../app/context.ts";
 import { createSessionDetails } from "../../components/session-details.ts";
 import {
   captureSessionMutationScope,
@@ -19,10 +19,8 @@ import { filterSessionRows } from "../../lib/sessions/navigation.ts";
 import type { SessionPatch } from "../../lib/sessions/patch.ts";
 import {
   resolveSessionPreferredFaceForKey,
-  resolveSessionNavigationAgentId,
   sessionNavigationTarget,
 } from "../../lib/sessions/route-navigation.ts";
-import { resolveUiConfiguredMainKey } from "../../lib/sessions/session-key.ts";
 import { SESSIONS_PAGE_DEFAULT_LIMIT } from "../../lib/sessions/session-requests.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";
 import {
@@ -30,6 +28,7 @@ import {
   sessionAgentIds,
   sessionAgentIdentityById,
   sessionPathAgentId,
+  sessionTableNavigation,
 } from "./agent-scope.ts";
 import { createSessionsArchive } from "./archive-actions.ts";
 import { createSessionGroups } from "./custom-groups.ts";
@@ -254,9 +253,14 @@ export function createSessionsPage(
     agentId: sessionAgentId,
   });
 
+  const categoryCatalog = projectOwner(
+    application.sessions,
+    (source) => source.state.groups,
+    Object.is,
+  );
   const groups = createSessionGroups({
     state,
-    customGroups: () => application.sessions.state.groups ?? [],
+    customGroups: categoryCatalog.read,
     captureScope: captureRequestScope,
     isCurrent: isRequestScopeCurrent,
     accessError: (scope) =>
@@ -554,19 +558,14 @@ export function createSessionsPage(
       onRetryDetails: details.retry,
       refreshDisabled: application.gateway.snapshot.phase !== "connected",
       basePath: application.basePath,
-      agentId: resolveSessionNavigationAgentId(application),
-      allAgentsScope: application.agentSelection.state.scopeId === null,
-      mainKey: resolveUiConfiguredMainKey({
-        agentsList: application.agents.state.agentsList,
-        hello: application.gateway.snapshot.hello,
-      }),
+      ...sessionTableNavigation(application),
       transcriptSearchAvailable: application.gateway.snapshot.phase === "connected",
       agentIdentityById: agentIdentityById(),
       personGroupingAvailable,
       // Keep the stored Person preference while the owner roster is unavailable.
       groupBy:
         personGroupingAvailable || state.groupBy !== "person" ? state.groupBy : ("none" as const),
-      knownCategories: groups.known(),
+      categoryCatalog: categoryCatalog.read(),
       selectedKeys: new Set(selectedSessions.keys()),
       labelDisabledReason: (row: GatewaySessionRow) =>
         mutationDisabledReason({
@@ -662,6 +661,8 @@ export function createSessionsPage(
         state.selectedSessions = new Map();
       },
       onDeleteSelected: () => actions.deleteSelected(),
+      onNavigateToMessage: (options: ApplicationNavigationOptions) =>
+        application.navigate("chat", options),
       onNavigateToChat: (sessionKey: string) => {
         const face = resolveSessionPreferredFaceForKey(application, sessionKey);
         const target = sessionNavigationTarget({
@@ -728,7 +729,6 @@ export function createSessionsPage(
       pluginActionLifetime.abort();
       clearSearchTimer();
       inputDialog.abort();
-      menu.dispose();
       gatewayLifecycle.dispose();
     };
   });

@@ -112,6 +112,7 @@ export const ChatPendingInputsPageSchema = closedObject({
     { maxItems: 20 },
   ),
   total: Type.Integer({ minimum: 0 }),
+  hasQueuedInput: Type.Optional(Type.Boolean()),
   queuedCount: Type.Optional(Type.Integer({ minimum: 0 })),
   nextBefore: Type.Optional(Type.Integer({ minimum: 1 })),
 });
@@ -264,6 +265,17 @@ export const ChatPredictParamsSchema = closedObject({
 /** Transient composer text only; null means there is no suggestion. */
 export const ChatPredictResultSchema = closedObject({
   text: Type.Union([Type.String({ maxLength: 500 }), Type.Null()]),
+});
+
+/** Read, copy, or remove only the authenticated author’s revoked, unconsumed inputs. */
+export const ChatPendingInputsOwnParamsSchema = closedObject({
+  sessionKey: NonEmptyString,
+  inputId: Type.Optional(NonEmptyString),
+  agentId: Type.Optional(NonEmptyString),
+  before: Type.Optional(Type.Integer({ minimum: 1 })),
+  inputIds: Type.Optional(
+    Type.Array(NonEmptyString, { minItems: 1, maxItems: 100, uniqueItems: true }),
+  ),
 });
 
 /** Dismiss displayed pending inputs that ended interrupted or cancelled. */

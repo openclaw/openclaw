@@ -20,6 +20,7 @@ import {
   type SidebarSessionCatalog,
 } from "./app-sidebar-session-catalogs.ts";
 import {
+  sidebarPinnedSessionRows,
   sidebarSessionPagination,
   isListedInPinnedSection,
   type SidebarPinZone,
@@ -53,6 +54,7 @@ type SidebarProjectionInput = {
   sections?: SidebarSessionSection<SidebarRecentSession>[];
   /** Personal pins render in the Pinned section above these sections, never twice. */
   pinnedKeys?: ReadonlySet<string>;
+  pinTime?: number;
   grouping: SidebarSessionsGrouping;
   knownGroups: string[] | undefined;
   selfOwnerId?: string | null;
@@ -104,6 +106,8 @@ type SidebarPresentationHost = Pick<
   | "expandedAgentId"
 > & {
   readonly sessionData: SessionDataOwner;
+  readonly collapsedSessionSections: ReadonlySet<string>;
+  readonly gatewayPinTime?: number;
   readonly sessionOwnershipVisibility: { filters: boolean; avatars: boolean };
   readonly sidebarMenus: { agentMenuPosition: { x: number; top: number } | null };
   readonly rosterSessionSource: {
@@ -199,6 +203,11 @@ export class SidebarSessionProjection {
     const presentation = [
       host.navigationView,
       railRows.map(({ children: _children, ...row }) => row),
+      // A collapsed Pinned header still publishes its count when no selected row changes.
+      sessionsVisible &&
+        host.collapsedSessionSections.has("pinned") &&
+        sidebarPinnedSessionRows(zone, context?.sessions.archiveVisibility, host.gatewayPinTime)
+          .length,
       host.connected,
       this.#helloPresentation.readRevision(
         () => [context?.gateway.snapshot.hello, context?.gateway.snapshot.pluginCapabilities],
@@ -545,8 +554,15 @@ export class SidebarSessionProjection {
       this.#observeSubtitle(session, input.subtitle);
       pending.push(...session.children);
     }
+    const pinnedKeys = input.pinnedKeys ?? new Set<string>();
+    // A filtered pin can briefly have no children while its Gateway membership arrives.
+    const pinsSettled =
+      input.listLoaded &&
+      !input.referencedRows?.some((row) => row.loadingChildren && pinnedKeys.has(row.key));
     for (const key of staleKeys) {
-      this.children.delete(key);
+      if (input.ownerFilter !== "involvingMe" || !pinnedKeys.size || pinsSettled) {
+        this.children.delete(key);
+      }
       this.#heldSubtitles.delete(key);
     }
 
@@ -556,12 +572,13 @@ export class SidebarSessionProjection {
       (input.emptyGroupsMode === "always" ||
         (input.emptyGroupsMode === "filtering" &&
           (input.ownerFilter !== null || input.statusFilter !== "all")));
-    const pinnedKeys = input.pinnedKeys ?? new Set<string>();
     const sections =
       input.sections ??
       groupSidebarSessionRows(
         pinnedKeys.size > 0
-          ? input.rows.filter((row) => !isListedInPinnedSection(row, pinnedKeys))
+          ? input.rows.filter(
+              (row) => !isListedInPinnedSection(row, pinnedKeys, input.pinTime ?? Date.now()),
+            )
           : input.rows,
         {
           grouping,

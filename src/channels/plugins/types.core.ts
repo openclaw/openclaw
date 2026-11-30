@@ -76,7 +76,9 @@ export type ChannelMessageToolSchemaContribution = {
   /**
    * Actions whose validation depends on this schema fragment. Cross-channel
    * discovery can hide only these actions when the fragment is current-channel
-   * scoped. Omit to keep the legacy conservative behavior.
+   * scoped. A non-empty list also omits the fragment when none of these actions
+   * is advertised in the final tool schema. Omit to keep the legacy
+   * conservative behavior.
    */
   actions?: readonly ChannelMessageActionName[] | null;
   visibility?: "current-channel" | "all-configured";
@@ -472,6 +474,19 @@ export type ChannelMessagingAdapter = {
       refs: readonly ConversationRef[],
     ) => Promise<() => readonly SessionBindingInspection[]>,
   ) => Promise<readonly NonNullable<ChannelMessagingAdapter["resolveConversationRouteOwner"]>[]>;
+  /** Capture explicit conversation ownership for a run and the sessions it spawns. */
+  captureBoundConversationPermissions?: (params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    agentId: string;
+    hasActivePluginClaimOwner: (pluginId: string) => boolean;
+  }) => Promise<Record<string, boolean>>;
+  /** Pin the native outbound destination in the action params and return its keys, most specific first. */
+  prepareOutboundConversationPermissionKeys?: (params: {
+    to: string;
+    params: Record<string, unknown>;
+    toolContext?: ChannelThreadingToolContext;
+  }) => readonly string[];
   /** DM targets rebuilt from session keys require an explicit `user:` kind prefix. */
   directTargetStyle?: "user-prefixed";
   /** Equality rule for ids carried by prefixed outbound targets. */

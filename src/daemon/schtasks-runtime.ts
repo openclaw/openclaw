@@ -1,8 +1,9 @@
 import { spawnSync, type SpawnOptions } from "node:child_process";
 import fs from "node:fs/promises";
 import { hasErrnoCode } from "../infra/errno.js";
-import { readGatewayOwnerLeaseAsync } from "../infra/gateway-owner-lease.js";
+import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { findVerifiedGatewayListenerPidsOnPort } from "../infra/gateway-processes.js";
+import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import {
@@ -20,6 +21,8 @@ import {
   buildWindowsCmdExeCommandLine,
   isWindowsBatchCommand,
 } from "../process/windows-command.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { sleep } from "../utils.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { resolveGatewayServiceProbeHosts } from "./gateway-service-probe-hosts.js";
@@ -330,7 +333,7 @@ export async function readStartupEntryState(
 export async function resolveFallbackRuntime(
   env: GatewayServiceEnv,
   installedCommand?: GatewayServiceCommandConfig | null,
-  mode: "observe" | "control" = "observe",
+  mode: "observe" | "control" | "terminate" = "observe",
   deadlineMs?: number,
 ): Promise<GatewayServiceRuntime> {
   const unknownRuntime = (detail: string): GatewayServiceRuntime => ({
@@ -394,10 +397,21 @@ export async function resolveFallbackRuntime(
 
   const shouldInspectProcess = process.platform === "win32" && Boolean(installedArguments?.length);
   const snapshot = shouldInspectProcess ? readWindowsProcessSnapshot() : null;
-  const processPid =
-    snapshot && installedArguments
-      ? findInstalledGatewayChildPid(snapshot, port, installedArguments)
+  // Stop the restart owner and its tree; status must still identify the serving child.
+  const supervisorPid =
+    mode === "terminate" && snapshot && installedArguments
+      ? findInstalledProcessPid(
+          snapshot,
+          port,
+          [...installedArguments, WINDOWS_TASK_SUPERVISOR_FLAG],
+          () => true,
+        )
       : null;
+  const processPid =
+    supervisorPid ??
+    (snapshot && installedArguments
+      ? findInstalledGatewayChildPid(snapshot, port, installedArguments)
+      : null);
   if (processPid) {
     return {
       status: "running",
@@ -406,7 +420,7 @@ export async function resolveFallbackRuntime(
     };
   }
   // Control must match persisted argv; a same-port gateway may belong to another checkout.
-  const requireCommandOwnership = mode === "control" && process.platform === "win32";
+  const requireCommandOwnership = mode !== "observe" && process.platform === "win32";
   if (requireCommandOwnership) {
     if (!installedArguments?.length) {
       return unknownRuntime(`persisted command unavailable for gateway port ${port}.`);
@@ -517,7 +531,7 @@ export async function waitForFallbackTakeoverRuntime(
 async function resolveControllableFallbackRuntime(
   env: GatewayServiceEnv,
 ): Promise<GatewayServiceRuntime> {
-  const runtime = await resolveFallbackRuntime(env, undefined, "control");
+  const runtime = await resolveFallbackRuntime(env, undefined, "terminate");
   if (runtime.status === "unknown") {
     throw new Error(runtime.detail ?? "Could not verify Windows login item ownership.");
   }
@@ -541,7 +555,7 @@ export async function stopStartupEntry(
 export async function terminateInstalledStartupRuntime(
   env: GatewayServiceEnv,
   assertCurrent?: () => void,
-  beforeMutation?: () => Promise<void>,
+  beforeMutation?: () => void | Promise<void>,
 ): Promise<void> {
   if (!(await isStartupEntryInstalled(env))) {
     return;
@@ -603,10 +617,12 @@ async function resolveListenerBackedScheduledTaskRuntime(
   deadlineMs?: number,
   installedCommand?: GatewayServiceCommandConfig | null,
 ): Promise<Pick<GatewayServiceRuntime, "status" | "pid" | "detail"> | null> {
-  // A task lease proves control ownership, not that its process uses today's definition.
+  // Only matching process evidence attests the installed command.
+  const inspectionDeadlineMs =
+    deadlineMs ?? performance.now() + WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
   const observed = await readBoundedScheduledTaskProcess(
     env,
-    deadlineMs ?? performance.now() + 5_000,
+    inspectionDeadlineMs,
     installedCommand,
   );
   if (!observed) {
@@ -622,25 +638,37 @@ async function resolveListenerBackedScheduledTaskRuntime(
       detail: `Matching installed process detected for gateway port ${observed.port}.`,
     };
   }
-  const owner = await readGatewayOwnerLeaseAsync({
-    env: mergeGatewayServiceEnv(env, observed.command),
-    signal:
-      deadlineMs === undefined
-        ? undefined
-        : AbortSignal.timeout(Math.max(1, Math.ceil(deadlineMs - performance.now()))),
+  const timeoutMs = Math.max(1, Math.ceil(inspectionDeadlineMs - performance.now()));
+  const serviceEnv = mergeGatewayServiceEnv(env, observed.command);
+  const owner = await readActiveGatewayLockIdentity({
+    env: serviceEnv,
+    includeEmbedded: true,
+    requireInspection: true,
+    timeoutMs,
+    signal: AbortSignal.timeout(timeoutMs),
   });
-  if (deadlineMs !== undefined && performance.now() >= deadlineMs) {
+  if (performance.now() >= inspectionDeadlineMs) {
     throw new Error("Scheduled Task inspection deadline expired.");
   }
-  // A previous owned process prevents a stopped claim, but never attests the new command.
-  return owner &&
-    owner.state !== "dead" &&
-    owner.port === observed.port &&
-    owner.supervisor?.kind === "schtasks" &&
-    owner.supervisor.name?.toLowerCase() === resolveTaskName(env).toLowerCase()
+  // Older Gateways see maintenance's sidecar as an embedded agent. It is not a
+  // serving process when the inspector holds that exact offline maintenance owner.
+  if (
+    owner?.pid === process.pid &&
+    owner.port === undefined &&
+    owner.ownerId &&
+    getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance
+  ) {
+    const held = captureGatewayStateOwner(resolveOpenClawStateSqlitePath(serviceEnv));
+    if (held?.role === "sqlite-maintenance" && held.ownerId === owner.ownerId) {
+      return null;
+    }
+  }
+  // Live file custody prevents a stopped claim, but does not attest Scheduler ownership.
+  // Embedded/startup owners may not have published their listener port yet.
+  return owner && (owner.port === undefined || owner.port === observed.port)
     ? {
         status: "unknown",
-        detail: "The task's previous Gateway owner has not been verified stopped.",
+        detail: "The previous Gateway owner has not been verified stopped.",
       }
     : null;
 }

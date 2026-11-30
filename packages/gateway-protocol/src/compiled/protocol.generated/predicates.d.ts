@@ -297,6 +297,11 @@ export function isModelsAuthOrderSetParams(
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").ModelsAuthOrderSetParamsSchema
 >;
+export function isModelsAuthProfileRenameParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema/model-auth-profile.js").ModelsAuthProfileRenameParamsSchema
+>;
 export function isModelsAuthRefreshParams(
   value: unknown,
 ): value is import("typebox").Static<
@@ -771,6 +776,11 @@ export function isChatToolTitlesParams(
   value: unknown,
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").ChatToolTitlesParamsSchema
+>;
+export function isChatPendingInputsOwnParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").ChatPendingInputsOwnParamsSchema
 >;
 export function isChatPendingInputsDismissParams(
   value: unknown,
@@ -1967,6 +1977,11 @@ export function isSessionMemberAddParams(
   value: unknown,
 ): value is import("typebox").Static<
   typeof import("../../schema-modules.js").SessionMemberAddParamsSchema
+>;
+export function isSessionMemberSetAccessParams(
+  value: unknown,
+): value is import("typebox").Static<
+  typeof import("../../schema-modules.js").SessionMemberSetAccessParamsSchema
 >;
 export function isSessionMemberRemoveParams(
   value: unknown,
