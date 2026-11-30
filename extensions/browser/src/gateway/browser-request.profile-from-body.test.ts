@@ -503,8 +503,10 @@ describe("session tab scope", () => {
     const ordinary = { targetId: "ordinary", tabId: "t1", url: "https://example.com" };
     const unrelated = { targetId: "unrelated", tabId: "t2", url: "https://example.org" };
     const listing = { running: true, tabs: [ordinary, unrelated] };
-    const listFor = async (sessionKey: string) =>
-      reply((await runRequest("/tabs", { target: "host", tabScope: { sessionKey } })).respond);
+    const listFor = async (chat: string) =>
+      reply(
+        (await runRequest("/tabs", { target: "host", tabScope: { sessionKey: chat } })).respond,
+      );
     hostResponse(ordinary);
     const opened = await runRequest("/tabs/open", {
       target: "host",

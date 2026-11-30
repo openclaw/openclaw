@@ -207,7 +207,7 @@ export type BrowserDeleteProfileResult = {
   deleted: boolean;
 };
 
-function normalizeBrowserTabsResult(value: unknown): BrowserTabsResult {
+export function normalizeBrowserTabsResult(value: unknown): BrowserTabsResult {
   const result = asNullableRecord(value);
   if (result?.running === false) {
     return { running: false, tabs: [] };

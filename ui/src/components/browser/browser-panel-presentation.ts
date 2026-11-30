@@ -283,7 +283,9 @@ export function createBrowserPanelPresentation(
     // A successful tab query is not presentation. Wait for mounted empty-state
     // content or a decoded, visible preview for the current target.
     while (performance.now() < deadline) {
-      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 50);
+      });
       if (
         pendingShow !== requestId ||
         !element.isConnected ||

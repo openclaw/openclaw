@@ -42,7 +42,6 @@ import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
 import { applyBrowserTabToolBinding } from "../browser-tool-binding.js";
 import { createBrowserToolSessionTabs } from "../browser-tool-session-tabs.js";
 import { isOperatorOnlyBrowserPageUrl } from "../browser/cdp-target-filter.js";
-import type { BrowserTabsResult } from "../browser/client.types.js";
 import { persistBrowserProxyResultFiles } from "../browser/proxy-files.js";
 import {
   isBrowserHostLocalRoute,
@@ -56,7 +55,7 @@ import * as registry from "../browser/session-tab-registry.js";
 import { startBrowserControlServiceFromConfig } from "../control-service.js";
 import { describeBrowserControlUnavailable } from "../plugin-enabled.js";
 import { withTimeout } from "../sdk-node-runtime.js";
-import { browserTabScopeSchema, handoffBrowserTab } from "./browser-request-handoff.js";
+import { handoffSchema, handoffBrowserTab } from "./browser-request-handoff.js";
 
 const logger = createSubsystemLogger("browser");
 const dashboardRequestSchema = z.object({
@@ -66,6 +65,22 @@ const dashboardRequestSchema = z.object({
   instanceId: z.string().min(1).optional(),
 });
 
+const browserTabScopeSchema = z.strictObject({
+  sessionKey: handoffSchema.shape.sessionKey,
+  referencedTabs: z
+    .array(
+      z
+        .strictObject({
+          target: z.enum(["host", "node"]),
+          node: z.string().trim().min(1).max(256).optional(),
+          profile: z.string().trim().min(1).optional(),
+          targetId: z.string().trim().min(1),
+        })
+        .refine((tab) => tab.target === "node" || tab.node === undefined),
+    )
+    .max(64)
+    .optional(),
+});
 type BrowserRequestParams = {
   target?: "host" | "node";
   node?: string;
@@ -139,21 +154,10 @@ export async function handleBrowserGatewayRequest({
     return;
   }
   const tabScope = parsedTabScope?.data;
-  const handoff = methodRaw === "POST" && path === "/tabs/handoff";
-  const handoffTarget = handoff
-    ? normalizeOptionalString(asNullableRecord(body)?.targetId)
-    : undefined;
-  const handoffSession = handoff
-    ? browserTabScopeSchema.shape.sessionKey.safeParse(asNullableRecord(body)?.sessionKey)
-    : undefined;
-  if (
-    handoff &&
-    (!handoffTarget || !handoffSession?.success || tabScope || typed.dashboard !== undefined)
-  ) {
-    reject(
-      ErrorCodes.INVALID_REQUEST,
-      "Tab handoff requires a tab reference and an agent-qualified session key",
-    );
+  const handoff =
+    methodRaw === "POST" && path === "/tabs/handoff" ? handoffSchema.safeParse(body) : undefined;
+  if (handoff && (!handoff.success || tabScope || typed.dashboard !== undefined)) {
+    reject(ErrorCodes.INVALID_REQUEST, "Expected an unscoped tab handoff to an agent session");
     return;
   }
 
@@ -682,24 +686,18 @@ export async function handleBrowserGatewayRequest({
     return;
   }
 
-  if (handoffTarget && handoffSession?.success) {
-    try {
+  try {
+    if (handoff?.success) {
       const receipt = await handoffBrowserTab({
-        target: handoffTarget,
-        sessionKey: handoffSession.data,
-        tabs: (result.body as BrowserTabsResult).tabs,
+        ...handoff.data,
+        listing: result.body,
         profile: resolvedProfile,
         defaultProfile: ready.resolved.defaultProfile,
         assertCurrent: assertRequesterCurrent,
       });
       respond(true, receipt);
-    } catch (error) {
-      reject(ErrorCodes.INVALID_REQUEST, String(error));
+      return;
     }
-    return;
-  }
-
-  try {
     const scopedResult = tabScope
       ? await applyTabScope({
           result: result.body,
@@ -724,7 +722,7 @@ export async function handleBrowserGatewayRequest({
       : result.body;
     respond(true, scopedResult);
   } catch (error) {
-    reject(ErrorCodes.UNAVAILABLE, String(error));
+    reject(handoff ? ErrorCodes.INVALID_REQUEST : ErrorCodes.UNAVAILABLE, String(error));
   }
 }
 

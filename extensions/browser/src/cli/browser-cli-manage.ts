@@ -519,8 +519,8 @@ export function registerBrowserManageCommands(
       await runManagementRequest<{ targetId: string; sessionKey: string }>(cmd, {
         path: "/tabs/handoff",
         body: { targetId, sessionKey: opts.session },
-        successMessage: ({ targetId, sessionKey }) =>
-          `associated tab ${targetId} with ${sessionKey}`,
+        successMessage: (receipt) =>
+          `associated tab ${receipt.targetId} with ${receipt.sessionKey}`,
       });
     });
 
