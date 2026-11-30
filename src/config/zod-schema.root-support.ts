@@ -262,6 +262,61 @@ export const TalkSchema = z
     provider: z.string().optional(),
     providers: z.record(z.string(), TalkProviderEntrySchema).optional(),
     realtime: TalkRealtimeSchema.optional(),
+    dictationVocabulary: z
+      .strictObject({
+        catalogs: z
+          .array(
+            z.strictObject({
+              id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
+              terms: z
+                .array(
+                  z.strictObject({
+                    id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
+                    canonical: z.string().min(1).max(1024),
+                    aliases: z.array(z.string().min(1).max(1024)).max(16).optional(),
+                    locales: z.array(z.string().min(1).max(128)).max(16).optional(),
+                    enabled: z.boolean().optional(),
+                  }),
+                )
+                .max(256),
+            }),
+          )
+          .max(4),
+        selected: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u)).max(4),
+      })
+      .refine((vocabulary) => Buffer.byteLength(JSON.stringify(vocabulary)) <= 262_144, {
+        message: "Dictation vocabulary must fit in 256 KiB",
+      })
+      .refine(
+        (vocabulary) =>
+          vocabulary.catalogs.every(
+            (catalog) => Buffer.byteLength(JSON.stringify(catalog)) <= 65_536,
+          ),
+        {
+          path: ["catalogs"],
+          message: "Each dictation vocabulary catalog must fit in 64 KiB",
+        },
+      )
+      .refine(
+        (vocabulary) =>
+          new Set(vocabulary.catalogs.map(({ id }) => id)).size === vocabulary.catalogs.length,
+        {
+          path: ["catalogs"],
+          message: "Dictation vocabulary catalog IDs must be unique",
+        },
+      )
+      .refine(
+        (vocabulary) =>
+          new Set(vocabulary.selected).size === vocabulary.selected.length &&
+          vocabulary.selected.every((id) =>
+            vocabulary.catalogs.some((catalog) => catalog.id === id),
+          ),
+        {
+          path: ["selected"],
+          message: "Select unique IDs of configured dictation vocabulary catalogs",
+        },
+      )
+      .optional(),
     consultThinkingLevel: z.enum(ALL_THINKING_LEVELS).optional(),
     consultFastMode: z.boolean().optional(),
     speechLocale: z.string().optional(),

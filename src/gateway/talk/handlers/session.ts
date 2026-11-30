@@ -69,6 +69,7 @@ import {
   sendTalkTranscriptionRelayAudio,
   stopTalkTranscriptionRelaySession,
 } from "../transcription-relay.js";
+import { selectStaticTalkVocabulary } from "../vocabulary.js";
 import { prepareTalkVoiceReplacement } from "../voice-selection.js";
 
 function respondInvalidRequest(respond: RespondFn, message: string) {
@@ -447,6 +448,13 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               defaultModel: transcriptionConfig.model,
             });
         assertCurrent();
+        const sharedVocabulary =
+          "provider" in resolution &&
+          resolution.provider.id === "openai" &&
+          (normalizeOptionalString(resolution.providerConfig.model) ??
+            resolution.provider.defaultModel) === "gpt-4o-transcribe"
+            ? selectStaticTalkVocabulary(runtimeConfig.talk)
+            : undefined;
         const releaseAuthority = sessionMutationAuthorization?.retain?.();
         let session: ReturnType<typeof createTalkTranscriptionRelaySession>;
         try {
@@ -456,6 +464,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
             assertCurrent,
             releaseAuthority,
             ...(target ? { sessionKey: target.canonicalKey } : {}),
+            sharedVocabulary,
             ...resolution,
           });
         } catch (error) {
