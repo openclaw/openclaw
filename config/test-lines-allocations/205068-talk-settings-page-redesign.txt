@@ -1,2 +1,2 @@
-# Talk redesign: all supported modes, active/inactive layout, retained values and save/reload, catalog states, and inactive streaming-provider choices. Browser chimes are excluded.
-484
+# Talk redesign: all supported modes, active/inactive layout, retained values and save/reload, catalog states, inactive streaming-provider choices, and multiline realtime instructions. Browser chimes are excluded.
+503
