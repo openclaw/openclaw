@@ -329,7 +329,11 @@ async function routeReplyOperation(
       : (threadId ?? null);
   const implicitReplyMode = firstReplyToId
     ? "first"
-    : replyTransport?.replyToIdSource === "implicit"
+    : replyTransport?.replyToIdSource === "implicit" ||
+        (replyDelivery?.replyToMode === "batched" &&
+          replyTransport?.replyToId === undefined &&
+          replyToId === params.currentMessageId &&
+          payloadMetadata?.replyToIdExplicit === false)
       ? (replyDelivery?.replyToMode ?? "all")
       : undefined;
   const deliveryPayload = copyReplyPayloadMetadata(normalized, {

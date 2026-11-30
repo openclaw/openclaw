@@ -1,5 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "../../packages/normalization-core/src/string-coerce.js";
 import {
+  copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   hasReplyPayloadSpeechContent,
 } from "../auto-reply/reply-payload.js";
@@ -27,6 +28,13 @@ export type ReplyPayload = Omit<InternalReplyPayload, "trustedLocalMedia">;
 /** The shared dispatcher will persist confirmed delivery; channel adapters must not mirror it. */
 export function hasReplyPayloadFinalDeliveryCapture(payload: ReplyPayload): boolean {
   return getReplyPayloadMetadata(payload)?.finalDeliveryCapture !== undefined;
+}
+
+/** Let the channel's native reply plan supply the automatic target, preserving explicit replies. */
+export function stripImplicitReplyToId(payload: ReplyPayload): ReplyPayload {
+  return payload.replyToId && getReplyPayloadMetadata(payload)?.replyToIdExplicit === false
+    ? copyReplyPayloadMetadata(payload, { ...payload, replyToId: undefined })
+    : payload;
 }
 
 export type AskUserQuestionOptionIndices = ReadonlyMap<string, ReadonlyMap<string, number>>;

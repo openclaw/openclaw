@@ -7,7 +7,10 @@ import {
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { resolveChunkMode } from "openclaw/plugin-sdk/reply-chunking";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
-import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
+import {
+  resolveSendableOutboundReplyParts,
+  stripImplicitReplyToId,
+} from "openclaw/plugin-sdk/reply-payload";
 import type { ReplyDispatchKind, ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { getSessionEntryAsync, resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
@@ -49,7 +52,8 @@ export function createDiscordBeforePayloadDelivery(params: {
   draftPreview: ReturnType<typeof createDiscordDraftPreviewController>;
   isFallbackOnlyToolWarningFinal: (payload: ReplyPayload) => boolean;
 }) {
-  return (payload: ReplyPayload, info: { kind: ReplyDispatchKind }): ReplyPayload | null => {
+  return (incoming: ReplyPayload, info: { kind: ReplyDispatchKind }): ReplyPayload | null => {
+    const payload = stripImplicitReplyToId(incoming);
     if (params.abortSignal?.aborted) {
       logVerbose(
         formatDiscordReplySkip({
