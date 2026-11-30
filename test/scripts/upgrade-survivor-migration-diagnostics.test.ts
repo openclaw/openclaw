@@ -335,8 +335,8 @@ it.each(["base", "late-plugin-failure"])(
   (scenario) => {
     const f = fixture();
     const lateFailure = scenario === "late-plugin-failure";
-    const summary =
-      "OpenClaw updated to 2026.9.7-first-hop.0.\nFailed step: plugins.\nRun `openclaw plugins update discord` to retry.";
+    const runtimeReport =
+      "Last recorded update (2026-11-30T10:00:00.000Z, historical):\nOpenClaw updated to 2026.9.7-first-hop.0.\nFailed: plugins — Package download failed.\nRun `openclaw plugins update discord` to retry.\n\n";
     const receipt = {
       runId: "actual-runtime-run",
       phase: "finished",
@@ -349,7 +349,7 @@ it.each(["base", "late-plugin-failure"])(
           status: lateFailure ? "failed" : "completed",
           startedAtMs: 1796032800001,
           endedAtMs: 1796032800002,
-          detail: "x".repeat(20 * 1024),
+          detail: `${"x".repeat(20 * 1024)}\nRun \`openclaw plugins update discord\` to retry.`,
         },
       ],
       diagnostic: { token: secret },
@@ -383,9 +383,9 @@ it.each(["base", "late-plugin-failure"])(
     });
     write(path.join(f.artifacts, "recovery-update.json"), { runId: receipt.runId });
     if (lateFailure) {
-      write(path.join(f.artifacts, "recovery-update-summary.json"), {
+      write(path.join(f.artifacts, "recovery-update-report.json"), {
         runId: receipt.runId,
-        summary,
+        report: runtimeReport,
       });
     }
     const receiptPath = path.join(f.artifacts, "recovery-update-settled.json");
@@ -409,8 +409,15 @@ it.each(["base", "late-plugin-failure"])(
       finishedAtMs: receipt.finishedAtMs,
       source: { commit: "a".repeat(40), version: "2026.9.6", sha256: "b".repeat(64) },
       syntheticTarget: { version: receipt.target.version, sha256: "c".repeat(64) },
-      ...(lateFailure ? { summary } : {}),
+      ...(lateFailure ? { reportFile: "recovery-update-report.json", report: runtimeReport } : {}),
     });
+    if (lateFailure) {
+      expect(
+        JSON.parse(
+          fs.readFileSync(path.join(f.root, "public/recovery-update-report.json"), "utf8"),
+        ),
+      ).toEqual({ runId: receipt.runId, report: runtimeReport });
+    }
     fs.rmSync(receiptPath);
     expect(() =>
       publishDiagnostics(f.artifacts, path.join(f.root, "missing"), redactSensitiveText, "passed"),

@@ -2160,14 +2160,16 @@ function assertLatePluginFailure([initialFile, settledFile, statusFile, requests
   );
   const retry = "Run `openclaw plugins update discord` to retry.";
   const text = fs.readFileSync(statusFile, "utf8");
-  const summary = text.match(
-    /^[^\n]*OpenClaw updated[^\n]*\nFailed step: plugins\.\nRun [^\n]+/mu,
-  )?.[0];
   assertStrict.ok(
-    summary?.endsWith(`\n${retry}`),
-    "installed summary omitted the exact plugin retry command",
+    text.includes(
+      `Last recorded update (${new Date(settled.createdAtMs).toISOString()}, historical):`,
+    ),
+    "installed report belongs to a different recorded update",
   );
-  assertStrict.equal(text.split(retry).length, 2, "installed summary repeated the retry command");
+  assertStrict.match(text, /^[^\n]*OpenClaw updated[^\n]*$/mu);
+  assertStrict.match(text, /^Failed: plugins\b/mu);
+  assertStrict.equal(plugin.detail?.split("\n").at(-1), retry);
+  assertStrict.ok(text.includes(retry), "installed report omitted the exact plugin retry command");
   const requests = fs
     .readFileSync(requestsFile, "utf8")
     .trim()
@@ -2182,7 +2184,7 @@ function assertLatePluginFailure([initialFile, settledFile, statusFile, requests
     ),
     "plugin failure did not cross the real registry 404 boundary",
   );
-  writeJson(outputFile, { runId: settled.runId, summary });
+  writeJson(outputFile, { runId: settled.runId, report: text });
 }
 
 const commands = {

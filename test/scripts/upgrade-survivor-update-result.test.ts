@@ -32,6 +32,7 @@ it.each([
   ["early plugins", { startedAtMs: 99 }],
   ["unhealthy core", { coreReady: false }],
   ["missing 404", { blocked: false }],
+  ["different report", { reportCreatedAt: 2 }],
   ["inexact retry", { retry: "Run `openclaw plugins update discord`." }],
 ] as const)("late plugin boundary: %s", (name, patch) => {
   const root = tempDirs.make("survivor-late-plugin-");
@@ -48,6 +49,7 @@ it.each([
       runId: options.runId ?? "update-run",
       phase: "finished",
       status: options.status ?? "succeeded",
+      createdAtMs: 1,
       finishedAtMs: 100,
       verification: {
         booted: true,
@@ -61,14 +63,13 @@ it.each([
           status: "failed",
           startedAtMs: options.startedAtMs ?? 101,
           endedAtMs: 102,
+          detail: "Package download failed.\nRun `openclaw plugins update discord` to retry.",
         },
       ],
     }),
   );
-  writeFileSync(
-    status,
-    `Last recorded update (historical):\n⚠️ OpenClaw updated to 2026.12.1.\nFailed step: plugins.\n${options.retry ?? "Run `openclaw plugins update discord` to retry."}\n\n`,
-  );
+  const report = `Last recorded update (${new Date(Number(options.reportCreatedAt ?? 1)).toISOString()}, historical):\n\u2705 OpenClaw updated to 2026.12.1; 1 warning needs attention.\nFailed: plugins — Package download failed.\n${options.retry ?? "Run `openclaw plugins update discord` to retry."}\n\n`;
+  writeFileSync(status, report);
   writeFileSync(
     requests,
     JSON.stringify({
@@ -86,8 +87,7 @@ it.each([
   if (name === "accepted") {
     expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({
       runId: "update-run",
-      summary:
-        "⚠️ OpenClaw updated to 2026.12.1.\nFailed step: plugins.\nRun `openclaw plugins update discord` to retry.",
+      report,
     });
   } else {
     expect(existsSync(output)).toBe(false);

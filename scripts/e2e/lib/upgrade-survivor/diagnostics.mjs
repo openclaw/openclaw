@@ -2196,28 +2196,36 @@ function publishSettledRecovery(artifactRoot, destination, summary, redactSensit
   ) {
     throw new Error("Redaction changed recovery receipt identity");
   }
-  let runtimeSummary;
+  let runtimeReport;
   if (snapshot.scenario === "late-plugin-failure") {
-    const summaryRaw = readOwned(artifactRoot, "recovery-update-summary.json", "recovery summary");
-    if (summaryRaw === null) {
-      throw new Error("Missing installed runtime retry summary");
+    const reportRaw = readOwned(artifactRoot, "recovery-update-report.json", "recovery report");
+    if (reportRaw === null) {
+      throw new Error("Missing installed runtime retry report");
     }
-    const captured = JSON.parse(summaryRaw);
+    const captured = JSON.parse(reportRaw);
     const retry = "Run `openclaw plugins update discord` to retry.";
     const plugin = receipt.steps?.find((step) => step.step === "plugins");
     if (
       captured.runId !== receipt.runId ||
-      typeof captured.summary !== "string" ||
-      !captured.summary.endsWith(`\n${retry}`) ||
+      typeof captured.report !== "string" ||
+      !captured.report.includes(retry) ||
+      plugin?.detail?.split("\n").at(-1) !== retry ||
       plugin?.status !== "failed" ||
       plugin.startedAtMs < receipt.finishedAtMs ||
       !snapshot.phases.some(
         (event) => event.phase === "assert-late-plugin-failure" && event.status === "passed",
       )
     ) {
-      throw new Error("Invalid installed runtime retry summary");
+      throw new Error("Invalid installed runtime retry report");
     }
-    runtimeSummary = redactSensitiveText(captured.summary, { mode: "tools" });
+    runtimeReport = redactSensitiveText(captured.report, { mode: "tools" });
+    writeReport(
+      artifactRoot,
+      destination,
+      "recovery-update-report.json",
+      { runId: receipt.runId, report: runtimeReport },
+      publicLimit,
+    );
   }
   writeReport(artifactRoot, destination, name, redacted, publicLimit);
   summary.recoveryUpdate = {
@@ -2232,7 +2240,9 @@ function publishSettledRecovery(artifactRoot, destination, summary, redactSensit
       sha256: fixture.sourceSha256,
     },
     syntheticTarget: { version: fixture.targetVersion, sha256: fixture.targetSha256 },
-    ...(runtimeSummary === undefined ? {} : { summary: runtimeSummary }),
+    ...(runtimeReport === undefined
+      ? {}
+      : { reportFile: "recovery-update-report.json", report: runtimeReport }),
   };
 }
 

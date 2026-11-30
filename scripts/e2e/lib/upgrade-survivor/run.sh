@@ -2263,7 +2263,7 @@ repair_update_restart_auth() {
       phase assert-late-plugin-failure node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
         assert-late-plugin-failure "$ARTIFACT_ROOT/recovery-update.json" \
         "$ARTIFACT_ROOT/recovery-update-settled.json" "$ARTIFACT_ROOT/recovery-update-status.txt" \
-        "$ARTIFACT_ROOT/missing-plugin/registry-requests.jsonl" "$ARTIFACT_ROOT/recovery-update-summary.json" || return "$?"
+        "$ARTIFACT_ROOT/missing-plugin/registry-requests.jsonl" "$ARTIFACT_ROOT/recovery-update-report.json" || return "$?"
     fi
     if [ "$membership_mode" = absent ] && [ "${last_update_restart_route:-}" != resident ]; then
       phase recovery-membership-warning assert_managed_membership_warning || return "$?"
