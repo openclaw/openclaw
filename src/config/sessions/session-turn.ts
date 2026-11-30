@@ -261,7 +261,7 @@ export async function appendSessionTurnInWorker(
         custodyRequired = true;
         return true;
       },
-      assertCandidate(candidate) {
+      assertCandidate(candidate: Pick<SessionTurnCommitted, "authority">) {
         // The transaction has supplied source facts; admit the real write once here.
         assertOwnerCurrent();
         if (custodyRequired) {
@@ -498,8 +498,8 @@ export async function appendSessionTurnInWorker(
               inputActor.storageAuthority?.authorize(stage, state, publication);
               operation.onTransactionFacts(publication);
               if (isRecord(publication) && publication.kind === "session-turn") {
-                // SAFETY: the actor's typed phase kernel publishes this discriminated commit.
-                operation.assertCandidate(publication as SessionTurnCommitted);
+                // SAFETY: The paired actor publishes the transaction's pending-input custody facts.
+                operation.assertCandidate(publication as Pick<SessionTurnCommitted, "authority">);
               }
               assertCurrent();
             });

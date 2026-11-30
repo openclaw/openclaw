@@ -108,7 +108,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-async function install(env: Record<string, string | undefined> = {}, authFromEnv = false) {
+async function install(env: Record<string, string | undefined>, authFromEnv: boolean) {
   await withEnvAsync({ OPENCLAW_NIX_MODE: undefined, OPENCLAW_WRAPPER: undefined, ...env }, () =>
     runNodeDaemonInstall({
       host: "gateway.example",

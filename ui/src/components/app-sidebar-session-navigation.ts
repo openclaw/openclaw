@@ -6,6 +6,7 @@ import type { ApplicationContext } from "../app/context.ts";
 import { createQuestionPromptState } from "../app/question-prompt.ts";
 import type { PresencePayload } from "../app/user-profile.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
+import { usesGatewayTimedSessionPins } from "../lib/gateway-methods.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import {
   collectKnownSessionGroups,
@@ -133,7 +134,8 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       return null;
     }
     // Cache release and row projection read the same owner before the child renders.
-    const { result, cards } = rosterActivityStore(context).snapshot;
+    const { result: acceptedResult, cards, involvingMe } = rosterActivityStore(context).snapshot;
+    const result = involvingMe === this.sessionInvolvingMeFilterActive ? acceptedResult : null;
     const agentIds = cards.map((card) => card.id);
     if (this.admittedRoster?.context !== context) {
       this.admittedRoster = undefined;
@@ -494,7 +496,13 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
       return this.readSnapshotNavigation(this.sidebarSnapshot).zone;
     }
     const liveRows = rows ?? this.selectedAgentSessionRows(this.getSessionNavigationState());
-    return personalSidebarZone(this, liveRows);
+    return personalSidebarZone(
+      this,
+      liveRows,
+      this.sidebarAgentsMode === "roster" && this.sessionInvolvingMeFilterActive
+        ? (this.rosterSessionSource?.result ?? null)
+        : undefined,
+    );
   }
 
   /** Explicit personal unpins remove a reference, never shared session metadata. */
@@ -572,7 +580,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     // Skills uses the shared agent selection in place; opening chat would
     // discard the discovery page instead of updating its workspace scope.
     if (this.activeRouteId !== "skills") {
-      if (this.connected) {
+      // The last hello still supplies routing defaults for this Gateway during reconnect.
+      // Chat owns loading and send readiness; switching here only changes navigation.
+      if (this.connected || this.context.gateway.snapshot.hello) {
         this.selectSession(
           resolveKey({
             agentId,
@@ -594,8 +604,13 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     );
   }
 
-  readonly knownSectionOrder = () =>
-    this.sessionData.sessionsResult ? [...(this.context.sessions.state.sectionOrder ?? [])] : [];
+  readonly knownSectionOrder = () => {
+    if (!this.sessionData.sessionsResult) {
+      return [];
+    }
+    const sessions = this.context.sessions;
+    return [...(sessions.pendingSectionOrder ?? sessions.state.sectionOrder ?? [])];
+  };
 
   knownSessionCatalogIds(): string[] {
     return collectKnownSidebarSessionCatalogIds({
@@ -667,7 +682,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
             this.sessionData,
             this.selectedAgentSessionResult(),
             navigationState,
-          ),
+          ).filter((row) => this.gatewayTimeForSavedPin(row) === undefined),
         );
         if (roster) {
           return rows;
@@ -682,6 +697,28 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     const roster = this.rosterSessionSource;
     return roster ? roster.result : this.sessionData.resultForAgent(agentId);
   }
+
+  // Chip and all-agent mode observe different windows. Their own list owners
+  // reread at activityExpiresAt; never borrow the table or another agent's ts.
+  get gatewayPinWindow(): SessionsListResult | null | undefined {
+    if (this.sidebarSnapshot || !usesGatewayTimedSessionPins(this.context.gateway.snapshot)) {
+      return undefined;
+    }
+    return this.sidebarAgentsMode === "roster"
+      ? (this.rosterSessionSource?.result ?? null)
+      : this.selectedAgentSessionResult();
+  }
+
+  get gatewayPinTime(): number | undefined {
+    const result = this.gatewayPinWindow;
+    // A descriptor may arrive first. Keep a dated pin asleep until its window has a receipt.
+    return result === undefined ? undefined : (result?.ts ?? 0);
+  }
+
+  readonly gatewayTimeForSavedPin = (row: Pick<GatewaySessionRow, "key" | "snoozedUntil">) =>
+    row.snoozedUntil !== undefined && this.sessionOrganizer.isPersonalSessionPin(row.key)
+      ? this.gatewayPinTime
+      : undefined;
 
   selectedAgentMainSessionKey(agentId?: string): string {
     return resolveSidebarMainSessionKey({

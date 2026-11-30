@@ -68,9 +68,9 @@ preparation and delivery of an exited reviewer's result use the parent lifetime
 instead of starting another copy of the reviewer timer. An explicit timeout also
 bounds the whole call: helper capture, prepared-pass admission, every reviewer
 pass, and delivery. When the budget is exceeded, the call ends with an error
-naming the stalled phase instead of staying pending. An omitted timeout retains
-`openclaw agent exec`'s 600-second default for each pass and adds no such
-whole-call deadline. `/btw` retains its separate ten-minute parent deadline.
+naming the stalled phase instead of staying pending. An omitted timeout leaves
+each pass on `openclaw agent exec`'s default deadline (`agents.defaults.timeoutSeconds`)
+and adds no whole-call deadline. `/btw` retains its separate ten-minute parent deadline.
 
 Older helpers remain supported with finite limits and keep their existing timeout
 behavior. Their handoff timer can still expire before launch or result delivery

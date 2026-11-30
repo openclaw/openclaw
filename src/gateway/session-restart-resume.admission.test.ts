@@ -96,7 +96,9 @@ it.for(["current-writer", undefined] as const)(
       expect(report).toMatchObject({
         ok: true,
         value: {
-          content: `The Gateway restarted, but this run could not resume. ${refusal} Resolve this error, then send a new message to continue.`,
+          content:
+            "Before retrying, check whether earlier actions took effect or any workers are still running. " +
+            `The Gateway restarted, but this run could not resume. ${refusal} Resolve this error, then send a new message to continue.`,
           details: { error: refusal },
         },
       });
@@ -146,7 +148,8 @@ it.for(["aborted", "draining"] as const)(
       void recovery.catch(() => {});
       try {
         await withinTest(entered.promise, test.signal);
-        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({});
+        const predecessor = { sourceRunId: "predecessor" };
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(predecessor);
         if (mode === "aborted") {
           const error = new Error("Another restart interrupted admission");
           controller.abort(error);
@@ -161,7 +164,9 @@ it.for(["aborted", "draining"] as const)(
           accepted.resolve({ ok: true });
           await recovery;
         }
-        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({});
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
+          mode === "aborted" ? predecessor : {},
+        );
         expect(enqueue).toHaveBeenCalledOnce();
       } finally {
         accepted.resolve({ ok: true });
@@ -417,6 +422,14 @@ it.each([
         if (mode === "revoked" || mode === "read-only" || mode === "foreign-session") {
           expect(resumed).toEqual([]);
           expect(warn).toHaveBeenCalledWith(expect.stringContaining("Skipped restart resume"));
+          if (mode === "revoked") {
+            const report = await readLatestSessionTranscriptReport(target, [
+              "run-failed-before-reply",
+            ]);
+            expect(report.ok && report.value?.content).toContain(
+              "I did not resume this run after the Gateway restarted.",
+            );
+          }
         } else {
           expect(resumed, JSON.stringify(warn.mock.calls)).toEqual([
             {
