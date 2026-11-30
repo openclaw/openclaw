@@ -165,6 +165,8 @@ export type ReplyOperation = {
   readonly acceptedSteeredInboundAudio: boolean;
   /** Sticky fact: a final message-tool send already answered this turn's source. */
   readonly sourceReplyDelivered: boolean;
+  /** Last confirmed text-only progress send to this input. Captured sends keep their input on steer. */
+  readonly sourceReplyProgress?: { text?: string };
   /** Immutable tool authority accepted by the active backend for steered user turns. */
   readonly toolAuthorityFingerprint?: string;
   readonly requesterPrincipalKey?: string;

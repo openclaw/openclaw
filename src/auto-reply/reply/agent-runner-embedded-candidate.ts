@@ -326,6 +326,10 @@ export async function runEmbeddedFallbackCandidate(
         resolveReplyDelivery: async (minimumAssistantMessageIndex) =>
           (await resolveReplyDeliveryFacts(minimumAssistantMessageIndex)).terminal,
         resolveReplyDeliveryFacts,
+        confirmSourceProgress:
+          !turn.opts?.resolveReplyDelivery && !turn.opts?.resolveReplyDeliveryFacts
+            ? true
+            : undefined,
         onBlockReplyFlush:
           turn.blockStreamingEnabled && turn.blockReplyPipeline
             ? async () => {

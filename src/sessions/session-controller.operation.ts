@@ -86,6 +86,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
   let terminalRecovery = false;
   let acceptedSteeredInboundAudio = false;
   let sourceReplyDelivered = false;
+  let sourceReplyProgress: ReplyOperation["sourceReplyProgress"] = {};
   const sourceReplyListeners = new Set<() => void>();
   // A recorded yield ends the turn's work before settlement records it as the result.
   const ended = () => state.result !== null || state.phase === "yielded";
@@ -383,6 +384,9 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     get sourceReplyDelivered() {
       return sourceReplyDelivered;
     },
+    get sourceReplyProgress() {
+      return sourceReplyProgress;
+    },
     get toolAuthorityFingerprint() {
       return toolAuthority.toolAuthorityFingerprint;
     },
@@ -467,6 +471,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     markSteeredInputAccepted({ inboundAudio }) {
       acceptedSteeredInboundAudio ||= inboundAudio;
       sourceReplyDelivered = false;
+      sourceReplyProgress = {};
     },
     markSourceReplyDelivered() {
       if (!sourceReplyDelivered) {

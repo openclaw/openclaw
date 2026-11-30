@@ -257,6 +257,8 @@ function* createMessageToolSteps(
         hasChannelTurnContext,
         gatewayTurnCapability,
       } = turnAuthority.beginInvocation(action);
+      // An accepted steer while the transport is in flight starts a different input's history.
+      const sourceReplyProgress = sourceReplyOperation?.sourceReplyProgress;
       const messageActionAuthorization: turnCapability.MessageActionAuthorization =
         trustedTurnContext ?? {};
       const requestedAccountId = readToolStringParam(params, "accountId");
@@ -706,13 +708,17 @@ function* createMessageToolSteps(
           if (
             messageDelivery?.status === "settled" &&
             !messageDelivery.partialDelivery &&
-            sourceReplyFinal !== false &&
             !result.dryRun &&
             currentSourceReply
           ) {
-            messageDelivery.sourceReplyDelivered = true;
-            // A later stall cannot erase this answer; recovery and its notice read it.
-            sourceReplyOperation?.markSourceReplyDelivered();
+            if (sourceReplyFinal !== false) {
+              messageDelivery.sourceReplyDelivered = true;
+              // A later stall cannot erase this answer; recovery and its notice read it.
+              sourceReplyOperation?.markSourceReplyDelivered();
+            } else if (sourceReplyProgress && result.kind === "send" && result.deliveredText) {
+              // Use the transport's post-hook text, not the model's requested message.
+              sourceReplyProgress.text = result.deliveredText;
+            }
           }
           if (action === "poll-vote" && pollVoteEchoRoute && pollEchoSessionKey) {
             const details = toolResult?.details as { pollVotedOption?: unknown } | undefined;

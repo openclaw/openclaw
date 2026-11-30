@@ -27,11 +27,17 @@ import {
   revokeMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
+import { createReplyOperation } from "../../sessions/session-controller.js";
 import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.persistence.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { buildEmbeddedAttemptToolRunContext } from "../embedded-agent-runner/run/attempt-tool-run-context.js";
+import {
+  expectComplete,
+  resolveTerminal,
+  textAssistant,
+} from "../embedded-agent-runner/run/terminal-resolution.test-support.js";
 import {
   drainPendingContextEngineTurnsBeforeRun,
   finalizeAcceptedContextEngineTurn,
@@ -376,6 +382,54 @@ it.each([
     );
   },
 );
+
+it("confirms only the current input's matching automatic final after settled source progress", async () => {
+  const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
+  operation.attachBackend({ kind: "embedded", runId, cancel() {} });
+  try {
+    const text = "Checks passed.";
+    const finish = async (
+      answer: string,
+      options: { mode?: SourceReplyDeliveryMode; pending?: boolean; observed?: boolean } = {},
+    ) => {
+      const resolved = await resolveTerminal({
+        assistant: textAssistant(answer),
+        finalAssistantVisibleText: answer,
+        payloadsWithToolMedia: [{ text: answer }],
+        sourceReplyDeliveryState: options.pending ? "pending" : "missing",
+        runParams: {
+          confirmSourceProgress: options.observed ? undefined : true,
+          replyOperation: operation,
+          sourceReplyDeliveryMode: options.mode ?? "automatic",
+        },
+      });
+      expectComplete(resolved);
+      return resolved.result.sourceReplyDeliveryState;
+    };
+    await withLocalSource(
+      "automatic",
+      async ({ tool, sendDiscord }) => {
+        await tool.execute("progress", {
+          action: "send",
+          final: false,
+          message: "Before the hook.",
+        });
+        expect(sendDiscord.mock.calls[0]?.slice(0, 2)).toEqual(["channel:12345", text]);
+        expect(operation.sourceReplyDelivered).toBe(false);
+        expect(await finish("Before the hook.")).toBe("missing");
+        expect(await finish(text, { mode: "message_tool_only" })).toBe("missing");
+        expect(await finish(text, { observed: true })).toBe("missing");
+        expect(await finish(text, { pending: true })).toBe("pending");
+        expect(await finish(text)).toBe("delivered");
+        operation.markSteeredInputAccepted({ inboundAudio: false });
+        expect(await finish(text)).toBe("missing");
+      },
+      { prepared: true, preparedText: text },
+    );
+  } finally {
+    operation.complete();
+  }
+});
 
 it("does not persist a failed prepared send or complete its source", async () => {
   await withLocalSource(
