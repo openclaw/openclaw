@@ -28,6 +28,8 @@ export type SpeechSynthesisRequest = {
   target: SpeechSynthesisTarget;
   providerOverrides?: SpeechProviderOverrides;
   timeoutMs: number;
+  /** Request-owner cancellation; providers stop transport work when aborted. */
+  signal?: AbortSignal;
 };
 
 export type SpeechSynthesisStreamRequest = SpeechSynthesisRequest;

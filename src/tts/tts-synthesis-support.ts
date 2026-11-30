@@ -258,6 +258,8 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   synthesisText: string;
   providerOverrides?: Record<string, SpeechProviderOverrides>;
   timeoutMs?: number;
+  /** Request-owner cancellation; stops preparation, fallback, and transport work when aborted. */
+  signal?: AbortSignal;
   target: SpeechSynthesisTarget;
   logLabel: string;
   providerRegistry: TtsProviderRegistry;
@@ -298,6 +300,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   );
 
   for (const { provider, voiceModel } of providers) {
+    params.signal?.throwIfAborted();
     attemptedProviders.push(provider);
     const providerStart = Date.now();
     try {
@@ -367,6 +370,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         };
       };
       const resolvedProvider = await resolveReadyProvider();
+      params.signal?.throwIfAborted();
       if (resolvedProvider.kind === "skip") {
         recordSkipped(
           provider,
@@ -398,8 +402,10 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         personaProviderConfig: resolvedProvider.personaProviderConfig,
         target: params.target,
         timeoutMs,
+        ...(params.signal ? { signal: params.signal } : {}),
       };
       const overrides = await resolvedProvider.provider.prepareSynthesis?.({ ...request });
+      params.signal?.throwIfAborted();
       const prepared = {
         text: overrides?.text ?? request.text,
         providerConfig: overrides?.providerConfig
@@ -416,6 +422,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         target: params.target,
         providerOverrides: prepared.providerOverrides,
         timeoutMs,
+        ...(params.signal ? { signal: params.signal } : {}),
       });
       try {
         const latencyMs = Date.now() - providerStart;
@@ -450,6 +457,8 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         );
       }
     } catch (err) {
+      // The request owner ended playback: do not record a provider failure or try fallbacks.
+      params.signal?.throwIfAborted();
       const errorMsg = formatTtsProviderError(provider, err);
       const reasonCode = isTtsTimeoutError(err) ? "timeout" : "provider_error";
       const latencyMs = Date.now() - providerStart;

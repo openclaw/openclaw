@@ -665,7 +665,7 @@ export class TwilioProvider implements VoiceCallProvider {
       const synthTimeoutMs = ttsProvider.synthesisTimeoutMs;
       try {
         muLawAudio = await raceWithTimeout(
-          ttsProvider.synthesizeForTelephony(text),
+          ttsProvider.synthesizeForTelephony(text, signal),
           synthTimeoutMs,
           () => {
             throw new Error(`Telephony TTS synthesis timed out after ${synthTimeoutMs}ms`);

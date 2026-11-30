@@ -9,8 +9,11 @@ export async function textToSpeechTelephony(params: {
   prefsPath?: string;
   overrides?: TtsDirectiveOverrides;
   timeoutMs?: number;
+  /** Request-owner cancellation; propagated to provider preparation, fallback, and transport work. */
+  signal?: AbortSignal;
 }): Promise<TtsTelephonyResult> {
   assertSpeechRuntimeAvailable();
+  params.signal?.throwIfAborted();
   return await withOwnedTtsRequest(
     {
       text: params.text,
@@ -28,6 +31,7 @@ export async function textToSpeechTelephony(params: {
         synthesisText: params.text,
         providerOverrides: params.overrides?.providerOverrides,
         timeoutMs: params.timeoutMs,
+        signal: params.signal,
         target: "telephony",
         logLabel: "TTS telephony",
         selectOperation: ({ resolvedProvider }) => {

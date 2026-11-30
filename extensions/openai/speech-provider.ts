@@ -244,6 +244,7 @@ async function synthesizeOpenAISpeech(req: SpeechSynthesisRequest, responseForma
       body: requestBody,
     },
     timeoutMs,
+    signal: req.signal,
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(config.baseUrl),
     capture: false,
     pinDns: debugProxyFetchPatchInstalled ? false : undefined,

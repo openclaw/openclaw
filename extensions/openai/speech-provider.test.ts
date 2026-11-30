@@ -7,13 +7,22 @@ import { buildOpenAISpeechProvider } from "./speech-provider.js";
 
 const OPENAI_TTS_SNAPSHOT = "gpt-4o-mini-tts-2025-12-15";
 
+const { fetchGuardMock } = vi.hoisted(() => ({
+  fetchGuardMock: vi.fn(
+    async (params: { url: string; init?: RequestInit; signal?: AbortSignal }) => ({
+      response: await globalThis.fetch(params.url, {
+        ...params.init,
+        signal: params.signal ?? params.init?.signal,
+      }),
+      release: vi.fn(async () => {}),
+    }),
+  ),
+}));
+
 // mock-isolation: keep speech request assertions off real network and SSRF state.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
-  fetchWithSsrFGuard: async (params: { url: string; init?: RequestInit }) => ({
-    response: await globalThis.fetch(params.url, params.init),
-    release: vi.fn(async () => {}),
-  }),
+  fetchWithSsrFGuard: fetchGuardMock,
 }));
 
 function parseRequestBody(init: RequestInit | undefined): Record<string, unknown> {
@@ -69,6 +78,7 @@ describe("buildOpenAISpeechProvider", () => {
   let provider: ReturnType<typeof buildOpenAISpeechProvider>;
   beforeEach(() => {
     provider = buildOpenAISpeechProvider();
+    fetchGuardMock.mockClear();
   });
 
   afterEach(() => {
@@ -186,6 +196,17 @@ describe("buildOpenAISpeechProvider", () => {
         });
         expect(result.audioBuffer).toEqual(Buffer.from("snapshot-audio"));
       },
+    );
+  });
+
+  it("forwards the caller abort signal to the speech transport", async () => {
+    const controller = new AbortController();
+    mockSpeechFetch();
+
+    await provider.synthesizeTelephony?.(speechRequest({ signal: controller.signal }));
+
+    expect(fetchGuardMock).toHaveBeenCalledWith(
+      expect.objectContaining({ signal: controller.signal }),
     );
   });
 

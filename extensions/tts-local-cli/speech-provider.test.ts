@@ -92,6 +92,7 @@ async function synthesize(
     text?: string;
     target?: SpeechSynthesisTarget;
     method?: "synthesize" | "synthesizeTelephony";
+    signal?: AbortSignal;
   } = {},
 ) {
   return await buildCliSpeechProvider()[params.method ?? "synthesize"]!({
@@ -101,6 +102,7 @@ async function synthesize(
     providerOverrides: {},
     timeoutMs: 1000,
     target: params.target ?? "audio-file",
+    ...(params.signal ? { signal: params.signal } : {}),
   });
 }
 
@@ -336,6 +338,21 @@ describe("buildCliSpeechProvider", () => {
       sampleRate: 16000,
     });
     expectArgsContainSequence(requireFfmpegArgs(), ["-ar", "16000", "-ac", "1", "-f", "s16le"]);
+  });
+
+  it("terminates the CLI child when the request signal aborts", async () => {
+    const dir = tempDirs.make("openclaw-cli-tts-abort-");
+    const script = path.join(dir, "hang.mjs");
+    writeFileSync(script, "setInterval(() => {}, 1_000);");
+    const controller = new AbortController();
+    const reason = new Error("telephony barge-in");
+    const run = synthesize(baseProviderConfig(script, { timeoutMs: 1_000 }), {
+      method: "synthesizeTelephony",
+      signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(reason), 100);
+
+    await expect(run).rejects.toBe(reason);
   });
 
   it("rejects oversized CLI output files before reading them", async () => {

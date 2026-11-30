@@ -432,4 +432,52 @@ describe("TwilioProvider", () => {
       }
     });
   });
+
+  it("aborts in-flight telephony synthesis on barge-in without changing playback cancellation", async () => {
+    await withStreamingProvider(async (f) => {
+      const releaseBase = createDeferred<void>();
+      let receivedSignal: AbortSignal | undefined;
+      let providerStopped = false;
+      f.synthesize.mockImplementationOnce(async (request) => {
+        receivedSignal = request.signal;
+        if (!receivedSignal) {
+          await releaseBase.promise;
+          return f.result;
+        }
+        await new Promise<void>((resolve) => {
+          receivedSignal!.addEventListener("abort", () => resolve(), { once: true });
+        });
+        providerStopped = true;
+        throw receivedSignal.reason instanceof Error
+          ? receivedSignal.reason
+          : new Error("Telephony TTS synthesis aborted");
+      });
+
+      const cancelled = f.play("cancel me");
+      try {
+        await vi.waitFor(() => expect(f.synthesize).toHaveBeenCalledTimes(1));
+        expect(receivedSignal).toBeInstanceOf(AbortSignal);
+        f.provider.clearTtsQueue("CA-stream", "barge-in");
+        await cancelled;
+        await vi.waitFor(() => expect(providerStopped).toBe(true));
+        expect(receivedSignal?.aborted).toBe(true);
+        expect(f.speech()).toEqual([]);
+        expect(f.marks()).toEqual([]);
+
+        const next = f.play("play next");
+        await vi.waitFor(() => expect(f.marks()).toHaveLength(1));
+        expect(f.synthesize.mock.calls.map(([request]) => request.text)).toEqual([
+          "cancel me",
+          "play next",
+        ]);
+        f.acknowledge(0);
+        await next;
+        expect(f.speech()).toEqual([Buffer.alloc(160, 0xce), Buffer.alloc(160, 0xce)]);
+      } finally {
+        releaseBase.resolve();
+        f.provider.clearTtsQueue("CA-stream", "test cleanup");
+        await Promise.allSettled([cancelled]);
+      }
+    });
+  });
 });
