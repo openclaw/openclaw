@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { buildSlackProgressCommentaryRun } from "../../live-transports/slack/slack-live.scenario-fixtures.js";
 import { readQaMockRequestCursor } from "../shared/debug-request-cursor.js";
 import { adaptAnthropicToolCallIds } from "./mock-anthropic-wire.js";
-import { QA_PLAN_COMPLETION_PROMPT, type StreamEvent } from "./mock-openai-contracts.js";
+import type { StreamEvent } from "./mock-openai-contracts.js";
 import { QA_TOOL_SEARCH_SECONDARY_TARGET, readTargetFromPrompt } from "./mock-openai-tooling.js";
 import {
   expectIncludes,
@@ -1466,11 +1466,10 @@ describe("qa mock openai server", () => {
     expect(outputText(final)).not.toContain("ORBIT-21");
     expectNoTool(final);
 
-    const completion = await respondOpenAi(server, [
-      ...answerInput,
-      ...outputItems(final),
-      makeUserInput(QA_PLAN_COMPLETION_PROMPT),
-    ]);
+    const completedTurn = [...answerInput, ...outputItems(final)];
+    const reminder =
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.";
+    const completion = await respondOpenAi(server, userInputs(...completedTurn, reminder));
     expect(outputText(completion)).toBe("NO_REPLY");
     expectNoTool(completion);
   });
