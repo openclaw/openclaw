@@ -89,7 +89,8 @@ sidebarTitle: "Setup"
     configured host and retry. Otherwise, setup asks the daemon for the selected
     model's capabilities without pulling it. If the daemon doesn't report capabilities,
     OpenClaw uses its bundled Cloud catalog for image support. Unrecognized tags
-    then default to text only.
+    then default to text only. An installed alias pointing to a self-hosted Ollama
+    server does not require an Ollama Cloud sign-in.
 
     A local model advertised as embedding-only cannot be selected as the chat
     default. Setup reports an error and leaves the existing configuration intact;

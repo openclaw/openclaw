@@ -305,7 +305,8 @@ async function checkRequestedCloudModel(
   if (
     isOllamaCloudModel(name) ||
     models.some(
-      (model) => getOllamaLatestDedupeKey(model.name) === key && isOllamaRemoteModel(model),
+      (model) =>
+        getOllamaLatestDedupeKey(model.name) === key && isHostedOllamaCloud(model.remote_host),
     )
   ) {
     return await checkOllamaCloudAuth(baseUrl);

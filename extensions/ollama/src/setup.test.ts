@@ -547,18 +547,48 @@ describe("Ollama non-interactive onboarding", () => {
   });
 
   it.each(["gpt-oss:120b-cloud", "team-model"])(
-    "rejects the requested remote model %s on a signed-out daemon",
+    "rejects the requested Ollama Cloud model %s on a signed-out daemon",
     async (customModelId) => {
       const { configure } = startNonInteractive({
         tagModels: [
           { name: "qwen3:0.6b" },
-          { name: "team-model:latest", remote_model: "gpt-oss:120b" },
+          {
+            name: "team-model:latest",
+            remote_host: "https://ollama.com",
+            remote_model: "gpt-oss:120b",
+          },
         ],
         meResponse: new Response(null, { status: 401 }),
       });
       await expect(configure({ customModelId })).rejects.toThrow("ollama signin");
     },
   );
+
+  it("allows a self-hosted remote alias during reset preflight and onboarding while signed out", async () => {
+    const opts = { customModelId: "team-model" };
+    const { configure, runtime } = startNonInteractive({
+      tagModels: [
+        {
+          name: "team-model:latest",
+          remote_host: "http://ollama.internal:11434",
+          remote_model: "qwen3:0.6b",
+        },
+      ],
+      meResponse: new Response(null, { status: 401 }),
+    });
+    await expect(
+      validateOllamaNonInteractive({
+        authChoice: "ollama",
+        config: {},
+        baseConfig: {},
+        opts,
+        runtime,
+        resolveApiKey: async () => null,
+      }),
+    ).resolves.toBe(true);
+    const config = await configure(opts);
+    expect(config.agents?.defaults?.model).toEqual({ primary: "ollama/team-model:latest" });
+  });
 
   it("requires verified cloud access before reset without telling an unverified host to sign in", async () => {
     const { runtime } = startNonInteractive({
