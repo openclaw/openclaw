@@ -17,6 +17,7 @@ import { sessionMatchesExpectedTranscriptTurn } from "./session-transcript-turn-
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import { canonicalizeTranscriptEventMedia } from "./transcript-event-media.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
+import { selectSessionTranscriptTreePathNodes } from "./transcript-tree.js";
 
 type Scope = SessionMetadataOperations["session.metadata.append"]["input"]["scope"];
 
@@ -226,16 +227,20 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
         ) {
           throw new Error("Session transcript changed before rewrite publication");
         }
-        const original = new Map<string, { source: (typeof sources)[number][1]; rawSeq: number }>();
+        const original = new Map<
+          string,
+          { source: (typeof sources)[number][1]; row: (typeof state.events)[number] }
+        >();
         for (const [copyId, source] of sources) {
           const row = state.events.find(({ event }) => isRecord(event) && event.id === source.id);
           if (!row || !isDeepStrictEqual(row.event, source)) {
             throw new Error("Session transcript changed before rewrite publication");
           }
-          original.set(copyId, { source, rawSeq: row.rawSeq });
+          original.set(copyId, { source, row });
         }
         const copies: { sourceSeq: number; seq: number }[] = [];
         const entries = structuredClone(command.input.entries);
+        const userCopies = new Map<string, string>();
         const messages = createSessionActorMemoryMessages(context, events);
         let pendingInputReceipt;
         for (const entry of entries) {
@@ -270,13 +275,34 @@ export function createSessionActorMemoryMetadata(context: SessionActorMemoryStor
             entry.message = appended.result.message;
             // The returned view must match the stored row for later source comparisons.
             entry.supersedesEntryId = source.id;
+            if (
+              state.pendingInputs.size &&
+              entry.message.role === "user" &&
+              isRecord(found.row.event) &&
+              JSON.stringify(found.row.event.message) === JSON.stringify(entry.message)
+            ) {
+              userCopies.set(source.id, entry.id);
+            }
             pendingInputReceipt = appended.receipt ?? pendingInputReceipt;
             const seq = events.version().rawSeq;
             if (seq !== null) {
-              copies.push({ sourceSeq: found.rawSeq, seq });
+              copies.push({ sourceSeq: found.row.rawSeq, seq });
             }
           } else if (!events.appendRaw(entry).appended) {
             throw new Error("Transcript rewrite entry was not appended");
+          }
+        }
+        if (userCopies.size) {
+          const tree = events.tree();
+          const active = new Set(
+            selectSessionTranscriptTreePathNodes(tree, tree.leafId).map(({ id }) => id),
+          );
+          for (const [key, row] of state.pendingInputs) {
+            const from = row.consumed_event_id;
+            const to = from && userCopies.get(from);
+            if (from && to && !active.has(from) && active.has(to)) {
+              state.pendingInputs.set(key, { ...row, consumed_event_id: to });
+            }
           }
         }
         if (state.hot.entry) {

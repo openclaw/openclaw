@@ -1,21 +1,26 @@
+import type { SessionMessageEntry } from "../../agents/sessions/session-manager-types.js";
 import {
   getPostgresPhysicalFacts,
   type PostgresPhysicalFacts,
 } from "../../infra/database-engine/physical-facts.js";
-import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import {
   getAdmittedSqliteSchemaFacts,
   type SqliteSchemaFacts,
 } from "../../infra/sqlite-schema-facts.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
+import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { hasPendingInputConsumptionColumn } from "../../state/openclaw-agent-pending-inputs-schema.js";
 import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import {
   getSessionKysely,
+  type ResolvedTranscriptScope,
   resolveSqliteTranscriptScope,
   toDatabaseOptions,
 } from "./session-accessor.sqlite-scope.js";
+import { readTranscriptMessageByEventId } from "./session-accessor.sqlite-transcript-identity.js";
+import { readActiveTranscriptPathInTransaction } from "./session-accessor.sqlite-transcript-parent.js";
 import type { SessionPendingInputReceipt } from "./session-history-read.types.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
 import {
@@ -51,6 +56,54 @@ export function pointCollectedInputReceiptsAtEntry(
         ? "Collected input custody changed during transcript promotion"
         : "Collected input custody changed during transcript relocation",
     );
+  }
+}
+
+/** A released collection has no live owner. Its receipts follow only an unchanged active copy. */
+export function moveCopiedCollectionReceipts(
+  database: OpenClawAgentDatabase,
+  scope: ResolvedTranscriptScope,
+  copies: ReadonlyMap<string, SessionMessageEntry>,
+) {
+  if (!copies.size || !hasPendingInputConsumptionColumn(database.db)) {
+    return;
+  }
+  const rows = executeSqliteQuerySync(
+    database.db,
+    getSessionKysely(database.db)
+      .selectFrom("session_pending_inputs")
+      .select(["input_id", "consumed_event_id"])
+      .where("session_key", "=", scope.sessionKey)
+      .where("session_id", "=", scope.sessionId)
+      .where("consumed_event_id", "in", sqliteStringSet([...copies.keys()])),
+  ).rows;
+  if (!rows.length) {
+    return;
+  }
+  const active = new Set(
+    readActiveTranscriptPathInTransaction(database, scope.sessionId).map(({ id }) => id),
+  );
+  const sources = new Map<string, string[]>();
+  for (const { input_id, consumed_event_id } of rows) {
+    if (consumed_event_id === null) {
+      continue;
+    }
+    const ids = sources.get(consumed_event_id);
+    if (ids) {
+      ids.push(input_id);
+    } else {
+      sources.set(consumed_event_id, [input_id]);
+    }
+  }
+  for (const [from, ids] of sources) {
+    const copy = copies.get(from);
+    if (!copy || active.has(from) || !active.has(copy.id)) {
+      continue;
+    }
+    const stored = readTranscriptMessageByEventId(database, scope, from);
+    if (JSON.stringify(stored?.message) === JSON.stringify(copy.message)) {
+      pointCollectedInputReceiptsAtEntry(database.db, ids, from, copy.id);
+    }
   }
 }
 

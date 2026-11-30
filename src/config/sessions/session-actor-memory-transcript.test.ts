@@ -6,7 +6,8 @@ import type {
   SessionActorReceipt,
 } from "./session-actor-contract.js";
 import { authority, memoryOwnerFixture } from "./session-actor-memory-family.test-support.js";
-import { readMemory } from "./session-actor-memory-publication.test-support.js";
+import { commitMemory, readMemory } from "./session-actor-memory-publication.test-support.js";
+import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import type { SessionPendingInputWorkerFacts } from "./session-pending-input.types.js";
 import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 import type { SessionTurnPlan } from "./session-turn.types.js";
@@ -397,6 +398,23 @@ describe("memory actor transcript", () => {
       await append({ ...plan, custody: { ...plan.custody, transcriptInputId: "copy" } }),
     );
     expectMessage(afterMove.receipt, false, "copy", message);
+
+    // No live custody is supplied for a maintenance copy of an earlier collection.
+    const history = await readMemory(store, "session.history.hydrate", { sessionId });
+    assert(history.kind === "full");
+    const source = history.snapshot.events.find(
+      (event) => isIndexedSessionEntry(event) && event.id === "copy",
+    );
+    assert(isIndexedSessionEntry(source) && source.type === "message");
+    const copy = { ...source, id: "historical-copy", parentId: "user-1" };
+    await commitMemory(store, "session.transcript.rewrite", {
+      scope,
+      version: history.snapshot.version,
+      appendParentId: "copy",
+      entries: [copy],
+      sources: [[copy.id, source]],
+    });
+    await expectSourcePositions(copy.id);
   });
 
   it("rebases active appends, preserves explicit branches, and rolls back a mixed atomic batch", async () => {

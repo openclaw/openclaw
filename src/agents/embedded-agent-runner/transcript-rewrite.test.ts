@@ -29,6 +29,7 @@ import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { sessionManagerReadInitialContext } from "../sessions/session-manager-current-turn.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import { textToolResult } from "../test-helpers/sparse-transcript.test-support.js";
+import { repairRejectedThinkingReplayInSessionManager } from "./thinking-replay-repair.js";
 import { rewriteTranscriptEntriesInSessionManager } from "./transcript-rewrite.js";
 import {
   appendMessages,
@@ -37,6 +38,107 @@ import {
   useTranscriptRewriteTargets,
 } from "./transcript-rewrite.test-support.js";
 const persistedTarget = useTranscriptRewriteTargets(afterEach);
+
+it.each([false, true])(
+  "preserves released collection positions during a later thinking repair (projected: %s)",
+  async (projected) => {
+    const { target, directory } = await persistedTarget("released-collection");
+    const manager = await SessionManager.openAsync(target, directory);
+    await manager.appendMessageAsync(
+      asAppendMessage({
+        role: "assistant",
+        timestamp: 1,
+        content: [
+          { type: "thinking", thinking: "old reasoning", thinkingSignature: "rejected" },
+          { type: "text", text: "original answer" },
+        ],
+      }),
+    );
+    const stage = async (id: string) =>
+      expectDefined(
+        await stageSessionPendingInput(target, {
+          runId: id,
+          message: { ...makeUserMessage(id, 2), idempotencyKey: id },
+          assertCurrent() {},
+        }),
+        "queued source",
+      );
+    const keys = ["earlier-a", "earlier-b"] as const;
+    const a = await stage(keys[0]);
+    const b = await stage(keys[1]);
+    const group = expectDefined(
+      bindSessionPendingInputSources([a, b], {
+        ...makeUserMessage("earlier collection", 3),
+        idempotencyKey: "earlier:group",
+      }),
+      "earlier collection",
+    );
+    const original = await group.run(() =>
+      appendTranscriptMessage(target, { message: group.message }),
+    );
+    group.release();
+    await group.settled?.();
+    await manager.reloadPersistedTranscriptAsync();
+    await manager.appendMessageAsync(assistant("answered earlier collection", 4));
+    const current = await stage("later-c");
+    const readSources = async () => {
+      await waitForSessionTranscriptProjection(target);
+      return Promise.all(
+        keys.map((key) => readSessionSubmittedInput(target, key, { includeSource: true })),
+      );
+    };
+    try {
+      const append = await current.run(() =>
+        appendTranscriptMessage(target, { message: current.message }),
+      );
+      if (projected) {
+        await capturePreparedTranscriptModelPromptProjection(
+          expectDefined(append?.anchor, "current anchor"),
+          "recorded prompt",
+          () => {},
+        );
+      }
+      await manager.reloadPersistedTranscriptAsync();
+      const expected = keys.map((key) => ({
+        message: { content: key, idempotencyKey: key },
+        messageSeq: 2,
+      }));
+      expect(await readSources()).toMatchObject(expected);
+      await expect(
+        current.run(() =>
+          repairRejectedThinkingReplayInSessionManager({ sessionManager: manager }),
+        ),
+      ).resolves.toMatchObject({ repaired: true });
+      const reopened = await SessionManager.openAsync(target, directory);
+      const copy = expectDefined(
+        reopened
+          .getBranch()
+          .find(
+            (entry) => entry.type === "message" && entry.supersedesEntryId === original?.messageId,
+          ),
+        "copied collection",
+      );
+      expect(copy).toMatchObject({ message: group.message });
+      expect(await readSources()).toMatchObject(expected);
+      await expect(
+        readSessionPendingInputReceiptsInWorker(target, { runIds: keys }),
+      ).resolves.toEqual(
+        keys.map((runId) => ({ runId, state: "consumed", consumedByEventId: copy.id })),
+      );
+      // Editing the old user message must not attest to either original source.
+      await current.run(() =>
+        rewrite(reopened, copy.id, { ...group.message, content: "edited collection" }),
+      );
+      expect((await readSources()).map((source) => source?.messageSeq)).toEqual([
+        undefined,
+        undefined,
+      ]);
+    } finally {
+      current.finish("interrupted", "failed");
+      await current.settled?.();
+    }
+  },
+);
 
 function rewrite(sessionManager: SessionManager, entryId: string, message: AgentMessage) {
   return rewriteTranscriptEntriesInSessionManager({
