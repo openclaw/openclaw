@@ -3,7 +3,7 @@ import {
   getPostgresPhysicalFacts,
   type PostgresPhysicalFacts,
 } from "../../infra/database-engine/physical-facts.js";
-import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import {
   getAdmittedSqliteSchemaFacts,
@@ -34,13 +34,19 @@ const receiptSchemas = new WeakMap<SqliteSchemaFacts | PostgresPhysicalFacts, bo
 /** The transcript transaction promotes or moves every source; a partial update rolls back. */
 export function pointCollectedInputReceiptsAtEntry(
   db: EngineConnection,
-  sourceIds: readonly string[],
-  from: string | null,
+  source:
+    | { inputIds: readonly string[]; from: string | null }
+    | { scope: ResolvedTranscriptScope; from: string; count?: number },
   to: string,
 ): void {
-  const update = getSessionKysely(db)
-    .updateTable("session_pending_inputs")
-    .where("input_id", "in", sourceIds);
+  const table = getSessionKysely(db).updateTable("session_pending_inputs");
+  const update =
+    "inputIds" in source
+      ? table.where("input_id", "in", source.inputIds)
+      : table
+          .where("session_key", "=", source.scope.sessionKey)
+          .where("session_id", "=", source.scope.sessionId);
+  const { from } = source;
   const result = executeSqliteQuerySync(
     db,
     from === null
@@ -50,7 +56,8 @@ export function pointCollectedInputReceiptsAtEntry(
           .where("consumed_event_id", "is", null)
       : update.set({ consumed_event_id: to }).where("consumed_event_id", "=", from),
   );
-  if (result.numAffectedRows !== BigInt(sourceIds.length)) {
+  const count = "inputIds" in source ? source.inputIds.length : source.count;
+  if (count !== undefined && result.numAffectedRows !== BigInt(count)) {
     throw new SessionPendingInputCustodyError(
       from === null
         ? "Collected input custody changed during transcript promotion"
@@ -59,50 +66,42 @@ export function pointCollectedInputReceiptsAtEntry(
   }
 }
 
+export type ReadCopiedReceiptCounts = (
+  db: EngineConnection,
+  scope: ResolvedTranscriptScope,
+  eventIds: string[],
+) => ReadonlyMap<string, number>;
+
 /** A released collection has no live owner. Its receipts follow only an unchanged active copy. */
 export function moveCopiedCollectionReceipts(
   database: OpenClawAgentDatabase,
   scope: ResolvedTranscriptScope,
   copies: ReadonlyMap<string, SessionMessageEntry>,
+  readReceiptCounts?: ReadCopiedReceiptCounts,
 ) {
   if (!copies.size || !hasPendingInputConsumptionColumn(database.db)) {
     return;
   }
-  const rows = executeSqliteQuerySync(
-    database.db,
-    getSessionKysely(database.db)
-      .selectFrom("session_pending_inputs")
-      .select(["input_id", "consumed_event_id"])
-      .where("session_key", "=", scope.sessionKey)
-      .where("session_id", "=", scope.sessionId)
-      .where("consumed_event_id", "in", sqliteStringSet([...copies.keys()])),
-  ).rows;
-  if (!rows.length) {
+  // The worker narrows candidates after live custody has moved. The sync SDK
+  // updates matching rows directly; it never enumerates historical receipts.
+  const counts = readReceiptCounts?.(database.db, scope, [...copies.keys()]);
+  if (counts?.size === 0) {
     return;
   }
   const active = new Set(
     readActiveTranscriptPathInTransaction(database, scope.sessionId).map(({ id }) => id),
   );
-  const sources = new Map<string, string[]>();
-  for (const { input_id, consumed_event_id } of rows) {
-    if (consumed_event_id === null) {
-      continue;
-    }
-    const ids = sources.get(consumed_event_id);
-    if (ids) {
-      ids.push(input_id);
-    } else {
-      sources.set(consumed_event_id, [input_id]);
-    }
-  }
-  for (const [from, ids] of sources) {
-    const copy = copies.get(from);
-    if (!copy || active.has(from) || !active.has(copy.id)) {
+  for (const [from, copy] of copies) {
+    if ((counts && !counts.has(from)) || active.has(from) || !active.has(copy.id)) {
       continue;
     }
     const stored = readTranscriptMessageByEventId(database, scope, from);
     if (JSON.stringify(stored?.message) === JSON.stringify(copy.message)) {
-      pointCollectedInputReceiptsAtEntry(database.db, ids, from, copy.id);
+      pointCollectedInputReceiptsAtEntry(
+        database.db,
+        { scope, from, count: counts?.get(from) },
+        copy.id,
+      );
     }
   }
 }

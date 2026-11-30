@@ -591,8 +591,7 @@ export function resolveSessionPendingInputAppend(
           if (owner.sources) {
             pointCollectedInputReceiptsAtEntry(
               database.db,
-              owner.sources.map((source) => source.inputId),
-              transcriptInputId,
+              { inputIds: owner.sources.map((source) => source.inputId), from: transcriptInputId },
               destinationInputId,
             );
           }
@@ -691,7 +690,11 @@ export function consumeSessionPendingInput(
       inputIds.has(candidate.inputId),
   );
   if (pending.sourceInputIds) {
-    pointCollectedInputReceiptsAtEntry(database.db, pending.sourceInputIds, null, pending.inputId);
+    pointCollectedInputReceiptsAtEntry(
+      database.db,
+      { inputIds: pending.sourceInputIds, from: null },
+      pending.inputId,
+    );
   } else {
     const deleted = executeSqliteQuerySync(
       database.db,

@@ -1,8 +1,9 @@
+import { DatabaseSync } from "node:sqlite";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   appendTranscriptMessage,
@@ -139,6 +140,71 @@ it.each([false, true])(
     }
   },
 );
+
+it("moves released receipts atomically without a reverse lookup in the synchronous SDK", async () => {
+  const { target, directory } = await persistedTarget("sync-released-collection");
+  const runIds = ["sync-a", "sync-b"];
+  const sources = [];
+  for (const runId of runIds) {
+    sources.push(
+      expectDefined(
+        await stageSessionPendingInput(target, {
+          runId,
+          message: { ...makeUserMessage(runId, 1), idempotencyKey: runId },
+          assertCurrent() {},
+        }),
+        "queued source",
+      ),
+    );
+  }
+  const group = expectDefined(
+    bindSessionPendingInputSources(sources, {
+      ...makeUserMessage("collected", 2),
+      idempotencyKey: "sync-group",
+    }),
+    "collected input",
+  );
+  const original = expectDefined(
+    await group.run(() => appendTranscriptMessage(target, { message: group.message })),
+    "original entry",
+  );
+  group.release();
+  await group.settled?.();
+  const manager = SessionManager.open(target, directory);
+  function copy() {
+    const prepared = manager.prepareTranscriptRewrite();
+    prepared.sessionManager.resetLeaf();
+    const copied = prepared.sessionManager.appendMessage(group.message);
+    prepared.commit(new Map([[original.messageId, copied]]));
+    return copied;
+  }
+  const expectReceipts = async (id: string) => {
+    expect(
+      SessionManager.open(target, directory)
+        .getBranch()
+        .map((entry) => entry.id),
+    ).toEqual([id]);
+    await expect(readSessionPendingInputReceiptsInWorker(target, { runIds })).resolves.toEqual(
+      runIds.map((runId) => ({ runId, state: "consumed", consumedByEventId: id })),
+    );
+  };
+  using connection = new DatabaseSync(resolveSessionTranscriptDatabasePath(target));
+  connection.exec(
+    "CREATE TRIGGER refuse_receipt BEFORE UPDATE OF consumed_event_id ON session_pending_inputs WHEN OLD.run_id = 'sync-b' BEGIN SELECT RAISE(ABORT, 'refused receipt'); END",
+  );
+  using prepares = vi.spyOn(DatabaseSync.prototype, "prepare");
+  expect(copy).toThrow(/refused receipt/);
+  await expectReceipts(original.messageId);
+  connection.exec("DROP TRIGGER refuse_receipt");
+  await expectReceipts(copy());
+  expect(
+    prepares.mock.calls
+      .map(([sql]) => sql)
+      .filter((sql) =>
+        /^select .*from "session_pending_inputs" where .*"consumed_event_id" (in|=)/i.test(sql),
+      ),
+  ).toEqual([]);
+});
 
 function rewrite(sessionManager: SessionManager, entryId: string, message: AgentMessage) {
   return rewriteTranscriptEntriesInSessionManager({
