@@ -17,6 +17,7 @@ private func luminance(_ color: NSColor) throws -> CGFloat {
 #endif
 
 struct ChatThemeTests {
+    #if os(macOS)
     @Test(arguments: [ColorScheme.light, .dark], [ColorSchemeContrast.standard, .increased])
     func `desktop reading colors preserve enhanced contrast`(
         appearance: ColorScheme,
@@ -62,6 +63,7 @@ struct ChatThemeTests {
         let background = luminance(background)
         return (max(foreground, background) + 0.05) / (min(foreground, background) + 0.05)
     }
+    #endif
 
     @Test(arguments: ["red", "blue", "green", "yellow", "purple", "orange", "pink", "cyan"])
     func `session colors normalize and adapt`(name: String) throws {
