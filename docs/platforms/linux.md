@@ -504,7 +504,8 @@ To stop a streaming reply, type `/stop` and press Return. Quick Chat clears the
 composer once the Gateway acknowledges the command, including when there was
 nothing to stop. It does not start a new reply. If the acknowledgment is lost
 while stopping a reply started in Quick Chat, retrying the unchanged `/stop`
-targets only that reply, not a newer turn.
+targets only that reply, not a newer turn. This also applies if the reply already
+shows **Interrupted** when you first type `/stop` after reconnecting.
 If Quick Chat says the conversation changed, open the original conversation in
 OpenClaw to stop its reply.
 
