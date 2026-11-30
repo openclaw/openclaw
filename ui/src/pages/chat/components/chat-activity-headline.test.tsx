@@ -217,6 +217,32 @@ it("shows the recorded automation action without expanding the live activity gro
   expect(closedLabel).toBe("Listed automations");
 });
 
+it("shows the running Crabbox action without opening its activity group", async () => {
+  const args = { action: "create" };
+  const activity = toolActivity("crabbox", args);
+  const groups = [
+    entryGroup(
+      "current",
+      createAssistantMessage([createToolCall("crabbox", "crabbox", args)], {
+        runId: "active-run",
+        activity: [activity],
+        __openclawToolStreamLive: true,
+      }),
+    ),
+  ];
+
+  await renderActivityFixture(groups, liveOptions);
+  expect(query("summary")?.getAttribute("aria-expanded")).toBe("false");
+  expectAfter(200, "Creating Crabbox");
+});
+
+it("does not present an outgoing message preview as a live send", async () => {
+  const args = { action: "send", dryRun: true };
+  const activity = toolActivity("message", args);
+  await renderActivityFixture([group("current", [activity], "active-run", args)], liveOptions);
+  expectAfter(200, "Message");
+});
+
 it("keeps the icon paired with the current action and restores the aggregate icon", async () => {
   const exec = toolActivity("exec", { title: "Inspect source", code: "return null" });
   const search = toolActivity("web_search", { query: "API docs" });

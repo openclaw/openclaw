@@ -248,6 +248,11 @@ accepted as registry names. A plugin's [manifest-provided SVG](/plugins/manifest
 takes precedence over this per-panel choice. If that artwork cannot render, the
 host uses the registered icon, or `plug` when no known icon was selected.
 
+A navigation item's `icon` takes a built-in icon name or an emoji. For a plugin's
+own artwork, omit `icon` and declare a
+[manifest navigation SVG](/plugins/manifest/surfaces#controlui-reference); it
+replaces the `plug` fallback for every entry without a built-in name or emoji.
+
 Set a navigation item's `parent` to another navigation ID in the same plugin to
 show it nested while the parent or a child destination is active; children only
 appear as top-level entries when pinned. Set `defaultVisible: false` to offer an

@@ -19,7 +19,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-history";
 import type { FinalizedMsgContext, ReplyDispatchKind } from "openclaw/plugin-sdk/reply-runtime";
-import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
 import {
@@ -44,6 +44,7 @@ import type {
   WhatsAppReplyPlan,
 } from "./inbound-dispatch.types.js";
 import type { updateLastRouteInBackground } from "./last-route.js";
+import { createWhatsAppReplyQuoting } from "./reply-quoting.js";
 import {
   getAgentScopedMediaLocalRoots,
   jidToE164,
@@ -394,6 +395,7 @@ export function createWhatsAppReplyPlan(params: {
   >;
 }): WhatsAppReplyPlan {
   const conversationId = params.conversationId;
+  const quoting = createWhatsAppReplyQuoting(params.context, params.transport);
   const statusReactionController = params.statusReactionController ?? null;
   const textLimit = resolveTextChunkLimit(params.cfg, "whatsapp", params.route.accountId);
   const chunkMode = resolveChunkMode(params.cfg, "whatsapp", params.route.accountId);
@@ -622,22 +624,11 @@ export function createWhatsAppReplyPlan(params: {
       if (reply.hasMedia || !reply.text.trim()) {
         return false;
       }
-      const context = params.context;
-      const swipeReplyTarget =
-        info.kind === "final" &&
-        (normalizeOptionalString(context.ReplyToId) ||
-          normalizeOptionalString(context.ReplyToIdFull))
-          ? normalizeOptionalString(params.transport.correlationId)
-          : undefined;
-      const replyToId =
-        params.transport.replyToMode === "off" || payload.replyToId === null
-          ? null
-          : (normalizeOptionalString(payload.replyToId) ?? swipeReplyTarget ?? null);
       return {
         prepareRuntimeHandoff: (cfg) =>
           resolveWebMonitorConfigSnapshot({ cfg, accountId: params.route.accountId }).cfg,
         to: conversationId,
-        replyToId,
+        replyToId: quoting.durableTarget(payload, info.kind),
         formatting: {
           textLimit,
           tableMode,
@@ -715,6 +706,7 @@ export function createWhatsAppReplyPlan(params: {
         ? !blockStreamingEnabled
         : undefined,
     ...(sourceReplyDeliveryMode ? { sourceReplyDeliveryMode } : {}),
+    queuedOriginFirstReplyToId: quoting.queuedOriginFirstReplyToId,
     onModelSelected: params.onModelSelected,
     ...(statusReactionController
       ? {

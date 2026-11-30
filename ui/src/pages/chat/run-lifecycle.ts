@@ -2,6 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
+import { plainTextProviderRejection } from "../../../../src/shared/provider-rejection-text.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus, SessionsListResult } from "../../api/types.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
@@ -228,7 +229,7 @@ export function setChatRunError(
     state.chatRunError = {
       ...(kind ? { kind } : {}),
       ...(provider ? { provider } : {}),
-      summary: redactToolDetail(summary.trim()),
+      summary: redactToolDetail(plainTextProviderRejection(summary.trim())),
       ...(runId ? { runId } : {}),
     };
   });

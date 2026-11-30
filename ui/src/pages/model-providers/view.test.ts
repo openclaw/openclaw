@@ -31,6 +31,21 @@ function selectSegment(group: Element, value: string) {
 }
 
 describe("renderModelProviders", () => {
+  it("keeps the focused catalog search when a configured provider appears", () => {
+    const initial = props({ cards: [], providerQuery: "openai" });
+    const container = mount(initial);
+    const search = container.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
+    search.focus();
+    search.value = "Anthropic";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+
+    mount({ ...initial, cards: [card()] }, container);
+
+    const current = container.querySelector<HTMLInputElement>("[data-models-catalog-search]");
+    expect(current?.value).toBe("Anthropic");
+    expect(document.activeElement).toBe(current);
+  });
+
   it("keeps the request summary separate from supplied error detail", () => {
     const container = mount(props({ error: "Synthetic provider refusal" }));
     const alert = container.querySelector('[role="alert"]')!;
