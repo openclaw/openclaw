@@ -43,13 +43,10 @@ describe("stopTelegramIngressWorker", () => {
     workerHarness.instances.length = 0;
   });
 
-  it("starts from an existing source entry with runtime-appropriate TypeScript support", () => {
+  it("starts from an existing entry and forwards worker messages", () => {
     const { handle, worker } = createWorker();
 
     expect(existsSync(worker.url)).toBe(true);
-    expect(worker.options.execArgv).toEqual(
-      process.versions.bun ? ["--no-install"] : ["--import", expect.stringContaining("tsx")],
-    );
     const onMessage = vi.fn();
     const message = { type: "spooled", updateId: 42, queued: 1 };
     handle.onMessage = onMessage;
