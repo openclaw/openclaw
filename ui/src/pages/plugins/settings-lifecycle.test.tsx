@@ -3,10 +3,14 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import type { JsonSchema } from "../../lib/config-form-utils.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { queryWithin } from "./plugins-page.lifecycle-test-support.ts";
 import {
+  createClient,
+  createContext,
   createDiscoveryDetail,
+  createGateway,
   createInspectResult,
   createPlugin,
   createPluginSettingsDetailProps,
@@ -42,6 +46,52 @@ it.each([
   ));
   flush();
   expect(container.querySelector(".plugin-catalog-detail__open-page")).toBeNull();
+});
+
+it("opens an enabled plugin’s registered page from its detail header", async () => {
+  const plugin = createPlugin({ enabled: true, state: "enabled" });
+  const { client } = createClient(async () => {
+    throw new Error("Unexpected gateway request");
+  });
+  const context = createContext(createGateway(client).gateway);
+  const props = createPluginSettingsDetailProps(createResult(plugin), {
+    inspection: createInspectResult(),
+    settingsContext: context,
+  });
+  const openPage = vi.fn();
+  const registration = {
+    pluginId: plugin.id,
+    value: { id: "setup" },
+    host: { navigation: { openPage, pageHref: () => "/plugin?plugin=workboard&id=setup" } },
+  };
+  const registrations = vi.spyOn(context.plugins, "registrations").mockReturnValue([]);
+  let notify = () => {};
+  vi.spyOn(context.plugins, "subscribe").mockImplementation((listener) => {
+    notify = listener;
+    return () => {};
+  });
+  const provider = createSolidApplicationContextProvider(context);
+  const { container } = mountSolid(() => <PluginSettingsDetail {...props} />, {
+    wrapper: provider.wrapper,
+  });
+  flush();
+  expect(container.querySelector("h1")?.textContent).toBe(plugin.name);
+  expect(container.querySelector(".plugin-catalog-detail__open-page")).toBeNull();
+  registrations.mockReturnValue([registration] as never);
+  notify();
+  const link = await waitForSolid(() => {
+    const found = container.querySelector<HTMLAnchorElement>(".plugin-catalog-detail__open-page");
+    expect(found).not.toBeNull();
+    return found!;
+  });
+  expect(link.getAttribute("href")).toBe("/plugin?plugin=workboard&id=setup");
+  link.click();
+  expect(openPage).toHaveBeenCalledWith({ id: "setup" });
+  registrations.mockReturnValue([]);
+  notify();
+  await waitForSolid(() =>
+    expect(container.querySelector(".plugin-catalog-detail__open-page")).toBeNull(),
+  );
 });
 
 function objectSchema(properties: Record<string, JsonSchema>): JsonSchema {

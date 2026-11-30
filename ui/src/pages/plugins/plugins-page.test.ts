@@ -71,50 +71,6 @@ const consentSelector = '[data-plugin-consent="enable"]';
 const rowAlert = '.plugins-row-message[role="alert"]';
 const uninstallLabel = "Uninstall Community Thing";
 
-it("opens an enabled plugin’s registered page from its detail header", async () => {
-  const plugin = createPlugin({ enabled: true, state: "enabled" });
-  const result = createResult(plugin);
-  const { client } = scriptedClient({
-    "plugins.inspect": () => createInspectResult(),
-    "plugins.list": () => result,
-  });
-  const harness = createGateway(client);
-  const context = createContext(harness.gateway);
-  const openPage = vi.fn();
-  const registration = {
-    pluginId: plugin.id,
-    value: { id: "setup" },
-    host: { navigation: { openPage, pageHref: () => "/plugin?plugin=workboard&id=setup" } },
-  };
-  const registrations = vi.spyOn(context.plugins, "registrations").mockReturnValue([]);
-  let notify = () => {};
-  vi.spyOn(context.plugins, "subscribe").mockImplementation((listener) => {
-    notify = listener;
-    return () => {};
-  });
-  const { page } = await mountPage(
-    context,
-    routeFor(harness.gateway, result, "/settings/plugins/workboard"),
-  );
-  await waitForSolid(() => expect(page.querySelector("h1")?.textContent).toBe(plugin.name));
-  expect(page.querySelector(".plugin-catalog-detail__open-page")).toBeNull();
-  registrations.mockReturnValue([registration] as never);
-  notify();
-  const link = await waitForSolid(() => {
-    const found = page.querySelector<HTMLAnchorElement>(".plugin-catalog-detail__open-page");
-    expect(found).not.toBeNull();
-    return found!;
-  });
-  expect(link.getAttribute("href")).toBe("/plugin?plugin=workboard&id=setup");
-  link.click();
-  expect(openPage).toHaveBeenCalledWith({ id: "setup" });
-  registrations.mockReturnValue([]);
-  notify();
-  await waitForSolid(() =>
-    expect(page.querySelector(".plugin-catalog-detail__open-page")).toBeNull(),
-  );
-});
-
 function routeFor(
   gateway: ReturnType<typeof createGateway>["gateway"],
   result: PluginListResult | null,
