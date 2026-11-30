@@ -67,6 +67,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -74,6 +75,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
@@ -196,31 +198,82 @@ class ChatFullMessageOwnershipLayoutTest {
   }
 
   @Test
-  fun rewindDoesNotReplaceADraftClearedAndRetypedWhileWaiting() =
-    runBlocking {
-      val earlier = "Plan the garden beds."
-      val draft = "Check the planting dates."
-      gateway.historyRole = "user"
-      gateway.historyTruncated = false
-      gateway.historyTextOverride = earlier
-      refreshSelectedChat()
-      val input = composeRule.onNode(hasSetTextAction())
-      input.performTextInput(draft)
-      composeRule.onNodeWithText(earlier).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-      composeRule.onNodeWithText("Rewind to here").performClick()
-      composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { gateway.heldResponses.value.isNotEmpty() }
-      input.performTextClearance()
-      input.performTextInput(draft)
+  fun rewindDoesNotReplaceADraftClearedAndRetypedWhileWaiting() {
+    val earlier = "Plan the garden beds."
+    val draft = "Check the planting dates."
+    gateway.historyRole = "user"
+    gateway.historyTruncated = false
+    gateway.historyTextOverride = earlier
+    refreshSelectedChat()
+    val input = composeRule.onNode(hasSetTextAction())
+    input.performTextInput(draft)
+    composeRule.onNodeWithText(earlier).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
+    val jobs = model.viewModelScope.coroutineContext.job
+    val existing = jobs.children.toSet()
+    composeRule.onNodeWithText("Rewind to here").performClick()
+    awaitRewind { gateway.heldResponses.value.isNotEmpty() }
+    val rewind = jobs.children.single { it !in existing }
+    input.performTextClearance()
+    input.performTextInput(draft)
+    gateway.releaseFullResponses()
+    awaitRewind { rewind.isCompleted }
+    assertFalse(rewind.isCancelled)
+    assertEquals(draft, input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+  }
 
-      val delivery = async(Dispatchers.Unconfined) { model.chatDraft.first { it?.text == earlier } }
-      try {
-        gateway.releaseFullResponses()
-        composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { delivery.isCompleted && model.chatDraft.value == null }
-        assertEquals(draft, input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
-      } finally {
-        delivery.cancel()
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun rewindRestoresPromptAfterReplyInAnotherChat() = rewindAcrossChatSwitch(reply = true)
+
+  @Test
+  fun rewindRestoresPromptAfterReturningWithoutReply() = rewindAcrossChatSwitch(reply = false)
+
+  private fun rewindAcrossChatSwitch(reply: Boolean) {
+    val earlier = "Plan the garden beds."
+    val other = "Please check the weather."
+    gateway.historyRole = "user"
+    gateway.historyTruncated = false
+    gateway.historyTextOverride = earlier
+    refreshSelectedChat()
+    val owner = currentOwner()
+    val input = composeRule.onNode(hasSetTextAction())
+
+    fun inputText() = input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+
+    composeRule.onNodeWithText(earlier).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
+    composeRule.onNodeWithText("Rewind to here").performClick()
+    awaitRewind { gateway.heldResponses.value.isNotEmpty() }
+    gateway.holdHistoryFor = FULL_MESSAGE_FIRST_CHAT
+    gateway.releaseFullResponses()
+    awaitRewind { gateway.heldResponses.value.isNotEmpty() }
+    gateway.historyTextOverride = other
+    selectChat(FULL_MESSAGE_SECOND_CHAT)
+    gateway.holdHistoryFor = null
+    gateway.releaseFullResponses()
+    awaitRewind { model.chatComposerState.textDrafts[owner] == earlier }
+    assertEquals("", inputText())
+    if (reply) {
+      composeRule.onNodeWithText(other).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
+      composeRule.onNodeWithText("Reply").performClick()
+      composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { inputText() == "> $other\n\n" }
+    }
+    gateway.historyTextOverride = "Which project should we plan next?"
+    selectChat(FULL_MESSAGE_FIRST_CHAT)
+    if (reply) {
+      System.getenv("OPENCLAW_REWIND_FRAME")?.let { name ->
+        val image = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        File(name).outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
       }
     }
+    assertEquals("Rewound chat's composer after returning", earlier, inputText())
+  }
+
+  private fun awaitRewind(condition: () -> Boolean) {
+    composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      condition()
+    }
+  }
 
   @Test
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -2019,6 +2072,8 @@ internal class FullMessageGateway : AutoCloseable {
 
   @Volatile var holdFullResponses = false
 
+  @Volatile var holdHistoryFor: String? = null
+
   @Volatile var fullResponseOverride: JsonObject? = null
 
   @Volatile var includeToolCall = false
@@ -2259,7 +2314,7 @@ internal class FullMessageGateway : AutoCloseable {
               }
             }
           }
-        if ((method == "chat.message.get" && holdFullResponses) || method == "sessions.rewind") {
+        if ((method == "chat.message.get" && holdFullResponses) || method == "sessions.rewind" || (method == "chat.history" && session == holdHistoryFor)) {
           heldResponses.update {
             it + {
               webSocket.send(response)
