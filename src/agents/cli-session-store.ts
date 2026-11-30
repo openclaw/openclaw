@@ -235,17 +235,19 @@ export async function persistCliCompactionCheckpoint(
         return false;
       }
       const summaryId = params.binding.resumeCheckpointId;
-      const receipt = current.reseedReceipt;
-      // Only a summary of the fresh seed reply is maintenance. Subsequent compactions
-      // keep this UUID even as the resume checkpoint advances to ordinary history.
-      const compactedSeed =
+      // A fork can inherit the seed reply before its parent has compacted it.
+      // Only the compaction at that exact checkpoint produces a maintenance summary.
+      const recordSeedSummary = <T extends { omittedAssistantId?: string }>(seed: T | undefined) =>
         summaryId &&
-        receipt?.omittedAssistantId &&
-        receipt.omittedAssistantId === current.resumeCheckpointId;
+        seed?.omittedAssistantId &&
+        seed.omittedAssistantId === current.resumeCheckpointId
+          ? { ...seed, omittedSummaryId: summaryId }
+          : seed;
       setCliSessionBinding(entry, params.provider, {
         ...current,
         resumeCheckpointId: summaryId,
-        reseedReceipt: compactedSeed ? { ...receipt, omittedSummaryId: summaryId } : receipt,
+        reseedReceipt: recordSeedSummary(current.reseedReceipt),
+        forkedCompactionSeed: recordSeedSummary(current.forkedCompactionSeed),
       });
       return true;
     },

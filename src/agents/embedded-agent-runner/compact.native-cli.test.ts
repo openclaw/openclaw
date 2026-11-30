@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { forkCliSessionBindings } from "../../config/sessions/cli-session-binding.js";
 import { decideTurnGrant } from "../../gateway/operator-admission.js";
 import { createOperatorAuthorityInactiveError } from "../../infra/operator-authority-error.js";
 import {
@@ -155,52 +156,77 @@ it("leaves a backend's unexplained compaction skip without a cause", async () =>
   expect(result?.reason).toBeUndefined();
 });
 
-it("branches an inherited checkpoint and keeps the successor for the next child turn", async () => {
-  await withTempSessionStore(async ({ storePath }) => {
-    const sessionKey = "agent:main:fork";
-    const sessionId = "local-child";
-    const binding = {
-      sessionId: "native-parent",
-      resumeCheckpointId: "checkpoint",
-      forkNextResume: true as const,
-    };
-    await seedSessionStore(storePath, {
-      [sessionKey]: { sessionId, updatedAt: 1, cliSessionBindings: { "claude-cli": binding } },
-    });
-    runCliAgentMock.mockImplementationOnce(async (run) => {
-      expect(run.forkCliSessionOnResume).toBe(true);
-      expect(await run.claimCliSessionFork?.()).toBe(true);
-      await run.persistCliSessionForkSuccessor?.("native-child");
-      return {
-        meta: {
-          durationMs: 1,
-          agentMeta: {
-            sessionId: "native-child",
-            provider: "claude-cli",
-            model: "opus",
-            cliSessionBinding: { sessionId: "native-child", resumeCheckpointId: "child-summary" },
+it.each(["seed-ack", "ordinary-ack"])(
+  "compacts a nested fork at %s without exposing the recovery summary",
+  async (checkpoint) => {
+    await withTempSessionStore(async ({ storePath }) => {
+      const sessionKey = "agent:main:fork";
+      const sessionId = "local-child";
+      // The interrupted parent has saved its seed reply but not yet compacted it.
+      const atSeed = checkpoint === "seed-ack";
+      const cliSessionBindings = forkCliSessionBindings(
+        {
+          sessionId: "local-parent",
+          cliSessionBindings: {
+            "claude-cli": {
+              sessionId: "native-parent",
+              resumeCheckpointId: checkpoint,
+              reseedReceipt: {
+                version: 1,
+                localSessionId: "local-parent",
+                promptHash: "a".repeat(64),
+                userTurnDisposition: "omitted",
+                omittedAssistantId: "seed-ack",
+                ...(atSeed ? {} : { omittedSummaryId: "earlier-summary" }),
+              },
+            },
           },
         },
-      };
+        () => true,
+      );
+      const binding = cliSessionBindings?.["claude-cli"];
+      await seedSessionStore(storePath, {
+        [sessionKey]: { sessionId, updatedAt: 1, cliSessionBindings },
+      });
+      runCliAgentMock.mockImplementationOnce(async (run) => {
+        expect(run.forkCliSessionOnResume).toBe(true);
+        expect(await run.claimCliSessionFork?.()).toBe(true);
+        await run.persistCliSessionForkSuccessor?.("native-child");
+        return {
+          meta: {
+            durationMs: 1,
+            agentMeta: {
+              sessionId: "native-child",
+              provider: "claude-cli",
+              model: "opus",
+              cliSessionBinding: { sessionId: "native-child", resumeCheckpointId: "child-summary" },
+            },
+          },
+        };
+      });
+      const result = await compactEmbeddedAgentSessionDirect(
+        compactParams({
+          sessionKey,
+          sessionId,
+          sessionTarget: { agentId: "main", sessionKey, sessionId, storePath },
+          agentHarnessId: "claude-cli",
+          cliSessionBinding: binding,
+        }),
+      );
+      expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
+      const saved = loadPersistedSessionEntry(storePath, sessionKey)?.cliSessionBindings?.[
+        "claude-cli"
+      ];
+      expect(saved?.sessionId).toBe("native-child");
+      expect(saved?.resumeCheckpointId).toBe("child-summary");
+      expect(saved?.forkNextResume).toBeUndefined();
+      expect(saved?.reseedReceipt).toBeUndefined();
+      expect(saved?.forkedCompactionSeed?.omittedSummaryId).toBe(
+        atSeed ? "child-summary" : "earlier-summary",
+      );
     });
-    const result = await compactEmbeddedAgentSessionDirect(
-      compactParams({
-        sessionKey,
-        sessionId,
-        sessionTarget: { agentId: "main", sessionKey, sessionId, storePath },
-        agentHarnessId: "claude-cli",
-        cliSessionBinding: binding,
-      }),
-    );
-    expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
-    const saved = loadPersistedSessionEntry(storePath, sessionKey)?.cliSessionBindings?.[
-      "claude-cli"
-    ];
-    expect(saved?.sessionId).toBe("native-child");
-    expect(saved?.resumeCheckpointId).toBe("child-summary");
-    expect(saved?.forkNextResume).toBeUndefined();
-  });
-});
+  },
+);
 
 describe("session pin conversion for the CLI child", () => {
   const apiKey = { type: "api_key", provider: "anthropic", key: "metered-key" }; // pragma: allowlist secret
