@@ -202,6 +202,7 @@ describe("Doctor stored auth alias migration", () => {
           "google:pilot": {
             provider: "google",
             refresh: "synthetic~refresh",
+            subscriptionType: "google-ai-ultra",
             dpop: {
               jwk: { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y, d: jwk.d },
               nonce: "synthetic-nonce",

@@ -10,6 +10,8 @@ export function unpackGeminiRefresh(profile: Record<string, unknown>): boolean {
   if (profile.type !== "oauth" || typeof profile.refresh !== "string") {
     return true;
   }
+  // Same plan label as a fresh sign-in; the pilot stored no tier.
+  profile.subscriptionType ??= "google-ai-ultra";
   const separator = profile.refresh.lastIndexOf("~");
   if (separator < 0) {
     return true;
