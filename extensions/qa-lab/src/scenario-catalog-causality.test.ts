@@ -241,13 +241,14 @@ describe("qa scenario catalog causality", () => {
   });
 
   it.each([
-    ["thread-memory-isolation", false, false],
+    ["thread-memory-isolation", true, false],
     ["memory-tools-channel-context", false, true],
     ["agent-tool-consumption", true, false],
   ] as const)(
     "asserts the complete memory tool chain before %s delivery",
     (scenarioId, immediate, durable) => {
       const { actions } = flowFixture(scenarioId);
+      const thread = scenarioId === "thread-memory-isolation";
       const outboundIndex = durable
         ? callIndex(actions, "waitForCondition", "durableChannelLifecycle")
         : callIndex(actions, "waitForOutboundMessage");
@@ -257,13 +258,26 @@ describe("qa scenario catalog causality", () => {
       expectInOrder(
         requestCollectionIndex,
         ...[
-          "scenarioRequests.length === 3",
+          `scenarioRequests.length === ${thread ? 4 : 3}`,
           "searchPlanRequest.plannedToolName === 'memory_search'",
           "searchResultRequest.toolOutputCallId === searchPlanRequest.plannedToolCallId",
           `${immediate ? "getResultRequest" : "finalRequest"}.toolOutputCallId === searchResultRequest.plannedToolCallId`,
         ].map((needle) => assertionIndex(actions, needle)),
         outboundIndex,
       );
+
+      if (thread) {
+        expectInOrder(callIndex(actions, "waitForQaInboundCompletion"), requestCollectionIndex);
+        expectInOrder(
+          requestCollectionIndex,
+          assertionIndex(
+            actions,
+            "completionCheckRequest.toolOutputCallId === getResultRequest.toolOutputCallId",
+            "!completionCheckRequest.plannedToolName",
+          ),
+          outboundIndex,
+        );
+      }
 
       if (durable) {
         const durableExpr = lambdaExpression(actions[outboundIndex]);
