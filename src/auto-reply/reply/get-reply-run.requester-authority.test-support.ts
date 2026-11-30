@@ -139,6 +139,7 @@ export function registerPendingRequesterAuthorityCases({
             SenderName: "Ada",
             SenderUsername: "ada",
             SenderIsBot: isBot,
+            RecordedInputProvenance: isBot ? undefined : { kind: "external_user" },
           },
           {},
           { InboundAccessAuthorized: true },
@@ -152,6 +153,8 @@ export function registerPendingRequesterAuthorityCases({
       await runPrepared(params);
 
       const message = requireRunReplyAgentCall().followupRun.userTurnTranscriptRecorder?.message;
+      expect(message?.provenance?.kind).toBe(isBot ? undefined : "external_user");
+      expect(requireRunReplyAgentCall().followupRun.run.inputProvenance).toBeUndefined();
       expect(message).toMatchObject({
         __openclaw: { senderId: "user-42", senderName: "Ada", senderUsername: "ada" },
       });

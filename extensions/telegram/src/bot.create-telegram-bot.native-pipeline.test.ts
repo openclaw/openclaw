@@ -231,6 +231,49 @@ it("enforces sender identity for ordinary senderless messages", async () => {
   ]);
 });
 
+it("attributes only directly authored Telegram forum requests without changing requester policy", async () => {
+  const bot = await configuredBot(
+    { groupPolicy: "open", groups: { [groupChat.id]: { requireMention: false } } },
+    { commands: { ownerAllowFrom: [`telegram:${from.id}`] } },
+  );
+  const inlineBot = { id: 92001, is_bot: true, first_name: "Inline bot" };
+  const requests = [
+    { text: "direct request" },
+    { text: "forwarded", forward_origin: { type: "user", sender_user: from, date: 1736380700 } },
+    { text: "relayed", via_bot: inlineBot },
+    { text: "on behalf of a chat", sender_chat: groupChat },
+    { text: "bot-authored", from: inlineBot },
+  ];
+  await admitSpooledUpdates(
+    bot,
+    requests.map((request) => ({
+      update_id: nextTelegramTestMessageId(),
+      message: {
+        ...messageBase,
+        message_id: nextTelegramTestMessageId(),
+        chat: groupChat,
+        is_topic_message: true,
+        message_thread_id: 99,
+        ...request,
+      },
+    })),
+  );
+  const contexts = harness.replySpy.mock.calls.map(([ctx]) => ctx);
+  expect(contexts.map((ctx) => ctx.RawBody).toSorted()).toEqual(
+    requests.map(({ text }) => text).toSorted(),
+  );
+  expect(contexts.find((ctx) => ctx.RawBody === "direct request")).toMatchObject({
+    SessionKey: "agent:main:telegram:group:-10042001:topic:99",
+    RecordedInputProvenance: { kind: "external_user" },
+  });
+  for (const ctx of contexts) {
+    expect(ctx.InputProvenance).toBeUndefined();
+    if (ctx.RawBody !== "direct request") {
+      expect(ctx).not.toHaveProperty("RecordedInputProvenance");
+    }
+  }
+});
+
 it("inherits named-account group access and composes exact-topic overrides on wildcard scope", async () => {
   const nonForumChat = { ...groupChat, id: -10042002, is_forum: undefined };
   const groupAccess = { allowFrom: ["accessGroup:operators"], requireMention: false };

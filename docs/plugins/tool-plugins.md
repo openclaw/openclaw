@@ -270,11 +270,11 @@ take reviewer IDs from model-authored arguments.
 
 `toolContext.runId` is the host run id of the agent turn that built the tool.
 `toolContext.inputProvenance` is the host-stamped origin of that turn's input,
-when its producer supplied one. On a direct Control UI turn, a Codex tool factory
-receives the same `external_user` origin the Gateway recorded for that input.
-On Claude CLI, plugin factories receive the origin supplied for the run through
-the tool bridge. It does not change requester permissions. An absent origin is
-not evidence of a direct user request.
+when its producer supplied one. On a direct Control UI turn, Codex and Claude
+CLI tool factories receive the `external_user` origin the Gateway recorded for
+that input. Telegram also records this origin for a single directly authored
+text request; a forwarded message is not proof of such a request. Origin does
+not grant owner permissions, and a missing origin does not prove human input.
 
 A background exec completion wake carries
 `{ kind: "internal_system", sourceTool: "exec", runId }`, where `runId` names

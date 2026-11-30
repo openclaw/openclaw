@@ -315,6 +315,8 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   UntrustedStructuredContext?: UntrustedStructuredContextEntry[];
   /** System-attached provenance for the current inbound message. */
   InputProvenance?: InputProvenance;
+  /** Producer origin for the recorded user input only; never a run-policy input. */
+  RecordedInputProvenance?: InputProvenance;
   /** Internal wake cause, independent of transport, transcript provenance, and execution authority. */
   InternalTurnSource?: "heartbeat" | "cron" | "exec" | "event" | "progress-card-refresh";
   /** Explicit owner allowlist overrides (trusted, configuration-derived). */

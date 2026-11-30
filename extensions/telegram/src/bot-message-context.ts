@@ -451,6 +451,9 @@ export const buildTelegramMessageContext = async ({
     topicName,
     sessionRuntime,
   });
+  if (options?.directUserMessage && ctxPayload.InboundEventKind === "user_request") {
+    ctxPayload.RecordedInputProvenance = { kind: "external_user" };
+  }
   const ackReaction = resolveAckReaction(cfg, route.agentId, {
     channel: "telegram",
     accountId: account.accountId,
