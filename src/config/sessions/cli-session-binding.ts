@@ -3,18 +3,8 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry as TranscriptEntry } from "../../agents/sessions/session-manager-types.js";
-import type { CliSessionBinding, SessionEntry } from "./types.js";
-
-export type CliSessionReseedReceipt = {
-  version: 1;
-  promptHash: string;
-  localSessionId: string;
-  userTurnDisposition: "persisted" | "omitted";
-  /** Native assistant row produced only to initialize a fork for manual compaction. */
-  omittedAssistantId?: string;
-  /** Native compact summary of the recovery turn; later summaries are ordinary history. */
-  omittedSummaryId?: string;
-};
+import type { CliSessionBinding, CliSessionReseedReceipt } from "./cli-session-binding.types.js";
+import type { SessionEntry } from "./types.js";
 
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
 type CliSessionBindingEntry = Pick<SessionEntry, "cliSessionBindings" | "cliSessionIds">;

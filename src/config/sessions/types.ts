@@ -31,7 +31,7 @@ import type { PluginJsonValue as SessionPluginJsonValue } from "../../plugins/ho
 import type { SessionBoardFace } from "../../shared/session-types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { TtsAutoMode } from "../types.tts.js";
-import type { CliSessionReseedReceipt } from "./cli-session-binding.js";
+import type { CliSessionBinding } from "./cli-session-binding.types.js";
 import type {
   PendingDeliveryNoticeState,
   PendingFinalDeliveryState,
@@ -50,7 +50,7 @@ import type { SessionSystemPromptReport } from "./session-system-prompt-report.j
 import type { SessionToolOverrides } from "./session-tool-overrides.js";
 import type { PendingSessionWorktree } from "./session-worktree-intent.js";
 
-export type { CliSessionReseedReceipt } from "./cli-session-binding.js";
+export type { CliSessionBinding, CliSessionReseedReceipt } from "./cli-session-binding.types.js";
 export type { SessionToolOverrides } from "./session-tool-overrides.js";
 export type { SessionSystemPromptReport } from "./session-system-prompt-report.js";
 
@@ -143,40 +143,6 @@ export type SessionDiffBaseline = {
   files: Array<{ path: string; fingerprint: string }>;
   /** Some checkout entries could not be fingerprinted without exceeding diff safety caps. */
   truncated?: true;
-};
-
-export type CliSessionBinding = {
-  sessionId: string;
-  /** Last transcript checkpoint accepted by the backend's resume contract. */
-  resumeCheckpointId?: string;
-  /** Fork this source on resume until a distinct successor is saved. */
-  forkNextResume?: true;
-  /** Trust an explicitly attached CLI session even when auth, prompt, or MCP fingerprints drift. */
-  forceReuse?: boolean;
-  authProfileId?: string;
-  authEpoch?: string;
-  authEpochVersion?: number;
-  extraSystemPromptHash?: string;
-  messageToolPolicyHash?: string;
-  promptToolNamesHash?: string;
-  cwdHash?: string;
-  mcpConfigHash?: string;
-  mcpResumeHash?: string;
-  /** Identifies one synthetic history prompt and the trusted local handling of its user turn. */
-  reseedReceipt?: CliSessionReseedReceipt;
-  /** Exact maintenance rows in a forked native transcript, not the parent's local reseed receipt. */
-  forkedCompactionSeed?: {
-    promptHash: string;
-    omittedAssistantId: string;
-    omittedSummaryId?: string;
-  };
-  /** Last input snapshot supplied to this native session, independent of recovery authority. */
-  transcriptCursor?: {
-    localSessionId: string;
-    entryId: string | null;
-    runId: string;
-    userEntryId?: string;
-  };
 };
 
 type AcpSessionBinding = {
