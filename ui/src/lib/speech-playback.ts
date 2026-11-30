@@ -1,8 +1,6 @@
-import type { TtsSpeakResult } from "@openclaw/gateway-protocol";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { DEFAULT_MAX_TEXT_LENGTH } from "../../../src/tts/tts-limits.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { listen } from "./reactive/listener.ts";
 
 const AUDIO_PRIMER_TIMEOUT_MS = 1_000;
 
@@ -15,13 +13,11 @@ export function resolveSpeechTextLimit(config: unknown): number {
 
 /** Browser playback only; the Gateway owns provider selection and synthesis. */
 export class GatewaySpeechPlayback {
-  private generation = 0;
-  private finish: (() => void) | undefined;
+  private playback: AbortController | undefined;
   private audio: HTMLAudioElement | undefined;
   private ready: Promise<void> | undefined;
   private client: GatewayBrowserClient | undefined;
   private superseded: (() => void) | undefined;
-  private cancel: (() => void) | undefined;
 
   prepare(client?: GatewayBrowserClient, superseded?: () => void): HTMLAudioElement {
     if (client) {
@@ -72,18 +68,11 @@ export class GatewaySpeechPlayback {
   }
 
   stop(): void {
-    this.cancelPlayback();
+    this.playback?.abort();
     if (this.client && activePlayback.get(this.client) === this) {
       activePlayback.delete(this.client);
     }
     this.superseded = undefined;
-  }
-
-  private cancelPlayback(): void {
-    this.generation += 1;
-    this.cancel?.();
-    this.cancel = undefined;
-    this.finish?.();
   }
 
   async speak(
@@ -93,72 +82,26 @@ export class GatewaySpeechPlayback {
     isCurrent: () => boolean = () => true,
     maxTextLength = DEFAULT_MAX_TEXT_LENGTH,
   ): Promise<void> {
-    this.cancelPlayback();
+    this.playback?.abort();
     const audio = this.prepare(client);
-    const generation = this.generation;
-    const cancelled = new Promise<undefined>((resolve) => {
-      this.cancel = () => resolve(undefined);
-    });
+    const playback = new AbortController();
+    this.playback = playback;
     try {
-      const { chunkText, speechPlaybackBlob } = await import("./speech-playback.runtime.ts");
-      for (const textChunk of chunkText(text, maxTextLength)) {
-        if (generation !== this.generation || !isCurrent()) {
-          return;
-        }
-        const response = await Promise.race([
-          client
-            .request<TtsSpeakResult>(method, { text: textChunk })
-            .then((result) => ({ result })),
-          cancelled,
-        ]);
-        if (!response) {
-          return;
-        }
-        await Promise.race([this.ready, cancelled]);
-        if (generation !== this.generation || !isCurrent()) {
-          return;
-        }
-        await this.play(audio, speechPlaybackBlob(response.result));
-      }
+      const { playGatewaySpeech } = await import("./speech-playback.runtime.ts");
+      await playGatewaySpeech({
+        audio,
+        client,
+        text,
+        method,
+        isCurrent,
+        maxTextLength,
+        ready: this.ready,
+        signal: playback.signal,
+      });
     } finally {
-      if (generation === this.generation) {
-        this.cancel = undefined;
+      if (this.playback === playback) {
+        this.playback = undefined;
       }
     }
-  }
-
-  private async play(audio: HTMLAudioElement, blob: Blob): Promise<void> {
-    const url = URL.createObjectURL(blob);
-    audio.src = url;
-    audio.load();
-    await new Promise<void>((resolve, reject) => {
-      const finish = (error?: Error) => {
-        if (this.finish !== cancel) {
-          return;
-        }
-        this.finish = undefined;
-        stopEnded();
-        stopError();
-        audio.pause();
-        audio.removeAttribute("src");
-        audio.load();
-        URL.revokeObjectURL(url);
-        if (error) {
-          reject(error);
-        } else {
-          resolve();
-        }
-      };
-      const cancel = () => finish();
-      const failed = () => finish(new Error("The browser could not play the generated speech."));
-      this.finish = cancel;
-      const stopEnded = listen(audio, "ended", cancel, { once: true });
-      const stopError = listen(audio, "error", failed, { once: true });
-      void audio
-        .play()
-        .catch((error: unknown) =>
-          finish(error instanceof Error ? error : new Error(String(error))),
-        );
-    });
   }
 }
