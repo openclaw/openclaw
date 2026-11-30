@@ -197,17 +197,14 @@ export function captureSessionControllerStop(params: {
         }
       }
       for (const target of targets) {
+        // The owner lookup is the chat's membership; only the agent grouping a storeless
+        // entry shares across agents remains to select within it.
         for (const owner of findSessionControllerEntries(target.sessionKey, target)) {
           for (const input of owner.mailbox?.entries ?? []) {
-            const identity = input.target;
-            const agentId = input.source?.run.agentId ?? identity?.agentId;
-            const sessionKey = input.source?.run.sessionKey ?? identity?.sessionKey;
+            const agentId = input.source?.run.agentId ?? input.target?.agentId;
             if (
               isPending(input) &&
               matchesGateway(input) &&
-              identity?.storeScope === target.storeScope &&
-              sessionKey !== undefined &&
-              target.aliases.includes(sessionKey) &&
               (!target.agentId ||
                 (agentId && normalizeAgentId(agentId) === normalizeAgentId(target.agentId))) &&
               inputMatchesStopIncarnation(input, target.incarnation)

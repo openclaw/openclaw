@@ -287,11 +287,8 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
     const resolvedAbortSessionKey = resolveAbortSessionKey({
       sources: targetSources,
       requestedKey: key,
-      canonicalKey,
       activeRunSessionKey: narrow ? undefined : scopedActiveRunSessionKey,
       aliasKeys: requestedKeyAliases,
-      agentId: targetAgentId,
-      defaultAgentId: stableTargetOwner,
     });
     const abortSessionKey = canonicalKey === "global" ? "global" : resolvedAbortSessionKey;
     const lifecycleGeneration = getAgentEventLifecycleGeneration();

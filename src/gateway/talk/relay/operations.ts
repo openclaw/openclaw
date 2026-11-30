@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { formatErrorMessage as formatError } from "../../../infra/errors.js";
+import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
+import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
 import {
@@ -472,11 +474,21 @@ export function cancelTalkRealtimeRelayProviderToolCall(
   }
 
   const registration = session.activeAgentToolCalls.get(relayCallId);
-  if (registration?.isCurrent()) {
-    const { run } = registration;
+  const source =
+    registration?.isCurrent() &&
+    getRpcSourceForGateway(
+      registration.run.runId,
+      session.context.resolveGatewayContext,
+      captureSessionTarget({
+        storeScope: session.sessionTarget.storePath,
+        sessionKey: session.sessionTarget.canonicalKey,
+        agentId: session.sessionTarget.agentId,
+      }),
+    );
+  if (registration && source) {
     abortChatRunById(session.context, {
-      runId: run.runId,
-      sessionKey: run.sessionKey,
+      runId: registration.run.runId,
+      expectedEntry: source,
       stopReason: "realtime provider cancelled tool call",
     });
   }

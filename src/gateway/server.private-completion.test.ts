@@ -42,7 +42,7 @@ import {
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
 } from "../sessions/session-controller.lifecycle.js";
 import type { RpcSourceRef } from "../sessions/session-controller.rpc-sources.js";
-import { listRpcSourceEntries } from "../sessions/session-controller.rpc-sources.js";
+import { getRpcSourceForGateway } from "../sessions/session-controller.rpc-sources.js";
 import { markReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
 import { classifySessionStateActor } from "../sessions/session-state-events.js";
 import { subagentCompletionForOutcome } from "../shared/subagent-completion.js";
@@ -71,7 +71,6 @@ import {
 import { registerPrivateCompletionStopTests } from "./server.private-completion.stop.test-support.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import * as lifecycleState from "./session-lifecycle-state.js";
-import { captureRpcSourceScopeMatcher } from "./session-runtime-scope.js";
 import {
   agentCommandMock,
   gatewayReplyMock,
@@ -128,15 +127,8 @@ describe("private subagent completion processing receipts", () => {
   });
   const resolveGatewayContext = () =>
     expectDefined(kernel.gatewayRequestContext.resolveGatewayContext, "Gateway owner");
-  const source = (targetRunId = runId) => {
-    const matchesScope = captureRpcSourceScopeMatcher({
-      storePath,
-      resolveGatewayContext: resolveGatewayContext(),
-    });
-    return listRpcSourceEntries().find(
-      ([id, entry]) => id === targetRunId && matchesScope(entry),
-    )?.[1];
-  };
+  const source = (targetRunId = runId) =>
+    getRpcSourceForGateway(targetRunId, resolveGatewayContext());
   const scope = () => ({ agentId: "main", sessionKey, sessionId, storePath });
   const database = () => openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())));
   const rows = (table: "session_input_completions" | "session_pending_inputs") =>
@@ -192,7 +184,6 @@ describe("private subagent completion processing receipts", () => {
     targets.push({ runId, entry });
     return chatAbort.abortChatRunById(kernel.gatewayRequestContext, {
       runId,
-      sessionKey,
       expectedEntry: entry,
       stopReason: "timeout",
     });
@@ -520,7 +511,6 @@ describe("private subagent completion processing receipts", () => {
       const entry = expectDefined(source(), "accepted settle source");
       chatAbort.abortChatRunById(kernel.gatewayRequestContext, {
         runId,
-        sessionKey,
         expectedEntry: entry,
         stopReason: "restart",
       });
