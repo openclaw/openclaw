@@ -120,6 +120,7 @@ export function finalizeCronRunsInWorker(
             if (admissionDeferred) {
               if (currentJob && ownsRunningMarker) {
                 if (
+                  !completed.request?.preserveCadence &&
                   currentJob.schedule.kind !== "stream" &&
                   !currentJob.state.runningScheduleChangeId
                 ) {
