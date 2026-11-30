@@ -76,9 +76,10 @@ describe("submit admission and ownership", () => {
 
 describe("createEditorSubmitHandler", () => {
   it.each([
-    { name: "no newer draft", newerDraft: "" },
-    { name: "a collapsed paste", newerDraft: "x".repeat(1001) },
-  ])("restores rejected slash chat alongside $name", async ({ newerDraft }) => {
+    { draft: "/tmp/window97-note.txt", newerDraft: "" },
+    { draft: "/tmp/window97-note.txt", newerDraft: "x".repeat(1001) },
+    { draft: "/btw What did that mean?", newerDraft: "" },
+  ])("restores rejected slash chat: $draft (case %#)", async ({ draft, newerDraft }) => {
     const handlers = createTuiCommandHandlersHarness({ isConnected: false });
     const { editor, submit, onSubmitError } = createRealEditorSubmitHarness(undefined, {
       handleCommand: handlers.handleCommand,
@@ -86,7 +87,6 @@ describe("createEditorSubmitHandler", () => {
     });
     const submitBurst = bufferSubmit(submit);
     editor.onSubmit = submitBurst;
-    const draft = "/tmp/window97-note.txt";
     editor.setText(draft);
     editor.handleInput("\r");
     if (newerDraft) {

@@ -106,3 +106,16 @@ it("does not revive a finished image request after a different authored task", a
     expect.objectContaining({ type: "function_call", name: "image_generate" }),
   );
 });
+
+it("does not replay a tool-search instruction from a previous request", async () => {
+  const server = await startMockServer();
+  const payload = await respondOpenAi(
+    server,
+    userInputs(
+      "Tool search QA check target=ls. List the workspace files.",
+      "Reply with only this exact marker: `CURRENT-REQUEST-OK`.",
+    ),
+    { tools: [{ type: "function", name: "ls", parameters: { type: "object" } }] },
+  );
+  expect(outputText(payload)).toBe("CURRENT-REQUEST-OK");
+});
