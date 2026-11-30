@@ -24,7 +24,7 @@ export type SessionDeliveryTarget = {
   threadId?: string; // Forum topic/thread ID
 };
 
-export function isIsolatedCronRequesterSessionKey(sessionKey: string): boolean {
+export function isIsolatedCronRequesterSessionKey(sessionKey: string | undefined): boolean {
   return (
     isCronRunSessionKey(sessionKey) ||
     /^cron:[^:]+:trigger$/.test(parseAgentSessionKey(sessionKey)?.rest ?? "")
