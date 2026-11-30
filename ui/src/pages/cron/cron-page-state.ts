@@ -362,6 +362,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     cron.cronError = null;
     cron.cronNotice = null;
     const routeData = cronRoute.resolveCronRouteData(search);
+    if (routeData.jobId && routeData.jobId !== cron.cronEditingJob?.id) {
+      // The previous automation's editor and actions don't belong to the new link.
+      resetEditor(false);
+      selectCronRunsForJob(cron, null);
+    }
     setActivityOpen(Boolean(routeData.activity));
     setDetailTab("history");
     routeSelection.target = routeData.jobId ? routeData : null;
@@ -617,7 +622,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     // Synchronize the revision-bound catalog before validating a possibly replaced definition.
     eventSource.sync();
-    const eventErrors = validateCronEventSelection(cron.cronForm, eventSource.view);
+    const source = eventSource.view;
+    if (source.loading) {
+      return;
+    }
+    const eventErrors = validateCronEventSelection(cron.cronForm, source);
     const persistedPayload = cron.cronEditingJob?.payload;
     const modelErrors = validateCronModelThinkingSelection(
       cron.cronForm,
@@ -735,6 +744,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     cronModelCatalog: presentation.modelCatalog,
     resolveModelAgentId,
     activityOpen,
+    unresolvedJob: () => Boolean(routeSelection.target?.jobId && !cron.cronEditingJob),
     detailTab,
     actions,
     deliveryDirectory,

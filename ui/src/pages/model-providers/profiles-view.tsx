@@ -2,13 +2,12 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, mapArray, Show } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
-import { SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { moveArrayEntry } from "../../lib/array-order.ts";
 import { formatDurationHuman } from "../../lib/format-duration.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
-import { isAccessTokenExpiry, isOAuthRefreshPending } from "../../lib/model-auth.ts";
+import { isAccessTokenExpiry } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -23,11 +22,7 @@ import { modelProviderErrorMessage } from "./config-mutation.ts";
 import type { ModelProviderCard, ModelProviderPendingLogout } from "./data.ts";
 import { ProfileNameEditor } from "./profile-name-editor.tsx";
 import { reorderByArrow, startProfileRowDrag } from "./profile-reorder.ts";
-import {
-  needsOAuthSignIn,
-  profileAuthProblem,
-  providerStatusCoversAccount,
-} from "./view-status.tsx";
+import { needsOAuthSignIn, profileStatus, providerStatusCoversAccount } from "./view-status.tsx";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
@@ -143,59 +138,6 @@ function profileInitials(identity: string): string {
       ? `${words[0]?.[0] ?? ""}${words.at(-1)?.[0] ?? ""}`
       : (words[0]?.slice(0, 2) ?? "");
   return initials.toLocaleUpperCase() || "?";
-}
-
-/** `quiet` keeps only an account's own problem; the provider row reports everything else. */
-function profileStatus(profile: ProviderProfile, providerAuthRejected: boolean, quiet = false) {
-  const problem = profileAuthProblem(profile);
-  if (problem) {
-    return <SettingsStatus kind="danger" label={t(problem)} />;
-  }
-  if (isOAuthRefreshPending(profile)) {
-    return <SettingsStatus kind="muted" label={t("modelProviders.status.refreshing")} />;
-  }
-  if (
-    isAccessTokenExpiry(profile) ||
-    (profile.externallyManaged && (profile.status === "expired" || profile.status === "expiring"))
-  ) {
-    return quiet ? undefined : (
-      <SettingsStatus
-        kind="muted"
-        label={t(
-          profile.externallyManaged
-            ? "modelProviders.status.managedExternally"
-            : "modelProviders.status.configured",
-        )}
-      />
-    );
-  }
-  switch (profile.status) {
-    case "ok":
-      if (quiet) {
-        return undefined;
-      }
-      return (
-        <SettingsStatus
-          kind={providerAuthRejected ? "muted" : "ok"}
-          label={t(
-            providerAuthRejected ? "modelProviders.status.configured" : "modelProviders.status.ok",
-          )}
-        />
-      );
-    case "static":
-      return quiet ? undefined : (
-        <SettingsStatus kind={"ok"} label={t("modelProviders.status.configured")} />
-      );
-    case "expiring":
-      // Its meta line already says when, and the provider row already says "Expiring".
-      return quiet && profile.expiry ? undefined : (
-        <SettingsStatus kind={"warn"} label={t("modelProviders.status.expiring")} />
-      );
-    case "expired":
-      return <SettingsStatus kind={"danger"} label={t("modelProviders.status.expired")} />;
-    default:
-      return <SettingsStatus kind={"muted"} label={t("modelProviders.status.missing")} />;
-  }
 }
 
 function profileGroups(card: ModelProviderCard, drafts: Record<string, string[]>) {
@@ -417,6 +359,10 @@ export function ProviderProfiles(
   const grouped = () => readings().length > 1;
   const canReorderBars = () =>
     props.canMutate && Boolean(subscriptionGroup()?.complete) && !subscriptionGroup()?.lock;
+  const hasOrder = () =>
+    groups().some(
+      (group) => group.stored || (!group.lock && group.complete && group.order.length > 1),
+    );
   const explanations = () => [
     ...new Set(groups().flatMap((group) => (group.explanation ? [group.explanation] : []))),
   ];
@@ -430,6 +376,8 @@ export function ProviderProfiles(
   return (
     <Show when={card().profiles.length > 0}>
       <section
+        id={hasOrder() ? `modelProviders.profileOrder.${card().id}` : undefined}
+        data-settings-info={hasOrder() ? undefined : ""}
         class="model-providers__profiles"
         aria-label={`${t("modelProviders.profiles.title")}: ${card().displayName}`}
       >
@@ -584,6 +532,7 @@ function ProviderProfileRow(
   };
   return (
     <div
+      data-settings-info
       class="model-providers__profile"
       ref={(element) => (rowElement = element)}
       role="listitem"

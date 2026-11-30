@@ -72,11 +72,11 @@ final class IOSChatViewModelOwner {
             return
         }
         // Resolving the default agent replaces its transport without changing the draft's owner.
-        let draft = isDefaultAgentHydration ? self.viewModel?.input : nil
+        let previousComposer = isDefaultAgentHydration ? self.viewModel : nil
         let previousPresentation = self.ownerID == ownerID && controlUIInputs != nil &&
             self.controlUIInputs == controlUIInputs ? self.viewModel : nil
         // Initial route hydration changes transport, but the same draft keeps its native editor.
-        if draft == nil { self.presentationID = UUID() }
+        if previousComposer == nil { self.presentationID = UUID() }
         self.viewModel?.detachTransport()
         self.ownerID = ownerID
         self.transportAgentID = agentID
@@ -96,6 +96,9 @@ final class IOSChatViewModelOwner {
                 voiceNoteRecorder?.ownsPendingChatAttachment == true
             },
             transcriptCache: offlineStore,
+            loadCachedSessions: { [weak appModel] agentID in
+                await appModel?.loadCachedChatSessions(gatewayID: offlineStore?.gatewayID, agentID: agentID) ?? []
+            },
             outbox: appModel.isScreenshotFixtureModeEnabled ? ScreenshotFixtureMode.queueMenuOutbox : offlineStore,
             onSessionChanged: { [weak appModel] sessionKey in
                 appModel?.focusChatSession(sessionKey)
@@ -116,8 +119,7 @@ final class IOSChatViewModelOwner {
         if let previousPresentation { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         viewModel.statusStrip.toasts = appModel.toasts
         self.viewModel = viewModel
-        if let draft { viewModel.input = draft }
-        self.hydratedComposerModel = draft != nil ? viewModel.composerModelResolver() : nil
+        self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
         viewModel.load()
     }
 

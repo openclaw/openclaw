@@ -72,6 +72,7 @@ struct GatewaySessionInfo: Equatable {
     var serverName: String?
     var remoteAddress: String?
     var hasAdminScope = false
+    var profileID: String?
 }
 
 enum GatewaySessionPhase: Equatable {
@@ -104,7 +105,8 @@ enum GatewaySessionPhase: Equatable {
             .connected(GatewaySessionInfo(
                 serverName: info.serverName,
                 remoteAddress: address,
-                hasAdminScope: info.hasAdminScope))
+                hasAdminScope: info.hasAdminScope,
+                profileID: info.profileID))
         case (_, .addressResolved), (.idle, .dropped), (.connecting, .attemptStarted):
             self
         case let (_, .failed(problem?)) where problem.pauseReconnect || problem.needsPairingApproval:
@@ -746,7 +748,14 @@ final class NodeAppModel {
     @ObservationIgnored private let pushRegistrationManager = PushRegistrationManager()
 
     let sessionGroups = SessionGroupModel()
-    var personalSidebarPins = IOSSidebarPins()
+    private(set) var sidebarProfileID: String?
+    @ObservationIgnored weak var confirmedSidebarDrawer: RootSidebarModel?
+    var cachedSidebarOwner: IOSSidebarOwner?
+    @ObservationIgnored var cachedSidebarCredentialBinding: String?
+    private(set) var personalPinsOwner: IOSSidebarOwner?
+    var personalSidebarPins = IOSSidebarPins() {
+        didSet { self.personalPinsOwner = self.sidebarOwner }
+    }
 
     var operatorSession: GatewayNodeSession {
         self.operatorGateway
@@ -952,7 +961,12 @@ final class NodeAppModel {
               let cache = self.makeChatOfflineStore(),
               GatewayStableIdentifier.matches(cache.gatewayID, gatewayID)
         else { return [] }
-        let sessions = await cache.loadSessions(agentID: agentID)
+        let confirmed = await self.loadConfirmedSidebar()
+        let sessions: [OpenClawChatSessionEntry] = if let confirmed {
+            confirmed.snapshot.sessions
+        } else {
+            await cache.loadSessions(agentID: agentID)
+        }
         guard GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, gatewayID),
               self.chatDeliveryAgentId == agentID
         else { return [] }
@@ -1163,6 +1177,14 @@ final class NodeAppModel {
     var activeGatewayConnectConfig: GatewayConnectConfig? {
         didSet {
             if oldValue?.controlUIInputs != self.activeGatewayConnectConfig?.controlUIInputs {
+                self.sidebarProfileID = nil
+                // The restored route can arrive after the disk read on cold launch.
+                if self.cachedSidebarOwner != nil,
+                   self.cachedSidebarCredentialBinding != self.sidebarCredentialBinding
+                {
+                    self.cachedSidebarOwner = nil
+                }
+                if self.cachedSidebarOwner == nil { self.personalSidebarPins = IOSSidebarPins() }
                 self.operatorAuthorityGeneration &+= 1
             }
         }
@@ -2610,18 +2632,8 @@ final class NodeAppModel {
                     defaultFacing: defaultFacing)
             }
 
-            struct Payload: Codable {
-                var format: String
-                var base64: String
-                var width: Int
-                var height: Int
-            }
             try Task.checkCancellation()
-            let payload = try Self.encodePayload(Payload(
-                format: res.format,
-                base64: res.base64,
-                width: res.width,
-                height: res.height))
+            let payload = try Self.encodePayload(res)
             try Task.checkCancellation()
             self.toasts.post(OpenClawToast(String(localized: "Photo taken"), systemImage: "camera"))
             return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: payload)
@@ -2639,18 +2651,8 @@ final class NodeAppModel {
                     defaultFacing: defaultFacing)
             }
 
-            struct Payload: Codable {
-                var format: String
-                var base64: String
-                var durationMs: Int
-                var hasAudio: Bool
-            }
             try Task.checkCancellation()
-            let payload = try Self.encodePayload(Payload(
-                format: res.format,
-                base64: res.base64,
-                durationMs: res.durationMs,
-                hasAudio: res.hasAudio))
+            let payload = try Self.encodePayload(res)
             try Task.checkCancellation()
             self.toasts.post(OpenClawToast(String(localized: "Video recorded"), systemImage: "video"))
             return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: payload)
@@ -3505,7 +3507,7 @@ extension NodeAppModel {
         Self.trimmedOrNil(self.selectedAgentId) ?? Self.trimmedOrNil(self.gatewayDefaultAgentId) ?? ""
     }
 
-    private func agentDisplayName(for agentId: String) -> String {
+    func agentDisplayName(for agentId: String) -> String {
         let resolvedId = agentId.trimmingCharacters(in: .whitespacesAndNewlines)
         if resolvedId.isEmpty { return "Main" }
         if let match = gatewayAgents.first(where: { $0.id == resolvedId }) {
@@ -4343,6 +4345,7 @@ extension NodeAppModel {
         else { return }
         guard let route = await self.operatorGateway.currentRoute() else { return }
         let scopes = await self.operatorGateway.currentOperatorScopes(ifCurrentRoute: route)
+        let profileID = await self.operatorGateway.currentReactionAccess(ifCurrentRoute: route)?.userID
         // Control UI pages build their URL when they appear after connect; admit the mount first.
         await self.refreshControlUiBasePath(stableID: stableID, routeGeneration: routeGeneration)
         guard await self.operatorGateway.currentRoute() == route,
@@ -4359,7 +4362,9 @@ extension NodeAppModel {
             }
         }
         self.apply(
-            .connected(GatewaySessionInfo(hasAdminScope: scopes?.contains("operator.admin") == true)),
+            .connected(GatewaySessionInfo(
+                hasAdminScope: scopes?.contains("operator.admin") == true,
+                profileID: profileID)),
             to: .operator,
             route: (routeGeneration, stableID))
         await self.refreshDesktopObserveAvailability(
@@ -5132,7 +5137,13 @@ extension NodeAppModel {
         let current = self.connection.operator.connectedInfo
         guard previous != current else { return }
         self.operatorAuthorityGeneration &+= 1
-        self.personalSidebarPins = IOSSidebarPins()
+        if let current {
+            self.sidebarProfileID = current.profileID
+            if self.cachedSidebarOwner?.profileID != current.profileID { self.cachedSidebarOwner = nil }
+            if self.sidebarOwner == nil || self.personalPinsOwner != self.sidebarOwner {
+                self.personalSidebarPins = IOSSidebarPins()
+            }
+        }
         let connected = current != nil
         guard connected != (previous != nil) else { return }
         guard connected else {

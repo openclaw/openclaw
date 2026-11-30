@@ -240,6 +240,8 @@ export type GetReplyOptions = {
   onAgentRunTerminalOutcome?: (outcome: "completed" | "failed") => void;
   /** Retains source-owned delivery when this turn is queued behind an active run. */
   onQueuedFollowupReplyBatch?: QueuedFollowupReplyDelivery;
+  /** Implicit source target for the first queued answer, never for a host notice. */
+  queuedOriginFirstReplyToId?: string;
   /** Apply source-specific reply targeting to a queued final routed back to this channel. */
   prepareQueuedOriginReply?: (payload: ReplyPayload) => ReplyPayload;
   /** Reports terminal queue-cap rejection or eviction when no agent run will report an outcome. */

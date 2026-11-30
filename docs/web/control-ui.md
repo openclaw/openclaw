@@ -60,7 +60,10 @@ access. The Gateway continues to authorize every request.
 **Settings → Devices** displays the current device inventory while refreshing
 configuration separately. Binding controls keep their own loading and error
 state until configuration is available; a slow configuration read does not
-hold the inventory page open.
+hold the inventory page open. If a pairing request has no name, **Pending approval**
+shows your saved device alias only when the device ID and public key match the
+paired device. Otherwise it shows the device ID. You can copy the full ID from
+the request in either case.
 
 Device and command-approval panels build their contents when first opened, then
 keep them mounted when closed so drafts survive reopening. Summary rows continue
@@ -300,7 +303,7 @@ In the Inbox, select an approval's session title to open the chat that requested
 
 The Online sidebar loads people's open and running session counts when you open it. Switching to Sessions or Pages stops those count refreshes; opening Online again loads current counts. Restoring a Sessions sidebar does not wait for Online counts.
 
-Message reactions appear in a compact tab on the message bubble. Flat agent replies have no bubble, so their tab leads the row under the reply and stays in place while the name, time and actions appear on hover. Open the tab to see each emoji count, including in read-only sessions. Desktop Chat Details lists automations after session information and task progress so arriving automation results keep those sections in place. The mobile composer reserves one activity row so arriving task and subagent status does not move the transcript.
+Message reactions appear in a compact tab on the message bubble. The tab shows a number only when at least two people react. Each person counts once, even if they use several emoji, and agent reactions don't add to that number. Flat agent replies have no bubble, so their tab leads the row under the reply and stays in place while the name, time and actions appear on hover. Open the tab to see each emoji count, including in read-only sessions. Desktop Chat Details lists automations after session information and task progress so arriving automation results keep those sections in place. The mobile composer reserves one activity row so arriving task and subagent status does not move the transcript.
 
 The desktop **Subagents** tab places nested subagents beneath the subagent that started them. Each row keeps its own activity and controls. Floating **Details** and the mobile list remain compact, direct-child views.
 
@@ -499,6 +502,9 @@ viewers without steer access, tools that cannot be interrupted safely, and
 runtimes without tool interruption, the newest waiting message shows a muted
 **Steering…** label instead; hovering it explains what the steer is waiting for.
 A refused **Send now** returns the row to **Steering…** without a separate error.
+A steer sent while the model is still answering, with no tool running, also shows
+**Steering…**; it reaches the model on its next turn. This includes steers into
+an automation turn that runs in the chat.
 Tools that cannot be interrupted safely include Code Mode aggregate tools and
 native or remote backends, which do not support tool-only interruption.
 
@@ -675,6 +681,10 @@ recorded time, such as artifacts, follow in default order. The grid shows image
 previews once they load and large file icons for other files; untitled images
 show their picture without a caption. The choice is remembered in this browser
 for every session's Files panel. The project tree keeps its folder structure.
+
+Use **Show in chat** beside an attachment to jump to the message that shared it.
+If a transcript search is filtering the conversation, the jump clears the filter
+so you can read the original message.
 
 The **Review** file menu offers **Edit file** when the file reader confirms editing
 is available. Readable files keep **Open file** and their supported Markdown and

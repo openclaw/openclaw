@@ -9,6 +9,7 @@ import { resolveApiKeyForProviderCore } from "../agents/model-auth-provider.js";
 import { isProviderAuthError } from "../agents/model-auth-runtime-shared.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import type { ModelRef } from "../agents/model-ref-shared.js";
 import {
   isCliRuntimeAliasForProvider,
   resolveCliRuntimeExecutionProvider,
@@ -18,11 +19,13 @@ import { resolveAllowedModelRefCore } from "../agents/model-selection-resolve.js
 import { resolveSimpleCompletionSelectionForAgent } from "../agents/simple-completion-selection.js";
 import type { AgentSimpleCompletionSelection } from "../agents/simple-completion.types.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
-import { resolveUtilityModelRefForAgent } from "../agents/utility-model.js";
+import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { normalizeThinkLevel, type ThinkLevel } from "../auto-reply/thinking.shared.js";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Model } from "../llm/types.js";
 import { SessionCompanionAskError } from "./session-companion-errors.js";
+import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
 export const SESSION_COMPANION_TOOLS = ["read", "sessions_history", "sessions_search"] as const;
 
@@ -43,14 +46,25 @@ export type SessionCompanionAskSelection = {
 export function resolveSessionCompanionRoute(
   cfg: OpenClawConfig,
   agentId: string,
-  selection: SessionCompanionAskSelection | undefined,
-): { modelRef: string | undefined; fallbacks: string[] } {
+  entry?: SessionEntry,
+  selection?: SessionCompanionAskSelection,
+): { modelRef: string | undefined; fallbacks: string[]; cliPrimary?: ModelRef } {
   if (selection?.model) {
     return { modelRef: `${selection.model.provider}/${selection.model.model}`, fallbacks: [] };
   }
   const utility = readUtilityModelSetting(cfg, agentId);
+  // A viewer's private Side chat follows the provider, not the session owner's account pin.
+  const primary =
+    utility.kind === "auto"
+      ? resolveSessionUtilityPrimary(cfg, agentId, entry, "agent")
+      : undefined;
+  const route = resolveUtilityModelSelectionForAgent({ cfg, agentId, ...primary });
   return {
-    modelRef: resolveUtilityModelRefForAgent({ cfg, agentId }),
+    modelRef: "modelRef" in route ? route.modelRef : undefined,
+    cliPrimary:
+      primary && "source" in route && route.source === "provider-default"
+        ? { provider: primary.primaryProvider, model: primary.primaryModelId }
+        : undefined,
     fallbacks: utility.kind === "disabled" ? [] : utility.fallbacks,
   };
 }
@@ -110,6 +124,7 @@ export function resolveSessionCompanionModel(params: {
   cfg: OpenClawConfig;
   agentId: string;
   modelRef: string;
+  cliPrimary?: ModelRef;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 }) {
   let selection = resolveSimpleCompletionSelectionForAgent({
@@ -122,7 +137,9 @@ export function resolveSessionCompanionModel(params: {
     throw new Error("No utility model is configured for this session.");
   }
   const policy = params.operatorAuthority?.modelPolicy;
+  let cliPrimary = params.cliPrimary;
   if (policy && !policy.allows({ provider: selection.provider, model: selection.modelId })) {
+    cliPrimary = undefined;
     const permitted = policy.models[0];
     assertOperatorModelAllowed(params.operatorAuthority, permitted);
     selection = permitted
@@ -140,7 +157,7 @@ export function resolveSessionCompanionModel(params: {
   if (!selection) {
     throw new Error("No permitted model is configured for this session.");
   }
-  return selection;
+  return { ...selection, cliPrimary };
 }
 
 /**
@@ -150,7 +167,9 @@ export function resolveSessionCompanionModel(params: {
 export async function resolveSessionCompanionCliRuntime(params: {
   cfg: OpenClawConfig;
   agentId: string;
-  selection: Pick<AgentSimpleCompletionSelection, "provider" | "modelId" | "profileId">;
+  selection: Pick<AgentSimpleCompletionSelection, "provider" | "modelId" | "profileId"> & {
+    cliPrimary?: ModelRef;
+  };
 }): Promise<string | undefined> {
   const selected = resolveCliRuntimeExecutionProvider({
     provider: params.selection.provider,
@@ -162,7 +181,9 @@ export async function resolveSessionCompanionCliRuntime(params: {
   if (!selected && readUtilityModelSetting(params.cfg, params.agentId).kind !== "auto") {
     return undefined;
   }
-  const primary = resolveDefaultModelForAgent({ cfg: params.cfg, agentId: params.agentId });
+  const primary =
+    params.selection.cliPrimary ??
+    resolveDefaultModelForAgent({ cfg: params.cfg, agentId: params.agentId });
   const runtime =
     primary &&
     resolveCliRuntimeExecutionProvider({

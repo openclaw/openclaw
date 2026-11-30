@@ -84,6 +84,7 @@ function stripPrivateSessionEntryFields(
   }
   if (identity === "public") {
     delete projected.delegatedOperatorSource;
+    delete projected.inheritedTelegramPostingRestrictions;
     if (projected.createdActor) {
       projected.createdActor = resolveSessionCreatorActor(projected.createdActor);
     }

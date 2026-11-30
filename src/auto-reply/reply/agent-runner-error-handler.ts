@@ -111,6 +111,9 @@ export async function handleAgentExecutionError(params: {
         : {
             errorNotice: payload.text,
             ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
+            ...(summaryAsTitle && isFailoverError(err) && err.providerAuthoredUserMessage
+              ? { providerAuthoredErrorNotice: true }
+              : {}),
           },
     );
     turn.replyOperation?.fail("run_failed", err);

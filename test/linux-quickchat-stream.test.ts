@@ -144,6 +144,7 @@ function createQuickChatHarness(
   const ready = Promise.withResolvers<boolean>();
   let nativeReady = !options.initialize;
   let nativeVisible = true;
+  let defaultAgent = { id: "work", name: "Work", isDefault: true };
   const refreshes: Pending<unknown>[] = [];
   let deferRefresh = false;
   const widgetSyncs: Array<Pending<void> & { args: Record<string, unknown> }> = [];
@@ -238,7 +239,7 @@ function createQuickChatHarness(
             return Promise.resolve([]);
           }
           if (method === "quickchat_identity") {
-            return Promise.resolve({ id: "work", name: "Work", isDefault: true });
+            return Promise.resolve(defaultAgent);
           }
           return Promise.resolve(true);
         },
@@ -331,6 +332,8 @@ this.harness = {
   pendingCount() { return pendingChatEvents.length; },
   activeRunId() { return activeReply?.runId ?? null; },
   replyText() { return elements.replyText.textContent; },
+  replyAgentName() { return elements.replyAgentName.textContent; },
+  composerAgentName() { return elements.agentChip.title; },
   replyError() { return elements.replyError.textContent; },
   replyState() { return elements.replyState.textContent; },
   readOnly() { return elements.input.readOnly; },
@@ -352,6 +355,7 @@ ${options.initialize ? `${quickchatSource.slice(browserBindingsEnd)}\n})()` : ""
       pendingAt(sends, index, "send").resolve({
         gatewayGeneration: 1,
         status: "started",
+        agentName: "Work",
         ...value,
       });
     },
@@ -361,6 +365,9 @@ ${options.initialize ? `${quickchatSource.slice(browserBindingsEnd)}\n})()` : ""
     event: (runId: string, state: string, details: Record<string, unknown> = {}) =>
       browserContext.harness.handleChatEvent(chatEvent(runId, state, details)),
     sendCount: () => sends.length,
+    setDefaultAgent: (id: string, name: string) => {
+      defaultAgent = { id, name, isDefault: true };
+    },
     calls,
     callsFor: (method: string) => calls.filter((call) => call.method === method),
     visibilityCalls: () =>
@@ -625,10 +632,16 @@ test("a cached terminal retry presents the recovered reply and unlocks without a
   const first = harness.send(false);
   harness.rejectSend("ACK connection closed");
   await first;
+  const failedRecovery = harness.send(false);
+  harness.rejectSend("The message completed, but its reply could not be recovered.");
+  await failedRecovery;
   assert.equal(harness.draft(), "recover my reply");
   harness.emitGatewayState({ state: "down" });
   await harness.drain();
+  harness.setDefaultAgent("writer", "Writer");
   harness.setGatewayUp();
+  await harness.drain();
+  assert.equal(harness.composerAgentName(), "Writer");
   const retry = harness.send(false);
   harness.resolveSend({
     ...chatTarget("retained-key"),
@@ -639,14 +652,20 @@ test("a cached terminal retry presents the recovered reply and unlocks without a
   });
   await retry;
   await harness.advanceTime(450);
-  expectState(harness, { replyText: "The saved answer.", thinking: false, readOnly: false });
+  expectState(harness, {
+    replyText: "The saved answer.",
+    replyAgentName: "Work",
+    composerAgentName: "Writer",
+    thinking: false,
+    readOnly: false,
+  });
   harness.event("other-run", "final", {
     message: { role: "assistant", content: "unrelated" },
   });
   assert.equal(harness.replyText(), "The saved answer.");
   harness.setMessage("next turn");
   const next = harness.send(false);
-  assert.equal(harness.sendCount(), 3);
+  assert.equal(harness.sendCount(), 4);
   harness.resolveSend(chatTarget("next-key"));
   await next;
   await harness.advanceTime(450);
@@ -654,11 +673,79 @@ test("a cached terminal retry presents the recovered reply and unlocks without a
   harness.setMessage("A prepared follow-up");
   assert.equal(harness.sendDisabled(), true);
   await harness.send(false);
-  assert.equal(harness.sendCount(), 3, "ordinary started ACK still waits for its final");
+  assert.equal(harness.sendCount(), 4, "ordinary started ACK still waits for its final");
   harness.event("other-run", "final");
   assert.equal(harness.sendDisabled(), true);
   harness.event("next-key", "final");
   expectState(harness, { readOnly: false, sendDisabled: false, draft: "A prepared follow-up" });
+});
+
+test("/stop can interrupt the reply streaming in Quick Chat", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "first");
+  harness.event("first", "delta", { message: { content: "Partial" } });
+  await harness.advanceTime(450);
+  harness.setMessage("/stop");
+  assert.equal(harness.sendDisabled(), false);
+  const stopping = harness.send(false);
+  expect(harness.callsFor("quickchat_send").at(-1)?.args.expectedReply).toEqual({
+    sessionKey: "global",
+    agentId: "work",
+    gatewayGeneration: 1,
+  });
+  harness.event("first", "aborted");
+  harness.resolveSend({ sessionKey: "global", ok: true, aborted: true, runIds: ["first"] });
+  await stopping;
+  expectState(harness, {
+    activeRunId: "first",
+    replyState: "Stopped",
+    replyText: "Partial\n\n(stopped)",
+    draft: "",
+  });
+});
+
+test("/stop replaces the connection warning when the reconnected reply is aborted", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "first");
+  harness.event("first", "delta", { message: { content: "Partial" } });
+  harness.emitGatewayState({ state: "down" });
+  harness.setGatewayUp();
+  await harness.advanceTime(450);
+  harness.setMessage("/stop");
+  const stopping = harness.send(false);
+  harness.event("first", "aborted");
+  harness.resolveSend({ sessionKey: "global", ok: true, aborted: true, runIds: ["first"] });
+  await stopping;
+  expectState(harness, {
+    draft: "",
+    replyState: "Stopped",
+    replyError: "",
+    replyText: "Partial\n\n(stopped)",
+  });
+});
+
+test("retrying an unchanged /stop after reconnect keeps the interrupted reply as its target", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "first");
+  await harness.advanceTime(450);
+  harness.setMessage("/stop");
+  const first = harness.send(false);
+  harness.emitGatewayState({ state: "down" });
+  harness.setDefaultAgent("writer", "Writer");
+  harness.rejectSend("Connection lost");
+  await first;
+  harness.setGatewayUp();
+  await harness.drain();
+  expectState(harness, { draft: "/stop", replyState: "Interrupted", composerAgentName: "Writer" });
+  const retry = harness.send(false);
+  expect(harness.callsFor("quickchat_send").at(-1)?.args.expectedReply).toEqual({
+    retryRunId: "first",
+    sessionKey: "global",
+    agentId: "work",
+    gatewayGeneration: 1,
+  });
+  harness.rejectSend("Stop not sent");
+  await retry;
 });
 
 test("a reconnected reply accepts only its own complete final, once", async () => {

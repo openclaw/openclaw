@@ -33,6 +33,7 @@ struct ChatProTab: View {
     @Environment(\.dismiss) private var dismiss
     @State private var compactToolbarInset: CGFloat = 0
     @State private var infoVisit: ChatInfoVisit?
+    @State private var linkedAutomation: AutomationLinkTarget?
     @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
 
     private var checkoutRead: ChatInfoCheckoutRead? {
@@ -124,6 +125,18 @@ struct ChatProTab: View {
                 }
             }
             .environment(\.openClawChatUsesFloatingComposer, true)
+            // Run and failure notices link to the Web UI; the native detail opens instead.
+            .environment(\.openURL, OpenURLAction { url in
+                guard let job = AutomationLink.jobID(in: url, app: self.appModel) else { return .systemAction }
+                self.linkedAutomation = AutomationLinkTarget(id: job)
+                return .handled
+            })
+            .sheet(item: self.$linkedAutomation) { link in
+                NavigationStack {
+                    AutomationsScreen(gatewayID: self.appModel.chatTranscriptCacheGatewayID, initialJobID: link.id)
+                        .id(self.appModel.operatorAuthorityGeneration)
+                }
+            }
             .navigationDestination(item: self.$infoVisit) { visit in
                 ChatInfoPage(visit: visit, writesDisabled: self.areSessionActionsDisabled)
             }
@@ -165,7 +178,7 @@ struct ChatProTab: View {
                     .accessibilityLabel("Back")
                     .disabled(self.isAttachmentOwnerPinned)
                 } else if let headerSidebarAction {
-                    OpenClawSidebarControlButton(action: headerSidebarAction, glass: .regular.interactive())
+                    OpenClawSidebarControlButton(action: headerSidebarAction)
                 } else if self.isMainChat {
                     Color.clear
                         .frame(
@@ -186,10 +199,7 @@ struct ChatProTab: View {
     @ToolbarContentBuilder
     private var chatToolbar: some ToolbarContent {
         if let headerSidebarAction {
-            OpenClawSidebarToolbarItem(
-                action: headerSidebarAction,
-                placement: .topBarLeading,
-                glass: .regular.interactive())
+            OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
         }
         ToolbarItem(placement: .principal) {
             self.headerAgentIdentity

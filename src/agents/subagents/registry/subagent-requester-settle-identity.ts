@@ -318,7 +318,6 @@ export function settledCompletions(rows: readonly SubagentRunRecord[]) {
     const completion = subagentCompletionForOutcome(
       { runId: entry.runId, sessionKey: entry.childSessionKey, label: entry.label },
       subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome),
-      entry.endedReason === SUBAGENT_ENDED_REASON_KILLED,
     );
     return completion ? [completion] : [];
   });

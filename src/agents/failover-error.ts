@@ -653,6 +653,7 @@ export function coerceToFailoverError(
           status,
           code: err.code,
           userMessage: err.userMessage,
+          providerAuthoredUserMessage: err.providerAuthoredUserMessage,
           rawError:
             err.rawError ??
             (context?.rateLimitRetriesExhausted !== undefined ? message : undefined),

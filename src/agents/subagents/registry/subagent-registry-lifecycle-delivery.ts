@@ -35,8 +35,11 @@ export const formatAnnounceDeliveryError = (delivery: SubagentAnnounceDeliveryRe
   const errors = [
     delivery.error,
     delivery.reason,
+    // A phase that only repeats the delivery error adds nothing; the parent chat shows this text.
     ...(delivery.phases ?? []).map((phase) =>
-      phase.error ? `${phase.phase}: ${phase.error}` : undefined,
+      phase.error && phase.error.trim() !== delivery.error?.trim()
+        ? `${phase.phase}: ${phase.error}`
+        : undefined,
     ),
   ]
     .map((value) => value?.trim())
