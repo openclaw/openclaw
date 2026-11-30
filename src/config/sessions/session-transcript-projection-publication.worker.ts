@@ -65,7 +65,7 @@ export type TranscriptProjectionPublicationOperations = TranscriptProjectionRebu
     input: undefined;
     output: TranscriptIndexProgress & { hasPending: boolean };
   };
-  backlog: { input: undefined; output: ProjectionStatus };
+  listPendingSessions: { input: undefined; output: ProjectionStatus };
   sweep: { input: undefined; output: ProjectionStatus };
 };
 
@@ -88,7 +88,11 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
     command: SqliteWorkerCommand<TranscriptProjectionPublicationOperations>,
   ): TranscriptProjectionPublicationOperations[keyof TranscriptProjectionPublicationOperations]["output"] {
     backend.assertOpen();
-    if (command.type === "preflight" || command.type === "backlog" || command.type === "sweep") {
+    if (
+      command.type === "preflight" ||
+      command.type === "listPendingSessions" ||
+      command.type === "sweep"
+    ) {
       const statusReply = (status: ProjectionStatus) => {
         if (command.type !== "preflight") {
           return status;

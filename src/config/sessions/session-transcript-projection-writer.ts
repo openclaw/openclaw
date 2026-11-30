@@ -59,7 +59,7 @@ export type ActivePreparedProjection = {
   claimId: number;
   plan: PreparedSessionTranscriptProjectionMetadata;
 };
-type ProjectionStatus = TranscriptProjectionPublicationOperations["backlog"]["output"];
+type ProjectionStatus = TranscriptProjectionPublicationOperations["listPendingSessions"]["output"];
 type ProjectionRows = Parameters<
   typeof appendPreparedSessionTranscriptProjectionChunkInTransaction
 >[1];
@@ -74,7 +74,7 @@ export async function readTranscriptIndexBacklog(
     assertCurrent();
     const status = await drainTranscriptIndexStatus<ProjectionStatus>(async () => {
       const receipt = await client.executeExisting(
-        { type: "backlog", input: undefined },
+        { type: "listPendingSessions", input: undefined },
         assertCurrent,
         { signal },
       );

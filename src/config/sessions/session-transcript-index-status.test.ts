@@ -113,7 +113,7 @@ function settle(db: DatabaseSync) {
   throw new Error("Bounded projection maintenance did not finish");
 }
 
-it.each(["preflight", "backlog", "sweep"] as const)(
+it.each(["preflight", "listPendingSessions", "sweep"] as const)(
   "%s leaves the writer lock free during both host grants and reads subsequent writes",
   (type) => {
     const { filename, db, other } = pairedDatabases("index-admission-");
@@ -235,7 +235,7 @@ it("bounds admission and detects writes behind its cursor without starving later
     expect(reads.rowCounts.pending).toBeLessThanOrEqual(1);
     expect(readiness).toMatchObject({ hasPending: true, hasMore: false, traversalComplete: true });
     expect(readiness).not.toHaveProperty("sessionIds");
-    expect(backend.execute({ type: "backlog", input: undefined })).toMatchObject({
+    expect(backend.execute({ type: "listPendingSessions", input: undefined })).toMatchObject({
       sessionIds: pending.sessionIds,
     });
   } finally {
