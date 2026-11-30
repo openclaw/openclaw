@@ -8,73 +8,83 @@ export function createTranscriptActions(
 ) {
   // Native receipts can arrive while a replacement render is still pending.
   // Resolve its capabilities here so retained callbacks never read that props proxy.
-  const capabilities = {
-    onOpenSidebar: props.onOpenSidebar,
-    onOpenWorkspaceFile: props.onOpenWorkspaceFile,
-    onFindWorkspaceFile: props.onFindWorkspaceFile,
-    onPermissionRetry: props.onPermissionRetry,
-    onOpenImage: props.onOpenImage,
-    onAssistantAttachmentLoaded: props.onAssistantAttachmentLoaded,
-    onOpenSessionLink: props.onOpenSessionLink,
-    onOpenSubagent: props.onOpenSubagent,
-    onOpenSubagents: props.onOpenSubagents,
-    onRetryQueuedMessage: props.onRetryQueuedMessage,
-    onSteerNow: props.onSteerNow,
-    onRewindMessage: props.onRewindMessage,
-    onFocusComposer: props.onFocusComposer,
-    loadFullAssistantMessage: props.loadFullAssistantMessage,
-    personActivity: props.personActivity ? { ...props.personActivity } : undefined,
-    displayFacts: props.displayFacts,
+  const {
+    onOpenSidebar,
+    onOpenWorkspaceFile,
+    onFindWorkspaceFile,
+    onPermissionRetry,
+    onOpenImage,
+    onAssistantAttachmentLoaded,
+    onOpenSessionLink,
+    onOpenSubagent,
+    onOpenSubagents,
+    onRetryQueuedMessage,
+    onSteerNow,
+    onRewindMessage,
+    onFocusComposer,
+    loadFullAssistantMessage,
+    personActivity,
+    displayFacts,
+  } = props;
+  context.actions = {
+    onOpenSidebar,
+    onOpenWorkspaceFile,
+    onFindWorkspaceFile,
+    onPermissionRetry,
+    onOpenImage,
+    onAssistantAttachmentLoaded,
+    onOpenSessionLink,
+    onOpenSubagent,
+    onOpenSubagents,
+    onRetryQueuedMessage,
+    onSteerNow,
+    onRewindMessage,
+    onFocusComposer,
+    loadFullAssistantMessage,
+    personActivity,
+    displayFacts,
   };
-  context.actions = capabilities;
-  const displayFacts = capabilities.displayFacts;
   // Retained parts keep these dispatchers; each call uses the current pane owner.
   const actions: NonNullable<typeof context.actions> = {
-    onOpenSidebar: capabilities.onOpenSidebar
+    onOpenSidebar: onOpenSidebar
       ? (content) => context.actions?.onOpenSidebar?.(content)
       : undefined,
-    onOpenWorkspaceFile: capabilities.onOpenWorkspaceFile
+    onOpenWorkspaceFile: onOpenWorkspaceFile
       ? (target) => context.actions?.onOpenWorkspaceFile?.(target)
       : undefined,
-    onFindWorkspaceFile: capabilities.onFindWorkspaceFile
+    onFindWorkspaceFile: onFindWorkspaceFile
       ? (target) => context.actions?.onFindWorkspaceFile?.(target)
       : undefined,
-    onPermissionRetry: capabilities.onPermissionRetry
+    onPermissionRetry: onPermissionRetry
       ? (message) => context.actions?.onPermissionRetry?.(message)
       : undefined,
-    onAssistantAttachmentLoaded: capabilities.onAssistantAttachmentLoaded
+    onAssistantAttachmentLoaded: onAssistantAttachmentLoaded
       ? () => context.actions?.onAssistantAttachmentLoaded?.()
       : undefined,
-    onOpenSessionLink: capabilities.onOpenSessionLink
+    onOpenSessionLink: onOpenSessionLink
       ? (target) => context.actions?.onOpenSessionLink?.(target)
       : undefined,
-    onOpenSubagent: capabilities.onOpenSubagent
-      ? (key) => context.actions?.onOpenSubagent?.(key)
-      : undefined,
-    onOpenSubagents: capabilities.onOpenSubagents
+    onOpenSubagent: onOpenSubagent ? (key) => context.actions?.onOpenSubagent?.(key) : undefined,
+    onOpenSubagents: onOpenSubagents
       ? (focus) => context.actions?.onOpenSubagents?.(focus)
       : undefined,
-    onRetryQueuedMessage: capabilities.onRetryQueuedMessage
+    onRetryQueuedMessage: onRetryQueuedMessage
       ? (id) => context.actions?.onRetryQueuedMessage?.(id)
       : undefined,
-    onSteerNow: capabilities.onSteerNow
-      ? (runId) => context.actions?.onSteerNow?.(runId)
-      : undefined,
-    onFocusComposer: capabilities.onFocusComposer
-      ? () => context.actions?.onFocusComposer?.()
-      : undefined,
-    onOpenImage: capabilities.onOpenImage
+    onSteerNow: onSteerNow ? (runId) => context.actions?.onSteerNow?.(runId) : undefined,
+    onFocusComposer: onFocusComposer ? () => context.actions?.onFocusComposer?.() : undefined,
+    onOpenImage: onOpenImage
       ? (item, requestVersion) => context.actions?.onOpenImage?.(item, requestVersion)
       : undefined,
-    onRewindMessage: capabilities.onRewindMessage
+    onRewindMessage: onRewindMessage
       ? (entryId) => context.actions?.onRewindMessage?.(entryId) ?? false
       : undefined,
-    loadFullAssistantMessage: capabilities.loadFullAssistantMessage
+    loadFullAssistantMessage: loadFullAssistantMessage
       ? async (request) => context.actions?.loadFullAssistantMessage?.(request)
       : undefined,
-    personActivity: capabilities.personActivity
+    personActivity: personActivity
       ? {
-          basePath: capabilities.personActivity.basePath,
+          basePath: personActivity.basePath,
           navigate: (personId, label) => context.actions?.personActivity?.navigate(personId, label),
         }
       : undefined,
@@ -109,22 +119,22 @@ export function createTranscriptActions(
     dependencies: [
       props.skillCommands,
       props.widgetLayout,
-      Boolean(capabilities.displayFacts),
-      capabilities.personActivity?.basePath,
-      Boolean(capabilities.personActivity),
-      Boolean(capabilities.onOpenSidebar),
-      Boolean(capabilities.onOpenWorkspaceFile),
-      Boolean(capabilities.onFindWorkspaceFile),
-      Boolean(capabilities.onPermissionRetry),
+      Boolean(displayFacts),
+      personActivity?.basePath,
+      Boolean(personActivity),
+      Boolean(onOpenSidebar),
+      Boolean(onOpenWorkspaceFile),
+      Boolean(onFindWorkspaceFile),
+      Boolean(onPermissionRetry),
       props.resolveArtifactDownload,
       props.onRequestOpenImage,
-      Boolean(capabilities.onOpenImage),
-      Boolean(capabilities.onAssistantAttachmentLoaded),
-      Boolean(capabilities.onOpenSessionLink),
-      Boolean(capabilities.onOpenSubagent),
-      Boolean(capabilities.onOpenSubagents),
-      Boolean(capabilities.onRewindMessage),
-      Boolean(capabilities.onFocusComposer),
+      Boolean(onOpenImage),
+      Boolean(onAssistantAttachmentLoaded),
+      Boolean(onOpenSessionLink),
+      Boolean(onOpenSubagent),
+      Boolean(onOpenSubagents),
+      Boolean(onRewindMessage),
+      Boolean(onFocusComposer),
     ],
   };
 }
