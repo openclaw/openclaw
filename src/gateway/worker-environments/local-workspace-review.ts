@@ -8,7 +8,7 @@ import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-
 export async function readLocalWorkspaceReviewBase(params: {
   agentId: string;
   sessionKey: string;
-  entry: Pick<InternalSessionEntry, "sessionId" | "worktree">;
+  entry: Pick<InternalSessionEntry, "sessionId" | "worktree" | "label" | "displayName">;
   cwd: string;
   assertCurrent: () => void;
 }) {
