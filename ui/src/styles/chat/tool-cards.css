@@ -1062,40 +1062,35 @@
   display: none;
 }
 
-.chat-tool-msg-collapse--completion {
-  /* A completion is a sentence. Inline name buttons can move to the next line. */
-  .chat-tool-disclosure__content {
-    display: block;
-  }
+.chat-tool-msg-collapse--lifecycle {
+  gap: 4px;
+}
 
-  .chat-tool-disclosure__content,
-  .chat-tool-row__subagent-name,
-  .chat-tool-row__subagent-link {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
+/* Names share one line and truncate together; the localized separators and
+   remaining count stay whole. */
+.chat-tool-msg-collapse--lifecycle > .chat-tool-row .chat-tool-row__subagent-name,
+.chat-tool-msg-collapse--completion > .chat-tool-row .chat-tool-row__subagent-name {
+  display: flex;
+  align-items: baseline;
+  white-space: pre;
 
-  .chat-tool-row__subagent-link {
-    max-inline-size: 100%;
+  > :is(button, span) {
+    flex: 1 1 0;
+    max-width: max-content;
     text-align: start;
+    outline-offset: -2px;
   }
 }
 
-.chat-tool-msg-collapse--lifecycle {
-  gap: 4px;
+/* The wait time stays whole beside the names; narrow transcripts give its room
+   to the names instead of clipping it. */
+.chat-tool-msg-collapse--completion .chat-tool-row__detail {
+  flex: none;
+}
 
-  /* Only names yield space; keep the localized separators and remaining count intact. */
-  > .chat-tool-row .chat-tool-row__subagent-name {
-    display: flex;
-    align-items: baseline;
-    white-space: pre;
-
-    > :is(button, span) {
-      flex: 1 1 0;
-      max-width: max-content;
-      text-align: start;
-      outline-offset: -2px;
-    }
+@container chat-transcript (max-width: 560px) {
+  .chat-tool-msg-collapse--completion .chat-tool-row__detail {
+    display: none;
   }
 }
 
