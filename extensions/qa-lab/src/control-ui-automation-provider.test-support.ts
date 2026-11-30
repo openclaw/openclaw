@@ -5,6 +5,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { redactQaGatewayDebugText } from "./gateway-log-redaction.ts";
 import { hasToolDefinition } from "./providers/mock-openai/mock-openai-directives.ts";
+import { QA_PLAN_COMPLETION_CHECK_PROMPT } from "./providers/mock-openai/mock-openai-contracts.ts";
 import { buildAssistantEvents } from "./providers/mock-openai/mock-openai-events.ts";
 import {
   countCurrentToolOutputs,
@@ -40,9 +41,7 @@ export async function startAutomationProvider() {
       }
       const input = body.input.filter(isRecord);
       const userText = extractLastUserText(input);
-      const completionCheck =
-        userText ===
-        "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.";
+      const completionCheck = userText === QA_PLAN_COMPLETION_CHECK_PROMPT;
       marker =
         /\[automation-proof:([a-z-]+)\]/u.exec(userText)?.[1] ??
         (restartHold && JSON.stringify(input).includes(`[automation-proof:${restartHold.marker}]`)

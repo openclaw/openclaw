@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { QA_PLAN_COMPLETION_CHECK_PROMPT } from "./mock-openai-contracts.js";
 import { functionCall, respond, userInputs } from "./server.fixtures.test-support.js";
 import {
   createMockServerTestHarness,
@@ -10,7 +11,7 @@ import {
 const { startMockServer } = createMockServerTestHarness();
 
 it.each([
-  "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+  QA_PLAN_COMPLETION_CHECK_PROMPT,
   "[Inter-session message] sourceChannel=internal sourceTool=image_generate isUser=false\nContinue the OpenClaw runtime event.",
 ])("does not replay an earlier image directive on %s", async (followup) => {
   const server = await startMockServer();
