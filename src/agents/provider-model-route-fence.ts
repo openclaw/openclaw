@@ -71,6 +71,7 @@ export function resolveProviderModelAuthRoutes(
     modelId: params.modelId,
     routeIntent: params.routeIntent,
     observedRoutes: params.observedRoutes ?? [
+      // SAFETY: an observed model api is an opaque transport id; provider route owners validate it.
       { api: params.api as ModelApi | null | undefined, baseUrl: params.baseUrl },
     ],
   });

@@ -32,8 +32,9 @@ import {
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-// OpenClaw's Google Desktop app client. Google treats a Desktop client secret as not
-// confidential (RFC 8252); PKCE, loopback redirects and DPoP protect the grant.
+// OpenClaw's Google `Desktop app` client, allowlisted by Google for OpenClaw only; forks must
+// register their own. An installed app's secret cannot stay secret (RFC 8252 section 8.5) and
+// Google treats it as non-confidential; loopback redirects, PKCE and DPoP protect the grant.
 const CLIENT_ID = "627614795142-8cahe9iqbo1i08bqtjap2dap8gtd1p2f.apps.googleusercontent.com";
 const CLIENT_SECRET = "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";
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -278,6 +279,7 @@ async function exchangeCode(
         : email !== undefined && credential.email === email),
   );
   // Sign-in and refresh use separate server nonces, so the exchange nonce is not kept.
+  // SAFETY: Node exports a P-256 private key as an EC JWK with x, y and d.
   const dpop = { jwk: privateKey.export({ format: "jwk" }) as DpopJwk };
   return buildOauthProviderAuthResult({
     providerId: "google",
@@ -413,7 +415,14 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
     }).code;
   try {
     await withOAuthLoginAbort(handlers.onAuth({ url }), ctx.signal);
-    const listened = server?.waitForCallback().then((callback) => callback.code);
+    // Google's refusal (for example consent cancelled) ends with core's matching failure.
+    const listened = server
+      ?.waitForCallback()
+      .then((callback) =>
+        callback.type === "authorization_code"
+          ? callback.code
+          : parseOAuthAuthorizationInput(`error=${encodeURIComponent(callback.error)}`, {}).code,
+      );
     let code: string;
     if (ctx.isRemote) {
       // A browser on this host, an SSH tunnel or a paste: the first valid answer wins.
@@ -514,8 +523,13 @@ async function revoke({
     try {
       status = response.status;
       // invalid_token: the grant is already gone at Google.
-      const body = status === 400 ? await response.json().catch(() => undefined) : undefined;
-      if (status === 200 || (body as { error?: unknown } | undefined)?.error === "invalid_token") {
+      const body =
+        status === 400
+          ? await readProviderJsonObjectResponse(response, "Google revoke", {
+              maxBytes: TOKEN_MAX_BYTES,
+            }).catch(() => undefined)
+          : undefined;
+      if (status === 200 || body?.error === "invalid_token") {
         return;
       }
     } finally {

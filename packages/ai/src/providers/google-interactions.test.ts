@@ -79,9 +79,7 @@ describe("google-interactions provider", () => {
   };
 
   it("sends plan requests without API billing or device headers and reports zero billed cost", async () => {
-    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
-      sseResponse(completedSse()),
-    );
+    const fetchMock = vi.fn<typeof fetch>(async () => sseResponse(completedSse()));
     vi.stubGlobal("fetch", fetchMock);
     const buildModelFetch = vi.fn(
       (_model: Model, _timeoutMs?: number, _options?: unknown) => fetchMock,
