@@ -127,8 +127,6 @@ export function Advanced(
     selectedDeliveryMode: CronFormState["deliveryMode"];
   },
 ) {
-  const sessionTarget = () => props.form.sessionTarget;
-  const knownSessionTarget = () => sessionTarget() === "main" || sessionTarget() === "isolated";
   const channelOptions = createMemo(() => buildChannelOptions(props));
   const [open, setOpen] = createSignal(false);
   const hasAdvancedError = createMemo(() =>
@@ -218,17 +216,6 @@ export function Advanced(
               ]}
             />
           )}
-          <CronSelect
-            {...props}
-            field="sessionTarget"
-            label={t("cron.form.runsIn")}
-            help={props.form.payloadKind === "script" ? undefined : t("cron.form.sessionHelp")}
-            options={[
-              { value: "main", label: t("cron.form.mainSession") },
-              { value: "isolated", label: t("cron.form.isolatedSession") },
-              ...(knownSessionTarget() ? [] : [{ value: sessionTarget(), label: sessionTarget() }]),
-            ]}
-          />
           {props.isAgentTurn ? (
             <>
               <CronInput

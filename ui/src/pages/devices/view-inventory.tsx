@@ -65,8 +65,9 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
   const gatewayPresence = createMemo(() => findGatewayPresence(presenceSnapshot()));
   const unpairedPresence = createMemo(() => listUnpairedPresence(presenceSnapshot(), groups()));
   const stale = createMemo(() => listStaleInventoryEntries(groups()));
-  // Mutation owners can also start internal reloads after their write settles.
-  const loading = () => props.pending || props.loading || props.devicesLoading;
+  // A pairing refresh still has a current list to show, even when that list is empty.
+  const loading = () =>
+    props.loading || (!props.devicesList && (props.pending || props.devicesLoading));
   const actions = (
     <>
       {stale().length > 0 ? (
@@ -645,7 +646,7 @@ function TokenRow(props: {
           <button
             class="btn btn--sm danger"
             disabled={disabled()}
-            onClick={() => props.devices.onDeviceRevoke(props.device.id, props.tokenSummary.role)}
+            onClick={() => props.devices.onDeviceRevoke(props.device, props.tokenSummary.role)}
           >
             {t("devices.inventory.revoke")}
           </button>

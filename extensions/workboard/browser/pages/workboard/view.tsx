@@ -440,7 +440,6 @@ export function WorkboardView(
                     aria-haspopup="dialog"
                     aria-expanded={state().draftOpen ? "true" : "false"}
                     aria-controls={workboardCardModalId}
-                    disabled={state().dispatching}
                     onClick={() => {
                       openCreateModal(state(), props);
                       props.onRequestUpdate?.();
