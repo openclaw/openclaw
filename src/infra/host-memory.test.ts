@@ -3,10 +3,7 @@ import os from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildPreparedCliRunContext } from "../agents/cli-runner.test-helpers.js";
 import { ensureCliLiveSessionMemory } from "../agents/cli-runner/cli-live-session-registry.js";
-import {
-  readHostFreeMemoryBytes,
-  readProcessAvailableMemoryBytes,
-} from "./host-memory.js";
+import { readHostFreeMemoryBytes, readProcessAvailableMemoryBytes } from "./host-memory.js";
 import { resolveUpdateHashWorkerCount } from "./worker-pool-sizing.js";
 
 const PAGE_BYTES = 16 * 1024;
