@@ -245,14 +245,10 @@ export async function runBeforeToolCallHookForRun(
         : policyAdjustedParams;
       const hookEventParams = isPlainObject(hookParamsValue) ? hookParamsValue : {};
       const callerIdentity = getGatewayToolCallerIdentity();
-      // A plugin can cache the opener's factory proof by run ID. Project authorship
-      // after preparation, only for the hook, not for the trusted policy above.
+      // Native tool calls and the Gateway caller carry the admitted run object.
+      // Its submitted input, not the hook's correlation ID, determines authorship.
       const run = nativeRun ?? callerIdentity?.operationalRunInstance;
-      if (
-        policyAdjustedToolContext.requester?.senderIsOwner &&
-        run?.runId === args.ctx?.runId &&
-        hasMixedCliInput(run)
-      ) {
+      if (policyAdjustedToolContext.requester?.senderIsOwner && hasMixedCliInput(run)) {
         const { senderIsOwner: _opener, ...requester } = policyAdjustedToolContext.requester;
         policyAdjustedToolContext.requester = requester;
       }

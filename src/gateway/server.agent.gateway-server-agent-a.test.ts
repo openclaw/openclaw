@@ -340,7 +340,7 @@ describe("gateway server agent", () => {
     const provenance = stamped ? { kind: "external_user" } : undefined;
     // Same read-only client storage and default scope selection as `gateway call agent`.
     // Select a real fixture key; the CLI loads its token, not the server's shared secret.
-    const outcome = await withEnvAsync({ OPENCLAW_SHELL: undefined }, () =>
+    const request = withEnvAsync({ OPENCLAW_SHELL: undefined }, () =>
       callGatewayFromCliWithTransport(
         "agent",
         {
@@ -352,35 +352,23 @@ describe("gateway server agent", () => {
         { sessionKey, message: runId, idempotencyKey: runId, inputProvenance: provenance },
         { sharedStateMode: "read-only", deviceIdentity: identity },
       ),
-    ).then(
-      (reply) => reply.status,
-      (error: Error) => error.message,
     );
-    if (outcome === "accepted") {
+    const denied = stamped && grant === "operator.write";
+    if (denied) {
+      await expect(request).rejects.toThrow(
+        /system provenance fields require admin scope|device token scope mismatch/u,
+      );
+    } else {
+      await expect(request).resolves.toMatchObject({ status: "accepted" });
       const final = await rpcReq(gatewaySuite.ws, "agent.wait", { runId, timeoutMs: 2_000 });
       expect(final).toMatchObject({ ok: true, payload: { status: "ok" } });
     }
     const { items } = await listSessionPendingInputs(sessionTarget(runId, sessionKey));
-    const effects = {
-      outcome,
-      dispatched: agentCommandMock.mock.calls.map(([opts]) => [opts.runId, opts.inputProvenance]),
-      staged: items.map((item) => [item.runId, item.message.provenance]),
-    };
-    if (stamped && grant === "operator.write") {
-      expect(effects).toEqual({
-        outcome: expect.stringMatching(
-          /system provenance fields require admin scope|device token scope mismatch/u,
-        ),
-        dispatched: [],
-        staged: [],
-      });
-    } else {
-      expect(effects).toEqual({
-        outcome: "accepted",
-        dispatched: [[runId, provenance]],
-        staged: [[runId, provenance]],
-      });
-    }
+    const expectedInputs = denied ? [] : [[runId, provenance]];
+    expect(agentCommandMock.mock.calls.map(([opts]) => [opts.runId, opts.inputProvenance])).toEqual(
+      expectedInputs,
+    );
+    expect(items.map((item) => [item.runId, item.message.provenance])).toEqual(expectedInputs);
   });
 
   test("agent rejects unknown reply channel", async () => {
