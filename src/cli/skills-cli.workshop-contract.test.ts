@@ -18,6 +18,7 @@ import {
 import { historicalWorkshopChangesSchema } from "../skills/test-support/workshop-schema.test-support.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -258,6 +259,30 @@ afterEach(() => {
 });
 
 describe("openclaw skills workshop persisted CLI contract", () => {
+  it("lists skills for an agent configured only on the selected Gateway", async () => {
+    await fixture(async (state, config) => {
+      const gatewayConfig: OpenClawConfig = {
+        ...config,
+        agents: { entries: { remote: { agentDir: state.agentDir("writer") } } },
+      };
+      const lock = await claimState("gateway");
+      transport.call.mockImplementation(({ method, params }) =>
+        lock.run(() => dispatch(gatewayConfig, method, params)),
+      );
+      try {
+        const listed = await withEnvAsync({ OPENCLAW_GATEWAY_URL: "ws://127.0.0.1:18789" }, () =>
+          runProgram(["list", "--agent", "remote", "--json"]),
+        );
+        expect(JSON.parse(listed)).toMatchObject({
+          agentId: "remote",
+          skills: [{ name: "release-notes" }],
+        });
+      } finally {
+        await lock.release();
+      }
+    });
+  });
+
   it.each(["text", "json"] as const)(
     "lists, reads and filters changes through the real dispatcher (%s)",
     async (format) => {

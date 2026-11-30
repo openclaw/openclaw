@@ -32,10 +32,9 @@ vi.mock("openclaw/plugin-sdk/runtime", async (importOriginal) => ({
 }));
 vi.mock("openclaw/plugin-sdk/skill-workshop-host-cli", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/skill-workshop-host-cli")>()),
-  resolveSkillsWorkspace: async ({ agentId }: { agentId?: string }) => ({
+  resolveSkillsRequestTarget: async (agentId?: string) => ({
     config: mocks.config,
     agentId: agentId ?? "main",
-    workspaceDir: "/tmp/workspace",
   }),
   routeSkillsCliRequest: mocks.routeSkillsCliRequest,
 }));

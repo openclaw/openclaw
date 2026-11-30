@@ -379,9 +379,11 @@ openclaw skills workshop restore release-notes --version <version-id>
 | `archive <name> [--reason <text>]`             | Hides the skill from its agent. The skill stays restorable.                                                                      |
 | `restore <name> [--version <id>]`              | Restores the newest saved version, or the named one. The current live copy is saved first, so restore is undoable.               |
 
-Every Workshop command accepts `--agent <id>` and `--json`. `archive` and
-`restore` act as `user` in the change feed. When an archive returns a saved version, its printed Undo
-command includes `--agent <id>` and `--version <id>`. It restores that snapshot
+Every Workshop command accepts `--agent <id>` and `--json`. With a remote Gateway,
+`--agent <id>` selects an agent on that Gateway; it does not need to exist on the client.
+
+`archive` and `restore` act as `user` in the change feed. When an archive returns a saved version,
+its printed Undo command includes `--agent <id>` and `--version <id>`. It restores that snapshot
 even if your current directory selects another agent or the skill has newer
 versions. If the snapshot has expired, the command reports an error. Running
 `restore` without `--version` still selects the newest saved version.

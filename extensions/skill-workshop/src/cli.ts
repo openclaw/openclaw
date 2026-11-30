@@ -14,12 +14,12 @@ import {
   applyParentDefaultHelpAction,
   formatCliCommand,
   formatTimeAgo,
-  resolveSkillsWorkspace,
+  resolveSkillsRequestTarget,
   routeSkillsCliRequest,
   runCommandWithRuntime,
   terminalText,
   theme,
-  type ResolvedSkillsWorkspace,
+  type SkillsRequestTarget,
 } from "openclaw/plugin-sdk/skill-workshop-host-cli";
 import { displayPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
@@ -102,7 +102,7 @@ function formatSkillsWorkshopChanges(result: SkillsWorkshopChangesResult): strin
 }
 
 function callSkillsWorkshop<T>(
-  resolved: ResolvedSkillsWorkspace,
+  resolved: SkillsRequestTarget,
   method: "list" | "changes" | "read" | "archive" | "restore",
   params: Record<string, unknown>,
   loadLocal: () => Promise<T>,
@@ -129,15 +129,11 @@ function registerSkillsWorkshopCommands(skills: Command): void {
   const runWorkshopAction = async <T>(
     opts: { agent?: string; json?: boolean },
     command: Command,
-    action: (resolved: ResolvedSkillsWorkspace) => Promise<T>,
+    action: (resolved: SkillsRequestTarget) => Promise<T>,
     format: (result: T) => string,
   ): Promise<void> => {
     await runCommandWithRuntime(defaultRuntime, async () => {
-      const result = await action(
-        await resolveSkillsWorkspace({
-          agentId: resolveAgentOption(command),
-        }),
-      );
+      const result = await action(await resolveSkillsRequestTarget(resolveAgentOption(command)));
       if (hasJsonOutput(opts)) {
         defaultRuntime.writeJson(result);
         return;
