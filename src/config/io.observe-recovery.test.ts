@@ -618,8 +618,11 @@ ${snapshot.raw}`;
     }
 
     armed = false;
-    await recover();
+    const retryResult = await recover();
 
+    if (route === "prefix" || route === "last-good") {
+      expect(retryResult).toBe(true);
+    }
     await expectRaw(configPath, route === "prefix" ? good.raw : backupRaw);
     await expectRaw(`${configPath}.bak`, backupRaw);
     await expectArchive(configPath, originalRaw);
