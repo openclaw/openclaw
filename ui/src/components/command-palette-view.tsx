@@ -317,18 +317,22 @@ function PaletteSearch(props: {
                   const href = createMemo(() => {
                     const row = item().session;
                     const { basePath, defaultAgentId, mainKey } = current();
-                    return row
-                      ? row.key.isWellFormed() &&
-                          sessionNavigationTarget({
-                            face: resolveSessionPreferredFace(row),
-                            sessionKey: row.key,
-                            fallbackAgentId: defaultAgentId,
-                            row,
-                            mainKey,
-                            basePath,
-                            exactKey: true,
-                          }).href
-                      : pageDestination(item(), basePath)?.href;
+                    const page = pageDestination(item(), current());
+                    if (page || !row) {
+                      return page?.href;
+                    }
+                    return (
+                      row.key.isWellFormed() &&
+                      sessionNavigationTarget({
+                        face: resolveSessionPreferredFace(row),
+                        sessionKey: row.key,
+                        fallbackAgentId: defaultAgentId,
+                        row,
+                        mainKey,
+                        basePath,
+                        exactKey: true,
+                      }).href
+                    );
                   });
                   const disabled = () => current().draft.submitting || current().searchDebouncing;
                   return (

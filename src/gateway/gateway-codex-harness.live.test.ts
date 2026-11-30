@@ -10,7 +10,6 @@ import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-
 import type {
   EventFrame,
   SessionsCatalogListResult,
-  SessionsResolveResult,
   ToolsInvokeResult,
 } from "../../packages/gateway-protocol/src/index.js";
 import { assertGatewayAgentsAdmitted } from "../../test/helpers/gateway-agent-admission.js";
@@ -61,6 +60,10 @@ import {
   ensurePairedTestGatewayClientIdentity,
 } from "./gateway-cli-backend.live-helpers.js";
 import { requireSuccessfulNativeCommandCompactionEvidence } from "./gateway-codex-harness.command-evidence.live-helpers.js";
+import {
+  runNativeChildTakeoverProbe,
+  verifyManagedCodexDelegation,
+} from "./gateway-codex-harness.delegation.live.test-support.js";
 import {
   buildCodexHarnessLargeOutputCommand,
   CODEX_HARNESS_MAX_LARGE_OUTPUT_BYTES,
@@ -438,6 +441,7 @@ async function writeLiveGatewayConfig(params: {
   compactionMode: CodexCompactionStressMode;
   nativeSupervision?: { command: string };
   sessionCatalogHomes?: string[];
+  nativeControl?: { transport: "unix"; url: string; homeScope: "user" };
   queueMode?: "steer";
   configPath: string;
   modelKey: string;
@@ -467,6 +471,7 @@ async function writeLiveGatewayConfig(params: {
               ? { sessionCatalog: { homes: params.sessionCatalogHomes } }
               : {}),
             appServer: {
+              ...params.nativeControl,
               ...(params.nativeSupervision
                 ? { command: params.nativeSupervision.command, homeScope: "user" as const }
                 : {}),
@@ -1790,59 +1795,6 @@ async function verifyCodexSubagentProbe(params: {
   }
 }
 
-async function verifyManagedCodexDelegation(params: {
-  client: GatewayClient;
-  sessionKey: string;
-}): Promise<void> {
-  const label = `bridge-${randomBytes(4).toString("hex")}`;
-  const parent = await requestAgentTextWithEvents({
-    ...params,
-    acceptYieldedTimeout: true,
-    eventPrefix: "codex_app_server.",
-    message: [
-      `Use sessions_spawn exactly once with label ${label}, mode run, and cleanup keep.`,
-      "Ask the child to choose a fresh UUID and reply with just that UUID.",
-      "Wait for the child's result, then reply with just the UUID it returned. Do not generate it yourself.",
-    ].join("\n"),
-  });
-  recordCodexAttemptIdentity({
-    events: parent.events,
-    runId: parent.runId,
-    sessionKey: params.sessionKey,
-  });
-  const child = await params.client.request<SessionsResolveResult>("sessions.resolve", {
-    label,
-    spawnedBy: params.sessionKey,
-  });
-  if (!child.ok) {
-    throw new Error(`No unique managed child for ${label}`);
-  }
-  expect(child.key).toContain(":subagent:");
-  const replies = async (sessionKey: string) => {
-    const history = await params.client.request<{ messages: unknown[] }>("chat.history", {
-      sessionKey,
-      limit: 30,
-    });
-    return extractAssistantTexts(history.messages).map((text) => text.trim());
-  };
-  await expect
-    .poll(
-      async () => {
-        const [childReplies, parentReplies] = await Promise.all([
-          replies(child.key),
-          replies(params.sessionKey),
-        ]);
-        return childReplies.some(
-          (text) =>
-            /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu.test(text) &&
-            parentReplies.includes(text),
-        );
-      },
-      { timeout: CODEX_HARNESS_REQUEST_TIMEOUT_MS, interval: 1_000 },
-    )
-    .toBe(true);
-}
-
 async function verifyCodexSessionDeletion(params: {
   client: GatewayClient;
   events: EventFrame[];
@@ -2339,6 +2291,23 @@ describeLive("gateway live (Codex harness)", () => {
     CODEX_HARNESS_TIMEOUT_MS,
   );
 
+  it.skipIf(!CODEX_HARNESS_SUBAGENT_PROBE)(
+    "refuses takeover of a native child without displacing its parent or losing earlier results",
+    () =>
+      runNativeChildTakeoverProbe({
+        modelKey: process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL,
+        authMode: CODEX_HARNESS_AUTH_MODE,
+        timeoutMs: CODEX_HARNESS_REQUEST_TIMEOUT_MS,
+        thinking: CODEX_HARNESS_THINKING,
+        configure: writeLiveGatewayConfig,
+        connectTimeoutMs: GATEWAY_CONNECT_TIMEOUT_MS,
+        caps: CODEX_HARNESS_CLIENT_CAPS,
+        command: requestCodexCommandText,
+        log: logCodexLiveStep,
+      }),
+    CODEX_HARNESS_TIMEOUT_MS,
+  );
+
   it(
     "runs gateway agent turns through the plugin-owned Codex app-server harness",
     async () => {
@@ -2496,7 +2465,25 @@ describeLive("gateway live (Codex harness)", () => {
             if (CODEX_HARNESS_SUBAGENT_PROBE) {
               logCodexLiveStep("subagent-probe:start", { sessionKey });
               await verifyCodexSubagentProbe({ client: activeClient, sessionKey });
-              await verifyManagedCodexDelegation({ client: activeClient, sessionKey });
+              await verifyManagedCodexDelegation({
+                client: activeClient,
+                sessionKey,
+                timeoutMs: CODEX_HARNESS_REQUEST_TIMEOUT_MS,
+                async runParent(message) {
+                  const parent = await requestAgentTextWithEvents({
+                    client: activeClient,
+                    sessionKey,
+                    message,
+                    acceptYieldedTimeout: true,
+                    eventPrefix: "codex_app_server.",
+                  });
+                  recordCodexAttemptIdentity({
+                    events: parent.events,
+                    runId: parent.runId,
+                    sessionKey,
+                  });
+                },
+              });
               logCodexLiveStep("subagent-probe:done");
               if (CODEX_HARNESS_SUBAGENT_ONLY) {
                 return;

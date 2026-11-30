@@ -109,12 +109,17 @@ export function consumeGatewayBootstrapSteps(): GatewayBootstrapStep[] {
   return steps.toSorted((a, b) => a.startedAt - b.startedAt || a.name.localeCompare(b.name));
 }
 
+/** Whether this process writes the startup trace (`OPENCLAW_GATEWAY_STARTUP_TRACE`). */
+export function isGatewayStartupTraceEnabled(): boolean {
+  return isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_STARTUP_TRACE);
+}
+
 export async function measureGatewayBootstrapStep<T>(
   name: string,
   run: () => T | Promise<T>,
   metrics?: () => Readonly<Record<string, number | string>>,
 ): Promise<T> {
-  const traceEnabled = isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_STARTUP_TRACE);
+  const traceEnabled = isGatewayStartupTraceEnabled();
   const progressEnabled =
     BOOTSTRAP_PROGRESS_PHASES.has(name) ||
     (isForegroundGatewayRunArgv(process.argv) &&

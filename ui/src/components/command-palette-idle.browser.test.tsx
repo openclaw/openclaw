@@ -55,7 +55,7 @@ it("keeps interleaved catalog groups and keyboard selection in displayed order",
     "/settings/agents/alpha",
     "/settings/agents/shared-first",
     "/settings/agents/shared-second",
-    "/skills",
+    "/skills/installed/bravo?agent=main",
   ]);
   for (const [key, index] of [
     ["{ArrowUp}", 3],
