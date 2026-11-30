@@ -38,6 +38,7 @@ import { normalizeOptionalString, uniqueStrings } from "openclaw/plugin-sdk/stri
 import { normalizeAgentId, resolveChannelContextVisibilityMode } from "../runtime-api.js";
 import type { ClawdbotConfig, RuntimeEnv } from "../runtime-api.js";
 import { resolveFeishuRuntimeAccount } from "./accounts.js";
+import { sendFeishuAckReaction } from "./ack-reaction.js";
 import { buildFeishuAgentBody } from "./bot-agent-body.js";
 import {
   buildBroadcastSessionKey,
@@ -1248,6 +1249,17 @@ export async function handleFeishuMessage(params: {
     }
     const typingTargetMessageId =
       ctx.typingTargetMessageId ?? (ctx.suppressReplyTarget ? undefined : ctx.messageId);
+    const acknowledgeInboundMessage = () =>
+      sendFeishuAckReaction({
+        cfg: effectiveCfg,
+        agentId: route.agentId,
+        accountId: account.accountId,
+        // Synthetic turns, such as reaction notices and card actions, carry no user message.
+        messageId: ctx.typingTargetMessageId || ctx.suppressReplyTarget ? undefined : ctx.messageId,
+        isGroup,
+        wasMentioned: ctx.mentionedBot,
+        log,
+      });
     const threadReply = isGroup ? (groupSession?.threadReply ?? false) : directThreadReply;
     const lastRouteThreadId =
       isGroup && (isTopicSession || configReplyInThread || threadReply)
@@ -1359,6 +1371,7 @@ export async function handleFeishuMessage(params: {
         );
         return;
       }
+      acknowledgeInboundMessage();
       const broadcastSettlement = createFeishuBroadcastIngressSettlement({
         trackTask: params.trackTask,
         lifecycle: turnAdoptionLifecycle,
@@ -1555,6 +1568,7 @@ export async function handleFeishuMessage(params: {
         throw err;
       }
     } else {
+      acknowledgeInboundMessage();
       const ctxPayload = await buildCtxPayloadForAgent(
         route.agentId,
         route.sessionKey,

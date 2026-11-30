@@ -253,6 +253,11 @@ const FeishuSharedConfigShape = {
   actions: ChannelActionsSchema,
   replyInThread: ReplyInThreadSchema,
   reactionNotifications: ReactionNotificationModeSchema,
+  // Feishu emoji_type name such as "OK" or "THUMBSUP"; "" disables acknowledgments.
+  ackReaction: z
+    .string()
+    .regex(/^[A-Za-z0-9_]*$/, "Use a Feishu emoji_type name such as OK, or an empty string")
+    .optional(),
   typingIndicator: z.boolean().optional(),
   resolveSenderNames: z.boolean().optional(),
   allowBots: z.boolean().optional(),
