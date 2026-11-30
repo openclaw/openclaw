@@ -89,7 +89,13 @@ describe("message-normalizer", () => {
       for (let index = shuffled.length - 1; index > 0; index--) {
         state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
         const other = Math.floor((state / 0x100000000) * (index + 1));
-        [shuffled[index], shuffled[other]] = [shuffled[other], shuffled[index]];
+        const current = shuffled[index];
+        const replacement = shuffled[other];
+        if (current === undefined || replacement === undefined) {
+          throw new Error("Shuffle index is outside the fixture");
+        }
+        shuffled[index] = replacement;
+        shuffled[other] = current;
       }
       const normalized = normalizeMessage({
         role: "assistant",
