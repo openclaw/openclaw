@@ -1,0 +1,26 @@
+name: Systemd wrapper focused regression proof
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          install-bun: "false"
+          cache-mode: restore
+      - name: Prove pinned main and release regressions
+        run: bash scripts/e2e/systemd-wrapper-regression-proof.sh
+      - name: Preserve focused proof
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: systemd-wrapper-regressions
+          path: .artifacts/systemd-wrapper-regressions
+          retention-days: 7

@@ -24,9 +24,9 @@ cp src/update/cli.system-service.test.ts "$scratch/main-base/src/update/cli.syst
 cp "$scratch/release-fixed/src/update/cli.system-service.test.ts" "$scratch/release-base/src/update/cli.system-service.test.ts"
 cp "$scratch/release-fixed/src/update/prepare-failure.test.ts" "$scratch/release-base/src/update/prepare-failure.test.ts"
 red() {
-  local name=$1 directory=$2 file=$3 title=$4 evidence=$5 result
+  local name=$1 directory=$2 file=$3 config=$4 title=$5 evidence=$6 result
   set +e
-  (cd "$directory" && node scripts/run-vitest.mjs run --config test/vitest/vitest.unit.config.ts "$file" --maxWorkers=1 -t "$title") > "$artifacts/$name.log" 2>&1
+  (cd "$directory" && node scripts/run-vitest.mjs run --config "$config" "$file" --maxWorkers=1 -t "$title") > "$artifacts/$name.log" 2>&1
   result=$?
   set -e
   cat "$artifacts/$name.log"
@@ -34,12 +34,13 @@ red() {
   grep -Fq "$evidence" "$artifacts/$name.log"
   printf '%s: expected failure observed\n' "$name" | tee -a "$artifacts/results.txt"
 }
-red main-wrapper-red "$scratch/main-base" src/update/cli.system-service.test.ts 'unrecognized other-account launcher' 'root reached state setup'
-red release-wrapper-red "$scratch/release-base" src/update/cli.system-service.test.ts 'unrecognized other-account launcher' 'root reached state setup'
-red release-diagnostic-red "$scratch/release-base" src/update/prepare-failure.test.ts 'records the cause of a long' 'preparation lock failed'
+red main-wrapper-red "$scratch/main-base" src/update/cli.system-service.test.ts test/vitest/vitest.unit.config.ts 'unrecognized other-account launcher' 'root reached state setup'
+red release-wrapper-red "$scratch/release-base" src/update/cli.system-service.test.ts test/vitest/vitest.unit.config.ts 'unrecognized other-account launcher' 'root reached state setup'
+red release-diagnostic-red "$scratch/release-base" src/update/prepare-failure.test.ts test/vitest/vitest.infra.config.ts 'records the cause of a long' 'preparation lock failed'
 node scripts/run-vitest.mjs run --config test/vitest/vitest.unit.config.ts src/update/cli.system-service.test.ts src/cli/update-cli/update-command-admit.service-account.test.ts --maxWorkers=1 2>&1 | tee "$artifacts/main-green.log"
 node scripts/run-vitest.mjs run --config test/vitest/vitest.daemon.config.ts src/daemon/systemd-service-files.scope.test.ts --maxWorkers=1 2>&1 | tee "$artifacts/main-reader-green.log"
-(cd "$scratch/release-fixed" && node scripts/run-vitest.mjs run --config test/vitest/vitest.unit.config.ts src/update/cli.system-service.test.ts src/update/prepare-failure.test.ts src/cli/update-cli/update-command-admit.service-account.test.ts --maxWorkers=1) 2>&1 | tee "$artifacts/release-green.log"
+(cd "$scratch/release-fixed" && node scripts/run-vitest.mjs run --config test/vitest/vitest.unit.config.ts src/update/cli.system-service.test.ts src/cli/update-cli/update-command-admit.service-account.test.ts --maxWorkers=1) 2>&1 | tee "$artifacts/release-green.log"
+(cd "$scratch/release-fixed" && node scripts/run-vitest.mjs run --config test/vitest/vitest.infra.config.ts src/update/prepare-failure.test.ts --maxWorkers=1 -t 'records the cause of a long') 2>&1 | tee "$artifacts/release-diagnostic-green.log"
 (cd "$scratch/release-fixed" && node scripts/run-vitest.mjs run --config test/vitest/vitest.daemon.config.ts src/daemon/systemd-service-files.scope.test.ts --maxWorkers=1) 2>&1 | tee "$artifacts/release-reader-green.log"
 pnpm exec oxfmt --check src/cli/update-cli/update-command-admit-service-account.ts src/update/cli-system-service.ts src/update/cli.system-service.test.ts src/daemon/systemd-service-files.scope.test.ts scripts/e2e/lib/upgrade-survivor/native-systemd.mjs docs/install/updating.md
 node scripts/run-oxlint.mjs --tsconfig tsconfig.json src/cli/update-cli/update-command-admit-service-account.ts src/update/cli-system-service.ts src/update/cli.system-service.test.ts src/daemon/systemd-service-files.scope.test.ts
