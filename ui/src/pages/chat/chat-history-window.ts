@@ -6,6 +6,7 @@ import {
   nativeHistoryMessageSourceIdentity,
   nativeHistoryMessageSourceId,
 } from "../../lib/chat/history-message-identity.ts";
+import { prepareChatHistoryAdmission } from "./chat-history-admission.ts";
 import {
   CHAT_RESIDENT_ENTRY_TARGET,
   CHAT_RESIDENT_WEIGHT_TARGET,
@@ -554,20 +555,37 @@ export function projectResidentChatHistory(
   pinnedRunId?: string | null,
 ) {
   const coverage = admitResidentLiveSources(pagination, projection);
+  const localOutputs = projection.entries
+    .filter((entry) => entry.localOutput)
+    .map((entry) => entry.message);
+  const ordinaryMessages = ordinaryChatSendMessages(projection.entries);
+  const pages = prepareChatHistoryResidencySegments(
+    projection.messages,
+    coverage,
+    localOutputs,
+    ordinaryMessages,
+  );
+  const pinnedRunIds = pinnedRunId ? [pinnedRunId] : [];
+  // Reserve the same lifecycle occurrences the final reducer will retain;
+  // publication must not restore uncharged pins after fitting ordinary pages.
+  const pins = pages
+    ? reduceSessionProjection(projection, { type: "residencyChanged", messages: [], pinnedRunIds })
+        .messages
+    : [];
   const admitted = selectChatHistoryResidency(
     projection.messages,
     coverage,
     "tail",
     readerSource,
-    projection.entries.filter((entry) => entry.localOutput).map((entry) => entry.message),
-    undefined,
-    ordinaryChatSendMessages(projection.entries),
+    localOutputs,
+    pages ? prepareChatHistoryAdmission(projection.messages, pages, [], pins) : undefined,
+    ordinaryMessages,
   );
   return {
     projection: reduceSessionProjection(projection, {
       type: "residencyChanged",
       messages: admitted.messages,
-      pinnedRunIds: pinnedRunId ? [pinnedRunId] : [],
+      pinnedRunIds,
     }),
     pagination: admitted.pagination,
   };

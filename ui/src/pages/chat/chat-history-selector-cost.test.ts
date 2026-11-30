@@ -1,8 +1,22 @@
 import { createSessionProjection, reduceSessionProjection } from "@openclaw/gateway-client/browser";
 import { expect, it, vi } from "vitest";
 import { prepareChatHistoryAdmission } from "./chat-history-admission.ts";
-import { CHAT_RESIDENT_WEIGHT_TARGET, ordinaryChatSendMessages } from "./chat-history-cost.ts";
-import { prepareChatHistorySegment, selectChatHistoryResidency } from "./chat-history-window.ts";
+import {
+  CHAT_RESIDENT_WEIGHT_TARGET,
+  messageWeight,
+  ordinaryChatSendMessages,
+} from "./chat-history-cost.ts";
+import {
+  prepareChatHistoryPacket,
+  prepareChatHistorySegment,
+  selectChatHistoryResidency,
+} from "./chat-history-window.ts";
+import { makeChatHost } from "./chat-host.test-support.ts";
+import { admitChatHistoryPages } from "./chat-pane-history-packets.runtime.ts";
+import {
+  publishChatSessionProjectionMessages,
+  reduceChatSessionProjection,
+} from "./history-merge.ts";
 
 const cachedSend = (id: number, content = "cached send") => ({
   role: "user",
@@ -85,6 +99,93 @@ function row(seq: number) {
     __openclaw: { id: `source-${seq}`, seq, runId: `run-${seq}` },
   };
 }
+
+function residentHistory(packetSize: number, content = "history", count = 400) {
+  const host = makeChatHost();
+  const messages = Array.from({ length: count }, (_, index) => ({ ...row(index + 1), content }));
+  for (let start = 0; start < messages.length; start += packetSize) {
+    const page = messages.slice(start, start + packetSize);
+    const pagination = {
+      hasMore: start > 0,
+      ...(start > 0 ? { olderCursor: `before-${start + 1}` } : {}),
+    };
+    const newerCursor =
+      start + packetSize < messages.length ? `after-${start + packetSize}` : undefined;
+    expect(
+      admitChatHistoryPages(
+        host,
+        [
+          {
+            ...pagination,
+            messages: page,
+            newerCursor,
+            packet: prepareChatHistoryPacket(page, pagination, newerCursor),
+          },
+        ],
+        start === 0 ? "around" : "newer",
+      ),
+    ).toBe("messages");
+  }
+  expect(host.chatMessages).toEqual(messages);
+  return { host, messages };
+}
+
+it.each(["sendPending", "runDelta"] as const)(
+  "reserves ordinary lifecycle cost when %s publishes into a full resident window",
+  (type) => {
+    const { host, messages } = residentHistory(80);
+    const message = {
+      role: type === "sendPending" ? "user" : "assistant",
+      content: "pending",
+      __openclaw: { runId: "pending" },
+    };
+    reduceChatSessionProjection(host, { type, runId: "pending", message });
+    if (type === "runDelta") {
+      reduceChatSessionProjection(host, { type: "messagePersisted", message });
+    }
+    // Opaque packets remain indivisible; the oldest packet must be reloadable.
+    expect(host.chatMessages).toHaveLength(321);
+    expect(host.chatMessages).toEqual([...messages.slice(80), message]);
+    expect(host.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "before-81" });
+  },
+);
+
+it("refits resident bytes when a provisional stream grows after its initial publication", () => {
+  const { host, messages } = residentHistory(50, "x".repeat(4_000), 350);
+  const initial = { role: "assistant", content: "streaming", __openclaw: { runId: "stream" } };
+  reduceChatSessionProjection(host, { type: "runDelta", runId: "stream", message: initial });
+  publishChatSessionProjectionMessages(host, [...messages, initial]);
+  expect(host.chatMessages).toHaveLength(351);
+  expect(host.chatMessages).toEqual([...messages, initial]);
+  const grown = { ...initial, content: "y".repeat(1_800_000) };
+  reduceChatSessionProjection(host, { type: "runDelta", runId: "stream", message: grown });
+  publishChatSessionProjectionMessages(host, [...messages, grown]);
+  expect(host.chatMessages).toHaveLength(301);
+  expect(host.chatMessages).toEqual([...messages.slice(50), grown]);
+  expect(
+    1 + host.chatMessages.reduce<number>((sum, message) => sum + messageWeight(message), 0),
+  ).toBeLessThanOrEqual(CHAT_RESIDENT_WEIGHT_TARGET);
+  expect(host.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "before-51" });
+});
+
+it("keeps an indivisible lifecycle exception without lending its capacity to another pin", () => {
+  const { host, messages } = residentHistory(80);
+  const intrinsic = {
+    role: "assistant",
+    content: "x".repeat(CHAT_RESIDENT_WEIGHT_TARGET),
+    __openclaw: { runId: "intrinsic" },
+  };
+  reduceChatSessionProjection(host, { type: "runDelta", runId: "intrinsic", message: intrinsic });
+  reduceChatSessionProjection(host, { type: "messagePersisted", message: intrinsic });
+  expect(host.chatMessages).toHaveLength(401);
+  expect(host.chatMessages.at(-1) === intrinsic).toBe(true);
+  const pending = { role: "user", content: "ordinary pending", __openclaw: { runId: "pending" } };
+  reduceChatSessionProjection(host, { type: "sendPending", runId: "pending", message: pending });
+  expect(host.chatMessages).toHaveLength(322);
+  expect(host.chatMessages.slice(0, -2)).toEqual(messages.slice(80));
+  expect(host.chatMessages.at(-2) === intrinsic).toBe(true);
+  expect(host.chatMessages.at(-1) === pending).toBe(true);
+});
 
 it.each(["older", "newer"] as const)(
   "bounds selector work while trimming an 800-source %s merge with 20 lifecycle pins",
