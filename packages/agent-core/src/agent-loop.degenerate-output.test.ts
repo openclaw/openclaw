@@ -39,7 +39,7 @@ function recordTool(calls: unknown[]): AgentTool {
 // The stream owner ends a tool-call argument stream that only grows whitespace, for every
 // provider. Real HTTP and the Chat Completions transport; only the wire frames are scripted.
 describe("degenerate tool-call arguments through Chat Completions", () => {
-  it("stops a whitespace runaway after 4 KiB instead of streaming to the output cap", async () => {
+  it("stops a whitespace runaway after 256 chars instead of streaming to the output cap", async () => {
     let whitespaceSent = 0;
     let requests = 0;
     const closed = Promise.withResolvers<void>();
@@ -90,13 +90,23 @@ describe("degenerate tool-call arguments through Chat Completions", () => {
     );
     expect(calls).toEqual([]);
     expect(requests).toBe(1);
-    // 4 KiB plus what was in flight when the abort reached the socket; main sent all 60,000.
-    expect(whitespaceSent).toBeGreaterThanOrEqual(4 * 1024);
-    expect(whitespaceSent).toBeLessThan(16 * 1024);
+    // 256 chars plus what was in flight when the abort reached the socket; main sent 4 KiB+.
+    expect(whitespaceSent).toBeGreaterThanOrEqual(256);
+    expect(whitespaceSent).toBeLessThan(4 * 1024);
   });
 
-  it("runs a 200 KiB argument whose whitespace runs stay below 4 KiB", async () => {
-    const code = `${" ".repeat(4 * 1024 - 1)};`.repeat(50);
+  it("runs legitimate arguments: indented heredoc, base64 with escaped newlines, padded line", async () => {
+    const heredoc = [
+      "cat <<'EOF' > script.py",
+      "def main():",
+      "        if True:",
+      "                return 1",
+      "EOF",
+    ].join("\n");
+    const base64 = Array.from({ length: 40 }, (_, line) =>
+      Buffer.alloc(57, line).toString("base64"),
+    ).join("\n");
+    const code = [heredoc, base64, `name${" ".repeat(200)}|`].join("\n");
     const args = JSON.stringify({ code });
     const calls: unknown[] = [];
     await withServer(
@@ -107,8 +117,9 @@ describe("degenerate tool-call arguments through Chat Completions", () => {
           writeSse(res, makeCompletionsChunk({}, "stop"));
         } else {
           writeSse(res, callStart);
-          for (let offset = 0; offset < args.length; offset += 1024) {
-            writeSse(res, argumentChunk(args.slice(offset, offset + 1024)));
+          // Small deltas split the 200-space run, so its count carries across deltas.
+          for (let offset = 0; offset < args.length; offset += 16) {
+            writeSse(res, argumentChunk(args.slice(offset, offset + 16)));
           }
           writeSse(res, makeCompletionsChunk({}, "tool_calls"));
         }

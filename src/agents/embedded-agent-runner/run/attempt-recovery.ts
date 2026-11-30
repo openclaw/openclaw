@@ -6,6 +6,7 @@ import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
@@ -486,14 +487,18 @@ export async function recoverEmbeddedRunAttempt(input: {
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
   const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
   // A provider rejection that streamed nothing changed no transcript state after
-  // settled tools, so the same user turn can be resent instead of continued.
+  // settled tools, so the same user turn can be resent instead of continued. A
+  // degenerate-output stop already dropped its partial call, and its leftover
+  // reasoning is not replayed, so it also counts as nothing streamed.
   // Native harness threads take every prompt as a new turn and keep continuing.
   const rejectedWithoutOutput =
     !runtime.pluginHarnessOwnsTransport &&
     !promptError &&
     !outputLimitFailure &&
     attemptAssistant?.stopReason === "error" &&
-    attemptAssistant.content.length === 0 &&
+    (attemptAssistant.content.length === 0 ||
+      (attemptAssistant.errorCode === DEGENERATE_OUTPUT_ERROR_CODE &&
+        attemptAssistant.content.every((block) => block.type === "thinking"))) &&
     (currentAttemptReplaySafe || settledEvidence.allToolsProvenSettled) &&
     attempt.itemLifecycle.activeCount === 0 &&
     toolsAllowContinuation;
