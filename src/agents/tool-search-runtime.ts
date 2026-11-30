@@ -561,7 +561,9 @@ export class ToolSearchRuntime {
       try {
         const result = await runWithToolResultDelivery(
           delivery === "dispatch"
-            ? toolSearchDispatchDelivery(this, entry, parentToolCallId)
+            ? toolSearchDispatchDelivery(entry, this.resultBudget, () =>
+                this.hasNetworkContent(parentToolCallId),
+              )
             : delivery,
           () => executeTool(invocation),
         );

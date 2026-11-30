@@ -7,7 +7,6 @@ import {
   toolResultFitsBudget,
   type ToolResultBudget,
 } from "./tool-result-limits.js";
-import type { ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { ToolSearchCatalogEntry } from "./tool-search-types.js";
 
 export function toolSearchCallPayload<T>(
@@ -24,16 +23,16 @@ export function serializeToolSearchControlResult(payload: unknown): string {
 
 /** Supply the same projection as dispatch_action, including any network frame the target needs. */
 export function toolSearchDispatchDelivery(
-  runtime: Pick<ToolSearchRuntime, "hasNetworkContent" | "resultBudget">,
   entry: ToolSearchCatalogEntry,
-  parentId: string,
+  budget: ToolResultBudget | undefined,
+  hasNetworkContent: () => boolean,
 ) {
   return (text: string) => {
     const payload = toolSearchCallPayload(entry, { content: [{ type: "text", text }] });
     const rendered = renderToolSearchControlText(
       serializeToolSearchControlResult(payload),
-      runtime.hasNetworkContent(parentId),
-      { budget: runtime.resultBudget },
+      hasNetworkContent(),
+      { budget },
     );
     return rendered.truncated ? undefined : rendered.text;
   };
