@@ -151,7 +151,7 @@ it("gathers, dedupes, and sorts candidates with their ClawHub publisher ids", as
   expect(result.matches[0]?.candidate.id).toBe("@demo-owner/notes-tools");
 });
 
-it("keeps renamed apps as candidates and lets the matcher reject coincidental names", async () => {
+it("rejects substrings when the official catalog has a whole-word match, but keeps renamed apps", async () => {
   const result = await matched({
     labels: ["Linear", "LINE Desktop", "Slack2"],
     channels: [officialEntry("line", true), officialEntry("slack", true)],
@@ -159,13 +159,14 @@ it("keeps renamed apps as candidates and lets the matcher reject coincidental na
     searchSkills: async () => [],
     matches: [
       match("slack", "renamed app", "Slack2"),
+      match("line", "substring overlap", "Linear"),
       match("linear", "project integration", "Linear"),
       match("line", "messaging integration", "LINE Desktop"),
     ],
   });
-  expect(result.groups.find((group) => group.app.label === "Linear")?.candidates).toEqual(
-    expect.arrayContaining([expect.objectContaining({ id: "line" })]),
-  );
+  expect(result.groups.find((group) => group.app.label === "Linear")?.candidates).toEqual([
+    expect.objectContaining({ id: "linear" }),
+  ]);
   expect(result.matches.map(({ appLabel, candidateId }) => [appLabel, candidateId])).toEqual([
     ["LINE Desktop", "line"],
     ["Linear", "linear"],
