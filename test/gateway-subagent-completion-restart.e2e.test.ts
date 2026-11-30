@@ -25,7 +25,10 @@ import {
   writeRestartPlugin,
   writeRestartToolCall,
 } from "./gateway-restart.test-support.js";
-import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
+import {
+  isCompletionCheckRequest,
+  writeOpenAiResponsesText,
+} from "./helpers/openai-responses-sse.js";
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
@@ -113,6 +116,10 @@ it
                 ordinal,
               );
             };
+            if (isCompletionCheckRequest(JSON.stringify({ input }))) {
+              reply("NO_REPLY");
+              return;
+            }
             if (!tools.length) {
               reply("Synthetic restart custody session");
               return;
@@ -126,11 +133,22 @@ it
                   item.role === "user" &&
                   !JSON.stringify(item).includes("OpenClaw runtime context:"),
               );
+              const latestUserText = JSON.stringify(latestUserInput) ?? "";
+              const hasCapturedResult = text.includes("CAPTURED_CUSTODY_RESULT");
+              const hasNewCapturedResult = latestUserText.includes("CAPTURED_CUSTODY_RESULT");
+              // A passive status can be the sole retained copy after shutdown. It is not
+              // a new delivery on each later turn that reads it from the transcript.
+              const owesRetainedStatusReply =
+                preparingAnnounce &&
+                restarted &&
+                hasCapturedResult &&
+                !hasNewCapturedResult &&
+                completedReplies === 0 &&
+                readCapturedInputs()?.some(isCapturedStatus);
               if (
                 preparingAnnounce &&
-                JSON.stringify(latestUserInput).includes(
-                  "The Gateway restarted while you were working.",
-                )
+                latestUserText.includes("The Gateway restarted while you were working.") &&
+                !owesRetainedStatusReply
               ) {
                 // Recovery can show pending-result context before the separate completion arrives.
                 reply("HUB_RESUMED_WAITING_FOR_COMPLETION");
@@ -156,9 +174,18 @@ it
                 capturedRunId ??= siblingReceipt.runId;
               }
               if (
-                text.includes("CAPTURED_CUSTODY_RESULT") &&
+                hasCapturedResult &&
                 (kind !== "nested" || text.includes("NESTED_CHILD_RECONCILED"))
               ) {
+                if (
+                  preparingAnnounce &&
+                  restarted &&
+                  !hasNewCapturedResult &&
+                  !owesRetainedStatusReply
+                ) {
+                  reply("HUB_REVIEWED_OTHER_CHILD");
+                  return;
+                }
                 if (retryingRequester && !restarted) {
                   response.writeHead(400, { "content-type": "application/json" });
                   response.end(
