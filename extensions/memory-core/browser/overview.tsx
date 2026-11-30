@@ -19,7 +19,7 @@ type MemoryOverviewProps = {
   engineSelection: ControlUiSettingsSnapshot["engine"];
   engineDisabled: boolean;
   status: MemoryOverviewStatus;
-  probingEmbeddings: boolean;
+  pending?: "refresh" | "probe";
   onRefresh: () => void;
   onProbeEmbeddings: () => void;
   onNavigate: (tab: "settings") => void;
@@ -134,6 +134,7 @@ export function createMemoryOverview(
             <button
               type="button"
               class={retrying() ? "btn btn--sm" : "btn btn--icon btn--ghost refresh-button"}
+              aria-busy={props.pending === "refresh" ? "true" : undefined}
               aria-label={retrying() ? undefined : t("memoryPage.overview.hero.refresh")}
               onClick={() => props.onRefresh()}
             >
@@ -306,7 +307,7 @@ export function createMemoryOverview(
     const embeddingKind = () =>
       props.payload.embedding.ok ? "ok" : notChecked() ? "muted" : "danger";
     const embeddingLabel = () =>
-      props.overview.probingEmbeddings
+      props.overview.pending === "probe"
         ? t("memoryPage.overview.health.checking")
         : props.payload.embedding.ok
           ? t("memoryPage.overview.health.healthy")
@@ -339,10 +340,10 @@ export function createMemoryOverview(
                   <button
                     type="button"
                     class="btn btn--sm"
-                    disabled={props.overview.probingEmbeddings}
+                    disabled={props.overview.pending === "probe"}
                     onClick={() => props.overview.onProbeEmbeddings()}
                   >
-                    {props.overview.probingEmbeddings
+                    {props.overview.pending === "probe"
                       ? t("memoryPage.overview.health.testing")
                       : t("memoryPage.overview.health.test")}
                   </button>{" "}
@@ -397,15 +398,17 @@ export function createMemoryOverview(
   }
 
   function HealthRows(props: MemoryOverviewProps) {
-    const payload = createMemo(() => (props.status.kind === "ready" ? props.status.payload : null));
+    const payload = createMemo(() => {
+      const status = props.status;
+      return status.kind === "ready" &&
+        !status.payload.health &&
+        status.payload.searchRuntimeRegistered !== false
+        ? status.payload
+        : null;
+    });
     return (
       <Show when={payload()}>
-        {(current) =>
-          !current().health &&
-          current().searchRuntimeRegistered !== false && (
-            <EngineHealth payload={current()} overview={props} />
-          )
-        }
+        {(current) => <EngineHealth payload={current()} overview={props} />}
       </Show>
     );
   }
