@@ -10,6 +10,10 @@ import type {
 import { readBool, readMetadataString, readNonNegativeInteger } from "@openclaw/acp-core/meta";
 import type { AcpSessionStore } from "@openclaw/acp-core/session";
 import type { AcpServerOptions } from "@openclaw/acp-core/types";
+import {
+  classifyAgentRunTerminalOutcome,
+  resolveAgentRunWaitTerminalFacts,
+} from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
 import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
@@ -636,7 +640,9 @@ export class AcpTranslatorPromptStream {
     result: AcpAgentWaitResult,
   ): Promise<void> {
     const disposition = result.terminalReply?.disposition;
-    if (disposition) {
+    const terminal = resolveAgentRunWaitTerminalFacts(result);
+    const cancelled = terminal && classifyAgentRunTerminalOutcome(terminal) === "cancellation";
+    if (disposition || cancelled) {
       // The exact run confirms acceptance even if Stop or a read failure interrupts recovery.
       void pending.confirmAcceptance?.();
     }
@@ -659,7 +665,8 @@ export class AcpTranslatorPromptStream {
     const unavailable =
       reply.unavailable ??
       (outputText?.startsWith(sentText) === false ? "reply-rewritten" : undefined);
-    if (unavailable) {
+    // A Stop can leave a saved partial without reply metadata, or no answer at all.
+    if (unavailable && !(cancelled && !disposition && unavailable === "reply-not-found")) {
       const message = `Full reply recovery unavailable (${unavailable}). Check the session history.`;
       await this.emitPromptChunk(
         pending,
@@ -674,10 +681,12 @@ export class AcpTranslatorPromptStream {
     const recording = recoveredText
       ? this.emitPromptChunk(pending, "agent_message_chunk", recoveredText, false)
       : undefined;
-    if (result.status !== "error") {
+    if (cancelled || result.status !== "error") {
       await recording;
-      await this.finishPrompt(sessionId, pending, "end_turn", { claimed: true });
-      return;
+      return this.finishPrompt(sessionId, pending, cancelled ? "cancelled" : "end_turn", {
+        claimed: true,
+        interruption: cancelled ? result.error : undefined,
+      });
     }
     const message = result.error?.trim() || "run failed";
     // Queue both chunks under this turn before waiting for either ledger write.

@@ -602,6 +602,16 @@ it.each(["offline", "during grace", "still active"] as const)(
   },
 );
 
+it.each([null, "saved partial"])(
+  "returns cancelled after a disconnected Stop with history %j",
+  async (text) => {
+    const h = await recoveryHarness({ status: "error", stopReason: "rpc" }, text);
+    h.reconnect();
+    await expect(h.promptPromise).resolves.toEqual({ stopReason: "cancelled" });
+    expect(h.chunks()).toEqual(text ? [text] : []);
+  },
+);
+
 it("reports missing authoritative history instead of settling with the terminal summary", async () => {
   const h = await recoveryHarness(visibleReply("summary"), null);
   h.reconnect();
