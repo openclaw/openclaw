@@ -451,7 +451,7 @@ export async function insertBrowserText(
 function readSelectMenu(value: unknown) {
   const menu = asRecord(value);
   if (typeof menu?.id !== "string" || !Array.isArray(menu.options)) {
-    return;
+    return undefined;
   }
   const options = menu.options.flatMap((raw: unknown) => {
     const option = asRecord(raw);

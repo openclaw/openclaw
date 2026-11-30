@@ -66,7 +66,7 @@ export async function readPanelSelect(page: Page): Promise<PanelSelectMenu | und
     const element: ElementHandle<SelectElement> | null = handle.asElement();
     if (!element) {
       await handle.dispose();
-      return;
+      return undefined;
     }
     const child: Frame | null = await element.contentFrame();
     if (child) {
@@ -187,7 +187,7 @@ export async function finishPanelSelect(
           await option.dispose();
         }
       } catch (error) {
-        // Preserve the choice error even if the page was replaced while dismissing it.
+        // Keep the original choice error if dismissing the popup also fails.
         await closeNativePopup().catch(() => {});
         throw error;
       }
