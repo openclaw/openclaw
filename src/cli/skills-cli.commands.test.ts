@@ -327,6 +327,18 @@ describe("skills cli commands", () => {
     expect(runtime.log).toHaveBeenCalledWith("Updated calendar: 1.2.2 -> 1.2.3");
     expect(errors).toEqual([]);
   });
+  it("refreshes the Gateway after reinstalling the same skill version", async () => {
+    mocks.update.mockResolvedValue([
+      { ...installedCalendar(), previousVersion: "1.2.3", changed: false },
+    ]);
+    mocks.gateway.mockResolvedValue(mocks.report);
+    await run("update @owner/calendar --force");
+    expectOptions(mocks.gateway, {
+      method: "skills.status",
+      params: { agentId: "main", refresh: true },
+    });
+    expect(runtime.log).toHaveBeenCalledWith("Reinstalled calendar@1.2.3");
+  });
   it("does not bootstrap configured skills during update all", async () => {
     mocks.config.mockReturnValueOnce({ agents: { defaults: { skills: ["apple-notes"] } } });
     await run("update --all");
