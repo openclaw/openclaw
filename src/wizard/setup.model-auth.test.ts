@@ -260,6 +260,24 @@ describe("runSetupModelAuthStep", () => {
     await expect(runStep()).rejects.toThrow(WizardCancelledError);
   });
 
+  it("ends a pending provider sign-in when the setup session is cancelled", async () => {
+    const controller = new AbortController();
+    let enterProviderAuth!: () => void;
+    const inProviderAuth = new Promise<void>((resolve) => (enterProviderAuth = resolve));
+    promptAuthChoiceGrouped.mockResolvedValueOnce("anthropic-cli");
+    applyAuthChoice.mockImplementationOnce(
+      ({ signal }: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          enterProviderAuth();
+          signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        }),
+    );
+    const pending = runStep({ signal: controller.signal });
+    await inProviderAuth;
+    controller.abort(new WizardCancelledError());
+    await expect(pending).rejects.toThrow(WizardCancelledError);
+  });
+
   it.each([
     { source: "root", phase: "chooser" },
     { source: "include", phase: "preparation" },
