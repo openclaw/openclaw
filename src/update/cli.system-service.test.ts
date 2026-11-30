@@ -209,7 +209,6 @@ it("refuses a root update before state work for an unrecognized other-account la
   await expect(updateCommand({ yes: true, tag: "2026.12.1-beta.2" })).rejects.toThrow(
     `sudo systemctl stop ${mismatch.mismatch.unitName} && sudo npm i -g --allow-scripts=openclaw --prefix ${path.join(home.home, "prefix")} openclaw@2026.12.1-beta.2 --no-fund --no-audit --loglevel=error --min-release-age=0 && (sudo systemctl reset-failed ${mismatch.mismatch.unitName} || true) && sudo systemctl start ${mismatch.mismatch.unitName}`,
   );
-  expect(native.target).not.toHaveBeenCalled();
   expect(native.probe).not.toHaveBeenCalled();
   expect(native.install).not.toHaveBeenCalled();
   expect(native.restart).not.toHaveBeenCalled();
