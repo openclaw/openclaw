@@ -153,6 +153,7 @@ it("delivers a burst of workspace changes without exhausting row preparation", a
   const failedKeys = new Set(keys.slice(0, MAX_SESSION_ROW_FACTS_KEYS));
   const projection = createSessionRowProjectionFixture({
     cfg,
+    storePath: "/synthetic/lifecycle-publication.sqlite",
     store: Object.fromEntries(
       [...keys, readyKey].map((key) => [key, { sessionId: key, updatedAt: 1 }]),
     ),
