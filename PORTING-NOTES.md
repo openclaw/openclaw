@@ -5939,3 +5939,50 @@ failed 30 times from 12:47 to 1:56 PM and completed at 2:11 PM.
   checkpoint build is from 2026-10-04 on both.
 - The verifier's log-slice counter `inbound(ingress completed)` read 0 on mac-mini beside 4 `completed` rows in
   `channel_ingress_events`. Read the DB count; the log pattern was not re-derived for 11.x logs.
+
+## 11.12: the carry moves to the v2026.11.12 tag (2026-11-29)
+
+Upstream v2026.11.12 (`d8f98b6c6bcc`, released 12:53 AM EST, npm `latest`) descends from v2026.11.11: 122 commits
+ahead, none behind. None are Alex's and #206376 is not among them, so the carry's picks of it stay. Alex, room #713
+A1: merge forward, re-prove and push, with no deploy without his approval.
+
+**The merge** (`59e1fa3fd5d7`, first parent the 11.11 carry `704b5458a047`, second the tag). 24 files changed on both
+sides, and four conflicted:
+
+- `run-attempt-dispatch.ts`: the fork's `...sessionSampling` spread and 11.12's #204325 `cyberAccessPrograms` are
+  independent fields of the attempt input; both are kept.
+- `assistant-request-failure-copy.ts`: 11.12's #206754 degenerate-output copy is added above the copy lookup. The
+  fork still renders `facts.reason` as classified, without re-deriving `timeout` + HTTP >= 500 into `server_error`
+  ("Divergences kept, and why", 9.9). Upstream's re-derivation is #134281's; the fork has lacked it since the 10.10
+  port `1e127ad9166`.
+- `user-input-bridge.ts`: the fork's #190513 `Question N:` header with 11.12's #204900 `formatQuestionText`.
+- `gateway-cli/run.ts`: 11.12 renamed `run-supervised-health.ts` to `run-health-probe.ts` with no content change, and
+  the fork's `strictLiveProbe` came with it. The merge imports the probe from the new path and keeps the fork's
+  `run-supervised-lock.js` import.
+
+`media/store.ts` merged as text and failed as types. 11.12's #206815 split `saveMediaStream` into a wrapper and
+`writeMediaStream` with its own options type, and the carry's media scope stamp reads `options.scope` inside it. The
+first build, `tsgo` and the plugin-sdk declarations all stopped on TS2339. The wrapper already passed the scope
+through at runtime; the fix, folded into the merge commit, declares `scope` on `writeMediaStream`'s options.
+
+Of the 86 PR numbers in 11.12's commit subjects, one is in the carry's history: #196797, as upstream's own
+release-line commits (`8de821bd9ec8`, `4da6be4cebaa`). All 11 files it touches equal the tag's after the merge.
+
+**Qualification** (M4 Pro, Node 26.12.1, pnpm 12.15.0, short `TMPDIR`):
+
+- `pnpm build` of `59e1fa3fd5d7`: ok in 176 s, and `build-info` names the head.
+- Fork markers: of the 11.11 kit's 47, the merged source has 40, the same 40 as the 11.11 carry. 5 of the 47 are in
+  bare 11.12 source too.
+- `check:changed --base v2026.11.12` on `59e1fa3fd5d7`: 37 of 40 lanes ok, including typecheck all. Each of the three
+  reds reads the same on a control:
+  - dead-export scan: the same 16 production and 8 full-tree entries as the 11.11 carry, by name; 0 on the bare tag.
+  - lint: core oxlint reports 276 diagnostics on the carry and 276 on the bare tag, and no entry differs.
+  - doctor deprecation registry: 21 records reached `removeAfter` 2026-11-29, today. The bare tag fails the same way.
+- Related tests: the 582 test files the carry changes or that sit beside changed source (211 and 371; the carry
+  differs from the tag in 680 files) ran on `33d87c88791c`, the merge before the type fix, at 4 projects of 4 workers
+  in 1,466 s: 7,753 passed, 1 failed, 2 skipped. The failure is `src/cron/trigger-script.test.ts` ("gives a trigger
+  only the command's output when the command leaves a process running"), which fails the same way on bare
+  v2026.11.12 (2 of 2) as it did on 11.11 and 11.10. On `59e1fa3fd5d7` the six `src/media/store*.test.ts` files:
+  6 of 6 pass (85 tests, 39 s).
+
+Not done: the full suite, and any deploy (Alex, #713: no deploy without his approval).
