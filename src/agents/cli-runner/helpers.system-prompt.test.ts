@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { clearPluginCommands, registerPluginCommand } from "../../plugins/commands.js";
 import { resolveSessionGitCoauthorPrompt } from "../git-coauthor-prompt.js";
+import { withPreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import { prepareAgentPromptRepoRoot, withAgentPromptProjects } from "../prompt-projects.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import { buildCliAgentSystemPrompt } from "./helpers.js";
@@ -66,33 +67,32 @@ describe("buildCliAgentSystemPrompt", () => {
     });
   });
 
-  it("includes the OpenClaw skills prompt in CLI system prompts", async () => {
-    const preparedModelRuntime = {
-      isCurrent: vi.fn(() => true),
-      configuredModelAliases: [{ alias: "Current", provider: "fixture", model: "current" }],
-    };
-    const params = {
-      workspaceDir: "/tmp",
-      modelDisplay: "claude-cli/sonnet",
-      config: { agents: { defaults: { model: "fixture/current" } } },
-      preparedModelRuntime,
-      tools: [],
-      skillsPrompt: [
-        "<available_skills>",
-        "  <skill>",
-        "    <name>weather</name>",
-        "    <description>Use weather tools.</description>",
-        "    <location>/tmp/skills/weather/SKILL.md</location>",
-        "  </skill>",
-        "</available_skills>",
-      ].join("\n"),
-    };
-    const systemPrompt = await buildCliAgentSystemPrompt(params);
-
+  it("renders skills and the turn's model aliases when the run config is a clone", async () => {
+    const isCurrent = vi.fn(() => true);
+    const turnConfig = { agents: { defaults: { model: "fixture/current" } } };
+    const configuredModelAliases = [{ alias: "Current", provider: "fixture", model: "current" }];
+    const snapshot = { config: turnConfig, agentId: "main", workspaceDir: "/tmp", isCurrent };
+    const prepare = (config = structuredClone(turnConfig)) =>
+      withPreparedModelRuntimePluginGenerationScope(
+        { remoteCatalog: null } as never,
+        () =>
+          prepareCliSystemPrompt({
+            workspaceDir: "/tmp",
+            agentId: "main",
+            config,
+            tools: [],
+            modelDisplay: "claude-cli/sonnet",
+            skillsPrompt: "<available_skills><name>weather</name></available_skills>",
+          }),
+        () => ({ ...snapshot, configuredModelAliases }) as never,
+      );
+    const systemPrompt = await prepare();
     expect(systemPrompt).toContain("<name>weather</name>");
     expect(systemPrompt).toContain("- Current: fixture/current");
-    preparedModelRuntime.isCurrent.mockReturnValue(false);
-    expect(await buildCliAgentSystemPrompt(params)).toBe(systemPrompt);
+    isCurrent.mockReturnValue(false);
+    expect(await prepare()).toBe(systemPrompt);
+    const otherConfig = { agents: { defaults: { model: "fixture/other" } } };
+    expect(await prepare(otherConfig)).not.toContain("- Current: fixture/current");
   });
 
   it.each([true, false])(
