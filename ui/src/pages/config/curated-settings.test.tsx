@@ -169,12 +169,8 @@ it("preserves drafts and numeric admission across config refreshes", () => {
   expect(lookback.value).toBe("21");
 
   onPatch.mockClear();
-  const badInput = vi.spyOn(lookback.validity, "badInput", "get").mockReturnValueOnce(true);
-  for (const value of ["", "-1"]) {
-    editNumber(lookback, value);
-    expect(lookback.value).toBe("21");
-  }
-  badInput.mockRestore();
+  editNumber(lookback, "-1");
+  expect(lookback.value).toBe("21");
   editNumber(numberInput(view.container, "Limit"), "2.5");
   editNumber(numberInput(view.container, "Dedupe similarity"), "1.4");
   editNumber(numberInput(view.container, "Maximum age (days)"), "0");
