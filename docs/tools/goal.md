@@ -89,6 +89,7 @@ Token budget: 12k/50k
 Settled automatic turns: 3
 
 Commands: /goal edit <objective>, /goal pause, /goal complete, /goal clear
+If progress stops, check queued inputs and worker results. When the session is idle, use /goal resume.
 ```
 
 | Command                                             | Effect                                                                   |
@@ -99,7 +100,7 @@ Commands: /goal edit <objective>, /goal pause, /goal complete, /goal clear
 | `/goal <objective>`                                 | Also creates a new goal (any text that is not a recognized action word). |
 | `/goal edit <objective>`                            | Reword the current objective; status and token accounting stay put.      |
 | `/goal pause [note]`                                | Pause an active goal.                                                    |
-| `/goal resume [note]`                               | Resume a paused, blocked, limited, or completed goal.                    |
+| `/goal resume [note]`                               | Resume a paused, blocked, limited, completed, or stalled active goal.    |
 | `/goal complete [note]`                             | Mark the goal achieved.                                                  |
 | `/goal done [note]`                                 | Alias for `complete`.                                                    |
 | `/goal block [note]`                                | Mark the goal blocked.                                                   |
@@ -146,7 +147,9 @@ clear that goal explicitly; completion allows the next goal to start.
 
 ## Statuses
 
-- `active`: the session is pursuing the goal.
+- `active`: the session is pursuing the goal. If progress stops, check queued inputs
+  and worker results. Once the session is idle, send `/goal resume` once to
+  continue the same goal.
 - `paused`: the operator paused or stopped the goal, or its run ended with an error or
   timeout. `/goal resume` makes it active again. A failed run preserves the
   objective and records the error as a status note; sending an ordinary message
