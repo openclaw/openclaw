@@ -173,7 +173,7 @@ suite.define(() => {
             const box = el.getBoundingClientRect();
             const read = (selector: string) => {
               const node = [...el.querySelectorAll(selector)].find(
-                (node) => node.getBoundingClientRect().width > 0,
+                (candidate) => candidate.getBoundingClientRect().width > 0,
               )!;
               const rect = node.getBoundingClientRect();
               const style = getComputedStyle(node);
