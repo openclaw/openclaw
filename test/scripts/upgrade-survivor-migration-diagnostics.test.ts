@@ -330,6 +330,131 @@ function policySuccessSummary(pluginPolicy: unknown) {
   };
 }
 
+it.each(["base", "late-plugin-failure"])(
+  "retains complete settled recovery JSON and source identity: %s",
+  (scenario) => {
+    const f = fixture();
+    const lateFailure = scenario === "late-plugin-failure";
+    const summary =
+      "OpenClaw updated to 2026.9.7-first-hop.0.\nFailed step: plugins.\nRun `openclaw plugins update discord` to retry.";
+    const receipt = {
+      runId: "actual-runtime-run",
+      phase: "finished",
+      status: "succeeded",
+      finishedAtMs: 1796032800000,
+      target: { version: "2026.9.7-first-hop.0" },
+      steps: [
+        {
+          step: "plugins",
+          status: lateFailure ? "failed" : "completed",
+          startedAtMs: 1796032800001,
+          endedAtMs: 1796032800002,
+          detail: "x".repeat(20 * 1024),
+        },
+      ],
+      diagnostic: { token: secret },
+    };
+    write(path.join(f.artifacts, "summary.json"), {
+      ...policySuccessSummary(undefined),
+      scenario,
+      candidate: { kind: "tarball", version: "2026.9.6", sourceSha: "a".repeat(40) },
+      restartFixture: {
+        sourceVersion: "2026.9.6",
+        targetVersion: receipt.target.version,
+        sourceSha256: "b".repeat(64),
+        targetSha256: "c".repeat(64),
+      },
+      phases: [
+        {
+          phase: "await-recovery-plugin-maintenance",
+          status: "passed",
+          at: "2026-11-30T10:00:00.000Z",
+        },
+        ...(lateFailure
+          ? [
+              {
+                phase: "assert-late-plugin-failure",
+                status: "passed",
+                at: "2026-11-30T10:00:01.000Z",
+              },
+            ]
+          : []),
+      ],
+    });
+    write(path.join(f.artifacts, "recovery-update.json"), { runId: receipt.runId });
+    if (lateFailure) {
+      write(path.join(f.artifacts, "recovery-update-summary.json"), {
+        runId: receipt.runId,
+        summary,
+      });
+    }
+    const receiptPath = path.join(f.artifacts, "recovery-update-settled.json");
+    write(receiptPath, receipt);
+    const report = capture(f, "passed");
+    const published = fs.readFileSync(
+      path.join(f.root, "public/recovery-update-settled.json"),
+      "utf8",
+    );
+    expect(published).not.toContain(secret);
+    expect(JSON.parse(published)).toMatchObject({
+      runId: receipt.runId,
+      finishedAtMs: receipt.finishedAtMs,
+      steps: receipt.steps,
+    });
+    expect(report.recoveryUpdate).toEqual({
+      file: "recovery-update-settled.json",
+      runId: receipt.runId,
+      phase: "finished",
+      status: "succeeded",
+      finishedAtMs: receipt.finishedAtMs,
+      source: { commit: "a".repeat(40), version: "2026.9.6", sha256: "b".repeat(64) },
+      syntheticTarget: { version: receipt.target.version, sha256: "c".repeat(64) },
+      ...(lateFailure ? { summary } : {}),
+    });
+    fs.rmSync(receiptPath);
+    expect(() =>
+      publishDiagnostics(f.artifacts, path.join(f.root, "missing"), redactSensitiveText, "passed"),
+    ).toThrow("Missing settled recovery receipt");
+  },
+);
+
+it.skipIf(process.platform === "win32").each([0, 1])(
+  "fails a successful lane with missing publication (capture=%s)",
+  (ready) => {
+    const source = fs.readFileSync("scripts/e2e/upgrade-survivor-docker.sh", "utf8");
+    const cleanup = source.slice(
+      source.indexOf("cleanup_outer() {"),
+      source.indexOf("\ntrap cleanup_outer EXIT"),
+    );
+    const result = spawnSync(
+      process.platform === "darwin" ? "/bin/bash" : "bash",
+      [
+        "-c",
+        `
+set -eu
+run_completed=1
+diagnostics_ready=${ready}
+OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1
+PACKAGE_TGZ=""
+AUTO_PREPUBLISH_PLUGIN_REGISTRY_ROOT=""
+UPGRADE_SCENARIO_STAGE=""
+WORKER_RUNTIME_HOST_ROOT=""
+LIMITS_SUMMARY=""
+publish_diagnostics() { return 1; }
+${cleanup}
+true
+cleanup_outer
+`,
+      ],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      ready ? "successful receipt was not published" : "no successful capture prepared",
+    );
+  },
+);
+
 it.each([false, true])(
   "requires missing policy evidence only after a completed probe: %s",
   (completed) => {

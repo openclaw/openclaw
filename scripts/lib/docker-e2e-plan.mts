@@ -496,6 +496,24 @@ function expandUpgradeSurvivorBaselineLanes(
   allowExecutableContract = false,
   frozenTarget?: InertTargetContract,
 ) {
+  // Keep the release proof on the existing auth lane; the workflow already carries
+  // this scenario input even though auth is not part of baseline matrix expansion.
+  if (
+    poolLanes.some((lane) => lane.name === "update-restart-auth") &&
+    parseUpgradeSurvivorScenarios(rawScenarios).includes("late-plugin-failure")
+  ) {
+    if (parseUpgradeSurvivorScenarios(rawScenarios).length !== 1) {
+      throw new Error("Dispatch late-plugin-failure independently on update-restart-auth.");
+    }
+    poolLanes = poolLanes.map((lane) =>
+      lane.name === "update-restart-auth"
+        ? {
+            ...lane,
+            command: `OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=late-plugin-failure ${lane.command}`,
+          }
+        : lane,
+    );
+  }
   const survivorLanes = poolLanes.filter(
     (poolLane) =>
       poolLane.name === "published-upgrade-survivor" || poolLane.name === "update-migration",

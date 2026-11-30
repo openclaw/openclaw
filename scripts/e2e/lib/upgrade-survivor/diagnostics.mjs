@@ -2144,6 +2144,90 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
   };
 }
 
+function publishSettledRecovery(artifactRoot, destination, summary, redactSensitiveText) {
+  if (
+    !summary.phases.some(
+      (event) => event.phase === "await-recovery-plugin-maintenance" && event.status === "passed",
+    )
+  ) {
+    return;
+  }
+  const name = "recovery-update-settled.json";
+  const raw = readOwned(artifactRoot, name, name);
+  if (raw === null) throw new Error("Missing settled recovery receipt");
+  const receipt = JSON.parse(raw);
+  const original = readOwned(artifactRoot, "summary.json", "summary");
+  if (original === null) throw new Error("Missing recovery package identity");
+  const snapshot = JSON.parse(original);
+  const fixture = snapshot.restartFixture;
+  const initialRaw = readOwned(artifactRoot, "recovery-update.json", "recovery command");
+  if (initialRaw === null) throw new Error("Missing automatic recovery update receipt");
+  const initial = JSON.parse(initialRaw.slice(initialRaw.indexOf("{")));
+  if (
+    receipt.phase !== "finished" ||
+    receipt.status !== "succeeded" ||
+    typeof receipt.runId !== "string" ||
+    !receipt.runId ||
+    receipt.runId !== initial.runId ||
+    !Number.isSafeInteger(receipt.finishedAtMs) ||
+    receipt.finishedAtMs <= 0 ||
+    !/^[a-f0-9]{40}$/u.test(snapshot.candidate?.sourceSha ?? "") ||
+    !/^[a-f0-9]{64}$/u.test(fixture?.sourceSha256 ?? "") ||
+    !/^[a-f0-9]{64}$/u.test(fixture?.targetSha256 ?? "") ||
+    fixture.sourceVersion !== snapshot.candidate.version ||
+    fixture.targetVersion !== receipt.target?.version
+  ) {
+    throw new Error("Invalid settled recovery receipt or package identity");
+  }
+  // Preserve the entire runtime JSON, subject only to host-owned secret redaction.
+  // Log truncation would turn a successful receipt into unusable partial JSON.
+  const redacted = JSON.parse(redactSensitiveText(raw, { mode: "tools" }));
+  if (
+    redacted.runId !== receipt.runId ||
+    redacted.phase !== receipt.phase ||
+    redacted.status !== receipt.status ||
+    redacted.finishedAtMs !== receipt.finishedAtMs
+  ) {
+    throw new Error("Redaction changed recovery receipt identity");
+  }
+  let runtimeSummary;
+  if (snapshot.scenario === "late-plugin-failure") {
+    const summaryRaw = readOwned(artifactRoot, "recovery-update-summary.json", "recovery summary");
+    if (summaryRaw === null) throw new Error("Missing installed runtime retry summary");
+    const captured = JSON.parse(summaryRaw);
+    const retry = "Run `openclaw plugins update discord` to retry.";
+    const plugin = receipt.steps?.find((step) => step.step === "plugins");
+    if (
+      captured.runId !== receipt.runId ||
+      typeof captured.summary !== "string" ||
+      !captured.summary.endsWith(`\n${retry}`) ||
+      plugin?.status !== "failed" ||
+      plugin.startedAtMs < receipt.finishedAtMs ||
+      !snapshot.phases.some(
+        (event) => event.phase === "assert-late-plugin-failure" && event.status === "passed",
+      )
+    ) {
+      throw new Error("Invalid installed runtime retry summary");
+    }
+    runtimeSummary = redactSensitiveText(captured.summary, { mode: "tools" });
+  }
+  writeReport(artifactRoot, destination, name, redacted, publicLimit);
+  summary.recoveryUpdate = {
+    file: name,
+    runId: receipt.runId,
+    phase: receipt.phase,
+    status: receipt.status,
+    finishedAtMs: receipt.finishedAtMs,
+    source: {
+      commit: snapshot.candidate.sourceSha,
+      version: fixture.sourceVersion,
+      sha256: fixture.sourceSha256,
+    },
+    syntheticTarget: { version: fixture.targetVersion, sha256: fixture.targetSha256 },
+    ...(runtimeSummary === undefined ? {} : { summary: runtimeSummary }),
+  };
+}
+
 function failedUpdateContext(text, label) {
   if (label !== "update.json" && label !== "recovery-update.json") {
     return "";
@@ -2247,13 +2331,9 @@ export function publishDiagnostics(
   }
   const sanitize = diagnosticSanitizer(redactSensitiveText, outcome);
   if (outcome === "passed") {
-    writeReport(
-      artifactRoot,
-      destination,
-      "summary.json",
-      publishedSuccessSummary(artifactRoot, sanitize),
-      publicLimit,
-    );
+    const summary = publishedSuccessSummary(artifactRoot, sanitize);
+    publishSettledRecovery(artifactRoot, destination, summary, redactSensitiveText);
+    writeReport(artifactRoot, destination, "summary.json", summary, publicLimit);
     return undefined;
   }
   if (outcome !== "failed") {

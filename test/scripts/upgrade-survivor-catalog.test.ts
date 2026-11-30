@@ -19,6 +19,13 @@ describe("inert upgrade-survivor catalog", () => {
       expect(supportsUpgradeSurvivorScenarioAtBaseline(scenario, baseline)).toBe(true);
     }
   });
+  it("keeps late plugin failure explicit on the existing trusted harness", () => {
+    expect(parseUpgradeSurvivorScenarios("late-plugin-failure")).toEqual(["late-plugin-failure"]);
+    expect(isTrustedHarnessOwnedUpgradeSurvivorScenario("late-plugin-failure")).toBe(true);
+    for (const aggregate of ["far-reaching", "reported-issues"]) {
+      expect(parseUpgradeSurvivorScenarios(aggregate)).not.toContain("late-plugin-failure");
+    }
+  });
   it("keeps the shipped group-only fixture explicit and pinned to its audited baseline", () => {
     expect(parseUpgradeSurvivorScenarios("session-share")).toEqual(["session-share"]);
     expect(parseUpgradeSurvivorScenarios("far-reaching")).not.toContain("session-share");

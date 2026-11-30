@@ -49,6 +49,7 @@ const scenarioMinimumBaselines = new Map([
 // release harness and treat the selected tree only as the package under test.
 const TRUSTED_HARNESS_OWNED_SCENARIOS = new Set([
   "git-release",
+  "late-plugin-failure",
   "release-update",
   "mobile-pairing-reconnect",
   "abandoned-update",
@@ -73,6 +74,7 @@ export function isTrustedHarnessOwnedUpgradeSurvivorScenario(scenario) {
 const aggregateScenarios = UPGRADE_SURVIVOR_SCENARIOS.filter(
   (scenario) =>
     scenario !== "abandoned-update" &&
+    scenario !== "late-plugin-failure" &&
     scenario !== "boot-plugin-convergence" &&
     scenario !== "git-release" &&
     scenario !== "release-update" &&

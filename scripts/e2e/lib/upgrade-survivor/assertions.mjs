@@ -292,7 +292,7 @@ async function seedLegacyCronScheduledAuthority(stateDir, packageRoot) {
 function getScenario() {
   const scenario = process.env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIO || "base";
   assert(SCENARIOS.has(scenario), `unknown upgrade survivor scenario: ${scenario}`);
-  return scenario;
+  return scenario === "late-plugin-failure" ? "base" : scenario;
 }
 
 function getConfig() {
@@ -2118,6 +2118,55 @@ function assertMobilePairingEvidence(files) {
   }
 }
 
+function assertLatePluginFailure([initialFile, settledFile, statusFile, requestsFile, outputFile]) {
+  const initial = readUpdateJson(initialFile);
+  const settled = readUpdateJson(settledFile);
+  assertStrict.equal(settled.runId, initial.runId, "plugin failure belongs to a different update");
+  assertStrict.equal(settled.phase, "finished");
+  assertStrict.equal(settled.status, "succeeded", "plugin failure changed the core result");
+  assertStrict.ok(Number.isSafeInteger(settled.finishedAtMs) && settled.finishedAtMs > 0);
+  for (const key of ["booted", "serviceRunning", "coreReady", "versionMatch"]) {
+    assertStrict.equal(settled.verification?.[key], true, `core readiness omitted ${key}`);
+  }
+  const failures = settled.steps.filter((step) => step.status === "failed");
+  assertStrict.equal(failures.length, 1, "unexpected failure outside optional plugin maintenance");
+  const plugin = failures[0];
+  assertStrict.equal(plugin.step, "plugins");
+  assertStrict.ok(
+    plugin.startedAtMs >= settled.finishedAtMs,
+    "plugins began before healthy core completion",
+  );
+  assertStrict.ok(
+    plugin.endedAtMs >= plugin.startedAtMs,
+    "plugin failure has no completion timestamp",
+  );
+  const retry = "Run `openclaw plugins update discord` to retry.";
+  const text = fs.readFileSync(statusFile, "utf8");
+  const summary = text.match(
+    /^[^\n]*OpenClaw updated[^\n]*\nFailed step: plugins\.\nRun [^\n]+/mu,
+  )?.[0];
+  assertStrict.ok(
+    summary?.endsWith(`\n${retry}`),
+    "installed summary omitted the exact plugin retry command",
+  );
+  assertStrict.equal(text.split(retry).length, 2, "installed summary repeated the retry command");
+  const requests = fs
+    .readFileSync(requestsFile, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assertStrict.ok(
+    requests.some(
+      (request) =>
+        request.registry === "npm" &&
+        request.package === "@openclaw/discord" &&
+        request.blocked === true,
+    ),
+    "plugin failure did not cross the real registry 404 boundary",
+  );
+  writeJson(outputFile, { runId: settled.runId, summary });
+}
+
 const commands = {
   "list-scenarios": () => process.stdout.write(`${JSON.stringify([...SCENARIOS])}\n`),
   "missing-load-path": () => import("./missing-load-path.mjs"),
@@ -2185,6 +2234,7 @@ const commands = {
   "assert-status-json": assertStatusJson,
   "assert-recoverable-update-json": assertRecoverableUpdateJson,
   "assert-successful-update-json": assertSuccessfulUpdateJson,
+  "assert-late-plugin-failure": assertLatePluginFailure,
   "assert-repair-json": assertRepairJson,
   "assert-mobile-pairing-evidence": assertMobilePairingEvidence,
 };

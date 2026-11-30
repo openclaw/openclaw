@@ -606,6 +606,24 @@ describe("scripts/lib/docker-e2e-plan", () => {
     expect(aggregate.lanes.filter((lane) => lane.name === "update-restart-auth")).toHaveLength(1);
   });
 
+  it("selects late plugin failure independently without adding an auth lane", () => {
+    const plan = planFor({
+      selectedLaneNames: ["update-restart-auth"],
+      upgradeSurvivorScenarios: "late-plugin-failure",
+    });
+    expect(plan.lanes.map((lane) => lane.name)).toEqual(["update-restart-auth"]);
+    expect(plan.lanes[0]?.command).toContain(
+      "OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=late-plugin-failure",
+    );
+    expect(plan.needs.prepublishPluginRegistry).toBe(true);
+    expect(() =>
+      planFor({
+        selectedLaneNames: ["update-restart-auth"],
+        upgradeSurvivorScenarios: "base late-plugin-failure",
+      }),
+    ).toThrow("Dispatch late-plugin-failure independently");
+  });
+
   it("includes OpenWebUI exactly once in each legacy plugin aggregate", () => {
     for (const releaseChunk of [
       "plugins-runtime-core",

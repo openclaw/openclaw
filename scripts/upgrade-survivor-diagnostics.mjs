@@ -3,13 +3,16 @@
 import { writeSync } from "node:fs";
 import { publishDiagnostics } from "./e2e/lib/upgrade-survivor/diagnostics.mjs";
 
+let publicationStage = "arguments";
 try {
   const [mode, artifactRoot, destination, outcome = "failed"] = process.argv.slice(2);
   if (mode !== "publish") {
     throw new Error();
   }
   // The wrapper registers this harness's scripts/tsx.mjs before loading source.
+  publicationStage = "host-redactor";
   const { redactSensitiveText } = await import("../src/logging/redact.ts");
+  publicationStage = "snapshot-publication";
   const failure = publishDiagnostics(artifactRoot, destination, redactSensitiveText, outcome);
   // Use the host scheduler pipe, which is not forwarded into the container.
   // Wrapper cleanup and bounded log tails cannot clip this published receipt.
@@ -29,6 +32,8 @@ try {
     );
   }
 } catch {
-  process.stderr.write("Upgrade survivor diagnostics missing: safe host publication failed.\n");
+  process.stderr.write(
+    `Upgrade survivor diagnostics missing: safe host publication failed (${publicationStage}).\n`,
+  );
   process.exitCode = 1;
 }

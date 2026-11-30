@@ -30,9 +30,14 @@ cleanup_outer() {
       echo "Upgrade survivor diagnostics missing: no private capture prepared." >&2
     fi
   fi
-  if [ "$exit_status" -eq 0 ] && [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ] && [ "$diagnostics_ready" = "1" ]; then
-    publish_diagnostics passed ||
+  if [ "$exit_status" -eq 0 ] && [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
+    if [ "$diagnostics_ready" != "1" ]; then
+      echo "Upgrade survivor diagnostics missing: no successful capture prepared." >&2
+      exit_status=1
+    elif ! publish_diagnostics passed; then
       echo "Upgrade survivor diagnostics missing: successful receipt was not published." >&2
+      exit_status=1
+    fi
   fi
   if [ -n "$PACKAGE_TGZ" ]; then
     docker_e2e_cleanup_package_tgz "$PACKAGE_TGZ"

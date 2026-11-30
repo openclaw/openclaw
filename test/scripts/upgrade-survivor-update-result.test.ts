@@ -25,6 +25,75 @@ function survivorFunctions(start: string, end: string) {
   return source.slice(source.indexOf(`${start}()`), source.indexOf(`\n${end}()`));
 }
 
+it.each([
+  ["accepted", {}],
+  ["different run", { runId: "another-run" }],
+  ["failed core", { status: "failed" }],
+  ["early plugins", { startedAtMs: 99 }],
+  ["unhealthy core", { coreReady: false }],
+  ["missing 404", { blocked: false }],
+  ["inexact retry", { retry: "Run `openclaw plugins update discord`." }],
+] as const)("late plugin boundary: %s", (name, patch) => {
+  const root = tempDirs.make("survivor-late-plugin-");
+  const initial = join(root, "initial.json");
+  const settled = join(root, "settled.json");
+  const status = join(root, "status.txt");
+  const requests = join(root, "requests.jsonl");
+  const output = join(root, "summary.json");
+  const options: Record<string, unknown> = patch;
+  writeFileSync(initial, JSON.stringify({ runId: "update-run" }));
+  writeFileSync(
+    settled,
+    JSON.stringify({
+      runId: options.runId ?? "update-run",
+      phase: "finished",
+      status: options.status ?? "succeeded",
+      finishedAtMs: 100,
+      verification: {
+        booted: true,
+        serviceRunning: true,
+        coreReady: options.coreReady ?? true,
+        versionMatch: true,
+      },
+      steps: [
+        {
+          step: "plugins",
+          status: "failed",
+          startedAtMs: options.startedAtMs ?? 101,
+          endedAtMs: 102,
+        },
+      ],
+    }),
+  );
+  writeFileSync(
+    status,
+    `Last recorded update (historical):\n⚠️ OpenClaw updated to 2026.12.1.\nFailed step: plugins.\n${options.retry ?? "Run `openclaw plugins update discord` to retry."}\n\n`,
+  );
+  writeFileSync(
+    requests,
+    JSON.stringify({
+      registry: "npm",
+      package: "@openclaw/discord",
+      blocked: options.blocked ?? true,
+    }) + "\n",
+  );
+  const result = spawnSync(
+    process.execPath,
+    [command, "assert-late-plugin-failure", initial, settled, status, requests, output],
+    execOptions,
+  );
+  expect(result.status === 0, result.stderr).toBe(name === "accepted");
+  if (name === "accepted") {
+    expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({
+      runId: "update-run",
+      summary:
+        "⚠️ OpenClaw updated to 2026.12.1.\nFailed step: plugins.\nRun `openclaw plugins update discord` to retry.",
+    });
+  } else {
+    expect(existsSync(output)).toBe(false);
+  }
+});
+
 it.skipIf(process.platform === "win32").each<[string, SchemaOverrides]>([
   ["base tarball after archive removal", {}],
   ["unmigrated base tarball", { actual: 16, succeeds: false }],

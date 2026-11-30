@@ -241,6 +241,13 @@ validate_update_restart_mode() {
       return 1
       ;;
   esac
+  if [ "$SCENARIO" = "late-plugin-failure" ] && {
+    [ "$UPDATE_RESTART_MODE" != "auto-auth" ] || [ "$CANDIDATE_KIND" != "tarball" ] ||
+    [ "$LIVE_ENABLED" != "0" ] || [ "$ROOT_MANAGED_VPS" != "0" ];
+  }; then
+    echo "late-plugin-failure requires an isolated auto-auth candidate tarball and no live provider" >&2
+    return 1
+  fi
   if [ "$SCENARIO" = "workshop-doctor-recovery" ] && {
     [ "$LIVE_ENABLED" != "0" ] || [ "$ROOT_MANAGED_VPS" != "0" ] ||
     [ "$UPDATE_RESTART_MODE" != "manual" ] || [ "$CANDIDATE_KIND" != "tarball" ];
@@ -352,6 +359,7 @@ const summary = {
     kind: process.env.OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_KIND || null,
     spec: process.env.OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_SPEC || process.env.OPENCLAW_CURRENT_PACKAGE_TGZ || null,
     version: process.env.SUMMARY_CANDIDATE_VERSION || null,
+    sourceSha: process.env.OPENCLAW_DOCKER_E2E_SELECTED_SHA || null,
   },
   installedVersion: process.env.SUMMARY_INSTALLED_VERSION || null,
   candidateInstallMode: process.env.SUMMARY_CANDIDATE_INSTALL_MODE || "updater",
@@ -2075,7 +2083,7 @@ prepare_restart_inference() {
     openclaw_e2e_start_mock_openai 44213 "$ARTIFACT_ROOT/restart-model.log")" || return "$?"
   openclaw_e2e_wait_mock_openai 44213 || return "$?"
   node scripts/e2e/lib/release-scenarios/assertions.mjs configure-mock-openai 44213 || return "$?"
-  if [ "$SCENARIO" = "base" ] && [ "$LIVE_ENABLED" = "0" ]; then
+  if { [ "$SCENARIO" = "base" ] || [ "$SCENARIO" = "late-plugin-failure" ]; } && [ "$LIVE_ENABLED" = "0" ]; then
     # The first hop already proved the Anthropic config survives. This OpenAI-only
     # restart must not send the fake Anthropic credential to its public catalog.
     openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw config set \
@@ -2184,6 +2192,30 @@ NODE
   export OPENCLAW_UPGRADE_SURVIVOR_NPM_REGISTRY="$NPM_CONFIG_REGISTRY"
 }
 
+prepare_late_plugin_failure() {
+  [ "$SCENARIO" = "late-plugin-failure" ] || return 0
+  node --input-type=module - "$candidate_version" <<'NODE' || return "$?"
+import assert from "node:assert/strict";
+import { readPluginInstallRecords } from "./scripts/e2e/lib/plugin-index-sqlite.mjs";
+const record = readPluginInstallRecords().discord;
+assert.equal(record?.source, "npm", "late failure requires an installed npm Discord plugin");
+assert.equal(record.resolvedName, "@openclaw/discord");
+assert.equal(record.resolvedVersion ?? record.version, process.argv[2]);
+NODE
+  local fixture_root="$ARTIFACT_ROOT/missing-plugin" port_file="$ARTIFACT_ROOT/missing-plugin/registry-ports.json"
+  rm -f "$port_file"
+  mkdir -p "$fixture_root"
+  node scripts/e2e/lib/upgrade-survivor/missing-configured-plugin-migration.mjs \
+    serve "$port_file" "$NPM_CONFIG_REGISTRY" "$OPENCLAW_CLAWHUB_URL" "@openclaw/discord" \
+    >"$fixture_root/registry.log" 2>&1 &
+  missing_plugin_registry_pid="$!"
+  wait_for_fixture_port "$missing_plugin_registry_pid" "$port_file" "$fixture_root/registry.log" "late Discord registry" || return "$?"
+  export NPM_CONFIG_REGISTRY="$(node -p 'require(process.argv[1]).npm' "$port_file")"
+  export npm_config_registry="$NPM_CONFIG_REGISTRY" BUN_CONFIG_REGISTRY="$NPM_CONFIG_REGISTRY"
+  export OPENCLAW_CLAWHUB_URL="$(node -p 'require(process.argv[1]).clawhub' "$port_file")"
+  export OPENCLAW_UPGRADE_SURVIVOR_NPM_REGISTRY="$NPM_CONFIG_REGISTRY"
+}
+
 repair_update_restart_auth() {
   [ "$SCENARIO" = "legacy-operator-state" ] && return 0
   if [ "$UPDATE_RESTART_MODE" = "auto-auth" ]; then
@@ -2199,6 +2231,7 @@ repair_update_restart_auth() {
     phase prepare-restart-inference prepare_restart_inference || return "$?"
     phase prepare-restart-plugin-selectors prepare_restart_plugin_release_selectors || return "$?"
     phase prepare-restart-fixture prepare_restart_fixture || return "$?"
+    phase prepare-late-plugin-failure prepare_late_plugin_failure || return "$?"
     # New targets exercise absent containment and its warning. Frozen cuts
     # without that contract retain their original native-contained recovery.
     phase prepare-restart-manager install_update_restart_systemctl_shim "$membership_mode" || return "$?"
@@ -2218,6 +2251,19 @@ repair_update_restart_auth() {
       # A resident Gateway finishes the core run before its watcher records plugin
       # maintenance; the plugin assertions below read that terminal result.
       phase await-recovery-plugin-maintenance await_recovery_plugin_maintenance || return "$?"
+    fi
+    if [ "$SCENARIO" = "late-plugin-failure" ]; then
+      [ "${last_update_restart_route:-}" = resident ] || {
+        echo "late-plugin-failure requires the installed runtime's resident update route" >&2
+        return 1
+      }
+      openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" env NO_COLOR=1 FORCE_COLOR=0 \
+        openclaw update status >"$ARTIFACT_ROOT/recovery-update-status.txt" \
+        2>"$ARTIFACT_ROOT/recovery-update-status-text.err" || return "$?"
+      phase assert-late-plugin-failure node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
+        assert-late-plugin-failure "$ARTIFACT_ROOT/recovery-update.json" \
+        "$ARTIFACT_ROOT/recovery-update-settled.json" "$ARTIFACT_ROOT/recovery-update-status.txt" \
+        "$ARTIFACT_ROOT/missing-plugin/registry-requests.jsonl" "$ARTIFACT_ROOT/recovery-update-summary.json" || return "$?"
     fi
     if [ "$membership_mode" = absent ] && [ "${last_update_restart_route:-}" != resident ]; then
       phase recovery-membership-warning assert_managed_membership_warning || return "$?"
@@ -2242,7 +2288,8 @@ await_recovery_plugin_maintenance() {
     state=pending
     if openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" openclaw update status --json \
       >"$status_json" 2>"$ARTIFACT_ROOT/recovery-plugin-status.err"; then
-      state="$(node --input-type=module - "$ARTIFACT_ROOT/recovery-update.json" "$status_json" <<'NODE'
+      state="$(node --input-type=module - "$ARTIFACT_ROOT/recovery-update.json" "$status_json" "$ARTIFACT_ROOT/recovery-update-settled.json" <<'NODE'
+import assert from "node:assert/strict";
 import fs from "node:fs";
 const read = (file) => {
   const text = fs.readFileSync(file, "utf8");
@@ -2261,6 +2308,14 @@ const step = status.lastRun?.runId === runId
   ? status.lastRun.steps?.find((entry) => entry.step === "plugins")
   : undefined;
 if (step?.detail) console.error(`recovery plugin maintenance: ${step.detail}`);
+if (step?.status === "completed" || step?.status === "failed") {
+  const settled = status.lastRun;
+  assert.equal(settled.phase, "finished", "core update did not finish before plugin maintenance");
+  assert.equal(settled.status, "succeeded", "core update failed before plugin maintenance");
+  assert(Number.isSafeInteger(settled.finishedAtMs) && settled.finishedAtMs > 0, "core completion has no timestamp");
+  // This is the installed runtime's actual lastRun, not a reconstructed receipt.
+  fs.writeFileSync(process.argv[4], `${JSON.stringify(settled, null, 2)}\n`, { mode: 0o644 });
+}
 process.stdout.write(step?.status === "completed" || step?.status === "failed" ? step.status : "pending");
 NODE
 )" || return "$?"
@@ -2268,6 +2323,7 @@ NODE
     case "$state" in
       completed) return 0 ;;
       failed)
+        [ "$SCENARIO" != "late-plugin-failure" ] || return 0
         echo "Resident plugin maintenance failed for the recovery update" >&2
         return 1
         ;;
@@ -2998,7 +3054,7 @@ if [ "$SCENARIO" = "legacy-operator-state" ] && [ "$baseline_version" = "2026.9.
   phase prepare-native-assignment-proof prepare_native_assignment_proof
 fi
 if [ "$CANDIDATE_KIND" = "tarball" ] && [ -n "${OPENCLAW_DOCKER_E2E_SELECTED_SHA:-}" ] &&
-  { [ "$SCENARIO" = "base" ] || [ "$SCENARIO" = "sqlite-volume" ] || [ "$SCENARIO" = "legacy-operator-state" ]; }; then
+  { [ "$SCENARIO" = "base" ] || [ "$SCENARIO" = "late-plugin-failure" ] || [ "$SCENARIO" = "sqlite-volume" ] || [ "$SCENARIO" = "legacy-operator-state" ]; }; then
   phase candidate-package-identity node scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs \
     candidate "$(package_root)" "$CANDIDATE_SPEC"
 fi
@@ -3122,7 +3178,7 @@ if [ "$native_assignment_enabled" = "1" ]; then
   phase assert-native-assignment-first-hop node scripts/e2e/lib/upgrade-survivor/native-assignments.mjs post-update "$candidate_version"
 fi
 if [ "$CANDIDATE_KIND" = "tarball" ] && [ -n "${OPENCLAW_DOCKER_E2E_SELECTED_SHA:-}" ] &&
-  { [ "$SCENARIO" = "base" ] || [ "$SCENARIO" = "sqlite-volume" ] || [ "$SCENARIO" = "legacy-operator-state" ]; }; then
+  { [ "$SCENARIO" = "base" ] || [ "$SCENARIO" = "late-plugin-failure" ] || [ "$SCENARIO" = "sqlite-volume" ] || [ "$SCENARIO" = "legacy-operator-state" ]; }; then
   phase installed-package-identity node scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs \
     installed "$(package_root)" "$CANDIDATE_SPEC"
 fi

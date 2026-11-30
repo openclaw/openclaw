@@ -424,8 +424,12 @@ function resumed(expectedVersion) {
   });
 }
 
-async function serve([portFile, npmUpstream, clawhubUpstream]) {
+async function serve([portFile, npmUpstream, clawhubUpstream, blockedPackage = "@openclaw/codex"]) {
   assert(portFile && npmUpstream && clawhubUpstream, "Missing fixture registry endpoints");
+  assert(
+    ["@openclaw/codex", "@openclaw/discord"].includes(blockedPackage),
+    "Unsupported fixture package",
+  );
   let available = false;
   write(requestPath, "");
   async function proxy(upstream, label) {
@@ -438,15 +442,16 @@ async function serve([portFile, npmUpstream, clawhubUpstream]) {
       }
       const requestUrl = new URL(request.url, "http://fixture");
       const decoded = decodeURIComponent(requestUrl.pathname);
-      const codex = /\/@openclaw\/codex(?:\/|$)/u.test(decoded);
-      const blocked = codex && !available;
+      const matchesPackage =
+        decoded.endsWith(`/${blockedPackage}`) || decoded.includes(`/${blockedPackage}/`);
+      const blocked = matchesPackage && !available;
       fs.appendFileSync(
         requestPath,
-        `${JSON.stringify({ registry: label, path: decoded, package: codex ? "@openclaw/codex" : null, blocked })}\n`,
+        `${JSON.stringify({ registry: label, path: decoded, package: matchesPackage ? blockedPackage : null, blocked })}\n`,
       );
       if (blocked) {
         response.writeHead(404, { "content-type": "application/json" });
-        response.end(JSON.stringify({ error: "Codex is unavailable in this fixture" }));
+        response.end(JSON.stringify({ error: `${blockedPackage} is unavailable in this fixture` }));
         return;
       }
       const relay = http.request(

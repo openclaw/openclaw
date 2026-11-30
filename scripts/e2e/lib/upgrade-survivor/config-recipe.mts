@@ -197,7 +197,7 @@ const scenarioConfigSteps = new Map<string, ConfigStep[]>([
 ]);
 
 function resolveScenarioConfigSteps(scenario: string): ConfigStep[] {
-  return scenarioConfigSteps.get(scenario) ?? [];
+  return scenarioConfigSteps.get(scenario === "late-plugin-failure" ? "base" : scenario) ?? [];
 }
 
 const sharedRecipe: ConfigStep[] = [
