@@ -643,12 +643,14 @@ function earlierUserWindowRetry(
   ) {
     return undefined;
   }
-  return firstCronActiveTimeInRange(
+  const opening = firstCronActiveTimeInRange(
     job.activeHours,
     now,
     deferred.retryAtMs - 1,
     userTimezone ?? undefined,
   );
+  // An already-due wake uses the refire guard. Keep a future retry that will fire sooner.
+  return opening === now && deferred.retryAtMs <= now + MIN_REFIRE_GAP_MS ? undefined : opening;
 }
 
 /** Avoid acquiring the writer when the persisted schedules need no repair. */

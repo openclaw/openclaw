@@ -242,6 +242,39 @@ function observeWakes(channelName: string) {
   };
 }
 
+it("keeps an in-window retry when a timezone change lands just before closing", async () => {
+  const due = now + 29_000;
+  const retry = due + 30_000;
+  const changedAt = retry - 500;
+  const scheduler = singleJobScheduler("near-close", due, {
+    schedule: { kind: "at", at: new Date(due).toISOString() },
+    activeHours: { start: "12:00", end: "12:01", timezone: "user" },
+    state: {
+      nextRunAtMs: due,
+      admissionDeferred: {
+        reason: "Outside this automation's active hours",
+        sinceMs: due,
+        attempts: 1,
+        retryAtMs: retry,
+      },
+    },
+  });
+  using wakes = observeWakes(scheduler.channelName);
+  vi.setSystemTime(due);
+  scheduler.start(due, {
+    snapshot: { config: { ...snapshot.config, userTimezone: "America/New_York" } },
+  });
+  await vi.advanceTimersByTimeAsync(changedAt - due);
+  scheduler.refresh({
+    nowMs: changedAt,
+    monotonicMs: changedAt - due,
+    snapshot: { config: { ...snapshot.config, userTimezone: "UTC" } },
+  });
+  await vi.advanceTimersByTimeAsync(retry - changedAt);
+  expect(wakes.posted).toHaveBeenCalledOnce();
+  expect(jobIds(scheduler.tick(Date.now(), retry - due).launches)).toEqual(["near-close"]);
+});
+
 it.each([
   { label: "backward-clock catch-up", skip: false, runOffset: 1_000 },
   { label: "skip after edit", skip: true, runOffset: -301_000 },
