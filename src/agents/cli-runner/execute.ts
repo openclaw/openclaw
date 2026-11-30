@@ -131,11 +131,14 @@ export async function executePreparedCliRun(
   const attemptPrompt = cliSessionIdToUse
     ? params.prompt
     : (context.openClawHistoryPrompt ?? params.prompt);
-  // Recovery reuses preparation. Only the same native resume receives this handoff.
+  // Recovery reuses preparation. A timeout fork must not receive a handoff for a plain resume.
   const resumeContext =
     useResume &&
     cliSessionIdToUse === resolveCliSessionId(context.reusableCliSession) &&
-    !params.forkCliSessionOnResume
+    (params.forkCliSessionOnResume
+      ? params.cliSessionBinding?.forkNextResume &&
+        params.cliSessionResumeAt === params.cliSessionBinding.resumeCheckpointId
+      : !params.cliSessionBinding?.forkNextResume)
       ? context.resumeContext
       : undefined;
   const turnContext = [context.contextEngineSystemPromptAddition, resumeContext]
