@@ -161,9 +161,11 @@ OpenClaw lets you sign in with your Google Account to run Gemini models from Goo
 - **Sign in:** **Models → Add a provider → Google (Google AI Ultra plan or Gemini API key) → Sign in with Google (AI Ultra)**, `/login google` in a private chat, or `openclaw models auth login --provider google`.
 - **Models:** `google/gemini-4-hydrogen`, `google/gemini-4-neon`, `google/gemini-4-carbon`, `google/gemini-3.5-flash-lite` and `google/gemini-flash-lite-latest`. Neon and Carbon are available only on the plan.
 - **Plan and API key together:** OpenClaw uses the plan, and plan requests cost $0 in OpenClaw usage reports. A plan turn never moves to your Gemini API key unless you set an explicit auth order. Requests follow Google's [Unpaid Services Terms](https://aistudio.google.com/docs/terms#unpaid-services); for Paid Services data terms, use a Gemini API key.
-- **Staying signed in:** Google sets how long a sign-in lasts (currently 7 days). The account row in **Models → Providers** shows **Sign in again by** with the date.
+- <a id="sign-in-again-every-week"></a>**Staying signed in:** Google sets how long a sign-in lasts (currently 7 days). The account row in **Models → Providers** shows **Sign in again by** with the date. See [Staying signed in](/providers/google-ai-ultra-plan#staying-signed-in).
+- <a id="sign-in-from-another-computer"></a>**Another computer:** see [Signing in from another computer](/providers/google-ai-ultra-plan#signing-in-from-another-computer).
+- <a id="sign-out-and-disconnect"></a>**Sign out and disconnect:** see [Sign out or disconnect](/providers/google-ai-ultra-plan#sign-out-or-disconnect).
 
-See the [Google AI Ultra plan guide](/providers/google-ai-ultra-plan) for models and thinking levels, signing in from another computer, daily limits, signing out or disconnecting, and troubleshooting.
+See the [Google AI Ultra plan guide](/providers/google-ai-ultra-plan) for models and thinking levels, daily limits, and troubleshooting.
 
 ## Gemini 4 Argon
 
