@@ -130,11 +130,22 @@ Notes:
 
 ### Operator input
 
-`POST /operator/input` delivers human input from the Control UI browser panel.
-The JSON body has an optional `targetId` and `inputs`, an ordered list of up to
-100 entries: `{"kind":"press","key":...}`, `{"kind":"insertText","text":...}`,
-or `{"kind":"clickCoords","x":...,"y":...}`, validated like the same `POST /act`
-kinds. Agent tools keep using `POST /act`.
+`POST /operator/input` delivers human input from the Control UI browser panel
+and other Gateway clients. The JSON body has an optional `targetId` and
+`inputs`, an ordered list of up to 100 entries:
+
+- `{"kind":"press","key":...}`, `{"kind":"insertText","text":...}`, and
+  `{"kind":"clickCoords","x":...,"y":...}` use the same validation as `POST /act`.
+- `mouseDown`, `mouseMove`, and `mouseUp` each take finite, non-negative
+  `x` and `y` coordinates in viewport CSS pixels, just like `clickCoords`.
+  Send a down, any moves, and an up to drag with the left button. A gesture
+  may span requests from the same connection and tab. Send those requests in
+  order. The button is released after five seconds without a pointer update,
+  or when a direct Gateway connection disconnects: to keep a still press held
+  longer (a press-and-hold check), repeat `mouseMove` at the same point. Use
+  `clickCoords` for clicks. A release without a held button has no effect.
+
+Agent tools keep using `POST /act`.
 
 Each request runs its inputs under one navigation guard, instead of one guard
 per action, so a burst waits for the guard's 250 ms post-action window once.

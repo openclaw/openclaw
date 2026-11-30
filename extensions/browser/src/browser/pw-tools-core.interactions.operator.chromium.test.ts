@@ -2,12 +2,16 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test-support.js";
+import { resolveBrowserConfig } from "./config.js";
 import { launchChromium, readTargetId } from "./pw-chromium.test-support.js";
 import { closePlaywrightBrowserConnection } from "./pw-session.js";
 import {
   type BrowserOperatorInput,
   sendOperatorInputViaPlaywright,
 } from "./pw-tools-core.interactions.operator.js";
+import { createBrowserRouteDispatcher } from "./routes/dispatcher.js";
+import type { BrowserRequest } from "./routes/types.js";
+import { createBrowserRouteContext, type BrowserServerState } from "./server-context.js";
 
 const runChromiumProof = process.env.OPENCLAW_BROWSER_OPERATOR_INPUT_E2E === "1";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -24,6 +28,20 @@ const pages: Record<string, string> = {
     if(e.key==="r")embed.src="/frame?reload="+Date.now();
     if(e.key==="d")embed.src="http://localhost:PORT/frame";})</script>`,
   "/frame": `<p>embedded frame</p>`,
+  "/drag": `<iframe src="/slider" style="margin:20px;width:380px;height:120px"></iframe>`,
+  "/slider": `<input type="range" value="0" style="width:320px">
+    <script>
+      window.pointerEvents = [];
+      window.clicks = 0;
+      addEventListener("click", () => clicks++);
+      for (const name of ["pointerdown", "pointermove", "pointerup"]) {
+        addEventListener(name, (event) => {
+          if (event.buttons || name === "pointerup") {
+            pointerEvents.push([event.type, event.buttons, event.isTrusted]);
+          }
+        });
+      }
+    </script>`,
 };
 
 const keys = (text: string): BrowserOperatorInput[] =>
@@ -67,8 +85,103 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
         ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
         inputs,
       });
-    return { page, send };
+    return { page, send, cdpUrl, targetId };
   }
+
+  async function openSliderPage() {
+    const { page, cdpUrl, targetId } = await openFormPage("/drag");
+    const state: BrowserServerState = {
+      port: 0,
+      resolved: resolveBrowserConfig({
+        defaultProfile: "fixture",
+        evaluateEnabled: false,
+        ssrfPolicy: { allowedHostnames: ["127.0.0.1"] },
+        profiles: { fixture: { cdpUrl, color: "#123456", attachOnly: true } },
+      }),
+      profiles: new Map(),
+    };
+    const dispatcher = createBrowserRouteDispatcher(
+      createBrowserRouteContext({ getState: () => state }),
+    );
+    const slider = page.frameLocator("iframe").locator("input");
+    const box = (await slider.boundingBox())!;
+    const y = box.y + box.height / 2;
+    const input = async (kind: string, x: number, requester?: BrowserRequest["requester"]) => {
+      const result = await dispatcher.dispatch({
+        method: "POST",
+        path: "/operator/input",
+        query: { operatorInput: true },
+        body: { targetId, inputs: [{ kind, x, y }] },
+        requester,
+      });
+      expect(result).toMatchObject({ status: 200, body: { sent: 1 } });
+    };
+
+    return { slider, box, input };
+  }
+
+  it("drags a native slider inside an iframe across operator input requests", async () => {
+    const { slider, box, input } = await openSliderPage();
+    await input("mouseDown", box.x + 8);
+    await input("mouseMove", box.x + box.width / 2);
+    await input("mouseUp", box.x + box.width - 8);
+
+    expect(Number(await slider.inputValue())).toBeGreaterThan(90);
+    expect(await slider.evaluate(() => Reflect.get(window, "pointerEvents"))).toEqual([
+      ["pointerdown", 1, true],
+      ["pointermove", 1, true],
+      ["pointermove", 1, true],
+      ["pointerup", 0, true],
+    ]);
+  });
+
+  it.each(["disconnect", "idle"] as const)(
+    "releases an abandoned left button on %s without clicking",
+    async (reason) => {
+      const { slider, box, input } = await openSliderPage();
+      const connection = new AbortController();
+      const requester = {
+        connId: "operator",
+        signal: connection.signal,
+        isCurrent: () => !connection.signal.aborted,
+      };
+      await input("mouseDown", box.x + 8, requester);
+      if (reason === "disconnect") {
+        connection.abort();
+      }
+      await expect
+        .poll(() => slider.evaluate(() => Reflect.get(window, "pointerEvents")), {
+          timeout: reason === "disconnect" ? 2_000 : 8_000,
+        })
+        .toEqual([
+          ["pointerdown", 1, true],
+          ["pointerup", 0, true],
+        ]);
+      await input("mouseUp", box.x + box.width - 8);
+      expect(await slider.evaluate(() => Reflect.get(window, "clicks"))).toBe(0);
+      expect(Number(await slider.inputValue())).toBe(0);
+    },
+    12_000,
+  );
+
+  it("withholds input after a drag release starts a navigation", async () => {
+    const { page, send } = await openFormPage();
+    const field = page.locator("#q");
+    await field.evaluate((element) => {
+      element.addEventListener("mouseup", () => window.location.assign("/b"));
+    });
+    const box = (await field.boundingBox())!;
+    const y = box.y + 10;
+    await expect(
+      send([
+        { kind: "mouseDown", x: box.x + 10, y },
+        { kind: "mouseUp", x: box.x + 50, y },
+        ...keys("zz"),
+      ]),
+    ).resolves.toMatchObject({ navigated: true });
+    await page.waitForURL("**/b");
+    expect(await page.locator("#r").inputValue()).toBe("");
+  });
 
   it("withholds keys that follow a navigation from the new document", async () => {
     const { page, send } = await openFormPage();

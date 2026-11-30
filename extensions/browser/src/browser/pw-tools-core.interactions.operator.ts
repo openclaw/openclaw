@@ -14,7 +14,7 @@ export type BrowserOperatorInput =
   | { kind: "dismissPasskey" }
   | { kind: "press"; key: string }
   | { kind: "insertText"; text: string }
-  | { kind: "clickCoords"; x: number; y: number };
+  | { kind: "clickCoords" | "mouseDown" | "mouseMove" | "mouseUp"; x: number; y: number };
 
 export type BrowserOperatorInputResult = {
   /** Inputs dispatched, in order. Inputs after `sent` were not delivered. */
@@ -26,7 +26,65 @@ export type BrowserOperatorInputResult = {
   targetId?: string;
 };
 
-async function dispatchOperatorInput(page: Page, input: BrowserOperatorInput): Promise<void> {
+type OperatorInputOptions = GuardedInteractionOptions & { connectionSignal?: AbortSignal };
+
+type HeldOperatorButton = {
+  owner?: AbortSignal;
+  refresh: () => void;
+  release: () => Promise<void>;
+};
+
+const OPERATOR_BUTTON_IDLE_MS = 5_000;
+const heldOperatorButtons = new WeakMap<Page, HeldOperatorButton>();
+
+function holdOperatorButton(page: Page, opts: OperatorInputOptions): HeldOperatorButton {
+  const { connectionSignal, cdpUrl, targetId, browserProxyMode, standingSsrfPolicy, ssrfPolicy } =
+    opts;
+  let timer: NodeJS.Timeout;
+  const held: HeldOperatorButton = {
+    owner: connectionSignal,
+    refresh: () => {
+      clearTimeout(timer);
+      const deadline = setTimeout(() => cancel(deadline), OPERATOR_BUTTON_IDLE_MS);
+      timer = deadline.unref();
+    },
+    release: async () => {
+      dispose();
+      await page.mouse.up();
+    },
+  };
+  const dispose = () => {
+    clearTimeout(timer);
+    heldOperatorButtons.delete(page);
+    page.off("close", dispose);
+    connectionSignal?.removeEventListener("abort", onDisconnect);
+  };
+  const cancel = (deadline?: NodeJS.Timeout) => {
+    // Releasing can run page handlers. Keep navigation policy active even when
+    // the originating request or connection has already ended.
+    void runGuardedPageInteraction(
+      page,
+      { cdpUrl, targetId, browserProxyMode, ssrfPolicy: standingSsrfPolicy ?? ssrfPolicy },
+      async () => {
+        if (heldOperatorButtons.get(page) === held && (!deadline || timer === deadline)) {
+          await held.release();
+        }
+      },
+    ).catch(() => {});
+  };
+  const onDisconnect = () => cancel();
+  heldOperatorButtons.set(page, held);
+  held.refresh();
+  connectionSignal?.addEventListener("abort", onDisconnect, { once: true });
+  page.once("close", dispose);
+  return held;
+}
+
+async function dispatchOperatorInput(
+  page: Page,
+  input: BrowserOperatorInput,
+  opts: OperatorInputOptions,
+): Promise<void> {
   if (
     input.kind === "dismissPasskey" ||
     input.kind === "clickCoords" ||
@@ -52,7 +110,48 @@ async function dispatchOperatorInput(page: Page, input: BrowserOperatorInput): P
       }
       return;
     case "clickCoords":
+      await heldOperatorButtons.get(page)?.release();
       await page.mouse.click(input.x, input.y);
+      return;
+    case "mouseDown": {
+      await heldOperatorButtons.get(page)?.release();
+      await page.mouse.move(input.x, input.y);
+      opts.signal?.throwIfAborted();
+      opts.connectionSignal?.throwIfAborted();
+      if (heldOperatorButtons.has(page)) {
+        return;
+      }
+      const held = holdOperatorButton(page, opts);
+      try {
+        // In Chromium the press sets the click count. Reserve clicks for
+        // clickCoords so an abandoned drag can release without activating a link.
+        await page.mouse.down({ clickCount: 0 });
+      } catch (err) {
+        if (heldOperatorButtons.get(page) === held) {
+          await held.release().catch(() => {});
+        }
+        throw err;
+      }
+      return;
+    }
+    case "mouseMove": {
+      const held = heldOperatorButtons.get(page);
+      if (!held || held.owner === opts.connectionSignal) {
+        held?.refresh();
+        await page.mouse.move(input.x, input.y);
+      }
+      return;
+    }
+    case "mouseUp": {
+      const held = heldOperatorButtons.get(page);
+      if (held && held.owner === opts.connectionSignal) {
+        held.refresh();
+        await page.mouse.move(input.x, input.y);
+        if (heldOperatorButtons.get(page) === held) {
+          await held.release();
+        }
+      }
+    }
   }
 }
 
@@ -63,9 +162,9 @@ async function dispatchOperatorInput(page: Page, input: BrowserOperatorInput): P
  * input; a subframe navigation stops it only when its URL is denied.
  */
 export async function sendOperatorInputViaPlaywright(
-  opts: GuardedInteractionOptions & { inputs: BrowserOperatorInput[] },
+  opts: OperatorInputOptions & { inputs: BrowserOperatorInput[] },
 ): Promise<BrowserOperatorInputResult> {
-  const { inputs, ...executionOpts } = opts;
+  const { inputs, connectionSignal, ...executionOpts } = opts;
   let sent = 0;
   let navigated = false;
   let subframeDenied = false;
@@ -99,13 +198,14 @@ export async function sendOperatorInputViaPlaywright(
     };
     page.on("framenavigated", onFrameNavigated);
     page.on("request", onRequest);
+    const inputOpts = { ...execution, connectionSignal };
     try {
       await runGuardedPageInteraction(page, execution, async () => {
         for (const input of inputs) {
           if (navigated || subframeDenied || execution.signal?.aborted) {
             return;
           }
-          await dispatchOperatorInput(page, input);
+          await dispatchOperatorInput(page, input, inputOpts);
           sent += 1;
         }
       });

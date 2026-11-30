@@ -24,15 +24,19 @@ function normalizeOperatorInputs(value: unknown): BrowserOperatorInput[] {
     throw new Error(`inputs exceeds maximum of ${ACT_MAX_BATCH_ACTIONS}`);
   }
   return value.map((entry): BrowserOperatorInput => {
-    const record = isRecord(entry) ? entry : undefined;
-    if (record?.kind === "dismissPasskey") {
-      return { kind: "dismissPasskey" };
+    const record = isRecord(entry) ? entry : {};
+    const kind = record.kind;
+    if (kind === "dismissPasskey") {
+      return { kind };
     }
-    if (!record || !["press", "insertText", "clickCoords"].includes(String(record.kind))) {
-      throw new Error("each input must be press, insertText or clickCoords");
+    const pointer = kind === "mouseDown" || kind === "mouseMove" || kind === "mouseUp";
+    const invalidKind =
+      "each input must be press, insertText, clickCoords, mouseDown, mouseMove, mouseUp or dismissPasskey";
+    if (!pointer && kind !== "press" && kind !== "insertText" && kind !== "clickCoords") {
+      throw new Error(invalidKind);
     }
     const action = normalizeActRequest({
-      kind: record.kind,
+      kind: pointer ? "clickCoords" : kind,
       key: record.key,
       text: record.text,
       x: record.x,
@@ -44,9 +48,9 @@ function normalizeOperatorInputs(value: unknown): BrowserOperatorInput[] {
       case "insertText":
         return { kind: "insertText", text: action.text };
       case "clickCoords":
-        return { kind: "clickCoords", x: action.x, y: action.y };
+        return { kind: pointer ? kind : "clickCoords", x: action.x, y: action.y };
       default:
-        throw new Error("each input must be press, insertText or clickCoords");
+        throw new Error(invalidKind);
     }
   });
 }
@@ -103,6 +107,7 @@ export function registerBrowserOperatorInputRoutes(
           cdpUrl,
           targetId: tab.targetId,
           inputs,
+          connectionSignal: req.requester?.signal,
           ...browserNavigationPolicyForProfile(ctx, profileCtx),
           signal,
           ...(assertCurrent ? { assertCurrent } : {}),
