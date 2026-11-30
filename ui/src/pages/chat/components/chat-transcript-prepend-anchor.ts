@@ -1,10 +1,7 @@
 import type { Range, Virtualizer } from "@tanstack/virtual-core";
 import { captureChatSessionScrollPosition } from "../scroll.ts";
 import { extractTranscriptRange } from "./chat-transcript-range.ts";
-import type {
-  TranscriptProjectionSource,
-  TranscriptSearchProjection,
-} from "./chat-transcript-session.ts";
+import type { TranscriptProjectionSource } from "./chat-transcript-session.ts";
 
 type ChatTranscriptPrependAnchor = { messageKey: string; rowKey: string | null; top: number };
 type TranscriptMessageKeys = Pick<ReadonlySet<string>, "keys" | "has">;
@@ -13,15 +10,14 @@ type TranscriptMessageKeys = Pick<ReadonlySet<string>, "keys" | "has">;
 export class TranscriptPrependAnchor {
   messageKeys: TranscriptMessageKeys = new Set();
   syncBeforeCapture: (() => void) | null = null;
-  private committedMessageRows: ReadonlyMap<string, string> = new Map();
-  private searchProjection: TranscriptSearchProjection = null;
-  private searchReturn: ChatTranscriptPrependAnchor | "end" | null = null;
-  private searchPlacement: "reader" | "end" | null = null;
+  #committedMessageRows: ReadonlyMap<string, string> = new Map();
+  #searchReturn: ChatTranscriptPrependAnchor | "end" | null = null;
+  #searchPlacement: "reader" | "end" | null = null;
   private firstMessageKey: string | undefined;
   private committedToolVisibility?: boolean;
-  private source?: TranscriptProjectionSource;
+  #source?: TranscriptProjectionSource;
   private firstSourceMessage: unknown;
-  private pending:
+  #pending:
     | (ChatTranscriptPrependAnchor & {
         measured: boolean;
         prepended: boolean;
@@ -37,7 +33,7 @@ export class TranscriptPrependAnchor {
 
   /** Stable message identity used to resolve its row in the committed projection. */
   get messageKey(): string | null {
-    return this.pending?.messageKey ?? null;
+    return this.#pending?.messageKey ?? null;
   }
 
   /** Keep the retained bubble mounted against the committed, not candidate, row map. */
@@ -46,21 +42,18 @@ export class TranscriptPrependAnchor {
     indexes: ReadonlyMap<string, number>,
     focusedRowKey: string | null,
   ): number[] {
-    const messageKey = this.messageKey;
-    const rowKey =
-      (messageKey === null ? null : this.committedMessageRows.get(messageKey)) ??
-      this.pending?.rowKey ??
-      null;
+    const anchor = this.#pending;
+    const rowKey = anchor && (this.#committedMessageRows.get(anchor.messageKey) ?? anchor.rowKey);
     return extractTranscriptRange(range, indexes, [focusedRowKey, rowKey]);
   }
 
   get returningReader(): boolean {
-    return this.searchPlacement === "reader";
+    return this.#searchPlacement === "reader";
   }
 
   commitSearchReturn(restoreEnd: () => void): void {
-    const end = this.searchPlacement === "end";
-    this.searchPlacement = null;
+    const end = this.#searchPlacement === "end";
+    this.#searchPlacement = null;
     if (end) {
       restoreEnd();
     }
@@ -74,16 +67,15 @@ export class TranscriptPrependAnchor {
     following: boolean,
   ): void {
     this.messageKeys = messageKeys;
-    this.source = source;
-    const projection = source?.search ?? null;
-    const previous = this.searchProjection;
+    const previous = this.#source?.search;
+    this.#source = source;
+    const projection = source?.search;
     if (previous?.query === projection?.query && previous?.empty === projection?.empty) {
       return;
     }
-    this.searchProjection = projection;
-    this.searchPlacement = null;
-    if (projection && !previous?.empty && !this.searchReturn) {
-      this.searchReturn =
+    this.#searchPlacement = null;
+    if (projection && !previous?.empty && !this.#searchReturn) {
+      this.#searchReturn =
         following &&
         !previous?.query &&
         element &&
@@ -91,21 +83,21 @@ export class TranscriptPrependAnchor {
           ? "end"
           : captureTranscriptPrependAnchor(
               element,
-              this.committedMessageRows,
+              this.#committedMessageRows,
               this.messageElements.values(),
             );
     }
-    const position = this.searchReturn;
+    const position = this.#searchReturn;
     if (!projection) {
-      this.searchReturn = null;
+      this.#searchReturn = null;
     }
     if (previous?.query && !projection?.query) {
       if (position === "end") {
-        this.searchPlacement = "end";
+        this.#searchPlacement = "end";
       } else if (position && this.messageKeys.has(position.messageKey)) {
         // The saved target belongs to the restored transcript, not the filtered viewport.
-        this.pending = { ...position, measured: false, prepended: false, movesWithReader: false };
-        this.searchPlacement = "reader";
+        this.#pending = { ...position, measured: false, prepended: false, movesWithReader: false };
+        this.#searchPlacement = "reader";
       }
     }
   }
@@ -117,14 +109,14 @@ export class TranscriptPrependAnchor {
       this.firstMessageKey !== this.messageKeys.keys().next().value &&
       (this.messageKeys.has(this.firstMessageKey) ||
         (this.firstSourceMessage !== undefined &&
-          (this.source?.messages.indexOf(this.firstSourceMessage) ?? -1) > 0)),
+          (this.#source?.messages.indexOf(this.firstSourceMessage) ?? -1) > 0)),
     );
   }
 
   /** Tool visibility can move a message inside a run without changing any row keys. */
   commitRows(rows: ReadonlyMap<string, string>): boolean {
-    this.committedMessageRows = rows;
-    const tools = this.source?.showToolCalls;
+    this.#committedMessageRows = rows;
+    const tools = this.#source?.showToolCalls;
     const previous = this.committedToolVisibility;
     this.committedToolVisibility = tools;
     return previous !== undefined && previous !== tools;
@@ -137,13 +129,13 @@ export class TranscriptPrependAnchor {
     readingProjectionChanged = false,
   ): void {
     if (commanded) {
-      this.pending = null;
+      this.#pending = null;
     }
     if (!commanded && (this.hasPrepend || readingProjectionChanged)) {
       this.retainReader(element);
     }
     this.firstMessageKey = this.messageKeys.keys().next().value;
-    this.firstSourceMessage = this.source?.messages[0];
+    this.firstSourceMessage = this.#source?.messages[0];
   }
 
   /** Retain current geometry without admitting a candidate message projection. */
@@ -151,7 +143,7 @@ export class TranscriptPrependAnchor {
     // A second projection may commit before measurement settles. Keep the
     // original reader target rather than recapturing an already shifted bubble.
     const retained =
-      this.pending && this.messageKeys.has(this.pending.messageKey) ? this.pending : null;
+      this.#pending && this.messageKeys.has(this.#pending.messageKey) ? this.#pending : null;
     if (!retained && element) {
       // The DOM can include wheel travel that the offset observer has not delivered yet.
       this.syncBeforeCapture?.();
@@ -160,7 +152,7 @@ export class TranscriptPrependAnchor {
       retained ??
       captureTranscriptPrependAnchor(element, this.messageKeys, this.messageElements.values());
     if (anchor) {
-      this.pending = {
+      this.#pending = {
         ...anchor,
         measured: false,
         prepended: this.hasPrepend || retained?.prepended === true,
@@ -177,7 +169,7 @@ export class TranscriptPrependAnchor {
     rowsMeasured: () => boolean,
     committed = false,
   ): boolean {
-    const anchor = this.pending;
+    const anchor = this.#pending;
     if (!anchor) {
       return false;
     }
@@ -198,42 +190,45 @@ export class TranscriptPrependAnchor {
       return moved;
     }
     if (anchor.measured && !changed && !moved) {
-      this.pending = null;
+      this.#pending = null;
     }
     anchor.measured = true;
     return true;
   }
 
-  readerNavigated(target: "scroll" | "message" | "end"): void {
-    if (this.searchProjection && (target !== "scroll" || !this.searchProjection.empty)) {
-      this.searchReturn = target === "end" ? "end" : null;
+  /** An accepted message jump supersedes the saved reader; Latest selects the end. */
+  setSearchReturn(target: "end" | null): void {
+    if (this.#source?.search) {
+      this.#searchReturn = target;
     }
   }
 
   /** Carry the viewport target with native reader movement, not layout growth. */
-  moveWithReader(delta: number): void {
-    if (this.pending?.movesWithReader) {
-      this.pending.top -= delta;
+  moveWithReader(delta: number, nativeInput = false): void {
+    if (nativeInput && this.#source?.search?.empty === false) {
+      this.#searchReturn = null;
+    }
+    if (this.#pending?.movesWithReader) {
+      this.#pending.top -= delta;
     }
   }
 
   /** Retire pending restoration when the reader or another command takes over. */
   clear(): void {
-    this.searchPlacement = null;
-    this.pending = null;
+    this.#searchPlacement = null;
+    this.#pending = null;
   }
 
   /** Drop projection identity when the owning session is disposed. */
   reset(): void {
     this.clear();
-    this.searchReturn = null;
-    this.searchProjection = null;
+    this.#searchReturn = null;
     this.firstMessageKey = undefined;
     this.committedToolVisibility = undefined;
     this.firstSourceMessage = undefined;
-    this.source = undefined;
+    this.#source = undefined;
     this.messageKeys = new Set();
-    this.committedMessageRows = new Map();
+    this.#committedMessageRows = new Map();
   }
 }
 
