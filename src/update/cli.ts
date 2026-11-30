@@ -597,6 +597,9 @@ async function updateWithoutGateway(
 ): Promise<UpdateRunRecord | undefined> {
   const remaining = requireUpdateBudget(deadline);
   const run = await createUpdateRunAsync({ trigger: "cli", before: { version: VERSION } });
+  if (!opts.json) {
+    defaultRuntime.log(`Update run: ${run.runId}`);
+  }
   // The checkout's tag and branch facts, as the Gateway route passes: a stable tag stays stable.
   const { status } = await resolveStartupInstallStatus(false, new AbortController().signal);
   const channel = resolveEffectiveUpdateChannel({
@@ -615,6 +618,9 @@ async function updateWithoutGateway(
     timeoutMs: opts.timeoutMs === undefined ? undefined : remaining,
     acceptCapabilities: opts.acceptCapabilities,
   });
+  if (outcome.status === "failed") {
+    return outcome.record;
+  }
   if (opts.tag && opts.restart && outcome.status === "current" && outcome.pluginsChanged) {
     await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
       if (error === deadline.expired) {

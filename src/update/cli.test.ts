@@ -24,6 +24,7 @@ import {
 } from "./cli.js";
 import * as installationIdentity from "./installation-identity.js";
 import { TRIAL_BUDGET_MS } from "./launcher.js";
+import type { UpdateRunOutcome } from "./run.js";
 import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as releaseStore from "./store.js";
 import type * as TargetModule from "./target.js";
@@ -91,7 +92,11 @@ vi.mock("../infra/update-install-status.js", async (importOriginal) => ({
 }));
 const prepared = vi.hoisted(() => [] as unknown[]);
 const prepareReply = vi.hoisted(() =>
-  vi.fn(async () => ({ status: "current" as const, version: "2026.11.6", pluginsChanged: false })),
+  vi.fn<() => Promise<UpdateRunOutcome>>(async () => ({
+    status: "current",
+    version: "2026.11.6",
+    pluginsChanged: false,
+  })),
 );
 // mock-isolation: preparation builds a real release; this test checks only the channel it is given.
 vi.mock("./run.js", async (importOriginal) => ({
@@ -422,7 +427,14 @@ it.each(
       runsGet.push(() => ({ run: { status: "succeeded" } }));
     }
     if (outcome === "local-failed") {
-      localRun.status = "failed";
+      const reason = "database-schema-preflight";
+      prepareReply.mockResolvedValueOnce({
+        status: "failed",
+        reason,
+        message: "Target schema is older",
+        record: createUpdateRunRecordFixture(gatewayRunId, { status: "failed", reason }),
+      });
+      vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(undefined);
     } else if (outcome !== "refused") {
       vi.useFakeTimers({ toFake: ["Date"] });
       const deadline = Date.now() + 5_000;
@@ -454,6 +466,16 @@ it.each(
       );
     } else {
       await update;
+    }
+    if (outcome === "local-failed") {
+      expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runId: gatewayRunId,
+          status: "failed",
+          reason: "database-schema-preflight",
+        }),
+      );
+      expect(process.exitCode).toBe(1);
     }
     const saved = JSON.parse(await fs.readFile(configPath, "utf8"));
     const restore = ["refused", "failed", "local-failed", "rolled-back"].includes(outcome);

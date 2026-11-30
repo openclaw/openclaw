@@ -25,7 +25,7 @@ import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
-import type { UpdateRunStep } from "../infra/update-run-record.js";
+import type { UpdateRunRecord, UpdateRunStep } from "../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../infra/update-run-recovery-admission.js";
 import {
   finishUpdateRunAsync,
@@ -72,7 +72,7 @@ const CHECK_RELEASE_TIMEOUT_MS = 3 * 60_000;
 export type UpdateRunOutcome =
   | { status: "pending"; target: { version: string }; releaseRoot: string }
   | { status: "current"; version: string; pluginsChanged: boolean }
-  | { status: "failed"; reason: string; message: string };
+  | { status: "failed"; reason: string; message: string; record: UpdateRunRecord };
 
 /**
  * Prepares and publishes the next release for `runId`. The caller restarts the Gateway when
@@ -131,7 +131,7 @@ export async function prepareUpdate(params: {
     const detail = output
       ? sliceUtf16Safe(stripAnsi(output).trim(), -UPDATE_RUN_TEXT_LIMIT)
       : undefined;
-    await finishUpdateRunAsync(
+    const record = await finishUpdateRunAsync(
       params.runId,
       {
         status: "failed",
@@ -141,7 +141,7 @@ export async function prepareUpdate(params: {
       },
       { env },
     );
-    return { status: "failed", reason, message };
+    return { status: "failed", reason, message, record };
   };
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
   let gitCheckout: string | undefined;

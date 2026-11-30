@@ -175,7 +175,10 @@ At startup, admission accepts the seal only when its JSON parses, its short
 checksum matches, and all of the following match the current database: device,
 inode, stable birthtime, byte size, nanosecond modification time, and schema
 identity. Metadata comes from the owner's retained file descriptor through
-`fstat`, not a database query. WAL and rollback-journal files must be absent or
+`fstat`, not a database query. Before publishing or reusing a seal, the owner compares
+the catalog’s schema cookie with the checkpointed file header on that descriptor.
+A peer can create a first-use table after the catalog was captured. A mismatch leaves
+the next reader to admit the current catalog. WAL and rollback-journal files must be absent or
 empty. The accepted verification must be no more than seven days old; clean
 close and seal reuse do not advance that timestamp. On Linux, where Node can
 substitute change time for unavailable birthtime, the existing physical-file
