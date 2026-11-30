@@ -716,6 +716,28 @@ describe("recoverEmbeddedRunOverflow", () => {
     expect(mocks.truncateOversizedToolResults).not.toHaveBeenCalled();
   });
 
+  it("reports a compaction that cannot keep any recent message as an unshrinkable request", async () => {
+    const reason =
+      "No complete recent message fits beside the foreground prompt, tools, and summary. Reduce the request or select a larger context window.";
+    mocks.compact.mockResolvedValueOnce({ ok: false, compacted: false, reason });
+    const input = makeInput({
+      attempt: {
+        terminal: { kind: "failed", source: "precheck", error: overflowError() },
+        sessionIdUsed: "session-1",
+        messagesSnapshot: [],
+      },
+    });
+    const result = await recoverEmbeddedRunOverflow(input);
+    expect(result).toMatchObject({
+      action: "surface",
+      kind: "compaction_failure",
+      userText: reason,
+    });
+    expect(mocks.warn).toHaveBeenCalledWith(
+      expect.stringContaining("suggestedAction=reduce_context"),
+    );
+  });
+
   it("rejects oversized pending input once and answers after its persisted history is compacted", async () => {
     const contextWindow = 40_000;
     const systemPrompt = "Follow the project rules. ".repeat(2_000);
