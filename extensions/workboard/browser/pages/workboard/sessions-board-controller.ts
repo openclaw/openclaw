@@ -341,7 +341,6 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
     loadMore: () => read(true),
     move: (sessionKey: string, columnId: string) =>
       write(async (id, receipt) => {
-        const before = snapshot?.sessions.find((row) => row.key === sessionKey);
         const result = await host.request<WorkboardSessionsBoardRead>(
           "workboard.sessionsBoard.move",
           {
@@ -350,18 +349,27 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
             columnId,
           },
         );
-        const moved = result?.sessions?.find(
-          (row) => row.key === sessionKey && row.sessionId === before?.sessionId,
-        );
-        if (moved && snapshot && current(id, receipt)) {
-          snapshot = {
-            ...snapshot,
-            sessions: snapshot.sessions.map((row) => (row.key === sessionKey ? moved : row)),
-          };
-          notify();
-          return moved;
+        if (!snapshot || !current(id, receipt)) {
+          return;
         }
-        return undefined;
+        const row = snapshot.sessions.find((entry) => entry.key === sessionKey);
+        const placement = result?.sessions?.find((entry) => entry.key === sessionKey);
+        if (!row || !placement || !snapshot.columns.some((col) => col.id === placement.columnId)) {
+          return;
+        }
+        // Placement belongs to the chat key. Only a scoped read supplies membership and facts.
+        const moved = {
+          ...row,
+          columnId: placement.columnId,
+          source: placement.source,
+          reason: placement.reason,
+        };
+        snapshot = {
+          ...snapshot,
+          sessions: snapshot.sessions.map((entry) => (entry === row ? moved : entry)),
+        };
+        notify();
+        return moved;
       }),
     drag(sessionKey?: string, columnId?: string) {
       draggedKey = sessionKey;

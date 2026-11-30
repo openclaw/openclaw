@@ -4,8 +4,11 @@ import type {
   WorkboardSessionsBoard,
   WorkboardSessionsBoardRead,
 } from "@openclaw/workboard-contract";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { ControlUiAgentPickerProps } from "openclaw/plugin-sdk/control-ui";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { workboardTestHost } from "../../test/host.setup.ts";
+import { createSessionsBoardController } from "./sessions-board-controller.ts";
 import { mountPage } from "./workboard-page.test-support.ts";
 
 beforeEach(() => {
@@ -124,4 +127,72 @@ it("forwards the agent filter in sessionsBoard.read and places pagination below 
     view: { includePeople: true },
   });
   page.dispose();
+});
+
+it("applies confirmed placement by chat key without importing facts from the unscoped move page", async () => {
+  const board = {
+    id: "sessions",
+    name: "Team sessions",
+    kind: "sessions" as const,
+    createdAt: 1,
+    updatedAt: 1,
+    sessions: {
+      columns: [
+        { id: "working", label: "Working" },
+        { id: "done", label: "Done" },
+      ],
+    },
+  };
+  const row: WorkboardSessionsBoardRead["sessions"][number] = {
+    key: "agent:main:working",
+    sessionId: "working-id",
+    agentId: "main",
+    label: "Fix retries",
+    run: "active",
+    pullRequests: [],
+    archived: false,
+    lastActivityAt: Date.now(),
+    columnId: "working",
+    source: "state",
+    reason: "Active run",
+  };
+  const placement = { columnId: "done", source: "operator" as const, reason: "Moved by operator" };
+  const replacement = { ...row, ...placement, sessionId: "new-id", label: "Fresh facts" };
+  const read = createDeferred<WorkboardSessionsBoardRead>();
+  const initial: WorkboardSessionsBoardRead = {
+    board,
+    columns: board.sessions.columns,
+    sessions: [row],
+  };
+  const accepted = { ...initial, sessions: [replacement] };
+  let scopedRead = Promise.resolve(initial);
+  const fixture = workboardTestHost();
+  fixture.connection.connected = true;
+  const request = vi.fn(async (method: string): Promise<unknown> => {
+    switch (method) {
+      case "gateway.identity.get":
+        return { deviceId: "gateway-one" };
+      case "users.self":
+        return { profile: { id: "viewer" } };
+      case "workboard.sessionsBoard.read":
+        return scopedRead;
+      case "workboard.sessionsBoard.move":
+        return accepted;
+      default:
+        throw new Error(`Unexpected method: ${method}`);
+    }
+  });
+  fixture.host.request = request as typeof fixture.host.request;
+  const controller = createSessionsBoardController(fixture.host, vi.fn());
+  controller.sync({ ...board, total: 0, active: 0, archived: 0, byStatus: {} }, true);
+  await controller.read();
+
+  scopedRead = read.promise;
+  const move = controller.move(row.key, placement.columnId);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(controller.snapshot?.sessions).toEqual([{ ...row, ...placement }]);
+
+  read.resolve(accepted);
+  await move;
+  expect(controller.snapshot?.sessions).toEqual([replacement]);
 });
