@@ -7,6 +7,7 @@ import {
 import type { GatewayClient } from "./server-methods/types.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 import type { SessionsPreviewResult } from "./session-utils.types.js";
+import { readTalkRealtimeInitialItems } from "./talk/session-history.js";
 import { rpcReq, writeSessionStore } from "./test-helpers.js";
 import {
   setupGatewaySessionsTestHarness,
@@ -68,6 +69,102 @@ test("sessions.preview widens past filtered tool rows within the requested text 
     { role: "assistant", text: "Hi" },
     { role: "assistant", text: "Forecast ready" },
   ]);
+});
+
+async function seedPreviewTail(storePath: string, sessionId: string, toolCount: number) {
+  await writeSessionStore({ entries: { "agent:main:main": sessionStoreEntry(sessionId) } });
+  await sessionAccessor.persistSessionTranscriptTurn(
+    { agentId: "main", sessionId, sessionKey: "agent:main:main", storePath },
+    {
+      updateMode: "none",
+      messages: [
+        { message: { role: "user", content: "Question behind the tool tail" } },
+        ...Array.from({ length: toolCount }, (_, index) => ({
+          message: { role: "toolResult", content: `tool ${index}` },
+        })),
+      ],
+    },
+  );
+}
+
+function talkTarget(storePath: string) {
+  return {
+    agentId: "main",
+    sessionKey: "agent:main:main",
+    canonicalKey: "agent:main:main",
+    storePath,
+    assertCurrent: () => {},
+  };
+}
+
+test("sessions.preview and Talk recover visible history behind a tool tail longer than the first window", async () => {
+  const { storePath } = await createSessionStoreDir();
+  await seedPreviewTail(storePath, "sess-preview-long-tail", 1_500);
+
+  const preview = await directSessionReq<SessionsPreviewResult>("sessions.preview", {
+    keys: ["main"],
+    limit: 1,
+  });
+  expect(preview.ok).toBe(true);
+  expect(preview.payload?.previews[0]).toEqual({
+    key: "main",
+    status: "ok",
+    items: [{ role: "user", text: "Question behind the tool tail" }],
+  });
+
+  expect(await readTalkRealtimeInitialItems(talkTarget(storePath), () => {})).toEqual({
+    items: [{ role: "user", text: "Question behind the tool tail" }],
+  });
+});
+
+test("sessions.preview and Talk report truncation when a tool tail exhausts the scan ceiling", async () => {
+  const { storePath } = await createSessionStoreDir();
+  await seedPreviewTail(storePath, "sess-preview-scan-ceiling", 2_100);
+
+  const preview = await directSessionReq<SessionsPreviewResult>("sessions.preview", {
+    keys: ["main"],
+    limit: 1,
+  });
+  expect(preview.ok).toBe(true);
+  expect(preview.payload?.previews[0]).toEqual({
+    key: "main",
+    status: "empty",
+    items: [],
+    truncated: true,
+  });
+
+  expect(await readTalkRealtimeInitialItems(talkTarget(storePath), () => {})).toEqual({
+    items: [],
+    truncated: true,
+  });
+});
+
+test("sessions.preview keeps the byte ceiling hard for an oversized newest event", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const sessionId = "sess-preview-oversized";
+  await writeSessionStore({ entries: { "agent:main:main": sessionStoreEntry(sessionId) } });
+  await sessionAccessor.persistSessionTranscriptTurn(
+    { agentId: "main", sessionId, sessionKey: "agent:main:main", storePath },
+    {
+      updateMode: "none",
+      messages: [
+        { message: { role: "user", content: "Older visible question" } },
+        { message: { role: "user", content: "x".repeat(8 * 1024 * 1024 + 64) } },
+      ],
+    },
+  );
+
+  const preview = await directSessionReq<SessionsPreviewResult>("sessions.preview", {
+    keys: ["main"],
+    limit: 1,
+  });
+  expect(preview.ok).toBe(true);
+  expect(preview.payload?.previews[0]).toEqual({
+    key: "main",
+    status: "empty",
+    items: [],
+    truncated: true,
+  });
 });
 
 test("sessions.resolve filters discovery selectors with sessions.list visibility", async () => {

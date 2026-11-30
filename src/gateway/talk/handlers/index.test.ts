@@ -53,6 +53,7 @@ import {
   expectSessionEntryEnsure,
   mockCallArg,
 } from "./responses.test-support.js";
+import { defaultSessionPreviewItems } from "./session-preview.test-support.js";
 
 /** Tests for talk gateway methods that coordinate speech and audio providers. */
 
@@ -98,11 +99,7 @@ const mocks = vi.hoisted(() => ({
   steerTalkRealtimeRelayAgentRun: vi.fn(),
   resolveRealtimeVoiceAgentContextInstructions: vi.fn(async (): Promise<string> => ""),
   resolveAgentWorkspaceDir: vi.fn(() => "/tmp/openclaw-agent-workspace"),
-  readSessionPreviewItemsFromTranscriptAsync: vi.fn(() => [
-    { role: "user", text: "Earlier question" },
-    { role: "assistant", text: "Earlier answer" },
-    { role: "tool", text: "internal tool output" },
-  ]),
+  readSessionPreviewItemsFromTranscriptAsync: vi.fn(() => defaultSessionPreviewItems),
   closeStaleClientVoiceSessions: vi.fn(async () => 0),
   createOrResumeClientVoiceSession: vi.fn<
     typeof import("../../../talk/client-voice-session.js").createOrResumeClientVoiceSession
@@ -160,7 +157,10 @@ vi.mock("../../../agents/agent-scope.js", async (importOriginal) => {
 });
 
 vi.mock("../../session-transcript-preview.js", () => ({
-  readSessionPreviewItemsFromTranscriptAsync: mocks.readSessionPreviewItemsFromTranscriptAsync,
+  // Fixtures stay arrays; the mocked owner boundary owns the result shape.
+  readSessionPreviewItemsFromTranscriptAsync: (
+    ...args: Parameters<typeof mocks.readSessionPreviewItemsFromTranscriptAsync>
+  ) => ({ items: mocks.readSessionPreviewItemsFromTranscriptAsync(...args) }),
 }));
 
 vi.mock("../../../talk/client-voice-session-read.js", async (importOriginal) => {

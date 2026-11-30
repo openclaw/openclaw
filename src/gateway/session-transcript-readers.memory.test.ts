@@ -369,7 +369,7 @@ it("reads unbound Gateway transcript state after an in-process append without cr
   expect(await readSessionTitleFieldsFromTranscriptAsync(target.scope)).toEqual(
     readSessionTitleFieldsFromTranscript(target.scope),
   );
-  expect(await readSessionPreviewItemsFromTranscriptAsync(target.scope, 3, 100)).toEqual(
+  expect((await readSessionPreviewItemsFromTranscriptAsync(target.scope, 3, 100)).items).toEqual(
     expect.arrayContaining([expect.objectContaining({ role: "user", text: "Next question" })]),
   );
   target.owner.closeSession(target.scope.sessionKey);

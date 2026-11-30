@@ -327,8 +327,14 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           });
           replacement?.assertCurrent(target);
         };
-        const initialItems = await readTalkRealtimeInitialItems(target, assertEnsuredTargetCurrent);
+        const initial = await readTalkRealtimeInitialItems(target, assertEnsuredTargetCurrent);
         assertEnsuredTargetCurrent();
+        if (initial.truncated) {
+          context.logGateway.warn(
+            "talk realtime context: shared-session history exceeded the bounded preview scan",
+          );
+        }
+        const initialItems = initial.items;
         const model =
           normalizeOptionalString(providerConfig.model) ?? resolution.provider.defaultModel;
         const voices = [

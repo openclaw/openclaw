@@ -22,6 +22,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { readSessionPreviewItemsReadOnly } from "./session-transcript-preview-reader.js";
 import { readSessionPreviewItemsFromTranscriptAsync } from "./session-transcript-preview.js";
 import { readTalkRealtimeInitialItems } from "./talk/session-history.js";
 
@@ -34,12 +35,14 @@ function previewScope(state: OpenClawTestState, sessionId = "preview") {
   };
 }
 
-function readPreview(
+async function readPreview(
   scope: Parameters<typeof readSessionPreviewItemsFromTranscriptAsync>[0],
   maxItems = 16,
   maxChars = 800,
 ) {
-  return readSessionPreviewItemsFromTranscriptAsync(scope, maxItems, maxChars, "model-context");
+  return (
+    await readSessionPreviewItemsFromTranscriptAsync(scope, maxItems, maxChars, "model-context")
+  ).items;
 }
 
 async function duringHydration<T>(read: () => Promise<T>, mutate: () => void, once = false) {
@@ -142,6 +145,44 @@ it("keeps widened model previews bound to their prepared storage environment", a
   });
 });
 
+it("bounds parsed payloads for a one-item display preview over a large transcript", async () => {
+  await withOpenClawTestState({ label: "preview-bounded-scan" }, async (state) => {
+    const scope = previewScope(state, "preview-bounded-scan");
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const texts = Array.from({ length: 200 }, (_, index) => `preview scan marker ${index}`);
+    await persistHistory(scope, texts);
+    const parses: string[] = [];
+    const parse = JSON.parse;
+    const spy = vi.spyOn(JSON, "parse").mockImplementation((text, reviver) => {
+      if (text.includes("preview scan marker")) {
+        parses.push(text);
+      }
+      return parse(text, reviver);
+    });
+    const result = (() => {
+      try {
+        return readSessionPreviewItemsReadOnly({
+          kind: "session-preview",
+          database: { agentId: scope.agentId, path: scope.storePath },
+          target: {
+            agentId: scope.agentId,
+            sessionId: scope.sessionId,
+            sessionKey: scope.sessionKey,
+          },
+          maxItems: 1,
+          maxChars: 240,
+        });
+      } finally {
+        spy.mockRestore();
+      }
+    })();
+    expect(result).toEqual({ items: [{ role: "user", text: "preview scan marker 199" }] });
+    // The first bounded page is enough for one visible item; older rows are never parsed.
+    expect(parses.length).toBeLessThanOrEqual(64);
+    expect(parses.length).toBeLessThan(texts.length);
+  });
+});
+
 it("restores cold Talk history through its existing owner before bounded hydration", async () => {
   await withOpenClawTestState({ label: "preview-cold-history" }, async (state) => {
     const fixture = await createSessionColdStorageFixture(
@@ -166,7 +207,7 @@ it("restores cold Talk history through its existing owner before bounded hydrati
     expect(coldTranscript()).toBeDefined();
     await replaceSessionEntry(fixture.scope, { sessionId: fixture.scope.sessionId, updatedAt: 1 });
     expect(coldTranscript()).toBeDefined();
-    expect(await readTalk(fixture.scope)).toEqual(expected);
+    expect((await readTalk(fixture.scope)).items).toEqual(expected);
     expect(coldTranscript()).toBeUndefined();
   });
 });

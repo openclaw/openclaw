@@ -7,6 +7,10 @@ import {
 } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { prepareSessionTranscriptReadTargetCore } from "../config/sessions/session-accessor.transcript-read-target.js";
 import { captureSessionActorTranscriptRead } from "../config/sessions/session-actor-transcript-read.js";
+import {
+  readBoundedSessionPreviewItemsAsync,
+  type SessionPreviewReadResult,
+} from "../config/sessions/session-preview-bounds.js";
 import { withSessionTranscriptHydrationCaller } from "../config/sessions/session-transcript-hydration-caller.js";
 import { isSessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { resolveSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
@@ -16,8 +20,6 @@ import {
   type CapturedSessionTranscriptTargetBinding,
 } from "../config/sessions/transcript-target-binding.js";
 import { buildSessionPreviewItems } from "./session-display-projection.js";
-import { readBoundedSessionPreviewItemsAsync } from "./session-transcript-preview-reader.js";
-import type { SessionPreviewItem } from "./session-utils.types.js";
 
 /** Previews use the selected history backend and retain the existing model-context projection. */
 export async function readSessionPreviewItemsFromTranscriptAsync(
@@ -25,15 +27,20 @@ export async function readSessionPreviewItemsFromTranscriptAsync(
   maxItems: number,
   maxChars: number,
   view: "display" | "model-context" = "display",
-): Promise<SessionPreviewItem[]> {
+): Promise<SessionPreviewReadResult> {
   const memory = captureSessionActorTranscriptRead(scope);
   if (memory) {
     if (memory.missing) {
-      return [];
+      return { items: [] };
     }
-    return view === "display"
-      ? (await memory.read("session.history.preview", { maxItems, maxChars })).items
-      : readSessionModelPreviewItems(memory.target, maxItems, maxChars);
+    if (view === "display") {
+      const result = await memory.read("session.history.preview", { maxItems, maxChars });
+      return {
+        items: result.items,
+        ...(result.truncated ? { truncated: true as const } : {}),
+      };
+    }
+    return readSessionModelPreviewItems(memory.target, maxItems, maxChars);
   }
   const target = prepareSessionTranscriptReadTargetCore(scope);
   if (view === "model-context") {
@@ -72,7 +79,7 @@ export async function readSessionPreviewItemsFromTranscriptAsync(
   const { withSessionHistoryWorkerDatabase } =
     await import("../config/sessions/session-transcript-worker-runtime.js");
   try {
-    return await withSessionHistoryWorkerDatabase(options, (owner) =>
+    const result = await withSessionHistoryWorkerDatabase(options, (owner) =>
       owner.readPreview({
         target: {
           agentId: resolved.agentId,
@@ -86,6 +93,10 @@ export async function readSessionPreviewItemsFromTranscriptAsync(
         ...(admission ? { admission: { ...admission } } : {}),
       }),
     );
+    return {
+      items: result.items,
+      ...(result.truncated ? { truncated: true as const } : {}),
+    };
   } catch (error) {
     if (isSessionTranscriptProjectionUnavailableError(error)) {
       startSessionTranscriptIndexReconcile({ ...options, preferredSessionId: resolved.sessionId });
@@ -98,8 +109,8 @@ function readSessionModelPreviewItems(
   target: CapturedSessionTranscriptTargetBinding,
   maxItems: number,
   maxChars: number,
-): Promise<SessionPreviewItem[]> {
-  return readBoundedSessionPreviewItemsAsync(maxItems, async (maxEvents, maxBytes) => {
+): Promise<SessionPreviewReadResult> {
+  return readBoundedSessionPreviewItemsAsync(maxItems, async ({ maxEvents, maxBytes }) => {
     let truncated = false;
     const manager = await withSessionTranscriptHydrationCaller("preview", () =>
       SessionManager.openBoundedAsync(target, {
@@ -117,7 +128,7 @@ function readSessionModelPreviewItems(
         maxChars,
         "model-context",
       ),
-      hasOlderEvents: truncated,
+      hasUnscannedEvents: truncated,
     };
   });
 }

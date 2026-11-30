@@ -4,6 +4,8 @@ export type TranscriptRecentReadLimits = {
   maxMessages: number;
   maxLines: number;
   maxBytes: number;
+  /** Previews keep the byte budget hard for the newest event; ordinary history may overrun it. */
+  allowOversizedFirst?: boolean;
 };
 
 export type TranscriptAnchorPageOptions = {

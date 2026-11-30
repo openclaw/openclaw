@@ -307,7 +307,7 @@ async function prepareHistoryRead(
       return () =>
         runWithSessionTranscriptReadFence(request.admission, () => ({
           kind: request.kind,
-          items: readSessionPreviewItemsReadOnly(request, retainedDatabase),
+          ...readSessionPreviewItemsReadOnly(request, retainedDatabase),
         }));
     }
     case "context-messages": {

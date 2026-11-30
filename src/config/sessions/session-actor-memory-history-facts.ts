@@ -46,6 +46,7 @@ import {
   isIndexedSessionEntry,
 } from "./session-entry-codec.js";
 import { extractSessionBranchHeadline } from "./session-message-cut-content.js";
+import { readBoundedSessionPreviewItemsSync } from "./session-preview-bounds.js";
 import {
   readSessionTranscriptAccountingTail,
   selectSessionTranscriptAccountingTail,
@@ -460,15 +461,7 @@ export function readSessionActorMemoryHistoryFacts(
     }
     case "session.history.preview": {
       const { maxItems, maxChars } = query.input;
-      const initialMaxEvents = Math.min(256, Math.max(64, Math.ceil(maxItems) * 4));
-      let items: ReturnType<typeof buildSessionPreviewItems> = [];
-      for (const { maxEvents, maxBytes } of [
-        { maxEvents: initialMaxEvents, maxBytes: 1024 * 1024 },
-        {
-          maxEvents: Math.min(2048, Math.max(1024, initialMaxEvents * 8, Math.ceil(maxItems))),
-          maxBytes: 8 * 1024 * 1024,
-        },
-      ]) {
+      const result = readBoundedSessionPreviewItemsSync(maxItems, ({ maxEvents, maxBytes }) => {
         const selected: SessionActorMemoryHistoryRow[] = [];
         let bytes = 0;
         for (
@@ -477,22 +470,23 @@ export function readSessionActorMemoryHistoryFacts(
           index -= 1
         ) {
           const row = navigation.visibleHistory[index]!;
-          if (selected.length > 0 && bytes + row.serializedBytes > maxBytes) {
+          // Preview payloads obey the attempt's byte budget, including the newest row.
+          if (bytes + row.serializedBytes > maxBytes) {
             break;
           }
           selected.push(row);
           bytes += row.serializedBytes;
         }
-        items = buildSessionPreviewItems(
-          selected.toReversed().map((row) => asOptionalRecord(row.event)?.message),
-          maxItems,
-          maxChars,
-        );
-        if (items.length >= maxItems || selected.length === navigation.visibleHistory.length) {
-          break;
-        }
-      }
-      return { kind: "session-preview", items };
+        return {
+          items: buildSessionPreviewItems(
+            selected.toReversed().map((row) => asOptionalRecord(row.event)?.message),
+            maxItems,
+            maxChars,
+          ),
+          hasUnscannedEvents: selected.length < navigation.visibleHistory.length,
+        };
+      });
+      return { kind: "session-preview", ...result };
     }
     case "session.history.branches":
       return window.hot.entry

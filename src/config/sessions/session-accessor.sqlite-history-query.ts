@@ -373,6 +373,7 @@ function readRecentHistoryInSnapshot(
           SOURCE_PAGE_MAX_BYTES,
         ),
         maxMessages,
+        options.allowOversizedFirst ?? true,
       );
   const events = empty ? [] : readVisibleHistoryRange(projection, start, history.total, history);
   const page: SessionTranscriptMessageEventPage = {
@@ -423,6 +424,7 @@ export function readRecentSessionTranscriptHistoryEventsFromProjection(
     options.maxMessages,
     options.maxLines,
     options.maxBytes,
+    options.allowOversizedFirst ?? true,
     Boolean(options.captureReadWindow),
   ]);
   const cached = recentHistory.windows.get(key);
