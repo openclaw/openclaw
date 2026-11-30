@@ -1,4 +1,5 @@
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestAcpEventLedger } from "./event-ledger.test-support.js";
@@ -166,7 +167,9 @@ it("keeps live delivery when resubscribe succeeds after the deadline probe", asy
   restored.resolve();
   await vi.advanceTimersByTimeAsync(0);
   expect(wait).toHaveBeenCalledTimes(2);
-  await h.chat(h.runIds[0], { message: { content: [{ type: "text", text: "late final" }] } });
+  await h.chat(expectDefined(h.runIds[0], "first Gateway run id"), {
+    message: { content: [{ type: "text", text: "late final" }] },
+  });
   await result;
   expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual(["late final"]);
 });
