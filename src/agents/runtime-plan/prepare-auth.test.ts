@@ -326,18 +326,27 @@ it.each([
 );
 
 it.each([
-  [oauth(), "This model route requires an API key, but this run requires a subscription account."],
   [
+    "chat-latest",
+    oauth(),
+    "This model route requires an API key, but this run requires a subscription account. Choose a compatible model route or change the account for this run.",
+  ],
+  [
+    "chat-latest",
     oauth({ authFlow: "chatgpt-identity" }),
-    "This model route requires an API key, but the required account does not authorize model inference.",
+    "This account can't run models. Choose another account.",
+  ],
+  [
+    "gpt-5.3-codex-spark",
+    oauth({ authFlow: "chatgpt-identity" }),
+    "This account can't run models. Choose another account.",
   ],
 ] as const)(
-  "keeps the required account private in route mismatch guidance",
-  (credential, reason) => {
+  "keeps the required account private in route mismatch guidance for %s",
+  (modelId, credential, userMessage) => {
     const profileId = "openai:private-account";
     expectAuthError({
-      ...platform,
-      modelId: "chat-latest",
+      modelId,
       requiredAuthProfileId: profileId,
       profiles: oneProfile(profileId, credential),
     }).toThrow(
@@ -345,7 +354,7 @@ it.each([
         message: expect.stringContaining(profileId),
         reason: "auth",
         status: 401,
-        userMessage: `${reason} Choose a compatible model route or change the account for this run.`,
+        userMessage,
       }),
     );
   },

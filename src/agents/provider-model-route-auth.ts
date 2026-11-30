@@ -431,20 +431,17 @@ export function selectProviderModelRouteAuth(params: {
       requiredProfile.authRequirement,
     );
     const account = { "api-key": "an API key", subscription: "a subscription account" };
-    const mismatch = offered
-      ? `this run requires ${account[offered]}`
-      : "the required account does not authorize model inference";
+    const userMessage = offered
+      ? `This model route requires ${accepted.map((mode) => account[mode]).join(" or ")}, but this run requires ${account[offered]}. Choose a compatible model route or change the account for this run.`
+      : requiredProfile.authRequirement === null
+        ? "This account can't run models. Choose another account."
+        : undefined;
     return {
       kind: "rejected",
       reason: "required-profile",
       source: requiredProfile,
       message: `Auth profile "${requiredProfile.profileId}" is not compatible with ${params.provider}; the selected model route requires ${accepted.join(" or ")} authentication.`,
-      ...(offered || requiredProfile.authRequirement === null
-        ? {
-            authModeIncompatible: true,
-            userMessage: `This model route requires ${accepted.map((mode) => account[mode]).join(" or ")}, but ${mismatch}. Choose a compatible model route or change the account for this run.`,
-          }
-        : {}),
+      ...(userMessage ? { authModeIncompatible: true, userMessage } : {}),
     };
   }
   if (
