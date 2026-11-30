@@ -603,6 +603,18 @@ async function deleteSqliteSessionEntryLifecycleLocked(
   }
 }
 
+/** Finish only committed deletion archive exports; this cannot remove a live entry. */
+export async function recoverSessionDeletionArchives(
+  target: { agentId: string; storePath: string; canonicalKey: string; storeKeys: string[] },
+  assertCurrent: () => void,
+): Promise<SessionLifecycleArchivedTranscript[]> {
+  return withPreparedSqliteScope({ ...target, sessionKey: "" }, (prepared) =>
+    publishSessionStateArchives(captureLifecycleDatabaseScope(prepared), [], assertCurrent, [
+      ...new Set([target.canonicalKey, ...target.storeKeys]),
+    ]),
+  );
+}
+
 export async function deleteSessionEntryLifecycle(
   params: DeleteSessionEntryLifecycleParams,
 ): Promise<DeleteSessionEntryLifecycleResult> {

@@ -16772,7 +16772,7 @@ var External = [
       check_64(value.deleteTranscript)) &&
     (value.expectedSessionId === void 0 ||
       !("expectedSessionId" in value) ||
-      check_65(value.expectedSessionId)) &&
+      check_19(value.expectedSessionId)) &&
     (value.expectedLifecycleRevision === void 0 ||
       !("expectedLifecycleRevision" in value) ||
       check_65(value.expectedLifecycleRevision)) &&

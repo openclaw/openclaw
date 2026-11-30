@@ -36,6 +36,7 @@ type SessionsLifecycleStatus =
   | "archived"
   | "already_archived"
   | "deleted"
+  | "archive_recovered"
   | "would_archive"
   | "would_delete"
   | "not_found"
@@ -96,6 +97,7 @@ async function listRequestedSessions(
   rpcOptions: SessionsLifecycleRpcOptions,
 ) {
   const targets: Array<{ index: number; session: SessionsListRow }> = [];
+  const missing: number[] = [];
   const results = keys.map((key): SessionsLifecycleResult | undefined =>
     notFoundResult(key, agent),
   );
@@ -116,6 +118,8 @@ async function listRequestedSessions(
       if (response.session) {
         targets.push({ index, session: response.session });
         results[index] = undefined;
+      } else {
+        missing.push(index);
       }
     } catch (error) {
       rethrowExpectedCliError(error);
@@ -123,7 +127,7 @@ async function listRequestedSessions(
     }
   }
 
-  return { targets, results };
+  return { targets, missing, results };
 }
 
 function outputLifecycleResults(
@@ -158,6 +162,12 @@ function outputLifecycleResults(
           break;
         case "already_archived":
           runtime.log(`Session ${key} is already archived.`);
+          break;
+        case "archive_recovered":
+          runtime.log(`Recovered pending transcript archives for session ${key}.`);
+          for (const archived of result.archived ?? []) {
+            runtime.log(`Archived transcript: ${sanitizeTerminalText(archived)}`);
+          }
           break;
         case "deleted": {
           runtime.log(`Deleted session ${key}.`);
@@ -273,6 +283,34 @@ export async function sessionsLifecycleCommand(
     if (!confirmed) {
       runtime.log("Cancelled.");
       return;
+    }
+  }
+
+  if (operation === "delete" && !opts.dryRun && (opts.yes || (!opts.json && process.stdin.isTTY))) {
+    // Ordinary deletions can drain the store's pending exports. Resolve explicit retries first.
+    for (const index of requested.missing) {
+      const key = keys[index]!;
+      try {
+        const response = (await callGatewayFromCliWithTransport(
+          "sessions.delete",
+          rpcOptions,
+          { key, ...(agent ? { agentId: agent } : {}), expectedSessionId: null },
+          { defaultTimeoutMs: SESSION_ARCHIVE_REQUEST_TIMEOUT_MS },
+        )) as SessionsDeleteResult;
+        if (!response?.ok || response.deleted) {
+          throw new Error("Gateway did not confirm an archive-only recovery.");
+        }
+        if (response.archived?.length) {
+          results[index] = {
+            key: response.key ?? key,
+            ok: true,
+            status: "archive_recovered",
+            archived: response.archived,
+          };
+        }
+      } catch (error) {
+        results[index] = { key, ok: false, status: "failed", error: formatErrorMessage(error) };
+      }
     }
   }
 
