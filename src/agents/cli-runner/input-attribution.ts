@@ -7,11 +7,11 @@ const mixedInputs = new WeakSet<OperationalRunInstanceRef>();
 
 /** Record only native submission, never queue preparation or a later transcript ACK. */
 export function recordCliSubmittedInput(
-  run: OperationalRunInstanceRef | undefined,
+  run: OperationalRunInstanceRef,
   opener: string | undefined,
   input: ReturnType<typeof getUserTurnTranscriptAdmissionOwner>,
 ): void {
-  if (!run || mixedInputs.has(run)) {
+  if (mixedInputs.has(run)) {
     return;
   }
   if (

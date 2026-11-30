@@ -21,6 +21,7 @@ import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import type { RunExit, TerminationReason } from "../../process/supervisor/types.js";
 import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyBackendTurnStatus } from "../../sessions/session-controller.turn-status.types.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { assertionSucceeds } from "../../shared/assertion.js";
 import { recordAdjustedParamsForToolCall } from "../agent-tools.before-tool-call.js";
 import { runBeforeToolCallHookForRun } from "../agent-tools.before-tool-call.policy.js";
@@ -42,6 +43,7 @@ import { createCliPluginWatchdog } from "./execute-plugin-watchdog.js";
 import { createSteeredCliMessageInjection } from "./execute-plugin.steered-transcript.js";
 import { attachCliReplyBackend } from "./execution-target.js";
 import { createCliFailoverError as failover } from "./exit-error.js";
+import { recordCliSubmittedInput } from "./input-attribution.js";
 import * as noOutputPolicy from "./no-output-timeout-policy.js";
 import { isCliNativeToolCallable, normalizeCliToolName } from "./tool-policy.js";
 import type { PreparedCliRunContext } from "./types.js";
@@ -400,7 +402,16 @@ export async function executePluginOwnedProcess(params: {
         getInjection: () => messageInjection,
         signal,
         context: params.context,
-        onInputSubmitted: params.mcpCapture?.onInputSubmitted,
+        onInputSubmitted: (recorder) => {
+          if (run.senderIsOwner) {
+            recordCliSubmittedInput(
+              run.admittedRunContext.operationalRunInstance,
+              run.replyOperation?.requesterPrincipalKey,
+              recorder && getUserTurnTranscriptAdmissionOwner(recorder),
+            );
+          }
+          params.mcpCapture?.onInputSubmitted?.();
+        },
       }),
     },
   );

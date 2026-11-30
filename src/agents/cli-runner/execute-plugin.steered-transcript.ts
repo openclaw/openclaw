@@ -17,10 +17,9 @@ import type {
   ReplyBackendQueueMessageOptions,
   ReplyBackendQueueMessageResult,
 } from "../../sessions/session-controller.contracts.js";
-import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
+import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { loadCliPromptImages } from "./helpers.js";
-import { recordCliSubmittedInput } from "./input-attribution.js";
 import { cliBackendLog } from "./log.js";
 import { readCliPromptContext, toCliModelRequestPayload } from "./model-request-hook.js";
 import type { PreparedCliRunContext } from "./types.js";
@@ -31,21 +30,12 @@ export function createSteeredCliMessageInjection(params: {
   signal: AbortSignal;
   /** Owning run: its working directory, media roots, and before_model_request gate. */
   context: {
-    params: Pick<
-      PreparedCliRunContext["params"],
-      | "cwd"
-      | "workspaceDir"
-      | "config"
-      | "agentId"
-      | "admittedRunContext"
-      | "replyOperation"
-      | "senderIsOwner"
-    >;
+    params: Pick<PreparedCliRunContext["params"], "cwd" | "workspaceDir" | "config" | "agentId">;
     backendResolved: Pick<PreparedCliRunContext["backendResolved"], "id">;
     beforeModelRequest?: PreparedCliRunContext["beforeModelRequest"];
   };
-  /** Native owns the steered input; tool tracking starts a new input's reply state. */
-  onInputSubmitted?: () => void;
+  /** Native owns the input. Only an inbound user message or reply can carry author proof. */
+  onInputSubmitted?: (recorder: UserTurnTranscriptRecorder | undefined) => void;
 }): ReplyBackendMessageInjectionV2 {
   const gate = params.context.beforeModelRequest;
   const queueMessage = async (
@@ -111,17 +101,9 @@ export function createSteeredCliMessageInjection(params: {
               assertInjectionCurrent();
               submit();
               submitted = true;
-              const run = params.context.params;
-              if (run.senderIsOwner) {
-                recordCliSubmittedInput(
-                  run.admittedRunContext?.operationalRunInstance,
-                  run.replyOperation?.requesterPrincipalKey,
-                  recorder && (options?.isInboundUserMessage || options?.isInboundUserReply)
-                    ? getUserTurnTranscriptAdmissionOwner(recorder)
-                    : undefined,
-                );
-              }
-              params.onInputSubmitted?.();
+              params.onInputSubmitted?.(
+                options?.isInboundUserMessage || options?.isInboundUserReply ? recorder : undefined,
+              );
             });
           } catch (cause) {
             // Outer source cleanup can fail after native owns input, just like admission cleanup.
