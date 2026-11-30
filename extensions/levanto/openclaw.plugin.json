@@ -69,7 +69,7 @@
                     "probabilities": "categorical",
                     "abstention": true,
                     "minOptions": 2,
-                    "maxOptions": 120,
+                    "maxOptions": 256,
                     "maxImageOptions": 20
                   },
                   "score": {
