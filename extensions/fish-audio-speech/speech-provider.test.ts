@@ -74,7 +74,8 @@ it.each([
   async (method, model, expectedModel, target, outputFormat, sampleRate) => {
     if (!model) {
       expect(provider.defaultModel).toBe("s3-pro");
-      expect(provider.models).not.toContain("drama-3-preview");
+    } else {
+      expect(provider.models).toContain(model);
     }
     expect(provider.models).toContain(expectedModel);
     const audioBuffer = Buffer.from([1, 2, 3]);
