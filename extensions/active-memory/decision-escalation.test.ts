@@ -2,6 +2,7 @@ import type { DecisionOutcome } from "openclaw/plugin-sdk/decisions";
 import { describe, expect, it } from "vitest";
 import {
   ACTIVE_MEMORY_ESCALATION_RUBRIC_VERSION,
+  buildActiveMemoryEscalationDecisionBatch,
   mapActiveMemoryEscalationDecisionOutcome,
 } from "./decision-escalation.js";
 
@@ -21,6 +22,27 @@ function booleanOutcome(probabilityTrue: number): DecisionOutcome {
 }
 
 describe("active-memory decision escalation", () => {
+  it("asks one boolean deep-recall question over the bounded message and search query", () => {
+    expect(
+      buildActiveMemoryEscalationDecisionBatch({
+        message: "What did we decide last time?",
+        searchQuery: "earlier turn\nWhat did we decide last time?",
+      }),
+    ).toEqual({
+      state: {
+        latestUserMessage: "What did we decide last time?",
+        searchQuery: "earlier turn\nWhat did we decide last time?",
+      },
+      questions: {
+        deepRecall: {
+          type: "boolean",
+          instructions: expect.any(String),
+          criteria: { true: expect.any(String), false: expect.any(String) },
+        },
+      },
+    });
+  });
+
   it.each([
     [1, "recall"],
     [0.5, "recall"],
