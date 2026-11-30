@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 
 const port = Number(process.env.MOCK_PORT || 19_882);
 const requestLog = process.env.MOCK_REQUEST_LOG;
@@ -31,7 +32,9 @@ function completionChunk(id, delta, finishReason = null) {
 
 function writeEvents(response, events) {
   startEvents(response);
-  for (const event of events) response.write(`data: ${JSON.stringify(event)}\n\n`);
+  for (const event of events) {
+    response.write(`data: ${JSON.stringify(event)}\n\n`);
+  }
   response.end("data: [DONE]\n\n");
 }
 
@@ -79,7 +82,7 @@ async function writePreviewToolBoundary(response, body) {
   if (toolResults === 0) {
     writeChunk({ content: "PREVIEW_PREAMBLE_25592: I will inspect the workspace." });
     // Let the unphased preview become visible before the provider reveals a tool call.
-    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    await delay(1_500);
   }
   if (toolResults < 2) {
     writeChunk({
@@ -179,7 +182,7 @@ async function writeStreamingThrottle(response) {
   for (const event of messageStartEvents(item, ["QA streaming ", "preview in ", "progress"])) {
     response.write(`data: ${JSON.stringify(event)}\n\n`);
   }
-  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  await delay(1_500);
   for (const event of [
     ...messageDoneEvents(item),
     completedEvent("resp_streaming_throttle_107179", [item]),
@@ -258,9 +261,12 @@ function draftThenExecEvents() {
 }
 
 function countFunctionOutputs(value) {
-  if (Array.isArray(value))
+  if (Array.isArray(value)) {
     return value.reduce((total, item) => total + countFunctionOutputs(item), 0);
-  if (!value || typeof value !== "object") return 0;
+  }
+  if (!value || typeof value !== "object") {
+    return 0;
+  }
   return (
     (value.type === "function_call_output" ? 1 : 0) +
     Object.values(value).reduce((total, item) => total + countFunctionOutputs(item), 0)
@@ -286,8 +292,12 @@ const server = http.createServer((request, response) => {
       return;
     }
     let bodyText = "";
-    for await (const chunk of request) bodyText += chunk;
-    if (requestLog) fs.appendFileSync(requestLog, `${bodyText}\n`);
+    for await (const chunk of request) {
+      bodyText += chunk;
+    }
+    if (requestLog) {
+      fs.appendFileSync(requestLog, `${bodyText}\n`);
+    }
     const body = bodyText ? JSON.parse(bodyText) : {};
     if (
       (scenario === "preview-tool-boundaries" || scenario === "preview-tool-error") &&
@@ -347,7 +357,7 @@ const server = http.createServer((request, response) => {
     if (scenario === "yield-message-drop") {
       const inputText = JSON.stringify(body.input ?? []);
       if (inputText.includes("CHILD_DELAY_107788") && !hasTool(body, "sessions_yield")) {
-        await new Promise((resolve) => setTimeout(resolve, 20_000));
+        await delay(20_000);
         writeEvents(response, responseEvents("CHILD_COMPLETE_107788"));
         return;
       }
@@ -450,7 +460,7 @@ const server = http.createServer((request, response) => {
       return;
     }
     writeJson(response, 500, { error: { message: `unknown E2E_TRIAGE_SCENARIO: ${scenario}` } });
-  })().catch((error) => {
+  })().catch((/** @type {unknown} */ error) => {
     writeJson(response, 500, {
       error: { message: error instanceof Error ? error.message : String(error) },
     });
