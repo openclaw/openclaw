@@ -111,7 +111,19 @@ export async function commitConfirmedVisibleMessage(
   }
 
   params.assertCurrent?.();
-  if (route) {
+  const existing =
+    route && !resolved.bindOnlyIfMissing
+      ? undefined
+      : await readSessionEntryInWorker({
+          agentId,
+          sessionKey: destinationKey,
+          storePath,
+          readConsistency: "latest",
+        });
+  if (!existing) {
+    if (!route) {
+      return { ok: false, reason: "destination conversation is unavailable" };
+    }
     await bindOutboundSessionEntry({
       cfg: params.config,
       channel: params.channel,
@@ -120,15 +132,6 @@ export async function commitConfirmedVisibleMessage(
       sourceSessionKey: producerKey,
       workerGuard: { assertMutationAllowed: () => params.assertCurrent?.() },
     });
-  }
-  const entry = await readSessionEntryInWorker({
-    agentId,
-    sessionKey: destinationKey,
-    storePath,
-    readConsistency: "latest",
-  });
-  if (!entry) {
-    return { ok: false, reason: "destination conversation is unavailable" };
   }
   // Loaded at use: only a confirmed external send needs this commit graph (gateway media
   // helpers), and a one-shot turn would otherwise load it on its startup path.
@@ -160,7 +163,11 @@ async function resolveConfirmedDestination(input: {
   agentId: string;
   storePath: string;
 }): Promise<
-  | { destination: ConfirmedDestination; route: OutboundSessionRoute | null | undefined }
+  | {
+      destination: ConfirmedDestination;
+      route: OutboundSessionRoute | null | undefined;
+      bindOnlyIfMissing?: true;
+    }
   | { skip: string }
 > {
   const { params, agentId, storePath } = input;
@@ -185,7 +192,10 @@ async function resolveConfirmedDestination(input: {
     return { skip: "Conversation context skipped: multiple current destinations match." };
   }
   const local = selection.conversation;
-  if (local?.sessionKey) {
+  // Home retains each DM participant, including addresses recorded only as reply hints.
+  // An ingress observation belongs to that participant, not just to Home's latest DM.
+  const unobservedParticipant = local?.role === "participant" && !local.routeContextObserved;
+  if (local?.sessionKey && !unobservedParticipant) {
     return {
       destination: { sessionKey: local.sessionKey, peer: { kind: local.kind, id: local.peerId } },
       route: params.route,
@@ -204,6 +214,15 @@ async function resolveConfirmedDestination(input: {
           threadId: params.threadId,
           assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
         });
+  if (unobservedParticipant) {
+    if (route?.recipientSessionExact !== true) {
+      return {
+        skip: "Conversation context skipped: the shared DM participant has no confirmed route.",
+      };
+    }
+    // The route identifies the transcript. Don't replace its inbound address (or Home's latest DM).
+    return { destination: route, route, bindOnlyIfMissing: true };
+  }
   return route
     ? { destination: route, route }
     : {

@@ -114,8 +114,11 @@ Destination lookup uses the carried route, then a caller-pinned session whose
 delivery address matches, then an exact current local binding, and finally the
 plugin resolver. The producer's delivery hint does not select the destination.
 The local query includes account, address, and thread before detecting ambiguous
-owners. Conversation-reference lookups and deduplicated listings cannot answer
-that question. It uses existing tables and indexes.
+owners. A shared DM participant is a history owner only if an inbound message
+was observed for that address or the channel confirms the exact destination
+session. A saved reply address alone is not enough: a group topic can appear
+in Home’s delivery hints without ever belonging to Home. Conversation-reference
+lookups and deduplicated listings cannot answer that question.
 
 ## Considered options
 

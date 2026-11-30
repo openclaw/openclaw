@@ -3,7 +3,10 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
+  commitReplySessionInitialization,
+  loadReplySessionInitializationSnapshot,
   loadSessionEntryReadOnly,
   loadTranscriptEvents,
   replaceSessionEntry,
@@ -22,6 +25,7 @@ import {
 } from "../plugins/runtime.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
@@ -323,6 +327,123 @@ describe("confirmed visible message ownership", () => {
           .map(readTranscriptEventMessage)
           .filter(Boolean),
       ).toHaveLength(1);
+    });
+  });
+
+  function sharedDmEntry(to: string) {
+    return {
+      sessionId: "home",
+      updatedAt: 1,
+      chatType: "direct" as const,
+      delivery: normalizeSessionDeliveryState({ context: { channel: "telegram", to } }),
+    };
+  }
+
+  it("keeps a Telegram topic send out of a shared DM with an unobserved participant", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { params, storePath } = setup();
+      const home = { sessionKey: "agent:main:main", storePath };
+      const topics = [
+        ["telegram:-100123:topic:1", "agent:main:telegram:group:-100123:topic:1"],
+        ["telegram:12345:topic:7", "agent:main:main:thread:12345:7"],
+      ] as const;
+      const legacyDm = "telegram:54321";
+      const alias = "telegram:@unresolved";
+      const latest = "telegram:67890";
+      for (const address of [...topics.map(([to]) => to), legacyDm, alias, latest]) {
+        await replaceSessionEntry(home, sharedDmEntry(address));
+      }
+      // General already uses the chat address plus a separate thread. The DM topic is new.
+      const general = { sessionKey: topics[0][1], storePath };
+      const delivery = normalizeSessionDeliveryState({
+        context: { channel: "telegram", to: "telegram:-100123", threadId: 1 },
+      });
+      await replaceSessionEntry(general, {
+        sessionId: "general",
+        updatedAt: 1,
+        chatType: "group",
+        delivery,
+      });
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      const registry = captureActivePluginRegistrySnapshot();
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+      );
+      const contents = async (sessionKey: string) => {
+        const entry = loadSessionEntryReadOnly({ sessionKey, storePath });
+        return entry
+          ? (await loadTranscriptEvents({ sessionKey, sessionId: entry.sessionId, storePath }))
+              .map(readTranscriptEventMessage)
+              .filter(Boolean)
+              .map((message) => message?.content)
+          : [];
+      };
+      try {
+        const send = { ...params, route: undefined, threadId: undefined };
+        for (const [to, sessionKey] of topics) {
+          await commitConfirmedVisibleMessage({ ...send, to, deliveryId: to });
+          expect(await contents(sessionKey)).toEqual([
+            [{ type: "text", text: params.payload.text }],
+          ]);
+        }
+        expect(loadSessionEntryReadOnly(general)?.delivery).toEqual(delivery);
+        // No exact route for an alias. An explicit null also rules out discovery for numeric IDs.
+        for (const target of [{ to: alias }, { to: legacyDm, route: null }]) {
+          expect(await commitConfirmedVisibleMessage({ ...send, ...target })).toMatchObject({
+            skipped: true,
+          });
+        }
+        // Legacy DM, no ingress observation: the numeric route confirms Home without rebinding it.
+        await commitConfirmedVisibleMessage({
+          ...send,
+          to: legacyDm,
+          payload: { text: "DM only" },
+        });
+        expect(await contents(home.sessionKey)).toEqual([[{ type: "text", text: "DM only" }]]);
+        expect(loadSessionEntryReadOnly(home)?.delivery).toEqual(sharedDmEntry(latest).delivery);
+      } finally {
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    });
+  });
+
+  it("records a route-less send to an older DM participant observed at ingress", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { params, storePath } = setup();
+      const home = { agentId: "main", sessionKey: "agent:main:main", storePath };
+      const to = "telegram:12345";
+      const snapshot = await loadReplySessionInitializationSnapshot(home);
+      expect(
+        await commitReplySessionInitialization({
+          ...home,
+          activeSessionKey: home.sessionKey,
+          expectedRevision: snapshot.revision,
+          sessionEntry: sharedDmEntry(to),
+          routeContext: { peerId: "12345" },
+        }),
+      ).toMatchObject({ ok: true });
+      await replaceSessionEntry(home, sharedDmEntry("telegram:67890"));
+      // Ingress still owns this participant. Today's per-peer default would choose another key.
+      for (const carriedRoute of [undefined, null]) {
+        const result = await commitConfirmedVisibleMessage({
+          ...params,
+          config: { session: { store: storePath, dmScope: "per-channel-peer" } },
+          to,
+          route: carriedRoute,
+          threadId: undefined,
+        });
+        expect(result.ok && !result.skipped).toBe(true);
+      }
+      expect(
+        (await loadTranscriptEvents({ ...home, sessionId: "home" }))
+          .map(readTranscriptEventMessage)
+          .filter(Boolean),
+      ).toEqual([
+        expect.objectContaining({ content: [{ type: "text", text: params.payload.text }] }),
+      ]);
     });
   });
 
