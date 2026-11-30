@@ -20,10 +20,9 @@ import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
 import { buildSandboxContainerEngineArgv } from "./container-engine.js";
 import { containerHasTerminated, dockerSandboxIsStopped } from "./container-inspect.js";
 import {
-  beginSandboxContainerExec,
+  admitSandboxContainerExec,
   captureSandboxContainerTermination,
   removeSandboxContainerRuntime,
-  waitForSandboxContainerLifecycle,
 } from "./container-lifecycle.js";
 import {
   bindDockerPersistentTarget,
@@ -195,7 +194,7 @@ async function createContainerSandboxBackend(
           browser: boundEngine.id === "docker",
           readOnlyResourceMounts: true,
         },
-        async buildExecSpec({ command, workdir, env: requestedEnv, usePty, stdin }) {
+        async buildExecSpec({ command, workdir, env: requestedEnv, usePty, stdin, signal }) {
           if (boundEngine.id === "docker") {
             await validateSandboxContainerEngineTarget(boundEngine, engineTarget);
           }
@@ -221,8 +220,18 @@ async function createContainerSandboxBackend(
             containerEnv.OPENCLAW_PREPEND_PATH = prependPath;
           }
           const envFile = await createContainerEnvFile(containerEnv);
-          await waitForSandboxContainerLifecycle(containerName);
-          const endExecActivity = beginSandboxContainerExec(containerId);
+          let endExecActivity: () => void;
+          try {
+            endExecActivity = await admitSandboxContainerExec({
+              engine: boundEngine,
+              name: containerName,
+              containerId,
+              signal,
+            });
+          } catch (error) {
+            await envFile.cleanup();
+            throw error;
+          }
           try {
             await stateGuard?.prepareHost?.();
             assertCurrent();

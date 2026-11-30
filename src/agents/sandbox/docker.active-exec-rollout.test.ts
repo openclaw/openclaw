@@ -96,7 +96,9 @@ describe("sandbox rollout while an exec is running", () => {
           admitted = true;
           return spec;
         });
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await new Promise((resolve) => {
+        setTimeout(resolve, 200);
+      });
       admittedDuringRemoval = admitted;
     };
     await createSandboxBackend(params);
@@ -143,5 +145,152 @@ describe("sandbox rollout while an exec is running", () => {
     await createSandboxBackend(params);
     expect(rmCalls()).toHaveLength(1);
     expect(rmCalls()[0]?.args).toContain("d".repeat(64));
+  });
+
+  it("refuses an exec admitted behind a rollout that replaced its container", async () => {
+    const workspaceDir = fs.realpathSync(tempDirs.make("openclaw-active-exec-generation-"));
+    const cfg = createSandboxConfig([], []);
+    const params = {
+      scopeKey: "shared",
+      sessionKey: "shared",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      cfg,
+    };
+    const target = await import("./docker-persistent-target.js");
+    using capture = vi.spyOn(target, "captureDockerPersistentTarget");
+    capture.mockResolvedValue(undefined);
+    const { createSandboxBackend } = await import("./backend.js");
+
+    spawnState.inspectRunning = false;
+    spawnState.containerExists = false;
+    registryMocks.readRegistryEntry.mockResolvedValue(null);
+    const first = await createSandboxBackend(params);
+    const published = registryMocks.updateRegistry.mock.calls[0]?.[0];
+    expect(published).toBeDefined();
+
+    registryMocks.readRegistryEntry.mockResolvedValue({ ...published, lastUsedAtMs: 0 });
+    spawnState.inspectRunning = true;
+    spawnState.mounts = JSON.stringify([
+      { Type: "bind", Source: workspaceDir, Destination: "/workspace", RW: true },
+    ]);
+    cfg.docker.image = "fixture:rollout";
+    // Exec admission queues behind the rollout, which then replaces the container.
+    let pendingExec: Promise<unknown> | undefined;
+    spawnState.beforeRemove = async () => {
+      spawnState.beforeRemove = undefined;
+      pendingExec = first.buildExecSpec({ command: "sleep 600", env: {}, usePty: false });
+      spawnState.containerId = "d".repeat(64);
+    };
+    await createSandboxBackend(params);
+    // No spec is returned, so no caller can launch a command into the replaced generation.
+    await expect(pendingExec).rejects.toThrow(/replaced before exec admission/u);
+  });
+
+  it("rejects an exec admission whose signal aborts while a lifecycle holder is stuck", async () => {
+    const workspaceDir = fs.realpathSync(tempDirs.make("openclaw-active-exec-abort-"));
+    const cfg = createSandboxConfig([], []);
+    const params = {
+      scopeKey: "shared",
+      sessionKey: "shared",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      cfg,
+    };
+    const target = await import("./docker-persistent-target.js");
+    using capture = vi.spyOn(target, "captureDockerPersistentTarget");
+    capture.mockResolvedValue(undefined);
+    const { createSandboxBackend } = await import("./backend.js");
+
+    spawnState.inspectRunning = false;
+    spawnState.containerExists = false;
+    registryMocks.readRegistryEntry.mockResolvedValue(null);
+    const first = await createSandboxBackend(params);
+    const published = registryMocks.updateRegistry.mock.calls[0]?.[0];
+    expect(published).toBeDefined();
+
+    registryMocks.readRegistryEntry.mockResolvedValue({ ...published, lastUsedAtMs: 0 });
+    spawnState.inspectRunning = true;
+    spawnState.mounts = JSON.stringify([
+      { Type: "bind", Source: workspaceDir, Destination: "/workspace", RW: true },
+    ]);
+    cfg.docker.image = "fixture:rollout";
+    // The rollout's removal holds the lifecycle lock until the test releases it.
+    let releaseHolder!: () => void;
+    const holderGate = new Promise<void>((resolve) => {
+      releaseHolder = resolve;
+    });
+    let removalStarted!: () => void;
+    const removalEntered = new Promise<void>((resolve) => {
+      removalStarted = resolve;
+    });
+    spawnState.beforeRemove = async () => {
+      spawnState.beforeRemove = undefined;
+      removalStarted();
+      await holderGate;
+    };
+    const rollout = createSandboxBackend(params);
+    await removalEntered;
+
+    const controller = new AbortController();
+    const pendingExec = first.buildExecSpec({
+      command: "sleep 600",
+      env: {},
+      usePty: false,
+      signal: controller.signal,
+    });
+    controller.abort();
+    const outcome = await Promise.race([
+      pendingExec.then(
+        () => "admitted",
+        () => "rejected",
+      ),
+      new Promise<string>((resolve) => {
+        setTimeout(() => resolve("still waiting"), 500);
+      }),
+    ]);
+    releaseHolder();
+    await rollout;
+    await pendingExec.catch(() => undefined);
+    expect(outcome).toBe("rejected");
+  });
+
+  it("does not remove a container by name while its exec is live", async () => {
+    const workspaceDir = fs.realpathSync(tempDirs.make("openclaw-active-exec-name-"));
+    const cfg = createSandboxConfig([], []);
+    const params = {
+      scopeKey: "shared",
+      sessionKey: "shared",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      cfg,
+    };
+    const rmCalls = () => spawnState.calls.filter((call) => call.args[0] === "rm");
+    const target = await import("./docker-persistent-target.js");
+    using capture = vi.spyOn(target, "captureDockerPersistentTarget");
+    capture.mockResolvedValue(undefined);
+    const { createSandboxBackend } = await import("./backend.js");
+
+    spawnState.inspectRunning = false;
+    spawnState.containerExists = false;
+    registryMocks.readRegistryEntry.mockResolvedValue(null);
+    const first = await createSandboxBackend(params);
+    const published = registryMocks.updateRegistry.mock.calls[0]?.[0];
+    expect(published).toBeDefined();
+
+    registryMocks.readRegistryEntry.mockResolvedValue(published);
+    spawnState.inspectRunning = true;
+    spawnState.mounts = JSON.stringify([
+      { Type: "bind", Source: workspaceDir, Destination: "/workspace", RW: true },
+    ]);
+    await first.buildExecSpec({ command: "sleep 600", env: {}, usePty: false });
+
+    // A removal by name must not take the container out from under the live exec.
+    const { removeSandboxContainerRuntime } = await import("./container-lifecycle.js");
+    const { DOCKER_SANDBOX_ENGINE } = await import("./container-engine.js");
+    await expect(
+      removeSandboxContainerRuntime(DOCKER_SANDBOX_ENGINE, published.containerName),
+    ).rejects.toThrow(/still owns an active command/u);
+    expect(rmCalls()).toHaveLength(0);
   });
 });

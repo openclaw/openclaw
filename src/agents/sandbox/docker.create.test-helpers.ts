@@ -174,7 +174,7 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
     spawnState.inspectRunning = false;
     const label = args.find((arg) => arg.startsWith("openclaw.configHash="));
     spawnState.labelHash = label?.slice("openclaw.configHash=".length) ?? "";
-    return result(0, "c".repeat(64));
+    return result(0, spawnState.containerId);
   } else if (args[0] === "start") {
     spawnState.inspectRunning = true;
   } else if (args[0] !== "exec" && !(args[0] === "image" && args[1] === "inspect")) {

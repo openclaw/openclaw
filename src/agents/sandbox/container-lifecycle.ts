@@ -1,4 +1,5 @@
 /** Serialized container admission, access custody, and physical retirement. */
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import {
@@ -18,15 +19,44 @@ export function isSandboxContainerLifecycleBusy(name: string): boolean {
 }
 
 /**
- * Waits behind any rollout or removal queued for this name. Exec admission calls it
- * before registering, so a removal that has already been decided cannot kill the exec.
+ * Exec admission runs under the name's lifecycle lock: it re-reads the container identity there
+ * and registers the exec in the same step, so no removal can start between the check and the
+ * registration. An aborted caller rejects at once; an admission that settles later releases itself.
  */
-export async function waitForSandboxContainerLifecycle(name: string): Promise<void> {
-  await sandboxContainerLifecycleQueue.enqueue(name, async () => undefined);
+export async function admitSandboxContainerExec(params: {
+  engine: SandboxContainerEngine;
+  name: string;
+  containerId: string;
+  signal?: AbortSignal;
+}): Promise<() => void> {
+  const { engine, name, containerId, signal } = params;
+  signal?.throwIfAborted();
+  const admission = sandboxContainerLifecycleQueue.enqueue(name, async () => {
+    signal?.throwIfAborted();
+    const current = await execContainer(engine, ["inspect", "-f", "{{.Id}}", name], {
+      allowFailure: true,
+    });
+    if (current.code !== 0 || current.stdout.trim() !== containerId) {
+      throw new Error(
+        `Sandbox ${name} was replaced before exec admission; refusing to run in generation ${containerId}`,
+      );
+    }
+    signal?.throwIfAborted();
+    return beginSandboxContainerExec(containerId);
+  });
+  try {
+    return await racePromiseWithAbortSignal(admission, signal);
+  } catch (error) {
+    void admission.then(
+      (release) => release(),
+      () => undefined,
+    );
+    throw error;
+  }
 }
 
 /** Ordinary exec keeps its container live until the returned release runs. Keyed by immutable container id. */
-export function beginSandboxContainerExec(containerId: string): () => void {
+function beginSandboxContainerExec(containerId: string): () => void {
   activeExecs.set(containerId, (activeExecs.get(containerId) ?? 0) + 1);
   let released = false;
   return () => {
@@ -352,6 +382,15 @@ export async function removeSandboxContainerRuntime(
         releasePrivateContainer(key);
       }
       return;
+    }
+    if (!generation) {
+      // A name can be rebound; check the generation that holds it now, under the same lock exec admission takes.
+      const holder = await execContainer(engine, ["inspect", "-f", "{{.Id}}", name], {
+        allowFailure: true,
+      });
+      if (holder.code === 0 && hasActiveSandboxContainerExec(holder.stdout.trim())) {
+        throw new Error(`Sandbox runtime ${name} still owns an active command`);
+      }
     }
     const result = await execContainer(engine, ["rm", "-f", target], {
       allowFailure: true,
