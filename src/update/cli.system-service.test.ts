@@ -1,11 +1,24 @@
+import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Command } from "commander";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { captureCliUncaughtExceptionListener } from "../cli/failure-output.test-support.js";
+import * as oneShotExit from "../cli/one-shot-exit.js";
+import { registerUpdateCli } from "../cli/update-cli.js";
 import * as immutableUpdate from "../cli/update-cli/update-command-immutable.js";
 import { updateCommand } from "../cli/update-cli/update-command.js";
 import { SystemdServiceAccountRefusalError } from "../daemon/service-inspection-error.js";
 import * as installSource from "../infra/install-source-utils.js";
 import type * as registryTarget from "../infra/update-check-package-target.js";
+import { enableConsoleCapture } from "../logging/console.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
+import { loggingState } from "../logging/state.js";
+import {
+  captureConsoleSnapshot,
+  restoreConsoleSnapshot,
+} from "../logging/test-helpers/console-snapshot.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
@@ -216,9 +229,67 @@ it("refuses a root update before state work for an unrecognized other-account la
   mismatch.mismatch.programArguments = ["/bin/bash", "/opt/gateway/start.sh"];
   native.command.mockRejectedValue(mismatch);
   const before = await fs.readFile(path.join(native.root, "package.json"), "utf8");
-  await expect(updateCommand({ yes: true, tag: "2026.12.1-beta.2" })).rejects.toThrow(
-    `sudo systemctl stop ${mismatch.mismatch.unitName} && sudo npm i -g --allow-scripts=openclaw --prefix ${path.join(home.home, "prefix")} openclaw@2026.12.1-beta.2 --no-fund --no-audit --loglevel=error --min-release-age=0 && (sudo systemctl reset-failed ${mismatch.mismatch.unitName} || true) && sudo systemctl start ${mismatch.mismatch.unitName}`,
-  );
+  const snapshot = captureConsoleSnapshot();
+  const previousLogging = { ...loggingState };
+  const stderr: string[] = [];
+  vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    stderr.push(String(chunk));
+    return true;
+  });
+  const finalization = vi
+    .spyOn(oneShotExit, "runCliWithExitFinalization")
+    .mockResolvedValue(undefined);
+  vi.stubEnv("NODE_DISABLE_COMPILE_CACHE", "1");
+  vi.stubEnv("OPENCLAW_RELEASE_LAUNCHER_FORWARDED", "1");
+  const argv = process.argv;
+  process.argv = [
+    process.execPath,
+    fileURLToPath(new URL("../index.ts", import.meta.url)),
+    "update",
+    "--json",
+  ];
+  setLoggerOverride({ level: "info" });
+  loggingState.consolePatched = false;
+  enableConsoleCapture();
+  try {
+    const refusal = await updateCommand({ yes: true, tag: "2026.12.1-beta.2" }).catch(
+      (error: unknown) => error,
+    );
+    expect(refusal).toHaveProperty(
+      "message",
+      expect.stringContaining(
+        `sudo systemctl stop ${mismatch.mismatch.unitName} && sudo npm i -g --allow-scripts=openclaw --prefix ${path.join(home.home, "prefix")} openclaw@2026.12.1-beta.2 --no-fund --no-audit --loglevel=error --min-release-age=0 && (sudo systemctl reset-failed ${mismatch.mismatch.unitName} || true) && sudo systemctl start ${mismatch.mismatch.unitName}`,
+      ),
+    );
+    // Load the executable only after argv and its process-exit boundary are isolated.
+    await captureCliUncaughtExceptionListener(() => import("../index.js"));
+    expect(finalization).toHaveBeenCalledOnce();
+    await finalization.mock.calls[0]![0].onError(refusal);
+    await flushLogger();
+    expect(await fs.stat(callerState).catch(() => null)).toBeNull();
+    assert(refusal instanceof Error);
+    const message = refusal.message;
+    expect(stderr.join("")).toBe(`${message}\n`);
+    expect(process.exitCode).toBe(1);
+    expect(defaultRuntime.writeJson).toHaveBeenCalledWith({
+      ok: false,
+      error: { type: "cli_error", message },
+    });
+    process.argv = process.argv.filter((arg) => arg !== "--json");
+    const program = new Command();
+    registerUpdateCli(program);
+    await expect(
+      program.parseAsync(["node", "openclaw", "update", "--yes", "--tag", "2026.12.1-beta.2"]),
+    ).rejects.toMatchObject({ name: "ExpectedCliError", message });
+    await flushLogger();
+    expect(stderr.join("")).toBe(`${message}\n${message}\n`);
+    expect(await fs.stat(callerState).catch(() => null)).toBeNull();
+  } finally {
+    await flushLogger();
+    restoreConsoleSnapshot(snapshot);
+    Object.assign(loggingState, previousLogging);
+    process.argv = argv;
+  }
   expect(native.target).not.toHaveBeenCalled();
   expect(native.probe).not.toHaveBeenCalled();
   expect(native.install).not.toHaveBeenCalled();
