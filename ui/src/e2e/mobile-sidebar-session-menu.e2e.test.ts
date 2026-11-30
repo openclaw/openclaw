@@ -623,4 +623,85 @@ suite.define(() => {
       });
     },
   );
+
+  it.each([
+    [390, 844],
+    [1280, 900],
+  ])("keeps the scrolled group menu controls reachable at %i×%i", async (width, height) => {
+    const mobile = width === 390;
+    const key = "agent:main:group-menu-scroll";
+    const groups = Array.from(
+      { length: 32 },
+      (_, i) =>
+        "Review stream " +
+        String(i + 1).padStart(2, "0") +
+        " — release and integration verification",
+    );
+    await suite.withPage(pageOptions(width, height, mobile), async ({ page }) => {
+      await installMockGateway(page, {
+        sessionKey: key,
+        sessions: [sessionRow(key, "Release checklist", Date.now(), { category: groups[0] })],
+        sessionGroups: groups,
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      if (mobile) await openDrawer(page, true);
+      const row = page.locator('openclaw-app-sidebar [data-session-key="' + key + '"]');
+      if (mobile) await row.locator("[data-sidebar-session-menu]").tap();
+      else await row.click({ button: "right" });
+      const move = menuItem(page, "Move to group");
+      if (mobile) await move.tap();
+      else await move.hover();
+      const search = page.locator(".session-menu__group-search input:visible");
+      await search.waitFor();
+      const menu = search.locator('xpath=ancestor::*[@role="menu"][1]');
+      const end = menu.getByRole("menuitemradio", { name: groups.at(-1), exact: true });
+      const back = menuItem(menu, "Back");
+      await menu.hover();
+      await page.mouse.wheel(0, 3000);
+      await expect.poll(() => menu.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      const targets = mobile ? [back, search, end] : [search, end];
+      await end.scrollIntoViewIfNeeded();
+      if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+        const name = "group-menu-scroll-" + width;
+        await page.screenshot({
+          path: path.join(suite.artifactDir, name + ".png"),
+          animations: "disabled",
+        });
+        const facts = await Promise.all(
+          targets.map((target) =>
+            target.evaluate((el) => {
+              const bounds = el.getBoundingClientRect();
+              const winner = document.elementFromPoint(
+                bounds.x + bounds.width / 2,
+                bounds.y + bounds.height / 2,
+              );
+              return {
+                bounds: bounds.toJSON(),
+                hit: el.contains(winner),
+                winner: winner?.getAttribute("class"),
+              };
+            }),
+          ),
+        );
+        await writeFile(
+          path.join(suite.artifactDir, name + ".json"),
+          JSON.stringify(facts, null, 2),
+        );
+      }
+      for (const target of targets) {
+        const hittable = await target.evaluate((el) => {
+          const b = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+        });
+        expect(hittable, target.toString()).toBe(true);
+      }
+      if (mobile) {
+        await back.tap();
+        await move.waitFor();
+      } else {
+        await search.fill("Review stream 32");
+        await end.waitFor();
+      }
+    });
+  });
 });
