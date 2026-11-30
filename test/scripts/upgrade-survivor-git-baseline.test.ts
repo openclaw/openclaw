@@ -46,6 +46,9 @@ it.skipIf(process.platform === "win32").each(["commit", "tag"])(
       );
     }
     const [, baseline, remoteCandidate] = commits;
+    if (!baseline || !remoteCandidate) {
+      throw new Error("Git survivor fixture did not produce baseline and candidate commits");
+    }
     git(remote, "update-ref", "refs/heads/main", remoteCandidate);
     git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
     git(remote, "update-ref", "refs/tags/v2026.11.5", baseline);

@@ -2203,8 +2203,11 @@ function diagnosticSanitizer(redactSensitiveText, outcome) {
     if (typeof text !== "string" || Buffer.byteLength(text) > inputLimit) {
       throw new Error();
     }
+    // Keep every baseline preflight step available for the first-hop finding;
+    // the existing input and report limits still bound publication.
+    const logOutputLimit = label === "baseline-update.json" ? inputLimit : outputLimit;
     let redacted = redactSensitiveText(text, { mode: "tools" });
-    if (outcome === "failed" && Buffer.byteLength(JSON.stringify(redacted)) > outputLimit) {
+    if (outcome === "failed" && Buffer.byteLength(JSON.stringify(redacted)) > logOutputLimit) {
       const context = failedUpdateContext(text, label);
       if (context) {
         // Keep execution order explicit; this is a diagnostic prelude, not reordered steps.
@@ -2222,8 +2225,9 @@ function diagnosticSanitizer(redactSensitiveText, outcome) {
     let result = "";
     for (const line of lines) {
       const next = tail ? line + result : result + line;
-      if (Buffer.byteLength(JSON.stringify(next)) > outputLimit) {
-        omissions[label] = "redacted output truncated at a complete line (16 KiB)";
+      if (Buffer.byteLength(JSON.stringify(next)) > logOutputLimit) {
+        omissions[label] =
+          `redacted output truncated at a complete line (${logOutputLimit / 1024} KiB)`;
         break;
       }
       result = next;
