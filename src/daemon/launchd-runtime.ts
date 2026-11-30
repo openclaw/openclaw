@@ -80,24 +80,45 @@ function parseLoadedLaunchAgentEnvironment(block: string): Record<string, string
   return Object.fromEntries(environment);
 }
 
-function launchAgentEnvironmentMatches(
+function withLaunchAgentEnvironmentMetadata(
   environment: Record<string, string>,
   loaded: Readonly<Record<string, string>>,
   label: string,
-): boolean {
-  const loadedEnvironment = { ...loaded };
+): Record<string, string> {
+  const expected = { ...environment };
   // launchd-current-service recognizes this native label marker. It is not a user override.
-  if (
-    !Object.hasOwn(environment, "XPC_SERVICE_NAME") &&
-    loadedEnvironment.XPC_SERVICE_NAME === label
-  ) {
-    delete loadedEnvironment.XPC_SERVICE_NAME;
+  if (!Object.hasOwn(environment, "XPC_SERVICE_NAME") && loaded.XPC_SERVICE_NAME === label) {
+    expected.XPC_SERVICE_NAME = label;
   }
   // launchd adds logging metadata even when the plist declares no environment.
-  if (!Object.hasOwn(environment, "OSLogRateLimit")) {
-    delete loadedEnvironment.OSLogRateLimit;
+  if (!Object.hasOwn(environment, "OSLogRateLimit") && loaded.OSLogRateLimit !== undefined) {
+    expected.OSLogRateLimit = loaded.OSLogRateLimit;
   }
-  return isDeepStrictEqual(environment, loadedEnvironment);
+  return expected;
+}
+
+function launchAgentPrintMatchesEnvironment(
+  block: string,
+  environment: Record<string, string>,
+  label: string,
+): boolean {
+  const observed = parseLoadedLaunchAgentEnvironment(block);
+  const expected = withLaunchAgentEnvironmentMetadata(environment, observed, label);
+  const remaining = new Set(Object.keys(environment));
+  let offset = 0;
+  // launchctl prints values verbatim. Consume each staged entry whole so a line
+  // inside its value cannot introduce another variable at the comparison boundary.
+  for (const key of Object.keys(observed)) {
+    if (!Object.hasOwn(expected, key)) {
+      continue;
+    }
+    const entry = `\t\t${key} => ${expected[key]}\n`;
+    if (block.startsWith(entry, offset)) {
+      offset += entry.length;
+      remaining.delete(key);
+    }
+  }
+  return offset === block.length && remaining.size === 0;
 }
 
 /** kickstart retains the loaded arguments and inline environment. */
@@ -136,11 +157,7 @@ export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2
     return (
       job.environment !== undefined &&
       isStringRecord(environment) &&
-      !launchAgentEnvironmentMatches(
-        environment,
-        parseLoadedLaunchAgentEnvironment(job.environment),
-        label,
-      )
+      !launchAgentPrintMatchesEnvironment(job.environment, environment, label)
     );
   } catch {
     return false;
@@ -245,7 +262,10 @@ export async function readCorrespondingLaunchAgentCommand(
   if (
     !isDeepStrictEqual(args, observation.programArguments) ||
     (plist?.WorkingDirectory || undefined) !== observation.workingDirectory ||
-    !launchAgentEnvironmentMatches(environment, observation.environment, label)
+    !isDeepStrictEqual(
+      withLaunchAgentEnvironmentMetadata(environment, observation.environment, label),
+      observation.environment,
+    )
   ) {
     return null;
   }
