@@ -35,6 +35,18 @@ it.each([
   expect(markdownOwnershipWork.scannedCharacters - before).toBeLessThan(source.length * 16);
 });
 
+it("preserves canonical output for large marker-free inbound metadata streams", () => {
+  const source = "Ordinary reply text without private metadata.\n\n".repeat(128).slice(0, 8192);
+  const expected = sanitizeAssistantVisibleStreamText(source, "final_answer");
+  const stream = createAssistantVisibleStreamText("final_answer");
+  const result = streamChunks(source, 4, stream);
+
+  expect(result.text).toBe(expected);
+  expect(result.delivered).toBe(expected);
+  expect(stream.replace(source).text).toBe(expected);
+  expect(stream.text).toBe(expected);
+});
+
 // A bare mention is not a real tag and must not latch the delivery filter.
 it("keeps a bare relevant-memories mention off the whole-reply re-scan", () => {
   // regexWork counts characters fed to memories-relevant .test() calls; a bounded

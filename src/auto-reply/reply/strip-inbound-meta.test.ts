@@ -187,6 +187,35 @@ describe("stripInboundMetadata", () => {
     },
   );
 
+  it("primes metadata detection from a replaced cumulative snapshot", () => {
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+    const replacement = "Context:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
+
+    projection.append("Visible.");
+    const result = projection.append("x\n", replacement);
+
+    expect(result.text).toBe(stripInboundMetadata(replacement));
+  });
+
+  it("releases a provisional bare context match when it becomes inline prose", () => {
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    projection.append("Context:");
+    const result = projection.append("x\n");
+
+    expect(result.text).toBe(stripInboundMetadata("Context:x\n"));
+  });
+
   it("restores an active-memory block when a later character invalidates an EOF closer", () => {
     const source = "Context:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
     const projection = createTextProjection([
