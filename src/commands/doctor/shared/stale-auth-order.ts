@@ -7,10 +7,7 @@ import {
   resolveAuthProfileEligibility,
   resolveAuthProfileOrder,
 } from "../../../agents/auth-profiles/order.js";
-import {
-  prepareSharedAuthStoreOwnershipForNative as resolveSharedAuthStoreOwnership,
-  resolveNativeSharedAuthStorePath as resolveSharedAuthStorePath,
-} from "../../../agents/auth-profiles/path-resolve.native.js";
+import { prepareSharedAuthStoreOwnershipForNative } from "../../../agents/auth-profiles/path-resolve.native.js";
 import { mergeAuthProfileStores } from "../../../agents/auth-profiles/persisted.js";
 import { resolveSharedMainAuthAgentDir } from "../../../agents/auth-profiles/shared-main-dir.js";
 import {
@@ -22,10 +19,8 @@ import { resolveProviderIdForAuth } from "../../../agents/provider-auth-aliases.
 import { resolveStateDir } from "../../../config/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { normalizeAgentId } from "../../../routing/session-key.js";
-import {
-  inspectOpenClawAgentDatabaseOwner,
-  listOpenClawRegisteredAgentDatabases,
-} from "../../../state/openclaw-agent-db.js";
+import { inspectFreshAgentDatabaseOwner } from "../../../state/openclaw-agent-db-owner-read.js";
+import { listOpenClawRegisteredAgentDatabases } from "../../../state/openclaw-agent-db.js";
 import { isRecord, resolveUserPath } from "../../../utils.js";
 import {
   inspectAuthDatabaseFiles,
@@ -54,8 +49,8 @@ type LoadedAuthStores =
   | { status: "blocked"; warnings: string[] };
 
 const AUTH_PROFILE_MODES = new Set(["api_key", "aws-sdk", "oauth", "token"]);
-const INVALID_SQLITE_STORE_WARNING =
-  "- Skipped auth.order repair because a SQLite auth profile store is unreadable, unavailable, or contains invalid credentials; repair or re-import that agent's auth store, then rerun doctor.";
+const INVALID_STORE_WARNING =
+  "- Skipped auth.order repair because an auth profile store is unreadable, unavailable, belongs to another agent, or contains invalid credentials. Check the database connection and agent owner, repair or re-import invalid credentials, then rerun doctor.";
 
 function readValidConfiguredAuthOrder(cfg: OpenClawConfig): Record<string, string[]> | undefined {
   const order: unknown = cfg.auth?.order;
@@ -137,19 +132,18 @@ function listRetainedStateAgentDirs(env: NodeJS.ProcessEnv): string[] | null {
   return agentDirs;
 }
 
-function loadConfiguredAgentAuthStores(
+async function loadConfiguredAgentAuthStores(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
-): LoadedAuthStores | undefined {
+): Promise<LoadedAuthStores | undefined> {
   const order = readValidConfiguredAuthOrder(cfg);
   if (!order || !hasValidConfiguredAuthProfiles(cfg)) {
     return undefined;
   }
   // Every agent inherits the shared store at runtime, even when `agents.list`
   // names a different default agent.
-  const mainAgentDir = resolveSharedMainAuthAgentDir(env);
-  const sharedDatabasePath = path.resolve(resolveSharedAuthStorePath(env));
-  const sharedOwnership = resolveSharedAuthStoreOwnership(env);
+  const mainAgentDir = path.resolve(resolveSharedMainAuthAgentDir(env));
+  const sharedOwnership = prepareSharedAuthStoreOwnershipForNative(env);
   const activeAgentDirs = new Set<string>();
   const expectedAgentIdsByDir = new Map<string, Set<string>>();
   const addExpectedAgentDir = (agentDir: string, agentId: string) => {
@@ -174,145 +168,82 @@ function loadConfiguredAgentAuthStores(
   }
   const retainedAgentDirs = listRetainedStateAgentDirs(env);
   if (!retainedAgentDirs) {
-    return { status: "blocked", warnings: [INVALID_SQLITE_STORE_WARNING] };
+    return { status: "blocked", warnings: [INVALID_STORE_WARNING] };
   }
   const agentDirs = new Set([mainAgentDir, ...activeAgentDirs, ...retainedAgentDirs]);
 
-  const entries: Array<{
-    agentDir?: string;
-    databasePath: string;
-    store: AuthProfileStore | null;
-    isShared: boolean;
-  }> = [];
-  const sharedLegacyAvailability = inspectUnmigratedAuthStoreSources(mainAgentDir);
-  if (sharedLegacyAvailability === "unreadable") {
-    return { status: "blocked", warnings: [INVALID_SQLITE_STORE_WARNING] };
-  }
-  if (sharedLegacyAvailability === "present") {
+  const registeredOwnersByDir = new Map<string, Set<string>>();
+  try {
+    const basename = path.basename(resolveAuthProfileDatabasePath(mainAgentDir));
+    for (const entry of listOpenClawRegisteredAgentDatabases({ env })) {
+      if (!entry.path.trim() || !path.isAbsolute(entry.path)) {
+        return undefined;
+      }
+      if (path.basename(entry.path) !== basename) {
+        continue;
+      }
+      const agentDir = path.dirname(path.resolve(entry.path));
+      const owners = registeredOwnersByDir.get(agentDir) ?? new Set<string>();
+      owners.add(entry.agentId);
+      registeredOwnersByDir.set(agentDir, owners);
+    }
+  } catch {
+    // Explicit routing is safer than a repair based on an incomplete inventory.
     return undefined;
-  }
-  const sharedLoaded = loadCompletePersistedStore(undefined, env);
-  if (sharedLoaded.status === "invalid") {
-    return { status: "blocked", warnings: [INVALID_SQLITE_STORE_WARNING] };
-  }
-  if (sharedOwnership.location === "legacy-main") {
-    const availability = inspectAuthDatabaseFiles(mainAgentDir);
-    const expectedAgentIds = expectedAgentIdsByDir.get(mainAgentDir);
-    const owner =
-      availability === "present"
-        ? inspectOpenClawAgentDatabaseOwner(sharedDatabasePath, { revalidateSchema: true })
-        : undefined;
-    if (
-      availability === "unreadable" ||
-      owner?.status === "unreadable" ||
-      (expectedAgentIds && owner?.status === "owned" && !expectedAgentIds.has(owner.agentId)) ||
-      (owner?.status === "unowned" && sharedLoaded.hasAuthTables)
-    ) {
-      return { status: "blocked", warnings: [INVALID_SQLITE_STORE_WARNING] };
-    }
-  }
-  entries.push({
-    databasePath: sharedDatabasePath,
-    store: sharedLoaded.store,
-    isShared: true,
-  });
-  for (const agentDir of agentDirs) {
-    const expectedAgentIds = expectedAgentIdsByDir.get(agentDir);
-    if (expectedAgentIds && expectedAgentIds.size !== 1) {
-      return { status: "blocked", warnings: [INVALID_SQLITE_STORE_WARNING] };
-    }
-    const legacyAvailability = inspectUnmigratedAuthStoreSources(agentDir);
-    if (legacyAvailability === "unreadable") {
-      return { status: "blocked", warnings: [INVALID_SQLITE_STORE_WARNING] };
-    }
-    if (legacyAvailability === "present") {
-      return undefined;
-    }
-    const databasePath = path.resolve(resolveAuthProfileDatabasePath(agentDir));
-    if (databasePath === sharedDatabasePath) {
-      continue;
-    }
-    const availability = inspectAuthDatabaseFiles(agentDir);
-    if (availability === "unreadable") {
-      return { status: "blocked", warnings: [INVALID_SQLITE_STORE_WARNING] };
-    }
-    const owner =
-      availability === "present"
-        ? inspectOpenClawAgentDatabaseOwner(databasePath, { revalidateSchema: true })
-        : undefined;
-    if (
-      owner?.status === "unreadable" ||
-      (expectedAgentIds && owner?.status === "owned" && !expectedAgentIds.has(owner.agentId))
-    ) {
-      return { status: "blocked", warnings: [INVALID_SQLITE_STORE_WARNING] };
-    }
-    const loaded = loadCompletePersistedStore(agentDir);
-    if (loaded.status === "invalid" || (owner?.status === "unowned" && loaded.hasAuthTables)) {
-      return { status: "blocked", warnings: [INVALID_SQLITE_STORE_WARNING] };
-    }
-    entries.push({ agentDir, databasePath, store: loaded.store, isShared: false });
   }
 
-  let registeredDatabases: Array<{ agentId: string; path: string }>;
-  try {
-    const registryEntries = listOpenClawRegisteredAgentDatabases({ env });
-    if (registryEntries.some((entry) => !entry.path.trim() || !path.isAbsolute(entry.path))) {
-      return undefined;
-    }
-    const authDatabaseBasename = path.basename(resolveAuthProfileDatabasePath(mainAgentDir));
-    registeredDatabases = registryEntries.flatMap((entry) =>
-      path.basename(entry.path) === authDatabaseBasename
-        ? [{ agentId: entry.agentId, path: path.resolve(entry.path) }]
-        : [],
-    );
-  } catch {
-    // The registry participates in the profile-existence proof. Preserve
-    // explicit routing when it cannot be inspected safely.
-    return undefined;
-  }
-  const entriesByDatabasePath = new Map(entries.map((entry) => [entry.databasePath, entry]));
+  const entries: Array<{ agentDir?: string; store: AuthProfileStore | null; isShared: boolean }> =
+    [];
   const registeredEntries: Array<{ agentDir: string; store: AuthProfileStore | null }> = [];
-  const registeredOwnersByPath = new Map<string, Set<string>>();
-  for (const entry of registeredDatabases) {
-    const owners = registeredOwnersByPath.get(entry.path) ?? new Set<string>();
-    owners.add(entry.agentId);
-    registeredOwnersByPath.set(entry.path, owners);
+  if (sharedOwnership.location === "state-db") {
+    const loaded = loadCompletePersistedStore(undefined, env);
+    if (loaded.status === "invalid") {
+      return { status: "blocked", warnings: [INVALID_STORE_WARNING] };
+    }
+    entries.push({ store: loaded.store, isShared: true });
   }
-  for (const [databasePath, owners] of registeredOwnersByPath) {
-    const agentDir = path.dirname(databasePath);
-    if (path.resolve(resolveAuthProfileDatabasePath(agentDir)) !== databasePath) {
-      continue;
+  // A directory can be shared, configured, retained and registered. Compare
+  // every expectation with one fresh owner before using that store's rows.
+  for (const agentDir of new Set([...agentDirs, ...registeredOwnersByDir.keys()])) {
+    const expected = expectedAgentIdsByDir.get(agentDir);
+    const registered = registeredOwnersByDir.get(agentDir);
+    const legacy = inspectUnmigratedAuthStoreSources(agentDir);
+    if ((expected && expected.size !== 1) || legacy === "unreadable") {
+      return { status: "blocked", warnings: [INVALID_STORE_WARNING] };
     }
-    const legacyAvailability = inspectUnmigratedAuthStoreSources(agentDir);
-    if (legacyAvailability === "unreadable") {
-      return { status: "blocked", warnings: [INVALID_SQLITE_STORE_WARNING] };
-    }
-    if (legacyAvailability === "present") {
+    if (legacy === "present") {
       return undefined;
     }
     const availability = inspectAuthDatabaseFiles(agentDir);
-    if (availability === "missing") {
-      // Registry rows are durable history and agent deletion does not prune
-      // them, so a cleanly absent pathname is stale rather than a live store.
-      continue;
-    }
     if (availability === "unreadable") {
-      return { status: "blocked", warnings: [INVALID_SQLITE_STORE_WARNING] };
+      return { status: "blocked", warnings: [INVALID_STORE_WARNING] };
     }
-    const owner = inspectOpenClawAgentDatabaseOwner(databasePath, { revalidateSchema: true });
-    if (owner.status !== "owned" || !owners.has(owner.agentId)) {
-      return { status: "blocked", warnings: [INVALID_SQLITE_STORE_WARNING] };
-    }
-    const loaded = loadCompletePersistedStore(agentDir);
-    if (loaded.status === "invalid") {
-      return { status: "blocked", warnings: [INVALID_SQLITE_STORE_WARNING] };
-    }
-    const knownEntry = entriesByDatabasePath.get(databasePath);
-    if (knownEntry) {
-      knownEntry.store = loaded.store;
+    let store: AuthProfileStore | null = null;
+    if (availability === "present") {
+      const owner = await inspectFreshAgentDatabaseOwner(resolveAuthProfileDatabasePath(agentDir));
+      if (
+        owner.status === "unreadable" ||
+        (owner.status === "owned" && expected && !expected.has(owner.agentId)) ||
+        (registered && (owner.status !== "owned" || !registered.has(owner.agentId)))
+      ) {
+        return { status: "blocked", warnings: [INVALID_STORE_WARNING] };
+      }
+      const loaded = loadCompletePersistedStore(agentDir, env);
+      if (loaded.status === "invalid" || (owner.status === "unowned" && loaded.hasAuthTables)) {
+        return { status: "blocked", warnings: [INVALID_STORE_WARNING] };
+      }
+      store = loaded.store;
+    } else if (!agentDirs.has(agentDir)) {
+      // Agent deletion can leave a registry row for a cleanly absent path.
       continue;
     }
-    registeredEntries.push({ agentDir, store: loaded.store });
+    if (agentDir === mainAgentDir && sharedOwnership.location === "legacy-main") {
+      entries.push({ store, isShared: true });
+    } else if (agentDirs.has(agentDir)) {
+      entries.push({ agentDir, store, isShared: false });
+    } else {
+      registeredEntries.push({ agentDir, store });
+    }
   }
 
   const emptyStore: AuthProfileStore = { version: 1, profiles: {} };
@@ -551,14 +482,14 @@ function repairStaleConfiguredAuthOrders(
 }
 
 /** Load configured agent stores and repair their stale config auth orders. */
-export function maybeRepairStaleConfiguredAuthOrders(params: {
+export async function maybeRepairStaleConfiguredAuthOrders(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
-}): { config: OpenClawConfig; changes: string[]; warnings?: string[] } {
+}): Promise<{ config: OpenClawConfig; changes: string[]; warnings?: string[] }> {
   if (!hasNonemptyConfiguredAuthOrder(params.cfg)) {
     return { config: params.cfg, changes: [] };
   }
-  const initialLoaded = loadConfiguredAgentAuthStores(params.cfg, params.env ?? process.env);
+  const initialLoaded = await loadConfiguredAgentAuthStores(params.cfg, params.env ?? process.env);
   if (!initialLoaded) {
     return { config: params.cfg, changes: [] };
   }
@@ -584,15 +515,15 @@ export function maybeRepairStaleConfiguredAuthOrders(params: {
 }
 
 /** Build preview warnings for stale config auth orders. */
-export function collectStaleConfiguredAuthOrderWarnings(params: {
+export async function collectStaleConfiguredAuthOrderWarnings(params: {
   cfg: OpenClawConfig;
   doctorFixCommand: string;
   env?: NodeJS.ProcessEnv;
-}): string[] {
+}): Promise<string[]> {
   if (!hasNonemptyConfiguredAuthOrder(params.cfg)) {
     return [];
   }
-  const loaded = loadConfiguredAgentAuthStores(params.cfg, params.env ?? process.env);
+  const loaded = await loadConfiguredAgentAuthStores(params.cfg, params.env ?? process.env);
   if (!loaded) {
     return [];
   }
