@@ -350,12 +350,12 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
           },
         );
         if (!snapshot || !current(id, receipt)) {
-          return;
+          return undefined;
         }
         const row = snapshot.sessions.find((entry) => entry.key === sessionKey);
         const placement = result?.sessions?.find((entry) => entry.key === sessionKey);
         if (!row || !placement || !snapshot.columns.some((col) => col.id === placement.columnId)) {
-          return;
+          return undefined;
         }
         // Placement belongs to the chat key. Only a scoped read supplies membership and facts.
         const moved = {
