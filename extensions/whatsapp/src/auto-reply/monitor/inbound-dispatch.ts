@@ -18,8 +18,9 @@ import {
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-history";
+import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
 import type { FinalizedMsgContext, ReplyDispatchKind } from "openclaw/plugin-sdk/reply-runtime";
-import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveWhatsAppAdmissionChannelIngress } from "../../inbound/admission.js";
 import type { AdmittedWebInboundMessage } from "../../inbound/types.js";
 import {
@@ -28,12 +29,12 @@ import {
   normalizeWhatsAppPayloadTextPreservingIndentation,
 } from "../../outbound-media-contract.js";
 import { newConnectionId } from "../../reconnect.js";
-import type {
-  deliverWebReply,
-  WhatsAppReplyDeliveryResult,
-  WhatsAppReplyTransportContext,
+import {
+  createWhatsAppReplyTransportContext,
+  type deliverWebReply,
+  type WhatsAppReplyDeliveryResult,
+  type WhatsAppReplyTransportContext,
 } from "../deliver-reply.js";
-import { createWhatsAppReplyTransportContext } from "../deliver-reply.js";
 import { markWhatsAppVisibleDeliveryError } from "../util.js";
 import { resolveWebMonitorConfigSnapshot } from "./config.js";
 import { formatGroupMembers } from "./group-members.js";
@@ -44,6 +45,7 @@ import type {
   WhatsAppReplyPlan,
 } from "./inbound-dispatch.types.js";
 import type { updateLastRouteInBackground } from "./last-route.js";
+import { createWhatsAppReplyQuoting } from "./reply-quoting.js";
 import {
   getAgentScopedMediaLocalRoots,
   jidToE164,
@@ -130,15 +132,6 @@ function resolveWhatsAppDeliverablePayload(
     return { ...payload, text: undefined };
   }
   return payload;
-}
-
-function hasWhatsAppMediaUrlOverlap(left: Set<string>, right: Set<string>): boolean {
-  for (const url of left) {
-    if (right.has(url)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function shouldDeferWhatsAppMediaOnlyPayload(params: {
@@ -394,6 +387,7 @@ export function createWhatsAppReplyPlan(params: {
   >;
 }): WhatsAppReplyPlan {
   const conversationId = params.conversationId;
+  const quoting = createWhatsAppReplyQuoting(params.context, params.transport);
   const statusReactionController = params.statusReactionController ?? null;
   const textLimit = resolveTextChunkLimit(params.cfg, "whatsapp", params.route.accountId);
   const chunkMode = resolveChunkMode(params.cfg, "whatsapp", params.route.accountId);
@@ -558,14 +552,18 @@ export function createWhatsAppReplyPlan(params: {
       return finalization.promise;
     },
     flushNonDuplicateMedia: (mediaUrls: Set<string>) =>
-      flushWhere((pending) => !hasWhatsAppMediaUrlOverlap(pending.mediaUrls, mediaUrls)),
+      flushWhere((pending) => !Array.from(mediaUrls).some((url) => pending.mediaUrls.has(url))),
     supersedeMedia(mediaUrl: string): void {
       const retained: PendingWhatsAppMediaOnlyPayload[] = [];
       for (const pending of pendingMediaOnlyPayloads.splice(0)) {
         if (pending.mediaUrls.delete(mediaUrl)) {
           // The original finalization still owns every unmatched attachment, in order.
           const mediaUrls = [...pending.mediaUrls];
-          pending.payload = { ...pending.payload, mediaUrl: mediaUrls[0], mediaUrls };
+          pending.payload = copyReplyPayloadMetadata(pending.payload, {
+            ...pending.payload,
+            mediaUrl: mediaUrls[0],
+            mediaUrls,
+          });
         }
         if (pending.mediaUrls.size === 0) {
           pending.resolveFinalization({ visibleReplySent: false });
@@ -596,7 +594,7 @@ export function createWhatsAppReplyPlan(params: {
       const normalizedOutboundPayload = normalizeWhatsAppOutboundPayload(deliveryPayload, {
         normalizeText: normalizeWhatsAppPayloadTextPreservingIndentation,
       });
-      if (params.transport.suppressReplyQuotes) {
+      if (params.transport.replyToMode === "off") {
         normalizedOutboundPayload.replyToId = undefined;
         normalizedOutboundPayload.replyToTag = false;
         normalizedOutboundPayload.replyToCurrent = false;
@@ -622,22 +620,11 @@ export function createWhatsAppReplyPlan(params: {
       if (reply.hasMedia || !reply.text.trim()) {
         return false;
       }
-      const context = params.context;
-      const swipeReplyTarget =
-        info.kind === "final" &&
-        (normalizeOptionalString(context.ReplyToId) ||
-          normalizeOptionalString(context.ReplyToIdFull))
-          ? normalizeOptionalString(params.transport.correlationId)
-          : undefined;
-      const replyToId =
-        params.transport.suppressReplyQuotes || payload.replyToId === null
-          ? null
-          : (normalizeOptionalString(payload.replyToId) ?? swipeReplyTarget ?? null);
       return {
         prepareRuntimeHandoff: (cfg) =>
           resolveWebMonitorConfigSnapshot({ cfg, accountId: params.route.accountId }).cfg,
         to: conversationId,
-        replyToId,
+        replyToId: quoting.durableTarget(payload, info.kind),
         formatting: {
           textLimit,
           tableMode,
@@ -715,6 +702,7 @@ export function createWhatsAppReplyPlan(params: {
         ? !blockStreamingEnabled
         : undefined,
     ...(sourceReplyDeliveryMode ? { sourceReplyDeliveryMode } : {}),
+    queuedOriginReply: quoting.queuedOriginReply,
     onModelSelected: params.onModelSelected,
     ...(statusReactionController
       ? {

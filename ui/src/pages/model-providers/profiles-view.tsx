@@ -5,7 +5,6 @@ import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { moveArrayEntry } from "../../lib/array-order.ts";
-import { formatDurationHuman } from "../../lib/format-duration.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { isAccessTokenExpiry } from "../../lib/model-auth.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -20,6 +19,7 @@ import {
 } from "./account-usage.tsx";
 import { modelProviderErrorMessage } from "./config-mutation.ts";
 import type { ModelProviderCard, ModelProviderPendingLogout } from "./data.ts";
+import { profileMeta } from "./profile-meta.ts";
 import { ProfileNameEditor } from "./profile-name-editor.tsx";
 import { reorderByArrow, startProfileRowDrag } from "./profile-reorder.ts";
 import { needsOAuthSignIn, profileStatus, providerStatusCoversAccount } from "./view-status.tsx";
@@ -77,13 +77,6 @@ export type ProviderProfilesViewProps = {
   onSignInAgain?: () => void;
 };
 
-const PROFILE_SOURCE_LABELS = new Map([
-  ["config", "modelProviders.profiles.sourceConfig"],
-  ["external", "modelProviders.profiles.sourceExternal"],
-  ["inherited", "modelProviders.profiles.sourceInherited"],
-  ["saved", "modelProviders.profiles.sourceSaved"],
-]);
-
 export function apiKeySource(card: ModelProviderCard): string | undefined {
   if (card.apiKey?.source === "config") {
     return t("modelProviders.credentials.configKey");
@@ -94,40 +87,6 @@ export function apiKeySource(card: ModelProviderCard): string | undefined {
   return card.apiKey.envVar
     ? t("modelProviders.credentials.envKeyNamed", { name: card.apiKey.envVar })
     : t("modelProviders.credentials.envKey");
-}
-
-function profileMeta(profile: ProviderProfile): string {
-  const parts: string[] = [];
-  const sourceKey = PROFILE_SOURCE_LABELS.get(profile.source ?? "");
-  if (sourceKey && profile.source !== "saved") {
-    parts.push(t(sourceKey));
-  }
-  if (profile.email && profile.displayName && profile.email !== profile.displayName) {
-    parts.push(profile.email);
-  }
-  if (profile.nameManagedByConfig) {
-    parts.push(t("modelProviders.profiles.nameManagedByConfig"));
-  }
-  if (profile.expiry) {
-    parts.push(
-      t(
-        profile.type === "oauth"
-          ? profile.status === "expired"
-            ? "modelProviders.accessTokenExpired"
-            : "modelProviders.accessTokenExpiresIn"
-          : "modelProviders.expiresIn",
-        { time: profile.expiry.label },
-      ),
-    );
-  }
-  if (profile.lastUsedAt) {
-    parts.push(
-      t("modelProviders.profiles.lastUsed", {
-        time: formatDurationHuman(Date.now() - profile.lastUsedAt),
-      }),
-    );
-  }
-  return parts.join(" · ");
 }
 
 function profileInitials(identity: string): string {

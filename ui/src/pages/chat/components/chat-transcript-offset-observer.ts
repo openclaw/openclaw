@@ -383,7 +383,7 @@ export function observeTranscriptOffset(
         owner.endAnchor.clear();
       }
       // A synchronous or idle read can see reader movement before the scroll event.
-      owner.prependAnchor.moveWithReader(delta);
+      owner.prependAnchor.moveWithReader(delta, readerDelta !== 0 && owner.state.nativeInputActive);
     }
     publish({
       type: "offset",

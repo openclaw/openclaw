@@ -409,9 +409,13 @@ Quote `--prefix` and `--git-dir` values containing spaces or shell characters wh
   <Step title="Refresh loaded gateway service">
     If a gateway service is already loaded from that same prefix, the script runs
     `openclaw gateway install --force`, which activates the replacement service,
-    and then checks gateway health best-effort. If the service comes from another
-    prefix, or the installer cannot identify its installation, the CLI install
-    finishes without changing or restarting that service.
+    and then checks gateway health best-effort. After conversion to the resident
+    launcher, the installed CLI must identify the selected release and the
+    conversion must identify this prefix's private npm package as the previous
+    installation. The location of the launcher or a pinned Node does not prove
+    ownership. If a later update now names another resident release as its
+    previous installation, or an older CLI cannot identify the release, the
+    installer leaves the service alone.
   </Step>
   <Step title="Show PATH setup">
     If `<prefix>/bin` was not on `PATH` when the installer started, prints a
@@ -447,7 +451,7 @@ directory to `0700` if it is group- or world-writable. Service status checks do
 not change permissions. Foreign-owned directories and unsafe service directories
 still require operator repair before service installation.
 
-With `--node-only`, `install-cli.sh` stops after provisioning Node into `<prefix>/tools/node-v<version>` and updating the `<prefix>/tools/node` alias. It skips Git, OpenClaw installation, onboarding, and Gateway service work. This mode refuses musl Linux and FreeBSD. Update their system Node packages manually.
+With `--node-only`, `install-cli.sh` stops after provisioning Node into `<prefix>/tools/node-v<version>` and updating the `<prefix>/tools/node` alias. A repair extracts and checks the replacement before changing the active runtime. If extraction is interrupted, the installed CLI stays runnable; rerun the same command to finish repairing npm. This mode skips Git, OpenClaw installation, onboarding, and Gateway service work. It refuses musl Linux and FreeBSD. Update their system Node packages manually.
 
 With `--runtime-only`, the script installs Node and the CLI but skips Gateway
 service discovery, refresh, and onboarding, even if `--onboard` is also supplied.

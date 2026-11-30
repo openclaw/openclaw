@@ -1142,7 +1142,7 @@ function compactToolingTestSecondsLimit(
       : COMPACT_SERIAL_NODE_TEST_JOB_SECONDS;
 }
 
-function estimateParallelToolingSeconds(
+export function estimateParallelToolingSeconds(
   group: Pick<NodeTestShardGroup, "env">,
   files: readonly string[],
   runnerBackend: string | undefined,
