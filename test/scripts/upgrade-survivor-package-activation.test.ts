@@ -326,7 +326,9 @@ it.each([
   [
     "incomplete preparation",
     (value: RecoveryEvidence) => {
-      value.nextUpdate.run.steps[1].status = "in_progress";
+      value.nextUpdate.run.steps = value.nextUpdate.run.steps.map((step) =>
+        step.step === "prepare:install" ? { ...step, status: "in_progress" } : step,
+      );
     },
   ],
   [
