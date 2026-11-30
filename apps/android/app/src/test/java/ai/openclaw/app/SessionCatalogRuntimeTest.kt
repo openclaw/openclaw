@@ -270,7 +270,8 @@ class SessionCatalogRuntimeTest {
           assertEquals("work", runtime.sessionCatalogState.value.agentId)
           assertFalse(runtime.sessionCatalogState.value.loading)
         }
-        withTimeout(2_000) { delayedPagination.await() }
+        gateway.await { delayedPagination.isCompleted }
+        delayedPagination.await()
 
         val state = runtime.sessionCatalogState.value
         assertEquals("work", state.agentId)
