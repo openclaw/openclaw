@@ -49,6 +49,24 @@ final class SystemsNavigationUITests: XCTestCase {
         self.capture(app, named: "systems-selected")
     }
 
+    func testUnavailableWorkboardOpensConnectionInNativeSettings() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "iPhone sidebar navigation")
+        let app = self.launchApp(pinnedPages: "workboard")
+        defer { app.terminate() }
+
+        let workboard = app.buttons["RootTabs.Sidebar.Destination.workboard"]
+        XCTAssertTrue(workboard.waitForExistence(timeout: 5))
+        workboard.tap()
+        XCTAssertTrue(app.navigationBars["Workboard"].waitForExistence(timeout: 5))
+        let openSettings = app.buttons["DashboardPage.OpenSettings"]
+        XCTAssertTrue(openSettings.exists)
+        openSettings.tap()
+        XCTAssertTrue(app.buttons["Connection details"].waitForExistence(timeout: 5))
+        // Back from the connection detail must lead to the current Settings hub, not the old offline menu.
+        app.navigationBars.buttons["Settings"].tap()
+        XCTAssertTrue(app.buttons["SettingsHub.Storage"].waitForExistence(timeout: 5))
+    }
+
     func testSavedPinsRemainAuthoritativeAcrossUpgrade() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "iPhone sidebar evidence")
         let app = self.launchApp(pinnedPages: "usage,overview,docs,agents")

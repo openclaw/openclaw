@@ -23,11 +23,11 @@ struct SettingsHubTests {
             (true, true, false, true, false),
         ]
         for testCase in cases {
-            #expect(SettingsHubScreen.usesDashboard(
+            #expect((SettingsHubScreen.dashboardAccessProblem(
                 isOperatorConnected: testCase.connected,
                 hasOperatorAdminScope: testCase.admin,
                 isDemoMode: testCase.demo,
-                isScreenshotMode: testCase.screenshot) == testCase.dashboard)
+                isScreenshotMode: testCase.screenshot) == nil) == testCase.dashboard)
         }
     }
 
@@ -812,7 +812,7 @@ final class SettingsHubVisualProofTests: XCTestCase {
             let limitedScopes = await model.operatorSession.currentOperatorScopes(ifCurrentRoute: limitedOperatorRoute)
             XCTAssertEqual(limitedScopes, Set(["operator.read"]))
             XCTAssertFalse(model.hasOperatorAdminScope)
-            XCTAssertFalse(SettingsHubScreen.usesDashboard(
+            XCTAssertNotNil(SettingsHubScreen.dashboardAccessProblem(
                 isOperatorConnected: model.isOperatorGatewayConnected,
                 hasOperatorAdminScope: model.hasOperatorAdminScope,
                 isDemoMode: false,

@@ -345,11 +345,11 @@ struct SettingsHubScreen: View {
     private var advanced: some View {
         Group {
             let config = self.appModel.activeGatewayConnectConfig
-            if Self.usesDashboard(
+            if Self.dashboardAccessProblem(
                 isOperatorConnected: self.appModel.isOperatorGatewayConnected,
                 hasOperatorAdminScope: self.appModel.hasOperatorAdminScope,
                 isDemoMode: self.appModel.isAppleReviewDemoModeEnabled,
-                isScreenshotMode: ProcessInfo.processInfo.arguments.contains("--openclaw-screenshot-mode")),
+                isScreenshotMode: self.appModel.isScreenshotFixtureModeEnabled) == nil,
                 let url = AuthenticatedControlUI.pageURL(
                     config: config,
                     path: DashboardRouteMap.settingsPath,
@@ -384,13 +384,16 @@ struct SettingsHubScreen: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    static func usesDashboard(
+    static func dashboardAccessProblem(
         isOperatorConnected: Bool,
         hasOperatorAdminScope: Bool,
         isDemoMode: Bool,
-        isScreenshotMode: Bool) -> Bool
+        isScreenshotMode: Bool) -> String?
     {
-        isOperatorConnected && hasOperatorAdminScope && !isDemoMode && !isScreenshotMode
+        if isDemoMode || isScreenshotMode { return String(localized: "This preview doesn’t connect to the Dashboard.") }
+        if !isOperatorConnected { return String(localized: "Connect to a Gateway to view this page.") }
+        if !hasOperatorAdminScope { return String(localized: "This page requires Gateway admin access.") }
+        return nil
     }
 
     static func route(for panel: DeviceSettingsPanel) -> SettingsRoute? {

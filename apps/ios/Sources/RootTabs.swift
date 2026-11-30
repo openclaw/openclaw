@@ -401,6 +401,7 @@ struct RootTabs: View {
                 path: path,
                 title: self.selectedSidebarDestination.title,
                 headerSidebarAction: self.sidebarHeaderAction,
+                onOpenConnection: { self.selectSettingsRoute(.gateway) },
                 onApprovalNotificationsRoute: self.openNotificationSettings)
         case .usage:
             NativeUsageScreen(headerSidebarAction: self.sidebarHeaderAction)

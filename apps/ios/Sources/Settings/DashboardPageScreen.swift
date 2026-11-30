@@ -41,25 +41,35 @@ struct DashboardPageContent: View {
     let title: String
     var queryItems: [URLQueryItem] = []
     var headerSidebarAction: OpenClawSidebarHeaderAction?
+    var onOpenConnection: (() -> Void)?
     var onApprovalNotificationsRoute: ((String?) -> Void)?
 
     var body: some View {
-        self.root.navigationDestination(for: SettingsRoute.self) { route in
-            SettingsProTab(
-                directRoute: route,
-                registersNavigationDestinations: false,
-                onApprovalNotificationsRoute: self.onApprovalNotificationsRoute)
-        }
+        self.root
+            .navigationTitle(self.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if let headerSidebarAction {
+                    OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
+                }
+            }
+            .navigationDestination(for: SettingsRoute.self) { route in
+                SettingsProTab(
+                    directRoute: route,
+                    registersNavigationDestinations: false,
+                    onApprovalNotificationsRoute: self.onApprovalNotificationsRoute)
+            }
     }
 
     @ViewBuilder private var root: some View {
         let config = self.appModel.activeGatewayConnectConfig
-        if SettingsHubScreen.usesDashboard(
+        let accessProblem = SettingsHubScreen.dashboardAccessProblem(
             isOperatorConnected: self.appModel.isOperatorGatewayConnected,
             hasOperatorAdminScope: self.appModel.hasOperatorAdminScope,
             isDemoMode: self.appModel.isAppleReviewDemoModeEnabled,
-            isScreenshotMode: ProcessInfo.processInfo.arguments.contains("--openclaw-screenshot-mode")),
-            let url = AuthenticatedControlUI.pageURL(config: config, path: self.path, queryItems: self.queryItems)
+            isScreenshotMode: self.appModel.isScreenshotFixtureModeEnabled)
+        if accessProblem == nil,
+           let url = AuthenticatedControlUI.pageURL(config: config, path: self.path, queryItems: self.queryItems)
         {
             EmbeddedDashboardContent(
                 appModel: self.appModel,
@@ -74,18 +84,30 @@ struct DashboardPageContent: View {
                 },
                 embedCompatibility: self.embedCompatibility,
                 openGateway: { self.navigationPath.append(.gateway) })
-                .navigationTitle(self.title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    if let headerSidebarAction {
-                        OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
-                    }
-                }
         } else {
-            SettingsProTab(
-                registersNavigationDestinations: false,
-                headerSidebarAction: self.headerSidebarAction,
-                onApprovalNotificationsRoute: self.onApprovalNotificationsRoute)
+            ContentUnavailableView {
+                Label {
+                    Text("Dashboard unavailable").font(OpenClawType.title3SemiBold)
+                } icon: {
+                    Image(systemName: "rectangle.slash")
+                }
+            } description: {
+                Text(verbatim: accessProblem ?? String(localized: "This Gateway connection has no Dashboard address."))
+                    .font(OpenClawType.body)
+            } actions: {
+                Button {
+                    if let onOpenConnection {
+                        onOpenConnection()
+                    } else {
+                        self.navigationPath.append(.gateway)
+                    }
+                } label: {
+                    Text("Connection settings").font(OpenClawType.subheadSemiBold)
+                }
+                .buttonStyle(.bordered)
+                .tint(.primary)
+                .accessibilityIdentifier("DashboardPage.OpenSettings")
+            }
         }
     }
 }
