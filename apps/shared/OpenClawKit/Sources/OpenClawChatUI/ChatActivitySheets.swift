@@ -49,7 +49,7 @@ struct ChatActivitySheetView: View {
             set: { self.detent = $0 == .large ? .large : nil }))
         .presentationContentInteraction(self.isPullRequest ? .scrolls : .automatic)
         .presentationDragIndicator(.visible)
-        // Below full height iOS draws a sheet as glass, which lets the composer show through.
+        // Below full height iOS draws a sheet as glass, which lets the composer's red button tint it.
         .presentationBackground(Color(uiColor: .systemGroupedBackground))
     }
 
@@ -532,14 +532,12 @@ private struct ChatGoalButtonStyle: ViewModifier {
             if #available(iOS 26, *) {
                 if self.prominent {
                     content.buttonStyle(.glassProminent).tint(OpenClawChatTheme.accent)
-                        .foregroundStyle(OpenClawChatTheme.onAccent)
                 } else {
                     content.buttonStyle(.glass)
                 }
             } else {
                 if self.prominent {
                     content.buttonStyle(.borderedProminent).tint(OpenClawChatTheme.accent)
-                        .foregroundStyle(OpenClawChatTheme.onAccent)
                 } else {
                     content.buttonStyle(.bordered)
                 }

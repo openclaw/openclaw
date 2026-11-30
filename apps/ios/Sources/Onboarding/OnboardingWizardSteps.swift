@@ -430,9 +430,13 @@ struct OnboardingModeIcon: View {
             .frame(width: 34, height: 34)
             .background {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(self.selected
-                        ? AnyShapeStyle(OpenClawBrand.accentFill)
-                        : AnyShapeStyle(OpenClawBrand.activationNeutralGradient))
+                    .fill(self.selected ? OpenClawBrand.activationPrimaryGradient : OpenClawBrand
+                        .activationNeutralGradient)
+                    .shadow(
+                        color: self.selected ? OpenClawBrand.activationGlow.opacity(0.18) : .clear,
+                        radius: 5,
+                        x: 0,
+                        y: 2)
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)

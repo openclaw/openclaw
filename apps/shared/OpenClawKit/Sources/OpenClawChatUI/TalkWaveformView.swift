@@ -40,11 +40,6 @@ public struct TalkWaveformPalette: Equatable, Sendable {
         self.inactive = inactive
     }
 
-    #if os(iOS)
-    public static let standard = TalkWaveformPalette(
-        active: [.primary, .secondary],
-        inactive: [.secondary.opacity(0.45), .secondary.opacity(0.25)])
-    #else
     public static let standard = TalkWaveformPalette(
         active: [
             Color(red: 198 / 255.0, green: 62 / 255.0, blue: 56 / 255.0),
@@ -57,10 +52,8 @@ public struct TalkWaveformPalette: Equatable, Sendable {
             Color(white: 0.82),
         ])
 
-    #endif
-
     fileprivate func contourColors(for phase: TalkWaveformPhase) -> (primary: Color, secondary: Color) {
-        let primary = self.active.first ?? .primary
+        let primary = self.active.first ?? .red
         let secondary = self.active.dropFirst().first ?? primary
         switch phase {
         case .listening:

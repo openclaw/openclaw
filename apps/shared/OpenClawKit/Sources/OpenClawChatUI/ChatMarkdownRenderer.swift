@@ -368,7 +368,10 @@ struct ChatMarkdownRenderer: View {
     }
 
     private var linkColor: Color {
-        self.context == .user ? self.textColor : OpenClawChatTheme.accent
+        #if os(iOS)
+        if self.fileLinksEnabled { return OpenClawChatTheme.messageLink }
+        #endif
+        return self.context == .user ? self.textColor : OpenClawChatTheme.accent
     }
 }
 
@@ -876,17 +879,7 @@ struct ChatMarkdownProse {
             }
             rendered.append(AttributedString(parsed[range]))
         }
-        let decorated = ChatMarkdownInlineChips.decorate(rendered, isHeading: isHeading)
-        #if os(iOS)
-        // iOS links use the neutral ink, close to the prose color, so an underline marks them.
-        var underlined = decorated
-        for run in decorated.runs where run.link != nil && run[ChatInlineChipAttribute.self] == nil {
-            underlined[run.range].underlineStyle = .single
-        }
-        return underlined
-        #else
-        return decorated
-        #endif
+        return ChatMarkdownInlineChips.decorate(rendered, isHeading: isHeading)
     }
 
     private static func tailPieces(

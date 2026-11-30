@@ -218,7 +218,7 @@ struct ChatComposerAddSheet: View {
             get: { self.detent ?? .height(self.restingHeight) },
             set: { self.detent = $0 }))
         .presentationDragIndicator(.visible)
-        // Below full height iOS draws a sheet as glass, which lets the composer show through.
+        // Below full height iOS draws a sheet as glass, which lets the composer's red button tint it.
         .presentationBackground(Color(uiColor: .systemGroupedBackground))
         .task(id: self.viewModel.composerCapabilityOwnerID) {
             // After a failed load, opening the sheet is the "Try again".
@@ -802,7 +802,7 @@ private struct ChatComposerSkillSwitchesPage: View {
                             }
                         }
                     }
-                    .tint(Color(uiColor: .systemGray))
+                    .tint(OpenClawChatTheme.switchOn)
                     .disabled(
                         !catalog.toolOverrideMutationAvailable || self.viewModel.composerCapabilityMutationDisabled)
                     .accessibilityHint(self.viewModel.composerSkillStatusMessage(skill) ?? "")
@@ -890,7 +890,7 @@ private struct ChatComposerConnectorPage: View {
                     }) {
                         Text("On for this chat").font(OpenClawChatTypography.settingsBody)
                     }
-                    .tint(Color(uiColor: .systemGray))
+                    .tint(OpenClawChatTheme.switchOn)
                     .disabled(!canChange)
                     .accessibilityHint(self.viewModel.composerToolOverrideMutationDisabledReason ?? "")
                     .accessibilityIdentifier("chat-composer-connector-switch")
@@ -918,7 +918,7 @@ private struct ChatComposerConnectorPage: View {
                                     }
                                 }
                             }
-                            .tint(Color(uiColor: .systemGray))
+                            .tint(OpenClawChatTheme.switchOn)
                             .disabled(!canChange || !catalog.toolAccessAvailable || !isOn)
                             .accessibilityHint(
                                 !isOn ? Text("Turn on the connector to change its tools.")
@@ -1080,10 +1080,8 @@ private struct ChatComposerProminentToolbarButton: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             content.buttonStyle(.glassProminent).tint(OpenClawChatTheme.accent)
-                .foregroundStyle(OpenClawChatTheme.onAccent)
         } else {
             content.buttonStyle(.borderedProminent).tint(OpenClawChatTheme.accent)
-                .foregroundStyle(OpenClawChatTheme.onAccent)
         }
     }
 }

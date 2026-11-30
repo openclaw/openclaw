@@ -405,12 +405,7 @@ extension ChatMessageUsagePresentation.Pressure {
         switch self {
         case .normal: .primary
         case .warning: OpenClawChatTheme.warning
-        case .danger:
-            #if os(iOS)
-            OpenClawChatTheme.warning
-            #else
-            OpenClawChatTheme.danger
-            #endif
+        case .danger: OpenClawChatTheme.danger
         }
     }
 }

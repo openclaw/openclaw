@@ -840,7 +840,7 @@ extension SettingsProTab {
                 priority: self.appModel.pendingExecApprovalPromptResolving
                     ? .localized("Resolving")
                     : .localized("High"),
-                color: OpenClawBrand.warn),
+                color: OpenClawBrand.danger),
             SettingsApprovalItem(
                 id: "pending-context",
                 icon: "doc.text.fill",

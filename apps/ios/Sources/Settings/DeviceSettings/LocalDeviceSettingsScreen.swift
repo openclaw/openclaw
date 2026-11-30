@@ -259,7 +259,7 @@ struct LocalDeviceSettingsScreen: View {
         {
             Text(title).font(SettingsType.label)
         }
-        .tint(Color(uiColor: .systemGray))
+        .tint(OpenClawBrand.switchOn)
         .disabled(onlyOff && value != true)
         .accessibilityIdentifier("LocalDeviceSettings." + key.rawValue)
     }

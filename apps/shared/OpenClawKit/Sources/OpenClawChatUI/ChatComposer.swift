@@ -1243,9 +1243,9 @@ extension OpenClawChatComposer {
                 }
             }
             .buttonStyle(.plain)
-            .foregroundStyle(OpenClawChatTheme.onAccent)
+            .foregroundStyle(.white)
             #if os(iOS)
-            .tint(OpenClawChatTheme.onAccent)
+            .tint(.white)
             #endif
             .frame(width: self.sendButtonSize, height: self.sendButtonSize)
             .background(

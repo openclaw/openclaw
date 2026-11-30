@@ -71,7 +71,7 @@ struct OnboardingModeSelectionSections: View {
             }
             .frame(minHeight: 52)
         }
-        .tint(OpenClawBrand.activationPrimaryAction)
+        .tint(OpenClawBrand.switchOn)
         .contentShape(Rectangle())
         .overlay {
             Button {

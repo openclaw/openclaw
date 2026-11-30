@@ -27,7 +27,7 @@ extension ChatPullRequestState {
         case .open: ChatPRInk.green
         case .draft: .secondary
         case .merged: ChatPRInk.purple
-        case .closed: .secondary
+        case .closed: ChatPRInk.red
         }
     }
 }

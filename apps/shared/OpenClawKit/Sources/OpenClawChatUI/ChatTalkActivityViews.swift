@@ -152,8 +152,8 @@ struct ChatTalkButtonGlyph: View {
     let control: OpenClawChatTalkControl
 
     private static let activePalette = TalkWaveformPalette(
-        active: [OpenClawChatTheme.onAccent, OpenClawChatTheme.onAccent.opacity(0.78)],
-        inactive: [OpenClawChatTheme.onAccent.opacity(0.65)])
+        active: [.white, .white.opacity(0.78), .white.opacity(0.55)],
+        inactive: [.white.opacity(0.65)])
 
     var body: some View {
         if self.control.isEnabled {

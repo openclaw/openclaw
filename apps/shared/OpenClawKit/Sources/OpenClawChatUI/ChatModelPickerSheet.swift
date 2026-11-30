@@ -109,7 +109,7 @@ struct ChatModelPickerSheet: View {
             get: { self.detent == .large ? .large : self.restingDetent },
             set: { self.detent = $0 }))
         .presentationDragIndicator(.visible)
-        // Below full height iOS draws the sheet as glass, which lets the composer show through
+        // Below full height iOS draws the sheet as glass, which lets the composer's red button tint it
         // and turns the grouped rows gray. One opaque grouped background, as on the Pages sheet, keeps the
         // sheet and its rows the same at every height.
         .presentationBackground(Color(uiColor: .systemGroupedBackground))

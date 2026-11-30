@@ -198,7 +198,7 @@ final class ShareComposeView: UIView, UITextViewDelegate {
         self.sendButton.configurationUpdateHandler = { button in
             var configuration = button.configuration
             configuration?.baseBackgroundColor = button.isEnabled ? Self.accent : .tertiarySystemFill
-            configuration?.baseForegroundColor = button.isEnabled ? OpenClawIOSBrand.onAccent : .secondaryLabel
+            configuration?.baseForegroundColor = button.isEnabled ? .white : .secondaryLabel
             button.configuration = configuration
         }
     }
@@ -285,7 +285,7 @@ final class ShareComposeView: UIView, UITextViewDelegate {
         var configuration = UIButton.Configuration.prominentGlass()
         configuration.cornerStyle = .capsule
         configuration.baseBackgroundColor = self.accent
-        configuration.baseForegroundColor = OpenClawIOSBrand.onAccent
+        configuration.baseForegroundColor = .white
         configuration.image = UIImage(systemName: "paperplane.fill")
         configuration.imagePadding = 8
         configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .subheadline)

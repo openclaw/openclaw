@@ -280,8 +280,8 @@ struct CleanChatContextUsageLabel: View {
 
     private var tint: Color {
         guard let percent = self.usage.percentUsed else { return OpenClawChatTheme.muted }
-        #if os(macOS)
         if percent >= 90 { return OpenClawChatTheme.danger }
+        #if os(macOS)
         if percent >= 75 { return OpenClawChatTheme.warning }
         #else
         if percent >= 80 { return OpenClawChatTheme.warning }

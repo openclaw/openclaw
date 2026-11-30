@@ -101,7 +101,6 @@ extension View {
                 .font(OpenClawType.subheadSemiBold)
                 .buttonStyle(.glassProminent)
                 .tint(tint ?? OpenClawBrand.accentFill)
-                .foregroundStyle(OpenClawBrand.activationPrimaryActionText)
         } else {
             self
                 .font(OpenClawType.subheadSemiBold)
@@ -502,7 +501,7 @@ struct OpenClawToggleIndicator: View {
         // The native switch's footprint (63x28 on iOS 26), so a Settings row with this indicator
         // is as tall as one with a system Toggle.
         Capsule()
-            .fill(self.isOn ? Color(uiColor: .systemGray) : Color.secondary.opacity(0.35))
+            .fill(self.isOn ? OpenClawBrand.switchOn : Color.secondary.opacity(0.35))
             .frame(width: 63, height: 28)
             .overlay(alignment: self.isOn ? .trailing : .leading) {
                 Circle()
@@ -564,10 +563,7 @@ struct OpenClawProMark: View {
     var body: some View {
         OpenClawMascotView(interactive: self.interactive, paused: self.paused)
             .frame(width: self.size, height: self.size)
-            .shadow(
-                color: OpenClawBrand.activationGlow.opacity(0.18),
-                radius: self.shadowRadius,
-                y: self.shadowRadius / 3)
+            .shadow(color: OpenClawBrand.accent.opacity(0.18), radius: self.shadowRadius, y: self.shadowRadius / 3)
             .accessibilityLabel("OpenClaw")
     }
 }

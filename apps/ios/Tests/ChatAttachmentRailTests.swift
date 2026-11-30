@@ -79,18 +79,12 @@ struct ChatAttachmentRailTests {
         let named = Self.attachment("beach.png", "image/png", bytes: 5, preview: Self.photo)
         let pdf = Self.attachment("notes.pdf", "application/pdf", bytes: 2048)
         var failed = OpenClawPreparingAttachment(
-            id: UUID(),
-            fileName: "photo-3F2A91C4.heic",
-            mimeType: "image/heic",
-            preview: Self.photo,
-            durationSeconds: nil)
+            id: UUID(), fileName: "photo-3F2A91C4.heic", mimeType: "image/heic",
+            preview: Self.photo, durationSeconds: nil)
         failed.failure = "Couldn’t attach photo-3F2A91C4.heic."
         let preparing = OpenClawPreparingAttachment(
-            id: UUID(),
-            fileName: "photo-5C77A0B9.heic",
-            mimeType: "image/heic",
-            preview: Self.photo,
-            durationSeconds: nil)
+            id: UUID(), fileName: "photo-5C77A0B9.heic", mimeType: "image/heic",
+            preview: Self.photo, durationSeconds: nil)
         let tiles = [picked, pdf, named].map(ChatAttachmentTileModel.init)
             + [failed, preparing].map(ChatAttachmentTileModel.init)
 
@@ -170,7 +164,7 @@ struct ChatAttachmentRailTests {
         #expect(composer.phonePrimaryRole == .send)
         #expect(!composer.canSendMessage)
         #expect(composer.disabledSendButtonFill == OpenClawChatTheme.accent.opacity(0.4))
-        #expect(composer.sendButtonForeground == OpenClawChatTheme.onAccent.opacity(0.7))
+        #expect(composer.sendButtonForeground == Color.white.opacity(0.7))
     }
 
     @Test func `removing a tile while it prepares cancels the file`() async throws {

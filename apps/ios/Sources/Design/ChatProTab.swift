@@ -217,7 +217,7 @@ struct ChatProTab: View {
                 displayOptions: self.chatTraceDisplayOptions,
                 assistantName: self.agentDisplayName,
                 assistantAvatarText: self.agentBadge,
-                assistantAvatarTint: OpenClawBrand.carapaceElevated,
+                assistantAvatarTint: OpenClawBrand.accent,
                 // Narrow layouts drop the avatar column, as the web chat does at phone widths.
                 showsAssistantAvatars: self.horizontalSizeClass != .compact,
                 composerChrome: .clean,
@@ -794,6 +794,7 @@ struct ChatVoiceAvatar<Avatar: View>: View {
     var body: TalkAvatarWaveformView<Avatar> {
         TalkAvatarWaveformView(
             phase: self.phase,
+            palette: .openClawBrand,
             diameter: self.avatarSize + 4,
             avatarDiameter: self.avatarSize)
         {

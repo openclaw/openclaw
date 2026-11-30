@@ -63,7 +63,7 @@ struct SettingsHubScreen: View {
                 Toggle(isOn: self.$preventSleep) {
                     self.label("Keep screen awake", icon: "display")
                 }
-                .tint(Color(uiColor: .systemGray))
+                .tint(OpenClawBrand.switchOn)
                 .accessibilityIdentifier("SettingsHub.KeepAwake")
                 self.link("Storage", icon: "internaldrive", route: .storage)
                     .accessibilityIdentifier("SettingsHub.Storage")

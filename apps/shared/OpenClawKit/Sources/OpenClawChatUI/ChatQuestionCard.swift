@@ -571,9 +571,6 @@ struct OpenClawQuestionCard: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(OpenClawChatTheme.accent)
-                #if os(iOS)
-                .foregroundStyle(OpenClawChatTheme.onAccent)
-                #endif
                 .disabled(!self.model.canSubmit || status == .submitting)
             }
             if let errorText = self.model.errorText {

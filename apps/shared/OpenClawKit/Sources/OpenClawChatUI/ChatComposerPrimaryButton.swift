@@ -27,7 +27,7 @@ extension OpenClawChatComposer {
             stop: .init(
                 canStop: self.viewModel.pendingRunCount > 0,
                 isAborting: self.viewModel.isAborting,
-                ink: OpenClawChatTheme.accent,
+                ink: Color(uiColor: OpenClawIOSBrand.danger),
                 action: { self.viewModel.abort() }),
             talkControl: self.talkControl,
             sessionKey: self.viewModel.sessionKey,
@@ -93,8 +93,7 @@ extension OpenClawChatComposer {
 
     var sendButtonForeground: Color {
         #if os(iOS)
-        let ink = OpenClawChatTheme.onAccent
-        return self.canSendMessage || self.composerChrome == .full ? ink : ink.opacity(0.7)
+        return self.canSendMessage || self.composerChrome == .full ? .white : .white.opacity(0.7)
         #else
         let disabledInk: Color = self.composerChrome == .full ? .white : .secondary.opacity(0.55)
         return self.canSendMessage ? OpenClawChatTheme.userText(on: self.userAccent) : disabledInk
@@ -371,7 +370,7 @@ struct ChatComposerPrimaryButton: View {
 
     private func ink(for role: ChatComposerPrimaryRole) -> Color {
         switch role {
-        case .talk: OpenClawChatTheme.onAccent
+        case .talk: .white
         case .send: self.send.ink
         case .stop: self.stop.ink
         }

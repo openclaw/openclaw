@@ -326,11 +326,7 @@ public struct ChatSessionsSheet: View {
                     mainSessionKey: self.viewModel.mainSessionKey(for: session))
                 {
                     self.archiveButton(session, title: archiveActionTitle)
-                        #if os(iOS)
-                            .tint(Color(uiColor: .systemGray))
-                        #else
-                            .tint(session.isArchived ? OpenClawChatTheme.accent : OpenClawChatTheme.danger)
-                        #endif
+                        .tint(session.isArchived ? OpenClawChatTheme.accent : OpenClawChatTheme.danger)
                 }
             }
             .chatActionContextMenu {

@@ -188,7 +188,7 @@ struct QRScannerView: View {
                     Text("Open Settings")
                         .font(OpenClawType.body)
                 }
-                .openClawProminentButton()
+                .buttonStyle(.borderedProminent)
             }
         }
     }

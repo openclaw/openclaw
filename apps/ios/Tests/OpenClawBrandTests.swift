@@ -5,17 +5,33 @@ import UIKit
 
 struct OpenClawBrandTests {
     @Test(arguments: [UIUserInterfaceStyle.light, .dark])
-    func `app accent is a neutral ink that reads on the canvas and under its own fill`(style: UIUserInterfaceStyle) {
+    func `brand red is the same for tint and fill in either appearance`(style: UIUserInterfaceStyle) {
         let traits = UITraitCollection(userInterfaceStyle: style)
         for accent in [OpenClawBrand.uiAccent, OpenClawBrand.uiAccentFill] {
             let rgb = Self.rgbComponents(accent, traits: traits)
-            // No hue: red is reserved for destructive actions, errors and failures.
-            #expect(max(rgb.red, rgb.green, rgb.blue) - min(rgb.red, rgb.green, rgb.blue) <= 6 / 255)
-            #expect(Self.contrastRatio(accent, OpenClawIOSBrand.onAccent, traits: traits) >= 4.5)
-            for background in [OpenClawBrand.uiVoid, OpenClawBrand.uiObsidian, UIColor.systemBackground] {
-                #expect(Self.contrastRatio(accent, background, traits: traits) >= 4.5)
+            #expect((rgb.red * 255).rounded() == 205)
+            #expect((rgb.green * 255).rounded() == 53)
+            #expect((rgb.blue * 255).rounded() == 53)
+            #expect(Self.contrastRatio(accent, .white, traits: traits) >= 4.5)
+            #expect(Self.contrastRatio(accent, OpenClawBrand.uiVoid, traits: traits) >= 3)
+            if style == .light {
+                for background in [UIColor.systemBackground, UIColor.secondarySystemBackground] {
+                    #expect(Self.contrastRatio(accent, background, traits: traits) >= 4.5)
+                }
             }
         }
+    }
+
+    @Test(arguments: [UIUserInterfaceStyle.light, .dark])
+    func `a switch uses a quieter red than the chat accent`(style: UIUserInterfaceStyle) {
+        let traits = UITraitCollection(userInterfaceStyle: style)
+        let track = OpenClawIOSBrand.switchOn
+        let rgb = Self.rgbComponents(track, traits: traits)
+        let accent = Self.rgbComponents(OpenClawBrand.uiAccent, traits: traits)
+        #expect(rgb.red > max(rgb.green, rgb.blue))
+        #expect(rgb.red - min(rgb.green, rgb.blue) < accent.red - min(accent.green, accent.blue))
+        #expect(Self.contrastRatio(track, .white, traits: traits) >= 3)
+        #expect(Self.contrastRatio(track, .secondarySystemGroupedBackground, traits: traits) >= 3)
     }
 
     @Test func `semantic foreground colors meet text contrast in both appearances`() {
