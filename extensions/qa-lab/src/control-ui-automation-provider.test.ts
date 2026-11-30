@@ -49,3 +49,47 @@ it("retains original Responses failures and their request markers for automation
     await provider.stop();
   }
 });
+
+it("answers the same-turn completion check without replacing the creation reply", async () => {
+  const provider = await startAutomationProvider();
+  try {
+    const input: Record<string, unknown>[] = [
+      { role: "user", content: "Create a reminder. [automation-proof:create]" },
+    ];
+    const request = async () => {
+      const response = await fetch(`${provider.baseUrl}/responses`, {
+        method: "POST",
+        body: JSON.stringify({ input, tools: [{ type: "function", name: "automations" }] }),
+      });
+      expect(response.status).toBe(200);
+      const payload: { output: Record<string, unknown>[] } = await response.json();
+      return payload.output;
+    };
+    provider.requests.set("create", { action: "add", job: { name: "Fixture reminder" } });
+    const [call] = await request();
+    if (!call) {
+      throw new Error("Expected an automation tool call");
+    }
+    expect(call).toMatchObject({ type: "function_call", name: "automations" });
+    const created = '{"id":"fixture-job","name":"Fixture reminder"}';
+    input.push(call, { type: "function_call_output", call_id: call.call_id, output: created });
+    const reply = await request();
+    expect(reply).toMatchObject([
+      {
+        type: "message",
+        content: [{ type: "output_text", text: expect.stringContaining("create:") }],
+      },
+    ]);
+    input.push(...reply, {
+      role: "user",
+      content:
+        "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+    });
+    expect(await request()).toMatchObject([
+      { type: "message", content: [{ type: "output_text", text: "NO_REPLY" }] },
+    ]);
+    expect(provider.results.get("create")).toBe(created);
+  } finally {
+    await provider.stop();
+  }
+});
