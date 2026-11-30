@@ -1001,19 +1001,25 @@ describe("cold transcript storage workers", () => {
   it("delivers a child status once to its cold requester", async () => {
     const fixture = await createFixture();
     const scope = { ...fixture.scope, sessionId: currentId };
-    const before = transcriptRows(fixture, currentId);
-    setTranscriptActivity(fixture.options, currentId);
-    await expectCounts(maintain(fixture), 2);
-
-    const deliver = (target: typeof scope & { expectedLifecycleRevision?: string }) =>
+    const selections: unknown[] = [];
+    const deliver = (
+      target: typeof scope & { expectedLifecycleRevision?: string },
+      content = "Child finished",
+    ) =>
       appendSessionTranscriptReport(target, {
         kind: "custom",
         customTypes: ["child-status"],
-        selectReport: (latest) =>
-          latest?.content === "Child finished"
+        selectReport: (latest) => {
+          selections.push(latest?.content);
+          return latest?.content === content
             ? undefined
-            : { customType: "child-status", content: "Child finished", display: false },
+            : { customType: "child-status", content, display: false };
+        },
       });
+    await expect(deliver(scope, "Child started")).resolves.toMatchObject({ ok: true });
+    const before = transcriptRows(fixture, currentId);
+    setTranscriptActivity(fixture.options, currentId);
+    await expectCounts(maintain(fixture), 2);
     await expect(
       deliver({ ...scope, expectedLifecycleRevision: "retired" }),
     ).resolves.toMatchObject({
@@ -1023,6 +1029,7 @@ describe("cold transcript storage workers", () => {
     expect(readSessionColdTranscript(fixture.database(), currentId)).toBeDefined();
     await expect(deliver(scope)).resolves.toMatchObject({ ok: true });
     await expect(deliver(scope)).resolves.toMatchObject({ ok: true });
+    expect(selections).toEqual([undefined, "Child started", "Child finished"]);
 
     const after = transcriptRows(fixture, currentId);
     expect(after.slice(0, before.length)).toEqual(before);
