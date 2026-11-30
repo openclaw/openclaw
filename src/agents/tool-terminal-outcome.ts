@@ -10,7 +10,7 @@ import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types
 import { isToolCallDispatcherName, unwrapToolCallForDisplay } from "./tool-display-call.js";
 import { buildToolEffectReceipt, readToolEffectReceipt } from "./tool-effect-receipt.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
-import { buildToolMutationState } from "./tool-mutation.js";
+import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
 import { readToolResultDetails } from "./tool-result-error.js";
 
 function readTimeoutDiagnostic(result: unknown): ToolErrorSummary["terminalDiagnostic"] {
@@ -101,14 +101,21 @@ export function createToolTerminalObserver(
       // A call to a missing tool did nothing and has no name a retry could reuse, so the
       // next successful executed call recovers it. A dispatch recovers by its catalog target;
       // one the catalog did not resolve has no target to retry, so any later dispatch
-      // recovers it. Otherwise only the same tool recovers.
+      // recovers it. A call to a tool the catalog declares replay-safe (read, web_fetch, ...)
+      // that ran and failed changed nothing, so any later successful executed call recovers
+      // it. Otherwise only the same tool recovers: a failed mutation, a call blocked before it
+      // ran, or a tool with no catalog read-only fact (browser, exec).
       (lastToolError.unknownTool
         ? executionStarted
         : isToolCallDispatcherName(lastToolError.toolName)
           ? isDispatch &&
             (failedDispatchTarget === undefined || dispatchedToolId === failedDispatchTarget)
-          : normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
-            normalizeLowercaseStringOrEmpty(observation.toolName))
+          : lastToolError.executionStarted &&
+              !lastToolError.mutatingAction &&
+              isReplaySafeToolCall(lastToolError.toolName, {})
+            ? executionStarted
+            : normalizeLowercaseStringOrEmpty(lastToolError.toolName) ===
+              normalizeLowercaseStringOrEmpty(observation.toolName))
     ) {
       lastToolError = undefined;
     }

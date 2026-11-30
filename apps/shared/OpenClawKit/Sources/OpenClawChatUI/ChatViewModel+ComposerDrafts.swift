@@ -13,6 +13,7 @@ extension OpenClawChatViewModel {
         var saveTimer: Task<Void, Never>?
         /// A send captured before its draft loaded owns that text until it settles.
         var send: Task<Void, Never>?
+        var replacementComposer: (@MainActor () -> OpenClawChatViewModel?)?
         var savedRevision: UInt64?
         /// Switch-away saves still in flight or failed; their text stays in `draftsBySession`.
         var unsavedDraftRevisions: [String: UInt64] = [:]
@@ -20,6 +21,17 @@ extension OpenClawChatViewModel {
         var replacesStoredDraftKey: String?
         var insertingAttachmentIDs: Set<OpenClawPendingAttachment.ID> = []
         var isApplying = false
+    }
+
+    /// The presenter has kept the same editor across a transport replacement. Both late keystrokes
+    /// and a send that gives back its in-memory draft belong to that editor.
+    public func handOffComposerDraft(
+        to replacement: OpenClawChatViewModel) -> @MainActor () -> OpenClawChatViewModel?
+    {
+        replacement.input = self.input
+        let resolve = replacement.composerModelResolver()
+        self.composerDraftSync.replacementComposer = resolve
+        return resolve
     }
 
     /// Owns the visible composer's revision and recall state. A bound draft

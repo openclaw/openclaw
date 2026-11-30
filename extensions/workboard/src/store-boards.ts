@@ -161,9 +161,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
         ...(archivedAt ? { archivedAt } : {}),
       });
     }
-    if (!boards.has("default")) {
-      boards.set("default", emptyBoardSummary("default"));
-    }
     const cardAggregates = await this.store.listBoardAggregates();
     for (const aggregate of cardAggregates) {
       const boardId = aggregate.boardId;
@@ -280,9 +277,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   async deleteBoard(id: unknown): Promise<{ deleted: boolean }> {
     return await this.enqueueMutation(async () => {
       const boardId = normalizeBoardIdRequired(id);
-      if (boardId === "default") {
-        throw new Error("default board cannot be deleted.");
-      }
       if (await this.store.hasCards(boardId)) {
         throw new Error("board still has cards; archive it or move/delete the cards first.");
       }

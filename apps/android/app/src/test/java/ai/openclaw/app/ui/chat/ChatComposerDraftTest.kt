@@ -576,15 +576,16 @@ class ChatComposerDraftTest {
 
   @Test
   fun guardedReplacementPreservesComposerEditsMadeWhileActionWasInFlight() {
-    val draft =
-      ChatDraft(
-        text = "rewound text",
-        placement = ChatDraftPlacement.Replace,
-        expectedExistingText = "before",
-      )
+    val owner = ChatComposerOwner("gateway", "main", "first")
+    val store = ChatComposerTextDraftStore()
+    store[owner] = "before"
+    val draft = ChatDraft(text = "rewound text", placement = ChatDraftPlacement.Replace, expectedInput = store.captureForRestore(owner))
 
-    assertEquals(null, mergeChatDraft(draft, "typed while waiting"))
-    assertEquals("rewound text", mergeChatDraft(draft, "before"))
+    store[owner.copy(sessionKey = "second")] = "another draft"
+    store[owner] = "before"
+    assertEquals("rewound text", mergeChatDraft(draft, store[owner]))
+    store[owner] = "typed while waiting"
+    assertNull(mergeChatDraft(draft, store[owner]))
   }
 
   @Test
@@ -593,7 +594,7 @@ class ChatComposerDraftTest {
       ChatDraft(
         text = "",
         placement = ChatDraftPlacement.Replace,
-        expectedExistingText = "before",
+        expectedInput = ChatDraftTextGuard("before"),
         acceptsEmptyText = true,
       )
 

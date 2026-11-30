@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync } from "node:fs";
+import { chmodSync, copyFileSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { classifyReleaseTrain, parseReleaseVersion } from "../../../lib/release-version.mjs";
 
@@ -10,6 +10,26 @@ export function prepareNativeRuntimePath(runtime) {
   copyFileSync(process.execPath, node);
   chmodSync(node, 0o755);
   return `${runtime}:${path.dirname(process.execPath)}:${process.env.PATH}`;
+}
+
+export function observeNativeAdmissionGuidance(directory, printedOutput) {
+  // Candidate admission emits reasons[].nextAction, not top-level guidance.
+  const candidateNextActions = readdirSync(directory)
+    .filter((name) => /^admission-\d+\.stdout$/u.test(name))
+    .flatMap((name) => JSON.parse(readFileSync(path.join(directory, name), "utf8")).reasons)
+    .map((reason) => reason.nextAction)
+    .filter((nextAction) => typeof nextAction === "string");
+  return {
+    candidateNextActions,
+    candidateNextActionPrinted:
+      candidateNextActions.length > 0
+        ? candidateNextActions.every(
+            (nextAction) =>
+              printedOutput.includes(nextAction) ||
+              printedOutput.includes(JSON.stringify(nextAction)),
+          )
+        : null,
+  };
 }
 
 // Native cells run sequentially on one disposable Linux guest. Container flows
@@ -42,6 +62,28 @@ export function assertNativeUnit(unit, { home, uid }) {
     "Gateway is outside the native user manager",
   );
   assert(unit.ControlGroup.endsWith("/openclaw-gateway.service"));
+}
+
+// Shipped updaters cannot delegate another account's state to candidate admission.
+export function assertNativeSystemRefusal({ result, exitCode, before, after, rpc, baseline }) {
+  assert.equal(exitCode, 1, "Published cross-account updater must refuse");
+  assert.equal(result.status, "error");
+  assert.equal(result.reason, "service-account-mismatch");
+  assert(
+    result.failedStep?.failureFacts?.some(
+      (fact) => fact.check === "candidate-admission" && fact.code === "service-account-mismatch",
+    ),
+    "Refusal did not come from candidate admission",
+  );
+  assert.equal(result.run, undefined, "Refused update must not record an update run");
+  assert.equal(after.MainPID, before.MainPID, "Refused update restarted the service");
+  assert.equal(rpc.rpc?.ok, true, "Published Gateway is no longer reachable");
+  assert.equal(rpc.rpc.server.version, baseline.version);
+  assert.equal(
+    rpc.rpc.server.buildId,
+    baseline.buildId,
+    "Refused update changed the serving build",
+  );
 }
 
 export function assertNativeUpdate({ result, before, after, rpc, candidate }) {
