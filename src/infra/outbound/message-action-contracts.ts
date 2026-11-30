@@ -18,6 +18,7 @@ import type {
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import type { ChannelProgressDraftCompositorSnapshot } from "../../channels/progress-draft-compositor.types.js";
+import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
@@ -73,7 +74,7 @@ export type MessageActionInput = Pick<
   /** @internal Selected model of the calling run, for model tokens in responsePrefix. */
   responsePrefixContext?: ResponsePrefixContext;
   defaultAccountId?: string;
-  blockedTelegramAccounts?: ReadonlySet<string>;
+  telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
   requesterAccountId?: string | null;
   requesterSenderId?: string | null;
   requesterSenderName?: string | null;

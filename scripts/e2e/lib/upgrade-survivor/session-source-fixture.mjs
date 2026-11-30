@@ -3,26 +3,6 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-const legacyChildKey = "agent:main:subagent:upgrade-policy-child";
-
-export function seedLegacySpawnPolicy(sessions, entry) {
-  sessions[legacyChildKey] = {
-    ...entry,
-    spawnedBy: "agent:main:main",
-    spawnDepth: 1,
-    inheritedToolPolicyVersion: 1,
-    inheritedToolAllow: ["message"],
-  };
-  return sessions;
-}
-
-export function assertLegacySpawnPolicy(store) {
-  const child = store[legacyChildKey];
-  assert.equal(child?.sessionId, "upgrade-policy-child");
-  assert.deepEqual(child.inheritedToolAllow, ["message"]);
-  assert.equal(child.inheritedBlockedTelegramAccounts, undefined);
-}
-
 function captureLegacySessionSources(stateDir) {
   const directory = path.join(stateDir, "agents", "main", "sessions");
   const sources = Object.fromEntries(

@@ -312,7 +312,7 @@ describe("sessions_spawn visible work receipts", () => {
             controlUi: { basePath: "/control" },
           },
         },
-        blockedTelegramAccounts: new Set(["foreign"]),
+        telegramPostingRestrictions: [{ accountId: "foreign" }],
         inheritedToolPolicySource: source,
         inheritedToolAllowlist: ["read", "sessions_spawn"],
         inheritedToolDenylist: ["exec"],
@@ -321,7 +321,7 @@ describe("sessions_spawn visible work receipts", () => {
       });
 
       const result = await tool.execute("visible-restricted", {
-        blockedTelegramAccounts: [], // Model arguments cannot clear host restrictions.
+        telegramPostingRestrictions: [], // Model arguments cannot clear host restrictions.
         task: "inspect",
         label: "Track upstream fix",
         visible: true,
@@ -350,7 +350,7 @@ describe("sessions_spawn visible work receipts", () => {
         completionOwnerSessionKey: "agent:main:main",
         inheritedToolPolicy: {
           version: 1,
-          blockedTelegramAccounts: ["foreign"],
+          telegramPostingRestrictions: [{ accountId: "foreign" }],
           allow: ["read", "sessions_spawn"],
           deny: ["exec"],
         },

@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.js";
 import type { SessionEntry } from "./types.js";
 
 /** True when this entry's transcript began as a copy of a parent (actual forkSource ancestry or the legacy/thread-settled marker). */
@@ -35,7 +37,7 @@ type SpawnAuthorityReceipt = Pick<
 
 type InheritedSessionToolPolicy = Pick<
   SessionEntry,
-  | "inheritedBlockedTelegramAccounts"
+  | "inheritedTelegramPostingRestrictions"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
   | "delegatedOperatorSource"
@@ -44,18 +46,20 @@ type InheritedSessionToolPolicy = Pick<
   | "delegatedToolPolicy"
 >;
 
-/** A spawn may accumulate posting restrictions; it cannot shed the parent session's limit. */
-export function blockedTelegramSenders(
-  parent: Pick<SessionEntry, "inheritedBlockedTelegramAccounts"> | undefined,
-  occurrence?: { blockedTelegramAccounts?: Iterable<string> },
-): Set<string> | undefined {
-  if (!parent?.inheritedBlockedTelegramAccounts && !occurrence?.blockedTelegramAccounts) {
-    return undefined;
+/** Each inherited constraint still applies when a scheduled occurrence adds its own. */
+export function inheritTelegramPostingLimits(
+  parent: Pick<SessionEntry, "inheritedTelegramPostingRestrictions"> | undefined,
+  occurrence?: { telegramPostingRestrictions?: readonly TelegramPostingRestriction[] },
+) {
+  const inherited = parent?.inheritedTelegramPostingRestrictions;
+  const scheduled = occurrence?.telegramPostingRestrictions;
+  if (!inherited?.length || !scheduled?.length) {
+    return inherited?.length ? inherited : scheduled;
   }
-  return new Set([
-    ...(parent?.inheritedBlockedTelegramAccounts ?? []),
-    ...(occurrence?.blockedTelegramAccounts ?? []),
-  ]);
+  return [
+    ...inherited,
+    ...scheduled.filter((rule) => !inherited.some((prior) => isDeepStrictEqual(rule, prior))),
+  ];
 }
 
 /** Keep the frozen requester policy and its provenance together across session generations. */
@@ -75,8 +79,8 @@ export function preserveSessionInheritedToolPolicy(
     ...(entry?.delegatedOperatorSource
       ? { delegatedOperatorSource: structuredClone(entry.delegatedOperatorSource) }
       : {}),
-    ...(entry?.inheritedBlockedTelegramAccounts
-      ? { inheritedBlockedTelegramAccounts: entry.inheritedBlockedTelegramAccounts }
+    ...(entry?.inheritedTelegramPostingRestrictions
+      ? { inheritedTelegramPostingRestrictions: entry.inheritedTelegramPostingRestrictions }
       : {}),
     ...(entry?.inheritedToolAllow ? { inheritedToolAllow: [...entry.inheritedToolAllow] } : {}),
     ...(entry?.inheritedToolDeny ? { inheritedToolDeny: [...entry.inheritedToolDeny] } : {}),
@@ -88,7 +92,7 @@ export function preserveSessionDelegationConstraints<T extends SessionEntry>(
   next: T,
   previous: SessionEntry | undefined,
 ): T {
-  if (!previous?.delegatedOperatorSource && !previous?.inheritedBlockedTelegramAccounts) {
+  if (!previous?.delegatedOperatorSource && !previous?.inheritedTelegramPostingRestrictions) {
     return next;
   }
   return {
@@ -96,8 +100,8 @@ export function preserveSessionDelegationConstraints<T extends SessionEntry>(
     ...(previous.delegatedOperatorSource && {
       delegatedOperatorSource: previous.delegatedOperatorSource,
     }),
-    ...(previous.inheritedBlockedTelegramAccounts && {
-      inheritedBlockedTelegramAccounts: previous.inheritedBlockedTelegramAccounts,
+    ...(previous.inheritedTelegramPostingRestrictions && {
+      inheritedTelegramPostingRestrictions: previous.inheritedTelegramPostingRestrictions,
     }),
   };
 }

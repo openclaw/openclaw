@@ -190,6 +190,11 @@ export function prepareTelegramConversationRouteInspection(
   const prepared = prepareTelegramConversationRoute(params);
   return {
     conversation: prepared.conversation,
+    explicitlyBound:
+      prepared.bindingMode.kind === "configured" ||
+      Boolean(params.topicAgentId?.trim()) ||
+      prepared.route.matchedBy === "binding.peer" ||
+      prepared.route.matchedBy === "binding.peer.parent",
     resolve(inspection: ConversationBindingInspection) {
       return applyTelegramRuntimeRoute(
         prepared,

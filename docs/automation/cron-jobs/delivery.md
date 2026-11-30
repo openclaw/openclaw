@@ -98,9 +98,9 @@ When announce delivery uses `channel: "last"` or omits `channel`, a provider-pre
 
 For isolated jobs, chat delivery is shared: if a chat route is available, the agent can use the `message` tool even with `--no-deliver`. If the agent sends to the configured/current target, OpenClaw skips the fallback announce. Otherwise `announce`, `webhook`, and `none` only control what the runner does with the final reply after the agent turn.
 
-Cron jobs cannot use the `message` tool to post through a Telegram bot bound exclusively to another agent. A job created in a chat (the default `current` target) follows the same rule as `isolated`, `main`, and `session:<key>` jobs. It can post through any of its agent’s own bots, shared bots, or unbound accounts. The rule applies to implicit bot selection and broadcasts, too.
+A cron job can use the `message` tool with its agent’s own Telegram bots, shared bots, and bots without an account-wide agent binding. On another agent’s bot, the job can post to a chat or topic explicitly bound to its agent. For example, if a group belongs to Alpha and one topic belongs to Beta, Alpha’s job can post in the group and its other inherited topics. A post to Beta’s topic is refused. OpenClaw captures these bindings when the run starts.
 
-Event-triggered runs follow the same rule when they run in isolation or in a session without a saved external chat destination. Configured announcement delivery, ordinary chat turns, and direct operator sends are unchanged.
+This applies to every cron session target, implicit bot selection, and each destination in a broadcast. Event-triggered runs follow the same rule in isolation or in a session without a saved external chat destination. Configured announcements use the job’s delivery settings.
 
 For Claude CLI runs, text-only announcements on channels that prefer the final
 answer use that final message, not earlier progress narration. Silence and

@@ -5,7 +5,7 @@ import {
 } from "../agents/inherited-tool-deny.js";
 import { MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE } from "../auto-reply/reply/session-fork.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions.js";
-import { blockedTelegramSenders } from "../config/sessions/session-entry-lineage.js";
+import { inheritTelegramPostingLimits } from "../config/sessions/session-entry-lineage.js";
 import {
   attributeDelegatedSessionCreator,
   inheritSessionCreationPolicy,
@@ -223,13 +223,13 @@ export function resolveSpawnPolicy(
   );
   const allow = normalizeInheritedToolAllowlist(params.spawnToolPolicy.allow);
   const deny = normalizeInheritedToolDenylist(params.spawnToolPolicy.deny);
-  const blockedTelegramAccounts = blockedTelegramSenders(parent, params.spawnToolPolicy);
+  const telegramPostingRestrictions = inheritTelegramPostingLimits(parent, params.spawnToolPolicy);
   return {
     spawnedBy: parentSessionKey,
     ...(completionOwnerSessionKey ? { completionOwnerSessionKey } : {}),
     inheritedToolPolicyVersion: 1,
-    ...(blockedTelegramAccounts?.size
-      ? { inheritedBlockedTelegramAccounts: [...blockedTelegramAccounts] }
+    ...(telegramPostingRestrictions?.length
+      ? { inheritedTelegramPostingRestrictions: telegramPostingRestrictions }
       : {}),
     ...(params.spawnToolPolicy.delegatedToolPolicy
       ? { delegatedToolPolicy: params.spawnToolPolicy.delegatedToolPolicy }

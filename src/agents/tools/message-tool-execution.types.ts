@@ -14,7 +14,7 @@ export type MessageToolOptions = {
   /** Runtime presentation only; never records a delegated permission denial. */
   onAvailability?: (available: boolean) => void;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
-  scheduledToolTargets?: Pick<ScheduledToolTargets, "blockedTelegramAccounts">;
+  scheduledToolTargets?: Pick<ScheduledToolTargets, "telegramPostingRestrictions">;
   agentAccountId?: string;
   agentSessionKey?: string;
   runSessionKey?: string;

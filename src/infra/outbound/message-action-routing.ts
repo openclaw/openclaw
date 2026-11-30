@@ -177,6 +177,7 @@ function applyImplicitSourceReplySendPolicy(
 }
 
 type PreparedMessageRoute = {
+  telegramPostingRestrictions?: MessageActionInput["telegramPostingRestrictions"];
   params: Record<string, unknown>;
   channel: ChannelId;
   channelPlugin: ChannelPlugin;
@@ -277,19 +278,17 @@ export async function prepareMessageRoute(params: {
   ) {
     accountId = resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
   }
+  let telegramPostingRestrictions: PreparedMessageRoute["telegramPostingRestrictions"];
   if (
     channel === "telegram" &&
-    input.blockedTelegramAccounts?.size &&
+    input.telegramPostingRestrictions?.length &&
     (action === "send" || action === "poll" || action === "sticker")
   ) {
     accountId ??= resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
-    if (input.blockedTelegramAccounts.has(normalizeAccountId(accountId))) {
-      throw new MessageActionDeniedError(
-        `This scheduled run cannot post as Telegram account "${accountId}" because it is bound to another agent. Choose this agent's bot or a shared account.`,
-        "message_account_mismatch",
-        "message-account:scheduled-telegram",
-      );
-    }
+    const sender = normalizeAccountId(accountId);
+    telegramPostingRestrictions = input.telegramPostingRestrictions.filter(
+      (rule) => rule.accountId === sender,
+    );
   }
   if (accountId) {
     actionParams.accountId = accountId;
@@ -362,6 +361,7 @@ export async function prepareMessageRoute(params: {
     params: actionParams,
     channel,
     channelPlugin,
+    telegramPostingRestrictions,
     accountId,
     dryRun,
     defersExternalTargetResolution,
@@ -379,10 +379,13 @@ export async function resolveMessageTarget(params: {
   toolContext?: ChannelThreadingToolContext;
   agentId?: string | null;
   deferExternalTargetResolution?: boolean;
+  telegramPostingRestrictions?: PreparedMessageRoute["telegramPostingRestrictions"];
   plugin?: ChannelPlugin;
 }): Promise<ResolvedMessagingTarget | undefined> {
   let resolvedTarget: ResolvedMessagingTarget | undefined;
-  if (!params.deferExternalTargetResolution) {
+  const restrictions = params.telegramPostingRestrictions;
+  // An account-wide denial needs no directory lookup.
+  if (!params.deferExternalTargetResolution && !restrictions?.some((rule) => !rule.conversations)) {
     for (const key of ["to", "channelId"] as const) {
       const input = normalizeOptionalString(params.args[key]);
       if (!input) {
@@ -408,6 +411,32 @@ export async function resolveMessageTarget(params: {
       }
       params.args[key] = key === "to" ? target.to : target.to.replace(/^(channel|group):/i, "");
     }
+  }
+
+  if (restrictions?.length) {
+    const keys =
+      resolvedTarget &&
+      params.plugin?.messaging?.prepareOutboundConversationPermissionKeys?.({
+        to: resolvedTarget.to,
+        params: params.args,
+        toolContext: params.toolContext,
+      });
+    if (
+      !resolvedTarget ||
+      !keys ||
+      !restrictions.every(({ conversations }) => {
+        const key = keys.find((id) => conversations && Object.hasOwn(conversations, id));
+        return key !== undefined && conversations?.[key] === true;
+      })
+    ) {
+      throw new MessageActionDeniedError(
+        `This scheduled run cannot post to this destination through Telegram account "${params.accountId}". Choose a chat or topic bound to this agent, its own bot, or a shared bot.`,
+        "message_account_mismatch",
+        "message-account:scheduled-telegram",
+      );
+    }
+    // Gateway dispatch normalizes target again. Carry the exact destination we authorized.
+    params.args.target = resolvedTarget.to;
   }
 
   enforceCrossContextPolicy({

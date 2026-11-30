@@ -16,6 +16,9 @@ import {
 } from "./session-entry-projection.js";
 
 const delegatedOperatorSource = { kind: "unavailable" as const, reason: "no-source" as const };
+const telegramPostingRestrictions = [
+  { accountId: "foreign", conversations: { "-100": true, "-100:topic:2": false } },
+];
 
 // Storage preserves constraints; live source membership remains a runtime admission decision.
 test("retains delegated source bindings through stale replacements, reset, and cold reopening", async ({
@@ -24,13 +27,13 @@ test("retains delegated source bindings through stale replacements, reset, and c
   store.replace({
     inheritedToolPolicyVersion: 1,
     inheritedToolAllow: ["read", "exec"],
-    inheritedBlockedTelegramAccounts: ["foreign"],
+    inheritedTelegramPostingRestrictions: telegramPostingRestrictions,
     delegatedOperatorSource,
   });
   const initial = (await store.entry())!;
   const publicEntry = projectPublicSessionEntry(initial);
   expect(publicEntry).not.toHaveProperty("delegatedOperatorSource");
-  expect(publicEntry).not.toHaveProperty("inheritedBlockedTelegramAccounts");
+  expect(publicEntry).not.toHaveProperty("inheritedTelegramPostingRestrictions");
   expect(projectPublicSessionEntryPatch(initial)).not.toHaveProperty("delegatedOperatorSource");
   expect(projectExecutionSessionEntry(initial).delegatedOperatorSource).toEqual(
     delegatedOperatorSource,
@@ -83,7 +86,7 @@ test("retains delegated source bindings through stale replacements, reset, and c
   });
   expect(await store.entry()).toMatchObject({
     label: "ordinary bookkeeping",
-    inheritedBlockedTelegramAccounts: ["foreign"],
+    inheritedTelegramPostingRestrictions: telegramPostingRestrictions,
     delegatedOperatorSource,
   });
 });

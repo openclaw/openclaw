@@ -23,7 +23,7 @@ export type AgentRuntimeSessionSpawnContext = {
   inheritedPermissionMode?: SessionPermissionMode;
   inheritedToolPolicy: {
     version: 1;
-    blockedTelegramAccounts?: string[];
+    telegramPostingRestrictions?: SessionEntry["inheritedTelegramPostingRestrictions"];
     allow: string[];
     deny: string[];
     delegatedToolPolicy?: SessionEntry["delegatedToolPolicy"];

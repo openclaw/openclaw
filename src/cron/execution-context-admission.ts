@@ -7,7 +7,10 @@ import { access } from "node:fs/promises";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
-import { listRouteBindings } from "../config/bindings.js";
+import {
+  captureTelegramPostingRestrictions,
+  type TelegramPostingRestriction,
+} from "../channels/telegram-posting-restrictions.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -20,8 +23,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
 import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
-import { resolveNormalizedRouteBindingMatch } from "../routing/binding-scope.js";
-import { normalizeAgentId } from "../routing/session-key.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
@@ -77,28 +78,6 @@ export function scheduledParentKeyOf(job: CronStoredJob): string | undefined {
     return principal.parent.sessionKey;
   }
   return principal.kind === "unbound-parent" ? principal.parentSessionKey : undefined;
-}
-
-function foreignTelegramAccounts(cfg: OpenClawConfig, agentId: string): ReadonlySet<string> {
-  const own = new Set<string>();
-  const other = new Set<string>();
-  const agent = normalizeAgentId(agentId);
-  for (const binding of listRouteBindings(cfg)) {
-    const { peer, guildId, teamId, roles } = binding.match;
-    if (peer || guildId || teamId || roles?.length) {
-      continue;
-    }
-    const match = resolveNormalizedRouteBindingMatch(binding, {
-      includeImplicitDefaultAccount: true,
-    });
-    if (match?.channelId === "telegram") {
-      (match.agentId === agent ? own : other).add(match.accountId);
-    }
-  }
-  for (const accountId of own) {
-    other.delete(accountId);
-  }
-  return other;
 }
 
 async function readParent(parentSessionKey: string, storePath: string) {
@@ -305,6 +284,7 @@ export async function admitScheduledOccurrence(
     ...(childParent ? { childParent } : {}),
     async mint(run) {
       let result: ScheduledExecutionContextResult;
+      let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       try {
         // Stored operator sources carry the owner from their run admission's grant.
         // Other requesters are admitted now: run settings can predate a slot wait.
@@ -334,16 +314,20 @@ export async function admitScheduledOccurrence(
             : requesterGrant?.owner,
         );
         result = buildScheduledExecutionContext(job, facts);
+        if (
+          result.status === "ready" &&
+          (params.trigger === "cron" ||
+            result.facts.placement !== "in-session" ||
+            !hasExternalDeliveryTarget(run.executionSessionDelivery))
+        ) {
+          telegramPostingRestrictions = await captureTelegramPostingRestrictions(
+            run.cfg,
+            run.agentId,
+          );
+        }
       } catch (error) {
         return failedScheduledExecution(error instanceof Error ? error.message : String(error));
       }
-      const blockedTelegramAccounts =
-        result.status === "ready" &&
-        (params.trigger === "cron" ||
-          result.facts.placement !== "in-session" ||
-          !hasExternalDeliveryTarget(run.executionSessionDelivery))
-          ? foreignTelegramAccounts(run.cfg, run.agentId)
-          : undefined;
       const lease = generation;
       const assertParentCurrent =
         result.status === "ready" && result.facts.principal.kind === "parent" && lease
@@ -368,7 +352,7 @@ export async function admitScheduledOccurrence(
           };
           context = {
             ...result.facts,
-            blockedTelegramAccounts,
+            telegramPostingRestrictions,
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
           };

@@ -105,9 +105,6 @@ const LINKED_JOB = {
 describe("admitScheduledOccurrence", () => {
   it.each([
     ["cron", "isolated", undefined, ["other"]],
-    ["cron", "main", undefined, ["other"]],
-    ["cron", "session:agent:main:named", { channel: "webchat", to: "internal" }, ["other"]],
-    ["cron", "session:agent:main:named", { channel: "telegram" }, ["other"]],
     ["cron", "session:agent:main:named", { channel: "telegram", to: "123" }, ["other"]],
     ["cron", "main", { channel: "telegram", to: "123" }, ["other"]],
     ["cron", "current", { channel: "telegram", to: "123" }, ["other"]],
@@ -159,7 +156,9 @@ describe("admitScheduledOccurrence", () => {
         run.bind(instance, () => {});
         const targets = readScheduledToolTargets({ operationalRunInstance: instance });
         expect(targets).toBeDefined();
-        expect(targets?.blockedTelegramAccounts).toEqual(blocked && new Set(blocked));
+        expect(targets?.telegramPostingRestrictions?.map((rule) => rule.accountId)).toEqual(
+          blocked,
+        );
       } finally {
         run.release();
         occurrence.release();

@@ -69,7 +69,7 @@ describe("runMessageAction plugin dispatch", () => {
         runPluginAction("telegram", {
           action,
           params: { target: "123", accountId, message: "canary" },
-          blockedTelegramAccounts: new Set(["foreign"]),
+          telegramPostingRestrictions: [{ accountId: "foreign" }],
         }),
       ).rejects.toMatchObject({ reasonCode: "message_account_mismatch" });
       expect(handleAction).not.toHaveBeenCalled();
