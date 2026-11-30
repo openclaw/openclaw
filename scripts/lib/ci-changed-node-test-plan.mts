@@ -1,4 +1,4 @@
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { pluginContractPatterns } from "../../test/vitest/vitest.contracts-paths.mjs";
 import { tuiPtyTestFiles } from "../../test/vitest/vitest.test-shards.mjs";
@@ -137,6 +137,34 @@ const CHANGED_FILE_SECONDS_HINTS = new Map<string, number>([
 
 const BROWSER_EXTENSION_E2E_TEST_FILE =
   "extensions/browser/chrome-extension/bootstrap.chromium.test.ts";
+
+/** Only unshared E2E entries can omit the unrelated whole-UI unit owner. */
+export function hasOnlyUnsharedUiE2eTestChanges(changedPaths: string[], options: CwdOptions = {}) {
+  if (
+    changedPaths.length === 0 ||
+    changedPaths.some(
+      (file) =>
+        !/^ui\/src\/.+\.e2e\.test\.tsx?$/u.test(file) || path.posix.normalize(file) !== file,
+    )
+  ) {
+    return false;
+  }
+  const cwd = options.cwd ?? process.cwd();
+  try {
+    const root = realpathSync(cwd);
+    if (
+      changedPaths.some((file) => {
+        const absolute = path.resolve(root, file);
+        return !lstatSync(absolute).isFile() || realpathSync(absolute) !== absolute;
+      })
+    ) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  return !hasImportGraphConsumers(changedPaths, cwd, { tooling: true, resolveAliases: true });
+}
 
 /** Ordinary UI unit entries retain their unit owner; fixtures and their consumers retain E2E. */
 export function hasUiE2eAffectingChange(
