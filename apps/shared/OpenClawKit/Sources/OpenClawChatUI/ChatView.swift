@@ -52,6 +52,7 @@ public struct OpenClawChatView: View {
     @State private var turnRecapSessionKey: String?
     #endif
     private let showsSessionSwitcher: Bool
+    private let loadsOnAppear: Bool
     private let drawsBackground: Bool
     private let style: Style
     private let markdownVariant: ChatMarkdownVariant
@@ -90,6 +91,7 @@ public struct OpenClawChatView: View {
     public init(
         viewModel: OpenClawChatViewModel,
         resolveComposerModel: (@MainActor () -> OpenClawChatViewModel?)? = nil,
+        loadsOnAppear: Bool = true,
         drawsBackground: Bool = true,
         showsSessionSwitcher: Bool = false,
         style: Style = .standard,
@@ -120,6 +122,7 @@ public struct OpenClawChatView: View {
     {
         self.viewModel = viewModel
         self.resolveComposerModel = resolveComposerModel
+        self.loadsOnAppear = loadsOnAppear
         self.drawsBackground = drawsBackground
         self.showsSessionSwitcher = showsSessionSwitcher
         self.style = style
@@ -161,7 +164,8 @@ public struct OpenClawChatView: View {
         .onAppear {
             self.isOnScreen = true
             self.viewModel.refreshSourceContext()
-            self.viewModel.load()
+            // A persistent chat owner loads at creation and reconnect, not on each return from a detail.
+            if self.loadsOnAppear { self.viewModel.load() }
         }
         .onChange(of: ObjectIdentifier(self.viewModel)) { _, _ in
             self.viewModel.refreshSourceContext()
@@ -1270,7 +1274,7 @@ extension OpenClawChatView {
     }
 
     /// Where an app shows toasts (the iPhone), a failure is a toast and the banner keeps only the
-    /// model's standing sign-in problem, which the composer's Model sign-in row acts on.
+    /// model's standing sign-in problem, which the model chip (or the row standing in for it) acts on.
     private var bannerText: String? {
         guard self.toastPresenter != nil else { return self.activeErrorText }
         let showsContextualSignIn = self.showsComposer && self.isDesktopLayout && self.composerChrome == .clean

@@ -8,6 +8,7 @@ import { replaceCard, setWorkboardCards } from "../../lib/workboard/card-state.t
 import { notifyWorkboard, resetWorkboardConnectionState } from "../../lib/workboard/runtime.ts";
 import { createWorkboardCard } from "../../lib/workboard/test/index-helpers.ts";
 import { workboardTestHost } from "../../test/host.setup.ts";
+import { afterWorkboardUpdate } from "../../test/settle.ts";
 import { waitForFast } from "../../test/wait-for.ts";
 import {
   type SelectPicker,
@@ -19,6 +20,104 @@ import {
 } from "./view.test-support.ts";
 
 describe("WorkboardView", () => {
+  it.each([0x51de, 0xa611, 0x29c5, 0x8f3d, 0xd502, 0xef78])(
+    "keeps overlapping archive and restore previews independent (seed %i)",
+    async (seed) => {
+      let random = seed;
+      const draw = (bound: number) => {
+        random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+        return Math.floor((random / 0x100000000) * bound);
+      };
+      const count = 4 + draw(4);
+      const archiveIndex = draw(count);
+      const restoreIndex = (archiveIndex + 1 + draw(count - 1)) % count;
+      const restoreFirst = draw(2) === 0;
+      const initiallyVisible = Array.from(
+        { length: count },
+        (_, index) => index === archiveIndex || (index !== restoreIndex && draw(2) === 0),
+      );
+      const cards = initiallyVisible.map((active, index) =>
+        createWorkboardCard({
+          id: `card-${index}`,
+          position: (index + 1) * 1000,
+          updatedAt: 2,
+          metadata: active ? undefined : { archivedAt: 2 },
+        }),
+      );
+      const archive = {
+        index: archiveIndex,
+        card: expectDefined(cards[archiveIndex], "active target"),
+        active: false,
+        label: "Archive card",
+      };
+      const restore = {
+        index: restoreIndex,
+        card: expectDefined(cards[restoreIndex], "archived target"),
+        active: true,
+        label: "Restore from archive",
+      };
+      const [first, second] = restoreFirst ? [restore, archive] : [archive, restore];
+      const firstReceipt = createDeferred<unknown>();
+      const secondReceipt = createDeferred<unknown>();
+      const request = vi
+        .fn()
+        .mockReturnValueOnce(firstReceipt.promise)
+        .mockReturnValueOnce(secondReceipt.promise);
+      const { state, container, renderView } = createWorkboardView({
+        canWrite: true,
+        client: { request },
+      });
+      state.cards = cards;
+      state.statuses = ["todo"];
+      state.showArchived = true;
+      renderView();
+
+      for (const { card, label } of [first, second]) {
+        const row = expectDefined(container.querySelector(`[data-card-id="${card.id}"]`), label);
+        requireButton(openCardMenu(row), label).click();
+        flush();
+      }
+      expect(request).toHaveBeenCalledTimes(2);
+      expectDefined(
+        container.querySelector<HTMLInputElement>('input[role="switch"]'),
+        "Show archived",
+      ).click();
+
+      const visible = initiallyVisible.with(first.index, first.active);
+      const expectRows = (expected: boolean[], phase: string) => {
+        flush();
+        const actual = Array.from(
+          container.querySelectorAll<HTMLElement>("[data-card-id]"),
+          (row) => row.dataset.cardId,
+        );
+        expect(actual, phase).toEqual(
+          cards.filter((_, index) => expected[index]).map(({ id }) => id),
+        );
+      };
+      expectRows(visible.with(second.index, second.active), "both writes pending");
+
+      vi.useFakeTimers();
+      try {
+        // Reject the newer write first. Only the failed row should revert.
+        secondReceipt.reject(new Error("Card change rejected"));
+        await afterWorkboardUpdate(() =>
+          expectRows(visible, "newer write rejected, earlier write still pending"),
+        );
+
+        const archivedAt = first.active ? undefined : 3;
+        firstReceipt.resolve({
+          card: { ...first.card, updatedAt: 3, metadata: archivedAt ? { archivedAt } : undefined },
+        });
+        await afterWorkboardUpdate(() => expectRows(visible, "earlier write acknowledged"));
+        expect(state.cards.find(({ id }) => id === first.card.id)?.metadata?.archivedAt).toBe(
+          archivedAt,
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(["board", "list"] as const)(
     "returns focus to a visible selected card in the same %s view when clearing selection",
     (viewMode) => {

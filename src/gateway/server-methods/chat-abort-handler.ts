@@ -44,9 +44,11 @@ import {
 import { resolveSessionStoreKey } from "../session-utils.js";
 import { getWorkerInferenceSessionControl } from "../worker-environments/inference-control-internal.js";
 import {
+  bindChatAbortManagedSession,
   canRequesterAbortChatRun,
   captureChatAbortAuthority,
   getChatRunAbortAuthority,
+  inputStartedBy,
   resolveChatAbortTargetRejection,
   resolveChatAbortSessionRestriction,
 } from "./chat-abort-authorization.js";
@@ -251,6 +253,7 @@ export async function handleChatAbortRequestWithLifecycle(
   });
   const abortSession = await prepareAbortSession();
   const abortSessionEntry = abortSession.ok ? abortSession.value.entry : undefined;
+  const runRequester = bindChatAbortManagedSession(requester, abortSession);
   if (requestedSessionId) {
     if (!abortSession.ok) {
       throw abortSession.error;
@@ -292,7 +295,7 @@ export async function handleChatAbortRequestWithLifecycle(
   ): boolean => {
     const rejection = resolveChatAbortTargetRejection({
       target,
-      requester,
+      requester: runRequester,
       requestedSessionKey: rawSessionKey,
       canonicalSessionKey: canonicalAbortSessionKey,
       requestedAgentId: normalizeAgentId(abortAgentId),
@@ -434,7 +437,7 @@ export async function handleChatAbortRequestWithLifecycle(
         !authorizeRunTarget({
           ...activeIdentity,
           requester: reserved.sourceAdapter?.requester,
-          initiatingPersonalOperator: reserved.sourceAdapter?.initiatingPersonalOperator,
+          initiatingPersonalOperator: inputStartedBy(reserved),
         })
       ) {
         return;

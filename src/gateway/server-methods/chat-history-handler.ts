@@ -1,7 +1,11 @@
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+  isControlUiClient,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -35,7 +39,7 @@ import {
   decodeChatHistoryPageCursor,
   resolveChatHistorySelectorError,
 } from "../chat-history-page-cursor.js";
-import { resolveClaudeCliBindingSessionId } from "../cli-session-history.claude.js";
+import { resolveClaudeCliHistoryBinding } from "../cli-session-history.claude.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
 import { readPreparedGatewayModelMetadata } from "../server-model-catalog-view.js";
@@ -199,6 +203,10 @@ export async function handleChatHistoryRequest({
           encodeResponse,
           deflateResponse,
           includePluginSteering,
+          includeCommentaryLineRanges: hasGatewayClientCap(
+            client?.connect.caps,
+            GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
+          ),
           entry: historyEntry,
           provider: resolvedSessionModel?.provider,
           sessionId,
@@ -223,7 +231,6 @@ export async function handleChatHistoryRequest({
       captureEventSeq: (group) => context.captureChatHistoryEventSeq?.(client, group),
       requestedSessionKey: sessionKey,
       canonicalSessionKey: canonicalKey,
-      sessionId,
       agentId: sessionAgentId,
       defaultAgentId: compatibilityOwnerAgentId,
     });
@@ -417,7 +424,7 @@ export async function handleChatHistoryRequest({
       }
       if (deltaCursor !== undefined) {
         return async () => {
-          if (!sessionInfo || !sessionId || !storePath || resolveClaudeCliBindingSessionId(entry)) {
+          if (!sessionInfo || !sessionId || !storePath || resolveClaudeCliHistoryBinding(entry)) {
             respond(true, { kind: "reset" });
             return undefined;
           }

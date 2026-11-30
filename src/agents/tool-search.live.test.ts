@@ -21,6 +21,7 @@ import {
   useLiveTestRuntimeConfig,
 } from "./live-test-helpers.js";
 import { SessionManager } from "./sessions/session-manager.js";
+import { summarizeToolSearchResponse } from "./tool-search-response.test-support.js";
 
 const liveOpenAiKey = collectProviderApiKeys("openai")[0];
 const describeLive = isLiveTestEnabled() && liveOpenAiKey ? describe : describe.skip;
@@ -114,6 +115,7 @@ async function runLane(
 ): Promise<RequestMetrics> {
   const definitions = [...distractors.slice(0, distractorCount), ...requiredDefinitions];
   const fixtureToolNames = definitions.map((tool) => tool.name);
+  const diagnosticToolNames = [...fixtureToolNames, ...CONTROLS];
   const sessionId = `tool-search-live-${distractorCount}-${lane}`;
   return await withOpenClawTestState(
     { label: sessionId, env: { OPENAI_API_KEY: apiKey } },
@@ -192,6 +194,7 @@ module.exports = {
         return await withPluginCache(cache, async () => {
           const sessionManager = SessionManager.inMemory(state.workspaceDir);
           const requests: RequestMetrics[] = [];
+          const responses: ReturnType<typeof summarizeToolSearchResponse>[] = [];
           const host = getAiTransportHost();
           const runStartedAtMs = performance.now();
           const admission = prepareSystemAgentRunAdmission(
@@ -257,9 +260,10 @@ module.exports = {
                   wireFailure = error instanceof Error ? error : new Error(String(error));
                   throw error;
                 }
-                // Observe the genuine wire request, forwarding its bytes and stream unchanged.
-                // Log only aggregate metrics, never request bodies, headers or credentials.
-                return fetchModel(input, init);
+                // Inspect a bounded clone; the runner consumes the original stream.
+                const response = await fetchModel(input, init);
+                responses.push(summarizeToolSearchResponse(response, diagnosticToolNames));
+                return response;
               };
             },
           });
@@ -375,6 +379,35 @@ module.exports = {
             }
             return firstRequest;
           } catch (error) {
+            const transcript = sessionManager
+              .getBranch()
+              .slice(-24)
+              .flatMap((entry): string[] => {
+                if (entry.type !== "message") {
+                  return [];
+                }
+                const message = entry.message;
+                if (message.role === "assistant") {
+                  return ["assistant:" + message.stopReason];
+                }
+                return message.role === "toolResult"
+                  ? [
+                      "tool:" +
+                        (diagnosticToolNames.includes(message.toolName)
+                          ? message.toolName
+                          : "unknown"),
+                    ]
+                  : [];
+              });
+            logLiveProgress(
+              JSON.stringify({
+                suite: "tool-search-failure",
+                lane,
+                distractorCount,
+                responses: await Promise.all(responses),
+                transcript,
+              }),
+            );
             throw wireFailure ?? error;
           } finally {
             // Exclude fixture creation and teardown; include run admission/lease setup.

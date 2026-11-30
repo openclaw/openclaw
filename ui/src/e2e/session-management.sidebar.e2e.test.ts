@@ -785,6 +785,7 @@ suite.define(() => {
         "chat.metadata",
         "chat.startup",
         "sessions.groups.list",
+        "sessions.groups.create",
         "sessions.groups.put",
         "sessions.patch",
       ],
