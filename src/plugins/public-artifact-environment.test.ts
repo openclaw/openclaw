@@ -13,7 +13,6 @@ import { resolvePluginWebContentExtractors } from "./web-content-extractors.runt
 import {
   resolvePluginWebFetchProviders,
   resolvePluginWebFetchProvidersAsync,
-  resolveRuntimeWebFetchProviders,
 } from "./web-fetch-providers.runtime.js";
 import { resolveBundledWebSearchProvidersFromPublicArtifacts } from "./web-provider-public-artifacts.js";
 import {
@@ -126,7 +125,7 @@ const resolvers: ReadonlyArray<readonly [string, Resolver]> = [
       [artifact, (params: Resolution) => resolve({ ...params, mode: "setup" })] as const,
   ),
   ["web-search-contract-api.js", resolveRuntimeWebSearchProviders],
-  ["web-fetch-provider.js", resolveRuntimeWebFetchProviders],
+  ["web-fetch-provider.js", resolvePluginWebFetchProviders],
   ["web-fetch-provider.js", resolvePluginWebFetchProvidersAsync],
   ["document-extractor.js", fromProcess(resolvePluginDocumentExtractors)],
   ["web-content-extractor.js", fromProcess(resolvePluginWebContentExtractors)],

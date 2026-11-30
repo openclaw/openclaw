@@ -40,13 +40,6 @@ export function resolvePluginWebFetchProviders(
   });
 }
 
-/** Resolves already-eligible runtime web fetch providers without setup-mode activation. */
-export function resolveRuntimeWebFetchProviders(
-  params: ResolveRuntimeWebProvidersParams,
-): PluginWebFetchProviderEntry[] {
-  return resolvePluginWebProviders(params, providerResolution);
-}
-
 export function resolvePluginWebFetchProvidersAsync(
   params: ResolveRuntimeWebProvidersParams,
 ): Promise<PluginWebFetchProviderEntry[]> {
