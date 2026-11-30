@@ -15,7 +15,7 @@ who contributed, with links to the source changes.
 
 <CardGroup cols={2}>
   <Card title="v2026.12.1" href="/releases/2026.12.1">
-    OpenClaw v2026.12.1 graduates Code Mode, Tool Search, and Templates out of Labs with live steering, full-budget search results, live local template imports, and one-click template sharing.
+    OpenClaw v2026.12.1 enables Code Mode, Tool Search, and Templates by default for faster multi-step runs, lighter prompts, and ready-made agents you can install or share in a click.
   </Card>
 </CardGroup>
 
