@@ -54,13 +54,15 @@ export type SidebarPagesState = {
   retire(): void;
 };
 
-export function idleSidebarPages(owner: Pick<SidebarSessionListOwner, "sessionsResult">) {
+export function idleSidebarPages(
+  owner: Pick<SidebarSessionListOwner, "sessionsResult">,
+): SidebarPagesState {
   return {
     status: new Map(),
     result: () => owner.sessionsResult,
     presentation: () => [owner.sessionsResult?.hasMore],
     retire: () => {},
-  } as SidebarPagesState;
+  };
 }
 
 export function clearSidebarSessionListError(owner: SidebarSessionListOwner): void {
