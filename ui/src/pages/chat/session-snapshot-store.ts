@@ -127,15 +127,6 @@ async function readSnapshotRecord(
     debugSnapshotStore("discarding malformed snapshot record");
     await deleteStoredChatSnapshot(sessionKey, "cache-eviction");
   }
-  if (record?.snapshot.messages.length) {
-    // A restored tool row owns its labels in the first paint. If its code is unavailable,
-    // preserve the snapshot and let the visible import boundary handle recovery.
-    await import("./components/chat-tool-presentation-loader.ts")
-      .then(({ prewarmSnapshotToolPresentation }) =>
-        prewarmSnapshotToolPresentation(record.snapshot.messages),
-      )
-      .catch(() => undefined);
-  }
   return record?.snapshot ?? null;
 }
 
