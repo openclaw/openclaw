@@ -22,6 +22,7 @@ it("explains how to retry when the updater cannot find npm on PATH", async () =>
     ]);
     const result = await preflight({
       kind: "package",
+      runningRoot: state.root,
       target: { kind: "package", spec: "openclaw@latest", version: "2026.11.21" },
       prefix: state.root,
     });
@@ -48,6 +49,7 @@ it.each(["supported", "unsupported"] as const)(
       });
       const result = await preflight({
         kind: "package",
+        runningRoot: state.root,
         target: {
           kind: "package",
           spec: "openclaw@2026.11.21",
@@ -167,6 +169,7 @@ it.each<{
     vi.stubGlobal("process", { ...process, platform: test.windows ? "win32" : "linux" });
     const result = await preflight({
       kind: "package",
+      runningRoot: state.root,
       target: { kind: "package", spec: "openclaw@2026.11.21", version: "2026.11.21" },
       prefix,
     });
