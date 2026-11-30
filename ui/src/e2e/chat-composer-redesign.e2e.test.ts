@@ -147,7 +147,7 @@ suite.define(() => {
       expect(await textarea.inputValue()).toBe("Try the message again.");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
       await openModels.click();
-      await page.waitForURL("**/settings/model-providers");
+      await page.waitForURL("**/settings/model-providers?provider=openai");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     });
   });

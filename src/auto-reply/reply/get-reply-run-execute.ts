@@ -53,6 +53,7 @@ import {
   suppressUnresolvedPromptMedia,
   updateRoomEventAmbientTranscriptWatermark,
 } from "./get-reply-run-helpers.js";
+import { prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
 import {
   createReplyCronAuthorityFactory,
   logReplyCronOwnerWithoutAuthority,
@@ -422,6 +423,9 @@ export async function executePreparedReplyRun(
       accountId: ctx.AccountId ?? sessionCtx.AccountId,
     });
   }
+  const replyThreading = isBareSessionReset
+    ? { ...sessionCtx.ReplyThreading, implicitCurrentMessage: "deny" as const }
+    : sessionCtx.ReplyThreading;
   const followupRun = {
     disableCollectBatching: Boolean(opts?.operatorAuthority?.participationCeiling),
     createChannelCronAuthority,
@@ -445,7 +449,7 @@ export async function executePreparedReplyRun(
     currentInboundContext,
     explicitSkillSelections: params.explicitSkillSelections,
     ...(queuedFollowupAbortSignal ? { abortSignal: queuedFollowupAbortSignal } : {}),
-    deliveryCorrelations: opts?.queuedDeliveryCorrelations,
+    ...prepareQueuedOriginDelivery(opts),
     [replyCallbackCustody]: opts?.[replyCallbackCustody],
     turnAdoptionLifecycle: opts?.turnAdoptionLifecycle,
     runObservers: {
@@ -461,13 +465,6 @@ export async function executePreparedReplyRun(
     },
     ...(opts?.onFollowupQueueDisposition
       ? { onQueueDisposition: opts.onFollowupQueueDisposition }
-      : {}),
-    ...(opts && "onQueuedFollowupReplyBatch" in opts
-      ? {
-          queuedFollowupReplyDisposition: opts.onQueuedFollowupReplyBatch
-            ? { kind: "deliver" as const, deliver: opts.onQueuedFollowupReplyBatch }
-            : { kind: "drop" as const, reason: "source-unavailable" as const },
-        }
       : {}),
     messageId:
       groupTurn && groupTurn.round > 1
@@ -487,6 +484,7 @@ export async function executePreparedReplyRun(
     originatingAccountId: replyRoute.accountId,
     originatingThreadId: replyRoute.threadId ?? originatingThreadId,
     originatingReplyToId: promptSessionCtx.ReplyToId,
+    originatingReplyThreading: replyThreading,
     originatingReplyToMode:
       promptSessionCtx.ReplyToMode ??
       resolveReplyToMode(cfg, replyPolicyChannel, replyRoute.accountId, replyRoute.chatType),
@@ -677,11 +675,6 @@ export async function executePreparedReplyRun(
     });
     bindSourceReplyDeliveryRuntime(followupRun.run, sourceReplyDeliveryRuntime);
   }
-  const replyThreadingOverride =
-    isBareSessionReset && sessionCtx.ReplyThreading?.implicitCurrentMessage !== "deny"
-      ? { ...sessionCtx.ReplyThreading, implicitCurrentMessage: "deny" as const }
-      : undefined;
-
   const createdCronCreatorAuthorityCapability = authorityRunId
     ? createChannelCronAuthority?.(authorityRunId)
     : undefined;
@@ -722,7 +715,7 @@ export async function executePreparedReplyRun(
       shouldInjectGroupIntro,
       typingMode,
       resetTriggered: effectiveResetTriggered,
-      replyThreadingOverride,
+      replyThreadingOverride: replyThreading,
       replyOperation: providedReplyOperation,
     });
   // The scope surrounds the whole immediate turn, including provider fallbacks.

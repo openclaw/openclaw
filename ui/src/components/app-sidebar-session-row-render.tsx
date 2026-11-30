@@ -254,7 +254,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         }
         if (event.dataTransfer) {
           writeSessionDragData(event.dataTransfer, session().key);
-          host().sessionOrganizer.startSessionDrag(actionSession());
+          host().sessionOrganizer.startSessionDrag(actionSession(), params.pinReorder);
         }
       }}
       onDragEnd={() => host().sessionOrganizer.finishSessionDrag()}
@@ -306,6 +306,9 @@ function renderRecentSessionRow(params: RecentSessionParams) {
               }
             }}
           >
+            <Show when={session().titlePending && !rename()}>
+              <span class="sidebar-recent-session__title-skeleton" aria-hidden="true" />
+            </Show>
             <Show when={rename()} fallback={marqueeLabel()}>
               {(target) => (
                 <Loading>

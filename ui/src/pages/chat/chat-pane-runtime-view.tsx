@@ -33,6 +33,7 @@ import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
 import { chatGoalOperations } from "./chat-goals.ts";
+import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import {
   inlineCommandPresentation,
   type InlineCommandPresentation,
@@ -65,7 +66,6 @@ const ChatProviderReviewHost = lazy(() => import("./chat-provider-review-control
 /** One Solid owner publishes, mounts, and retires the synchronous pane runtime. */
 export function createChatPaneView(runtime: ChatPaneRuntime) {
   for (const owner of [
-    runtime.tasks,
     runtime.publication,
     runtime.repository,
     runtime.headerPresentation,
@@ -343,7 +343,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       const cacheProgress = () => {
         const { target, store, options } = runtime.readProgressCardScope();
         if (target && options.admitAutomaticRead()) {
-          runtime.cacheProgressCard(target, store.get(target));
+          runtime.cacheProgressCard(target, store.get(target, "saved"));
         }
       };
       onSettled(() => {
@@ -439,10 +439,26 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       function MountedPane() {
         // Commit transcript geometry and control the browser timer after Solid publishes the frame.
         createEffect(
-          () => ({ frame: frame(), presented: runtime.presented }),
+          () => ({
+            frame: frame(),
+            presented: runtime.presented,
+            messageId:
+              runtime.routeMessageId &&
+              runtime.presented &&
+              (transcriptPosition.read() ||
+                !state?.chatMessages.length ||
+                runtime.replyNavigationId === runtime.routeMessageId) &&
+              state &&
+              getChatHistoryLoadState(state).phase === "committed"
+                ? runtime.routeMessageId
+                : undefined,
+          }),
           (next, previous) => {
             if (next.frame !== previous?.frame) {
               commitRender();
+            }
+            if (next.messageId && next.messageId !== previous?.messageId) {
+              void runtime.openReplyMessage(next.messageId, new URL(window.location.href));
             }
             if (next.presented) {
               minutePoll.start();

@@ -5,10 +5,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { UpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { formatCliCommand } from "../cli/command-format.js";
+import { recordCliGatewayRunFailure } from "../cli/failure-output.js";
 import {
   assertGlobalUpdateOwner,
   requestUpdateDowngradeConfirmation,
+  type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
+import { findSystemServiceAccountMismatch } from "../cli/update-cli/update-command-admit-service-account.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
@@ -33,6 +36,7 @@ import { defaultRuntime } from "../runtime.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
+import { updateSystemServicePackage } from "./cli-system-service.js";
 import {
   checkUpdateInstallationSlot,
   resolveInstalledPackageFrontend,
@@ -258,6 +262,33 @@ async function delegateInstalledPackageUpdate(
   return true;
 }
 
+/** Root owns the package, never the state of a system unit's User=. */
+export async function tryRunSystemServicePackageUpdate(
+  opts: UpdateCommandOptions,
+): Promise<boolean> {
+  if (
+    process.platform !== "linux" ||
+    process.geteuid?.() !== 0 ||
+    opts.dryRun ||
+    opts.run ||
+    opts.recovery ||
+    opts.sourceUpdate ||
+    process.env.OPENCLAW_UPDATE_POST_CORE === "1"
+  ) {
+    return false;
+  }
+  const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+  if (!root) {
+    return false;
+  }
+  const unit = await findSystemServiceAccountMismatch({ env: process.env, root });
+  if (!unit || !unit.serviceUser || ["root", "0"].includes(unit.serviceUser)) {
+    return false;
+  }
+  await updateSystemServicePackage(opts, root, unit);
+  return true;
+}
+
 export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<void> {
   const startedAt = Date.now();
   if (await delegateInstalledPackageUpdate(opts)) {
@@ -315,13 +346,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   }
   requireUpdateBudget(deadline);
   if (channel) {
-    await mutateConfigFileWithRetry({
-      base: "source",
-      afterWrite: { mode: "auto" },
-      mutate: (next) => {
-        next.update = { ...next.update, channel };
-      },
-    });
+    await writeUpdateChannel(channel);
   }
   // The protocol names the tracked upstream with the commit; the install status already reads it.
   const upstreamRef = opts.sha
@@ -338,45 +363,69 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       : undefined;
   // Explicit package targets stay local: update.run cannot carry them without a protocol change.
   // --no-restart prepares in this process; the release starts at the Gateway's next start.
-  const request =
+  let request =
     opts.restart && !opts.tag ? await requestGatewayUpdate(target, opts, deadline) : null;
-  let record = request
-    ? await followRun(request.runId, request.connection, opts.json, deadline)
-    : await updateWithoutGateway(opts, deadline);
-  if (
-    request &&
-    !request.supportsConsent &&
-    opts.acceptCapabilities &&
-    (record?.status === "succeeded" || record?.status === "skipped")
-  ) {
-    // Shipped Gateways reject unknown fields. Update once with the old request, then
-    // apply consent through the now-new Gateway's existing already-current/plugin path.
-    const retry = await requestGatewayUpdate(target, opts, deadline, record);
-    record = retry ? await followRun(retry.runId, retry.connection, opts.json, deadline) : record;
-  }
-  if (opts.tag && opts.restart && record && isPendingActivation(record)) {
-    const connection = await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
-      // Publication already succeeded; its pending trial remains valid for the
-      // launcher's next start even when this client's restart budget expires.
-      if (error === deadline.expired) {
-        return null;
-      }
-      throw error;
-    });
-    if (connection) {
-      const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
-      record = (await followRun(record.runId, connection, opts.json, deadline)) ?? record;
-      // The local preparer recorded admission; the Gateway follow-up carries only wire fields.
-      if (record && releaseAdmission) {
-        record = { ...record, origin: { ...record.origin, releaseAdmission } };
+  let record: UpdateRunRecord | undefined;
+  try {
+    record = request
+      ? await followRun(request.runId, request.connection, opts.json, deadline)
+      : await updateWithoutGateway(opts, deadline);
+    if (opts.tag && opts.restart && record && isPendingActivation(record)) {
+      const connection = await requestLocalGatewayRestart(deadline).catch((error: unknown) => {
+        // Publication already succeeded; its pending trial remains valid for the
+        // launcher's next start even when this client's restart budget expires.
+        if (error === deadline.expired) {
+          return null;
+        }
+        throw error;
+      });
+      if (connection) {
+        const releaseAdmission = opts.json ? record.origin.releaseAdmission : undefined;
+        record = (await followRun(record.runId, connection, opts.json, deadline)) ?? record;
+        // The local preparer recorded admission; the Gateway follow-up carries only wire fields.
+        if (record && releaseAdmission) {
+          record = { ...record, origin: { ...record.origin, releaseAdmission } };
+        }
       }
     }
+    // A later consent failure does not undo a successful core update.
+    if (channel && (record?.status === "failed" || record?.status === "rolled-back")) {
+      await writeUpdateChannel(opts.storedChannel);
+    }
+    if (
+      request &&
+      !request.supportsConsent &&
+      opts.acceptCapabilities &&
+      (record?.status === "succeeded" || record?.status === "skipped")
+    ) {
+      // Shipped Gateways reject unknown fields. Update once with the old request, then
+      // apply consent through the now-new Gateway's existing already-current/plugin path.
+      const retry = await requestGatewayUpdate(target, opts, deadline, record);
+      if (retry) {
+        // Consent starts another run; failed observation must not report the old ID.
+        request = retry;
+        record = await followRun(retry.runId, retry.connection, opts.json, deadline);
+      }
+    }
+  } catch (error) {
+    recordCliGatewayRunFailure(error, request?.runId);
+    throw error;
   }
-  report(record, opts.json);
+  report(record, opts.json, request?.runId);
   process.exitCode =
     record?.status === "succeeded" || record?.status === "skipped" || isPendingActivation(record)
       ? 0
       : 1;
+}
+
+function writeUpdateChannel(channel: UpdateChannel | undefined) {
+  return mutateConfigFileWithRetry({
+    base: "source",
+    afterWrite: { mode: "auto" },
+    mutate: (next) => {
+      next.update = { ...next.update, channel };
+    },
+  });
 }
 
 async function requestLocalGatewayRestart(
@@ -441,7 +490,6 @@ async function requestGatewayUpdate(
     const response = await callGatewayBeforeDeadline<{
       runId: string | null;
       ok: boolean;
-      code?: string;
       message?: string;
     }>(requestDeadline, {
       ...connection,
@@ -470,12 +518,13 @@ async function requestGatewayUpdate(
       timeoutMs: 30_000,
     });
     if (!response.runId) {
-      // update.run reads the saved channel, so --channel was written before the Gateway refused.
-      const savedChannel =
-        response.code === "installation-mismatch" && opts.channel
-          ? ` Only the requested update channel was saved: update.channel is now "${opts.channel}" for this state directory. Run \`openclaw config set update.channel <previous channel>\` to restore it.`
-          : "";
-      throw new Error(`${response.message ?? "The Gateway refused the update."}${savedChannel}`);
+      if (opts.channel && !consentRetry) {
+        await writeUpdateChannel(opts.storedChannel);
+      }
+      throw new Error(response.message ?? "The Gateway refused the update.");
+    }
+    if (!opts.json) {
+      defaultRuntime.log(`Update run: ${response.runId}`);
     }
     return { runId: response.runId, supportsConsent, connection };
   } catch (error) {
@@ -589,9 +638,9 @@ function isPendingActivation(record: UpdateRunRecord | undefined) {
   return record?.status === "running" && record.phase === "activating";
 }
 
-function report(record: UpdateRunRecord | undefined, json: boolean) {
+function report(record: UpdateRunRecord | undefined, json: boolean, runId?: string) {
   if (json) {
-    defaultRuntime.writeJson(record ?? { status: "unknown" });
+    defaultRuntime.writeJson(record ?? { status: "unknown", ...(runId ? { runId } : {}) });
     return;
   }
   // The CLI stopped following before the run finished (its --timeout budget); the run goes on.

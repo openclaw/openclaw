@@ -295,7 +295,7 @@ function buildFailureAlertPayload(params: {
               ? "OpenClaw will check again on a later scheduled run."
               : "After restoring the provider, use Run Now or reschedule this automation.",
           ]
-        : cronFailureDetailLines(errorReason, params.failureNotificationDetail);
+        : cronFailureDetailLines(errorReason, params.failureNotificationDetail, params.job.id);
   const text = [
     params.consecutiveErrors > 1
       ? `Automation "${safeJobName}" ${statusVerb} ${params.consecutiveErrors} times in a row`
@@ -455,6 +455,9 @@ function maybeEmitFailureAlert(
   const job = cronNotificationJob(params.job);
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
+    ...(params.failureNotificationDetail?.kind === "human-owner-unavailable"
+      ? { plainOnly: true as const }
+      : {}),
     job,
     payload: buildFailureAlertPayload({
       job: params.job,
@@ -486,6 +489,7 @@ function maybeEmitFailureAlert(
     !hasJobFailureDestination &&
     (terminal || alertConfig.mode === "announce") &&
     params.status === "error" &&
+    !alert.plainOnly &&
     // Command jobs and on-exit or stream schedules are operator-only, so they alert as before.
     hasFailureRepairOwner(params.job) &&
     (terminal || isJobEnabled(params.job))
