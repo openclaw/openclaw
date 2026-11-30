@@ -115,7 +115,9 @@ export function validateCandidateChangelogProvenance({
   for (const match of record.matchAll(/^- \*\*PR #(\d+)\*\*/gmu)) {
     const number = Number(match[1]);
     if (recordedPullRequests.has(number)) {
-      throw new Error(`CHANGELOG.md ## ${sectionVersion} contains duplicate contribution record PR #${number}`);
+      throw new Error(
+        `CHANGELOG.md ## ${sectionVersion} contains duplicate contribution record PR #${number}`,
+      );
     }
     recordedPullRequests.add(number);
   }
