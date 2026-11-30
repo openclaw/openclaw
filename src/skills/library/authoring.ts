@@ -68,6 +68,11 @@ export type SkillLibraryAuthoringPresentation = {
   multipleProfiles: boolean;
 };
 
+export type SavedSkillPresentation = SkillLibraryAuthoringPresentation & {
+  sessionId: string;
+  lifecycleRevision: string | null;
+};
+
 /** Host-held namespace capability; never persisted or reconstructed from session attribution. */
 export type SkillLibraryAuthoringCapability = SkillLibraryAuthoringPresentation & {
   target: "personal";

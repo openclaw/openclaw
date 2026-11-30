@@ -9,7 +9,7 @@ const MAX_REMEMBERED_SESSIONS = 512;
 
 type Session = Pick<
   InternalSessionEntry,
-  "sessionId" | "lifecycleRevision" | "skillLibraryAuthoringPresentation"
+  "sessionId" | "lifecycleRevision" | "incognito" | "skillLibraryAuthoringPresentation"
 >;
 
 /**
@@ -33,24 +33,29 @@ export function createStableSkillAuthoring() {
     authoring: SkillLibraryAuthoringCapability | undefined,
     session?: Session,
   ): SkillLibraryAuthoringCapability | undefined => {
-    const id = sessionKey?.trim();
-    if (!id) {
+    const trimmedKey = sessionKey?.trim();
+    if (!trimmedKey) {
       return authoring;
     }
-    const key = JSON.stringify([id, session?.sessionId, session?.lifecycleRevision]);
+    // Only CLI, unadmitted and memory-only sessions need a process-local catalog.
+    const key =
+      session && !session.incognito
+        ? undefined
+        : JSON.stringify([trimmedKey, session?.sessionId, session?.lifecycleRevision]);
     if (authoring && !authoring.expired) {
-      shapes.delete(key);
-      shapes.set(key, {
-        defaultTarget: authoring.defaultTarget,
-        multipleProfiles: authoring.multipleProfiles,
-      });
-      if (shapes.size > MAX_REMEMBERED_SESSIONS) {
-        shapes.delete(shapes.keys().next().value!);
+      if (key) {
+        shapes.delete(key);
+        shapes.set(key, {
+          defaultTarget: authoring.defaultTarget,
+          multipleProfiles: authoring.multipleProfiles,
+        });
+        if (shapes.size > MAX_REMEMBERED_SESSIONS) {
+          shapes.delete(shapes.keys().next().value!);
+        }
       }
       return authoring;
     }
-    // The session store only admits a presentation for the current incarnation.
-    const shape = session?.skillLibraryAuthoringPresentation ?? shapes.get(key);
+    const shape = key ? shapes.get(key) : session?.skillLibraryAuthoringPresentation;
     if (!shape) {
       return authoring;
     }

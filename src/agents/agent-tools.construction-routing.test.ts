@@ -36,7 +36,7 @@ const mocks = vi.hoisted(() => {
 
 // mock-isolation: Construction routing uses synthetic tools while the real client-capability filter stays unmocked.
 vi.mock("./openclaw-tools.js", () => ({
-  createOpenClawTools: (options: unknown) => {
+  createOpenClawToolsWithListing: (options: unknown) => {
     mocks.createOpenClawToolsOptions(options);
     return [AUTOMATIONS_TOOL_NAME, "gateway"].map(mocks.stubTool);
   },
