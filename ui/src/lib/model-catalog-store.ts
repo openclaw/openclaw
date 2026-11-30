@@ -7,6 +7,7 @@ import type {
 import { createDeferredCore } from "../../../src/shared/deferred.js";
 import type { ModelCatalogResult } from "../api/types.ts";
 import type { ApplicationGateway } from "../app/context.ts";
+import { t } from "../i18n/index.ts";
 import { registerModelControlsEnglish } from "../i18n/locales/en-model-controls.ts";
 import {
   isAgentDatabaseInspectionPendingError,
@@ -105,6 +106,13 @@ export function resolveModelCatalogState(
             ? "ready"
             : "idle",
   };
+}
+
+/** A failed listing with no last-good rows leaves pickers without a choice. */
+export function modelCatalogUnavailableError(result: ModelCatalogResult): string | null {
+  return result.refreshFailed && !result.models.length
+    ? t("chat.modelControls.modelsUnavailable")
+    : null;
 }
 
 /** A synchronous display read; the Gateway remains the authority for sending and mutations. */

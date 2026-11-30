@@ -10,6 +10,7 @@ import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
 import type { createGatewayConnectionLifecycle } from "../../lib/gateway-connection-lifecycle.ts";
 import {
   loadModelCatalog,
+  modelCatalogUnavailableError,
   readAgentModelCatalog,
   subscribeModelCatalogCache,
 } from "../../lib/model-catalog-store.ts";
@@ -167,8 +168,8 @@ export function createCronPresentation(deps: CronPresentationDeps) {
     );
     const request = { state: cronState, agentId };
     modelRequest = request;
-    // Only the latest catalog request may publish errors. A per-provider
-    // refresh failure keeps its rows; the Models page names that provider.
+    // Only the latest catalog request may publish rows or errors. A provider
+    // failure with retained rows is not a page error; the Models page names it.
     const isCurrent = () =>
       deps.active() &&
       deps.currentState() === cronState &&
@@ -176,7 +177,12 @@ export function createCronPresentation(deps: CronPresentationDeps) {
       modelRequest === request &&
       deps.modelAgentId(cronState) === agentId;
     const result = loadModelCatalog(client, { agentId })
-      .then(() => {})
+      .then((catalog) => {
+        const error = isCurrent() && modelCatalogUnavailableError(catalog);
+        if (error) {
+          throw new Error(error);
+        }
+      })
       .catch((error: unknown) => {
         if (isCurrent()) {
           throw error;

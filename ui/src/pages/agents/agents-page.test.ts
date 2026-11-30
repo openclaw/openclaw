@@ -309,6 +309,28 @@ describe("AgentsPage gateway lifecycle", () => {
     });
   });
 
+  it("reports an empty failed catalog until recovery", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ models: [{ id: "old", name: "Old model", provider: "fixture" }] })
+      .mockResolvedValueOnce({ models: [], refreshFailed: true })
+      .mockResolvedValueOnce({ models: [] });
+    const { page, currentGateway } = mountPage(createTestGatewayClient(request));
+
+    refreshPanel(page);
+    await waitForFast(() => expect(page.read().overview.modelCatalog[0]?.id).toBe("old"));
+    emitCatalogChanged(currentGateway);
+    await waitForFast(async () =>
+      expect(page.read().readData().chatModelCatalogRead).rejects.toThrow("Models unavailable"),
+    );
+
+    page.read().overview.onModelCatalogOpen?.();
+    await waitForFast(async () =>
+      expect(page.read().readData().chatModelCatalogRead).resolves.toBeUndefined(),
+    );
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
   it("keeps returned choices without a notice when one provider's refresh fails", async () => {
     const models = [{ id: "current", name: "Current model", provider: "fixture" }];
     const request = vi
