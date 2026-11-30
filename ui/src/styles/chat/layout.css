@@ -87,18 +87,23 @@ openclaw-pending-session-create {
   }
 }
 
-/* A composer error keeps the toast's copy and actions inside the neighbors'
-   card frame (surface, edge, radius and no shadow come from that frame). The
-   link, the action and the dismiss share one row centered on the copy. */
+/* Keep the neighbor frame even when the generic toast sheet loads later.
+   The link, the action and the dismiss share one row centered on the copy. */
 .chat-error.app-toast.chat-composer-neighbor-card {
   --app-toast-row: 20px;
+  display: grid;
+  align-items: center;
   /* The dismiss is optional: it takes an implicit track, so the copy keeps
      the full width when there is none. */
   grid-template-columns: 18px minmax(0, 1fr);
   grid-auto-columns: auto;
   grid-auto-flow: column;
+  gap: 10px;
   min-width: 0;
   padding: 10px 10px 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 16%, transparent);
+  background: var(--chat-composer-surface, var(--popover));
+  color: var(--text);
   box-shadow: none;
 
   > .app-toast__icon {
