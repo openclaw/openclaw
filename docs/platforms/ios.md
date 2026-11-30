@@ -68,10 +68,11 @@ and when no models are listed. Model choices still respect their existing permis
 and busy-state restrictions; opening sign-in does not grant permission to change them.
 
 When the selected model's credentials block an online send, the warning remains visible
-and Send stays disabled. Drafts routed through the durable queue are not blocked by this
-model-availability check. A separate **Sign in** link remains available during voice-note
-recording.
-Provider authentication and Gateway permissions are unchanged.
+and Send stays disabled. Tapping the model chip then opens **Provider accounts**
+directly; **Back** returns to the model list. While Talk or a voice-note recording
+hides the model chip, a **Sign in** or **Sign in again** link under the composer opens
+the same page. Drafts routed through the durable queue are not blocked by this
+model-availability check. Provider authentication and Gateway permissions are unchanged.
 
 ## Settings
 

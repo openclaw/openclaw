@@ -951,14 +951,20 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(app.staticTexts[
             "Sign-in failed for this model.",
         ].waitForExistence(timeout: 3))
-        XCTAssertFalse(app.buttons["Sign in again"].exists)
-        XCTAssertFalse(app.buttons["Model sign-in"].exists)
+        // No row under the composer: the model chip is the recovery.
+        XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)
         self.attachScreenshot(named: "chat-composer-model-auth-failed")
 
         let modelMenu = self.inlineModelChip(in: app)
         XCTAssertTrue(modelMenu.waitForExistence(timeout: 5))
         modelMenu.tap()
-        self.assertModelSignInSheetOpens(in: app)
+        // One tap lands on Provider accounts; Back still reaches the models.
+        XCTAssertTrue(app.navigationBars["Provider accounts"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["model-auth-provider-openai"].waitForExistence(timeout: 5), app.debugDescription)
+        self.attachScreenshot(named: "chat-composer-model-auth-failed-chip-sign-in")
+        app.buttons["BackButton"].tap()
+        XCTAssertTrue(app.navigationBars["Model"].waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["chat-model-picker-close"].exists)
     }
 
     func testModelSignInMovesToModelMenuWhileSelectedModelCanSend() throws {

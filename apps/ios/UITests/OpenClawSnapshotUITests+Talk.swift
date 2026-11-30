@@ -40,7 +40,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual(surface.frame.height, restingHeight, accuracy: 1)
     }
 
-    func testTalkHidesSignInRecoveryWhenModelAuthFails() throws {
+    func testTalkKeepsSignInOneTapAwayWhenModelAuthFails() throws {
         let app = try self.launchTalkFixture(
             "listening",
             live: false,
@@ -48,9 +48,19 @@ extension OpenClawSnapshotUITests {
                 "--openclaw-selected-model-auth-failure-fixture",
                 "--openclaw-model-sign-in-fixture", "ordinary",
             ])
-        XCTAssertTrue(app.staticTexts["Sign-in failed for this model."].waitForExistence(timeout: 8))
-        XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)
+        let talk = app.buttons["chat-realtime-control"].firstMatch
+        XCTAssertTrue(talk.waitForExistence(timeout: 8))
+        talk.tap()
+        XCTAssertTrue(app.staticTexts["chat-talk-status"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Sign-in failed for this model."].exists)
+        // Talk hides the model chip; the row under the card takes its place.
         XCTAssertFalse(app.buttons["chat-composer-inline-model"].exists)
+        let signIn = app.buttons["chat-model-sign-in"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 3))
+        XCTAssertEqual(signIn.label, "Sign in again")
+        self.attachScreenshot(named: "talk-model-auth-failed")
+        signIn.tap()
+        XCTAssertTrue(app.navigationBars["Provider accounts"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
     func testTalkSaysEachStateInOnePlace() throws {

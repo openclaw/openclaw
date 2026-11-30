@@ -453,11 +453,13 @@ extension OpenClawChatComposer {
         #endif
     }
 
-    /// Keep the sign-in route available while voice-note capture replaces the model picker.
+    /// The model chip opens sign-in itself when authentication blocks send. This row stands in for it only
+    /// while Talk or voice-note capture hides the chip.
     var showsModelSignInRow: Bool {
         #if os(iOS)
         guard self.composerChrome == .clean else { return true }
-        return self.voiceNoteControl?.recorder.isRecording == true
+        if self.voiceNoteControl?.recorder.isRecording == true { return true }
+        return self.isTalkLive && self.viewModel.composerModelAvailabilityMessage != nil
         #else
         !self.usesDesktopModelMenu
         #endif
