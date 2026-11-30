@@ -195,12 +195,16 @@ it("shows the next admission retry and waiting reason without changing the last 
       admissionDeferred: { reason, sinceMs: due, retryAtMs: now + 30_000, attempts: 1 },
     },
   });
-  expectRendering({
-    name: "waiting for admission",
-    job,
-    list: ["in <1m", "waiting", `waiting: ${reason}`],
-    show: ["next: in <1m", "status: waiting", `waiting: ${reason}`],
-    json: { status: "ok", state: { nextRunAtMs: due } },
+  const { list, show } = renderJob(job);
+  expect(list[1]).toMatch(/\bin <1m\s+-\s+waiting\s/u);
+  expect(list).toContain(`  waiting: ${reason}`);
+  expectText(show, "next: in <1m", "status: waiting", `waiting: ${reason}`);
+  expect(enrichCronJsonWithStatus(job)).toMatchObject({
+    status: "ok",
+    state: { nextRunAtMs: due },
+  });
+  expect(enrichCronJsonWithStatus({ jobs: [job] })).toMatchObject({
+    jobs: [{ status: "ok" }],
   });
 });
 
