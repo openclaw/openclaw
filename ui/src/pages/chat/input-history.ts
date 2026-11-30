@@ -9,19 +9,43 @@ type ChatLocalInputHistoryEntry = {
   ts: number;
 };
 
-export type ChatInputHistoryState = {
-  sessionKey: string;
-  chatLoading: boolean;
+type ChatInputDraft = {
   chatMessage: string;
   chatMentions?: readonly HumanMention[];
-  chatMessages: unknown[];
-  chatLocalInputHistoryBySession: Record<string, ChatLocalInputHistoryEntry[]>;
+};
+
+type ChatRecallNavigation = {
   chatInputHistorySessionKey: string | null;
   chatInputHistoryItems: string[] | null;
   chatInputHistoryIndex: number;
   chatDraftBeforeHistory: string | null;
   chatMentionsBeforeHistory?: readonly HumanMention[];
 };
+
+export type ChatInputHistoryState = ChatInputDraft &
+  ChatRecallNavigation & {
+    sessionKey: string;
+    chatLoading: boolean;
+    chatMessages: unknown[];
+    chatLocalInputHistoryBySession: Record<string, ChatLocalInputHistoryEntry[]>;
+  };
+
+export type ChatDraftWithRecall = ChatInputDraft & {
+  sessionKey: string;
+} & Partial<ChatRecallNavigation>;
+
+function isShowingRecalledPrompt(state: ChatDraftWithRecall): boolean {
+  return (
+    state.chatInputHistorySessionKey === state.sessionKey &&
+    state.chatInputHistoryItems?.[state.chatInputHistoryIndex ?? -1] === state.chatMessage
+  );
+}
+
+export function chatDraftForPersistence(state: ChatDraftWithRecall): ChatInputDraft {
+  return state.chatDraftBeforeHistory != null && isShowingRecalledPrompt(state)
+    ? { chatMessage: state.chatDraftBeforeHistory, chatMentions: state.chatMentionsBeforeHistory }
+    : state;
+}
 
 export type ChatInputHistoryKeyInput = {
   key: "ArrowUp" | "ArrowDown";
@@ -142,11 +166,7 @@ export function handleChatInputHistoryKey(
 ): ChatInputHistoryKeyResult {
   // Programmatic draft updates can bypass handleChatDraftChange(); if the current
   // draft no longer matches the active recalled item, drop back to editing mode.
-  if (
-    state.chatInputHistoryIndex !== -1 &&
-    (state.chatInputHistorySessionKey !== state.sessionKey ||
-      state.chatInputHistoryItems?.[state.chatInputHistoryIndex] !== state.chatMessage)
-  ) {
+  if (state.chatInputHistoryIndex !== -1 && !isShowingRecalledPrompt(state)) {
     resetChatInputHistoryNavigation(state);
   }
   if (

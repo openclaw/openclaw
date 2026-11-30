@@ -30,6 +30,7 @@ import {
   DurableChatComposerPersistence,
   durableComposerScopeIdentity,
 } from "./durable-composer-persistence.ts";
+import { chatDraftForPersistence } from "./input-history.ts";
 
 const CHAT_COMPOSER_DRAFT_PERSIST_DELAY_MS = 200;
 
@@ -385,6 +386,7 @@ export class ChatComposerPersistence {
     snapshot: ChatComposerDraftSnapshot,
     state: ChatComposerPersistenceState,
   ): boolean {
+    const draft = chatDraftForPersistence(state);
     return (
       chatAttachmentDraftSignature(
         snapshot.chatMessage,
@@ -392,16 +394,25 @@ export class ChatComposerPersistence {
         snapshot.goalMode,
         snapshot.mentions,
         snapshot.replyTarget,
-      ) === this.#currentContentSignature(state, normalizeChatComposerDraft(state.chatMessage))
+      ) ===
+      this.#currentContentSignature(
+        state,
+        normalizeChatComposerDraft(draft.chatMessage),
+        draft.chatMentions ?? [],
+      )
     );
   }
 
-  #currentContentSignature(state: ChatComposerPersistenceState, text = state.chatMessage): string {
+  #currentContentSignature(
+    state: ChatComposerPersistenceState,
+    text = state.chatMessage,
+    mentions: ChatComposerPersistenceState["chatMentions"] = state.chatMentions,
+  ): string {
     return chatAttachmentDraftSignature(
       text,
       state.chatAttachments ?? [],
       state.chatGoalDraftMode,
-      state.chatMentions,
+      mentions,
       state.chatReplyTarget,
     );
   }
@@ -576,8 +587,8 @@ export class ChatComposerPersistence {
         );
         persistChatComposerState(state, state.sessionKey, {
           agentId: resolveUiConversationIdentity(state, state.sessionKey).agentId,
-          draft: state.chatMessage,
-          mentions: state.chatMentions,
+          draft: this.#lastPersisted.chatMessage,
+          mentions: this.#lastPersisted.mentions,
           goalMode: state.chatGoalDraftMode,
           replyTarget: state.chatReplyTarget,
           draftRevision: adoptedRevision,
