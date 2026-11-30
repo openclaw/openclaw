@@ -4,6 +4,14 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
+import { readSessionColdTranscript } from "../../../config/sessions/session-cold-storage-state.js";
+import { runSessionColdStorageMaintenance } from "../../../config/sessions/session-cold-storage.js";
+import {
+  createSessionColdStorageFixture,
+  currentId,
+  maintenanceConfig,
+  setTranscriptActivity,
+} from "../../../config/sessions/session-cold-storage.test-support.js";
 import type { Message } from "../../../llm/types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -13,6 +21,7 @@ import { SessionManager } from "../../sessions/session-manager.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
+import { loadSubagentRegistryFromSqlite } from "../registry/subagent-registry-state.fixture.test-support.js";
 import { settleSubagentCompletionInHistory } from "./subagent-completion-admission.store.js";
 import {
   armRequesterWake,
@@ -101,6 +110,25 @@ async function expectIdleParentNotice(scope: RequesterScope) {
   );
   expect(JSON.stringify(displayed)).not.toContain("PARSER FIXED");
 }
+
+it("settles a failed delivery into a cold requester transcript", () =>
+  withOpenClawTestState({ label: "cold-requester-settlement" }, async (state) => {
+    const fixture = await createSessionColdStorageFixture(
+      state.statePath("agents/main/agent/openclaw-agent.sqlite"),
+    );
+    const scope = { ...fixture.scope, sessionId: currentId };
+    setTranscriptActivity(fixture.options, currentId);
+    const child = completedChild(scope);
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    await runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
+    expect(readSessionColdTranscript(fixture.database(), currentId)).toBeDefined();
+    await settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "none", error: refusal },
+    });
+    expect(loadSubagentRegistryFromSqlite().get(child.runId)?.requesterSettleWake).toBeUndefined();
+    await expectIdleParentNotice(scope);
+  }));
 
 it("tells an idle parent's chat why a refused child result missed it", () =>
   withOpenClawTestState({ label: "child-status-notice-settle" }, async (state) => {

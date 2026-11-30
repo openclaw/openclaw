@@ -175,6 +175,9 @@ async function appendChildStatusToRequester(
   const content = (await Promise.all(shown.map((child) => formatChildStatus(child, budget)))).join(
     "\n\n",
   );
+  const { restoreSessionColdTranscript } =
+    await import("../../../config/sessions/session-cold-storage.js");
+  await restoreSessionColdTranscript(target);
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     appendSessionTranscriptReport(target, {
       kind: "custom",
