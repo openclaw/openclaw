@@ -260,7 +260,7 @@ function PickerDialog(props: {
                     <Show when={provider().apiKeyProvider}>
                       <LoginOption
                         buttonRef={props.controller.setApiKeyChoice.bind(props.controller)}
-                        label={t("modelProviders.status.apiKey")}
+                        label={provider().apiKeyLabel ?? t("modelProviders.status.apiKey")}
                         hint={t("modelProviders.login.apiKeyHint")}
                         apiKey
                         card

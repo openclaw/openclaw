@@ -59,6 +59,8 @@ export type ModelProviderCapability = {
   apiKeySupported: boolean;
   quickApiKeySetup: boolean;
   quickApiKeyGroupLabel?: string;
+  /** The provider's own name for its key option, such as "Gemini API key". */
+  quickApiKeyLabel?: string;
   /** A provider setup suggests first: one of its text-inference choices is onboarding-featured. */
   featured?: true;
   loginOptions?: import("../../plugins/provider-login-options.js").ProviderLoginOption[];

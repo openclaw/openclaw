@@ -26,6 +26,8 @@ export type LoginProvider = {
   choices: LoginChoice[];
   authProviders: string[];
   apiKeyProvider?: string;
+  /** Provider-declared name of its key option (for example "Gemini API key"). */
+  apiKeyLabel?: string;
   /** Setup suggests this provider first. */
   featured?: true;
 };
@@ -83,6 +85,7 @@ export function buildLoginProviders({
       for (const id of brands) {
         const group = ensureGroup(id, capability.provider);
         group.apiKeyProvider ??= capability.provider;
+        group.apiKeyLabel ??= capability.quickApiKeyLabel;
         group.label ||= capability.quickApiKeyGroupLabel ?? "";
       }
     }

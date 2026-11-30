@@ -39,7 +39,6 @@ import {
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { prepareNativeCommandAuth } from "../model-native-command-auth.js";
 import { resolveDefaultModelForAgent } from "../model-selection-config.js";
-import { resolveOpenAIModelRoutes, selectOpenAIModelRouteAuth } from "../openai-model-routes.js";
 import { resolveProviderIdForAuth } from "../provider-auth-aliases.js";
 import {
   buildProviderModelAuthDirectSource,
@@ -51,8 +50,15 @@ import {
 } from "../provider-model-auth-source-plan.js";
 import {
   selectProviderModelAuthSources,
+  selectProviderModelRouteAuth,
   resolveProviderModelRouteAuthRequirement,
+  type ProviderModelRouteAuthDecision,
 } from "../provider-model-route-auth.js";
+import {
+  resolveProviderModelAuthRoutes,
+  resolveProviderModelRouteFenceError,
+  retainProviderModelRouteFenceProfiles,
+} from "../provider-model-route-fence.js";
 import { buildAgentRuntimeAuthPlan } from "./auth.js";
 import type { PrepareAgentRuntimeAuthPlanParams } from "./prepare-auth.types.js";
 import type {
@@ -521,7 +527,7 @@ export function prepareAgentRuntimeAuth(
             source: directSource(selectedConfiguredAuthMode),
           }
         : undefined;
-  const sourcePlan = buildProviderModelAuthSourcePlan({
+  let sourcePlan = buildProviderModelAuthSourcePlan({
     ...(ownership ? { ownership } : {}),
     profiles: resolvedOrderedProfileIds.map((profileId) => resolveProfile(params, profileId)),
     ...(lockedProfileId || providerPreferredProfileId
@@ -536,7 +542,7 @@ export function prepareAgentRuntimeAuth(
     sourcePlan.kind === "required"
       ? sourcePlan.source
       : sourcePlan.orderedProfiles.find((source) => source.profileId === lockedProfileId);
-  const resolution = resolveOpenAIModelRoutes({
+  const routeParams = {
     provider: params.provider,
     modelId: params.modelId,
     api: params.modelApi,
@@ -545,7 +551,7 @@ export function prepareAgentRuntimeAuth(
     config: params.config,
     agentId: params.agentId,
     primaryModel:
-      !params.routeIntent && params.config
+      normalizeProviderId(params.provider) === "openai" && !params.routeIntent && params.config
         ? resolveDefaultModelForAgent({
             cfg: params.config,
             agentId: params.agentId,
@@ -553,8 +559,9 @@ export function prepareAgentRuntimeAuth(
             allowPluginNormalization: false,
           })
         : undefined,
-    resolveProfileAuthMode: (profileId) => params.authProfileStore?.profiles[profileId]?.type,
-    resolveProfileAuthFlow: (profileId) => {
+    resolveProfileAuthMode: (profileId: string) =>
+      params.authProfileStore?.profiles[profileId]?.type,
+    resolveProfileAuthFlow: (profileId: string) => {
       const credential = params.authProfileStore?.profiles[profileId];
       return credential?.type === "oauth" ? credential.authFlow : undefined;
     },
@@ -567,6 +574,17 @@ export function prepareAgentRuntimeAuth(
     ),
     env: params.env,
     requestTransportOverrides: params.requestTransportOverrides,
+  };
+  const resolution = resolveProviderModelAuthRoutes(routeParams);
+  sourcePlan = retainProviderModelRouteFenceProfiles({
+    resolution,
+    sourcePlan,
+    configuredAuthMode: automaticRouteAuthMode,
+    provider: authProfileSelectionProvider,
+    config: params.config,
+    store,
+    authAliasLookupParams: params,
+    resolveProfile: (profileId) => resolveProfile(params, profileId),
   });
   const authPlanParams = {
     provider: params.provider,
@@ -605,10 +623,23 @@ export function prepareAgentRuntimeAuth(
     });
   };
   const rejectionError = (
-    decision: Extract<ReturnType<typeof selectOpenAIModelRouteAuth>, { kind: "rejected" }>,
+    decision: Extract<ProviderModelRouteAuthDecision, { kind: "rejected" }>,
   ) => {
     if (decision.reason === "all-cooldown" && decision.source) {
       return createAuthProfileCooldownError(params, decision.source.profileId);
+    }
+    const fenceError = resolveProviderModelRouteFenceError({
+      resolution,
+      sourcePlan,
+      decision,
+      store,
+      provider: params.provider,
+      modelId: params.modelId,
+      config: params.config,
+      authAliasLookupParams: params,
+    });
+    if (fenceError) {
+      return fenceError;
     }
     if (decision.authModeIncompatible) {
       return new FailoverError(decision.message, {
@@ -660,7 +691,8 @@ export function prepareAgentRuntimeAuth(
     requestTransportOverrides: route.requestTransportOverrides,
     runtimePolicy: route.runtimePolicy,
   });
-  const routeAuthDecision = selectOpenAIModelRouteAuth({
+  const routeAuthDecision = selectProviderModelRouteAuth({
+    provider: params.provider,
     resolution,
     sourcePlan,
     configuredAuthMode: automaticRouteAuthMode,
