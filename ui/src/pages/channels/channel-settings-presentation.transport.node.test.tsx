@@ -22,6 +22,14 @@ import {
 } from "./channel-settings-presentation.tsx";
 import { createChannelsViewProps } from "./view.test-support.ts";
 
+vi.mock("../../plugins/control-ui-distribution.ts", () => ({
+  controlUiPluginDistributions: [
+    {
+      settingsViews: [{ section: "channels", panel: "detail", channelId: "profile-fixture" }],
+    },
+  ],
+}));
+
 afterEach(() => vi.unstubAllGlobals());
 
 async function transportFixture(scopes: string[], firstStatus: number, signal: AbortSignal) {
