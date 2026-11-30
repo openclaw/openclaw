@@ -124,7 +124,7 @@ describe("qa scenario catalog channel contracts", () => {
     await expect(runUnlinkedFanoutScenario()).rejects.toThrow("test condition was not met");
   });
 
-  it("checks the actual Telegram formatting after a delayed native observation", async () => {
+  it("checks delayed native formatting across different bot and observer message IDs", async () => {
     let sent = false;
     let reads = 0;
     const result = runLoadedScenarioFlow("telegram-semantic-formatting-boundaries", {
@@ -142,7 +142,7 @@ describe("qa scenario catalog channel contracts", () => {
         transport: { id: "telegram", reset() {}, buildAgentDelivery: () => ({ to: "group" }) },
         readTelegramMessages: () =>
           sent && ++reads >= 3
-            ? [{ botApiMessageId: 42, contentType: "messagePhoto", text: "", entities: [] }]
+            ? [{ botApiMessageId: 9001, contentType: "messagePhoto", text: "", entities: [] }]
             : [],
       },
     });

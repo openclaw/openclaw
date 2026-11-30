@@ -119,13 +119,13 @@ flow:
                   expectedChunks: [{ contentType: "messagePhoto", text: "", entities: [] }]
                 }
               ]
+        - set: startIndex
+          value:
+            expr: "readTelegramMessages().length"
         - forEach:
             items: { ref: fixtures }
             item: fixture
             actions:
-              - set: startIndex
-                value:
-                  expr: "readTelegramMessages().length"
               - call: env.gateway.call
                 saveAs: receipt
                 args:
@@ -148,7 +148,7 @@ flow:
                       expr: |
                         (() => {
                           const messages = readTelegramMessages().slice(startIndex);
-                          return messages.length >= fixture.expectedChunks.length && messages.some(message => String(message.botApiMessageId) === String(receipt.messageId)) ? messages : undefined;
+                          return messages.length >= fixture.expectedChunks.length ? messages : undefined;
                         })()
                   - 30000
               - set: actual
@@ -161,4 +161,37 @@ flow:
               - set: proofs
                 value:
                   expr: "proofs.concat([{ case: fixture.id, chunks: actual }])"
+              - set: startIndex
+                value:
+                  expr: "startIndex + received.length"
+        # A unique trailing message closes the batch in the observer's own ID sequence.
+        # Basic groups use account-specific IDs for the bot and the observing user.
+        - set: endMarker
+          value:
+            expr: "`QA-FORMAT-END-${runId}`"
+        - call: env.gateway.call
+          args:
+            - send
+            - channel: telegram
+              accountId: { ref: transport.accountId }
+              to: { ref: delivery.to }
+              message: { ref: endMarker }
+              idempotencyKey:
+                expr: "`${runId}:end`"
+            - timeoutMs: 30000
+        - call: waitForCondition
+          saveAs: extraChunks
+          args:
+            - lambda:
+                params: []
+                expr: |
+                  (() => {
+                    const index = readTelegramMessages().slice(startIndex).findIndex(message => message.kind === 'message' && message.text === endMarker);
+                    return index < 0 ? undefined : index;
+                  })()
+            - 30000
+        - assert:
+            expr: "extraChunks === 0"
+            message:
+              expr: "`Observed ${extraChunks} extra Telegram chunks before the end marker`"
       detailsExpr: "JSON.stringify({ transport: 'Telegram Test Server', topology: 'leased group', operation: 'Gateway send', candidateHead, modelInvocation: false, cases: proofs })"
