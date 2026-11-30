@@ -35,5 +35,11 @@ export type ModelProvidersViewProps = SharedModelProvidersProps & {
   catalogProviders: LoginProvider[];
   canConnect: (card: ModelProviderCard) => boolean;
   onCatalogConnect: (providerId: string) => void;
+  onDiscover: () => void;
+  renderCatalog?: (
+    props: import("solid-js").ComponentProps<
+      typeof import("./provider-catalog.tsx").ProviderCatalog
+    >,
+  ) => JSX.Element;
   discoverDisabled: boolean;
 };

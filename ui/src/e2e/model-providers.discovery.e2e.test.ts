@@ -1,10 +1,6 @@
 import { expect, it } from "vitest";
-import { installMockGateway, reconnectMockGateway } from "../test-helpers/control-ui-e2e.ts";
-import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
-import {
-  createControlUiE2eSuite,
-  holdModuleResponse,
-} from "./control-ui-e2e-suite.test-support.ts";
+import { reconnectMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import * as setup from "./model-setup-fixtures.test-support.ts";
 import { installSetupGateway } from "./model-setup.test-support.ts";
 
@@ -15,21 +11,66 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it("names the discovery action and dialog while the setup module loads", async () => {
-    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
-      const held = await holdModuleResponse(
-        page,
-        controlUiE2eBuiltModuleRequest("ui/src/pages/model-setup/model-setup-page.tsx"),
-      );
-      await installMockGateway(page);
+  it("searches the full inline catalog and scans without activating a model", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const detection = setup.makeDetection({
+        setupComplete: true,
+        candidates: [
+          {
+            kind: "provider-auto:local-extra",
+            modelRef: "local-extra/demo",
+            label: "Local Extra",
+            detail: "Available locally",
+            credentials: true,
+          },
+        ],
+        prepareOptions: [
+          { id: "local-extra", label: "Local Extra", actionLabel: "Connect server" },
+        ],
+      });
+      const gateway = await installSetupGateway(page, {
+        featureMethods: [rpc.detect, rpc.prepare, rpc.next],
+        methodResponses: {
+          [rpc.detect]: detection,
+          [rpc.prepare]: setup.runningWizard(),
+          [rpc.next]: setup.runningStep("server", "text", "Server address"),
+          "models.authStatus": {
+            ts: 1,
+            providers: [],
+            providerCapabilities: [
+              { provider: "openai", quickApiKeySetup: true, featured: true },
+              { provider: "openrouter", quickApiKeySetup: true },
+            ],
+          },
+        },
+      });
       await page.goto(`${suite.server.baseUrl}settings/model-providers?connect=1`);
-      const discover = page.locator("[data-models-login-discover]");
-      expect((await discover.textContent())?.trim()).toBe("Find local models");
-      await discover.click();
-      await held.request;
+      const localGroup = page.getByRole("button", { name: /local models/i });
+      const search = page.locator("[data-models-catalog-search]");
+      const localCard = page.locator('[data-models-catalog-provider="local-extra"]');
+      const remoteCard = page.locator('[data-models-catalog-provider="openrouter"]');
+      await localCard.getByText("Detected", { exact: true }).waitFor();
+      await remoteCard.waitFor();
       await expect
-        .poll(() => page.getByRole("dialog", { name: "Available models", exact: true }).isVisible())
+        .poll(() => search.evaluate((input) => input === document.activeElement))
         .toBe(true);
+      await localGroup.click();
+      expect(await localCard.isVisible()).toBe(false);
+      await search.fill("local extra");
+      await localCard.waitFor();
+      expect(await remoteCard.isVisible()).toBe(false);
+      await search.clear();
+      expect(await localCard.isVisible()).toBe(false);
+      const previousScans = (await gateway.getRequests(rpc.detect)).length;
+      await page.getByRole("button", { name: "Scan", exact: true }).click();
+      await gateway.waitForRequest(rpc.detect, { after: previousScans });
+      await expect.poll(() => localGroup.getAttribute("aria-expanded")).toBe("false");
+      expect(await gateway.getRequests(rpc.prepare)).toHaveLength(0);
+      await localGroup.click();
+      await localCard.getByRole("button").click();
+      expect((await gateway.waitForRequest(rpc.prepare)).params).toMatchObject({
+        authChoice: "local-extra",
+      });
     });
   });
 

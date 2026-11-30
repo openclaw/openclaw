@@ -38,6 +38,10 @@ export type ModelSetupPageProps = {
   routeData?: ModelSetupRouteData;
   /** First-run setup opens local discovery on request; discovery alone is always open. */
   discoveryOpen?: boolean;
+  /** Settings hosts the catalog inline and opens advanced setup only on request. */
+  inlineCatalog?: (
+    view: import("./view-types.ts").ModelSetupViewProps,
+  ) => import("@solidjs/web").JSX.Element;
   agentLabel?: string;
   credentialChoices?: readonly string[];
   onClose?: () => void;
@@ -541,7 +545,9 @@ export function createModelSetup(
       detectionIdentity,
       // Outside first run, setup is the Models page's local discovery dialog.
       embedded: routeData()?.firstRun !== true,
-      discoveryOpen: routeData()?.firstRun !== true || props.discoveryOpen === true,
+      discoveryOpen:
+        (!props.inlineCatalog && routeData()?.firstRun !== true) || props.discoveryOpen === true,
+      inlineCatalog: props.inlineCatalog,
       resultsBelow: props.resultsBelow === true,
       agentLabel: props.agentLabel ?? "",
       credentialChoices: props.credentialChoices ?? [],

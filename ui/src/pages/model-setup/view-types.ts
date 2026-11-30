@@ -7,6 +7,7 @@ type IconProps = Parameters<typeof renderProviderIcon>[0];
 type OptionalOwnerProps =
   | "detecting"
   | "embedded"
+  | "inlineCatalog"
   | "discoveryOpen"
   | "resultsBelow"
   | "onFeedback"

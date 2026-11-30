@@ -26,14 +26,12 @@ import {
   modelProviderConfigBusy,
   modelProviderConfigMutationBlockedReason,
   modelDefaultsActions,
-  modelProviderErrorMessage,
   readModelBehaviorConfig,
   type ModelDefaultsSaveField,
   type ModelProviderRowMessage,
 } from "./config-mutation.ts";
 import { ModelProviderCoreLoader, type ModelProviderRefreshReason } from "./core-load.ts";
 import { buildModelProviderPresentation, type DefaultsDraft } from "./data.ts";
-import { createModelProviderDiscovery } from "./discovery-controller.tsx";
 import { createInstalledAgents } from "./installed-agents.tsx";
 import { EMPTY_MODEL_PROVIDERS_DATA } from "./load.ts";
 import { createModelProviderLogin } from "./login-controller.ts";
@@ -84,7 +82,7 @@ export function createModelProviders(
   let profilesVisible = false;
   let readAccess = false;
   let stopCatalog: (() => void) | undefined;
-  let catalogSearch: HTMLInputElement | undefined;
+  const [catalogSearch, setCatalogSearch] = createSignal<HTMLInputElement>();
 
   /** Client the current data was loaded from; a new client means stale data. */
   let dataClient: GatewayBrowserClient | null = null;
@@ -222,16 +220,6 @@ export function createModelProviders(
     setProbeResult,
     getConfig: () => context.runtimeConfig,
   });
-  const discovery = createModelProviderDiscovery({
-    canOpen: canMutate,
-    getOwner: () => ({
-      client: context.gateway.snapshot.client,
-      agentId: context.settingsAgentSelection.state.selectedId,
-    }),
-    onClose: () => void refresh("replacement"),
-    onError: (error) =>
-      setMessage("connection", { kind: "error", text: modelProviderErrorMessage(error) }),
-  });
   const login = createModelProviderLogin({
     getScope: () => {
       projection.read();
@@ -323,18 +311,14 @@ export function createModelProviders(
       configRevision: runtimeConfig.revision(),
       overlayRevision: overlays.revision(),
       loginBusy: login.busy,
+      search: catalogSearch(),
     }),
-    ({ loginBusy }) => {
+    ({ loginBusy, search }) => {
       if (!connected) {
         return;
       }
       syncConfig();
-      const connect = connectAction(
-        pendingConnection,
-        login,
-        catalogSearch,
-        state.data?.authStatus,
-      );
+      const connect = connectAction(pendingConnection, login, search, state.data?.authStatus);
       if (connect && state.data && canMutate() && !core.loading) {
         pendingConnection = null;
         connect();
@@ -356,7 +340,6 @@ export function createModelProviders(
     void context.runtimeConfig.ensureLoaded().catch(() => undefined);
     let location = context.router.getState().location;
     const syncAgent = () => {
-      discovery.synchronize();
       syncSelectedAgent();
       installedAgents.synchronize();
       login.synchronize();
@@ -456,7 +439,6 @@ export function createModelProviders(
     state.data = null;
     dataClient = null;
     refreshPolicy.resetPayload();
-    discovery.cancelLoading();
     installedAgents.reset();
     resetAgentScopeState();
     profileActions.resetProbes();
@@ -697,12 +679,8 @@ export function createModelProviders(
       ...configActions.addProviderActions,
       ...modelDefaultsActions(() => state.defaultsDraft ?? configuredDefaults, stageDefaults),
       onCatalogRetry: () => retryCatalog(),
-      onDiscover: () => {
-        setMessage("connection", null);
-        discovery.open();
-      },
       catalogSearchRef: (element: HTMLInputElement) => {
-        catalogSearch = element;
+        setCatalogSearch(element);
       },
       ...login.providerActions,
     };
@@ -723,7 +701,6 @@ export function createModelProviders(
   return {
     viewProps,
     installedAgents,
-    discovery,
     login,
     mutations,
     logoutSaving: mutations.logoutSaving,

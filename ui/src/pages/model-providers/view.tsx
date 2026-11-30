@@ -205,26 +205,29 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     props.modelRequired &&
     props.cards.some(hasVerifiedProvider) &&
     !props.configuredModels.some(available);
-  const catalog = () => (
-    <ProviderCatalog
-      providers={props.catalogProviders}
-      connected={connected()}
-      first={first() === true}
-      agentLabel={props.credentialAgentLabel}
-      disabled={
-        configMutationDisabled(props) ||
-        props.loginBusy ||
-        props.addProviderOpen ||
-        props.firstRunUnresolved === true
-      }
-      loading={props.loading}
-      providerQuery={props.providerQuery}
-      searchRef={props.catalogSearchRef}
-      onConnect={props.onCatalogConnect}
-      onDiscover={props.onDiscover}
-      discoverDisabled={props.discoverDisabled}
-    />
-  );
+  const catalog = () => {
+    const Catalog = props.renderCatalog ?? ProviderCatalog;
+    return (
+      <Catalog
+        providers={props.catalogProviders}
+        connected={connected()}
+        first={first() === true}
+        agentLabel={props.credentialAgentLabel}
+        disabled={
+          configMutationDisabled(props) ||
+          props.loginBusy ||
+          props.addProviderOpen ||
+          props.firstRunUnresolved === true
+        }
+        loading={props.loading}
+        providerQuery={props.providerQuery}
+        searchRef={props.catalogSearchRef}
+        onConnect={props.onCatalogConnect}
+        onDiscover={props.onDiscover}
+        discoverDisabled={props.discoverDisabled}
+      />
+    );
+  };
   const providerDetails = () => (
     <>
       <Show when={props.loading && first() === false}>
@@ -243,7 +246,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
           <ProviderAccess {...props} />
         </div>
       </Show>
-      {props.installedAgents}
+      {props.renderCatalog ? undefined : props.installedAgents}
       <Show when={hasDefaults() && defaultsBelow()}>{defaults()}</Show>
     </>
   );
@@ -266,6 +269,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
             </div>
           }
         >
+          {props.renderCatalog ? props.installedAgents : undefined}
           <For each={first() ? [catalog, providerDetails] : [providerDetails, catalog]}>
             {(renderSection) => renderSection()}
           </For>
