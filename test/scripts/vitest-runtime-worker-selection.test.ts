@@ -25,6 +25,7 @@ const gatewayDatabase = "test/vitest/vitest.gateway-database-workers.config.ts";
 const gatewayMethods = "test/vitest/vitest.gateway-methods.config.ts";
 const gatewayAggregate = "test/vitest/vitest.gateway.config.ts";
 const githubReadTarget = "src/gateway/server-methods/sessions-github-read.target.test.ts";
+const streamApproval = "src/gateway/server-methods/cron-stream-approval.integration.test.ts";
 const cronCompletion = "src/gateway/server-cron-completion.test.ts";
 const cronService = "src/gateway/server-cron.test.ts";
 const cronCohort = [
@@ -83,6 +84,13 @@ it.each([
     runtime: false,
   },
   { name: "broad Gateway aggregate", config: gatewayAggregate, files: [], runtime: false },
+  { name: "stream approval", config: gatewayMethods, files: [streamApproval], runtime: true },
+  {
+    name: "mixed stream approval",
+    config: gatewayMethods,
+    files: [streamApproval, "src/gateway/server-methods/unknown.test.ts"],
+    runtime: false,
+  },
   {
     name: "mixed Gateway aggregate",
     config: gatewayAggregate,
@@ -303,6 +311,7 @@ it.each([
 
 it.each([
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
+  { name: "stream approval", targets: [streamApproval], config: gatewayAggregate },
   { name: "cron completion", targets: [cronCompletion], config: gatewayServer },
   { name: "cron service", targets: [cronService], config: gatewayServer },
   { name: "complete cron cohort", targets: cronCohort, config: gatewayServer },
@@ -332,6 +341,8 @@ it.each([
   { targets: [...ciVolumeTargets, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [githubReadTarget], extraArgs: false, preset: "runtime" },
   { targets: [githubReadTarget, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [streamApproval], extraArgs: false, preset: "runtime" },
+  { targets: [streamApproval, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [cronCompletion], extraArgs: false, preset: "runtime" },
   { targets: [cronCompletion, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [cronService], extraArgs: false, preset: "runtime" },

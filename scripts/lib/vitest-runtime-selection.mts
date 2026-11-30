@@ -75,6 +75,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/gateway/server-cron.session-target.test.ts",
   "src/gateway/server-cron.stream-lifecycle.test.ts",
   "src/gateway/server-cron.test.ts",
+  "src/gateway/server-methods/cron-stream-approval.integration.test.ts",
   "src/gateway/server-methods/session-catalog-privacy.test.ts",
   "src/gateway/server-methods/sessions-github-read.target.test.ts",
   "src/gateway/server-methods/sessions-lifecycle-dormant.test.ts",
