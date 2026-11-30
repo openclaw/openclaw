@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it, vi, type Mock } from "vitest";
+import { expect, it, onTestFinished, type Mock } from "vitest";
 import { jsonResult } from "../../agents/tools/common.js";
 import type { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
@@ -9,7 +9,6 @@ import type { MessageMethodDriver, MessageMethodPlugins } from "./send.test-supp
 type ProvenanceTestHarness = Pick<MessageMethodDriver, "runMessageActionRequest"> &
   Pick<MessageMethodPlugins, "registerMessageActionPlugin"> & {
     mocks: {
-      getChannelPlugin: Mock;
       dispatchChannelMessageAction: Mock<typeof dispatchChannelMessageAction>;
     };
   };
@@ -27,11 +26,7 @@ export function registerMessageActionProvenanceTests({
   ] as const)("validates ingress-issued message action authority: %s", async (failure) => {
     const missing = failure === "missing context";
     if (missing) {
-      mocks.getChannelPlugin.mockReturnValue({
-        id: "whatsapp",
-        actions: { handleAction: vi.fn() },
-        config: { listAccountIds: () => ["default"], resolveAccount: () => ({ enabled: true }) },
-      });
+      registerMessageActionPlugin({ id: "whatsapp" });
       mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult({ ok: true }));
     }
     const sessionKey = "agent:main:whatsapp:direct:alice";
@@ -87,39 +82,32 @@ export function registerMessageActionProvenanceTests({
     const runId = client.internal.agentRuntimeIdentity.operationalRunInstance.runId;
     const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
     operation.attachBackend({ kind: "embedded", runId, cancel() {} });
-    try {
-      const progress = expectDefined(operation.sourceReplyProgress, "progress history");
-      progress.push({
-        text: "visible",
-        normalized: "visible",
-        channel: "discord",
-        accountId: "work",
-        channelId: "222",
-        messageIds: ["333"],
-      });
-      registerMessageActionPlugin({ id: "discord" });
-      const mutation = { channelId: "222", messageId: "333", accountId: "work" };
-      mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
-        Object.assign(jsonResult({ ok: true }), {
-          [Symbol.for("openclaw.messageAction.appliedMutation")]: mutation,
-        }),
-      );
-      const { respond } = await runMessageActionRequest(
-        {
-          channel: "discord",
-          action: "delete",
-          sessionKey,
-          sessionId,
-          params: { channelId: "222", messageId: "333" },
-        },
-        client,
-      );
-      const response = firstRespondCall(respond);
-      expect(response.slice(0, 3)).toEqual([true, { ok: true }, undefined]);
-      expect(response[3]?.channel).toBe("discord");
-      expect(progress.some((post) => post.text === "visible")).toBe(false);
-    } finally {
-      operation.complete();
-    }
+    onTestFinished(() => operation.complete());
+    const progress = expectDefined(operation.sourceReplyProgress, "progress history");
+    const channel = "discord";
+    const params = { channelId: "222", messageId: "333" };
+    const mutation = { ...params, accountId: "work" };
+    progress.push({
+      text: "visible",
+      normalized: "visible",
+      channel,
+      accountId: mutation.accountId,
+      channelId: mutation.channelId,
+      messageIds: [params.messageId],
+    });
+    registerMessageActionPlugin({ id: channel });
+    mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
+      Object.assign(jsonResult({ ok: true }), {
+        [Symbol.for("openclaw.messageAction.appliedMutation")]: mutation,
+      }),
+    );
+    const { respond } = await runMessageActionRequest(
+      { channel, action: "delete", sessionKey, sessionId, params },
+      client,
+    );
+    const response = firstRespondCall(respond);
+    expect(response.slice(0, 3)).toEqual([true, { ok: true }, undefined]);
+    expect(response[3]?.channel).toBe("discord");
+    expect(progress).toEqual([]);
   });
 }

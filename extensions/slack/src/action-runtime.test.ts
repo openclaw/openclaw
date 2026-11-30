@@ -8,7 +8,7 @@ import { handleSlackAction, slackActionRuntime } from "./action-runtime.js";
 import { sendSlackMessage as sendSlackMessageThroughPublicOwner } from "./actions.js";
 import { parseSlackBlocksInput } from "./blocks-input.js";
 import { registerSlackInstallationState } from "./installation-identity-state.js";
-import type { SlackSendResult } from "./send.js";
+import type { SlackSendResult } from "./send-results.js";
 import { buildSlackThreadingToolContext } from "./threading-tool-context.js";
 
 const originalSlackActionRuntime = { ...slackActionRuntime };

@@ -20,10 +20,8 @@ import { findFinalTagMatches } from "../shared/text/final-tags.js";
 import { hasOrphanReasoningCloseBoundary } from "../shared/text/reasoning-tags.js";
 import { trimTextPreservingCode } from "../shared/text/text-projection.js";
 import type { BlockChunkMetadata } from "./embedded-agent-block-chunker.js";
-import {
-  normalizeTextForComparison,
-  visibleMessagingToolEvidence,
-} from "./embedded-agent-helpers/messaging-dedupe.js";
+import { normalizeTextForComparison } from "./embedded-agent-helpers/messaging-dedupe.js";
+import { visibleMessagingToolEvidence } from "./embedded-agent-messaging-evidence.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import {
   shouldSuppressSourceReplyOutput,

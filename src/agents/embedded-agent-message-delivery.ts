@@ -11,13 +11,15 @@ import type { MessageActionResult } from "../infra/outbound/message-action-contr
 import type { MessagePollResult, MessageSendResult } from "../infra/outbound/message.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import {
-  applyProgressPostMutation,
   deliveredMessageTextKey,
   visibleMessageText,
   progressPostKey,
-  readMessageReceiptTeamId,
   type ProgressPost,
 } from "./embedded-agent-helpers/messaging-dedupe.js";
+import {
+  applyProgressPostMutation,
+  readMessageReceiptTeamId,
+} from "./embedded-agent-messaging-evidence.js";
 import { MAX_MESSAGING_HISTORY_ENTRIES } from "./embedded-agent-messaging-history.js";
 import { normalizeMessageDeliveryStatus } from "./embedded-agent-messaging-status.js";
 import type { AgentToolResult } from "./runtime/index.js";

@@ -1,11 +1,25 @@
 import type { Block, KnownBlock } from "@slack/web-api";
-import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
+import {
+  createMessageReceiptFromOutboundResults,
+  type MessageReceipt,
+} from "openclaw/plugin-sdk/channel-outbound";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import {
   resolveSlackQuestionActionIds,
   SLACK_QUESTION_FINALIZATION_BLOCKS,
 } from "./reply-action-ids.js";
-import type { SlackSendResult } from "./send.js";
+
+export type SlackSendResult = {
+  messageId: string;
+  channelId: string;
+  receipt: MessageReceipt;
+  threadTs?: string;
+  meta?: {
+    slackQuestionActionIds: string[];
+    slackQuestionMessageId?: string;
+    [SLACK_QUESTION_FINALIZATION_BLOCKS]?: (Block | KnownBlock)[];
+  };
+};
 
 const teamKey = Symbol.for("openclaw.messageAction.teamId");
 const acceptedTextKey = Symbol("slack.acceptedPostText");
@@ -86,6 +100,18 @@ export function slackPostMutationResult(
   });
 }
 
+export function createSlackSendReceiptFromResults(
+  results: readonly SlackSendResult[],
+  threadTs?: string,
+): MessageReceipt {
+  const receipt = createMessageReceiptFromOutboundResults({ results, threadId: threadTs });
+  const thread = threadTs ? { threadId: threadTs } : {};
+  for (const [index, part] of receipt.parts.entries()) {
+    Object.assign(part, { index, ...thread });
+  }
+  return Object.assign(receipt, thread);
+}
+
 export function mergeSlackSendResults(results: readonly SlackSendResult[]): SlackSendResult {
   const lastResult = results.at(-1);
   if (!lastResult) {
@@ -96,10 +122,7 @@ export function mergeSlackSendResults(results: readonly SlackSendResult[]): Slac
   }
   // A logical send can span media, rendered segments, and nested text chunks.
   // Keep every accepted ID while retaining the legacy final-message scalar fields.
-  const receipt = createMessageReceiptFromOutboundResults({ results });
-  receipt.parts.forEach((part, index) => {
-    part.index = index;
-  });
+  const receipt = createSlackSendReceiptFromResults(results);
   const questionResult = results.find((result) => result.meta?.slackQuestionActionIds.length);
   return {
     ...lastResult,

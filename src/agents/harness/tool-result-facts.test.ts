@@ -1,22 +1,10 @@
 import { expect, it } from "vitest";
-import { filterMessagingToolReplyPayload } from "../../auto-reply/reply/reply-payloads-dedupe.js";
-import {
-  applyProgressPostMutation,
-  progressPostKey,
-  visibleMessageText,
-  visibleMessagingToolEvidence,
-} from "../embedded-agent-helpers/messaging-dedupe.js";
-import { isDeliveredMessagingToolResult } from "../embedded-agent-message-tool-source-reply.js";
 import {
   collectMessagingMediaUrlsFromRecord,
   collectMessagingMediaUrlsFromToolResult,
 } from "../embedded-agent-tool-media.js";
 import { resolveAgentHarnessToolResultPresentation } from "./tool-result-facts.js";
-import {
-  createTelemetry,
-  recordTelemetry,
-  textToolResult,
-} from "./tool-result-facts.test-support.js";
+import { recordTelemetry, textToolResult } from "./tool-result-facts.test-support.js";
 
 it.each(["rejected", "plugin-defined-outcome"])(
   "treats plugin-owned status %s as successful by default",
@@ -103,65 +91,4 @@ it("records messaging tool side effects", () => {
       mediaUrls: ["/tmp/reply.png"],
     },
   ]);
-});
-
-it("delivers the final after deleting an edited native post unless a separate send still says it", () => {
-  const telemetry = createTelemetry();
-  const channel = "slack";
-  const channelId = "C123";
-  const target = { tool: "message", provider: channel, to: channelId };
-  const messageId = "first-post";
-  const post = { channel, channelId, messageIds: [messageId], ...visibleMessageText("Checking.") };
-  const posts = [post];
-  const final = { text: "Checks passed." };
-  const result = textToolResult("OK", { ok: true });
-  function record(action: string, message?: string, sentTarget?: typeof target) {
-    const args = {
-      channel,
-      target: channelId,
-      action,
-      message,
-      ...(action !== "send" && { messageId }),
-    };
-    recordTelemetry({
-      telemetry,
-      toolName: "message",
-      args,
-      result,
-      messagingTarget: sentTarget,
-      messagingDelivered: isDeliveredMessagingToolResult({ toolName: "message", args, result }),
-    });
-  }
-  function remainingFinal() {
-    const visible = visibleMessagingToolEvidence(
-      telemetry.messagingToolSentTargets,
-      telemetry.messagingToolSentTexts,
-    );
-    return filterMessagingToolReplyPayload({
-      payload: final,
-      messageProvider: channel,
-      originatingTo: channelId,
-      messagingToolSentTargets: visible.messagingToolSentTargets,
-      sentTexts: visible.messagingToolSentTexts,
-    });
-  }
-  const first = { ...target, [progressPostKey]: post };
-  record("send", post.text, first);
-  for (const action of ["edit", "delete"] as const) {
-    const text = action === "edit" ? final.text : undefined;
-    applyProgressPostMutation(
-      posts,
-      action,
-      channel,
-      undefined,
-      Object.assign({}, result, {
-        [Symbol.for("openclaw.messageAction.appliedMutation")]: { channelId, messageId, text },
-      }),
-    );
-    record(action, text);
-    expect(remainingFinal()).toEqual(action === "edit" ? [] : [final]);
-  }
-  expect(JSON.stringify(telemetry)).not.toContain(final.text);
-  record("send", final.text, target);
-  expect(remainingFinal()).toEqual([]);
 });

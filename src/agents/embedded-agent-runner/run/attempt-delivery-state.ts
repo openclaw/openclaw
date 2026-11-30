@@ -1,4 +1,4 @@
-import { visibleMessagingToolEvidence } from "../../embedded-agent-helpers/messaging-dedupe.js";
+import { visibleMessagingToolEvidence } from "../../embedded-agent-messaging-evidence.js";
 import { MAX_MESSAGING_HISTORY_ENTRIES } from "../../embedded-agent-messaging-history.js";
 import { hasAsyncActivity } from "./attempt-terminal-evidence.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";

@@ -37,8 +37,7 @@ import { parseSlackBlocksInput } from "./blocks-input.js";
 import type { SlackConversationInfo } from "./channel-type.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
 import { SLACK_TEXT_LIMIT } from "./limits.js";
-import { slackActionSendResult, slackPostMutationResult } from "./send-results.js";
-import type { SlackSendResult } from "./send.js";
+import * as slackResults from "./send-results.js";
 import { formatSlackTarget } from "./target-parsing.js";
 import { parseSlackTarget, resolveSlackChannelId, slackContextTargetsMatch } from "./targets.js";
 
@@ -390,7 +389,7 @@ export async function handleSlackAction(
     if (!isActionEnabled("messages")) {
       throw new Error("Slack messages are disabled.");
     }
-    const sentResults: SlackSendResult[] = [];
+    const sentResults: slackResults.SlackSendResult[] = [];
     const buildSendOpts = (destination: string, forceDocument: boolean) => {
       const threadTs = resolveSlackThreadTsFromContext(
         readStringParam(params, "threadTs"),
@@ -532,7 +531,7 @@ export async function handleSlackAction(
           });
         }
 
-        return slackActionSendResult(sentResults);
+        return slackResults.slackActionSendResult(sentResults);
       }
       case "uploadFile": {
         const to = readStringParam(params, "to", { required: true });
@@ -561,7 +560,7 @@ export async function handleSlackAction(
           ...(title ? { uploadTitle: title } : {}),
         });
 
-        return slackActionSendResult(sentResults);
+        return slackResults.slackActionSendResult(sentResults);
       }
       case "editMessage":
       case "deleteMessage": {
@@ -575,7 +574,7 @@ export async function handleSlackAction(
             messageId,
             buildActionOpts("write", teamId),
           );
-          return slackPostMutationResult(target, account.accountId, messageId);
+          return slackResults.slackPostMutationResult(target, account.accountId, messageId);
         }
         const content = readStringParam(params, "content", { allowEmpty: true });
         const blocks = slackActionRuntime.parseSlackBlocksInput(params.blocks);
@@ -593,7 +592,7 @@ export async function handleSlackAction(
             ...(context?.preparedEditText !== undefined ? { textIsSlackMrkdwn: true } : {}),
           },
         );
-        return slackPostMutationResult(target, account.accountId, messageId, text);
+        return slackResults.slackPostMutationResult(target, account.accountId, messageId, text);
       }
       case "readMessages": {
         const target = resolveChannelTarget();

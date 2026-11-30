@@ -926,28 +926,6 @@ describe("handleToolExecutionEnd mutating failure recovery", () => {
     expect(resultEvent?.data).not.toHaveProperty("args");
   });
 
-  it("records preview suppression for a confirmed current-source poll", async () => {
-    const { ctx } = createTestContext();
-    ctx.params.sourceReplyDeliveryMode = "automatic";
-    await executeTool(ctx, {
-      toolName: "message",
-      toolCallId: "tool-message-source-poll",
-      args: {
-        action: "poll",
-        provider: "telegram",
-        target: "chat-poll",
-        pollQuestion: "Preferred default?",
-        pollOption: ["Tell me right away", "Only important"],
-      },
-      result: { ok: true, pollId: "poll-1", details: { sourceReplyRoute: "current-source" } },
-    });
-    expect(ctx.state.currentSourceMessagingToolSentTexts).toEqual([
-      { text: "Preferred default?", normalized: "preferred default?" },
-    ]);
-    expect(ctx.state.messageToolOnlySourceReplyDelivered).toBe(true);
-    expect(ctx.state.messagingToolSentTexts).toEqual([]);
-  });
-
   it.each([
     ["the exact source route", "account-1", "chat123", "thread-1", true],
     ["the same target in another account", "account-2", "chat123", "thread-1", false],

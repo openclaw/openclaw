@@ -3,7 +3,7 @@ import {
   GatewayErrorDetailCodes,
   errorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { applyProgressPostMutation } from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
+import { applyProgressPostMutation } from "../../agents/embedded-agent-messaging-evidence.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { OutboundHandoffRejectedError } from "../../infra/outbound/deliver-handoff.js";

@@ -414,7 +414,7 @@ export async function deliverFollowupDecision(params: {
   kind?: ReplyDispatchKind;
   onObservedReplyDelivery?: () => Promise<void> | void;
 }) {
-  const { decision, turn, defaults } = params;
+  const { decision, turn, defaults, onObservedReplyDelivery } = params;
   if (decision.kind === "suppress") {
     turn.queued.run.internalEventExecution?.onSuppressed?.(decision.reason);
     logVerbose(`followup queue: delivery suppressed (${decision.reason})`);
@@ -487,7 +487,6 @@ export async function deliverFollowupDecision(params: {
   const mirror =
     decision.kind === "deliver" && params.kind && params.kind !== "final" ? false : undefined;
   const resolved = decision.resolved;
-  const onObservedReplyDelivery = params.onObservedReplyDelivery;
   const { originatingChannel } = turn.queued;
   const originatingTo = turn.queued.originatingDeliveryTo ?? turn.queued.originatingTo;
   const originRoutable = Boolean(isRoutableChannel(originatingChannel) && originatingTo);

@@ -165,8 +165,8 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
           : decision.shouldDedupePayloads
             ? delivery.messagingToolSentTexts
             : [];
-      const partial = {
-        currentSourceMessagingToolHeldPartial: undefined as string | undefined,
+      const partial: Parameters<typeof resolveCurrentSourceMessagingToolPartial>[0] = {
+        currentSourceMessagingToolHeldPartial: undefined,
         currentSourceMessagingToolSentTexts: sourceTexts.map((value) =>
           typeof value === "string" ? visibleMessageText(value) : value,
         ),
