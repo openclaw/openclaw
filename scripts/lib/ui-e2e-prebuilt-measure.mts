@@ -83,7 +83,9 @@ export async function measurePrebuiltUiSample(argv: string[]) {
         }),
       ),
     );
-    if (directory === "/sys/fs/cgroup") break;
+    if (directory === "/sys/fs/cgroup") {
+      break;
+    }
   }
   const resources = createGatewayLoadResources(parent);
   const controller = new AbortController();
@@ -193,8 +195,12 @@ export async function measurePrebuiltUiSample(argv: string[]) {
     clearTimeout(timer);
     process.removeListener("SIGINT", abort);
     process.removeListener("SIGTERM", abort);
-    if (logFd !== undefined) closeSync(logFd);
+    if (logFd !== undefined) {
+      closeSync(logFd);
+    }
     // On failures, the resource owner kills only this sample's delegated leaf.
-    if (!closed) await resources.close();
+    if (!closed) {
+      await resources.close();
+    }
   }
 }
