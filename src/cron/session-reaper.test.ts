@@ -456,11 +456,14 @@ describe("sweepCronRunSessions", () => {
       const baseKey = "agent:main:cron:job";
       const interactiveKey = "agent:main:main";
       const survivors = {
-        [recentKey]: expiredRun("recent", { updatedAt: now - 3_600_000 }),
-        [baseKey]: expiredRun("base"),
-        [interactiveKey]: expiredRun("interactive"),
+        [recentKey]: expiredRun("recent", {
+          updatedAt: now - 3_600_000,
+          delivery: { kind: "none" },
+        }),
+        [baseKey]: expiredRun("base", { delivery: { kind: "none" } }),
+        [interactiveKey]: expiredRun("interactive", { delivery: { kind: "none" } }),
       };
-      const entries = { [oldKey]: expiredRun("old"), ...survivors };
+      const entries = { [oldKey]: expiredRun("old", { delivery: { kind: "none" } }), ...survivors };
       await seedSessionEntries(storePath, entries);
 
       await expectSweep(now, 0, false, { cronConfig: { sessionRetention } });
