@@ -12,7 +12,6 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import * as backoff from "../../infra/backoff.js";
-import * as gitExec from "../../infra/git-exec.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import {
@@ -351,41 +350,49 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
   });
 
-  it("garbage collects oversized tracked inventories and ignored dependency trees and restores edits", async () => {
+  it("garbage collects worktrees whose required Git reads exceed the default output cap and restores edits", async () => {
     await fs.writeFile(path.join(repo, ".gitignore"), "dependencies/\n");
-    await git(repo, "add", ".gitignore");
-    await git(repo, "commit", "-m", "ignore generated dependencies");
+    const tracked = Array.from(
+      { length: 128 },
+      (_, index) => `tracked/generated-source-file-with-a-long-name-${index}.txt`,
+    );
+    await fs.mkdir(path.join(repo, "tracked"));
+    for (const file of tracked) {
+      await fs.writeFile(path.join(repo, file), "original\n");
+    }
+    await git(repo, "add", ".gitignore", "tracked");
+    await git(repo, "commit", "-m", "track generated sources");
     const created = await materializeRunOwnedFixture("bounded-ignored", "workboard");
     const dependencies = path.join(created.path, "dependencies", "package");
     await fs.mkdir(dependencies, { recursive: true });
     for (let index = 0; index < 64; index++) {
       await fs.writeFile(path.join(dependencies, `generated-dependency-file-${index}.txt`), "");
     }
-    await fs.writeFile(path.join(created.path, "README.md"), "preserve local edit\n");
+    // Index, tree and status listings each outgrow the shrunk default below.
+    for (const file of tracked) {
+      await fs.writeFile(path.join(created.path, file), "preserve local edit\n");
+    }
     await updateRegistryWorktree(env, created.id, {
       lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
     });
-    const realRun = gitExec.executeGitCommandBuffered;
+    // Stand in for a repository larger than the runner's default; explicit caps keep applying.
+    const resolve = execOutput.resolveMaxOutputBytes;
     const capped = vi
-      .spyOn(gitExec, "executeGitCommandBuffered")
-      .mockImplementation(async (cwd, args, options) => {
-        if (cwd === created.path && !options?.maxOutputBytes) {
-          if (args.includes("--stage") || args[0] === "ls-tree") {
-            return realRun(cwd, args, { ...options, maxOutputBytes: { stdout: 32 } });
-          }
-          if (args[0] === "ls-files" && args.includes("--ignored")) {
-            return realRun(cwd, args, { ...options, maxOutputBytes: 256 });
-          }
-        }
-        return realRun(cwd, args, options);
-      });
+      .spyOn(execOutput, "resolveMaxOutputBytes")
+      .mockImplementation((value, stream) =>
+        (typeof value === "number" ? value : value?.[stream]) === undefined
+          ? 4096
+          : resolve(value, stream),
+      );
     try {
       expect((await service.gc()).removed).toEqual([created.id]);
       await expect(fs.stat(created.path)).rejects.toMatchObject({ code: "ENOENT" });
       const restored = await service.restore({ id: created.id });
-      expect(await fs.readFile(path.join(restored.path, "README.md"), "utf8")).toBe(
-        "preserve local edit\n",
-      );
+      for (const file of [tracked[0]!, tracked.at(-1)!]) {
+        expect(await fs.readFile(path.join(restored.path, file), "utf8")).toBe(
+          "preserve local edit\n",
+        );
+      }
       await expect(fs.stat(path.join(restored.path, "dependencies"))).rejects.toMatchObject({
         code: "ENOENT",
       });

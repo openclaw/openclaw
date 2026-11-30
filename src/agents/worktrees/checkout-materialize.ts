@@ -147,7 +147,7 @@ export async function materializeManagedWorktree(
     if (result.code === 0 && params.resetIndexTo) {
       await git.require(
         params.destination,
-        params.sourceOnly ? ["read-tree", "--reset", params.resetIndexTo] : ["reset"],
+        params.sourceOnly ? ["read-tree", "--reset", params.resetIndexTo] : ["reset", "-q"],
         indexOptions,
       );
     }
