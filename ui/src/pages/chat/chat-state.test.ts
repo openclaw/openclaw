@@ -29,6 +29,7 @@ import {
 } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { historyBudget, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
@@ -55,6 +56,7 @@ import {
   emitGatewayEvent,
   renderedTranscript,
 } from "./chat-state.test-support.ts";
+import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
 import { scheduleControlUiAfterPaint } from "./performance.ts";
 import {
@@ -1663,17 +1665,16 @@ describe("chat state render lifecycle", () => {
         sessionKey: "agent:main:current",
         dispatchEvent: () => true,
       });
-      const navigateHistory = vi.fn(() => {
-        if (handled) {
-          state.chatMessage = "recalled draft";
-        }
-        return { handled, preventDefault: handled, restoreCaret: handled ? "up" : null } as const;
-      });
-      state.handleChatInputHistoryKey = navigateHistory;
+      vi.stubGlobal("sessionStorage", createStorageMock());
+      state.chatMessages = [textMessage("earlier prompt", "user")];
+      const draft = "@Alex keep this draft";
+      const mentions = [{ profileId: "alex", start: 0, end: 5 }];
       const publishedDrafts: string[] = [];
       let unsubscribe = () => {};
       try {
         controller.attach(state);
+        controller.composerPersistence.start();
+        state.handleChatDraftChange(draft, mentions);
         unsubscribe = controller.composerDraft.subscribe(() => {
           publishedDrafts.push(controller.composerDraft.read().draft);
         });
@@ -1681,8 +1682,12 @@ describe("chat state render lifecycle", () => {
         const result = state.handleChatInputHistoryKey!(input);
 
         expect(result.handled).toBe(handled);
-        expect(navigateHistory).toHaveBeenCalledWith(input);
-        expect(publishedDrafts).toEqual(handled ? ["recalled draft"] : []);
+        expect(publishedDrafts).toEqual(handled ? ["earlier prompt"] : []);
+        controller.composerPersistence.persistChangedState();
+        expect(loadChatComposerState(state, state.sessionKey).snapshot).toMatchObject({
+          draft,
+          mentions,
+        });
       } finally {
         unsubscribe();
         dispose();
