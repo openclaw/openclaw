@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { copyConfigResolutionFactsThroughRewrite } from "../../config/resolution-facts.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
@@ -53,36 +54,54 @@ function rewriteMappedAuthProfileRefs(
 }
 
 export { rewriteMappedAuthProfileRefs };
-export function countGeminiAuthProfiles(
-  auth: Record<string, unknown> | undefined,
-  profileIdMap: ReadonlyMap<string, string>,
-): number {
-  return (
-    [...profileIdMap.keys()].filter((id) => id.startsWith("gemini:")).length ||
-    Object.keys(isRecord(auth?.profiles) ? auth.profiles : {}).filter((id) =>
-      id.startsWith("gemini:"),
-    ).length
-  );
-}
 
 export function finishGeminiAuthConfigRepair(params: {
   source: OpenClawConfig;
   config: OpenClawConfig;
   changed: boolean;
   warnings: string[];
-  geminiProfiles: number;
+  profileIdMap: ReadonlyMap<string, string>;
 }): { config: OpenClawConfig; changes: string[]; warnings: string[] } {
-  const { source, warnings, geminiProfiles } = params;
+  const { source, warnings, profileIdMap } = params;
+  const migrated = new Set([...profileIdMap.keys()].filter((id) => id.startsWith("gemini:")));
+  const deferred = new Set<string>();
+  for (const [id, profile] of Object.entries(source.auth?.profiles ?? {})) {
+    if (id.startsWith("gemini:") || profile.provider === "gemini") {
+      (profileIdMap.has(id) ? migrated : deferred).add(id);
+    }
+  }
+  for (const id of source.auth?.order?.gemini ?? []) {
+    if (!profileIdMap.has(id)) {
+      deferred.add(id);
+    }
+  }
+  const retainedRefs = new Set<string>();
   const models = repairRetiredConfigModelRefs(params.config, ({ modelRef }) => {
-    const replacement = migrateGeminiModelRef(modelRef);
+    const parsed = splitTrailingAuthProfile(modelRef);
+    const pilotRef = parsed.model.startsWith("gemini/") || parsed.profile?.startsWith("gemini:");
+    const unbound = !parsed.profile && (deferred.size > 0 || migrated.size === 0);
+    const replacement = pilotRef && !unbound ? migrateGeminiModelRef(modelRef, profileIdMap) : null;
+    if (pilotRef && !replacement) {
+      retainedRefs.add(modelRef);
+      if (parsed.profile?.startsWith("gemini:")) {
+        deferred.add(parsed.profile);
+      }
+    }
     return replacement
       ? { kind: "replace", modelRef: replacement, reason: "reference-preservation" }
       : { kind: "unchanged" };
   });
   const config = models.config;
-  const removedGemini = removeGeminiPlugin(config as Record<string, unknown>);
+  const removedGemini =
+    deferred.size === 0 &&
+    retainedRefs.size === 0 &&
+    removeGeminiPlugin(config as Record<string, unknown>);
   const geminiChanged =
-    (params.changed && geminiProfiles > 0) || models.changes.length > 0 || removedGemini;
+    (params.changed && migrated.size > 0) || models.changes.length > 0 || removedGemini;
+  const summary = `Migrated Google AI Ultra plan sign-ins to the Google provider: ${migrated.size} profiles, ${models.changes.length} config model refs; ${deferred.size} profiles deferred, ${retainedRefs.size} config model refs deferred; ${removedGemini ? "removed" : "retained"} the gemini plugin.`;
+  if (!geminiChanged && (deferred.size > 0 || retainedRefs.size > 0)) {
+    warnings.push(summary);
+  }
   const changed = params.changed || geminiChanged;
   if (changed) {
     copyConfigResolutionFactsThroughRewrite(source, config);
@@ -90,12 +109,30 @@ export function finishGeminiAuthConfigRepair(params: {
   return {
     config: changed ? config : source,
     changes: geminiChanged
-      ? [
-          `Migrated Google AI Ultra plan sign-ins to the Google provider: ${geminiProfiles} profiles, ${models.changes.length} config model refs; removed the gemini plugin.`,
-        ]
+      ? [summary]
       : changed
         ? ["Migrated legacy auth profile config to current providers."]
         : [],
     warnings,
   };
+}
+
+/** Plugin installation can retire only after config no longer selects its realm or accounts. */
+export function canRetireGeminiPlugin(config: OpenClawConfig): boolean {
+  if (
+    Object.entries(config.auth?.profiles ?? {}).some(
+      ([id, profile]) => id.startsWith("gemini:") || profile.provider === "gemini",
+    ) ||
+    config.auth?.order?.gemini?.length
+  ) {
+    return false;
+  }
+  let retained = false;
+  repairRetiredConfigModelRefs(config, ({ modelRef }) => {
+    const parsed = splitTrailingAuthProfile(modelRef);
+    retained ||=
+      parsed.model.startsWith("gemini/") || Boolean(parsed.profile?.startsWith("gemini:"));
+    return { kind: "unchanged" };
+  });
+  return !retained;
 }

@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createApiKeyCredential as apiKey,
   createAuthProfileStoreFixture as authStore,
+  createOAuthRefreshCredential as oauth,
 } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
 import { resolveSharedAuthStorePath } from "../../agents/auth-profiles/path-resolve.js";
 import {
@@ -30,7 +31,13 @@ import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { writeFixtureJsonSync } from "../../cli/cli-fixtures.test-support.js";
 import type { AgentRuntimePolicyConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  loadCronJobsStore,
+  resolveCronJobsStorePath,
+  saveCronJobsStore,
+} from "../../cron/store.js";
 import * as sqliteSnapshot from "../../infra/sqlite-snapshot.js";
+import { writePersistedInstalledPluginIndex } from "../../plugins/installed-plugin-index-store-write.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import {
@@ -39,6 +46,12 @@ import {
   maybeRepairLegacyAuthProfileStores,
   maybeRepairOpenAICodexAuthConfig,
 } from "../doctor-auth-flat-profiles.js";
+import { maybeRepairPluginRegistryState } from "../doctor-plugin-registry.js";
+import {
+  createCurrentIndex,
+  readRequiredPersistedInstalledPluginIndex,
+} from "../doctor-plugin-registry.test-support.js";
+import { repairCronCodexModelRefsAfterConfigWrite } from "./cron/legacy-repair.js";
 import { migrateLegacyCronPayload } from "./cron/payload-migration.js";
 import { runDoctorRepairSequence } from "./repair-sequencing.js";
 import { repairCodexSessionStoreRoutes } from "./shared/codex-route-session-repair.test-support.js";
@@ -89,10 +102,11 @@ describe("Doctor stored auth alias migration", () => {
       model: "gemini/gemini-4-neon@gemini:pilot",
       fallbacks: ["gemini/gemini-4-carbon"],
     };
-    expect(migrateLegacyCronPayload(payload)).toBe(true);
+    const authProfileIdMap = new Map([["gemini:pilot", "google:pilot"]]);
+    expect(migrateLegacyCronPayload(payload, { authProfileIdMap })).toBe(true);
     expect(payload.model).toBe("google/gemini-4-neon@google:pilot");
     expect(payload.fallbacks).toEqual(["google/gemini-4-carbon"]);
-    expect(migrateLegacyCronPayload(payload)).toBe(false);
+    expect(migrateLegacyCronPayload(payload, { authProfileIdMap })).toBe(false);
     const entry = {
       sessionId: "synthetic-session",
       updatedAt: 1,
@@ -156,8 +170,6 @@ describe("Doctor stored auth alias migration", () => {
           "gemini:pilot": credential(packed),
           "gemini:unbound": credential("unbound-refresh"),
           "gemini:malformed": credential("refresh~invalid"),
-          "gemini:collision": credential("old-refresh"),
-          "google:collision": { ...credential("existing-refresh"), provider: "google" },
         },
         order: { gemini: ["gemini:pilot"] },
         usageStats: { "gemini:pilot": { useCount: 2 } },
@@ -201,13 +213,11 @@ describe("Doctor stored auth alias migration", () => {
           },
           "google:unbound": { refresh: "unbound-refresh" },
           "google:malformed": { refresh: "refresh~invalid" },
-          "google:collision": { refresh: "existing-refresh" },
         },
         order: { google: ["google:pilot"] },
         usageStats: { "google:pilot": { useCount: 2 } },
       });
       expect(repaired.warnings.join(" ")).toContain("malformed packed refresh unchanged");
-      expect(repaired.warnings.join(" ")).toContain("colliding Gemini pilot profile");
       expect(result.config.agents?.defaults?.model).toEqual({
         primary: "google/gemini-4-neon@google:pilot",
         fallbacks: ["google/gemini-4-carbon"],
@@ -832,5 +842,176 @@ describe("Doctor stored auth alias migration", () => {
         usageStats: { [migratedId]: { lastUsed: 1234, errorCount: 2 } },
       });
     });
+  });
+});
+it("keeps both Gemini and Google accounts when their canonical profile IDs collide", async () => {
+  await withFixture(async (fixture) => {
+    const credential = (provider: string, refresh: string) =>
+      oauth({ provider, refresh, access: `${refresh}-access` });
+    writeStore(fixture.env, {
+      version: 1,
+      profiles: {
+        "gemini:pilot": credential("gemini", "pilot-refresh"),
+        "google:pilot": credential("google", "other-account-refresh"),
+        "google:cli-pilot": credential("google", "third-account-refresh"),
+      },
+    });
+    const cfg: OpenClawConfig = {
+      auth: {
+        profiles: { "gemini:pilot": { provider: "gemini", mode: "oauth" } },
+        order: { gemini: ["gemini:pilot"] },
+      },
+      agents: { defaults: { model: "gemini/gemini-4-neon@gemini:pilot" } },
+    };
+    const aliases = await repairAliases(cfg, fixture.env);
+    expect(aliases.profileIdMap.get("gemini:pilot")).toBe("google:cli-pilot-2");
+    expect(readPersistedSharedAuthProfileStoreRaw(fixture.env)).toMatchObject({
+      profiles: {
+        "google:pilot": { refresh: "other-account-refresh" },
+        "google:cli-pilot": { refresh: "third-account-refresh" },
+        "google:cli-pilot-2": { provider: "google", refresh: "pilot-refresh" },
+      },
+    });
+    const payload = { model: "gemini/gemini-4-neon@gemini:pilot" };
+    expect(migrateLegacyCronPayload(payload, { authProfileIdMap: aliases.profileIdMap })).toBe(
+      true,
+    );
+    expect(payload.model).toBe("google/gemini-4-neon@google:cli-pilot-2");
+    const repaired = maybeRepairOpenAICodexAuthConfig(cfg, { profileIdMap: aliases.profileIdMap });
+    expect(repaired.config.agents?.defaults?.model).toBe("google/gemini-4-neon@google:cli-pilot-2");
+    expect(repaired.config.auth?.order?.google).toEqual(["google:cli-pilot-2"]);
+    expect((await repairAliases(repaired.config, fixture.env)).changes).toEqual([]);
+    const storePath = resolveCronJobsStorePath();
+    await saveCronJobsStore(storePath, {
+      version: 1,
+      jobs: [
+        {
+          id: "gemini-collision",
+          name: "Synthetic reminder",
+          agentId: "main",
+          enabled: false,
+          createdAtMs: 1,
+          updatedAtMs: 1,
+          schedule: { kind: "every", everyMs: 60000 },
+          sessionTarget: "isolated",
+          wakeMode: "now",
+          state: {},
+          payload: {
+            kind: "agentTurn",
+            message: "Synthetic reminder",
+            model: "gemini/gemini-4-neon@gemini:pilot",
+          },
+        },
+      ],
+    });
+    await repairCronCodexModelRefsAfterConfigWrite({
+      cfg: repaired.config,
+      authProfileIdMap: aliases.profileIdMap,
+      migrateCodexModelRefs: false,
+    });
+    expect((await loadCronJobsStore(storePath)).jobs[0]?.payload).toMatchObject({
+      model: "google/gemini-4-neon@google:cli-pilot-2",
+    });
+  });
+});
+
+it("retains deferred Gemini accounts, their model pins and plugin while independent accounts migrate", async () => {
+  await withFixture(async (fixture) => {
+    const credential = oauth({ provider: "gemini" });
+    writeStore(fixture.env, {
+      version: 1,
+      profiles: {
+        "gemini:retained": { ...credential, issuer: "https://fixture.invalid/issuer" },
+        "gemini:safe": credential,
+      },
+    });
+    const cfg: OpenClawConfig = {
+      auth: {
+        profiles: {
+          "gemini:retained": { provider: "gemini", mode: "oauth" },
+          "gemini:safe": { provider: "gemini", mode: "oauth" },
+        },
+        order: { gemini: ["gemini:retained", "gemini:safe"] },
+      },
+      agents: {
+        defaults: {
+          model: {
+            primary: "gemini/gemini-4-neon@gemini:retained",
+            fallbacks: ["gemini/gemini-4-carbon@gemini:safe", "gemini/gemini-4-neon"],
+          },
+          models: {
+            "gemini/gemini-4-neon@gemini:retained": {},
+            "gemini/gemini-4-carbon@gemini:safe": {},
+          },
+        },
+      },
+      plugins: { entries: { gemini: { enabled: true } }, allow: ["gemini"] },
+    };
+    const aliases = await repairAliases(cfg, fixture.env);
+    expect(aliases.profileIdMap.has("gemini:retained")).toBe(false);
+    expect(aliases.profileIdMap.get("gemini:safe")).toBe("google:safe");
+    const repaired = maybeRepairOpenAICodexAuthConfig(cfg, { profileIdMap: aliases.profileIdMap });
+    expect(repaired.config.agents?.defaults?.model).toEqual({
+      primary: "gemini/gemini-4-neon@gemini:retained",
+      fallbacks: ["google/gemini-4-carbon@google:safe", "gemini/gemini-4-neon"],
+    });
+    expect(repaired.config.agents?.defaults?.models).toHaveProperty(
+      "gemini/gemini-4-neon@gemini:retained",
+    );
+    expect(repaired.config.auth?.profiles).toHaveProperty("gemini:retained");
+    expect(repaired.config.plugins).toEqual(cfg.plugins);
+    expect(repaired.changes.join(" ")).toContain("1 profiles deferred");
+    const payload = {
+      model: "gemini/gemini-4-neon@gemini:retained",
+      fallbacks: ["gemini/gemini-4-carbon@gemini:safe"],
+    };
+    expect(
+      migrateLegacyCronPayload(payload, {
+        authProfileIdMap: aliases.profileIdMap,
+        migrateUnpinnedGemini: false,
+      }),
+    ).toBe(true);
+    expect(payload).toEqual({
+      model: "gemini/gemini-4-neon@gemini:retained",
+      fallbacks: ["google/gemini-4-carbon@google:safe"],
+    });
+    const entry = {
+      sessionId: "retained-session",
+      updatedAt: 1,
+      providerOverride: "gemini",
+      modelOverride: "gemini-4-neon",
+      authProfileOverride: "gemini:retained",
+    };
+    expect(
+      repairCodexSessionStoreRoutes({
+        store: { "agent:main:main": entry },
+        authProfileIdMap: aliases.profileIdMap,
+      }),
+    ).toEqual([]);
+    expect(entry.providerOverride).toBe("gemini");
+    await writePersistedInstalledPluginIndex(
+      createCurrentIndex({
+        gemini: {
+          source: "git",
+          spec: "https://fixture.invalid/gemini-oauth.git",
+          installPath: fixture.stateDir,
+        },
+      }),
+      { stateDir: fixture.stateDir, env: fixture.env },
+    );
+    await maybeRepairPluginRegistryState({
+      config: repaired.config,
+      stateDir: fixture.stateDir,
+      env: fixture.env,
+      candidates: [],
+      prompter: { shouldRepair: true },
+    });
+    expect(
+      (await readRequiredPersistedInstalledPluginIndex(fixture.stateDir)).installRecords,
+    ).toHaveProperty("gemini");
+    expect(
+      maybeRepairOpenAICodexAuthConfig(repaired.config, { profileIdMap: aliases.profileIdMap })
+        .changes,
+    ).toEqual([]);
   });
 });

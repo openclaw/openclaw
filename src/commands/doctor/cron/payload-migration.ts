@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
   readStringValue as readString,
 } from "../../../../packages/normalization-core/src/string-coerce.js";
+import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import {
   hasCronShellToolAccess,
   parseCronAgentTurnCommandPrompt,
@@ -199,20 +200,27 @@ export function migrateLegacyCronPayload(
   options: {
     migrateCodexModelRefs?: boolean;
     shouldMigrateCodexModelRef?: (modelRef: string, legacyModelRef: string) => boolean;
+    authProfileIdMap?: ReadonlyMap<string, string>;
+    migrateUnpinnedGemini?: boolean;
   } = {},
 ): boolean {
   let mutated = false;
+  const migrateGeminiRef = (ref: string) =>
+    options.authProfileIdMap &&
+    (options.migrateUnpinnedGemini !== false || splitTrailingAuthProfile(ref).profile)
+      ? migrateGeminiModelRef(ref, options.authProfileIdMap)
+      : null;
   for (const key of ["model", "fallbacks"]) {
     const value = payload[key];
     if (typeof value === "string") {
-      const replacement = migrateGeminiModelRef(value);
+      const replacement = migrateGeminiRef(value);
       if (replacement) {
         payload[key] = replacement;
         mutated = true;
       }
     } else if (Array.isArray(value)) {
       payload[key] = value.map((ref) => {
-        const replacement = typeof ref === "string" ? migrateGeminiModelRef(ref) : null;
+        const replacement = typeof ref === "string" ? migrateGeminiRef(ref) : null;
         if (replacement) {
           mutated = true;
         }

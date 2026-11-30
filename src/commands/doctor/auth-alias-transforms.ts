@@ -108,10 +108,6 @@ export function allocateLegacyAuthProfileId(
   }
   const { provider, suffix } = target;
   let candidate = `${provider}:${suffix}`;
-  if (legacyProfileId.startsWith("gemini:")) {
-    occupied.add(candidate);
-    return candidate;
-  }
   const collisionPrefix = isLegacyOpenAICodexProfileId(legacyProfileId) ? "chatgpt" : "cli";
   const chatgpt = `${provider}:${collisionPrefix}-${suffix}`;
   for (let index = 1; occupied.has(candidate); index += 1) {
@@ -160,27 +156,6 @@ export function canonicalizeLegacyAuthProfileEntries(
       continue;
     }
     const mappedProfileId = options?.profileIdMap?.get(profileId);
-    if (profileId.startsWith("gemini:") && target) {
-      const destination = `${target.provider}:${target.suffix}`;
-      profileIdMap.set(profileId, destination);
-      delete profiles[profileId];
-      if (Object.hasOwn(profiles, destination)) {
-        options?.warnings?.push(
-          `Kept existing ${destination}; dropped colliding Gemini pilot profile ${profileId}.`,
-        );
-      } else {
-        const next = { ...rawProfile, provider };
-        if (!unpackGeminiRefresh(next)) {
-          options?.warnings?.push(
-            `Migrated ${profileId} with malformed packed refresh unchanged; sign in again when the grant ends.`,
-          );
-        }
-        profiles[destination] = next;
-      }
-      occupied.add(destination);
-      changed = true;
-      continue;
-    }
     const nextProfileId =
       mappedProfileId && !occupied.has(mappedProfileId)
         ? mappedProfileId
@@ -193,6 +168,11 @@ export function canonicalizeLegacyAuthProfileEntries(
       ...rawProfile,
       provider,
     };
+    if (profileId.startsWith("gemini:") && !unpackGeminiRefresh(nextProfile)) {
+      options?.warnings?.push(
+        `Migrated ${profileId} with malformed packed refresh unchanged; sign in again when the grant ends.`,
+      );
+    }
     if (nextProfileId !== profileId) {
       delete profiles[profileId];
       profileIdMap.set(profileId, nextProfileId);

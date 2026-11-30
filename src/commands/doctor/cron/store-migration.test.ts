@@ -173,6 +173,7 @@ it("reports migrated Gemini pilot cron model refs", () => {
         fallbacks: ["gemini/gemini-4-carbon"],
       }),
     }),
+    { authProfileIdMap: new Map([["gemini:pilot", "google:pilot"]]) },
   );
   expect(result).toMatchObject({ mutated: true, issues: { legacyPayloadGeminiModel: 1 } });
   expect(job?.payload).toMatchObject({

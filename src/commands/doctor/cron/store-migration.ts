@@ -165,6 +165,8 @@ export function normalizeStoredCronJobs(
   options: {
     migrateCodexModelRefs?: boolean;
     shouldMigrateCodexRuntimePolicyTarget?: (target: CronCodexRuntimePolicyTarget) => boolean;
+    authProfileIdMap?: ReadonlyMap<string, string>;
+    migrateUnpinnedGemini?: boolean;
   } = {},
 ): NormalizeCronStoreJobsResult {
   const issues: CronStoreIssues = {};
@@ -343,6 +345,8 @@ export function normalizeStoredCronJobs(
       if (
         migrateLegacyCronPayload(payloadRecord, {
           migrateCodexModelRefs: options.migrateCodexModelRefs,
+          authProfileIdMap: options.authProfileIdMap,
+          migrateUnpinnedGemini: options.migrateUnpinnedGemini,
           shouldMigrateCodexModelRef,
         })
       ) {

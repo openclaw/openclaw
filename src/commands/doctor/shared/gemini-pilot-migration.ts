@@ -2,6 +2,7 @@ import { createPrivateKey } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 
 /** Pilot refresh grants packed their host-bound device key after the last tilde. */
@@ -41,8 +42,20 @@ export function unpackGeminiRefresh(profile: Record<string, unknown>): boolean {
   }
 }
 
-export function migrateGeminiModelRef(ref: string): string | null {
-  const next = ref.replace(/^gemini\//, "google/").replace(/@gemini:([^@]+)$/, "@google:$1");
+export function migrateGeminiModelRef(
+  ref: string,
+  profileIdMap?: ReadonlyMap<string, string>,
+): string | null {
+  const parsed = splitTrailingAuthProfile(ref);
+  const profile = parsed.profile?.startsWith("gemini:")
+    ? profileIdMap
+      ? profileIdMap.get(parsed.profile)
+      : parsed.profile.replace(/^gemini:/, "google:")
+    : parsed.profile;
+  if (parsed.profile?.startsWith("gemini:") && !profile) {
+    return null;
+  }
+  const next = parsed.model.replace(/^gemini\//, "google/") + (profile ? `@${profile}` : "");
   return next === ref ? null : next;
 }
 
@@ -88,8 +101,15 @@ export function removeGeminiPlugin(raw: Record<string, unknown>): boolean {
   }
   return changed;
 }
-function rewriteGeminiSessionRoutes(entry: SessionEntry): boolean {
+function rewriteGeminiSessionRoutes(
+  entry: SessionEntry,
+  profileIdMap?: ReadonlyMap<string, string>,
+  migrateUnpinned = true,
+): boolean {
   let changed = false;
+  if (!profileIdMap) {
+    return false;
+  }
   const rewrite = <P extends string, M extends string>(
     owner: Partial<Record<P | M, string>>,
     providerKey: P,
@@ -97,7 +117,20 @@ function rewriteGeminiSessionRoutes(entry: SessionEntry): boolean {
   ) => {
     const provider = owner[providerKey];
     const model = owner[modelKey];
-    const replacement = model ? migrateGeminiModelRef(model) : null;
+    const pin =
+      owner === entry.modelFallback
+        ? entry.modelFallback?.prevAuthProfileOverride
+        : entry.authProfileOverride;
+    if (pin?.startsWith("gemini:") && !profileIdMap.has(pin)) {
+      return;
+    }
+    if (!pin && model && !splitTrailingAuthProfile(model).profile && !migrateUnpinned) {
+      return;
+    }
+    const replacement = model ? migrateGeminiModelRef(model, profileIdMap) : null;
+    if (model && splitTrailingAuthProfile(model).profile?.startsWith("gemini:") && !replacement) {
+      return;
+    }
     if (provider !== "gemini" && (provider || !replacement)) {
       return;
     }
@@ -123,3 +156,25 @@ function rewriteGeminiSessionRoutes(entry: SessionEntry): boolean {
 }
 
 export { rewriteGeminiSessionRoutes };
+function repairSessionAuthProfileReferences(
+  entry: SessionEntry,
+  profileIdMap: ReadonlyMap<string, string> | undefined,
+): boolean {
+  let changed = false;
+  const repair = <K extends "authProfileOverride" | "prevAuthProfileOverride">(
+    record: Partial<Record<K, string>> | undefined,
+    key: K,
+  ) => {
+    const value = record?.[key];
+    const replacement = typeof value === "string" ? profileIdMap?.get(value.trim()) : undefined;
+    if (record && replacement !== undefined && replacement !== value) {
+      record[key] = replacement;
+      changed = true;
+    }
+  };
+  repair(entry, "authProfileOverride");
+  repair(entry.modelFallback, "prevAuthProfileOverride");
+  return changed;
+}
+
+export { repairSessionAuthProfileReferences };

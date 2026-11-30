@@ -46,13 +46,17 @@ preserves those runtime pins and fallbacks in default and per-agent scopes.
 Doctor moves private `gemini` plugin OAuth profiles to `google`, keeping their
 profile suffixes and moving account order, usage state, model references, and
 saved session and cron pins. Packed refresh grants become a plain refresh token
-plus the host-bound DPoP key. Existing Google profiles win same-ID collisions.
-Malformed packed grants remain intact and produce a warning.
+plus the host-bound DPoP key. Same-ID collisions keep both accounts under
+distinct profile IDs, with pins following the migrated account. Malformed
+packed grants remain intact and produce a warning.
 
 Unbound pilot grants remain usable until they expire; sign in again afterward.
 Doctor removes the retired plugin registration, install record, and identified
 load paths, but never deletes plugin files. Runtime readers accept only the
 current Google credential shape; there is no retired-plugin compatibility reader.
+Profiles whose ownership or provider realm cannot be verified keep their
+Gemini references and plugin registration. Doctor reports deferred profiles
+and references while migrating independent, verified accounts.
 
 ## Plugin prompt-modification permission
 

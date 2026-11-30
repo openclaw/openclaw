@@ -40,6 +40,7 @@ import { createRetainedAgentDatabaseMatcher } from "../../../state/agent-deletio
 import { isArtifactPreservingStateRead } from "../../../state/artifact-preserving-state-reads.js";
 import { getActiveOpenClawStateDatabaseReadSnapshotAsync } from "../../../state/openclaw-state-db-readonly.js";
 import { resolveLegacyAuthProfilesPath } from "../../doctor-auth-legacy-paths.js";
+import { canRetireGeminiPlugin } from "../auth-config-profile-refs.js";
 import {
   isOpenAICodexAuthProfileRef,
   isBlockedLegacyCodexModelPair,
@@ -52,7 +53,10 @@ import {
   type LegacyCodexModelIdentity,
 } from "./codex-route-model-ref.js";
 import type { CodexSessionRouteRepairSummary } from "./codex-route-types.js";
-import { rewriteGeminiSessionRoutes } from "./gemini-pilot-migration.js";
+import {
+  rewriteGeminiSessionRoutes,
+  repairSessionAuthProfileReferences,
+} from "./gemini-pilot-migration.js";
 import { migrateLegacyClaudeSessionField } from "./legacy-cli-session-binding.js";
 import {
   migrateLegacyRuntimeModelRef,
@@ -237,32 +241,12 @@ function repairProviderlessCodexSessionOverride(
   return true;
 }
 
-function repairSessionAuthProfileReferences(
-  entry: SessionEntry,
-  profileIdMap: ReadonlyMap<string, string> | undefined,
-): boolean {
-  let changed = false;
-  const repair = <K extends "authProfileOverride" | "prevAuthProfileOverride">(
-    record: Partial<Record<K, string>> | undefined,
-    key: K,
-  ) => {
-    const value = record?.[key];
-    const replacement = typeof value === "string" ? profileIdMap?.get(value.trim()) : undefined;
-    if (record && replacement !== undefined && replacement !== value) {
-      record[key] = replacement;
-      changed = true;
-    }
-  };
-  repair(entry, "authProfileOverride");
-  repair(entry.modelFallback, "prevAuthProfileOverride");
-  return changed;
-}
-
 /** Complete account renames or repair legacy session bindings and model routes. */
 function repairCodexSessionStoreRoutes(params: {
   store: Record<string, SessionEntry>;
   blockedModelIdentities?: ReadonlySet<LegacyCodexModelIdentity>;
   authProfileIdMap?: ReadonlyMap<string, string>;
+  migrateUnpinnedGemini?: boolean;
   authProfileOnly?: boolean;
   providerRenameOnly?: boolean;
   retirement?: SessionModelRetirement;
@@ -311,7 +295,9 @@ function repairCodexSessionStoreRoutes(params: {
     const runtimeWasExplicit =
       entry.agentRuntimeOverride !== undefined &&
       normalizeOptionalAgentRuntimeId(entry.agentRuntimeOverride) !== "auto";
-    const changedGeminiRoute = !params.providerRenameOnly && rewriteGeminiSessionRoutes(entry);
+    const changedGeminiRoute =
+      !params.providerRenameOnly &&
+      rewriteGeminiSessionRoutes(entry, params.authProfileIdMap, params.migrateUnpinnedGemini);
     if (changedGeminiRoute) {
       params.onGeminiRoute?.();
     }
@@ -499,6 +485,7 @@ export async function maybeRepairCodexSessionRoutes(params: {
   providerRenames?: readonly ProviderRename[];
 }): Promise<CodexSessionRouteRepairSummary> {
   const env = params.env ?? process.env;
+  const migrateUnpinnedGemini = canRetireGeminiPlugin(params.cfg);
   const authProfileOnly =
     !params.providerRenameOnly && !params.shouldRepair && params.authProfileOnly === true;
   const shouldRepair = params.shouldRepair || authProfileOnly;
@@ -598,6 +585,7 @@ export async function maybeRepairCodexSessionRoutes(params: {
         store,
         blockedModelIdentities: params.blockedModelIdentities,
         authProfileIdMap,
+        migrateUnpinnedGemini,
         authProfileOnly,
         providerRenameOnly: params.providerRenameOnly,
         retirement,

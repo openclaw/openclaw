@@ -125,7 +125,6 @@ import {
 } from "./doctor/auth-alias-transforms.js";
 import {
   rewriteMappedAuthProfileRefs,
-  countGeminiAuthProfiles,
   finishGeminiAuthConfigRepair,
 } from "./doctor/auth-config-profile-refs.js";
 import {
@@ -1051,7 +1050,6 @@ export function maybeRepairOpenAICodexAuthConfig(
   const profileIdMap = new Map<string, string>(options?.profileIdMap);
   let changed = false;
   const warnings: string[] = [];
-  const geminiProfiles = countGeminiAuthProfiles(auth, profileIdMap);
   if (isRecord(auth?.profiles)) {
     const rewrite = canonicalizeLegacyAuthProfileEntries(auth.profiles, {
       profileIdMap,
@@ -1078,7 +1076,7 @@ export function maybeRepairOpenAICodexAuthConfig(
     changed ||= models.changes.length > 0;
     changed = rewritePluginAuthProfileRefs(config, profileIdMap) || changed;
   }
-  return finishGeminiAuthConfigRepair({ source: cfg, config, changed, warnings, geminiProfiles });
+  return finishGeminiAuthConfigRepair({ source: cfg, config, changed, warnings, profileIdMap });
 }
 
 /** Normalize already-SQLite stores under their current owners after legacy import. */
@@ -1284,7 +1282,6 @@ export async function maybeRepairLegacyAuthProfileStores(params: {
     for (const [from, to] of profileIdMap) {
       if (
         from !== to &&
-        !from.startsWith("gemini:") &&
         occupied.has(to) &&
         (occupied.has(from) || recovery.recovered.get(from) !== to)
       ) {
