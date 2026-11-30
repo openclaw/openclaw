@@ -1,11 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
-import type { AuthProfileCredential } from "./auth-profiles/types.js";
+import type { AuthProfileCredential, ProfileUsageStats } from "./auth-profiles/types.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   order: [] as string[],
   profiles: {} as Record<string, AuthProfileCredential>,
+  usageStats: {} as Record<string, ProfileUsageStats>,
+  explicitOrder: false,
+  useRealOrder: false,
+  config: {} as Record<string, unknown>,
 }));
 // mock-isolation: profile selection uses fixture credentials without opening runtime auth stores.
 vi.mock("./auth-profiles/store-runtime.js", () => ({
@@ -16,9 +20,29 @@ vi.mock("./auth-profiles/store-runtime.js", () => ({
   }),
 }));
 // mock-isolation: fixture ordering avoids consulting runtime auth profile state.
-vi.mock("./auth-profiles/order.js", () => ({
-  resolveAuthProfileOrderWithMetadata: () => ({ profileIds: mocks.order, hasExplicitOrder: false }),
-}));
+vi.mock("./auth-profiles/order.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./auth-profiles/order.js")>();
+  return {
+    ...actual,
+    resolveAuthProfileOrderWithMetadata: (
+      params: Parameters<typeof actual.resolveAuthProfileOrderWithMetadata>[0],
+    ) => {
+      if (mocks.useRealOrder) {
+        return actual.resolveAuthProfileOrderWithMetadata(params);
+      }
+      // Like the real resolver, a preferred profile is prepended even while cooling down.
+      const ids = [...mocks.order];
+      const preferred = params.preferredProfile;
+      if (preferred && !ids.includes(preferred)) {
+        ids.unshift(preferred);
+      } else if (preferred) {
+        ids.splice(ids.indexOf(preferred), 1);
+        ids.unshift(preferred);
+      }
+      return { profileIds: ids, hasExplicitOrder: mocks.explicitOrder };
+    },
+  };
+});
 import { resolveCliExecutionAuthProfileId } from "./cli-execution-auth.js";
 
 const C = "claude-cli";
@@ -51,7 +75,7 @@ function resolve(
   return resolveCliExecutionAuthProfileId({
     cliExecutionProvider,
     authProfileProvider,
-    config: {},
+    config: mocks.config as never,
     agentDir: "/tmp/unused-agent",
     selected: { authProfileId, authProfileIdSource: "user" },
     ...overrides,
@@ -61,6 +85,9 @@ beforeEach(() => {
   mocks.order = [];
   mocks.profiles = {};
   mocks.usageStats = {};
+  mocks.explicitOrder = false;
+  mocks.useRealOrder = false;
+  mocks.config = {};
   cliBackendsTesting.setDepsForTest({
     resolveRuntimeCliBackends: () => [
       claude,
@@ -164,7 +191,10 @@ function rotationFixture() {
   };
   mocks.order = ["acct1", "acct2"];
 }
-const rateLimited = { cooldownUntil: Date.now() + 3_600_000, cooldownReason: "rate_limit" };
+const rateLimited: ProfileUsageStats = {
+  cooldownUntil: Date.now() + 3_600_000,
+  cooldownReason: "rate_limit",
+};
 function resolveBound(source: "auto" | "user") {
   return resolve(C, "anthropic", "acct1", {
     selected: { authProfileId: "acct1", authProfileIdSource: source },
@@ -183,7 +213,9 @@ it("rotates an auto-selected bound account in rate_limit cooldown to the next el
 it("keeps the bound account while it is healthy or after its cooldown expired", async () => {
   rotationFixture();
   await expect(resolveBound("auto")).resolves.toBe("acct1");
-  mocks.usageStats = { acct1: { cooldownUntil: Date.now() - 1_000, cooldownReason: "rate_limit" } };
+  mocks.usageStats = {
+    acct1: { cooldownUntil: Date.now() - 1_000, cooldownReason: "rate_limit" as const },
+  };
   await expect(resolveBound("auto")).resolves.toBe("acct1");
 });
 
@@ -197,4 +229,68 @@ it("keeps the bound account when every ordered profile is in cooldown", async ()
   rotationFixture();
   mocks.usageStats = { acct1: rateLimited, acct2: rateLimited };
   await expect(resolveBound("auto")).resolves.toBe("acct1");
+});
+
+it("rotates to the replacement even when the order resolver prepends the cooled preferred profile", async () => {
+  rotationFixture();
+  mocks.usageStats = { acct1: rateLimited };
+  mocks.order = ["acct1", "acct2"];
+  await expect(resolveBound("auto")).resolves.toBe("acct2");
+});
+
+it("rotates using the real order resolver", async () => {
+  rotationFixture();
+  mocks.useRealOrder = true;
+  mocks.profiles = {
+    "claude-cli:acct1": credential(C, "oauth"),
+    "claude-cli:acct2": credential(C, "oauth"),
+  };
+  mocks.config = { auth: { order: { [C]: ["claude-cli:acct1", "claude-cli:acct2"] } } };
+  mocks.usageStats = { "claude-cli:acct1": rateLimited };
+  await expect(
+    resolve(C, "anthropic", "claude-cli:acct1", {
+      selected: { authProfileId: "claude-cli:acct1", authProfileIdSource: "auto" },
+      sessionBinding: { authProfileId: "claude-cli:acct1" } as never,
+    }),
+  ).resolves.toBe("claude-cli:acct2");
+});
+
+it("keeps the bound account when an explicit empty CLI order bounds selection", async () => {
+  rotationFixture();
+  mocks.usageStats = { acct1: rateLimited };
+  mocks.explicitOrder = true;
+  mocks.order = [];
+  await expect(resolveBound("auto")).resolves.toBe("acct1");
+});
+
+it.each(["billing", "auth", "auth_permanent"] as const)(
+  "does not rotate a %s cooldown",
+  async (reason) => {
+    rotationFixture();
+    mocks.usageStats = { acct1: { cooldownUntil: Date.now() + 3_600_000, cooldownReason: reason } };
+    mocks.order = ["acct2", "acct1"];
+    await expect(resolveBound("auto")).resolves.toBe("acct1");
+  },
+);
+
+it("does not rotate a disabled profile whose cooldown reason is rate_limit", async () => {
+  rotationFixture();
+  mocks.usageStats = { acct1: { ...rateLimited, disabledUntil: Date.now() + 3_600_000 } };
+  mocks.order = ["acct2", "acct1"];
+  await expect(resolveBound("auto")).resolves.toBe("acct1");
+});
+
+it("leaves non-Claude CLI backends unchanged", async () => {
+  mocks.profiles = {
+    acct1: credential(G, "oauth"),
+    acct2: credential(G, "oauth"),
+  };
+  mocks.order = ["acct2", "acct1"];
+  mocks.usageStats = { acct1: rateLimited };
+  await expect(
+    resolve(G, G, "acct1", {
+      selected: { authProfileId: "acct1", authProfileIdSource: "auto" },
+      sessionBinding: { authProfileId: "acct1" } as never,
+    }),
+  ).resolves.toBe("acct1");
 });
