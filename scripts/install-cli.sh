@@ -1267,17 +1267,22 @@ if (service?.loaded !== true) {
   const root = service.layout?.packageRootReal;
   // An upgrade may move the package between private Node versions within one prefix.
   const npmOwned = root && /^node-v[^/]+\/(?:releases\/[^/]+\/)?lib\/node_modules\/openclaw$/.test(path.relative(tools, root));
-  // Multiple prefixes can point at the same Git checkout. Its runtime must match too.
   const runner = service.command?.programArguments?.[0];
   function resolveRecordedPath(file) {
     // A removed private Node (or its whole version directory) is still repairable.
     if (fs.lstatSync(file, { throwIfNoEntry: false })) return fs.realpathSync(file);
     return path.join(resolveRecordedPath(path.dirname(file)), path.basename(file));
   }
-  const gitOwned = service.layout?.entrypointSourceCheckout === true &&
-    fs.existsSync(gitDir) && root === fs.realpathSync(gitDir) && runner && path.isAbsolute(runner) &&
+  // After conversion the service package is the release selected by the resident launcher.
+  const slot = path.join(prefix, "git-install", "openclaw");
+  const resident = root && /^git-install\/releases\/[^./][^/]*\/openclaw$/.test(path.relative(fs.realpathSync(prefix), root)) &&
+    fs.existsSync(slot) && root === fs.realpathSync(slot);
+  const checkout = service.layout?.entrypointSourceCheckout === true &&
+    fs.existsSync(gitDir) && root === fs.realpathSync(gitDir);
+  // A release slot or checkout can be shared by CLIs with different private runtimes.
+  const sharedOwned = (resident || checkout) && runner && path.isAbsolute(runner) &&
     /^node(?:-v[^/]+)?\/bin\/node$/.test(path.relative(tools, resolveRecordedPath(runner)));
-  console.log(npmOwned || gitOwned ? "owned" : "unowned");
+  console.log(npmOwned || sharedOwned ? "owned" : "unowned");
 }
 ' "$PREFIX" "$GIT_DIR" 2>/dev/null
 }

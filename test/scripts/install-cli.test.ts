@@ -983,6 +983,9 @@ esac
   it.each([
     ["prefix", "npm"],
     ["prefix", "release"],
+    ["prefix", "resident"],
+    ["prefix-other", "resident"],
+    ["prefix", "resident-foreign-release"],
     ["prefix-other", "npm"],
     ["prefix", "unknown"],
     ["prefix", "git"],
@@ -1001,7 +1004,7 @@ esac
       layout === "git-missing-node"
         ? join(home, runtime, "bin/node")
         : f.write(join(runtime, "bin/node"), "");
-    const pkg = gitCheckout
+    let pkg = gitCheckout
       ? repo
       : join(
           home,
@@ -1009,6 +1012,14 @@ esac
           layout === "release" ? "releases/previous" : "",
           "lib/node_modules/openclaw",
         );
+    if (layout.startsWith("resident")) {
+      const slot = join(home, "prefix/git-install/openclaw");
+      const releasePrefix = layout === "resident" ? "prefix" : "prefix-other";
+      pkg = join(home, releasePrefix, "git-install/releases/selected/openclaw");
+      mkdirSync(dirname(slot), { recursive: true });
+      mkdirSync(pkg, { recursive: true });
+      symlinkSync(pkg, slot);
+    }
     f.write(
       "status.json",
       JSON.stringify({
@@ -1038,7 +1049,11 @@ esac
     );
     expect(result.status).toBe(0);
     const calls = readFileSync(join(f.root, "commands"), "utf8").trim().split("\n");
-    if (servicePrefix !== "prefix" || layout === "unknown") {
+    if (
+      servicePrefix !== "prefix" ||
+      layout === "unknown" ||
+      layout === "resident-foreign-release"
+    ) {
       expect(calls).toEqual(["gateway status --json"]);
       return;
     }
