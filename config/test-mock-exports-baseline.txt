@@ -4675,7 +4675,6 @@
 ["src/gateway/server-plugins.test.ts","./agent-turn/internal-facade.js","6bcb18602ea70f885f9b27b61104120370bf9f908286062c0da743055d6b0f2b",1]
 ["src/gateway/server-plugins.test.ts","./server-methods.js","8b2427a8e63caaebd481ca02ef794618cb1a5c4d2597a1f8106dc6e5b801deb0",1]
 ["src/gateway/server-reload-handlers.hot-reload-status.test.ts","./config-get-response.js","7688522936acf0a29d39ffafd43f89469db6455d7f5cb675d33354e810499b3c",1]
-["src/gateway/server-reload-handlers.test.ts","../agents/agent-bundle-mcp-tools.js","f0b21f724261622eb9eb9db7f90dac6052636eb79e75c9107e443f825f8eb1c4",1]
 ["src/gateway/server-reload-handlers.test.ts","../agents/context.js","4cbbbfb20a99dc5c0116ffb68f28789f73049b571a302ce45c89448a676b71f4",1]
 ["src/gateway/server-reload-handlers.test.ts","../agents/model-catalog.js","ec439b18b446053429b9e559d1202f856f0ce4d0088f39d44a20ef1fc63f5b66",1]
 ["src/gateway/server-reload-handlers.test.ts","../agents/prepared-model-runtime.js","cc9b188071991a02e2419771dd229e925f6b7914856acff9ae9de2c1895930f0",1]
