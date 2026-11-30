@@ -36,6 +36,7 @@ const models = {
   [namespaced]: { alias: "namespaced", params: { temperature: 0.27 } },
 };
 const llm = {
+  allowAuthProfileOverride: false,
   allowModelOverride: true,
   allowedModels: [namespaced],
   allowedCompletionModels: [namespaced],
@@ -46,7 +47,7 @@ const config = (key) =>
   );
 const run = (binary, args) => execFileSync(binary, args, { env, cwd: root, stdio: "inherit" });
 try {
-  mkdirSync(state);
+  mkdirSync(state, { mode: 0o700 });
   run("npm", ["install", "--global", "--no-audit", "--no-fund", `openclaw@${baseline}`]);
   run(cli, [
     "config",
