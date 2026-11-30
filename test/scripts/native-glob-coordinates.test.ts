@@ -224,17 +224,16 @@ it.skipIf(process.platform === "win32").for([".", "test/scripts"])(
           : `import {it,expect} from 'vitest';${body}`;
       };
       write(directory, seed, source(1));
-      write(
-        directory,
-        "test/scripts/blocked/initial.test.ts",
-        "throw new Error('excluded fixture');",
-      );
+      const blocked = "test/scripts/blocked/initial.test.ts";
+      write(directory, blocked, "throw new Error('excluded fixture');");
+      // Vitest can finish the seed run before Chokidar finishes its initial scan.
       const reporter = write(
         directory,
         "reporter.mjs",
         `
         import fs from 'node:fs';
         import path from 'node:path';
+        import {setTimeout as delay} from 'node:timers/promises';
         ${fixtureReceiptClientSource(receipt.endpoint)}
         const observed=${JSON.stringify(observed)},root=${JSON.stringify(directory)};
         const relative=(file)=>path.relative(root,file).split(path.sep).join('/');
@@ -253,10 +252,15 @@ it.skipIf(process.platform === "win32").for([".", "test/scripts"])(
           }
           onTestRunEnd(_modules,errors){record({kind:'run',errors:errors.length},'run');}
           onTestRemoved(file){record({kind:'removed',file:relative(file)},'removed:'+relative(file));}
-          onWatcherStart(){
+          async onWatcherStart(){
             if(!this.observing){
               this.observing=true;
-              this.ctx.vite.watcher.on('add',file=>{
+              const watcher=this.ctx.vite.watcher;
+              for(const file of ${JSON.stringify([seed, blocked])}){
+                const dir=path.dirname(path.join(root,file)),name=path.basename(file);
+                while(!watcher.getWatched()[dir]?.includes(name))await delay(20);
+              }
+              watcher.on('add',file=>{
                 const normalized=file.split(path.sep).join('/');
                 record({kind:'add',file:relative(file),
                   owners:this.ctx.projects.filter(project=>project._isCachedTestFile(normalized)).map(project=>project.name)},
