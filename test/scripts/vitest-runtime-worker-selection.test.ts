@@ -25,6 +25,8 @@ const gatewayDatabase = "test/vitest/vitest.gateway-database-workers.config.ts";
 const gatewayMethods = "test/vitest/vitest.gateway-methods.config.ts";
 const gatewayAggregate = "test/vitest/vitest.gateway.config.ts";
 const githubReadTarget = "src/gateway/server-methods/sessions-github-read.target.test.ts";
+const cronCompletion = "src/gateway/server-cron-completion.test.ts";
+const cronService = "src/gateway/server-cron.test.ts";
 const gatewayLifecycle = [
   "src/gateway/server.sessions.fixture-lifecycle.test.ts",
   "src/gateway/server.startup-fixture-lifetime.test.ts",
@@ -36,6 +38,14 @@ const doctorCommandFiles = [
   "src/commands/doctor-maintenance.schema-preflight.test.ts",
   "src/commands/doctor-maintenance.stopped-systemd.test.ts",
   "src/commands/doctor-plugin-package-consent.test.ts",
+];
+const ciVolumeTargets = [
+  "src/config/io.load-async.test.ts",
+  "src/plugins/loader.runtime-registry.test.ts",
+  "test/scripts/ci-git-prerequisites.test.ts",
+  "test/scripts/ci-node-test-plan.selection-capacity.test.ts",
+  "test/scripts/ci-node-test-volume.test.ts",
+  "test/scripts/type-suppression-inventory.test.ts",
 ];
 
 it.each([
@@ -65,6 +75,20 @@ it.each([
     runtime: false,
   },
   { name: "Gateway lifecycle", config: gatewayServer, files: gatewayLifecycle, runtime: true },
+  { name: "cron completion", config: gatewayServer, files: [cronCompletion], runtime: true },
+  { name: "cron service", config: gatewayServer, files: [cronService], runtime: true },
+  {
+    name: "mixed cron service",
+    config: gatewayServer,
+    files: [cronService, "src/gateway/unknown.test.ts"],
+    runtime: false,
+  },
+  {
+    name: "mixed cron completion",
+    config: gatewayServer,
+    files: [cronCompletion, "src/gateway/unknown.test.ts"],
+    runtime: false,
+  },
   {
     name: "Gateway acquisition",
     config: gatewayDatabase,
@@ -120,6 +144,12 @@ it.each([
     runtime: false,
   },
   { name: "broad Doctor commands", config: commands, files: [], runtime: false },
+  {
+    name: "CI volume tooling",
+    config: "test/vitest/vitest.unit-fast-isolated.config.ts",
+    files: ciVolumeTargets.slice(2),
+    runtime: true,
+  },
   {
     name: "mixed Doctor commands",
     config: commands,
@@ -243,11 +273,15 @@ it.each([
   expect(shouldUseRuntimeOnlyVitestWorkers(config, ["run", ...files], env, pattern)).toBe(runtime);
 });
 
-it("uses runtime workers for the planned GitHub publication target", () => {
-  const plans = buildVitestRunPlans([githubReadTarget]);
+it.each([
+  { name: "GitHub publication target", target: githubReadTarget, config: gatewayAggregate },
+  { name: "cron completion", target: cronCompletion, config: gatewayServer },
+  { name: "cron service", target: cronService, config: gatewayServer },
+])("uses runtime workers for the planned $name", ({ target, config }) => {
+  const plans = buildVitestRunPlans([target]);
   expect(plans).toHaveLength(1);
   const plan = plans[0]!;
-  expect(plan.config).toBe(gatewayAggregate);
+  expect(plan.config).toBe(config);
   expect(
     shouldUseRuntimeOnlyVitestWorkers(
       plan.config,
@@ -257,11 +291,22 @@ it("uses runtime workers for the planned GitHub publication target", () => {
       plan.includePatterns ?? undefined,
     ),
   ).toBe(true);
+  expect(
+    resolveCiVitestWorkerPreset([
+      { configs: [plan.config], includePatterns: plan.includePatterns },
+    ]),
+  ).toBe("runtime");
 });
 
 it.each([
+  { targets: ciVolumeTargets, extraArgs: false, preset: "runtime" },
+  { targets: [...ciVolumeTargets, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [githubReadTarget], extraArgs: false, preset: "runtime" },
   { targets: [githubReadTarget, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [cronCompletion], extraArgs: false, preset: "runtime" },
+  { targets: [cronCompletion, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [cronService], extraArgs: false, preset: "runtime" },
+  { targets: [cronService, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [...gatewayLifecycle, gatewayAcquisition], extraArgs: false, preset: "runtime" },
   { targets: [execApproval, delivery], extraArgs: false, preset: "runtime" },
   { targets: [execApproval, "unknown.test.ts"], extraArgs: false, preset: "full" },

@@ -353,7 +353,7 @@ describe("dispatch retry after queued ingress abandonment", () => {
   });
 });
 
-it.each(["old", "new", "summarize"] as const)(
+it.each(["old", "new"] as const)(
   "skips redelivery after an exclusive queue-cap %s drop",
   async (dropPolicy) => {
     await withTempState(async (stateDir) => {
@@ -420,12 +420,8 @@ it.each(["old", "new", "summarize"] as const)(
         await queue.enqueue(messageId, { text: "Queued source" });
         await drain.drainOnce();
         await drain.waitForIdle();
-        if (dropPolicy !== "new") {
+        if (dropPolicy === "old") {
           expect(addSibling(1)).toBe(true);
-          if (dropPolicy === "summarize") {
-            expect(addSibling(2)).toBe(true);
-            expect(addSibling(3)).toBe(true);
-          }
         }
         await expect(failed).resolves.toBe(true);
         if (!source?.controllerInput || !lifecycle) {

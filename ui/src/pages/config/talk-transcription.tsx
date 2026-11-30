@@ -1,3 +1,4 @@
+import { configSettingId } from "../../lib/config-setting-id.ts";
 // Speech-to-text rows for the Talk page. The Talk row reports how Talk listens,
 // which the Gateway decides (talk.catalog `source`), and links to the setting
 // that chose it. The Voice notes row edits the shared media-understanding audio
@@ -101,7 +102,9 @@ function TalkProviderPicker(props: {
   };
   const streaming = () => {
     const catalog = loaded();
-    return catalog && catalog.source !== "media-understanding" ? catalog.providers : [];
+    return catalog?.source === "media-understanding"
+      ? catalog.streamingProviders ?? []
+      : catalog?.providers ?? [];
   };
   const options = createMemo(() => {
     const known = new Set([MEDIA_UNDERSTANDING, ...streaming().map(({ id }) => id)]);
@@ -113,8 +116,10 @@ function TalkProviderPicker(props: {
       },
       ...streaming().map((provider) => ({
         value: provider.id,
-        label: providerDisplayLabel(provider.id),
-        description: talkProviderStatusLabel(talkProviderStatus(loaded(), provider)),
+        label: provider.label,
+        description: talkProviderStatusLabel(
+          talkProviderStatus(loaded()?.source === "media-understanding" ? undefined : loaded(), provider),
+        ),
         group: t("talkPage.revamp.groupCloud"),
       })),
       {
@@ -129,6 +134,7 @@ function TalkProviderPicker(props: {
   });
   return (
     <SettingsPickerRow
+      setting={configSettingId(["talk", "transcription", "provider"])}
       title={t("talkPage.provider.title")}
       value={value()}
       options={options()}
@@ -252,8 +258,9 @@ function talkRowState(
           link: "voice-call",
         };
   }
-  if (!loaded.source) {
-    // Callers without operator.read are not told which setting chose the provider.
+  if (!loaded.source || loaded.source === "talk") {
+    // Callers without operator.read are not told which setting chose the provider;
+    // a Talk-named provider is changed in the Talk transcription setting itself.
     return {
       ...status,
       description: t("talkPage.transcription.talkUses", { provider }),
@@ -297,6 +304,7 @@ function TalkRow(props: { catalog: CatalogState; preferredProviderId: string | u
   };
   return (
     <SettingsRow
+      setting="talkPage.talkTranscription"
       title={t("talkPage.provider.title")}
       description={state().description}
       control={
@@ -405,6 +413,7 @@ export function TalkTranscriptionSection(props: TranscriptionProps) {
       </Show>
       <Show when={props.showVoiceNotes}>
         <SettingsRow
+          setting="tools.media.audio.preferredModel"
           title={t("talkPage.transcription.voiceNotesTitle")}
           description={
             rejectedModel() === null

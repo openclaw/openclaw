@@ -11,11 +11,12 @@ import {
 import { resolveConfigPath, resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import { writeConsoleDiagnosticWarning } from "../logging/json-console-line.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { isPidAlive, isPidDefinitelyDead } from "../shared/pid-alive.js";
+import { getProcessStartTime, isPidAlive, isPidDefinitelyDead } from "../shared/pid-alive.js";
 import {
   createOpenClawDatabaseMaintenanceScope,
   getOpenClawDatabaseMaintenanceScope,
 } from "../state/openclaw-state-db-async-lifecycle.js";
+import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "../state/openclaw-state-db-contract.js";
 import { ensureOpenClawStatePermissions } from "../state/openclaw-state-db-permissions.js";
 import { acquireWithWait } from "./acquire-with-wait.js";
 import { sha256HexPrefixCore } from "./crypto-digest.js";
@@ -29,11 +30,11 @@ import {
 import { hasErrnoCode } from "./errno.js";
 import { acquireFileLockSync } from "./file-lock-manager.js";
 import {
-  classifyGatewayLockProcessNamespace,
   describeGatewayLockHolder,
   GATEWAY_OWNER_HEARTBEAT_STALE_MS,
   GatewayLockNamespaceError,
   type GatewayLockRole,
+  type GatewayLockIdentity,
   type LockPayload,
   LockPayloadSchema,
   parseGatewayLockPayload,
@@ -43,6 +44,7 @@ import {
   readGatewayLockProcessCmdline,
   readGatewayLockProcessStartTime,
 } from "./gateway-lock-process.js";
+import { classifyGatewayLockProcessNamespace } from "./gateway-lock-recovery-namespace.js";
 import { drainGatewayLockResources } from "./gateway-lock-release.js";
 import {
   acquireGatewayOwnerLease,
@@ -99,6 +101,8 @@ export type GatewayLockOptions = {
   databasePortRecovery?: DatabasePortRecoveryIntent;
   /** Config-only repairs retain file custody without inspecting or admitting database work. */
   databaseAccess?: "none";
+  /** Startup schema preparation may wait for brief CLI schema custody, not offline maintenance. */
+  waitForTransientSchemaOwner?: boolean;
   listenerMode?: "foreground" | "supervised";
   supervisor?: GatewayOwnerSupervisor | null;
 };
@@ -106,28 +110,7 @@ export type GatewayLockOptions = {
 export const GATEWAY_LIFECYCLE_LOCK_TIMEOUT_MS = 5 * 60_000;
 const log = createSubsystemLogger("gateway");
 
-export type GatewayLockIdentity = {
-  pid: number;
-  ownerId?: string;
-  cronOwnerProjection?: "dynamic-default-v1";
-  createdAt: string;
-  port: number;
-  startTime?: number;
-};
-
-export function isSameGatewayLockIdentity(
-  previous: GatewayLockIdentity,
-  current: GatewayLockIdentity,
-): boolean {
-  if (previous.ownerId && current.ownerId) {
-    return previous.ownerId === current.ownerId;
-  }
-  return (
-    previous.pid === current.pid &&
-    previous.createdAt === current.createdAt &&
-    previous.startTime === current.startTime
-  );
-}
+export { type GatewayLockIdentity, isSameGatewayLockIdentity } from "./gateway-lock-payload.js";
 
 export class GatewayLockError extends Error {
   constructor(
@@ -350,7 +333,12 @@ async function readVerifiedGatewayLockIdentity(
     payload.pid,
     payload,
     opts.platform ?? process.platform,
-    { trustUnknownCmdlineOwner: false, deadlineMs, signal: opts.signal, lockPath },
+    {
+      trustUnknownCmdlineOwner: false,
+      deadlineMs,
+      signal: opts.signal,
+      lockPath,
+    },
   );
   assertActive();
   // Discovery may omit an unverifiable owner; mutation preflight must preserve unknown.
@@ -400,6 +388,7 @@ async function assertHistoricalLockOwnerStopped(
   if (!payload) {
     return;
   }
+  const databasePath = path.join(paths.stateDir, "state", "openclaw.sqlite");
   if (classifyGatewayLockProcessNamespace(payload, lockPath) === "unknown") {
     throw new GatewayLockNamespaceError(payload, lockPath);
   }
@@ -407,14 +396,17 @@ async function assertHistoricalLockOwnerStopped(
     payload.pid,
     payload,
     opts.platform ?? process.platform,
-    { trustUnknownCmdlineOwner: false, lockPath },
+    {
+      trustUnknownCmdlineOwner: false,
+      lockPath,
+    },
   );
   if (owner !== "dead") {
     throw new GatewayStateOwnerContentionError(
-      path.join(paths.stateDir, "state", "openclaw.sqlite"),
+      databasePath,
       undefined,
       describeGatewayLockHolder(payload, lockPath, owner === "alive" ? "live" : "unknown"),
-      { pid: payload.pid, role: payload.role },
+      { pid: payload.pid, role: payload.role, stateOwnerKind: payload.stateOwnerKind },
     );
   }
 }
@@ -444,6 +436,8 @@ export async function acquireGatewayLock(
     0,
   );
   const deadlineMs = Math.min(opts.lifecycleDeadlineMs ?? Infinity, startedAt + timeoutMs);
+  const pollIntervalMs = resolvePositiveTimerTimeoutMs(opts.pollIntervalMs, 250);
+  const schemaDeadline = Math.min(deadlineMs, startedAt + OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
   const startTime = readGatewayLockProcessStartTime(
     process.pid,
     opts.platform ?? process.platform,
@@ -458,6 +452,7 @@ export async function acquireGatewayLock(
     stateDir: paths.stateDir,
     role,
     processNamespace: readGatewayLockProcessNamespace(),
+    pidNsInitStartTicks: getProcessStartTime(1) ?? undefined,
     machineIdentity: process.platform === "darwin" ? readProcessMachineIdentity() : undefined,
     ...(role === "gateway" ? { cronOwnerProjection: "dynamic-default-v1" as const } : {}),
     ...(typeof opts.port === "number" &&
@@ -491,7 +486,7 @@ export async function acquireGatewayLock(
       borrowedOwner ??
       (await acquireWithWait({
         deadlineMs,
-        pollIntervalMs: resolvePositiveTimerTimeoutMs(opts.pollIntervalMs, 250),
+        pollIntervalMs,
         now,
         sleep: opts.sleep,
         acquire: async () => {
@@ -500,6 +495,9 @@ export async function acquireGatewayLock(
           // Each attempt reports its own contention; never reuse a stale path.
           contendedLockPath = undefined;
           payload.createdAt = resolveTimestampMsToIsoString(Date.now());
+          await assertHistoricalGatewayOwnerStopped(paths, opts, (contended) => {
+            contendedLockPath = contended;
+          });
           const owner = acquireGatewayStateOwner({
             databasePath,
             payload,
@@ -572,11 +570,14 @@ export async function acquireGatewayLock(
             waited = true;
             return { delayMs: Math.min(5_000, remaining) };
           }
-          if (
-            role === "sqlite-maintenance" ||
-            !(error instanceof GatewayStateOwnerContentionError)
-          ) {
+          if (!(error instanceof GatewayStateOwnerContentionError)) {
             return false;
+          }
+          if (role === "sqlite-maintenance") {
+            return (
+              opts.waitForTransientSchemaOwner === true &&
+              error.transientSchemaRetry(schemaDeadline - now(), pollIntervalMs)
+            );
           }
           if (!waited && deadlineMs > startedAt && role === "gateway") {
             onWait(

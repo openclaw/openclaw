@@ -1,3 +1,4 @@
+import { configSettingId } from "../../lib/config-setting-id.ts";
 import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 // Curated Talk page: the active mode's cards first, the other mode collapsed, then an Advanced
 // schema editor for the keys no curated control owns (talkSettingsSchema). Provider lists and
@@ -203,6 +204,7 @@ function ReadinessRow(props: {
   };
   return (
     <SettingsRow
+      info
       title={props.title}
       description={status().description}
       control={<SettingsStatus kind={status().kind} label={status().label} />}
@@ -224,6 +226,13 @@ function TalkTextRow(props: {
   const value = createMemo(() => props.value ?? "");
   return (
     <SettingsRow
+      setting={
+        props.field === "voice"
+          ? "talk.realtime.speakerVoice"
+          : props.field === "model"
+            ? "talk.realtime.model"
+            : "talk.realtime.provider"
+      }
       title={t(`talkPage.${props.field}.title`)}
       description={props.field === "voice" ? t("talkPage.voice.description") : undefined}
       control={
@@ -257,10 +266,8 @@ function ProviderRow(props: TalkViewProps) {
   // The Gateway reports the route it will use; an older Gateway omits it, so nothing is guessed.
   const route = () => {
     const option = selectedTalkProviderOption(props.catalog, props.selection);
-    // `authRoute` ships with the optional Gateway route field (#204674), so older protocol
-    // types do not declare it; only the two known values are shown.
-    const authRoute = option && "authRoute" in option ? option.authRoute : undefined;
-    if (authRoute !== "api-key" && authRoute !== "chatgpt-sign-in") {
+    const authRoute = option?.authRoute;
+    if (!authRoute) {
       return undefined;
     }
     const model = effectiveTalkValues(props.selection, option).model ?? option?.defaultModel;
@@ -291,6 +298,8 @@ function ProviderRow(props: TalkViewProps) {
     <>
       <Show when={providers().length > 0}>
         <SettingsPickerRow
+          setting={editingCustom() || unknownConfigured() ? undefined : "talk.realtime.provider"}
+          info={editingCustom() || unknownConfigured() ? true : undefined}
           title={t("talkPage.provider.title")}
           description={route()}
           value={
@@ -353,6 +362,7 @@ function ModelRow(props: TalkViewProps) {
     <>
       {provider() ? (
         <SettingsRow
+          setting="talk.realtime.model"
           title={t("talkPage.model.title")}
           control={
             <ModelPicker
@@ -431,6 +441,7 @@ function VoiceRow(props: TalkViewProps) {
         />
       ) : (
         <SettingsSelectRow
+          setting="talk.realtime.speakerVoice"
           title={t("talkPage.voice.title")}
           description={
             state().unsupported
@@ -458,6 +469,7 @@ function ModelFamilyRow(props: TalkViewProps) {
     <Show when={settings()}>
       {(family) => (
         <SettingsRow
+          info
           title={t(family().hint.titleKey)}
           description={t(family().hint.descriptionKey)}
           control={
@@ -597,6 +609,7 @@ export function Talk(props: TalkViewProps) {
       <SettingsPage>
         <SettingsSection title={t("talkPage.revamp.modeSection")}>
           <SettingsSelectRow
+            setting={configSettingId(["talk", "realtime", "mode"])}
             title={t("talkPage.revamp.mode")}
             value={splitMode() ? "stt-tts" : "realtime"}
             options={[

@@ -13,7 +13,7 @@ import {
   type SidebarAttentionItem,
   type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
-import { readOpenClawIdAttention } from "./sidebar-attention-openclaw-id.ts";
+import { readOpenClawIdAttention } from "./sidebar-attention-health.ts";
 import "../test-helpers/load-styles.ts";
 import "../styles/hub-tabs.css";
 import "../styles/sidebar-attention-floating.css";
@@ -71,7 +71,6 @@ function inboxEntries(attention: SidebarAttentionItem[], mentions: MentionInboxI
     approvals: [],
     attention,
     mentions,
-    scopeUpgrade: null,
     update: null,
   });
 }
