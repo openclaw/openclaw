@@ -288,6 +288,10 @@ describe("managed npm root", () => {
         '  "parent@1>child": 2.0.0',
         '  "parent>@scope/child": 2.0.0',
         '  "@scope/parent@1>@scope/child": 2.0.0',
+        '  "@scope/parent@1.0.0>@scope/child": 2.0.0',
+        '  "@scope/parent@1.0.0":',
+        '    ".": 1.0.0',
+        "    sibling: 3.0.0",
         '  "range-target@>1": 2.0.0',
         '  managed-runtime: "$managed-runtime"',
         "  nested:",
@@ -304,6 +308,7 @@ describe("managed npm root", () => {
 
     vi.spyOn(openclawRoot, "resolveOpenClawPackageRootSync").mockReturnValue(packageRoot);
     await expect(readOpenClawManagedNpmRootOverrides()).resolves.toEqual({
+      "@scope/parent@1.0.0": { ".": "1.0.0", "@scope/child": "2.0.0", sibling: "3.0.0" },
       "range-target@>1": "2.0.0",
       "managed-runtime": "3.1024.0",
       nested: {
