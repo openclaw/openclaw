@@ -391,3 +391,30 @@ it("preserves a live connection's POSIX lock on the main database file during di
   expect(probe.status).toBe(0);
   expect(probe.stdout).toMatch(/database is locked/i);
 });
+
+it("follows database-file symlinks when probing headers while preserving the inventory locator", async () => {
+  const root = dirs.make("state-boundary-db-symlink-");
+  const targetDir = dirs.make("state-boundary-db-symlink-target-");
+  const realDb = path.join(targetDir, "real-openclaw.sqlite");
+  {
+    using database = new DatabaseSync(realDb);
+    database.exec(OPENCLAW_STATE_SCHEMA_SQL);
+    database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+  }
+  const shared = path.join(root, "state", "openclaw.sqlite");
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  fs.symlinkSync(realDb, shared);
+
+  const { targets } = await withArtifactPreservingStateReads(() =>
+    discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root }),
+  );
+  expect(targets).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: "state",
+        path: shared,
+        version: OPENCLAW_STATE_SCHEMA_VERSION,
+      }),
+    ]),
+  );
+});

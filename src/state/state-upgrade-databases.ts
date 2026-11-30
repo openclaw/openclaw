@@ -470,9 +470,15 @@ export async function preflightStateUpgrade(
 }
 
 function isSqliteFile(pathname: string): boolean {
-  // Probe in an isolated worker so closing a raw descriptor never releases
-  // another live connection's POSIX locks on the same inode.
-  return probeSqliteDatabaseHeaders([pathname]).get(pathname) === true;
+  // Follow database-file symlinks to their physical target, then probe in an
+  // isolated worker so closing a raw descriptor never releases live POSIX locks.
+  let targetPath: string;
+  try {
+    targetPath = fs.realpathSync(pathname);
+  } catch {
+    return false;
+  }
+  return probeSqliteDatabaseHeaders([targetPath]).get(targetPath) === true;
 }
 
 /** Paths whose build-named image the frozen launcher can discover and rename. */
