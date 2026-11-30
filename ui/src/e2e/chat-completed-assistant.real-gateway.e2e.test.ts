@@ -169,6 +169,80 @@ suite.define(() => {
     });
   });
 
+  it("reveals only the selected progress update with Keep commentary off", async () => {
+    const key = "agent:main:bridge-inspection";
+    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+      key,
+      agentId: "main",
+      label: "East pier inspection",
+    });
+    const selected = "I found the amber survey marker beside the east pier.";
+    const other = "I checked the access road.";
+    const final = "The east pier is ready for inspection.";
+    const scope = { agentId: "main", sessionKey: key, sessionId, env: instance.env };
+    await appendTranscriptMessages(scope, {
+      messages: [
+        {
+          message: {
+            role: "user",
+            content: [text("Check the inspection notes for the east pier.")],
+          },
+        },
+        ...[other, selected].map((update, index) => ({
+          eventId: `progress-${index}`,
+          message: {
+            role: "assistant",
+            content: [
+              {
+                ...text(update),
+                textSignature: JSON.stringify({ v: 1, id: `item-${index}`, phase: "commentary" }),
+              },
+            ],
+            stopReason: "stop",
+          },
+        })),
+        { message: { role: "assistant", content: [text(final)], stopReason: "stop" } },
+      ],
+    });
+    await suite.withPage(
+      { viewport, colorScheme: "light", permissions: ["local-network-access"] },
+      async ({ page }) => {
+        await pairFixture(page, instance);
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        await waitForControlUiGatewayReady(page);
+        const { pane } = chatControls(page);
+        await pane.getByText(selected, { exact: true }).waitFor();
+        const toggleCommentary = async () => {
+          await pane.locator(".chat-header-session-menu__trigger").click();
+          await pane.getByRole("menuitem", { name: "View", exact: true }).hover();
+          await pane.getByRole("menuitemcheckbox", { name: /Keep commentary/ }).click();
+        };
+        await toggleCommentary();
+        await pane.getByText(selected, { exact: true }).waitFor({ state: "hidden" });
+        await page.goto(new URL("sessions", suite.server.baseUrl).href);
+        const search = page.getByRole("search", { name: "Search chats" });
+        await search.getByRole("button", { name: "Search chats" }).click();
+        const input = search.getByRole("searchbox");
+        await input.fill("amber survey marker");
+        await input.press("Enter");
+        await page
+          .locator(".sessions-transcript-search__result")
+          .filter({ hasText: selected })
+          .click();
+        await pane
+          .locator('.chat-bubble--reply-target[data-entry-id="progress-1"]')
+          .getByText(selected, { exact: true })
+          .waitFor();
+        expect(await pane.getByText(other, { exact: true }).isVisible()).toBe(false);
+        await page.reload();
+        await pane.getByText(final, { exact: true }).waitFor();
+        expect(await pane.getByText(selected, { exact: true }).isVisible()).toBe(false);
+        await toggleCommentary();
+        await pane.getByText(other, { exact: true }).waitFor();
+      },
+    );
+  });
+
   it("restores completed history on reload without empty replies or lost drafts", async () => {
     const created = await client.request<{ sessionId: string }>("sessions.create", {
       key: sessionKey,

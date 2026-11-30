@@ -58,9 +58,13 @@ export async function revealOriginalMessage(
         search.close();
       }
     }
+    pane.revealedCommentary =
+      state.currentSessionId && state.settings.chatPersistCommentary === false
+        ? { sessionId: state.currentSessionId, messageId }
+        : undefined;
     await pane.awaitDomCommit();
-    if (current()) {
-      pane.transcript.revealMessage(messageId);
+    if (current() && !pane.transcript.revealMessage(messageId)) {
+      state.lastError = t("chat.messages.originalUnavailable");
     }
   } finally {
     if (route && current()) {
