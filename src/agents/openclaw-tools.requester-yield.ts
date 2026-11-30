@@ -1,14 +1,20 @@
 import type { ScheduledToolTargets } from "../cron/execution-context-registry.js";
-import { isCronRunSessionKey, isCronSessionKey } from "../sessions/session-key-utils.js";
+import {
+  isCronRunSessionKey,
+  isCronSessionKey,
+  isSubagentSessionKey,
+} from "../sessions/session-key-utils.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { listFinishedSessions, listRunningSessions } from "./bash-process-registry.js";
 import { resolveProcessToolScopeKey } from "./bash-process-scope.js";
 import { awaitExecsForYield, listYieldAwaitableExecs } from "./bash-tools.exec-notify.js";
 import { bindRequesterYieldCronAuthority } from "./cron-creator-authority-context.js";
-import type {
-  SessionsYieldClaimResult,
-  SessionsYieldIntent,
-  SessionsYieldRuntimeClaim,
+import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
+import {
+  createSessionsYieldTool,
+  type SessionsYieldClaimResult,
+  type SessionsYieldIntent,
+  type SessionsYieldRuntimeClaim,
 } from "./tools/sessions-yield-tool.js";
 
 const SWARM_COLLECTOR_YIELD_UNSUPPORTED_ERROR =
@@ -170,4 +176,28 @@ export function createRequesterYieldCallback(params: {
     }
     return pendingChildren.length > 0 ? { pendingChildren } : false;
   };
+}
+
+export function createRequesterYieldTool(
+  options: OpenClawToolsOptions | undefined,
+  requesterSessionKey: string | undefined,
+  requesterAgentId: string,
+) {
+  const requester = {
+    ...options,
+    requesterSessionKey,
+    requesterAgentId,
+    requesterTurnRunId: options?.runId,
+  };
+  const interactive =
+    requesterSessionKey &&
+    !isSchedulerOwnedRequesterYield(requester) &&
+    !isSubagentSessionKey(requesterSessionKey) &&
+    !options?.swarmCollector &&
+    !options?.pluginExecutionAuthority?.participationCeiling;
+  return createSessionsYieldTool({
+    ...options,
+    observeCommandExit: interactive ? options?.observeCommandExit : undefined,
+    claimYield: createRequesterYieldCallback(requester),
+  });
 }

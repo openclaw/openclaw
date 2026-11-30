@@ -202,6 +202,27 @@ function createTestOpenClawTools(
   });
 }
 
+it.each([
+  ["agent:main:interactive", true],
+  ["agent:main:subagent:watch", false],
+  ["agent:main:cron:job:run:one", false],
+] as const)(
+  "offers native command waits only to interactive requesters: %s",
+  (sessionKey, enabled) => {
+    const tool = requireTool(
+      createTestOpenClawTools({
+        sessionKey,
+        runId: "test",
+        sessionId: "test",
+        observeCommandExit: async () => undefined,
+        onYield: () => {},
+      }),
+      "sessions_yield",
+    );
+    expect(JSON.stringify(tool.parameters).includes('"commandSessionId"')).toBe(enabled);
+  },
+);
+
 function watcherTool(options: NonNullable<Parameters<typeof createOpenClawCodingTools>[0]> = {}) {
   return requireTool(
     createTestOpenClawTools({

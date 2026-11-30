@@ -99,6 +99,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/tools/sessions-send-tool.incognito.test.ts",
   "src/agents/tools/sessions-send-communication.test.ts",
   "src/agents/tools/plugins-reload-handoff.test.ts",
+  "src/agents/tools/sessions-yield-command.test.ts",
   "src/agents/tools/plugins-reload-handoff.route.test.ts",
   "src/agents/tools/github-publish-tool.handoff.test.ts",
   "src/agents/tools/message-tool.current-prompt-reaction.test.ts",

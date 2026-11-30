@@ -109,6 +109,7 @@ type DynamicToolBuildParams = {
   /** Host fact resolver; injectable only for focused plugin contract tests. */
   isHostScopedToolActive?: (toolName: string) => boolean;
   onYieldDetected: (message: string, acknowledgment?: string) => void;
+  observeCommandExit?: OpenClawCodingToolsOptions["observeCommandExit"];
   claimYieldCompletion?: OpenClawCodingToolsOptions["claimYieldCompletion"];
   onCodexAppServerEvent?: (event: CodexDynamicToolBuildEvent) => void;
   onPersistentWebSearchPolicyResolved?: (allowed: boolean) => void;
@@ -273,6 +274,7 @@ export async function buildDynamicTools(
           data: { name: "sessions_yield", message },
         });
       },
+      observeCommandExit: input.observeCommandExit,
       claimYieldCompletion: input.claimYieldCompletion,
       recordToolPrepStage: (name) => {
         toolBuildStages.mark(name);

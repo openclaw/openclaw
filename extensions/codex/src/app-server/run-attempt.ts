@@ -2,6 +2,7 @@ import type { EmbeddedRunAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harne
 import { createCodexAttemptPreparationTiming } from "./attempt-preparation-timing.js";
 import { attemptTerminal, type EmbeddedRunAttemptResult } from "./attempt-terminal.js";
 import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
+import { observeCodexCommandExit } from "./native-command-yield.js";
 import { codexPrewriteRejectionCause } from "./rpc-error.js";
 import { activateCodexAttemptTurn } from "./run-attempt-active-turn.js";
 import { cleanupCodexAttempt } from "./run-attempt-cleanup.js";
@@ -100,6 +101,39 @@ export async function runCodexAppServerAttempt(
           );
 
           const turnRuntime = createCodexAttemptTurnState(startedResources);
+          attemptTools.commandExit.observe = async (handle, signal) => {
+            const turnId = turnRuntime.turnIdRef.current;
+            const source = params.hostCapabilities.retainSourceAuthority?.();
+            if (!source || !turnId) {
+              source?.release();
+              return undefined;
+            }
+            const { client, thread } = startedResources.state;
+            return observeCodexCommandExit({
+              client,
+              threadId: thread.threadId,
+              turnId,
+              handle,
+              source,
+              commands: () =>
+                resources.projectorRef.current?.getPendingNativeCommands("active") ?? new Map(),
+              releaseForegroundItem: (itemId) => {
+                resources.projectorRef.current?.recordCommandHandoff(itemId, handle);
+                turnRuntime.activeTurnItemIds.delete(itemId);
+              },
+              ownsItem: (itemId) =>
+                !resources.nativeProcessAuthority?.requiresProcessAdmission ||
+                resources.nativeProcessAuthority.ownsCurrentCommand(client, {
+                  threadId: thread.threadId,
+                  turnId,
+                  itemId,
+                }),
+              signal: signal
+                ? AbortSignal.any([signal, connection.runAbortController.signal])
+                : connection.runAbortController.signal,
+              timeoutMs: connection.appServer.requestTimeoutMs,
+            });
+          };
           try {
             const lifecycle = createCodexAttemptLifecycleController(startedResources, turnRuntime);
             const notifications = createCodexAttemptNotificationController(

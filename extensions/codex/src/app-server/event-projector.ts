@@ -52,14 +52,14 @@ export class CodexAppServerEventProjector extends CodexTurnProjection {
     return this.completedTurn?.status;
   }
 
-  getPendingNativeCommands(): ReadonlyMap<string, string | null> {
+  getPendingNativeCommands(phase: "active" | "completed" = "completed") {
     return !this.projectionClosed &&
       !this.aborted &&
       !this.options.runAbortSignal?.aborted &&
-      this.completedTurn?.status === "completed" &&
+      (phase === "active" ? !this.completedTurn : this.completedTurn?.status === "completed") &&
       !this.promptError
       ? this.nativeToolLifecycleProjector.pendingCommands()
-      : new Map();
+      : new Map<string, string | null>();
   }
 
   /** Native completion owns the answer independently of unfinished host projection. */

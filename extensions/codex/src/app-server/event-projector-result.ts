@@ -110,6 +110,13 @@ export abstract class CodexTurnProjection {
   protected readonly usageProjection = new CodexUsageProjection();
   protected completedCompactionCount = 0;
 
+  private readonly handedOffCommands = new Map<string, string>();
+
+  /** The host admitted this exact native command before locally ending the foreground turn. */
+  recordCommandHandoff(itemId: string, processId: string): void {
+    this.handedOffCommands.set(itemId, processId);
+  }
+
   /** Materialize terminal native-tool gaps while the durable checkpoint is still open. */
   prepareTerminalToolResultCheckpoint(
     toolTelemetry: CodexAppServerToolTelemetry,
@@ -119,11 +126,14 @@ export abstract class CodexTurnProjection {
     if (
       !this.aborted &&
       !this.options.runAbortSignal?.aborted &&
-      this.completedTurn?.status === "completed" &&
+      (!this.completedTurn || this.completedTurn.status === "completed") &&
       !this.promptError
     ) {
       const pending = this.nativeToolLifecycleProjector.pendingCommands();
-      for (const [id, processId] of options?.readRetainedNativeCommands?.() ?? []) {
+      const retained = this.completedTurn
+        ? options?.readRetainedNativeCommands?.()
+        : this.handedOffCommands;
+      for (const [id, processId] of retained ?? []) {
         if (pending.has(id) && (pending.get(id) === null || pending.get(id) === processId)) {
           retainedCommands.set(id, processId);
         }

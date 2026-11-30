@@ -42,7 +42,7 @@ import {
   shouldIncludePrimarySessionToolForOpenClawTools,
   shouldIncludeProgressCardToolForOpenClawTools,
 } from "./openclaw-tools.registration.js";
-import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
+import { createRequesterYieldTool } from "./openclaw-tools.requester-yield.js";
 import { createOpenClawSwarmToolGroups } from "./openclaw-tools.swarm.js";
 import { resolveTranscriptsTool } from "./openclaw-tools.transcripts.js";
 import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
@@ -90,7 +90,6 @@ import { createSessionsListTool } from "./tools/sessions-list-tool.js";
 import { createSessionsSearchTool } from "./tools/sessions-search-tool.js";
 import { createSessionsSpawnTool } from "./tools/sessions-spawn-tool.js";
 import { createSessionsTool } from "./tools/sessions-tool.js";
-import { createSessionsYieldTool } from "./tools/sessions-yield-tool.js";
 import { createSkillLibraryTool } from "./tools/skill-library-tool.js";
 import { createSubagentsTool } from "./tools/subagents-tool.js";
 import { createTaskSuggestionTools } from "./tools/task-suggestion-tools.js";
@@ -678,15 +677,7 @@ function* createOpenClawToolsSteps(
       ? createSessionsSpawnTool(sessionsSpawnToolOptions)
       : null,
     ...swarmToolGroups.agentsWait,
-    createSessionsYieldTool({
-      ...options,
-      claimYield: createRequesterYieldCallback({
-        ...options,
-        requesterSessionKey,
-        requesterAgentId: sessionAgentId,
-        requesterTurnRunId: options?.runId,
-      }),
-    }),
+    createRequesterYieldTool(options, requesterSessionKey, sessionAgentId),
     createSubagentsTool({
       // Match the durable controller key the spawn tool registers runs under, so split-key
       // callers (e.g. Telegram DM with a policy key distinct from the durable run key) still

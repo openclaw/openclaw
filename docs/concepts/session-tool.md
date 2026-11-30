@@ -567,6 +567,8 @@ See [Session state awareness](/concepts/session-state) for the full model: event
 
 `sessions_yield` intentionally ends the current turn so the next message can be an announced child completion event. Use it for announcing sub-agents, not [Swarm collectors](/tools/swarm): collectors require explicit result collection through `agents_wait` or an awaited `agents.run()` in OpenClaw Code Mode, and send no completion notification.
 
+In an interactive Codex chat, pass the session ID from a native background command as a string, for example `sessions_yield({ commandSessionId: "572" })`. Use this in the turn that launched the command. You can send other messages while it runs. Its exit resumes the same conversation with the exit code and the last 4,096 characters of output supplied by Codex. A command with no output still reports its exit code. If no matching terminal can be armed, collect the handle manually. The watch lasts only while the original Gateway and Codex app-server are running.
+
 `subagents` lists native subagent runs within the controlled session tree. Use the returned `runId` with `action: "wait"` or `action: "cancel"`; cancellation does not grant access to unrelated sessions. ACP, media, shell processes, and cron retain their own status and cancellation owners.
 
 ## Spawning sub-agents
