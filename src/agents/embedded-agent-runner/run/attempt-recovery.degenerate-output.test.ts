@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { sleepWithAbort } from "../../../infra/backoff.js";
+import { buildChildCompletionFindings } from "../../subagents/announce/subagent-announce-result.js";
 import { resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
 import {
   handleAssistantFailureAfterRecovery,
@@ -42,9 +43,9 @@ it.each<[string, TransportDropScenario]>([
   expect(payload?.text).toContain("ask it to continue, or choose another model.");
 });
 
-// Unattended runs (subagents, tasks) report to their parent through the run-entry terminal
-// outcome. Contract: a runaway arrives there as a failure with its reason, never as an empty
-// success, including after visible progress earlier in the turn.
+// Unattended runs (subagents, tasks) report to their parent through the run terminal outcome.
+// A runaway arrives there as a failure carrying the same cause-and-next-step copy the person
+// sees, never as an empty success, including after visible progress earlier in the turn.
 it.each([
   ["reasoning only", [{ type: "thinking" as const, thinking: "Checking which files changed." }]],
   ["no output", []],
@@ -64,7 +65,20 @@ it.each([
     stopReason: "error",
     error: { code: "degenerate_output" },
   });
-  expect(
-    resolveRunEntryTerminalOutcome({ result: resolved.result, fallbackExhausted: false }),
-  ).toMatchObject({ status: "error", error: expect.stringContaining("whitespace") });
+  const outcome = resolveRunEntryTerminalOutcome({
+    result: resolved.result,
+    fallbackExhausted: false,
+  });
+  expect(outcome).toMatchObject({ status: "error" });
+  // What the parent model reads about its child.
+  const findings = buildChildCompletionFindings([
+    {
+      childSessionKey: "agent:main:subagent:runaway",
+      task: "Fix the failing test",
+      createdAt: 1,
+      execution: { endedAt: 2, outcome: { status: "error", error: outcome.error } },
+    },
+  ]);
+  expect(findings).toContain("status: error: ⚠️ The model returned only blank output");
+  expect(findings).toContain("ask it to continue, or choose another model.");
 });
