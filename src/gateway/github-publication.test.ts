@@ -641,7 +641,7 @@ describe("Gateway GitHub publication", () => {
   );
 
   it("reports an in-run publication notice into the requesting run", async () => {
-    using _ = vi.spyOn(hostMemory, "isConstrainedProcessLowOnMemory").mockReturnValue(false);
+    using _ = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
     await persistPublicationTestSession();
     const runtime = createGitHubPublicationRuntime({
       placements: createWorkerSessionPlacementStore({ database: openDatabase() }),
@@ -673,7 +673,7 @@ describe("Gateway GitHub publication", () => {
   });
 
   it("projects an accepted worker publication exactly once across transcript-report restart", async () => {
-    using _ = vi.spyOn(hostMemory, "isConstrainedProcessLowOnMemory").mockReturnValue(false);
+    using _ = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
     const { database, placements, claim } = await workerClaim(
       "environment-publication",
       "publication-integration",
