@@ -4,8 +4,9 @@ import {
   attachInternalToolResultContentSource,
   getInternalToolResultContentSource,
   isKnownCleanToolResult,
+  type ObservedToolResultContentSource,
 } from "./internal-hooks.js";
-import type { AgentMessage, ObservedToolResultContentSource } from "./types.js";
+import type { AgentMessage } from "./types.js";
 
 export function messageTaintsTurn(message: AgentMessage): boolean {
   const metadata = asOptionalRecord(Reflect.get(message, "__openclaw"));
@@ -40,14 +41,19 @@ function unresolvedRecall(message: ToolResultMessage): boolean {
   if (message.toolName === "exec" || message.toolName === "wait") {
     // Shell exec and Code Mode share a name. Shell receipts and Code Mode's
     // host counters survive serialization; the guest's code/output is not evidence.
+    if (
+      message.toolName === "exec" &&
+      ((typeof details?.durationMs === "number" && Object.hasOwn(details, "exitCode")) ||
+        (details?.status === "running" &&
+          typeof details.sessionId === "string" &&
+          details.sessionId.trim() !== "" &&
+          typeof details.startedAt === "number"))
+    ) {
+      return false;
+    }
     const key = Reflect.get(message, "idempotencyKey");
     return (
       !(typeof key === "string" && key.startsWith("shell-result:")) &&
-      !(
-        message.toolName === "exec" &&
-        typeof details?.durationMs === "number" &&
-        Object.hasOwn(details, "exitCode")
-      ) &&
       asOptionalRecord(details?.telemetry)?.callCount !== 0
     );
   }

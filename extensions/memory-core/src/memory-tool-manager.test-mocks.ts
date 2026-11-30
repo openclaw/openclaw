@@ -87,7 +87,9 @@ const readAgentMemoryFileMock = vi.fn(
 vi.mock("./tools.runtime.js", () => ({
   resolveMemoryBackendConfig: () => ({ backend: "builtin" as const }),
   getMemorySearchManager: getMemorySearchManagerMock,
-  readAgentMemoryFile: readAgentMemoryFileMock,
+  readAgentMemoryFileForRecall: async (params: MemoryReadParams) => ({
+    result: await readAgentMemoryFileMock(params),
+  }),
 }));
 
 export function setMemoryWorkspaceDir(next: string): void {

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { currentMemoryReadObserver } from "../../packages/memory-host-sdk/src/host/read-source.js";
 import type {
   MemoryWorkspaceFiles,
   MemoryWorkspaceMaintenance,
@@ -128,15 +129,27 @@ export function createWorkspaceMemoryFileClient(options: {
       });
       return result ? { ...result, absPath: gateway(result.absPath) } : null;
     },
-    readFile({ workspaceDir: _workspace, extraPaths, relPath, ...params }) {
-      return call({
-        operation: "read",
-        params: {
-          ...params,
-          extraPaths: extra(extraPaths),
-          relPath: path.isAbsolute(relPath) ? host(relPath) : relPath,
-        },
-      });
+    async readFile({ workspaceDir: _workspace, extraPaths, relPath, ...params }) {
+      const read = {
+        ...params,
+        extraPaths: extra(extraPaths),
+        relPath: path.isAbsolute(relPath) ? host(relPath) : relPath,
+      };
+      const observe = currentMemoryReadObserver();
+      if (!observe) {
+        return await call<Awaited<ReturnType<MemoryWorkspaceFiles["readFile"]>>>({
+          operation: "read",
+          params: read,
+        });
+      }
+      const { result, source } = await call<{
+        result: Awaited<ReturnType<MemoryWorkspaceFiles["readFile"]>>;
+        source?: { relativePath: string; fileHash: string };
+      }>({ operation: "readForRecall", params: read });
+      if (source) {
+        observe(source);
+      }
+      return result;
     },
     readForIndexing: (file) => call({ operation: "readForIndexing", filePath: host(file) }),
     buildMultimodalChunk: (entry) =>

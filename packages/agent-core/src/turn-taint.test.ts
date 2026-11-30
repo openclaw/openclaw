@@ -3,6 +3,8 @@ import { captureAgent, makeAssistantMessage, makeCall, user } from "./agent-loop
 import { isActiveTurnTainted, withToolResultContentSource } from "./turn-taint.js";
 import type { AgentMessage } from "./types.js";
 
+const runningShell = { status: "running", sessionId: "process-1", startedAt: 1 };
+
 it.each([
   ["memory_get", {}, true],
   ["dispatch_action", { tool: { name: "memory_search" } }, true],
@@ -10,6 +12,12 @@ it.each([
   ["exec", { telemetry: { callCount: 1 }, value: { exitCode: 0, durationMs: 1 } }, true],
   ["wait", { telemetry: { callCount: 0 } }, false],
   ["exec", { exitCode: 0, durationMs: 1 }, false],
+  ["exec", runningShell, false],
+  ["exec", { ...runningShell, sessionId: "" }, true],
+  ["exec", { ...runningShell, startedAt: "1" }, true],
+  ["exec", { ...runningShell, status: "waiting" }, true],
+  ["wait", runningShell, true],
+  ["exec", { status: "completed", telemetry: { callCount: 1 }, value: runningShell }, true],
 ] as const)("recovers %s from host result details %j", async (name, details, unknown) => {
   const result = withToolResultContentSource(
     {

@@ -3,8 +3,10 @@ import type {
   AgentMessage,
   AgentToolResult,
   AgentToolUpdateCallback,
-  ObservedToolResultContentSource,
+  ToolResultContentSource,
 } from "./types.js";
+
+export type ObservedToolResultContentSource = ToolResultContentSource | "untrusted-memory";
 
 type InternalToolRepeatPolicy = {
   enabled: boolean;

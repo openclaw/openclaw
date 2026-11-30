@@ -19,7 +19,10 @@ import type {
 import { AssistantRepetitionGuard } from "./assistant-repetition-guard.js";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "./errors.js";
 import { uuidv7 } from "./harness/session/uuid.js";
-import { copyInternalToolResultState } from "./internal-hooks.js";
+import {
+  copyInternalToolResultState,
+  type ObservedToolResultContentSource,
+} from "./internal-hooks.js";
 import {
   type AgentCoreStreamRuntimeDeps,
   resolveAgentCoreStreamFn,
@@ -39,7 +42,6 @@ import type {
   AgentToolCall,
   AgentToolResult,
   StreamFn,
-  ObservedToolResultContentSource,
 } from "./types.js";
 
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;

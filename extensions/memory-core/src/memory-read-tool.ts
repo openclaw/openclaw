@@ -1,9 +1,10 @@
 import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   jsonResult,
+  memoryRecallResult,
   readMemoryArtifactProvenance,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
-import type { readAgentMemoryFile } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
+import type { readAgentMemoryFileForRecall } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import {
   attemptMemoryCorpus,
   composeMemoryCorpusMetadata,
@@ -28,20 +29,20 @@ function attemptValue<T>(attempt: MemoryCorpusAttempt<T> | null): T | null {
 }
 
 export async function executeMemoryReadResult(
-  params: MemoryReadRequest & { read: () => ReturnType<typeof readAgentMemoryFile> },
+  params: MemoryReadRequest & { read: () => ReturnType<typeof readAgentMemoryFileForRecall> },
 ) {
   const read = async () => {
-    const { readSource, ...result } = await params.read();
+    const { result, source: readSource } = await params.read();
     const record = readSource && (await readMemoryArtifactProvenance(readSource));
     return {
       result,
-      source: record?.originClass === "untrusted" ? ("untrusted-memory" as const) : undefined,
+      untrusted: record?.originClass === "untrusted",
     };
   };
   if (params.requestedCorpus !== "all" && params.requestedCorpus !== "wiki") {
     try {
-      const { result, source } = await read();
-      return jsonResult(result, source);
+      const { result, untrusted } = await read();
+      return memoryRecallResult(result, untrusted);
     } catch (error) {
       return jsonResult({
         path: params.relPath,
@@ -77,12 +78,12 @@ export async function executeMemoryReadResult(
             (memory?.outcome === "ok" || wiki.outcome === "ok"
               ? { status: "not_found" as const, path: params.relPath, text: "" as const }
               : { ...(memory ? { status: "error" } : {}), path: params.relPath, text: "" }));
-      return jsonResult(
+      return memoryRecallResult(
         {
           ...result,
           ...composeMemoryCorpusMetadata(memory ? [memory, wiki] : [wiki]),
         },
-        memoryResult?.source,
+        memoryResult?.untrusted === true,
       );
     },
   });

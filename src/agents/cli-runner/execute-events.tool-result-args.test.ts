@@ -19,7 +19,7 @@ import {
 } from "../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
-import { jsonResult } from "../tools/tool-results.js";
+import { memoryRecallResult } from "../tools/tool-results.js";
 import { createCliEventHandlers } from "./execute-events.js";
 import { buildContext, buildToolTracking } from "./execute-events.tool-result-args.test-support.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
@@ -129,7 +129,7 @@ describe("cli tool result events", () => {
           ...call,
           captureHandle,
           outcome: "completed",
-          result: jsonResult("same", classified && i === 0 ? "untrusted-memory" : undefined),
+          result: memoryRecallResult("same", classified && i === 0),
         });
         markMcpLoopbackToolCallFinished(captureHandle);
       }
@@ -167,7 +167,7 @@ describe("cli tool result events", () => {
         toolName,
         args: {},
         outcome: "completed",
-        result: jsonResult({ text: "note" }, id === "clean" ? undefined : "untrusted-memory"),
+        result: memoryRecallResult({ text: "note" }, id !== "clean"),
       });
       markMcpLoopbackToolCallFinished(call);
       emitResult(id, name, false, { text: "note", resultContentSource: "network" });

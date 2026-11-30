@@ -1,4 +1,4 @@
-import type { ObservedToolResultContentSource } from "../../../packages/agent-core/src/types.js";
+import type { ObservedToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import type * as Loopback from "../../gateway/mcp-http.loopback-runtime.js";
 import { resolveQuestionTimeoutMs } from "../tools/ask-user-tool-normalization.js";
 

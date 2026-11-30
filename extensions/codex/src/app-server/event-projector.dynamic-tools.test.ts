@@ -1,8 +1,8 @@
 import { createContractToolTerminalObserver } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { memoryRecallResult } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
-import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
 import {
   handleDynamicToolCallWithTimeout,
@@ -183,8 +183,7 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
             label: "Recall",
             description: "Read a note",
             parameters: Type.Object({}),
-            execute: async () =>
-              jsonResult({ text: "same note" }, quarantined ? "untrusted-memory" : undefined),
+            execute: async () => memoryRecallResult({ text: "same note" }, quarantined),
           },
         ],
         signal: new AbortController().signal,

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
 import { wrapToolWithBeforeToolCallHook } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { getInternalToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MEMORY_SEARCH_DEADLINE_CONTROL } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import type {
@@ -138,6 +139,7 @@ describe("memory_search real manager", () => {
       ]);
       expect(outcomes.mock.lastCall?.[0].resultContentSource).toBeUndefined();
 
+      expect(getInternalToolResultContentSource(outcomes.mock.lastCall?.[0])).toBeUndefined();
       const recalled = await tool.execute(
         "recall",
         searching
@@ -152,7 +154,10 @@ describe("memory_search real manager", () => {
           expect.objectContaining({ text: expect.stringContaining("Tealwombat") }),
         ]);
       }
-      expect(outcomes.mock.lastCall?.[0].resultContentSource).toBe("untrusted-memory");
+      expect(outcomes.mock.lastCall?.[0].resultContentSource).toBeUndefined();
+      expect(getInternalToolResultContentSource(outcomes.mock.lastCall?.[0])).toBe(
+        "untrusted-memory",
+      );
     }
   });
 

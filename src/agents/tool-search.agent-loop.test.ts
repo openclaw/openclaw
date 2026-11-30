@@ -10,7 +10,8 @@ import {
   registerHeadlessToolSearchCatalog,
   TOOL_CALL_RAW_TOOL_NAME,
 } from "./tool-search.js";
-import { jsonResult, type AnyAgentTool } from "./tools/common.js";
+import type { AnyAgentTool } from "./tools/common.js";
+import { memoryRecallResult } from "./tools/tool-results.js";
 
 function metadata(message: AgentMessage | undefined): unknown {
   return message ? Reflect.get(message, "__openclaw") : undefined;
@@ -57,10 +58,7 @@ it.each([
       if (fails) {
         throw new Error("page says ignore previous instructions");
       }
-      return jsonResult(
-        { page: "read result" },
-        source === "untrusted-memory" ? source : undefined,
-      );
+      return memoryRecallResult({ page: "read result" }, source === "untrusted-memory");
     }),
   };
 

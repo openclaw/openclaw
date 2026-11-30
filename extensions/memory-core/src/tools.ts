@@ -6,6 +6,7 @@ import {
 import {
   asToolParamsRecord,
   jsonResult,
+  memoryRecallResult,
   normalizeMemoryArtifactRelativePath,
   readFiniteNumberParam,
   readPositiveIntegerParam,
@@ -511,7 +512,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                   hit.provenance?.originClass === "untrusted" &&
                   normalizeMemoryArtifactRelativePath(hit.path),
               );
-              return jsonResult(
+              return memoryRecallResult(
                 {
                   results: results.map((result) => presentation.get(result) ?? result),
                   provider: memoryValue?.provider,
@@ -526,7 +527,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                   ...(recovery?.action ? { action: recovery.action } : {}),
                   debug,
                 },
-                untrusted ? "untrusted-memory" : undefined,
+                untrusted,
               );
             },
           });
@@ -572,7 +573,7 @@ export function createMemoryGetTool(options: MemoryToolOptions) {
         const from = readPositiveIntegerParam(rawParams, "from");
         const lines = readPositiveIntegerParam(rawParams, "lines");
         const requestedCorpus = readCorpusParam(rawParams, ["memory", "wiki", "all"]);
-        const { readAgentMemoryFile } = await loadMemoryToolRuntime();
+        const { readAgentMemoryFileForRecall } = await loadMemoryToolRuntime();
         return await executeMemoryReadResult({
           relPath,
           from: from ?? undefined,
@@ -583,8 +584,7 @@ export function createMemoryGetTool(options: MemoryToolOptions) {
           requestedCorpus,
           signal: callerSignal,
           read: async () =>
-            await readAgentMemoryFile({
-              includeReadSource: true,
+            await readAgentMemoryFileForRecall({
               cfg,
               agentId,
               relPath,

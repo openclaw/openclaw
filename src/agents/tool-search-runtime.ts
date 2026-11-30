@@ -1,7 +1,9 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
-import { getInternalToolResultContentSource } from "../../packages/agent-core/src/internal-hooks.js";
-import type { ObservedToolResultContentSource } from "../../packages/agent-core/src/types.js";
+import {
+  getInternalToolResultContentSource,
+  type ObservedToolResultContentSource,
+} from "../../packages/agent-core/src/internal-hooks.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { sortAndLimitBy } from "../shared/sort-and-limit.js";
 import { resolveAgentToolExecutionSchema } from "./agent-tool-availability.js";
