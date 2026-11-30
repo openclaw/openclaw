@@ -7,6 +7,8 @@ export function registerGooglePlanNodeRelay(api: OpenClawPluginApi) {
   api.registerNodeHostCommand({
     command: COMMAND,
     cap: "google-sign-in",
+    // The listener lives only inside one invocation, which the node host already tracks.
+    hasActiveWork: () => false,
     handle: async (paramsJSON, _io, context) => {
       const params: unknown = paramsJSON ? JSON.parse(paramsJSON) : undefined;
       if (typeof params !== "object" || params === null) {
