@@ -221,7 +221,7 @@ class BrowserScreencastSession {
       cdp.on("close", this.onCdpClosed);
       cdp.on("Page.screencastFrame", onFrame);
       this.checkedUrl = url;
-      await this.updateMetadata(epoch);
+      await this.updateMetadata(epoch, true);
       if (!current() || this.capture?.cdp !== cdp) {
         return;
       }
@@ -239,7 +239,7 @@ class BrowserScreencastSession {
     }
   }
 
-  private async updateMetadata(epoch: number): Promise<void> {
+  private async updateMetadata(epoch: number, navigated = false): Promise<void> {
     const page = this.page;
     const url = this.checkedUrl;
     if (!page || url === undefined || page.url() !== url) {
@@ -250,16 +250,17 @@ class BrowserScreencastSession {
       return;
     }
     this.metadata = { url, title };
-    this.publishMetadata();
+    this.publishMetadata(navigated);
   }
 
-  private publishMetadata(): void {
+  private publishMetadata(navigated = false): void {
     for (const ws of this.readyViewers) {
       this.send(
         ws,
         JSON.stringify({
           type: "meta",
           ...this.metadata,
+          ...(navigated && { navigated: true }),
           ...(this.passkeyPending && { passkeyPending: true }),
         }),
       );

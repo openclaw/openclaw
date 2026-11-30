@@ -501,6 +501,41 @@ describe("Browser panel", () => {
       ]);
     });
 
+    it("lets Tab leave the picker and dismisses Chrome's menu when focus moves", async () => {
+      const { panel, input, request } = await mountForm({ clickable: true });
+      request.mockResolvedValueOnce({
+        sent: 1,
+        selectMenu: {
+          id: "month",
+          options: [{ index: 0, label: "May", selected: true }],
+        },
+      });
+      input.click();
+      await waitForSolid(() => expect(panel.querySelector("select[size]")).not.toBeNull());
+      const list = panel.querySelector<HTMLSelectElement>("select[size]")!;
+      const tab = new KeyboardEvent("keydown", {
+        key: "Tab",
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      expect(list.dispatchEvent(tab)).toBe(true);
+      const next = panel.querySelector<HTMLInputElement>(".bp-url")!;
+      next.focus();
+      await waitForSolid(() => expect(panel.querySelector("select[size]")).toBeNull());
+      expect(document.activeElement).toBe(next);
+      expect(request).toHaveBeenCalledWith(
+        "browser.request",
+        expect.objectContaining({
+          path: "/operator/input",
+          body: {
+            targetId: "form-tab",
+            inputs: [{ kind: "selectOption", menuId: "month", index: null }],
+          },
+        }),
+      );
+    });
+
     it.each([
       { outcome: "accepted", text: "  hello 🦞\n世界 <b>text</b>\t  " },
       { outcome: "failed", text: "synthetic password" },

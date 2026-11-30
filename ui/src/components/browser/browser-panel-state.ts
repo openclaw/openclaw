@@ -12,7 +12,7 @@ export type BrowserPanelState = {
   view: BrowserPanelView | null;
   loading: boolean;
   passkeyPending: boolean;
-  selectMenu: (BrowserSelectMenu & { x: number; y: number }) | null;
+  selectMenu: (BrowserSelectMenu & { x: number; y: number; dismiss(): void }) | null;
   errorText: string | null;
   errorRetry: (() => Promise<unknown>) | null;
   noticeText: string | null;

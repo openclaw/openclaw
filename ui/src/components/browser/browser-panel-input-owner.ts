@@ -113,7 +113,7 @@ export class BrowserPanelInputOwner {
   constructor(private readonly host: BrowserPanelInputHost) {}
 
   resetCaptureState(): void {
-    this.host.setState("selectMenu", null);
+    this.host.selectMenu?.dismiss();
     this.host.pendingInput.clearInput();
     this.cancelOverlayPointerGesture();
     this.queuedInputs = [];
@@ -459,7 +459,27 @@ export class BrowserPanelInputOwner {
       const delivered = await this.host.runAction(async (actionClient) => {
         outcome = await this.sendInputs(actionClient, targetId, inputs, current);
       });
-      if (this.inputGeneration !== generation || !this.host.operations.isLive(epoch, client)) {
+      const opened = outcome.selectMenu;
+      // A reset drops the normal input queue. Dismiss on the client and tab that
+      // opened this menu, even if the panel switched while the click was in flight.
+      const dismiss = () => {
+        if (!opened) {
+          return;
+        }
+        if (this.host.selectMenu?.id === opened.id) {
+          this.host.setState("selectMenu", null);
+        }
+        void sendBrowserOperatorInput(client, {
+          targetId,
+          inputs: [{ kind: "selectOption", menuId: opened.id, index: null }],
+        }).catch((error: unknown) => {
+          if (this.host.operations.isLive(epoch, client)) {
+            this.host.reportError(error);
+          }
+        });
+      };
+      if (!current()) {
+        dismiss();
         return;
       }
       const isClick = (input: BrowserOperatorInput) => input.kind === "clickCoords";
@@ -485,13 +505,14 @@ export class BrowserPanelInputOwner {
           this.queuedInputs = [];
           this.host.setState("noticeText", t("browser.inputDroppedAfterNavigation"));
         }
-      } else if (outcome.selectMenu && current()) {
+      } else if (opened) {
         const click = inputs[sentCount - 1];
         const view = this.host.view;
         if (click?.kind === "clickCoords" && view) {
           this.queuedInputs = [];
           this.host.setState("selectMenu", {
-            ...outcome.selectMenu,
+            ...opened,
+            dismiss,
             x: click.x / (view.metrics?.cssWidth ?? view.image.naturalWidth),
             y: click.y / (view.metrics?.cssHeight ?? view.image.naturalHeight),
           });

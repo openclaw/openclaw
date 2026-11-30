@@ -138,9 +138,10 @@ export async function finishPanelSelect(
       .catch((error: unknown) => {
         // A navigation destroys the previous document and dismisses its popup.
         if (
-          index === null &&
           error instanceof Error &&
-          /execution context was destroyed|frame was detached/i.test(error.message)
+          /execution context was destroyed|frame was detached|cannot find context with specified id/i.test(
+            error.message,
+          )
         ) {
           return false;
         }

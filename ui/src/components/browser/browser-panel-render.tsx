@@ -308,9 +308,10 @@ function ViewportContent(
                       props.controller.input.finishSelect(Number(option.value));
                     }
                   }}
+                  onBlur={() => props.controller.selectMenu?.dismiss()}
                   onKeyDown={(event) => {
                     event.stopPropagation();
-                    if (event.key === "Enter" || event.key === "Escape" || event.key === "Tab") {
+                    if (event.key === "Enter" || event.key === "Escape") {
                       event.preventDefault();
                       const option = event.currentTarget.selectedOptions[0];
                       props.controller.input.finishSelect(
