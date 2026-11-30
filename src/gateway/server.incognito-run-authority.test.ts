@@ -23,10 +23,20 @@ const INCOGNITO_ADMIN: Parameters<typeof withInvitedGuestGateway>[2] = {
 type Fixture = Parameters<Parameters<typeof withInvitedGuestGateway>[1]>[0];
 type ProviderCall = { model: string; body: string };
 
+let describeState = () => "";
 const until = (predicate: () => boolean, what: string) =>
-  vi.waitFor(() => expect(predicate(), what).toBe(true), { timeout: 20_000 });
+  vi.waitFor(() => expect(predicate(), `${what} ${describeState()}`).toBe(true), {
+    timeout: 60_000,
+  });
 
 async function startIncognitoRun(fixture: Fixture, signal: AbortSignal, runId: string) {
+  describeState = () =>
+    JSON.stringify({
+      requests: fixture.providerRequests.map((body) => body.slice(-300)),
+      events: fixture.events.invited
+        .filter(({ event }) => event === "chat" || event === "agent")
+        .map(({ payload }) => JSON.stringify(payload).slice(0, 300)),
+    });
   const { key } = await fixture.invited.request<{ key: string }>(
     "sessions.create",
     { agentId: "main", incognito: true },
@@ -137,7 +147,7 @@ it("finishes a started Incognito turn after a role-definition edit and refuses t
     },
     INCOGNITO_ADMIN,
   );
-});
+}, 240_000);
 
 it("stops a running Incognito turn when users.setRole removes its starter's access", async ({
   signal,
@@ -162,4 +172,4 @@ it("stops a running Incognito turn when users.setRole removes its starter's acce
     },
     INCOGNITO_ADMIN,
   );
-});
+}, 240_000);

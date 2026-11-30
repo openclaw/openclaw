@@ -1,5 +1,9 @@
 import { expect, it } from "vitest";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import { upsertSessionEntryCore as upsertEntry } from "../config/sessions/session-accessor.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -43,11 +47,16 @@ async function startRun(scope: Scope, client: GatewayClient) {
 const inState = (run: (env: NodeJS.ProcessEnv) => Promise<void>) =>
   withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async ({ env }) => {
     using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog({ env })).release };
-    await run(env);
+    setRuntimeConfigSnapshot(rolePolicyConfig());
+    try {
+      await run(env);
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
   });
 
 it.each([
-  ["reset", { sessionId: "plain-reset" }],
+  ["reset", { sessionId: "plain-reset", lifecycleRevision: "plain-revision-reset" }],
   ["lifecycle revision change", { lifecycleRevision: "plain-revision-2" }],
 ] as const)("trips a started chat run at retain on a session %s", (_change, next) =>
   inState(async (env) => {
