@@ -53,8 +53,11 @@ const workspacePreviewText = {
 // OPENCLAW_IOS_SESSION_MUTATION_FIXTURE_URL=http://127.0.0.1:<port> and
 // OPENCLAW_IOS_LIVE_SETUP_CODE via TEST_RUNNER_. Each run needs a fresh fixture.
 const sessionMutationMode = process.argv.includes("--session-mutations");
+// Root search UI tests: --search-order, with OPENCLAW_IOS_SEARCH_FIXTURE_URL via TEST_RUNNER_.
+const searchOrderMode = process.argv.includes("--search-order");
 let sessionListRejected = false;
 let pinRejected = true;
+let railShortcuts = [];
 const port = Number(process.argv.find((arg) => arg.startsWith("--port="))?.slice(7) ?? 19876);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) {
   throw new Error("Fixture port must be an unprivileged TCP port");
@@ -136,6 +139,27 @@ function handleConnectionControl(req, res) {
   }
   return true;
 }
+// --chat-info: hold catalog replies while XCTest reopens the agent profile.
+const chatInfoMode = process.argv.includes("--chat-info");
+let holdCatalogs = false;
+let thumbnailReads = 0;
+const heldCatalogs = [];
+const picture = {
+  id: "palette",
+  type: "image",
+  title: "Palette.webp",
+  mimeType: "image/webp",
+  download: { mode: "bytes" },
+};
+const paletteWebP =
+  "UklGRgoBAABXRUJQVlA4TP4AAAAvm8AZAC9AJm3j31AVVMvufWNOiLRt5t/gbAydXjEkSYzH+hukQzqG9Jj/6Pk8KdQibAOwGkmSXPVPAfAxBNoQTMDvIDAtFX8wO9vTVvk+pIj+T8Cx8uCVVnn6r/xiExxfCCZxCZiGHiehxmloxRy1WAilqKASS6ETNdRhMVSiiirMb5Z9gAuwGXehSLWVzYJ6m/Wuw2xLbBZQ22S7SmRaakOSN8Um30V4FrzytRxvDab6JWgZXgImukzk2hqHpsaVfik46NTxmTxugDiD3QBeh5sgykzEqyATRSbjNRCKEhPyCkhFgUn5HMR8BqbmOZieZ2CXwGPF8kLuVvmtCA==";
+function catalogReply(send) {
+  if (holdCatalogs) {
+    heldCatalogs.push(send);
+  } else {
+    send();
+  }
+}
 const attachmentMode = process.argv.includes("--attachments");
 const attachmentMessage = attachmentMode
   ? JSON.parse(
@@ -187,11 +211,32 @@ const sessions = Array.from(
     label: i === 0 ? "Navigation proof" : `Synthetic session ${i}`,
     kind: "direct",
     updatedAt: created - i * 1000,
+    ...(chatInfoMode ? { contextTokens: 1000, totalTokensFresh: true } : {}),
     totalTokens: 100 + i,
     inputTokens: 80 + i,
     outputTokens: 20,
   }),
 );
+const searchTitles = [
+  "Release checklist",
+  "Release notes",
+  "Keyboard",
+  "Settings",
+  "Sidebar",
+  "Tabs",
+  "Icons",
+  "Onboarding",
+  "Activity",
+  "Navigation",
+].map((title) => "iOS " + title);
+const searchRows = searchTitles.map((label, i) =>
+  Object.assign({}, sessions[i + 1], { label, sessionId: "search-" + i }),
+);
+const archivedSearchRow = { ...sessions[15], label: "iOS Release archive", archived: true };
+const searchMessages = [
+  { ...sessions[16], label: "Release discussion" },
+  { ...sessions[17], label: "Past discussion", archived: true },
+];
 const methods = [
   "health",
   "config.get",
@@ -215,8 +260,10 @@ const methods = [
   ...(workspacePreviewMode && !workspacePaginationMode
     ? ["agents.workspace.list", "agents.workspace.get"]
     : []),
-  ...(sessionMutationMode ? ["sessions.patch"] : []),
-  ...(attachmentMode ? ["artifacts.download"] : []),
+  ...(sessionMutationMode ? ["users.prefs.get", "users.prefs.set"] : []),
+  ...(searchOrderMode ? ["sessions.search", "skills.status"] : []),
+  ...(attachmentMode || chatInfoMode ? ["artifacts.download"] : []),
+  ...(chatInfoMode ? ["artifacts.list"] : []),
 ];
 
 function policyCatalog() {
@@ -342,6 +389,20 @@ const server = createServer((req, res) => {
     return;
   }
   const url = new URL(req.url, "http://127.0.0.1");
+  if (
+    chatInfoMode &&
+    req.method === "POST" &&
+    ["/chat-info/hold", "/chat-info/release"].includes(url.pathname)
+  ) {
+    holdCatalogs = url.pathname.endsWith("/hold");
+    const held = heldCatalogs.length;
+    if (!holdCatalogs) {
+      heldCatalogs.splice(0).forEach((send) => send());
+    }
+    const historyReads = requests.filter(({ method }) => method === "chat.history").length;
+    res.end(JSON.stringify({ held, thumbnailReads, historyReads }));
+    return;
+  }
   if (workspacePreviewMode && url.pathname === "/workspace-preview") {
     const phase = url.searchParams.get("phase");
     if (req.method === "POST") {
@@ -368,6 +429,23 @@ const server = createServer((req, res) => {
     workspacePageWaiters.add(waiter);
     res.once("close", () => workspacePageWaiters.delete(waiter));
     notifyWorkspacePageWaiters();
+    return;
+  }
+  if (searchOrderMode && req.method === "POST" && url.pathname === "/search-update") {
+    const row = searchRows[1];
+    row.label = "iOS Release notes updated";
+    row.updatedAt = Date.now() + 1000;
+    const event = {
+      type: "event",
+      event: "sessions.changed",
+      payload: { sessionKey: row.key, session: row },
+    };
+    for (const ws of wss.clients) {
+      if (ws.readyState === WebSocket.OPEN && ws.proofRole === "operator") {
+        ws.send(JSON.stringify(event));
+      }
+    }
+    res.end(JSON.stringify({ updated: row.key }));
     return;
   }
   if (sessionMutationMode && url.pathname === "/session-mutations") {
@@ -461,7 +539,6 @@ wss.on("connection", (ws) => {
       artifactId: params.artifactId,
       ...(guestModelPolicy ? { key: params.key } : {}),
       ...(workspacePreviewMode ? { path: params.path, phase: workspacePreviewPhase } : {}),
-      ...(sessionMutationMode ? { key: params.key, pinned: params.pinned } : {}),
     });
     notifyAttachmentReadyWaiters();
     const reply = (payload) =>
@@ -619,6 +696,7 @@ wss.on("connection", (ws) => {
                     "exec.approval.requested",
                     "tick",
                     ...(connectionStateMode ? ["chat"] : []),
+                    ...(searchOrderMode ? ["sessions.changed"] : []),
                   ],
                   ...(connectionStateMode ? { capabilities: ["chat-send-routing-contract"] } : {}),
                 },
@@ -699,7 +777,42 @@ wss.on("connection", (ws) => {
           agents: [{ id: "main", name: "Navigation proof" }],
         });
         break;
+      case "skills.status":
+        if (searchOrderMode) {
+          reply({ skills: [{ name: "iOS design" }, { name: "iOS builds" }] });
+        } else {
+          fail("Unsupported synthetic method");
+        }
+        break;
+      case "sessions.search":
+        if (searchOrderMode) {
+          reply({
+            sessions: searchMessages,
+            results: searchMessages.map((row, i) => ({
+              sessionKey: row.key,
+              snippet: "iOS release planning",
+              score: 2 - i,
+            })),
+          });
+        } else {
+          fail("Unsupported synthetic method");
+        }
+        break;
       case "sessions.list": {
+        if (searchOrderMode) {
+          const rows =
+            params.archived === true
+              ? [archivedSearchRow]
+              : [sessions[0], ...searchRows, searchMessages[0]];
+          reply({
+            ts: created,
+            count: rows.length,
+            totalCount: rows.length,
+            defaults: {},
+            sessions: rows,
+          });
+          break;
+        }
         if (sessionMutationMode && sessionListRejected) {
           fail("Synthetic session list refused");
           break;
@@ -819,7 +932,19 @@ wss.on("connection", (ws) => {
         );
         break;
       }
+      case "artifacts.list":
+        if (chatInfoMode) {
+          catalogReply(() => reply({ artifacts: [picture] }));
+        } else {
+          fail("Unsupported synthetic method");
+        }
+        break;
       case "artifacts.download":
+        if (chatInfoMode && params.artifactId === picture.id && params.previewWidth) {
+          thumbnailReads++;
+          reply({ artifact: picture, encoding: "base64", data: paletteWebP });
+          break;
+        }
         if (
           !attachmentMode ||
           params.artifactId !== document.artifactId ||
@@ -851,7 +976,22 @@ wss.on("connection", (ws) => {
         fail("Navigation proof never executes or approves commands");
         break;
       case "cron.list":
-        reply({ jobs: [] });
+        if (chatInfoMode && params.compact) {
+          // The default next-run order changes after a run; alphabetical order does not.
+          const jobs = (
+            params.sortBy === "name" || !holdCatalogs
+              ? ["Archive", "Weekly"]
+              : ["Weekly", "Archive"]
+          ).map((name) => ({
+            id: name,
+            name,
+            enabled: true,
+            schedule: { kind: "every", everyMs: 3600000 },
+          }));
+          catalogReply(() => reply({ jobs, total: jobs.length }));
+        } else {
+          reply({ jobs: [] });
+        }
         break;
       case "cron.status":
         reply({ enabled: true, jobs: 0 });
@@ -890,20 +1030,30 @@ wss.on("connection", (ws) => {
         notifyPolicyWaiters();
         break;
       }
-      case "sessions.patch":
-        if (sessionMutationMode) {
-          const session = sessions.find((entry) => entry.key === params.key);
-          if (!session || typeof params.pinned !== "boolean") {
-            fail("Unexpected synthetic session patch");
-          } else if (pinRejected) {
-            pinRejected = false;
-            fail("Synthetic pin refused");
-          } else {
-            session.pinned = params.pinned;
-            reply({ ok: true });
-          }
-          break;
+      case "users.prefs.get":
+        if (!sessionMutationMode || !params.keys?.includes("ui.railShortcuts")) {
+          fail("Unexpected synthetic preference read");
+        } else {
+          reply({ status: "ok", entries: { "ui.railShortcuts": railShortcuts } });
         }
+        break;
+      case "users.prefs.set": {
+        const entries = params.entries?.["ui.railShortcuts"];
+        const expected = params.expectedEntries?.["ui.railShortcuts"];
+        if (!sessionMutationMode || !Array.isArray(entries)) {
+          fail("Unexpected synthetic preference write");
+        } else if (JSON.stringify(expected) !== JSON.stringify(railShortcuts)) {
+          reply({ status: "conflict" });
+        } else if (pinRejected) {
+          pinRejected = false;
+          fail("Synthetic pin refused");
+        } else {
+          railShortcuts = entries;
+          reply({ status: "ok" });
+        }
+        break;
+      }
+      case "sessions.patch":
         if (!guestModelPolicy) {
           fail(`Unsupported synthetic method: ${req.method}`);
           break;

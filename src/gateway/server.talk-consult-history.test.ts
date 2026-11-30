@@ -42,6 +42,7 @@ import { captureSessionControllerSettlement } from "../sessions/session-controll
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   resolveOpenClawAgentSqlitePath,
@@ -653,6 +654,8 @@ it.each(["before-final", "after-final"] as const)(
   async (ordering) => {
     const callId = expectDefined(voiceSessionId, "direct voice session");
     const directAnswer = "DIRECT_FINAL_134003: The requested note contains both labels.";
+    // Keep the reply newer than activity from the run admission.
+    const replyTimestamp = Date.now() + 60_000.935;
     const finalCommitted = createDeferred();
     const releaseResult = createDeferred();
     const completeModel = heldModel();
@@ -661,7 +664,10 @@ it.each(["before-final", "after-final"] as const)(
       await recorder.persistApproved();
       const result = await completeModel(params);
       params.abortSignal?.throwIfAborted();
-      transcriptManager(params).appendMessage(assistantMessage(directAnswer));
+      transcriptManager(params).appendMessage({
+        ...assistantMessage(directAnswer),
+        timestamp: replyTimestamp,
+      });
       finalCommitted.resolve();
       await releaseResult.promise;
       return { ...result, payloads: [{ text: directAnswer }] };
@@ -697,7 +703,8 @@ it.each(["before-final", "after-final"] as const)(
       await expect(runner.runArgs(args)).rejects.toThrow("voice session is closed");
       releaseModel.resolve();
       releaseResult.resolve();
-      await expect(directRun).resolves.toEqual({ text: directAnswer });
+      await expect.soft(directRun).resolves.toEqual({ text: directAnswer });
+      await waitForDispatchEnd();
       expect(runEmbeddedAgent).toHaveBeenCalledOnce();
       await drainPublications();
       expectNoGeneratedInput(liveMessages(), "direct live publication");
@@ -715,6 +722,19 @@ it.each(["before-final", "after-final"] as const)(
       ).toEqual([directAnswer]);
       const history = await historyMessages();
       await reopenTranscript();
+      const activity = withOpenClawAgentDatabaseReadOnly(
+        ({ db }) =>
+          db
+            .prepare(
+              "SELECT last_activity_at, typeof(last_activity_at) AS storage_type FROM session_nodes WHERE current_session_id = ?",
+            )
+            .get(sessionId),
+        toDatabaseOptions(resolveSqliteTranscriptReadScope(scope())),
+      );
+      expect.soft(activity).toEqual({
+        found: true,
+        value: { last_activity_at: Math.trunc(replyTimestamp), storage_type: "integer" },
+      });
       for (const [view, messages] of [
         ["chat.history", history],
         ["reopened chat.history", await historyMessages()],

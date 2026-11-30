@@ -8,6 +8,7 @@ import {
   resolveSessionAgentId,
   resolveAgentModelFallbacksOverride,
 } from "../agents/agent-scope.js";
+import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 import { ensureAuthProfileStoreAsync } from "../agents/auth-profiles/store-runtime.js";
 import { readLastPromptCacheKeyFact } from "../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
@@ -273,18 +274,20 @@ export async function buildStatusReplyParts(
       ? "not sent"
       : undefined;
   let selectedModelAuth = selectedResolution.authLabel;
+  const activeResolution = modelRefs.activeDiffers
+    ? await resolveModel({
+        provider: activeStatusProvider,
+        model: modelRefs.active.model || model,
+        runtimeId: effectiveHarness,
+        acceptedProviderIds: [activeProvider],
+        ...(Object.hasOwn(params, "activeModelAuthOverride")
+          ? { authLabelOverride: params.activeModelAuthOverride }
+          : {}),
+      })
+    : selectedResolution;
   const activeModelAuth = Object.hasOwn(params, "activeModelAuthOverride")
     ? params.activeModelAuthOverride
-    : modelRefs.activeDiffers
-      ? (
-          await resolveModel({
-            provider: activeStatusProvider,
-            model: modelRefs.active.model || model,
-            runtimeId: effectiveHarness,
-            acceptedProviderIds: [activeProvider],
-          })
-        ).authLabel
-      : selectedModelAuth;
+    : activeResolution.authLabel;
   const runtimeAliasModelEquivalent = areRuntimeModelRefsEquivalent(
     modelRefs.selected.label,
     modelRefs.active.label,
@@ -358,10 +361,15 @@ export async function buildStatusReplyParts(
     resolveUsageProviderId(usageProvider, { credentialType: usageCredentialType });
   let usageLine: string | null = null;
   const normalizedUsageAuth = normalizeOptionalLowercaseString(usageAuthLabel);
+  const { requiredAuthProfileId } = activeRuntimeIsAuthoritative
+    ? activeResolution
+    : selectedResolution;
   // OAuth-only endpoints cannot report usage for API-key sessions.
   if (
     currentUsageProvider &&
+    (usageStatusProvider !== "claude-cli" || requiredAuthProfileId) &&
     (!USAGE_OAUTH_ONLY_PROVIDERS.has(currentUsageProvider) ||
+      requiredAuthProfileId === CLAUDE_CLI_PROFILE_ID ||
       usageCredentialType === "oauth" ||
       usageCredentialType === "token" ||
       normalizedUsageAuth?.startsWith("oauth") ||
@@ -374,6 +382,7 @@ export async function buildStatusReplyParts(
       const usageSummary = await loadProviderUsageSummary({
         timeoutMs: usageSummaryTimeoutMs,
         providers: [currentUsageProvider],
+        requiredAuthProfileId,
         agentDir: statusAgentDir,
         workspaceDir: statusWorkspaceDir,
         config: cfg,
@@ -382,17 +391,11 @@ export async function buildStatusReplyParts(
           : undefined,
       });
       const usageEntry = usageSummary.providers[0];
-      if (
-        usageEntry &&
-        !usageEntry.error &&
-        (usageEntry.windows.length > 0 ||
-          Boolean(usageEntry.billing?.length) ||
-          Boolean(usageEntry.summary?.trim()))
-      ) {
-        const summaryLine = formatUsageWindowSummary(usageEntry);
-        if (summaryLine) {
-          usageLine = `📊 Usage: ${summaryLine}`;
-        }
+      const summaryLine =
+        (usageEntry && formatUsageWindowSummary(usageEntry)) ??
+        (requiredAuthProfileId ? "quota unavailable for the selected account" : null);
+      if (summaryLine) {
+        usageLine = `📊 Usage: ${summaryLine}`;
       }
     } catch {
       usageLine = null;

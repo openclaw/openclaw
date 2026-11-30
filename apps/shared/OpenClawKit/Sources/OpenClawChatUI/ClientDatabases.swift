@@ -103,6 +103,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         let hasSessionList = try Bool.fetchOne(db, sql: """
         SELECT EXISTS (SELECT 1 FROM cached_sessions)
             OR EXISTS (SELECT 1 FROM cached_agent_sessions)
+            OR EXISTS (SELECT 1 FROM cached_session_rosters WHERE sidebar_json IS NOT NULL)
         """) ?? false
         let filename = Self.gatewayCacheFilename
         let bytes = try [filename, filename + "-wal", filename + "-shm"].reduce(into: Int64(0)) { total, name in
@@ -581,6 +582,20 @@ extension OpenClawClientDatabases {
                 VALUES (1, \(self.gatewayCacheFormatVersion));
             """)
             try self.ensureAgentSessionCacheSchema(db)
+            if try !db.columns(in: "cached_session_rosters").contains(where: { $0.name == "sidebar_json" }) {
+                try db.execute(sql: "ALTER TABLE cached_session_rosters ADD COLUMN sidebar_json TEXT")
+            }
+            // Older clients update last_used_at before replacing the rows. Invalidate their confirmation
+            // in the same transaction, including when they replace the roster with an empty list.
+            try db.execute(sql: """
+            CREATE TRIGGER IF NOT EXISTS invalidate_sidebar_roster_on_replace
+            AFTER UPDATE OF last_used_at ON cached_session_rosters
+            WHEN OLD.sidebar_json IS NOT NULL
+            BEGIN
+                UPDATE cached_session_rosters SET sidebar_json = NULL
+                WHERE gateway_id = NEW.gateway_id AND agent_id = NEW.agent_id;
+            END;
+            """)
         }
     }
 

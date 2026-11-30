@@ -5168,6 +5168,12 @@ test_count="$(grep -c '^test ' "$SWIFT_CALLS")"
       writeFileSync(path.join(binDir, "sysctl"), "#!/usr/bin/env bash\nprintf '4\\n'\n", {
         mode: 0o755,
       });
+      // Linux CI has no caffeinate; keep the launcher's display-wake wrapper off the host.
+      writeFileSync(
+        path.join(binDir, "caffeinate"),
+        '#!/usr/bin/env bash\n[[ "$1" == "-du" ]] || exit 64\nshift\nexec "$@"\n',
+        { mode: 0o755 },
+      );
       // This fixture executes the real launcher: never fall through to host Security.
       writeFileSync(
         path.join(binDir, "security"),

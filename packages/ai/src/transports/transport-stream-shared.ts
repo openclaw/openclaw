@@ -561,30 +561,37 @@ export async function notifyProviderStreamOpened(params: {
   });
 }
 
-/** Run a provider-response hook before start/body consumption inside the first-event deadline. */
-export function withProviderResponseHook<T = never>(params: {
-  stream?: AsyncIterable<T>;
+/** Run the hook and signal readiness before reading any provider events. */
+export async function prepareProviderResponseStream(params: {
   signal: AbortSignal;
   abort: (reason: Error) => void;
   hook?: () => void | Promise<void>;
   onReady?: () => void;
-}): AsyncIterable<T> {
+}): Promise<void> {
+  try {
+    await awaitProviderLifecycleCallback(params.hook, params.signal);
+    // Hooks may finish together after waiting through earlier work budgets.
+    for (let wait; (wait = waitForModelStreamTurn(params.signal, MODEL_STREAM_START_WORK));) {
+      await wait;
+    }
+  } catch (error) {
+    params.abort(error instanceof Error ? error : new Error(String(error)));
+    throw error;
+  }
+  if (params.signal.aborted) {
+    throw transportAbortError(params.signal);
+  }
+  params.onReady?.();
+}
+
+export function withProviderResponseHook<T = never>(
+  params: {
+    stream?: AsyncIterable<T>;
+  } & Parameters<typeof prepareProviderResponseStream>[0],
+): AsyncIterable<T> {
   return {
     async *[Symbol.asyncIterator]() {
-      try {
-        await awaitProviderLifecycleCallback(params.hook, params.signal);
-        // Hooks may finish together after waiting through earlier work budgets.
-        for (let wait; (wait = waitForModelStreamTurn(params.signal, MODEL_STREAM_START_WORK));) {
-          await wait;
-        }
-      } catch (error) {
-        params.abort(error instanceof Error ? error : new Error(String(error)));
-        throw error;
-      }
-      if (params.signal.aborted) {
-        throw transportAbortError(params.signal);
-      }
-      params.onReady?.();
+      await prepareProviderResponseStream(params);
       if (params.stream) {
         yield* params.stream;
       }

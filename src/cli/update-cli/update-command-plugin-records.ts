@@ -14,6 +14,7 @@ import type { DeferredPluginMigration } from "../../infra/deferred-plugin-migrat
 import { commitPluginInstallRecordsOnly } from "../../plugins/install-record-commit.js";
 import type { PluginInstallBatchTarget } from "../../plugins/install-runtime-batch.js";
 import { hashStableJson } from "../../plugins/installed-plugin-index-hash.js";
+import { artifactKey } from "../../plugins/installs.js";
 
 /** Project the records just published by the caller's continuously held lifecycle lease. */
 export function collectPluginReloadTargets(
@@ -22,9 +23,8 @@ export function collectPluginReloadTargets(
 ): PluginInstallBatchTarget[] {
   const targets: PluginInstallBatchTarget[] = [];
   for (const [pluginId, record] of Object.entries(current)) {
-    const installHash = hashStableJson(record);
-    if (!previous[pluginId] || hashStableJson(previous[pluginId]) !== installHash) {
-      targets.push({ pluginId, installHash });
+    if (artifactKey(previous[pluginId]) !== artifactKey(record)) {
+      targets.push({ pluginId, installHash: hashStableJson(record) });
     }
   }
   return targets;

@@ -16,12 +16,7 @@ import type { SessionOrganizer } from "./session-organizer.ts";
 type SidebarSessionAction = Exclude<
   SessionMenuAction,
   {
-    kind:
-      | "open-pr"
-      | Parameters<typeof runSessionNavigationAction>[0]
-      | "open-in"
-      | "move-session"
-      | "plugin";
+    kind: Parameters<typeof runSessionNavigationAction>[0] | "open-in" | "move-session" | "plugin";
   }
 >;
 

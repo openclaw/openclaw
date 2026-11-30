@@ -292,7 +292,6 @@ export async function buildBrowserGatewayConnectPlan({
         caps: [
           "agent-kind",
           "approvals",
-          "task-suggestions",
           "terminal-offset-seq",
           "terminal-session-metadata",
           "terminal-upload-path-style",
@@ -311,6 +310,7 @@ export async function buildBrowserGatewayConnectPlan({
           "inline-widgets",
           "model-selection-policy",
           "model-wait-status",
+          "question-form-message",
           ...(!isNativeMobileHost() ? ["ui-agent-github-settings", "ui-commands"] : []),
           "ultrafast",
           "usage-refreshing",

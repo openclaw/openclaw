@@ -117,6 +117,44 @@ function changeStatus(container: HTMLElement, status = "running") {
   control.dispatchEvent(new Event("change"));
 }
 
+it("names only the card's assigned agent from the visible roster, including cold starts", async () => {
+  const { fixture, mount, request } = setup(async () =>
+    snapshot([
+      createWorkboardCard({ id: "assigned", agentId: "editor-west" }),
+      createWorkboardCard({ id: "other", agentId: "editor-east" }),
+      createWorkboardCard({ id: "unknown", agentId: "not-listed" }),
+      createWorkboardCard({ id: "unassigned" }),
+    ]),
+  );
+  Object.assign(fixture.host.agents, { defaultId: null });
+  const hostListenerCount = fixture.listeners.size;
+  const field = (id: string) => {
+    const widget = mount("card", { cardId: id });
+    return () => query(widget, ".workboard-widget-card__meta div:last-child dd");
+  };
+  const assigned = field("assigned");
+  const other = field("other");
+  const unknown = field("unknown");
+  const unassigned = field("unassigned");
+  await settle(() => expect(assigned()?.textContent).toBe("editor-west"));
+  expect(fixture.listeners.size).toBe(hostListenerCount + 1);
+  Object.assign(fixture.host.agents, {
+    defaultId: "editor-east",
+    rows: [
+      { id: "editor-east", name: "Desk editor" },
+      { id: "editor-west", identity: { name: "Copy editor" } },
+      { id: "editor-north", name: "Copy editor" },
+    ],
+  });
+  fixture.notify();
+  await settle(() => expect(assigned()?.textContent).toBe("Copy editor (editor-west)"));
+  expect(assigned()?.title).toBe("editor-west");
+  expect(other()?.textContent).toBe("Desk editor");
+  expect(unknown()?.textContent).toBe("not-listed");
+  expect(unassigned()?.textContent).toBe("Unassigned");
+  expect(request.mock.calls.map(([method]) => method)).toEqual(["workboard.cards.list"]);
+});
+
 it("discloses incomplete widget data and loads an absent card on demand for read-only viewers", async () => {
   const first = expectDefined(cards[0], "first card");
   const cursor = { id: first.id, position: first.position, createdAt: first.createdAt };
@@ -126,7 +164,7 @@ it("discloses incomplete widget data and loads an absent card on demand for read
   const [card, , board] = widgets;
   await settle(() => {
     expectText(widgets, "Counts and results include loaded cards only");
-    expect(text(card)).toContain("This card is not loaded yet");
+    expect(text(card)).toContain("This card isn’t loaded yet");
   });
   query(card, "button")!.click();
   await settle(() => {
