@@ -8042,7 +8042,7 @@ class ChatController internal constructor(
     val target = oldest.displayPosition
     val boundary = tail.oldestPagingRow()?.displayPosition
     val throughBeginning = previous.olderComplete
-    if (target != null && boundary != null && (boundary.source != target.source || (!throughBeginning && boundary.rawSeq <= target.rawSeq))) return tail
+    if (target != null && boundary != null && boundary.source != target.source) return tail
     val tailIds = tail.messages.mapNotNullTo(mutableSetOf()) { it.entryId }
     // Do not traverse an unbounded unseen backlog after a disjoint tail. Its older cursor remains usable.
     val firstOverlap = previous.messages.indexOfFirst { it.entryId in tailIds }
@@ -8062,8 +8062,17 @@ class ChatController internal constructor(
 
     val positioned = target != null && boundary != null
     val oldestId = oldest.entryId
+
+    // A mixed page can reach or cross the old boundary even when its first row is imported.
+    fun reachesBoundary(page: ChatHistory): Boolean =
+      page.messages.any { row ->
+        val position = row.displayPosition
+        (oldestId != null && row.entryId == oldestId) ||
+          (target != null && position != null && position.source == target.source && position.rawSeq <= target.rawSeq)
+      }
+
+    if (!throughBeginning && reachesBoundary(tail)) return tail
     if (!positioned && !throughBeginning && oldestId != null) {
-      if (oldestId in tailIds) return tail
       // CLI imports can land anywhere in the loaded range. Start at the old row's current ID,
       // not its old ordinal, and join forward only when the fresh pages meet the new tail.
       val anchor = readPage(null, 1, oldestId)
@@ -8101,15 +8110,16 @@ class ChatController internal constructor(
       if (!seen.add(cursor)) throw InvalidHistoryCursor()
       val count = remaining.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
       page = readPage(cursor, count, null)
-      if (page.sessionId != tail.sessionId || page.isDelta) throw InvalidHistoryCursor()
+      if (page.sessionId != tail.sessionId || page.isDelta || page.olderCursor in seen) throw InvalidHistoryCursor()
       val next = page.oldestPagingRow()?.displayPosition
       if (positioned && next != null) {
         if (next.source != target.source) throw InvalidHistoryCursor()
         remaining = next.rawSeq - floor
       } else if (!positioned) {
-        remaining = if (oldestId != null && page.messages.any { it.entryId == oldestId }) 0 else remaining - page.messages.size
+        remaining -= page.messages.size
       }
       pages.add(page.messages)
+      if (!throughBeginning && reachesBoundary(page)) break
     }
     // Keep the complete last page: its cursor can be anchored at a hidden row. Trimming it would leave a gap.
     return restored(pages.asReversed().flatten(), page)

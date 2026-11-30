@@ -282,6 +282,31 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
+  fun refreshStopsWhenAMixedOlderPageContainsTheLoadedBoundary() =
+    runTest {
+      val ids = (1..600).map { "note-$it" }.toMutableList()
+      val positions = mapOf("note-201" to 1, "note-203" to 2, "note-204" to 3)
+      var olderReads = 0
+      val controller =
+        openChatAndLoadOlder { cursor, limit ->
+          val end = cursor?.let(ids::indexOf) ?: ids.size
+          val start = (end - limit).coerceAtLeast(0)
+          val pageIds = ids.subList(start, end)
+          if (cursor != null) olderReads++
+          val fields = if (start > 0) """, "olderCursor":"${ids[start]}"""" else """, "hasMore":false"""
+          page(pageIds.joinToString(",") { id -> positions[id]?.let { positioned(id, it) } ?: row(id) }, fields)
+        }
+      assertEquals(ids.drop(200), controller.messages.value.map { it.entryId })
+      olderReads = 0
+      ids.addAll(listOf("note-601", "note-602", "note-603"))
+      controller.refresh()
+      runCurrent()
+      assertEquals("Refresh must stop on the page containing note-201", 2, olderReads)
+      assertEquals(ids.drop(199), controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.hasOlder)
+    }
+
+  @Test
   fun reopenedSettingsReadKeepsItsRequestedWindowSize() =
     runTest {
       fun rows(range: IntRange) = range.joinToString(",") { positioned("note-$it", it) }
