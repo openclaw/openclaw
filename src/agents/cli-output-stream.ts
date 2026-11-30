@@ -58,7 +58,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let pendingClaudeText = "";
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
-  let pendingBoundary: "tool" | "message" | "message-after-tool" | undefined;
+  let pendingBoundary: { kind: "tool" } | { kind: "message"; previousHadTool: boolean } | undefined;
   let currentMessageHadToolUse = false;
   let currentMessageStart = 0;
   let segmentStart = 0;
@@ -140,7 +140,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       currentMessageStart = assistantText.length + separator.length;
       // Text before a non-tool boundary may be a superseded draft; only text
       // connected to the result through tool splits stays a candidate.
-      if (pendingBoundary === "message") {
+      if (pendingBoundary.kind === "message" && !pendingBoundary.previousHadTool) {
         preserveFrom = currentMessageStart;
       }
     }
@@ -170,7 +170,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     finishTaggedReasoningMessage();
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
-    pendingBoundary = currentMessageHadToolUse ? "message-after-tool" : "message";
+    pendingBoundary = { kind: "message", previousHadTool: currentMessageHadToolUse };
     finalItemText = undefined;
     currentMessageHadToolUse = false;
     currentClaudeMessageId = messageId;
@@ -179,12 +179,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   const beginClaudeTool = () => {
     // A tool-first message keeps the boundary established by the previous message.
-    pendingBoundary ??= "tool";
+    pendingBoundary ??= { kind: "tool" };
     currentMessageHadToolUse = true;
     finalItemText = undefined;
-    if (classifyClaudeCommentary) {
-      flushPendingClaudeText("commentary");
-    }
+    flushPendingClaudeText("commentary");
   };
 
   // Diagnostics need the model's final message alone; `text` stays the
@@ -380,7 +378,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       sawGeminiStructuredOutput = true;
       // A Gemini tool call ends the message before it, like a tool_use block.
       if (parsed.type === "tool_use") {
-        pendingBoundary ??= "tool";
+        pendingBoundary ??= { kind: "tool" };
       }
     }
     if (geminiErrorText) {
@@ -397,9 +395,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       claudeStreamJson && !isClaudeSubagentRecord(parsed) && isClaudeStopHookFeedbackRecord(parsed);
     if (parsed.type === "result" || stopHookFeedback) {
       finishTaggedReasoningMessage();
-      if (classifyClaudeCommentary) {
-        flushPendingClaudeText("assistant");
-      }
+      flushPendingClaudeText("assistant");
     }
 
     if (stopHookFeedback) {
@@ -534,10 +530,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         isClaudeToolUseBlockType(evt.content_block.type);
       if (isToolUseBlockStart) {
         beginClaudeTool();
-      } else if (
-        classifyClaudeCommentary &&
-        (evt.type === "content_block_start" || evt.type === "message_stop")
-      ) {
+      } else if (evt.type === "content_block_start" || evt.type === "message_stop") {
         flushPendingClaudeText("assistant");
       }
     }
@@ -597,7 +590,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         const followsText =
           claudeStreamJson &&
           !classifyClaudeCommentary &&
-          (!pendingBoundary || pendingBoundary === "tool") &&
+          pendingBoundary?.kind !== "message" &&
           currentClaudeMessageText &&
           (!snapshot || claudeSnapshotEndsAtTool(snapshot.content, tool.toolCallId));
         params.onToolUseStart?.(followsText ? { ...tool, followsAssistantText: true } : tool);
@@ -621,7 +614,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       ) {
         // Tool output before this text starts a new final-message segment so
         // pre-tool narration is never the final message.
-        if (pendingBoundary === "tool") {
+        if (pendingBoundary?.kind === "tool") {
           currentMessageStart = assistantText.length;
           pendingBoundary = undefined;
         }
@@ -706,9 +699,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           handleJsonlLine(tail);
         }
         finishTaggedReasoningMessage();
-        if (classifyClaudeCommentary) {
-          flushPendingClaudeText("assistant");
-        }
+        flushPendingClaudeText("assistant");
       } finally {
         toolTracker.inputProgressById.clear();
       }
