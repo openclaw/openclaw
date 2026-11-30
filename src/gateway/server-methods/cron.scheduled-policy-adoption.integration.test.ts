@@ -65,7 +65,7 @@ const sessionKey = "agent:main:discord:group:policy-adoption";
 const sessionId = "scheduled-policy-session";
 const accountId = "work";
 const cfg: OpenClawConfig = {
-  agents: { entries: { main: {} } },
+  agents: { entries: { main: { model: "openai/gpt-4.1" } } },
   commands: { ownerAllowFrom: ["discord:owner-1", "telegram:owner-1", "slack:owner-1"] },
 };
 const accountPolicy = cronAccountPolicy(sessionKey, accountId);
@@ -166,6 +166,18 @@ async function withAgentManagement<T>(
     releaseAgentRunDelegatedAuthority(authority);
     clearAgentRunContext(runId);
   }
+}
+
+async function seedInferenceProfile() {
+  await persistAuthProfileBatch({
+    stateDir: expectDefined(stateDir, "test state"),
+    profiles: [
+      {
+        profileId: "openai:automation-test",
+        credential: { type: "api_key", provider: "openai", key: "synthetic-automation-test-key" },
+      },
+    ],
+  });
 }
 
 function createFixture() {
@@ -310,15 +322,7 @@ it.each([
 it.each(["telegram", "discord", "slack"] as const)(
   "records a %s owner's origin when creating a job within the visible tool cap",
   async (channel) => {
-    await persistAuthProfileBatch({
-      stateDir: expectDefined(stateDir, "test state"),
-      profiles: [
-        {
-          profileId: "openai:automation-test",
-          credential: { type: "api_key", provider: "openai", key: "synthetic-automation-test-key" },
-        },
-      ],
-    });
+    await seedInferenceProfile();
     const parentSessionKey = "agent:main:main:thread:creator-origin";
     replaceSessionEntrySync(
       { sessionKey: parentSessionKey },
@@ -588,6 +592,8 @@ it.each([
 ] as const)(
   "applies the authorized policy when $caller restores $definition",
   async ({ caller, definition, expected }) => {
+    // Restoring an agent turn validates its inference route before applying the tool policy.
+    await seedInferenceProfile();
     const { storePath, service, context, makeJob } = createFixture();
     const owner = { agentId: "main", sessionKey, accountId };
     const created = await service.add(makeJob({ sessionKey, owner }), {
