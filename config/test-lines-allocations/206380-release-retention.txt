@@ -1,0 +1,2 @@
+# Real CLI lifetime across deselection, abandoned preparation, and rollback retention need distinct process and filesystem fixtures.
+219

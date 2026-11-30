@@ -16,7 +16,6 @@ import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommitPrefixesMatch, resolveLoadedCommitHash } from "../infra/git-commit.js";
-import { gitCommandArgv } from "../infra/git-exec.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
@@ -49,11 +48,13 @@ import {
 } from "./installation-identity.js";
 import { writeLauncher } from "./launcher.js";
 import { preflight } from "./preflight.js";
+import { createCleanupReporter, discardUnpublishedStaging } from "./prepare-cleanup.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
   acquireUpdateLock,
   allocateStaging,
+  collectReleases,
   createTrialPending,
   hasReleaseUpdateOwner,
   publishStaging,
@@ -156,6 +157,7 @@ export async function prepareUpdate(params: {
     );
     return { status: "failed", reason, message };
   };
+  const recordCleanup = createCleanupReporter(params.runId, env);
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
   let gitCheckout: string | undefined;
   try {
@@ -248,7 +250,17 @@ export async function prepareUpdate(params: {
         }
         throw error;
       }
-      staging = await allocateStaging({ kind: install.kind }, prefix);
+      // Finish reclaiming disk space before allocating another built tree, even on a no-op check.
+      const collection = await collectReleases(
+        prefix,
+        params.runningRoot,
+        env,
+        lock.previous,
+      ).catch((error: unknown) => ({
+        warnings: [`Release collection skipped: ${formatErrorMessage(error)}`],
+      }));
+      await recordCleanup(collection.warnings);
+      staging = await allocateStaging({ kind: install.kind, id: params.runId }, prefix);
       let target;
       try {
         target = await resolveTarget({
@@ -270,6 +282,9 @@ export async function prepareUpdate(params: {
         params.runId,
         "staging",
         {
+          // Publication renames this directory. Keep its owner-bearing name in the run
+          // even after a Gateway settles the lock, without making it the activation driver.
+          step: { step: "staging", status: "in_progress", detail: path.basename(staging.path) },
           target: {
             kind: install.kind,
             version: target.version,
@@ -441,7 +456,6 @@ export async function prepareUpdate(params: {
         );
       }
       const releaseRoot = await publishStaging(staging);
-      staging = undefined;
       if (target.kind === "git") {
         // The worktree was registered at its staging path; record where it now lives.
         const repaired = await runCommandWithTimeout(
@@ -547,20 +561,16 @@ export async function prepareUpdate(params: {
         },
         prefix,
       );
+      staging = undefined; // The launcher now owns this tree.
       return { status: "pending", target: { version: prepared.version }, releaseRoot };
     } finally {
-      if (staging) {
-        if (gitCheckout) {
-          // Candidate checks can fail after a successful build. Retire Git's registration
-          // before deleting the unpublished tree; published releases have left this owner.
-          await runCommandWithTimeout(
-            gitCommandArgv(gitCheckout, ["worktree", "remove", "--force", staging.releaseRoot]),
-            { timeoutMs: 30_000, killProcessTree: true },
-          ).catch(() => undefined);
+      try {
+        if (staging) {
+          await recordCleanup(await discardUnpublishedStaging(staging, prefix, gitCheckout));
         }
-        await fs.rm(staging.path, { recursive: true, force: true }).catch(() => undefined);
+      } finally {
+        await releaseUpdateLock(prefix).catch(() => undefined);
       }
-      await releaseUpdateLock(prefix).catch(() => undefined);
     }
   } catch (error) {
     return await fail(

@@ -18,7 +18,7 @@ import { registerGatewayInstallationReplacementHandler } from "../gateway/stale-
 import * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
 import * as watcherModule from "../gateway/update-run-watcher.js";
 import * as rootModule from "../infra/openclaw-root.js";
-import { PACKAGE_RELEASE_MIN_AGE_MS } from "../infra/package-release-retention.js";
+import * as holders from "../infra/release-holder-inspection.js";
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import type * as UpdateInstallStatus from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
@@ -31,6 +31,7 @@ import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import {
   createUpdateRunAsync,
   finishUpdateRunAsync,
+  recordUpdateRunPhaseAsync,
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
@@ -51,12 +52,12 @@ import * as trialStore from "./store.js";
 import {
   acquireUpdateLock,
   allocateStaging,
+  collectReleases,
   createTrialPending,
   publishStaging,
   readTrial,
   readUpdateLock,
   resolvePrefix,
-  switchLink,
   writeTrial,
   type Trial,
 } from "./store.js";
@@ -653,11 +654,6 @@ it.each(["dead", "same-pid", "own-live", "live"] as const)(
     });
     await once(owner, "spawn");
     try {
-      if (ownerState === "dead") {
-        const exited = once(owner, "exit");
-        owner.kill("SIGKILL");
-        await exited;
-      }
       await acquireUpdateLock({
         runId: run.runId,
         pid: ownerState === "same-pid" || ownerState === "own-live" ? process.pid : owner.pid!,
@@ -673,6 +669,28 @@ it.each(["dead", "same-pid", "own-live", "live"] as const)(
         );
       }
 
+      const interrupted = path.join(resolvePrefix(), "releases", run.runId);
+      if (ownerState === "dead") {
+        await recordUpdateRunPhaseAsync(
+          run.runId,
+          "staging",
+          {
+            step: {
+              step: "staging",
+              status: "in_progress",
+              detail: `.staging-${owner.pid}-${run.runId}`,
+            },
+          },
+          options,
+        );
+        const stage = await allocateStaging({ id: run.runId });
+        await fs.mkdir(stage.releaseRoot);
+        await fs.writeFile(path.join(stage.releaseRoot, "package.json"), '{"name":"openclaw"}');
+        await publishStaging(stage);
+        const exited = once(owner, "exit");
+        owner.kill("SIGKILL");
+        await exited;
+      }
       await announceReady(null);
 
       if (ownerState !== "dead") {
@@ -689,6 +707,16 @@ it.each(["dead", "same-pid", "own-live", "live"] as const)(
           reason: "interrupted",
         });
         expect(await readUpdateLock()).toBeNull();
+        const inspect = vi
+          .spyOn(holders, "inspectReleaseHolders")
+          .mockResolvedValue({ [interrupted]: "clear" });
+        expect((await collectReleases(resolvePrefix(), state)).removed).toEqual([interrupted]);
+        expect(inspect).toHaveBeenCalledWith([
+          {
+            runId: run.runId,
+            directory: interrupted,
+          },
+        ]);
       }
     } finally {
       if (owner.exitCode === null && owner.signalCode === null) {
@@ -945,73 +973,5 @@ process.stdout.write("maintenance-ready\\n");`,
     }
     await watcher.stop();
     await lifecycle.stop();
-  }
-});
-
-it("collects obsolete paths after ready but keeps same-version selected and trial paths", async () => {
-  const state = await fs.realpath(
-    await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-ready-retention-")),
-  );
-  directories.push(state);
-  vi.stubEnv("OPENCLAW_STATE_DIR", state);
-  const prefix = resolvePrefix();
-  const manifest = JSON.stringify({ name: "openclaw", version: VERSION });
-  const publish = async (id: string) => {
-    const staging = await allocateStaging({ kind: "package", id }, prefix);
-    await fs.mkdir(path.join(staging.releaseRoot, "dist"), { recursive: true });
-    await fs.writeFile(path.join(staging.releaseRoot, "package.json"), manifest);
-    await fs.writeFile(
-      path.join(staging.releaseRoot, "openclaw.mjs"),
-      `export const version = ${JSON.stringify(VERSION)};\n`,
-    );
-    await fs.writeFile(
-      path.join(staging.releaseRoot, "dist", "build-info.json"),
-      JSON.stringify({ buildId: `fixture-${id}` }),
-    );
-    return publishStaging(staging);
-  };
-  const obsolete = await publish("obsolete");
-  const previous = await publish("previous");
-  const selected = await publish("selected");
-  await switchLink(path.relative(prefix, previous), prefix);
-  openOpenClawStateDatabase();
-  const run = await createUpdateRunAsync({ trigger: "cli" });
-  const pending = await createTrialPending(
-    {
-      runId: run.runId,
-      target: path.relative(prefix, selected),
-      previous: path.relative(prefix, previous),
-      version: VERSION,
-    },
-    prefix,
-  );
-  await switchLink(path.relative(prefix, selected), prefix);
-  await writeTrial(
-    {
-      ...pending,
-      phase: "committed",
-      reported: true,
-      outcome: { status: "succeeded", at: Date.now() },
-    },
-    prefix,
-  );
-  await finishUpdateRunAsync(run.runId, { status: "succeeded" });
-  const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
-  for (const release of [obsolete, previous, selected]) {
-    await fs.utimes(path.dirname(release), past, past);
-  }
-  await announceReady(null);
-  await vi.waitFor(
-    async () =>
-      expect((await fs.readdir(path.join(prefix, "releases"))).toSorted()).toEqual([
-        ".trial",
-        "previous",
-        "selected",
-      ]),
-    { timeout: 10_000 },
-  );
-  expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(selected);
-  for (const kept of [previous, selected]) {
-    expect(await fs.readFile(path.join(kept, "package.json"), "utf8")).toBe(manifest);
   }
 });

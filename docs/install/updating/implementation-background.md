@@ -427,6 +427,43 @@ At Gateway start, a preparation lock whose owner is dead or has the new Gateway'
 PID is released after its run is recorded as failed with reason `interrupted`.
 A live preparation owner in another process is left untouched.
 
+The installed resident updater collects old releases before it prepares another build,
+even if the update later fails or is already current. With a resident trial record,
+it keeps both sides of an active trial and gives the last deselected release up to
+one day for a starting process to acquire its lease. Serving links, the running
+Gateway and updater, leased releases, and builds named by open updates stay
+protected. It does not keep a day's worth of unreferenced builds. Without a
+resident trial record the older 24-hour grace still applies. Legacy npm release
+collection also retains that grace. After Gateway readiness, the background collector
+keeps the 24-hour grace and both trial paths. It leaves abandoned preparation and
+failed candidates to the next updater. Neither collector decides update admission.
+
+A CLI command that waits for input or continues loading code holds its release
+until its process exits. For example, `openclaw config patch --stdin` can finish
+reading input and loading its schema even after two newer releases have been
+selected. If the command cannot write its lease, run it as the installation owner
+or from a separately installed copy. Reading the local version needs no lease.
+The next collection can remove the build once its last holder exits and nothing
+else needs it for serving or rollback. This applies to commands launched from a
+release containing the fix, not to processes already running older code.
+
+Preparation owns its build until it publishes the pending trial. A failed attempt
+removes its tree, including a renamed release, without waiting for another update.
+After a killed preparer or a completed rollback, the next update checks for surviving
+processes before removing the abandoned stage or failed candidate. A published
+candidate keeps its run ID: later updates can still check its recorded outcome
+after the preparation lock is gone or another trial replaces it. Older preparers
+used a separate release ID. For those builds, cleanup reads the trial's run ID
+from the release's restore manifest and checks that the successful run booted
+the same build. This lookup does not depend on the recent-history limit. The cleanup
+worker checks all abandoned candidates in one process census, including the
+Gateway's own children. A live holder or incomplete inspection keeps the tree.
+Stages from older preparers
+without owner information are left alone. Failed or unverified cleanup records
+the observed logical bytes in the run, not an estimate of physical space recoverable
+from shared files. This fix must be in the installed
+updater; a downloaded candidate cannot change its preparer's cleanup.
+
 Shipped in-place updaters leave their running code in an `openclaw-update-runtime-*`
 directory and promise that the next update removes it. On the release path, `openclaw update`
 runs Doctor's retained-runtime maintenance in its own process before the update starts, the
