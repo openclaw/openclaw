@@ -1,5 +1,7 @@
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import { UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord, UpdateRunStep } from "../infra/update-run-record.js";
 import { updateRunStepsFromResultStep } from "../infra/update-run-step.js";
@@ -102,12 +104,15 @@ async function maintainPlugins(trial?: Trial): Promise<void> {
       pluginIds.length > 0
         ? `openclaw plugins reload ${pluginIds.join(" ")}`
         : "openclaw plugins update --all";
-    const detail = redactSensitiveText(
-      [step?.detail, String(error), formatUpdatePluginRetryLine(nextAction, true)]
-        .filter(Boolean)
-        .join("\n"),
-      { mode: "tools" },
+    const retry = formatUpdatePluginRetryLine(nextAction, true);
+    const diagnostic = sliceUtf16Safe(
+      redactSensitiveText([step?.detail, String(error)].filter(Boolean).join("\n"), {
+        mode: "tools",
+      }),
+      0,
+      Math.max(0, UPDATE_RUN_TEXT_LIMIT - retry.length - 1),
     );
+    const detail = diagnostic ? `${diagnostic}\n${retry}` : retry;
     step = {
       ...step,
       step: "plugins",

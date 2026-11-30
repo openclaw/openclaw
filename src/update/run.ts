@@ -691,8 +691,15 @@ export async function runPluginMaintenance(params: {
   const nextAction = failed
     ? `openclaw plugins update ${failures.map((outcome) => outcome.pluginId).join(" ") || "--all"}`
     : undefined;
+  let detail = messages.join("\n");
   if (nextAction) {
-    messages.push(formatUpdatePluginRetryLine(nextAction));
+    const retry = formatUpdatePluginRetryLine(nextAction);
+    const diagnostic = sliceUtf16Safe(
+      detail,
+      0,
+      Math.max(0, UPDATE_RUN_TEXT_LIMIT - retry.length - 1),
+    );
+    detail = diagnostic ? `${diagnostic}\n${retry}` : retry;
   }
   return {
     plugins,
@@ -702,7 +709,7 @@ export async function runPluginMaintenance(params: {
       status: failed ? "failed" : "completed",
       startedAtMs,
       endedAtMs: Date.now(),
-      ...(messages.length > 0 ? { detail: messages.join("\n") } : {}),
+      ...(messages.length > 0 ? { detail } : {}),
     },
   };
 }

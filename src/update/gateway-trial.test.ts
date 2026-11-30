@@ -19,6 +19,7 @@ import * as watcherModule from "../gateway/update-run-watcher.js";
 import * as rootModule from "../infra/openclaw-root.js";
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import type * as UpdateInstallStatus from "../infra/update-install-status.js";
+import { UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
@@ -703,12 +704,19 @@ it.each(["warning", "error"] as const)(
   },
 );
 
-it.each([undefined, true, false])(
-  "settles and notifies at ready before plugin maintenance (consent=%s)",
-  async (acceptCapabilities) => {
+it.each([
+  [undefined, 0],
+  [true, 0],
+  [false, 0],
+  [undefined, 2000],
+  [false, 2000],
+] as const)(
+  "settles at ready and retains plugin retry guidance (consent=%s, diagnostic chars=%i)",
+  async (acceptCapabilities, diagnosticChars) => {
     const state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-trial-plugins-"));
     directories.push(state);
     vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    const diagnosticSuffix = diagnosticChars ? `\n${"x".repeat(diagnosticChars)}` : "";
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
     const run = await createUpdateRunAsync({ trigger: "control-ui" }, options);
@@ -727,7 +735,7 @@ it.each([undefined, true, false])(
     vi.mocked(resolvePluginBatchReload).mockResolvedValueOnce(reload);
     if (acceptCapabilities === false) {
       reload.mockRejectedValueOnce(
-        new Error("Plugin updated changed after the installation batch."),
+        new Error(`Plugin updated changed after the installation batch.${diagnosticSuffix}`),
       );
     }
     vi.mocked(runCommandWithTimeout).mockImplementationOnce(async () => {
@@ -769,7 +777,7 @@ it.each([undefined, true, false])(
                 {
                   pluginId: "broken",
                   status: "error",
-                  message: "broken: package download failed",
+                  message: `broken: package download failed${diagnosticSuffix}`,
                 },
               ]
             : []),
@@ -862,6 +870,16 @@ it.each([undefined, true, false])(
       expect(summary).not.toContain("Failed step:");
     }
     expect(summary).not.toContain("Warning diagnostic text.");
+    if (diagnosticChars > 0) {
+      const detail = maintained?.steps.find(({ step }) => step === "plugins")?.detail;
+      const retry =
+        acceptCapabilities === false
+          ? "Run `openclaw plugins reload updated restored` to retry activation."
+          : "Run `openclaw plugins update broken` to retry.";
+      expect(detail?.length).toBeLessThanOrEqual(UPDATE_RUN_TEXT_LIMIT);
+      expect(detail?.endsWith(retry)).toBe(true);
+      expect(summary).toContain(retry);
+    }
   },
 );
 
