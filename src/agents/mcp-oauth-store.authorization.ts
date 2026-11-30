@@ -152,7 +152,7 @@ export function retainMcpOAuthAuthorizationState(
 const signInReasons = {
   required: "requires OAuth authorization.",
   additional: "requires additional OAuth authorization.",
-  uncertainRefresh: "has an uncertain OAuth refresh outcome.",
+  uncertainRefresh: "requires sign-in because its previous OAuth refresh outcome is uncertain.",
 } as const;
 
 export function mcpOAuthAuthorizationRequiredError(
