@@ -117,6 +117,7 @@ it.each<[AgentSandboxConfig, NonNullable<OpenClawConfig["tools"]>, string]>([
   [{ scope: "agent" }, {}, "not exclusive"],
   [{ scope: "shared" }, {}, "not exclusive"],
   [{}, { elevated: { enabled: true } }, "elevated execution"],
+  [{}, { elevated: { allowFrom: { telegram: ["15551212"] } } }, "elevated execution"],
   [
     {},
     {
@@ -130,6 +131,26 @@ it.each<[AgentSandboxConfig, NonNullable<OpenClawConfig["tools"]>, string]>([
     sandboxed: true,
     confinementError: expect.stringContaining(error),
   });
+});
+
+it("keeps confinement when elevated cannot grant host exec", async () => {
+  expect(
+    await confinement(
+      config({}, { elevated: { enabled: false, allowFrom: { telegram: ["15551212"] } } }),
+    ),
+  ).toBeUndefined();
+  expect(
+    await confinement(config({}, { elevated: { allowFrom: { telegram: ["  "] } } })),
+  ).toBeUndefined();
+  const agentDisabled = config({}, { elevated: { allowFrom: { telegram: ["15551212"] } } });
+  agentDisabled.agents!.entries!.main!.tools = { elevated: { enabled: false } };
+  expect(await confinement(agentDisabled)).toBeUndefined();
+});
+
+it("reports confinement when the agent allowFrom is the only elevated grant", async () => {
+  const cfg = config();
+  cfg.agents!.entries!.main!.tools = { elevated: { allowFrom: { slack: ["U123"] } } };
+  expect(await confinement(cfg)).toContain("elevated execution");
 });
 
 it("uses the runtime session visibility clamp", async () => {

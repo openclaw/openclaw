@@ -1,4 +1,5 @@
 // Resolves whether one sandboxed session is confined to its writable workspace.
+import type { AgentElevatedAllowFromConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeExecTarget } from "../../infra/exec-approvals.js";
@@ -42,6 +43,15 @@ const WORKSPACE_CONFINED_SANDBOX_TOOLS = new Set([
   "web_search",
   "write",
 ]);
+
+function elevatedAllowFromCanGrant(allowFrom: AgentElevatedAllowFromConfig | undefined): boolean {
+  if (!allowFrom) {
+    return false;
+  }
+  return Object.values(allowFrom).some(
+    (entries) => Array.isArray(entries) && entries.some((entry) => String(entry).trim().length > 0),
+  );
+}
 
 function findUnconfinedAllowedTool(
   policies: Array<SandboxToolPolicy | undefined>,
@@ -107,8 +117,17 @@ export function resolveSandboxWorkspaceAuthority(params: {
     confinementError = "target sandbox enables dangerous Docker isolation overrides.";
   } else {
     const agentConfig = resolveAgentConfig(params.config, runtime.agentId);
+    const globalElevated = params.config.tools?.elevated;
     const elevated = agentConfig?.tools?.elevated;
-    if (params.config.tools?.elevated?.enabled === true && elevated?.enabled !== false) {
+    // Host exec treats an omitted enabled flag as on. An explicit true still
+    // reports even with an empty allow list. A default-on flag reports only
+    // when some allowFrom entry can approve a sender.
+    const elevatedEnabled = globalElevated?.enabled !== false && elevated?.enabled !== false;
+    const elevatedCanGrant =
+      globalElevated?.enabled === true ||
+      elevatedAllowFromCanGrant(globalElevated?.allowFrom) ||
+      elevatedAllowFromCanGrant(elevated?.allowFrom);
+    if (elevatedEnabled && elevatedCanGrant) {
       confinementError = "target agent can request host-level elevated execution.";
     }
     const rawSessionExecHost = params.sessionEntry?.execHost?.trim();
