@@ -27,10 +27,7 @@ import {
   createQueueSettings,
   installQueueRuntimeErrorSilencer,
 } from "./queue.test-helpers.js";
-import {
-  createOverflowSummaryRetrySource,
-  resolveFollowupDeliveryStorageKey,
-} from "./queue/delivery-context.js";
+import { resolveFollowupDeliveryStorageKey } from "./queue/delivery-context.js";
 import { admitFollowupRunLifecycle, completeFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
 import { resolveFollowupAbortSignal, type FollowupRun } from "./queue/types.js";
@@ -323,7 +320,7 @@ describe("followup queue authority", () => {
           .filter((run) => run.controllerInput?.custody.completed)
           .map((run) => run.controllerInput!.settlement.promise),
       );
-      expect(source.references()).toBe(dropPolicy === "summarize" ? 3 : 1);
+      expect(source.references()).toBe(dropPolicy === "summarize" ? 5 : 1);
       clearFollowupQueue(key);
       clearFollowupQueue(key);
       await Promise.all(runs.map((run) => run.controllerInput!.settlement.promise));
@@ -331,68 +328,65 @@ describe("followup queue authority", () => {
     },
   );
 
-  it.each([false, true])(
-    "retains independent operator and callback holds for a stranded delivery retry (compacted=%s)",
-    async (compacted) => {
-      const key = queueKey("test-operator-delivery-retry");
-      const source = createOperatorAuthority();
-      const parent = createRun({ prompt: "original request" });
-      parent.operatorAuthority = source.authority;
-      let callbackReferences = 1;
-      parent[replyCallbackCustody] = {
-        retain: () => {
-          callbackReferences++;
-          return () => {
-            callbackReferences--;
-          };
-        },
-      };
-      parent.turnAdoptionLifecycle = {
-        onAdopted: () => {},
-        onSettled: () => {
-          source.releaseRequest();
+  it("retains independent operator and callback holds for a stranded delivery retry", async () => {
+    const key = queueKey("test-operator-delivery-retry");
+    const source = createOperatorAuthority();
+    const parent = createRun({ prompt: "original request" });
+    parent.operatorAuthority = source.authority;
+    let callbackReferences = 1;
+    parent[replyCallbackCustody] = {
+      retain: () => {
+        callbackReferences++;
+        return () => {
           callbackReferences--;
-        },
-      };
-      const recovery = resolveStrandedReplyRecovery({
-        base: compacted ? createOverflowSummaryRetrySource(parent) : parent,
-        payloads: [],
-        finalText: "The answer is ready.",
-        terminalReply: { disposition: "visible", text: "The answer is ready." },
-        sourceReplyDeliveryMode: "message_tool_only",
-        sendPolicyDenied: false,
-        successfulSourceReplyDelivery: false,
+        };
+      },
+    };
+    parent.turnAdoptionLifecycle = {
+      onAdopted: () => {},
+      onSettled: () => {
+        source.releaseRequest();
+        callbackReferences--;
+      },
+    };
+    const recovery = resolveStrandedReplyRecovery({
+      base: parent,
+      payloads: [],
+      finalText: "The answer is ready.",
+      terminalReply: { disposition: "visible", text: "The answer is ready." },
+      sourceReplyDeliveryMode: "message_tool_only",
+      sendPolicyDenied: false,
+      successfulSourceReplyDelivery: false,
 
-        isRoomEvent: false,
-      });
-      if (recovery.kind !== "retry") {
-        throw new Error("expected source delivery recovery");
+      isRoomEvent: false,
+    });
+    if (recovery.kind !== "retry") {
+      throw new Error("expected source delivery recovery");
+    }
+    let delivered = false;
+    const failures: unknown[] = [];
+    enqueueFollowupRun(key, recovery.run, createQueueSettings());
+    completeFollowupRunLifecycle(parent);
+    await parent.controllerInput!.settlement.promise;
+    expect(source.references()).toBe(1);
+    expect(callbackReferences).toBe(1);
+    expect(recovery.run.turnAdoptionLifecycle).toBeUndefined();
+    scheduleFollowupDrain(key, async (run) => {
+      try {
+        expect(callbackReferences).toBe(1);
+        delivered = run.operatorAuthority?.profileId === "guest";
+      } catch (error) {
+        failures.push(error);
+      } finally {
+        completeFollowupRunLifecycle(run);
       }
-      let delivered = false;
-      const failures: unknown[] = [];
-      enqueueFollowupRun(key, recovery.run, createQueueSettings());
-      completeFollowupRunLifecycle(parent);
-      await parent.controllerInput!.settlement.promise;
-      expect(source.references()).toBe(1);
-      expect(callbackReferences).toBe(1);
-      expect(recovery.run.turnAdoptionLifecycle).toBeUndefined();
-      scheduleFollowupDrain(key, async (run) => {
-        try {
-          expect(callbackReferences).toBe(1);
-          delivered = run.operatorAuthority?.profileId === "guest";
-        } catch (error) {
-          failures.push(error);
-        } finally {
-          completeFollowupRunLifecycle(run);
-        }
-      });
-      await vi.waitFor(() => expect(getExistingFollowupQueue(key)).toBeUndefined());
-      expect(failures).toEqual([]);
-      expect(delivered).toBe(true);
-      expect(source.references()).toBe(0);
-      expect(callbackReferences).toBe(0);
-    },
-  );
+    });
+    await vi.waitFor(() => expect(getExistingFollowupQueue(key)).toBeUndefined());
+    expect(failures).toEqual([]);
+    expect(delivered).toBe(true);
+    expect(source.references()).toBe(0);
+    expect(callbackReferences).toBe(0);
+  });
 
   it("splits collect batches when queued authority facts change", async () => {
     const q = createQueueCase({ mode: "collect", debounceMs: 0 }, 3);

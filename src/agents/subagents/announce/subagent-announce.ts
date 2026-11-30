@@ -29,10 +29,7 @@ import {
   buildSubagentPrivateCompletionInstruction,
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "../completion/subagent-completion-instructions.js";
-import {
-  SUBAGENT_ENDED_REASON_KILLED,
-  subagentWorkerOutcomeStatus,
-} from "../registry/subagent-lifecycle-events.js";
+import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
   countPendingDescendantRuns,
@@ -212,7 +209,8 @@ async function runSubagentAnnounceFlowBound(
       }
     }
     const failedTerminalOutcome = outcome.status === "error";
-    const killed = params.endedReason === SUBAGENT_ENDED_REASON_KILLED;
+    const workerStatus = subagentWorkerOutcomeStatus(params.endedReason, outcome);
+    const killed = workerStatus === "killed";
     const allowFailedOutputCapture =
       !killed && (!failedTerminalOutcome || (!params.roundOneReply && !params.fallbackReply));
     if (failedTerminalOutcome && !params.terminalReply) {
@@ -347,7 +345,6 @@ async function runSubagentAnnounceFlowBound(
     const { childSessionCurrent } = preparedReply;
 
     const taskLabel = params.label || params.task || "task";
-    const workerStatus = subagentWorkerOutcomeStatus(params.endedReason, outcome);
     const statusLabel = killed
       ? describeChildrenEndedWithoutResult([taskLabel])
       : {
@@ -355,6 +352,7 @@ async function runSubagentAnnounceFlowBound(
           timeout: outcome.error ? `timed out: ${outcome.error}` : "timed out",
           error: `failed: ${outcome.error || "unknown error"}`,
           unknown: outcome.error || "worker outcome unknown",
+          interrupted: outcome.error || "worker outcome unknown",
         }[workerStatus];
 
     const announceSessionId =
@@ -478,7 +476,13 @@ async function runSubagentAnnounceFlowBound(
             childSessionKey: params.childSessionKey,
             childSessionId: announceSessionId,
             taskLabel,
-            status: workerStatus,
+            // The internal event contract has no killed or interrupted status: keep the
+            // recorded producer status for a stop, unknown for a restart, as before.
+            status: killed
+              ? outcome.status
+              : workerStatus === "interrupted"
+                ? "unknown"
+                : workerStatus,
             statusLabel,
             result: findings,
             ...(childResultText ? {} : { noVisibleResult: true }),
@@ -500,7 +504,6 @@ async function runSubagentAnnounceFlowBound(
             subagentCompletionForOutcome(
               { runId: params.childRunId, sessionKey: params.childSessionKey, label: params.label },
               workerStatus,
-              killed,
             ),
           ].filter((completion) => completion !== undefined),
           requesterSessionOrigin: targetRequesterOrigin,

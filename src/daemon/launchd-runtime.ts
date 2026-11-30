@@ -67,9 +67,42 @@ export type LoadedLaunchAgentState = GatewayServiceState & {
   };
 };
 
-/** kickstart retains the loaded command, so staged plists need a bootstrap on restart. */
+function parseLoadedLaunchAgentEnvironment(block: string): Record<string, string> {
+  const environment = new Map<string, string>();
+  for (const line of block.split("\n").filter(Boolean)) {
+    const match = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)$/.exec(line);
+    if (!match || environment.has(match[1]!)) {
+      throw new Error("Loaded LaunchAgent environment is unavailable.");
+    }
+    environment.set(match[1]!, match[2]!);
+  }
+  return Object.fromEntries(environment);
+}
+
+function launchAgentEnvironmentMatches(
+  environment: Record<string, string>,
+  loaded: Readonly<Record<string, string>>,
+  label: string,
+): boolean {
+  const loadedEnvironment = { ...loaded };
+  // launchd-current-service recognizes this native label marker. It is not a user override.
+  if (
+    !Object.hasOwn(environment, "XPC_SERVICE_NAME") &&
+    loadedEnvironment.XPC_SERVICE_NAME === label
+  ) {
+    delete loadedEnvironment.XPC_SERVICE_NAME;
+  }
+  // launchd adds logging metadata even when the plist declares no environment.
+  if (!Object.hasOwn(environment, "OSLogRateLimit")) {
+    delete loadedEnvironment.OSLogRateLimit;
+  }
+  return isDeepStrictEqual(environment, loadedEnvironment);
+}
+
+/** kickstart retains the loaded arguments and inline environment. */
 export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2_000): boolean {
-  const target = `${resolveLaunchAgentGuiDomain()}/${resolveLaunchAgentLabel(env)}`;
+  const label = resolveLaunchAgentLabel(env);
+  const target = `${resolveLaunchAgentGuiDomain()}/${label}`;
   const options = {
     env: resolveServiceManagerEnv(),
     encoding: "utf8" as const,
@@ -89,14 +122,24 @@ export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2
   }
   try {
     const job = parseLaunchctlJob(loaded.stdout, target);
-    const args = safeParseJsonRecord(plist.stdout)?.ProgramArguments;
+    const definition = safeParseJsonRecord(plist.stdout);
+    const args = definition?.ProgramArguments;
     // Only a known difference reloads; otherwise kickstart, which needs no readable plist.
-    // Raw, operator-issued launchctl kickstart still uses launchd's cached definition.
+    if (!isStringArray(args) || !args.length || !job.arguments?.length) {
+      return false;
+    }
+    if (!isDeepStrictEqual(args, job.arguments)) {
+      return true;
+    }
+    const environment = definition?.EnvironmentVariables ?? {};
     return (
-      isStringArray(args) &&
-      args.length > 0 &&
-      Boolean(job.arguments?.length) &&
-      !isDeepStrictEqual(args, job.arguments)
+      job.environment !== undefined &&
+      isStringRecord(environment) &&
+      !launchAgentEnvironmentMatches(
+        environment,
+        parseLoadedLaunchAgentEnvironment(job.environment),
+        label,
+      )
     );
   } catch {
     return false;
@@ -145,14 +188,7 @@ export async function readLoadedLaunchAgentState(
     args,
     resolveLaunchAgentEnvironmentReadOptions(env, label),
   );
-  const environment: Record<string, string> = {};
-  for (const line of job.environment.split("\n").filter(Boolean)) {
-    const match = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)$/.exec(line);
-    if (!match || Object.hasOwn(environment, match[1]!)) {
-      throw new Error("Loaded LaunchAgent environment is unavailable.");
-    }
-    environment[match[1]!] = match[2]!;
-  }
+  const environment = parseLoadedLaunchAgentEnvironment(job.environment ?? "");
   const command: GatewayServiceCommandConfig = {
     programArguments: layout ? args.slice(layout.commandStartIndex) : args,
     ...(job.fields.get("working directory")
@@ -205,22 +241,10 @@ export async function readCorrespondingLaunchAgentCommand(
   ) {
     return null;
   }
-  const loadedEnvironment = { ...observation.environment };
-  // launchd-current-service recognizes this native label marker. It is not a user override.
-  if (
-    !Object.hasOwn(environment, "XPC_SERVICE_NAME") &&
-    loadedEnvironment.XPC_SERVICE_NAME === label
-  ) {
-    delete loadedEnvironment.XPC_SERVICE_NAME;
-  }
-  // launchd adds logging metadata even when the plist declares no environment.
-  if (!Object.hasOwn(environment, "OSLogRateLimit")) {
-    delete loadedEnvironment.OSLogRateLimit;
-  }
   if (
     !isDeepStrictEqual(args, observation.programArguments) ||
     (plist?.WorkingDirectory || undefined) !== observation.workingDirectory ||
-    !isDeepStrictEqual(environment, loadedEnvironment)
+    !launchAgentEnvironmentMatches(environment, observation.environment, label)
   ) {
     return null;
   }
@@ -317,6 +341,7 @@ export async function bootstrapLaunchAgentOrThrow(params: {
   serviceTarget: string;
   plistPath: string;
   actionHint: string;
+  onBootstrapAttempted?: () => void;
   onMutation?: (mode: "enable" | "bootstrap") => void;
   skipEnable?: boolean;
   preserveAutoStart?: boolean;
@@ -383,8 +408,11 @@ export async function bootstrapLaunchAgentOrThrow(params: {
     }
   }
   const teardownDeadline = performance.now() + LAUNCH_AGENT_BOOTSTRAP_TEARDOWN_TIMEOUT_MS;
+  let onFirstAttempt = params.onBootstrapAttempted;
   for (;;) {
     params.assertCurrent?.();
+    onFirstAttempt?.();
+    onFirstAttempt = undefined;
     const boot = await execLaunchctl(
       ["bootstrap", params.domain, params.plistPath],
       params.deadline,

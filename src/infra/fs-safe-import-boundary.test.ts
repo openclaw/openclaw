@@ -58,6 +58,11 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
     ...allow("atomic", ["movePathWithCopyFallback"], ["MovePathPublicationReceipt"]),
     ...allow("guest", ["GUEST_FILESYSTEM_PYTHON"]),
   },
+  "extensions/openshell/src/mirror.ts": allow("durability", [
+    "isHardlinkFallbackError",
+    "publishFileExclusive",
+    "sha256File",
+  ]),
   "extensions/matrix/src/matrix/state-layout-walk.ts": {
     ...allow("path", ["hasNodeErrorCode"]),
     ...allow("walk", ["walkDirectory"]),
