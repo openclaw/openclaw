@@ -1262,17 +1262,20 @@ async function send(openDashboard) {
   renderStatus();
   updateSendButton();
   try {
-    if (!draftStopTarget && activeReply && !activeReply.terminalState) {
-      draftStopTarget = {
+    let expectedReply = draftStopTarget;
+    if (!expectedReply && activeReply && !activeReply.terminalState) {
+      expectedReply = {
         gatewayGeneration: activeReply.gatewayGeneration,
         sessionKey: activeReply.sessionKey,
         agentId: activeReply.agentId,
       };
+      // The first typed stop is session-wide; replay may only stop the original run.
+      draftStopTarget = { ...expectedReply, retryRunId: activeReply.runId };
     }
     const result = await invoke("quickchat_send", {
       message,
       displayedAgentId: activeIdentity?.id,
-      expectedReply: draftStopTarget,
+      expectedReply,
     });
     if (!result || typeof result.sessionKey !== "string") {
       throw new Error("Gateway accepted the message without a routing target.");

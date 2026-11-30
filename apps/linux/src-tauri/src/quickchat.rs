@@ -78,6 +78,7 @@ pub(crate) struct ExpectedReply {
     #[serde(flatten)]
     target: ChatRoutingTarget,
     gateway_generation: GatewayGeneration,
+    retry_run_id: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -239,11 +240,11 @@ impl QuickChatState {
                 ));
             }
             let target = routing_target(&catalog.scope, &agent.id, &catalog.main_key);
-            if expected_reply.is_some_and(|reply| {
+            if expected_reply.as_ref().is_some_and(|reply| {
                 reply.gateway_generation != generation || reply.target != target
             }) {
                 return Err(
-                    "Stop not sent. The active reply belongs to a different conversation.".into(),
+                    "Stop not sent. The conversation changed. Open the original chat in OpenClaw to stop the reply.".into(),
                 );
             }
             let identity = gateway.with_generation(generation, || {
@@ -260,6 +261,7 @@ impl QuickChatState {
                     message,
                     target,
                     &identity.idempotency_key,
+                    expected_reply.and_then(|reply| reply.retry_run_id),
                     identity.gateway_generation,
                 )
                 .await?;
@@ -1395,6 +1397,7 @@ mod tests {
             let expected = ExpectedReply {
                 target: routing_target("global", "work", "main"),
                 gateway_generation: gateway.generation(),
+                retry_run_id: Some("original-run".into()),
             };
             let sending = tokio::spawn(async move {
                 state
@@ -1482,6 +1485,36 @@ mod tests {
             assert!(receipt.get("runId").is_none());
             fixture.no_request().await;
         }
+    }
+
+    #[tokio::test]
+    async fn stop_retry_for_a_finished_run_never_resends_the_session_stop() {
+        let mut fixture = RpcFixture::new().await;
+        let gateway = fixture.client.clone();
+        let expected = ExpectedReply {
+            target: routing_target("global", "work", "main"),
+            gateway_generation: gateway.generation(),
+            retry_run_id: Some("run-a".into()),
+        };
+        let sending = tokio::spawn(async move {
+            QuickChatState::new(true)
+                .send(&gateway, "/stop".into(), Some("work"), Some(expected))
+                .await
+        });
+        answer_catalog(&mut fixture).await;
+        let (request, reply) = fixture.request("chat.abort").await;
+        assert_eq!(
+            request["params"],
+            json!({
+                "sessionKey": "global", "agentId": "work", "runId": "run-a", "userInitiated": true,
+            })
+        );
+        reply
+            .send(Ok(json!({ "ok": true, "aborted": false, "runIds": [] })))
+            .unwrap();
+        let receipt = serde_json::to_value(sending.await.unwrap().unwrap()).unwrap();
+        assert_eq!(receipt["aborted"], false);
+        fixture.no_request().await;
     }
 
     #[tokio::test]

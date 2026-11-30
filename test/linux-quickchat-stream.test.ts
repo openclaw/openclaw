@@ -719,6 +719,7 @@ test("retrying an unchanged /stop after reconnect keeps the interrupted reply as
   expectState(harness, { draft: "/stop", replyState: "Interrupted", composerAgentName: "Writer" });
   const retry = harness.send(false);
   expect(harness.callsFor("quickchat_send").at(-1)?.args.expectedReply).toEqual({
+    retryRunId: "first",
     sessionKey: "global",
     agentId: "work",
     gatewayGeneration: 1,

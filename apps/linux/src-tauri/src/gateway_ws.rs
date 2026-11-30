@@ -250,6 +250,11 @@ enum GatewayRequest {
         params: ChatSendParams,
         generation: GatewayGeneration,
     },
+    ChatAbort {
+        target: ChatRoutingTarget,
+        run_id: String,
+        generation: GatewayGeneration,
+    },
     RefreshCanvasSurface {
         observed_url: String,
         generation: GatewayGeneration,
@@ -277,6 +282,7 @@ impl GatewayRequest {
         match self {
             Self::AgentsList => "agents.list",
             Self::ChatSend { .. } => "chat.send",
+            Self::ChatAbort { .. } => "chat.abort",
             Self::RefreshCanvasSurface { .. } => "plugin.surface.refresh",
             Self::ChatHistory { .. } => "chat.history",
             #[cfg(target_os = "linux")]
@@ -817,11 +823,18 @@ impl GatewayClient {
         message: String,
         target: ChatRoutingTarget,
         idempotency_key: &str,
+        retry_run_id: Option<String>,
         generation: GatewayGeneration,
     ) -> Result<ChatSendResult, String> {
         self.with_generation(generation, || Ok(()))?;
-        let ack: QuickChatAck = self
-            .request(GatewayRequest::ChatSend {
+        let request = if let Some(run_id) = retry_run_id {
+            GatewayRequest::ChatAbort {
+                target: target.clone(),
+                run_id,
+                generation,
+            }
+        } else {
+            GatewayRequest::ChatSend {
                 params: ChatSendParams {
                     session_key: target.session_key.clone(),
                     agent_id: target.agent_id.clone(),
@@ -829,8 +842,9 @@ impl GatewayClient {
                     idempotency_key: idempotency_key.to_string(),
                 },
                 generation,
-            })
-            .await?;
+            }
+        };
+        let ack: QuickChatAck = self.request(request).await?;
         match &ack {
             QuickChatAck::Run(run) => {
                 classify_chat_ack(run)?;
@@ -1834,6 +1848,7 @@ async fn perform_session_request(
     let generation = match &request {
         GatewayRequest::AgentsList => GatewayGeneration(connection_generation),
         GatewayRequest::ChatSend { generation, .. }
+        | GatewayRequest::ChatAbort { generation, .. }
         | GatewayRequest::ChatHistory { generation, .. }
         | GatewayRequest::RefreshCanvasSurface { generation, .. } => *generation,
         #[cfg(target_os = "linux")]
@@ -1864,6 +1879,14 @@ async fn perform_session_request(
             serde_json::to_value(params).map_err(|error| {
                 RequestFailure::transport(format!("Could not encode chat.send: {error}"))
             })?
+        }
+        GatewayRequest::ChatAbort { target, run_id, .. } => {
+            let mut params =
+                json!({ "sessionKey": target.session_key, "runId": run_id, "userInitiated": true });
+            if let Some(agent_id) = target.agent_id {
+                params["agentId"] = Value::String(agent_id);
+            }
+            params
         }
         GatewayRequest::ChatHistory { target, offset, .. } => {
             let mut params = json!({
@@ -2463,6 +2486,7 @@ pub(crate) mod tests {
                 "old draft".into(),
                 routing_target("global", "work", "main"),
                 "old-key",
+                None,
                 caller,
             )
             .await
@@ -2474,6 +2498,7 @@ pub(crate) mod tests {
                     "new draft".into(),
                     routing_target("global", "work", "main"),
                     "new-key",
+                    None,
                     current,
                 )
                 .await
@@ -2808,6 +2833,7 @@ pub(crate) mod tests {
                 "route-bound fixture message".into(),
                 routing_target("per-sender", "main", "main"),
                 "fixture-chat-request",
+                None,
                 GatewayGeneration(generation),
             ));
             assert!(futures_util::poll!(send.as_mut()).is_pending());
