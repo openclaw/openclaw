@@ -211,8 +211,8 @@ it("opens a non-spending preparation; after its reply five full seconds enable o
   const target = `${account.accountEmail} · Workspace: ${account.workspaceId}`;
   expect(first.dialog.getAttribute("aria-description")).toContain(target);
   expect(view.getByText(target, { selector: "p" }).closest("details")).toBeNull();
-  expectContent(first.dialog, ["No expiry"], [account.memberId]);
-  expect(first.dialog.textContent).not.toContain(account.accountLabel);
+  const copy = ["Reset Codex limits now?", "A spent credit can’t be recovered.", "No expiry"];
+  expectContent(first.dialog, copy, [account.memberId, account.accountLabel]);
   expect(document.activeElement).toBe(first.cancel);
   expect(previews()).toEqual([
     { ...row, accountBinding: "binding-A", creditId: "A", idempotencyKey: expect.any(String) },
@@ -221,11 +221,12 @@ it("opens a non-spending preparation; after its reply five full seconds enable o
   expect(first.button.disabled).toBe(true);
   deferred.resolve(prepared(previews()[0]!.idempotencyKey));
   await tick(0);
-  expect(first.button.textContent).toMatch(/5/);
+  expect(first.button.textContent).toBe("Spend 1 reset credit (5s)");
   await tick(4999);
   expect(first.button.disabled).toBe(true);
   await tick(1);
   expect(first.button.disabled).toBe(false);
+  expect(first.button.textContent).toBe("Spend 1 reset credit");
   const held = new KeyboardEvent("keydown", {
     key: "Enter",
     repeat: true,
@@ -776,7 +777,7 @@ it("lists offers in server order, starts fresh consent on selection changes, and
     accountEmail: undefined,
     availableCount: 2,
     offers: [
-      { creditId: "first", expiresAt: expiry, title: "first" },
+      { creditId: "first", expiresAt: expiry, title: "Credit 1" },
       { creditId: "second", expiresAt: null, title: "Service award" },
     ],
   };
@@ -789,17 +790,17 @@ it("lists offers in server order, starts fresh consent on selection changes, and
   const group = view.getByRole("group", { name: "Choose a credit" });
   expect(group.closest("details")).toBeNull();
   const earliest = view.getByRole<HTMLInputElement>("radio", { name: /Expires .*2039/ });
-  const alternate = view.getByRole<HTMLInputElement>("radio", { name: /Service award.*No expiry/ });
+  const alternate = view.getByRole<HTMLInputElement>("radio", { name: /No expiry.*Service award/ });
   expect(earliest.checked).toBe(true);
   expect(alternate.checked).toBe(false);
-  expectContent(group, [], ["first", "second", "Credit 1 of 2"]);
+  expectContent(group, [], ["first", "second", "Credit 1"]);
   const memberScope = `${account.memberId} · Workspace: ${account.workspaceId}`;
   expect(view.getByText(memberScope).closest("details")).toBeNull();
-  expect(first.dialog.textContent).toMatch(/5-hour limit resets for free (at|on) /);
+  expectContent(first.dialog, ["Your 5-hour limit resets", "without using a credit."]);
   earliest.click();
   expect(previews()).toHaveLength(1);
   await tick(5000);
-  expect(first.dialog.textContent).not.toContain("5-hour limit resets for free");
+  expect(first.dialog.textContent).not.toContain("Your 5-hour limit resets");
   alternate.click();
   flush();
   expect(first.dialog.isConnected).toBe(true);
@@ -992,8 +993,8 @@ it("keeps reset counts, review and completion on the selected account across reo
   expect(track("Credits")).toEqual(["0", "42,219", "0"]);
   expect(request).toHaveBeenCalledTimes(6); // one detail and one cache read per account
   const { dialog, button } = await open(view, /Use reset credit/);
-  const identity = `${b} · ${account.accountEmail} · Workspace: ${account.workspaceId}`;
-  expectContent(dialog, [identity], [account.memberId, "credit-b"]);
+  const identity = `${account.accountEmail} · Workspace: ${account.workspaceId}`;
+  expectContent(dialog, [identity], [b, account.memberId, "credit-b"]);
   refreshing = true;
   setOrder([b, ids[0]!, ids[2]!]);
   refreshView(view);

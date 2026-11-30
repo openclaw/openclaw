@@ -700,7 +700,7 @@ Choose **Use reset credit** beside the account’s balance. The confirmation ope
 as a bottom sheet on phones and a centered dialog on larger screens. When there
 are different credits to choose from, the list shows their expiry dates with the
 soonest selected. Choosing another row restarts the five-second wait; it does not
-spend a credit. Only **Spend 1 credit** resets the eligible limits. A toast
+spend a credit. Only **Spend 1 reset credit** resets the eligible limits. A toast
 confirms the result, and the balance and limits update in place.
 
 Canceling spends nothing. A count without individual credit details is read-only.

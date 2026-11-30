@@ -322,7 +322,7 @@ suite.define(() => {
         workspaceId: "studio-workspace",
         offers: ids.map((creditId, index) => ({
           creditId,
-          expiresAt: 2_200_000_000 + index * 86_400,
+          expiresAt: 2_200_000_000 + index,
           title: index ? "Service award" : undefined,
         })),
       };
@@ -385,9 +385,11 @@ suite.define(() => {
       const choices = dialog.getByRole("group", { name: "Choose a credit" });
       const notice = await layoutBox(dialog.locator(".model-providers__reset-notice"));
       expect(notice.y + notice.height).toBeLessThanOrEqual((await layoutBox(choices)).y + 1);
-      const earliest = choices.getByRole("radio", { name: /^Expires / });
-      const award = choices.getByRole("radio", { name: /Service award.*Expires/ });
+      const earliest = choices.getByRole("radio").first();
+      const award = choices.getByRole("radio", { name: /^Expires .*Service award/ });
       expect(await earliest.isChecked()).toBe(true);
+      const expiring = await choices.locator("label strong").allTextContents();
+      expect(new Set(expiring).size).toBe(2); // Same date; the times distinguish the offers.
       const awardRow = choices.locator("label").filter({ hasText: "Service award" });
       expect((await layoutBox(awardRow)).height).toBeGreaterThanOrEqual(44);
       expect((await layoutBox(cancel)).height).toBeGreaterThanOrEqual(44);
@@ -416,8 +418,10 @@ suite.define(() => {
       const started = performance.now();
       expect(idempotencyKey).not.toBe(asOptionalRecord(first.params)?.idempotencyKey);
       await gateway.resolveDeferred(prepare, { ...ticket, confirmationId, idempotencyKey });
-      expect(await dialog.getByRole("button", { name: /Confirm in/ }).isDisabled()).toBe(true);
-      const spend = dialog.getByRole("button", { name: "Spend 1 credit" });
+      expect(
+        await dialog.getByRole("button", { name: /^Spend 1 reset credit \(\d+s\)$/ }).isDisabled(),
+      ).toBe(true);
+      const spend = dialog.getByRole("button", { name: "Spend 1 reset credit", exact: true });
       await spend.waitFor();
       expect(performance.now() - started).toBeGreaterThanOrEqual(5000);
       expect(await gateway.getRequests(consume)).toHaveLength(0);

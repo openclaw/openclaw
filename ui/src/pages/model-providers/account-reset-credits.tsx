@@ -449,6 +449,12 @@ function CreditAction(props: {
         ? "modelProviders.resetCredits.retryTitle"
         : "modelProviders.resetCredits.title",
     );
+  const confirmLabel = () =>
+    t(
+      props.selection.action === "retry"
+        ? "modelProviders.resetCredits.confirmRetry"
+        : "modelProviders.resetCredits.spend",
+    );
   const warning = () =>
     props.selection.unresolved
       ? t("modelProviders.resetCredits.differentWarning")
@@ -461,13 +467,26 @@ function CreditAction(props: {
   // Codex orders offers by earliest expiry. Indistinguishable offers use the first exact ID.
   const options = createMemo(() => {
     const seen = new Set<string>();
-    return props.selection.choices.flatMap(({ creditId, expiresAt, title }, index) => {
+    const choices = props.selection.choices;
+    const days = choices.map(({ expiresAt }) =>
+      expiresAt == null ? undefined : new Date(expiresAt * 1000).toDateString(),
+    );
+    const today = new Date();
+    return choices.flatMap(({ creditId, expiresAt, title }, index) => {
       const name =
-        title && title.length <= 64 && !title.includes(creditId) && !/[\p{C}]|\S{32}/u.test(title)
+        title &&
+        title.length <= 64 &&
+        !/^Credit \d+(?: of \d+)?$/i.test(title) &&
+        !title.includes(creditId) &&
+        !/[\p{C}]|\S{32}/u.test(title)
           ? title
           : undefined;
-      const expiryLabel = creditExpiry(expiresAt);
-      const label = name ? `${name} · ${expiryLabel}` : expiryLabel;
+      // Sorted offers on the same local day need the time to distinguish them.
+      const showTime = [today.toDateString(), days[index - 1], days[index + 1]].includes(
+        days[index],
+      );
+      const expiryLabel = creditExpiry(expiresAt, today, showTime);
+      const label = name ? `${expiryLabel} · ${name}` : expiryLabel;
       if (seen.has(label)) {
         return [];
       }
@@ -475,17 +494,11 @@ function CreditAction(props: {
       return [{ index, name, expiryLabel, label }];
     });
   });
-  const accountScope = () => {
-    // A saved profile name alone cannot identify the member charged by Codex.
-    const id = props.selection.accountEmail || props.selection.memberId;
-    const name = props.name;
-    const account =
-      name && name !== id && !name.endsWith(` · ${id}`) ? `${name} · ${id}` : name || id;
-    return t("modelProviders.resetCredits.accountScope", {
-      account,
+  const accountScope = () =>
+    t("modelProviders.resetCredits.accountScope", {
+      account: props.selection.accountEmail || props.selection.memberId,
       workspace: props.selection.workspaceId,
     });
-  };
   return (
     <>
       <Show when={props.selection.unresolved}>
@@ -563,8 +576,8 @@ function CreditAction(props: {
                             }
                           }}
                         >
-                          <Show when={option.name}>{(name) => <strong>{name()}</strong>}</Show>
-                          <span>{option.expiryLabel}</span>
+                          <strong>{option.expiryLabel}</strong>
+                          <Show when={option.name}>{(name) => <span>{name()}</span>}</Show>
                         </Radio>
                       )}
                     </For>
@@ -632,13 +645,10 @@ function CreditAction(props: {
                   ? t("modelProviders.resetCredits.preparing")
                   : dialog.read().seconds > 0
                     ? t("modelProviders.resetCredits.countdown", {
+                        action: confirmLabel(),
                         seconds: String(dialog.read().seconds),
                       })
-                    : t(
-                        props.selection.action === "retry"
-                          ? "modelProviders.resetCredits.confirmRetry"
-                          : "modelProviders.resetCredits.spend",
-                      )}
+                    : confirmLabel()}
               </button>
             </openclaw-modal-actions>
           </div>
@@ -648,12 +658,25 @@ function CreditAction(props: {
   );
 }
 
-function creditExpiry(expiresAt?: number | null) {
-  return expiresAt === null
-    ? t("modelProviders.resetCredits.noExpiry")
-    : expiresAt === undefined
-      ? t("modelProviders.resetCredits.unknownExpiry")
-      : t("modelProviders.resetCredits.expiresOn", {
-          date: formatDateTimeMs(expiresAt * 1000, { dateStyle: "medium", timeStyle: "short" }),
-        });
+function creditExpiry(expiresAt: number | null | undefined, today: Date, showTime: boolean) {
+  if (expiresAt == null) {
+    return t(
+      expiresAt === null
+        ? "modelProviders.resetCredits.noExpiry"
+        : "modelProviders.resetCredits.unknownExpiry",
+    );
+  }
+  const date = new Date(expiresAt * 1000);
+  return t("modelProviders.resetCredits.expiresOn", {
+    date: formatDateTimeMs(date.getTime(), {
+      month: "short",
+      day: "numeric",
+      year: date.getFullYear() === today.getFullYear() ? undefined : "numeric",
+      ...(showTime && {
+        hour: "numeric",
+        minute: "2-digit",
+        second: date.getSeconds() ? "2-digit" : undefined,
+      }),
+    }),
+  });
 }

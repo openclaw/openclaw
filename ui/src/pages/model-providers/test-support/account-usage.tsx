@@ -65,7 +65,7 @@ export async function openReset(
   trigger.click();
   const dialog = await waitForSolid(() => view.getByRole("dialog"));
   const button = view.getByRole<HTMLButtonElement>("button", {
-    name: /^(Checking credit…|Confirm in \d+s|Spend 1 credit|Retry reset)$/u,
+    name: /^(Checking credit…|(?:Spend 1 reset credit|Retry reset)(?: \(\d+s\))?)$/u,
   });
   const cancel = view.getByRole<HTMLButtonElement>("button", { name: "Cancel" });
   return { dialog, button, cancel, trigger };
