@@ -142,6 +142,7 @@ enum ApplicationRelocator {
     private static let logger = Logger(subsystem: "ai.openclaw", category: "app-relocation")
     private static var bundleReplacementSnapshot: BundleReplacementSnapshot?
     private static var bundleReplacementWatcher: CoalescingFSEventsWatcher?
+    private static var linkedBundleWatcher: (url: URL, watcher: CoalescingFSEventsWatcher)?
     private static var bundleReplacementRecoveryTask: Task<Void, Never>?
     private static var bundleReplacementCheckPending = false
     private static var bundleReplacementHandoffInProgress = false
@@ -605,9 +606,7 @@ extension ApplicationRelocator {
             codeDirectoryHash: runningIdentity.codeDirectoryHash,
             requirementData: runningIdentity.requirementData)
 
-        let watcher = self.installedBundleWatcher(at: bundleURL) {
-            Task { @MainActor in self.bundleDirectoryDidChange() }
-        }
+        let watcher = self.installedBundleWatcher(at: bundleURL, onChange: self.enqueueBundleChange)
         guard let watcher, watcher.start() else {
             self.logger.error("Could not monitor the installed app for replacement")
             self.bundleReplacementSnapshot = nil
@@ -627,10 +626,21 @@ extension ApplicationRelocator {
         // The parent stays installed while an updater moves the old bundle aside.
         let parent = bundleURL.deletingLastPathComponent()
         // FSEvents reports physical paths. Foundation can shorten /private/var back to /var.
-        guard let physicalParent = realpath(parent.path, nil) else { return nil }
-        defer { free(physicalParent) }
-        let parentPath = String(cString: physicalParent)
-        let volume = try? parent.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        var ancestor = parent
+        var missingComponents: [String] = []
+        var resolved = realpath(ancestor.path, nil)
+        // WatchRoot also reports creation of a directory that a published link points into.
+        while resolved == nil, errno == ENOENT, ancestor.path != "/" {
+            missingComponents.append(ancestor.lastPathComponent)
+            ancestor.deleteLastPathComponent()
+            resolved = realpath(ancestor.path, nil)
+        }
+        guard let resolved else { return nil }
+        defer { free(resolved) }
+        let parentPath = missingComponents.reversed().reduce(String(cString: resolved)) {
+            ($0 as NSString).appendingPathComponent($1)
+        }
+        let volume = try? ancestor.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
         let caseSensitive = volume?.volumeSupportsCaseSensitiveNames == true
         @Sendable func comparisonPath(_ path: String) -> String {
             caseSensitive ? path : path.folding(options: .caseInsensitive, locale: nil)
@@ -647,6 +657,27 @@ extension ApplicationRelocator {
                 return mustScanSubdirectories && (path == "/" || bundlePath.hasPrefix(path + "/"))
             },
             onChange: onChange)
+    }
+
+    private nonisolated static func enqueueBundleChange() {
+        Task { @MainActor in self.bundleDirectoryDidChange() }
+    }
+
+    private static func observeLinkedBundle(at bundleURL: URL) {
+        // A publisher may switch the installed symlink before finishing its target elsewhere.
+        let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: bundleURL.path)
+        let target = destination.map {
+            URL(fileURLWithPath: $0, relativeTo: bundleURL.deletingLastPathComponent()).resolvingSymlinksInPath()
+        }
+        guard target != self.linkedBundleWatcher?.url else { return }
+        self.linkedBundleWatcher?.watcher.stop()
+        self.linkedBundleWatcher = nil
+        guard let target else { return }
+        if let watcher = self.installedBundleWatcher(at: target, onChange: self.enqueueBundleChange), watcher.start() {
+            self.linkedBundleWatcher = (target, watcher)
+        } else {
+            self.logger.warning("Could not monitor the linked app target for changes")
+        }
     }
 
     private static func bundleDirectoryDidChange() {
@@ -667,6 +698,7 @@ extension ApplicationRelocator {
     }
 
     static func reconcileInstalledBundle(_ snapshot: BundleReplacementSnapshot) async {
+        self.observeLinkedBundle(at: snapshot.bundleURL)
         let evaluation = await Task.detached(priority: .utility) {
             self.replacementEvaluationOnDisk(for: snapshot)
         }.value
@@ -1145,6 +1177,8 @@ extension ApplicationRelocator {
     private static func disableBundleReplacementMonitoring() {
         self.bundleReplacementWatcher?.stop()
         self.bundleReplacementWatcher = nil
+        self.linkedBundleWatcher?.watcher.stop()
+        self.linkedBundleWatcher = nil
         self.bundleReplacementSnapshot = nil
         self.bundleReplacementCheckPending = false
         self.bundleReplacementHandoffInProgress = false
