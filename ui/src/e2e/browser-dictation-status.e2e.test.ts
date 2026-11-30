@@ -159,8 +159,11 @@ suite.define(() => {
           const stop = surface.getByRole("button", { name: "Stop and keep text", exact: true });
           await wave.waitFor();
           await page.evaluate(() => {
-            const fixture = (window as Window & { openclawTalkE2eState: { meterLevel: number } })
+            const fixture = (window as Window & { openclawTalkE2eState?: { meterLevel: number } })
               .openclawTalkE2eState;
+            if (!fixture) {
+              throw new Error("Talk media fixture was not installed");
+            }
             fixture.meterLevel = 0.16;
           });
           await wave.locator("canvas[data-ready]").waitFor();
@@ -203,6 +206,11 @@ suite.define(() => {
               page,
               `phone-dictation-${route}-${desktopIdentity ? "desktop" : "mobile"}`,
             );
+          }
+          if (route === "new") {
+            await textarea.focus();
+            expect(await footerPadding()).toBe(desktopIdentity ? idlePadding : "4px 8px 8px");
+            await textarea.blur();
           }
           await stop.tap();
           await gateway.waitForRequest("talk.session.close");
