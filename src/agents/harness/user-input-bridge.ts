@@ -63,7 +63,7 @@ export function formatAgentHarnessUserInputPrompt(
     lines.push(
       "",
       `${prefix}${formatText(question.header)}`,
-      formatQuestionText(question, formatText),
+      formatQuestionText(question, formatText, true),
     );
     if (question.isSecret) {
       lines.push(
@@ -92,9 +92,14 @@ export function formatAgentHarnessUserInputPrompt(
 function formatQuestionText(
   question: AgentHarnessUserInputQuestion,
   formatText: (text: string) => string,
+  includeUrl = false,
 ): string {
   const literalUrl = /[\s<>@`[\]()*~|]/u.test(question.url ?? " ") ? undefined : question.url;
-  return question.question
+  const text =
+    includeUrl && question.url && !question.question.includes(question.url)
+      ? `${question.question}\n\n${question.url}`
+      : question.question;
+  return text
     .split("\n")
     .map((line) => (line.trim() && line !== literalUrl ? formatText(line) : line))
     .join("\n");

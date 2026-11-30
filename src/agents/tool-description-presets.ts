@@ -206,6 +206,7 @@ export function describeAskUserTool(): string {
   return [
     "Ask the human user 1-3 structured questions and wait for their answer; `multiSelect` allows picking several options and `timeoutSeconds` bounds the wait.",
     "For questions, ask only about decisions genuinely theirs that cannot be resolved from the request, code, or sensible defaults; never ask whether to proceed or confirm a plan.",
+    'Keep question text to 140 Unicode code points, including Markdown syntax; use Markdown for code blocks and links. Put background or longer instructions in an ordinary message first. For requiredAction, reason + two newlines + instructions share that limit; use url for its destination. Never turn a blocked-status notice into a question with an "I did that" option. If no supported human action can unblock the task, explain the blocker in chat instead.',
     describeRequiredHumanActionTool("ask_user"),
     "Ask exactly one question per call unless several answers must be submitted together; one single-select question uses native controls on supported messaging channels.",
     "Put every selectable choice in `options`, never only in the question text. Put the recommended option first and suffix its label with ` (Recommended)`.",

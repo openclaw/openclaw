@@ -14,6 +14,7 @@ import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts
 import { chatThreadDistanceFromBottom, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { defineQuestionFooterTests } from "./question-footer.test-support.ts";
+import { defineQuestionMarkdownTests } from "./question-markdown.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI Gateway question flow",
@@ -249,6 +250,8 @@ suite.define(() => {
     await context?.close().catch(() => {});
     context = undefined;
   });
+
+  defineQuestionMarkdownTests({ suite, openQuestionPage, questionRecord, expectQuestionAttention });
 
   it.each(["own", "child"] as const)(
     "leaves a pending %s question with the Gateway after a composer reply",

@@ -9,6 +9,36 @@ const withQuestion = (overrides: Partial<typeof question>) => ({
   questions: [{ ...question, ...overrides }],
 });
 
+it("caps authored questions at 140 Unicode code points without truncating Markdown", () => {
+  const text = `${"🦞".repeat(128)} [docs](https://example.test)`;
+  expect(() => normalizeAskUserParams(withQuestion({ question: text }))).toThrow();
+  expect(() => normalizeAskUserParams(withQuestion({ question: "a".repeat(141) }))).toThrow();
+  for (const questionText of [
+    "a".repeat(140),
+    "🦞".repeat(140),
+    "Use [docs](https://example.test)?\n```sh\npwd\n```",
+  ]) {
+    expect(
+      normalizeAskUserParams(withQuestion({ question: questionText })).questions[0]?.question,
+    ).toBe(questionText);
+  }
+});
+
+it("caps the combined manual-step text and keeps its link separate", () => {
+  const requiredAction = {
+    reason: "x".repeat(68),
+    instructions: "y".repeat(70),
+    url: "https://example.test/manual-step",
+  };
+  expect(normalizeAskUserParams({ requiredAction }).questions[0]).toMatchObject({
+    question: `${requiredAction.reason}\n\n${requiredAction.instructions}`,
+    url: requiredAction.url,
+  });
+  expect(() =>
+    normalizeAskUserParams({ requiredAction: { ...requiredAction, instructions: "y".repeat(71) } }),
+  ).toThrow();
+});
+
 it("normalizes headers, forces free text, and clamps timeout", () => {
   const normalized = normalizeAskUserParams({ ...validArgs, timeoutSeconds: 5 });
 
