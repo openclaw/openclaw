@@ -32,7 +32,7 @@ type GatewaySessionLifecycleEventParams = {
   sessionKey: string;
   agentId?: string;
   clientRunId?: string;
-  event: LifecycleEventLike;
+  event: LifecycleEventLike & { preserveSessionActivity?: true };
   assertCommitAllowed?: () => void;
   onFailureNoticeRecorded?: () => void;
   expectedWriter?: {
@@ -199,6 +199,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
       },
     },
     {
+      preserveActivity: params.event.preserveSessionActivity,
       skipMaintenance: true,
       takeCacheOwnership: true,
       requireWriteSuccess: true,

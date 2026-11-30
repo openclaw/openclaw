@@ -63,6 +63,8 @@ export type AgentRunContext = {
   projectSessionMessages?: boolean;
   /** Whether lifecycle events may update the shared session row. */
   projectSessionLifecycle?: boolean;
+  /** Publish the run lifecycle without counting it as new conversation activity. */
+  preserveSessionActivity?: true;
   /** Sticky diagnostic provenance only; never authorization for recovery work. */
   mainSessionRestartRecovery?: true;
   /** Active invocation state by job; admission permits one invocation per job. */

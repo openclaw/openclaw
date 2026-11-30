@@ -240,7 +240,7 @@ export function AppSidebarOnline(props: { host: AppSidebarRenderHost }) {
                         if (pinned()) {
                           host.sessionOrganizer.removeSidebarEntry(entry());
                         } else {
-                          host.sessionOrganizer.writeSidebarEntryAt(entry(), undefined, undefined);
+                          host.sessionOrganizer.writeSidebarEntryAt(entry());
                         }
                       } else if (item.id === "copy") {
                         void copyToClipboard(
