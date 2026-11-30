@@ -353,7 +353,7 @@ suite.define(() => {
           const persistedResume = await resumedContinuation(parent);
           expect(persistedResume).toBe(completedResume);
           await waiting.waitFor({ state: "hidden" });
-          expect(provider.parentRequests()).toBe(5);
+          expect(provider.parentRequests()).toBe(6);
           await provider.check();
           proof.completed = {
             parent: lifecycle(completed.parent),
