@@ -1,10 +1,12 @@
 import {
   pathForAgentPanel,
+  pathForInstalledSkill,
   pathForPluginCatalogEntry,
   pathForPluginSettings,
   pathForRoute,
   type RouteId,
 } from "../app-route-paths.ts";
+import { messageSearchDestination } from "../lib/sessions/message-search-destination.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 import { SESSION_ACTION_PREFIX } from "./command-palette-session-search.ts";
 import type { CommandPaletteState } from "./command-palette-state.ts";
@@ -15,7 +17,21 @@ import {
 
 type CommandPaletteProps = ReturnType<CommandPaletteState["readProps"]>;
 
-export function pageDestination(item: CommandPaletteItem, basePath: string) {
+export function pageDestination(
+  item: CommandPaletteItem,
+  props: Pick<CommandPaletteProps, "basePath" | "defaultAgentId" | "mainKey">,
+) {
+  const { basePath } = props;
+  if (item.messageHit) {
+    return {
+      routeId: "chat" as const,
+      ...messageSearchDestination(item.messageHit, {
+        basePath,
+        fallbackAgentId: props.defaultAgentId,
+        mainKey: props.mainKey,
+      }),
+    };
+  }
   if (!item.action.startsWith("nav:") || item.action === "nav:new-session") {
     return undefined;
   }
@@ -27,7 +43,9 @@ export function pageDestination(item: CommandPaletteItem, basePath: string) {
       ? pathForPluginCatalogEntry(item.catalogId, basePath)
       : item.pluginId && routeId === "plugin-settings"
         ? pathForPluginSettings(item.pluginId, basePath)
-        : undefined;
+        : item.skillKey
+          ? pathForInstalledSkill(item.skillKey, "discovery", basePath)
+          : undefined;
   const { search, hash } = item;
   return {
     routeId,
@@ -44,7 +62,7 @@ export function selectItem(item: CommandPaletteItem, props: CommandPaletteProps)
     props.onModeChange("compose");
     return;
   }
-  const page = pageDestination(item, props.basePath);
+  const page = pageDestination(item, props);
   if (page) {
     if (page.options) {
       props.onNavigate?.(page.routeId, page.options);

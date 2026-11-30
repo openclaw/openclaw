@@ -22,6 +22,7 @@ import {
   ModelProviderIcon,
   useProviderDisplayLabel,
 } from "../../lib/reactive/provider-presentation.tsx";
+import { createSettingsTargetId } from "../../lib/reactive/settings-target-arrival.ts";
 import type { JSX } from "../../types/solid-elements.js";
 import "../../styles/model-providers.css";
 import { MODEL_SETTINGS_TARGET_IDS } from "../config/route-data.ts";
@@ -128,7 +129,7 @@ function AddProvider(props: ModelProvidersViewProps) {
 
 function renderProviderNoticeRow(text: string, detail?: string) {
   return (
-    <div class="settings-row" role="alert">
+    <div data-settings-info class="settings-row" role="alert">
       <div class="settings-row__text">
         <span class="settings-row__desc provider-usage__error">{text}</span>
         <Show when={detail && detail !== text}>
@@ -150,7 +151,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
     }
     return ids;
   });
-  // Settled once per load: a reload keeps the catalog, and any search typed in it, in place.
+  // Keep the last known section order while provider data reloads.
   const first = createMemo<boolean | undefined>((previous) =>
     props.providerDetailsReady === false || props.loading ? previous : connected().size === 0,
   );
@@ -209,19 +210,47 @@ export function ModelProviders(props: ModelProvidersViewProps) {
       connected={connected()}
       first={first() === true}
       agentLabel={props.credentialAgentLabel}
-      disabled={configMutationDisabled(props) || props.loginBusy || props.addProviderOpen}
+      disabled={
+        configMutationDisabled(props) ||
+        props.loginBusy ||
+        props.addProviderOpen ||
+        props.firstRunUnresolved === true
+      }
       loading={props.loading}
-      initialQuery={first() ? props.providerQuery : undefined}
+      providerQuery={props.providerQuery}
       searchRef={props.catalogSearchRef}
       onConnect={props.onCatalogConnect}
       onDiscover={props.onDiscover}
       discoverDisabled={props.discoverDisabled}
     />
   );
+  const providerDetails = () => (
+    <>
+      <Show when={props.loading && first() === false}>
+        <SettingsLoadingSkeleton rows={2} />
+      </Show>
+      <Show
+        when={
+          !props.loading &&
+          (props.cards.length > 0 ||
+            props.error ||
+            props.providerUsageFailed ||
+            props.providerUsageStalled)
+        }
+      >
+        <div id={MODEL_SETTINGS_TARGET_IDS.providers}>
+          <ProviderAccess {...props} />
+        </div>
+      </Show>
+      {props.installedAgents}
+      <Show when={hasDefaults() && defaultsBelow()}>{defaults()}</Show>
+    </>
+  );
   return (
     <>
       <SettingsPage carapace>
         {props.accountRecovery}
+        {props.firstRunSetup}
         <Show when={signedInNoModels()}>
           <InlineAlert tone="warning" role="status" data-model-readiness="no-models">
             {t("modelProviders.readiness.signedInNoModels")}
@@ -236,24 +265,9 @@ export function ModelProviders(props: ModelProvidersViewProps) {
             </div>
           }
         >
-          <Show when={first()}>{catalog()}</Show>
-          <Show when={props.loading && first() === false}>
-            <SettingsLoadingSkeleton rows={2} />
-          </Show>
-          <Show
-            when={
-              !props.loading &&
-              (props.cards.length > 0 ||
-                props.error ||
-                props.providerUsageFailed ||
-                props.providerUsageStalled)
-            }
-          >
-            <ProviderAccess {...props} />
-          </Show>
-          {props.installedAgents}
-          <Show when={hasDefaults() && defaultsBelow()}>{defaults()}</Show>
-          <Show when={first() === false}>{catalog()}</Show>
+          <For each={first() ? [catalog, providerDetails] : [providerDetails, catalog]}>
+            {(renderSection) => renderSection()}
+          </For>
           {props.providerUsageStalled ? (
             <InlineAlert tone="warning" role="status">
               {t("usage.providerUsage.stalled")}
@@ -267,6 +281,7 @@ export function ModelProviders(props: ModelProvidersViewProps) {
 }
 
 function ProviderAccess(props: ModelProvidersViewProps) {
+  const targetId = createSettingsTargetId();
   // Local draft: typing filters here without a page update. Only a different
   // deep-linked provider from the route re-derives it; the memo drops equal
   // values from page revalidation.
@@ -358,7 +373,13 @@ function ProviderAccess(props: ModelProvidersViewProps) {
           <SettingsGroup carapace>
             <ul class="provider-list">
               <For each={connected()} keyed={(card) => card.id}>
-                {(card) => <ProviderRow {...props} card={card()} />}
+                {(card) => (
+                  <ProviderRow
+                    {...props}
+                    card={card()}
+                    revealOrder={targetId() === `modelProviders.profileOrder.${card().id}`}
+                  />
+                )}
               </For>
             </ul>
           </SettingsGroup>

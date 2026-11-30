@@ -1,6 +1,6 @@
 package ai.openclaw.app
 
-import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.ui.WorkspaceFilesScreen
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Context
@@ -20,18 +20,12 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -41,7 +35,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicReference
 
@@ -51,9 +44,9 @@ class WorkspaceFilesScreenTest {
   @get:Rule val compose = createComposeRule()
 
   private val app get() = RuntimeEnvironment.getApplication() as NodeApp
-  private val server = MockWebServer()
+  private lateinit var server: GatewayWireTestServer
   private val requests = CopyOnWriteArrayList<JsonObject>()
-  private val finalPage = AtomicReference<Pair<WebSocket, String>>()
+  private val finalPage = AtomicReference<GatewayWireRequest>()
   private val models = ViewModelStore()
   private lateinit var runtime: NodeRuntime
   private var showScreen by mutableStateOf(true)
@@ -64,9 +57,8 @@ class WorkspaceFilesScreenTest {
   fun setUp() {
     animationScale = Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
     Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
-    repeat(2) { server.enqueue(MockResponse().withWebSocketUpgrade(listener())) }
-    server.start(InetAddress.getByName("127.0.0.1"), 0)
-    val endpoint = GatewayEndpoint.manual("127.0.0.1", server.port)
+    server = GatewayWireTestServer(prepareResponse = ::response)
+    val endpoint = server.endpoint
     val prefs = SecurePrefs(app, app.getSharedPreferences("workspace-files-screen-test", Context.MODE_PRIVATE))
     prefs.setManualTls(false)
     prefs.saveGatewayCredentials(endpoint.stableId, token = "synthetic-files-proof")
@@ -104,8 +96,11 @@ class WorkspaceFilesScreenTest {
       }
     } finally {
       bindNodeRuntimeTestFixture(app, null)
-      server.shutdown()
-      Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, animationScale)
+      try {
+        if (::server.isInitialized) runBlocking { server.close() }
+      } finally {
+        Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, animationScale)
+      }
     }
   }
 
@@ -125,8 +120,7 @@ class WorkspaceFilesScreenTest {
     compose.onNode(hasScrollAction()).performScrollToIndex(0)
     compose.onNodeWithText("Files unavailable").assertIsDisplayed()
     compose.onNodeWithText("file-000.txt").assertIsDisplayed()
-    val (socket, id) = checkNotNull(finalPage.getAndSet(null))
-    socket.send(response(id, listing(offset = 250, count = 1)))
+    checkNotNull(finalPage.getAndSet(null)).reply(listing(offset = 250, count = 1))
     awaitReady()
     compose.onNode(hasScrollAction()).performScrollToNode(hasText("file-250.txt"))
     compose.onNodeWithText("file-250.txt").assertIsDisplayed()
@@ -161,69 +155,45 @@ class WorkspaceFilesScreenTest {
     compose.onNodeWithText("Load more").assertIsDisplayed()
   }
 
-  private fun listener() =
-    object : WebSocketListener() {
-      override fun onOpen(
-        webSocket: WebSocket,
-        response: Response,
-      ) {
-        webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"files-proof","ts":1700000000123}}""")
-      }
+  private fun response(request: GatewayWireRequest): suspend () -> Unit {
+    val payload =
+      when (request.method) {
+        "connect" -> {
+          val role =
+            request.params
+              .getValue("role")
+              .jsonPrimitive.content
+          """{"type":"hello-ok","protocol":3,"server":{"host":"files-proof","version":"proof"},"features":{"methods":["agents.list","agents.workspace.list"],"events":[]},"auth":{"role":"$role","scopes":["operator.read"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}"""
+        }
 
-      override fun onMessage(
-        webSocket: WebSocket,
-        text: String,
-      ) {
-        val frame = Json.parseToJsonElement(text).jsonObject
-        if (frame["type"]?.jsonPrimitive?.content != "req") return
-        val id = checkNotNull(frame["id"]).toString()
-        val method = frame["method"]?.jsonPrimitive?.content
-        val payload =
-          when (method) {
-            "connect" -> {
-              val role =
-                frame["params"]!!
-                  .jsonObject
-                  .getValue("role")
-                  .jsonPrimitive.content
-              """{"type":"hello-ok","protocol":3,"server":{"host":"files-proof","version":"proof"},"features":{"methods":["agents.list","agents.workspace.list"],"events":[]},"auth":{"role":"$role","scopes":["operator.read"]},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}"""
+        "agents.list" -> {
+          """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
+        }
+
+        "agents.workspace.list" -> {
+          requests += request.params
+          when (requests.size) {
+            1 -> {
+              listing(offset = 0, count = 250)
             }
 
-            "agents.list" -> {
-              """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
-            }
-
-            "agents.workspace.list" -> {
-              requests += frame["params"]!!.jsonObject
-              when (requests.size) {
-                1 -> {
-                  listing(offset = 0, count = 250)
-                }
-
-                2, 3 -> {
-                  webSocket.send("""{"type":"res","id":$id,"ok":false,"error":{"code":"UNAVAILABLE","message":"synthetic page failure"}}""")
-                  return
-                }
-
-                else -> {
-                  finalPage.set(webSocket to id)
-                  return
-                }
-              }
+            2, 3 -> {
+              return { request.reject(ErrorShape("UNAVAILABLE", "synthetic page failure")) }
             }
 
             else -> {
-              "{}"
+              finalPage.set(request)
+              return {}
             }
           }
-        webSocket.send(response(id, payload))
-      }
-    }
+        }
 
-  private fun response(
-    id: String,
-    payload: String,
-  ) = """{"type":"res","id":$id,"ok":true,"payload":$payload}"""
+        else -> {
+          "{}"
+        }
+      }
+    return { request.reply(payload) }
+  }
 
   private fun listing(
     offset: Int,

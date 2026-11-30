@@ -10,6 +10,7 @@ import {
 import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
 import { isSubagentRunVisibleToSession } from "./subagent-control-scope.js";
 import { isSubagentDeliveryWithheld } from "./subagent-delivery-state.js";
+import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import { buildSubagentList, captureSubagentListReadContext } from "./subagent-list.js";
 import { withSubagentSessionListRead } from "./subagent-registry-read-index.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
@@ -28,6 +29,16 @@ function quotePromptData(value: string): string {
 const RECENT_PROMPT_MAX_ENTRIES = 8;
 const PENDING_RESULT_MAX_ENTRIES = 8;
 const PENDING_RESULT_MAX_CHARS = 2_000;
+
+/** Possible first lines of this snapshot; the runtime-facts change filter identifies it by them. */
+export const SUBAGENT_SNAPSHOT_HEADINGS = [
+  "## Active Subagents",
+  "## Recently Completed Subagents",
+  "## Child results awaiting delivery",
+  "## Recent Subagents",
+] as const;
+const [ACTIVE_HEADING, RECENT_HEADING, PENDING_HEADING, MIXED_RECENT_HEADING] =
+  SUBAGENT_SNAPSHOT_HEADINGS;
 
 function hasOutstandingCompletion(entry: SubagentRunRecord): boolean {
   if (
@@ -56,7 +67,7 @@ function formatPendingResult(entry: SubagentRunRecord): string {
     "-",
     `run_json=${quotePromptData(entry.runId)};`,
     `session_json=${quotePromptData(entry.childSessionKey)};`,
-    `outcome=${entry.execution.outcome?.status ?? "unknown"};`,
+    `outcome=${subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome)};`,
     `delivery=${entry.delivery?.status ?? "pending"};`,
     `requester_continuation=${entry.requesterSettleWake ? "pending" : "none"};`,
     `task_json=${quotePromptData(truncateUtf16Safe(entry.task, 96))};`,
@@ -181,7 +192,7 @@ export async function buildActiveSubagentRuntimeContext(params: {
       const sections: string[][] = [];
       if (list && list.active.length > 0) {
         sections.push([
-          "## Active Subagents",
+          ACTIVE_HEADING,
           ...list.active
             .toSorted((a, b) => (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0))
             .slice(0, 16)
@@ -190,15 +201,16 @@ export async function buildActiveSubagentRuntimeContext(params: {
         ]);
       }
       if (recentForPrompt.length > 0) {
+        const unconfirmed = recentForPrompt.some((entry) => entry.execution.state === "unknown");
         sections.push([
-          "## Recently Completed Subagents",
-          `Children that ended in the last ${recentMinutes}m, newest first:`,
+          unconfirmed ? MIXED_RECENT_HEADING : RECENT_HEADING,
+          `Last ${recentMinutes}m, newest first:`,
           ...recentForPrompt.map(formatEntry),
         ]);
       }
       if (pending.length > 0) {
         sections.push([
-          "## Child results awaiting delivery",
+          PENDING_HEADING,
           ...pending.slice(0, PENDING_RESULT_MAX_ENTRIES).map(formatPendingResult),
           ...(pending.length > PENDING_RESULT_MAX_ENTRIES
             ? [`- additional_results=${pending.length - PENDING_RESULT_MAX_ENTRIES}`]

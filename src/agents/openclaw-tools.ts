@@ -21,7 +21,7 @@ import {
 } from "./agent-scope.js";
 import { ensureAuthProfileStoreWithoutExternalProfiles } from "./auth-profiles/store-runtime.js";
 import { readGitHubPublicationConfiguration } from "./github-tool-identity-config.js";
-import { KNOWLEDGE_CONVERSATION_SCRIBE } from "./knowledge-conversation-scribe.js";
+import { isKnowledgeConversationScribe } from "./knowledge-conversation-scribe.js";
 import {
   resolveOpenClawPluginToolsForOptions,
   resolveOpenClawPluginToolsForOptionsAsync,
@@ -258,6 +258,7 @@ function* createOpenClawToolsSteps(
   const inlineWidgetClientAvailable =
     (widgetClientCaps ?? options?.clientCaps)?.includes("inline-widgets") === true;
   const sessionKey = normalizeOptionalString(options?.runSessionKey ?? options?.agentSessionKey);
+  const projectRouting = { config: availabilityConfig ?? {}, agentId: sessionAgentId };
   const gatewayCallerAccountId = options?.gatewayCallerAccountId ?? options?.agentAccountId;
   const deliveryContext = {
     channel: options?.agentChannel,
@@ -440,11 +441,12 @@ function* createOpenClawToolsSteps(
     options?.clientCaps?.includes("inline-widgets") !== true;
   // The UI uses this start request ID for both setup and run-once turns. A
   // caller-chosen ID can only narrow tools here; the owner is the admitted agent.
-  const sessionReadAgentOnly =
-    scheduledTargets?.sessionReadAgentOnly === true ||
-    (Boolean(requesterSessionKey) &&
-      options?.runId?.startsWith(`${KNOWLEDGE_CONVERSATION_SCRIBE}:${requesterSessionKey}:`) ===
-        true);
+  const sessionReadAgentOnly = isKnowledgeConversationScribe(
+    options?.runId,
+    requesterSessionKey,
+    scheduledTargets?.sessionReadAgentOnly === true,
+  );
+  const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
   const sessionLookupToolOptions = {
     agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
     sandboxed: options?.sandboxed,
@@ -476,6 +478,7 @@ function* createOpenClawToolsSteps(
       (options?.runSessionKey ?? options?.agentSessionKey) ? options?.sessionId : undefined,
     agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
     requesterTurnRunId: options?.runId,
+    telegramPostingRestrictions: scheduledTargets?.telegramPostingRestrictions,
     // A scheduled owner run carries no sender bit; its children record the owner
     // bit the occurrence was admitted with, as the run's own memory audience does.
     senderIsOwner: scheduledTargets?.spawnSenderIsOwner ?? options?.senderIsOwner,
@@ -595,7 +598,7 @@ function* createOpenClawToolsSteps(
         })
       : null,
     !embedded && sessionKey && options?.sessionProjectMoveEligible
-      ? createSessionProjectTool(options)
+      ? createSessionProjectTool(options, { ...projectRouting, sessionKey })
       : null,
     transcriptsTool,
     imageGenerateTool,
@@ -646,11 +649,20 @@ function* createOpenClawToolsSteps(
       requesterAgentIdOverride: sessionAgentId,
       requesterProfileId: options?.gatewayUiCommandTarget?.profileId,
       sessionReadAgentOnly,
+      excludeSessionKey: sessionReadAgentOnly ? requesterSessionKey : undefined,
       gatewayBacked: !embedded,
       requireSessionReadOwner: embedded,
     }),
     createSessionsHistoryTool({
       ...sessionLookupToolOptions,
+      ...(sessionReadAgentOnly && typeof historyAfter === "function"
+        ? {
+            historyAfter: (key: string) => {
+              const stamp: unknown = historyAfter(key);
+              return typeof stamp === "number" ? stamp : undefined;
+            },
+          }
+        : {}),
       requesterAgentIdOverride: sessionAgentId,
       sessionReadScopeKey: options?.sessionReadScopeKey,
       sessionReadAgentOnly,

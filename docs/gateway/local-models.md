@@ -353,6 +353,47 @@ Setup's connection check sends a short prompt without tools, so it can pass on a
 
 5. **Inspect the failing request and server logs.** Check the chat template, context window, memory pressure, and server errors. A successful text-only check does not prove that the model can reliably complete a multi-step agent task.
 
+### Verify a two-step tool task
+
+Before making a local model the default, run a task where the second tool call
+needs an opaque value from the first. For a read-only smoke test, put these two
+files in a disposable workspace:
+
+- `catalog.json`: `{"amber":"rec-41.json"}`
+- `rec-41.json`: `{"value":"VX-5904"}`
+
+Use a disposable config with your local provider, enough context for the agent
+prompt, and the following tool policy:
+
+```json5
+{
+  tools: { allow: ["read"], deny: ["skills_read"], toolSearch: false },
+}
+```
+
+Replace `local-provider/local-model` with your model and do not pass a fallback:
+
+```bash
+openclaw agent exec --config ./local-test.json --cwd ./fixture \
+  --model "local-provider/local-model" --code-mode direct --json \
+  "Read catalog.json to find amber's record file. Read that file and return only its exact value."
+```
+
+Check that the run reads the catalog, reads the file it points to, and returns
+`VX-5904`. A successful exit or a successful first tool call does not count. If
+the agent stops after the first call, check the next request received by the
+local server for the tool result. If it is present, inspect the server's rendered
+chat template and whether the next reply contains a second tool call. Use
+[raw assistant stream logging](/help/debugging#raw-stream-logging) to inspect
+what OpenClaw received, not to infer what it sent. Capture only synthetic runs;
+keep raw payloads private.
+
+For comparisons, start fresh runs and keep the model build, quantization,
+server template, context limit, and sampling settings fixed. Change one setting
+at a time and check a second record the model has not seen. Do not enable a
+compatibility flag globally just because the server accepts it: the template
+may ignore it.
+
 ## Output budgets and repetition stops
 
 OpenClaw sends the resolved model output limit to local model servers. Native
@@ -366,12 +407,8 @@ windows), because a context window is not an output limit. Set
 `params: { num_predict: -1 }` to restore Ollama's unlimited default; an
 explicit request output cap still wins.
 
-Embedded agent runs also watch long text and reasoning from models with a known
-total parameter count in the **32B class or smaller** (less than 34 billion, to
-allow for rounded model names). Discovery/catalog metadata takes precedence over
-a size inferred from the model name. Active-parameter-only MoE names do not establish
-the total size. The detector stays off for larger models and models whose size is
-unknown. There is no separate setting.
+Embedded agent runs also watch long text and reasoning from every model. There is
+no separate setting.
 
 The first check starts around 16,000 characters, with increasing intervals and a
 bounded recent tail. A single repeated line, repeated windows, or a repeated period
@@ -385,8 +422,8 @@ When it triggers, OpenClaw stops the model request and reports a repetition
 failure. The affected unfinished block is replaced with
 `[Repetitive output stopped]` in session history, so later turns do not imitate
 the discarded text. Earlier unaffected blocks and completed tool work remain.
-Side effects are not retried automatically. Choose a stronger model or request a
-smaller output, then start a new turn.
+Side effects are not retried automatically. Shorten or rephrase the request, then
+start a new turn.
 
 ## Troubleshooting
 
@@ -414,7 +451,7 @@ Setup no longer writes this flag. For older installations, `openclaw doctor --fi
 
 If you already tune Tool Search globally, OpenClaw leaves that config alone. Set `tools.toolSearch: false` to opt out of the lean-mode Tool Search default.
 
-Lean Tool Search directories list tool names and owners without descriptions. Full descriptions and schemas remain available through Tool Search. Removing optional tools therefore cannot expand the remaining directory descriptions. Lean mode keeps the ordinary system instructions, skills, and workspace context.
+Lean mode keeps the ordinary system instructions, skills, and workspace context.
 
 In structured `tools` mode, lean runs keep `exec` directly visible beside the Tool Search controls so coding-tuned local models can still choose their familiar shell path. This changes schema visibility only: normal tool policy, sandboxing, and exec approvals still apply. Explicit `code` and `directory` modes keep their normal compaction behavior.
 
