@@ -5,11 +5,9 @@ import { buildPreparedCliRunContext } from "../agents/cli-runner.test-helpers.js
 import { ensureCliLiveSessionMemory } from "../agents/cli-runner/cli-live-session-registry.js";
 import {
   captureCgroupV2WorkingSetReader,
-  isMemoryPressureHigh,
   readCgroupV2MemoryLimits,
   readEffectiveMemoryLimit,
   readHostFreeMemoryBytes,
-  readProcessAvailableMemoryBytes,
 } from "./host-memory.js";
 import { resolveUpdateHashWorkerCount } from "./worker-pool-sizing.js";
 
@@ -75,7 +73,19 @@ function setMachMemory(params: { free: number; inactive: number; purgeable: numb
 
 const bunVersion = Object.getOwnPropertyDescriptor(process.versions, "bun");
 
-beforeEach(() => {
+let isMemoryPressureHigh: typeof import("./host-memory.js").isMemoryPressureHigh;
+let readProcessMemory: typeof import("./host-memory.js").readProcessMemory;
+
+// A fresh module forgets the cgroup view it mapped for an earlier membership.
+async function loadMemoryPressureCheck() {
+  vi.resetModules();
+  const hostMemory = await import("./host-memory.js");
+  readProcessMemory = hostMemory.readProcessMemory;
+  return hostMemory.isMemoryPressureHigh;
+}
+
+beforeEach(async () => {
+  isMemoryPressureHigh = await loadMemoryPressureCheck();
   // Bun on macOS: availableMemory() equals freemem() and constrainedMemory() is physical RAM.
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   Object.defineProperty(process.versions, "bun", { configurable: true, value: "1.4.4" });
@@ -97,7 +107,7 @@ it("reads reclaimable memory from Mach VM statistics under Bun on macOS", () => 
   setMachMemory({ free: 512 * MiB, inactive: 16 * GiB, purgeable: 2 * GiB });
   const reclaimable = 512 * MiB + 18 * GiB;
 
-  expect(readProcessAvailableMemoryBytes()).toBe(reclaimable);
+  expect(readProcessMemory().availableBytes).toBe(reclaimable);
   expect(readHostFreeMemoryBytes()).toBe(reclaimable);
   expect(isMemoryPressureHigh()).toBe(false);
   expect(resolveUpdateHashWorkerCount()).toBe(Math.min(4, os.availableParallelism() - 1));
@@ -226,7 +236,7 @@ it.each([0, 1000])("tracks sibling pressure with native leaf limit %i", (leafLim
   expect(isMemoryPressureHigh()).toBe(false);
 });
 
-it("maps only the service's visible cgroup controllers in a delegated mount", () => {
+it("maps only the service's visible cgroup controllers in a delegated mount", async () => {
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
   delete (process.versions as { bun?: string }).bun;
   vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
@@ -273,19 +283,23 @@ it("maps only the service's visible cgroup controllers in a delegated mount", ()
       view,
     ].join("\n"),
   );
+  isMemoryPressureHigh = await loadMemoryPressureCheck();
   expect(isMemoryPressureHigh()).toBe(true);
   files.set(
     "/proc/self/mountinfo",
     `${view}\n31 30 0:27 /other ${mount}/sibling rw - cgroup2 cgroup rw`,
   );
+  isMemoryPressureHigh = await loadMemoryPressureCheck();
   expect(isMemoryPressureHigh()).toBe(true);
   files.set("/proc/self/mountinfo", `${view}\n31 30 0:27 /other ${parent} rw - cgroup2 cgroup rw`);
+  isMemoryPressureHigh = await loadMemoryPressureCheck();
   expect(isMemoryPressureHigh()).toBe(false);
   files.delete("/proc/self/mountinfo");
+  isMemoryPressureHigh = await loadMemoryPressureCheck();
   expect(isMemoryPressureHigh()).toBe(false);
 });
 
-it("observes parent pressure when its service leaf is overmounted", () => {
+it("observes parent pressure when its service leaf is overmounted", async () => {
   vi.spyOn(process, "platform", "get").mockReturnValue("linux");
   delete (process.versions as { bun?: string }).bun;
   vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
@@ -310,6 +324,7 @@ it("observes parent pressure when its service leaf is overmounted", () => {
       ].join("\n"),
     );
     read.mockClear();
+    isMemoryPressureHigh = await loadMemoryPressureCheck();
     expect(isMemoryPressureHigh()).toBe(true);
     expect(read).not.toHaveBeenCalledWith(covered, "utf8");
   }
@@ -383,3 +398,158 @@ it("keeps a delegated leaf and its controller files in the same cgroup view", ()
   files.set("/proc/self/cgroup", "0::/pod-other");
   expect(readCgroupV2MemoryLimits(controllers)).toEqual({});
 });
+
+it("reads fresh delegated charge without rediscovering an unchanged mount", () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  delete (process.versions as { bun?: string }).bun;
+  vi.spyOn(os, "freemem").mockReturnValue(8 * GiB);
+  vi.spyOn(os, "totalmem").mockReturnValue(16 * GiB);
+  const leaf = "/sys/fs/cgroup/service";
+  const files = new Map([
+    ["/proc/self/cgroup", "0::/pod/service"],
+    ["/proc/self/mountinfo", "30 1 0:27 /pod /sys/fs/cgroup rw - cgroup2 cgroup rw"],
+    [`${leaf}/memory.max`, "1000"],
+    [`${leaf}/memory.high`, "max"],
+    [`${leaf}/memory.current`, "799"],
+  ]);
+  const reads = mockCgroupFiles(files);
+  expect(isMemoryPressureHigh()).toBe(false);
+  files.set(`${leaf}/memory.current`, "800");
+  expect(isMemoryPressureHigh()).toBe(true);
+  expect(reads.mock.calls.filter(([file]) => file === "/proc/self/mountinfo")).toHaveLength(1);
+});
+
+it("follows the delegated leaf's charge across moves without consulting a second controller", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  delete (process.versions as { bun?: string }).bun;
+  const nativeLimit = vi.spyOn(process, "constrainedMemory").mockReturnValue(1000);
+  const nativeAvailable = vi.spyOn(process, "availableMemory").mockReturnValue(10);
+  vi.spyOn(os, "freemem").mockReturnValue(8 * GiB);
+  vi.spyOn(os, "totalmem").mockReturnValue(16 * GiB);
+  const mount = "/sys/fs/cgroup";
+  const mountinfo = `30 1 0:27 /pod ${mount} rw - cgroup2 cgroup rw`;
+  const files = new Map([
+    ["/proc/self/cgroup", "0::/pod/service"],
+    ["/proc/self/mountinfo", mountinfo],
+    [
+      "/proc/self/limits",
+      "Max address space   900 unlimited bytes\nMax data size   850 unlimited bytes",
+    ],
+    [`${mount}/service/memory.max`, "1000"],
+    [`${mount}/service/memory.high`, "max"],
+    [`${mount}/service/memory.current`, "10"],
+    [`${mount}/other/memory.max`, "1100"],
+    [`${mount}/other/memory.high`, "1000"],
+    [`${mount}/other/memory.current`, "950"],
+    [`${mount}/other/memory.stat`, "inactive_file 45"],
+  ]);
+  const reads = mockCgroupFiles(files);
+  expect(readProcessMemory().availableBytes).toBe(990);
+  expect(isMemoryPressureHigh()).toBe(false);
+  files.set("/proc/self/cgroup", "0::/pod/other");
+  nativeAvailable.mockReturnValue(990);
+  expect(readProcessMemory().availableBytes).toBe(95);
+  expect(isMemoryPressureHigh()).toBe(true);
+  files.set(
+    "/proc/self/mountinfo",
+    `${mountinfo}\n31 30 0:28 / ${mount}/other/memory.current ro - tmpfs tmpfs rw`,
+  );
+  isMemoryPressureHigh = await loadMemoryPressureCheck();
+  expect(readProcessMemory().availableBytes).toBeUndefined();
+  expect(isMemoryPressureHigh()).toBe(false);
+  files.set("/proc/self/cgroup", "0::/");
+  expect(readProcessMemory().availableBytes).toBeUndefined();
+  expect(nativeLimit).not.toHaveBeenCalled();
+  expect(nativeAvailable).not.toHaveBeenCalled();
+  expect(reads.mock.calls.some(([file]) => String(file).startsWith(`${mount}/pod/`))).toBe(false);
+});
+
+it("keeps libuv's host reading when an ordinary leaf has no memory controller files", () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  delete (process.versions as { bun?: string }).bun;
+  vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+  vi.spyOn(process, "availableMemory").mockReturnValue(3 * GiB);
+  mockCgroupFiles(
+    new Map([
+      ["/proc/self/cgroup", "0::/"],
+      ["/proc/self/mountinfo", "30 1 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup rw"],
+    ]),
+  );
+  expect(readProcessMemory()).toEqual({ limitBytes: 0, availableBytes: 3 * GiB });
+});
+
+it.each(["/", "/pod"])(
+  "counts the leaf's inactive file cache as available under cgroup mount root %s",
+  (root) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    delete (process.versions as { bun?: string }).bun;
+    vi.spyOn(os, "freemem").mockReturnValue(8 * GiB);
+    vi.spyOn(os, "totalmem").mockReturnValue(16 * GiB);
+    // libuv's raw reading of the same leaf: the limit minus a charge that includes page cache.
+    vi.spyOn(process, "constrainedMemory").mockReturnValue(GiB);
+    vi.spyOn(process, "availableMemory").mockReturnValue(4 * MiB);
+    const leaf = "/sys/fs/cgroup/service";
+    const stat = `${leaf}/memory.stat`;
+    const files = new Map([
+      ["/proc/self/cgroup", root === "/" ? "0::/service" : "0::/pod/service"],
+      ["/proc/self/mountinfo", `30 1 0:27 ${root} /sys/fs/cgroup rw - cgroup2 cgroup rw`],
+      [`${leaf}/memory.max`, String(GiB)],
+      [`${leaf}/memory.high`, "max"],
+      [`${leaf}/memory.current`, String(GiB - 4 * MiB)],
+      [stat, `anon ${20 * MiB}\nfile ${1000 * MiB}\ninactive_file ${980 * MiB}\n`],
+    ]);
+    mockCgroupFiles(files);
+    expect(readProcessMemory()).toEqual({ limitBytes: GiB, availableBytes: 984 * MiB });
+    expect(isMemoryPressureHigh()).toBe(false);
+
+    // Anonymous memory holds the same charge.
+    files.set(stat, `anon ${1000 * MiB}\nfile ${20 * MiB}\ninactive_file ${10 * MiB}\n`);
+    expect(readProcessMemory().availableBytes).toBe(14 * MiB);
+    expect(isMemoryPressureHigh()).toBe(true);
+
+    // Above memory.high the working set still exceeds the limit; no cache credit is added to 0.
+    files.set(`${leaf}/memory.high`, String(512 * MiB));
+    files.set(`${leaf}/memory.current`, String(768 * MiB));
+    files.set(stat, `anon ${640 * MiB}\nfile ${128 * MiB}\ninactive_file ${128 * MiB}\n`);
+    expect(readProcessMemory()).toEqual({ limitBytes: 512 * MiB, availableBytes: 0 });
+    expect(isMemoryPressureHigh()).toBe(true);
+  },
+);
+
+it.each([
+  ["1.52.0", 1000, true],
+  ["1.52.1", 500, false],
+  ["1.53.0", 500, false],
+] as const)(
+  "preserves libuv %s soft memory limits on the translated leaf",
+  (uv, limit, pressured) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    delete (process.versions as { bun?: string }).bun;
+    vi.spyOn(os, "freemem").mockReturnValue(8 * GiB);
+    vi.spyOn(os, "totalmem").mockReturnValue(16 * GiB);
+    const original = Object.getOwnPropertyDescriptor(process.versions, "uv")!;
+    Object.defineProperty(process.versions, "uv", { configurable: true, value: uv });
+    try {
+      const leaf = "/sys/fs/cgroup/service";
+      const files = new Map([
+        ["/proc/self/cgroup", "0::/pod/service"],
+        ["/proc/self/mountinfo", "30 1 0:27 /pod /sys/fs/cgroup rw - cgroup2 cgroup rw"],
+        [
+          "/proc/self/limits",
+          "Max address space   600 unlimited bytes\nMax data size   500 unlimited bytes",
+        ],
+        [`${leaf}/memory.high`, "1000"],
+        [`${leaf}/memory.max`, "2000"],
+        [`${leaf}/memory.current`, "820"],
+      ]);
+      mockCgroupFiles(files);
+      expect(readProcessMemory()).toEqual({
+        limitBytes: limit,
+        availableBytes: 180,
+      });
+      expect(isMemoryPressureHigh()).toBe(pressured);
+    } finally {
+      Object.defineProperty(process.versions, "uv", original);
+    }
+  },
+);

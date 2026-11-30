@@ -16,6 +16,7 @@ import {
   readSubagentCancellation,
   resolveSessionLaunchPresentation,
 } from "../chat-spawned-subagent.ts";
+import { catalogToolOperation } from "./chat-tool-operation-copy.ts";
 
 registerChatToolLabelsEnglish();
 
@@ -146,7 +147,6 @@ export function resolveToolOperationLabel(
           : "stopSubagent";
     return [t("chat.toolCards." + action), addressed?.name].filter(Boolean).join(" ");
   }
-  const display = resolveToolDisplayIdentity(call.name);
   const name = call.name.trim().toLowerCase();
   if (name === "get_goal") {
     return t(`chat.toolCards.${byOutcome(outcome, "checkingGoal", "checkedGoal", "checkGoal")}`);
@@ -166,10 +166,10 @@ export function resolveToolOperationLabel(
       action = result.status === "timeout" ? "replyTimedOut" : "unconfirmed";
     } else if (outcome === "succeeded") {
       action = "unconfirmed";
-      if (result.status === "ok" || result.status === "no_reply") {
+      if (result.status === "ok" || result.status === "no_reply" || result.status === "accepted") {
         action = "sent";
-      } else if (result.status === "accepted" || result.status === "queued") {
-        action = result.status;
+      } else if (result.status === "queued") {
+        action = "queued";
       } else if (
         result.status === "started" &&
         asNullableRecord(result.retained)?.acceptance === "not_accepted"
@@ -233,9 +233,18 @@ export function resolveToolOperationLabel(
       : name === "sessions_search"
         ? byOutcome(outcome, "searchingChats", "searchedChats", "chatSearch")
         : undefined;
+  const context = name === "sessions_history" || addressed ? addressed?.name : detail;
+  const action = !sessionLabel ? catalogToolOperation(card, outcome, addressed) : undefined;
+  if (action) {
+    return context && !action.hasTarget
+      ? t("chat.toolCards.namedOperation", { action: action.label, name: context })
+      : action.label;
+  }
   return [
-    sessionLabel ? t(`chat.toolCards.${sessionLabel}`) : display.label,
-    name === "sessions_history" ? addressed?.name : addressed ? addressed.name : detail,
+    sessionLabel
+      ? t(`chat.toolCards.${sessionLabel}`)
+      : resolveToolDisplayIdentity(call.name).label,
+    context,
   ]
     .filter(Boolean)
     .join(" ");

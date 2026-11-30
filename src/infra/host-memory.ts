@@ -56,7 +56,7 @@ function readMachAvailableMemoryBytes(): number {
 }
 
 /** process.availableMemory(), with Node's reclaimable-memory semantics on macOS under Bun. */
-export function readProcessAvailableMemoryBytes(): number {
+function readProcessAvailableMemoryBytes(): number {
   return process.platform === "darwin" && process.versions.bun
     ? readMachAvailableMemoryBytes()
     : process.availableMemory();
@@ -75,23 +75,60 @@ export function readHostFreeMemoryBytes(): number {
   return available > 0 ? available : os.freemem();
 }
 
+let processCgroup: { membership: string; view: ReturnType<typeof readCgroupV2View> } | undefined;
+
+/** Node on Linux: the visible cgroup-v2 view, remapped when cgroup.procs moves this process. */
+function readProcessCgroupV2View() {
+  if (process.platform !== "linux" || process.versions.bun) {
+    return undefined;
+  }
+  const membership = readCgroupV2Membership();
+  if (membership && processCgroup?.membership !== membership) {
+    processCgroup = { membership, view: readCgroupV2View(membership) };
+  }
+  return membership ? processCgroup?.view : undefined;
+}
+
+export type ProcessMemory = { limitBytes: number; availableBytes: number | undefined };
+
+function readProcessMemoryIn(view: ReturnType<typeof readCgroupV2View>): ProcessMemory {
+  // libuv reads the leaf too (a delegated mount's unmapped path), but counts file cache as used.
+  const leaf = view?.verified ? readLeafCgroupMemory(view) : undefined;
+  // An ordinary leaf without memory files, such as the root cgroup, keeps libuv's host reading.
+  if (leaf && (view?.delegated || leaf.availableBytes !== undefined)) {
+    return leaf;
+  }
+  return {
+    limitBytes: process.constrainedMemory(),
+    availableBytes: readProcessAvailableMemoryBytes(),
+  };
+}
+
+/**
+ * The process memory limit and the headroom left in it. A cgroup-v2 leaf counts its working
+ * set, so inactive file cache the kernel reclaims on demand is available, not used.
+ */
+export function readProcessMemory(): ProcessMemory {
+  return readProcessMemoryIn(readProcessCgroupV2View());
+}
+
 /** Defer optional background work before consuming the last 20% of process or host capacity. */
 export function isMemoryPressureHigh(): boolean {
-  const limit = process.constrainedMemory();
+  const view = readProcessCgroupV2View();
+  const { limitBytes, availableBytes } = readProcessMemoryIn(view);
   if (
-    Number.isSafeInteger(limit) &&
-    limit > 0 &&
-    readProcessAvailableMemoryBytes() <= limit * 0.2
+    Number.isSafeInteger(limitBytes) &&
+    limitBytes > 0 &&
+    availableBytes !== undefined &&
+    availableBytes <= limitBytes * 0.2
   ) {
     return true;
   }
-  // Node/Linux reports reclaimable host memory even without a process limit.
-  // Other runtimes retain their process-limit policy; unknown host readings do not defer work.
   if (process.platform !== "linux" || process.versions.bun) {
     return false;
   }
   const free = readHostFreeMemoryBytes();
-  return (free > 0 && free <= os.totalmem() * 0.2) || isCgroupV2AncestorPressured();
+  return (free > 0 && free <= os.totalmem() * 0.2) || isCgroupV2AncestorPressured(view);
 }
 
 const CGROUP_V2_MOUNT = "/sys/fs/cgroup";
@@ -115,9 +152,10 @@ function directoriesToMount(start: string): string[] {
 }
 
 /** Map namespace-relative membership through the visible cgroup2 mount before reading any limits. */
-function readCgroupV2View() {
-  const membership = process.platform === "linux" ? readCgroupV2Membership() : undefined;
-  if (!membership || membership.split("/").includes("..")) {
+function readCgroupV2View(
+  membership = process.platform === "linux" ? readCgroupV2Membership() : undefined,
+) {
+  if (!membership) {
     return undefined;
   }
   const overmounts = new Set<string>();
@@ -127,8 +165,17 @@ function readCgroupV2View() {
   } catch {
     // Restricted procfs still permits the historical hard-limit read. Optional
     // work needs a verified ancestor charge before it can use this view.
+    if (membership.split("/").includes("..")) {
+      return undefined;
+    }
     const leaf = path.resolve(CGROUP_V2_MOUNT, `.${membership}`);
-    return { leaf, directories: directoriesToMount(leaf), overmounts, verified: false };
+    return {
+      leaf,
+      directories: directoriesToMount(leaf),
+      overmounts,
+      verified: false,
+      delegated: false,
+    };
   }
   const views = [
     ...mountinfo.matchAll(
@@ -154,8 +201,10 @@ function readCgroupV2View() {
     return undefined;
   }
   const relative = path.relative(controller.root, membership);
-  if (relative.split("/")[0] === "..") {
-    return undefined;
+  const delegated = controller.root !== "/";
+  if (membership.split("/").includes("..") || relative.split("/")[0] === "..") {
+    // A delegated mount is identifiable even when this membership lies outside it.
+    return { leaf: undefined, directories: [], overmounts, verified: true, delegated };
   }
   const leaf = path.join(CGROUP_V2_MOUNT, relative);
   const directories = directoriesToMount(leaf);
@@ -194,6 +243,7 @@ function readCgroupV2View() {
     ),
     overmounts,
     verified: true,
+    delegated,
   };
 }
 
@@ -221,6 +271,56 @@ function readCgroupV2Number(
 ): number | undefined {
   const value = readCgroupV2File(directory, file, overmounts)?.trim();
   return value !== undefined && /^\d+$/u.test(value) ? Number(value) : undefined;
+}
+
+// libuv 1.52.1 began including the two soft rlimits in constrainedMemory(), but not in
+// availableMemory(). Read them independently: the native combined result may belong to a decoy.
+function readLibuvMemoryRlimit() {
+  const [major = 0, minor = 0, patch = 0] = process.versions.uv.split(".").map(Number);
+  let limit = Infinity;
+  if (major < 1 || (major === 1 && (minor < 52 || (minor === 52 && patch < 1)))) {
+    return limit;
+  }
+  try {
+    const limits = readFileSync("/proc/self/limits", "utf8");
+    for (const match of limits.matchAll(/^Max (?:address space|data size)\s+(\d+)\s+/gmu)) {
+      const soft = Number(match[1]);
+      if (Number.isSafeInteger(soft) && soft > 0) {
+        limit = Math.min(limit, soft);
+      }
+    }
+  } catch {
+    // Restricted procfs cannot establish a process-specific soft limit.
+  }
+  return limit;
+}
+
+/** The leaf's limit and the headroom above its working set; an obscured counter gives none. */
+function readLeafCgroupMemory(view: NonNullable<ReturnType<typeof readCgroupV2View>>) {
+  const leaf = view.leaf && view.directories.includes(view.leaf) ? view.leaf : undefined;
+  const high = leaf && readCgroupV2File(leaf, "memory.high", view.overmounts)?.trim();
+  const max = leaf && readCgroupV2File(leaf, "memory.max", view.overmounts)?.trim();
+  const limits = [high, max].map((value) =>
+    value === "max" ? Infinity : value && /^\d+$/u.test(value) ? Number(value) : undefined,
+  );
+  const limitBytes = Math.min(...limits.map((limit) => limit ?? Infinity));
+  let availableBytes: number | undefined;
+  // Never substitute the unstripped path or a sibling for an obscured counter.
+  if (leaf && limits.every((limit) => limit !== undefined) && limitBytes > 0) {
+    if (limitBytes > os.totalmem()) {
+      availableBytes = os.freemem();
+    } else {
+      // Read the charge itself: above memory.high, libuv's limit minus charge is clipped to 0.
+      const current = readCgroupV2Number(leaf, "memory.current", view.overmounts);
+      if (current !== undefined) {
+        availableBytes = Math.max(
+          0,
+          limitBytes - cgroupV2WorkingSetBytes(leaf, current, view.overmounts),
+        );
+      }
+    }
+  }
+  return { limitBytes: Math.min(limitBytes || Infinity, readLibuvMemoryRlimit()), availableBytes };
 }
 
 /** Read cgroup-v2 limits through visible ancestors, including a namespaced mount root. */
@@ -263,10 +363,9 @@ export function captureCgroupV2WorkingSetReader(): (() => number | undefined) | 
   };
 }
 
-// Node's native check covers the leaf. Sibling usage belongs to each shared ancestor,
+// The process pressure reader covers the leaf. Sibling usage belongs to each shared ancestor,
 // so compare its own charge with its own reclaim or hard limit.
-function isCgroupV2AncestorPressured(): boolean {
-  const view = readCgroupV2View();
+function isCgroupV2AncestorPressured(view: ReturnType<typeof readCgroupV2View>): boolean {
   if (!view?.verified) {
     return false;
   }

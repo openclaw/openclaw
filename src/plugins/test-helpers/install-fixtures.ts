@@ -67,3 +67,37 @@ export function createBundleInstallFixtureFactory(makeTempDir: () => string) {
     return { pluginDir, extensionsDir: path.join(stateDir, "extensions") };
   };
 }
+
+export function createInstalledPackageDirFactory(makeTempDir: () => string) {
+  return (
+    name: string | undefined,
+    version: string,
+    params: {
+      peerDependencies?: Record<string, string>;
+      runnable?: boolean;
+      installPath?: string;
+    } = {},
+  ): string => {
+    const dir = params.installPath ?? makeTempDir();
+    if (params.installPath) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.writeFileSync(
+      path.join(dir, "package.json"),
+      JSON.stringify(
+        {
+          name: name ?? "test-plugin",
+          version,
+          ...(params.peerDependencies ? { peerDependencies: params.peerDependencies } : {}),
+          ...(params.runnable ? { openclaw: { extensions: ["./index.js"] } } : {}),
+        },
+        null,
+        2,
+      ),
+    );
+    if (params.runnable) {
+      fs.writeFileSync(path.join(dir, "index.js"), "export default function register() {}\n");
+    }
+    return dir;
+  };
+}

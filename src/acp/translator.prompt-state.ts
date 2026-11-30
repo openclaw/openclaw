@@ -13,6 +13,8 @@ export type AcpPendingPrompt = {
   ledgerSessionId?: string;
   idempotencyKey: string;
   sendAccepted?: boolean;
+  restoreSubscription?: () => Promise<void>;
+  subscriptionError?: Error;
   disconnectContext?: AcpDisconnectContext;
   resolve: (response: PromptResponse) => void;
   reject: (err: Error) => void;
@@ -42,6 +44,7 @@ type AcpPendingToolCall = {
 
 export type AcpAgentWaitResult = {
   status?: "ok" | "error" | "timeout";
+  endedAt?: number;
   stopReason?: string;
   error?: string;
   terminalReply?: AgentRunTerminalReplySnapshot;

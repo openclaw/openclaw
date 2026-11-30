@@ -1,10 +1,12 @@
 import fs from "node:fs/promises";
-import type { App } from "@slack/bolt";
+import { App } from "@slack/bolt";
 import type { ContextVisibilityMode, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import type * as SystemEventRuntime from "openclaw/plugin-sdk/system-event-runtime";
+import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SlackMessageEvent } from "../../types.js";
+import { registerSlackMessageEvents } from "../events/messages.js";
 import type * as SlackMediaRuntime from "../media.runtime.js";
 import { resolveSlackRoomHistory } from "./prepare-room-history.js";
 import { prepareSlackMessage } from "./prepare.js";
@@ -54,9 +56,10 @@ describe("Slack platform-authoritative automatic room history", () => {
       session: { store: storePath },
       channels: { slack: { enabled: true, groupPolicy: "open", contextVisibility } },
     };
-    const createContext = () => {
+    const createContext = (app?: App) => {
       const ctx = createInboundSlackTestContext({
         cfg,
+        app,
         appClient: { conversations: { history, replies } } as unknown as App["client"],
         defaultRequireMention: true,
         channelsConfig: { C1: { requireMention: true, users: ["U1"] } },
@@ -316,6 +319,63 @@ describe("Slack platform-authoritative automatic room history", () => {
     expect(prepared?.Body).not.toContain("workspace one secret");
     expect(f.history).not.toHaveBeenCalled();
     expect(scopedHistory).toHaveBeenCalledWith(expect.objectContaining({ channel: "C1" }));
+  });
+
+  it("uses the edited thread root on the next mention with room history disabled", async () => {
+    const f = fixture(0);
+    f.ctx.cfg.messages = { ackReactionScope: "off" };
+    const root = { ts: "15.001", text: "original root", user: "U1" };
+    const requests: string[] = [];
+    await withServer(
+      (request, response) => {
+        requests.push(request.url ?? "");
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ ok: true, messages: [root] }));
+      },
+      async (url) => {
+        const app = new App({
+          token: "synthetic-token",
+          signingSecret: "synthetic-secret",
+          botId: "B1",
+          botUserId: "B1",
+          tokenVerificationEnabled: false,
+          clientOptions: { slackApiUrl: `${url}/api/`, retryConfig: { retries: 0 } },
+        });
+        const ctx = f.createContext(app);
+        const starters: Array<string | undefined> = [];
+        registerSlackMessageEvents({
+          ctx,
+          handleSlackMessage: async (message, opts) => {
+            starters.push((await f.prepare(message, opts, ctx))?.ThreadStarterBody);
+          },
+        });
+        const deliver = (event: Record<string, unknown>) =>
+          app.processEvent({
+            body: {
+              type: "event_callback",
+              team_id: "T1",
+              api_app_id: "A1",
+              event: { channel: "C1", channel_type: "channel", ...event },
+            },
+            ack: async () => {},
+          });
+        const mention = (ts: string) =>
+          deliver({ type: "app_mention", user: "U1", text: "<@B1> check", thread_ts: root.ts, ts });
+        await mention("20.001");
+        expect(starters).toEqual(["original root"]);
+        root.text = "edited root";
+        await deliver({
+          type: "message",
+          subtype: "message_changed",
+          message: { ...root },
+          event_ts: "21.001",
+        });
+        await mention("22.001");
+        await mention("23.001");
+        expect(starters).toEqual(["original root", "edited root", "edited root"]);
+        expect(requests).toEqual(["/api/conversations.replies", "/api/conversations.replies"]);
+      },
+    );
   });
 
   it("does no automatic room history transport for quiet ingress or historyLimit zero", async () => {
