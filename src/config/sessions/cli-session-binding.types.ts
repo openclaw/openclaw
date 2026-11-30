@@ -7,11 +7,11 @@ export type CliSessionReseedReceipt = {
 
 export type CliSessionBinding = {
   sessionId: string;
-  /** Last transcript checkpoint accepted by the backend's resume contract. */
+  /** Last checkpoint accepted for resume. */
   resumeCheckpointId?: string;
-  /** Copied transcript position for a native summary that has no local assistant row. */
+  // Pairs the native summary UUID with its position in the copied transcript.
   compactionAnchor?: { checkpointId: string; entryId: string };
-  /** Fork this source on resume until a distinct successor is saved. */
+  /** Fork on resume until a new native ID is saved. */
   forkNextResume?: true;
   /** Trust an explicitly attached CLI session even when auth, prompt, or MCP fingerprints drift. */
   forceReuse?: boolean;
@@ -26,7 +26,7 @@ export type CliSessionBinding = {
   mcpResumeHash?: string;
   /** Identifies one synthetic history prompt and the trusted local handling of its user turn. */
   reseedReceipt?: CliSessionReseedReceipt;
-  /** Last input snapshot supplied to this native session, independent of recovery authority. */
+  /** Last native input snapshot. Recovery is authorized separately. */
   transcriptCursor?: {
     localSessionId: string;
     entryId: string | null;
