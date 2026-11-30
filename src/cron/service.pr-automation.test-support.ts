@@ -75,6 +75,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { resolveCronJobConfigRevision } from "./config-revision.js";
+import { admitScheduledOccurrence } from "./execution-context-admission.js";
 import {
   ensureAgentWorkspaceMock,
   loadRunCronIsolatedAgentTurn,
@@ -461,6 +462,8 @@ export async function createFixture(
       nowMs: clock.clock.now,
       storePath: path.join(stateDir, "cron", "jobs.json"),
       defaultAgentId: "main",
+      admitScheduledOccurrence: ({ job }) =>
+        admitScheduledOccurrence({ cfg: config, job, agentId: "main", trigger: "cron" }),
       runSchedulerOwned: createScheduledGatewayRunner(creator.context.resolveGatewayContext),
       evaluateCronTrigger: createCronScriptRuntime({
         config,

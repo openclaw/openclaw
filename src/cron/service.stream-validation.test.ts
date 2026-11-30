@@ -313,7 +313,7 @@ describe("cron stream trigger composition", () => {
     }));
     const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
     await withStream(
-      { trigger: { script: "json({ fire: true })" } },
+      { trigger: { script: "json({ fire: true })" }, delivery: { mode: "none" } },
       { evaluateCronTrigger, runIsolatedAgentJob },
       async (cron, job) => {
         const configured = await cron.update(job.id, {
@@ -338,7 +338,7 @@ describe("cron stream trigger composition", () => {
       state: { revision: 2 },
     }));
     await withStream(
-      { payload: { kind: "script", script: "return {}" } },
+      { payload: { kind: "script", script: "return {}" }, delivery: { mode: "none" } },
       { runScriptJob },
       async (cron, job, storePath) => {
         await runBatch(cron, job, "script batch");
