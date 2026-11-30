@@ -39,8 +39,7 @@ const redactionCases = ["password", "API_KEY", "token", "secret"].flatMap((key) 
 redactionCases.push({
   label: "original mixed assignments",
   text: "notes\npassword=DUMMY0NOT0A0REAL0SECRET0QZ7\nAPI_KEY=DUMMY0NOT0A0REAL0SECRET0QZ7\ttoken=DUMMY0NOT0A0REAL0SECRET0QZ7\r\nsecret=DUMMY0NOT0A0REAL0SECRET0QZ7",
-  expectedText:
-    "notes\npassword=DUMMY0…0QZ7\nAPI_KEY=***\ttoken=DUMMY0…0QZ7\r\nsecret=DUMMY0…0QZ7",
+  expectedText: "notes\npassword=DUMMY0…0QZ7\nAPI_KEY=***\ttoken=DUMMY0…0QZ7\r\nsecret=DUMMY0…0QZ7",
   nested: false,
 });
 
