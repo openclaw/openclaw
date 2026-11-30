@@ -504,18 +504,15 @@ retry the same request from the original signed-in account. New requests still
 require the exact authoritative disk to be attached for capture; a stored mirror
 cannot replace an unknown disk owner.
 
-An explicit retry with the same idempotency key and unchanged content can reopen
-an unavailable shared request before any publication commit or external write.
-The original requester, selected publisher, and current session authority are
-checked again. If recovery is already processing that request, the retry returns
-its original request ID. Use `readiness` to follow it; no second publication starts.
-A branch rejection can also reconcile a later managed publication
-of the exact saved input by the same requester and account: the recorded commit,
-remote head, and original open PR must match. Recovery extends that commit without
-force-pushing or changing the existing PR metadata. Other branch changes remain
-rejected, and recorded or uncertain effects retain their reconciliation rules.
-API failures report bounded exit, signal, timeout, and HTTP status facts without
-command output.
+Retry an unavailable shared request with unchanged content and idempotency key before
+any publication commit or external write. Reopening rechecks the original requester,
+selected publisher, and current session authority. During recovery, a retry returns
+the existing ID without publishing again. Follow it with `readiness`.
+After branch rejection, recovery can extend a later managed commit for the same
+input, requester, and account only if the recorded commit, remote head, and original
+open PR match. It never force-pushes or edits PR metadata. Other branch changes stay
+rejected. Recorded or uncertain effects keep their reconciliation rules. API errors
+report bounded exit, signal, timeout, and HTTP status, not command output.
 
 During publication, an accepted PR response still completes its owned receipt if the requesting connection closes or publication permission ends. A successful local branch update likewise finishes its matching index transaction while the execution retains workspace ownership. This settlement does not authorize another push or PR creation; unconfirmed outcomes retain their existing recovery or personal-confirmation requirements.
 
