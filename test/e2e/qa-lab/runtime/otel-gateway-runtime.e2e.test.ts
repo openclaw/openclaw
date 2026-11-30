@@ -32,7 +32,7 @@ async function waitFor<T>(
 }
 
 const levels = ["openclaw.harness.run", "openclaw.run", "openclaw.model.call"];
-const failedReadSpanCounts = [1, 1, 3];
+const failedReadSpanCounts = [1, 1, 2];
 function traceLayers(spans: CapturedSpan[]) {
   const terminal = spans.find(
     (span) =>
@@ -183,7 +183,6 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
 
     type ProviderRequest = {
       allInputText?: string;
-      prompt?: string;
       body?: { input?: Array<Record<string, unknown>>; tools?: Array<{ name?: string }> };
       plannedToolCallId?: string;
       plannedToolName?: string;
@@ -198,11 +197,7 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     expect(readPlans).toHaveLength(1);
     expect(readPlans[0]?.plannedToolCallId).toBeTruthy();
     expect(readPlans[0]?.plannedWireToolName).toBe("exec");
-    expect(scenarioRequests).toHaveLength(3);
-    expect(scenarioRequests[2]?.prompt).toBe(
-      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
-    );
-    expect(scenarioRequests[2]?.plannedToolName).toBeUndefined();
+    expect(scenarioRequests).toHaveLength(2);
     const continuation = scenarioRequests[1]!;
     expect(continuation.toolOutputCallId).toBe(readPlans[0]?.plannedToolCallId);
     expect(continuation.toolOutput).toMatch(/ENOENT|no such file/i);

@@ -194,7 +194,6 @@ import {
   resolveCodeModeExecSurface,
   canCallScenarioTool,
   buildCommandProgressEvents,
-  buildCompletionCheckEvents,
   buildFailedReadScenarioEvents,
   readScenarioToolCompletion,
   resolveCurrentToolDeclarationSurface,
@@ -398,10 +397,6 @@ async function buildResponsesPayload(
     allInputText.includes(QA_COMPACTION_RETRY_BULKY_MARKER);
   if (options.requestKind === "compaction-summary") {
     return buildCompactionSummaryEvents(allInputText, options.compactionSummaryFaultMode);
-  }
-  const completedScenario = buildCompletionCheckEvents(input, currentPrompt);
-  if (completedScenario) {
-    return completedScenario;
   }
   if (
     QA_COMPACTION_RETRY_PROMPT_RE.test(allInputText) ||

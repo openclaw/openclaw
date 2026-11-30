@@ -67,6 +67,26 @@ function directAbortStopReason(value: unknown): "stop" | "auth-revoked" | "abort
       : "aborted";
 }
 
+/** A late tool rejection can settle after Stop without having been caused by Stop. */
+export function isErrorFromAgentRunStop(error: unknown, signal?: AbortSignal): boolean {
+  try {
+    const reason: unknown = signal?.reason;
+    if (
+      !signal?.aborted ||
+      !isAgentRunDirectAbortReason(reason) ||
+      directAbortStopReason(reason) !== "stop"
+    ) {
+      return false;
+    }
+    return (
+      error === reason ||
+      (error instanceof Error && error.cause === reason && error.name === "AbortError")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function createAgentRunRestartAbortError(): Error {
   return Object.assign(createAbortError(AGENT_RUN_RESTART_ABORT_ERROR), {
     code: AGENT_RUN_RESTART_ABORT_ERROR_CODE,

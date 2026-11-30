@@ -42,7 +42,7 @@ const DISCORD_STICKER_ASSET_BASE_URL = "https://media.discordapp.net/stickers";
 
 export type DiscordMediaInfo = Pick<
   ChannelInboundMediaInput,
-  "contentType" | "fileName" | "kind" | "path"
+  "contentType" | "fileName" | "kind" | "messageId" | "path"
 >;
 
 type DiscordMediaResolveOptions = {
@@ -243,6 +243,28 @@ export async function resolveForwardedMediaList(
   return referencedForward
     ? resolveMessageMedia(referencedForward, operation, "discord: failed to download forwarded")
     : operation.out;
+}
+
+export async function resolveDiscordMessageBatchMedia(
+  messages: readonly Message[],
+  maxBytes: number,
+  options: DiscordMediaResolveOptions,
+): Promise<DiscordMediaInfo[]> {
+  const media: DiscordMediaInfo[] = [];
+  for (const message of messages) {
+    const native = await resolveMediaList(message, maxBytes, options);
+    if (options.abortSignal?.aborted) {
+      return [];
+    }
+    const forwarded = await resolveForwardedMediaList(message, maxBytes, options);
+    if (options.abortSignal?.aborted) {
+      return [];
+    }
+    for (const item of [...native, ...forwarded]) {
+      media.push(messages.length > 1 ? { ...item, messageId: message.id } : item);
+    }
+  }
+  return media;
 }
 
 export async function resolveReferencedReplyMediaList(

@@ -19,7 +19,6 @@ import {
   gateTask,
   history,
   runWithLiveSubagentGateway,
-  until,
 } from "../subagents/announce/subagent-challenges.live.test-support.js";
 import {
   isTerminalExecutorOutcome,
@@ -36,10 +35,11 @@ const describeLive = enabled ? describe : describe.skip;
 describeLive("retained native child continuation", () => {
   it(
     "continues the same child through sessions_send after display retention expires",
-    async () => {
+    async (context) => {
       await runWithLiveSubagentGateway(
+        context,
         { additionalTools: ["sessions_send"], sessionVisibility: "tree" },
-        async ({ gateway, gates, start, record, waitForDescendantSettlement }) => {
+        async ({ until, gateway, gates, start, record, waitForDescendantSettlement }) => {
           const id = randomUUID().replaceAll("-", "");
           const parent = "agent:main:dashboard:retained-parent-" + id;
           const first = "INITIAL_" + id;

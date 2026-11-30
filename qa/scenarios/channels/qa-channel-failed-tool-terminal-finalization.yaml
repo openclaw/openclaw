@@ -128,13 +128,11 @@ flow:
               expr: "`expected one Code Mode read plan, got ${JSON.stringify(readPlans)}`"
         - assert:
             expr: |-
-              scenarioRequests.length === 3 && continuations.length === 1 &&
+              scenarioRequests.length === 2 && continuations.length === 1 &&
                 scenarioRequests[0].plannedToolName === 'read' &&
                 scenarioRequests[1].toolOutputCallId === readPlans[0].plannedToolCallId &&
-                !String(continuations[0].allInputText ?? '').includes(config.retryNeedle) &&
-                scenarioRequests[2].prompt === 'Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.' &&
-                !scenarioRequests[2].plannedToolName && !scenarioRequests[2].toolOutputCallId
-            message: expected one read, its failure-honest continuation, and a tool-free completion check
+                !String(continuations[0].allInputText ?? '').includes(config.retryNeedle)
+            message: expected one read followed by its failure-honest continuation
         - set: readExecCalls
           value:
             expr: "(Array.isArray(continuations[0].body?.input) ? continuations[0].body.input : []).filter((item) => item?.type === 'function_call' && item.name === 'exec' && String(item.arguments ?? '').includes('qa-failed-terminal-missing-file.txt'))"

@@ -67,11 +67,16 @@ it("does not reissue a completed call after a producer-shaped stalled recovery",
   expect(outputText(payload)).toContain("synthetic-result.txt");
 });
 
-it("keeps the failed request's marker and records its tool continuation only once", async () => {
+it("keeps a failed read tied to its own marker and tool result", async () => {
   const server = await startMockServer();
   const failedTurn = userInputs(
-    "Reply with exact marker: `OLD-MARKER`.",
-    "Failed tool terminal recovery QA check: read the missing file, then respond with exact marker: CURRENT-MARKER.",
+    `<conversation_context>
+[user]
+Reply with exact marker: \`OLD-MARKER\`.
+</conversation_context>
+
+Current user request:
+Failed tool terminal recovery QA check: read the missing file, then respond with exact marker: CURRENT-MARKER.`,
     {
       type: "function_call",
       name: "read",
@@ -84,16 +89,6 @@ it("keeps the failed request's marker and records its tool continuation only onc
   const answer = await respondOpenAi(server, failedTurn);
   expect(outputText(answer)).toBe(expected);
   expect((await readDebugRequest(server)).toolOutputCallId).toBe("missing-read");
-  const check = await respondOpenAi(
-    server,
-    userInputs(
-      ...failedTurn,
-      ...outputItems(answer),
-      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
-    ),
-  );
-  expect(outputText(check)).toBe(expected);
-  expect(await readDebugRequest(server)).not.toHaveProperty("toolOutputCallId");
 });
 
 it("does not revive a finished image request after a different authored task", async () => {
