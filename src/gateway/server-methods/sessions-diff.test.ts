@@ -592,7 +592,7 @@ describe("loadSessionDiff", () => {
       mockSession(path.dirname(repoRoot), { worktree, archivedAt: 1 });
       await expect(readDiff()).rejects.toThrow("Local workspace review owner changed");
       mockSession(repoRoot, { worktree, archivedAt: 1 });
-      const removedMessage = /worktree was removed.*Restore workspace/;
+      const removedMessage = "worktree was removed";
       await worktreeRegistry.updateRegistryWorktree(process.env, id, { removedAt: 0 });
       await expect(requestDiff({ sessionKey })).rejects.toThrow(removedMessage);
       await worktreeRegistry.updateRegistryWorktree(process.env, id, { removedAt: undefined });

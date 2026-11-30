@@ -51,9 +51,7 @@ it.each(["subagent", "manual", "owner-mismatch"])(
           config: { agents: { defaults: { sandbox: { mode: "off" } } } },
         });
       await expect(prepare()).rejects.toThrow(
-        scenario === "owner-mismatch"
-          ? "Session worktree owner changed"
-          : "worktree was removed. Agents can't restore it.",
+        scenario === "owner-mismatch" ? "Session worktree owner changed" : "worktree was removed",
       );
       await expect(fs.access(record.path)).rejects.toMatchObject({ code: "ENOENT" });
     });

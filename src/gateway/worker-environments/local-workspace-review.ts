@@ -36,6 +36,7 @@ export async function readLocalWorkspaceReviewBase(params: {
   }
   const prepared = await resolveSessionWorktree({
     binding,
+    label: params.entry.label ?? params.entry.displayName,
     sessionKey: params.sessionKey,
     assertCurrent: params.assertCurrent,
   });

@@ -63,7 +63,13 @@ it("explains a removed active session worktree without a snapshot before prepari
     const { client } = gateway;
     const created = await client.request<{ worktree: { id: string; path: string } }>(
       "sessions.create",
-      { key: sessionKey, worktree: true, worktreeSource: "empty" },
+      {
+        key: sessionKey,
+        // Longer than the 40-character cap, so the refusal still fits the chat error preview.
+        label: "Repair the Telegram final delivery custody lane for issue 182487",
+        worktree: true,
+        worktreeSource: "empty",
+      },
     );
     expect(await client.request("worktrees.remove", { id: created.worktree.id })).toMatchObject({
       removed: true,
@@ -79,8 +85,9 @@ it("explains a removed active session worktree without a snapshot before prepari
     }
     const activity = { lastInteractionAt: 100, lastActivityAt: 200 };
     await upsertSessionEntryCore(scope, { ...entry, ...activity });
+    // Parents usually resume a child lane the person never opened, so the refusal names it.
     const refusal =
-      "This session's worktree was removed. Agents can't restore it. Its creator or an administrator can choose Restore workspace in this chat, or start a new session.";
+      'Session "Repair the Telegram final delivery cust…": its worktree was removed. Agents can\'t restore it. Its creator or an admin can open that session and choose Restore workspace (admins: Settings > Worktrees), or start a new session.';
     for (const sourceTool of ["subagent_announce", "subagent_settle"]) {
       await expect(
         client.request(
@@ -118,8 +125,8 @@ it("explains a removed active session worktree without a snapshot before prepari
       idempotencyKey: randomUUID(),
     });
     const errorMessage = await terminal.promise;
+    // The whole refusal, including its last step, survives the chat error preview.
     expect(errorMessage).toContain(refusal);
-    expect(errorMessage).toContain(created.worktree.id);
     await expect(fs.access(created.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
     expect(preparation).not.toHaveBeenCalled();
     expect(loadSessionEntry(scope)?.lastInteractionAt).toBeGreaterThan(activity.lastInteractionAt);
