@@ -440,7 +440,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
               params,
               expectFinal: true,
               signal,
-              timeoutMs: 120_000,
+              timeoutMs: null,
               // Provider/model overrides require trusted-operator scope. Use the backend
               // shared-secret lane so local gateway smokes do not depend on paired CLI device scopes.
               clientName: modelOverride
@@ -458,7 +458,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
           method: "infer model run",
           params: {},
           target: "agent model credentials",
-          timeoutMs: 120_000,
+          timeoutMs: null,
           requireLocalBackendSharedAuth: true,
           onlineAlternative: "Omit --local to run it through the Gateway.",
           onForeignOwner: opts.local

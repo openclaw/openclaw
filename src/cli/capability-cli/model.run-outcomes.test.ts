@@ -105,9 +105,10 @@ it.each([
       if (transport === "--local") {
         expect(mocks.complete.mock.calls[0]?.[0]?.context.messages[0].content).toBe(prompt);
       } else {
-        expect(mocks.callGateway.mock.calls[0]?.[0]?.params).toMatchObject({
-          message: prompt,
-          modelRun: true,
+        expect(mocks.callGateway.mock.calls[0]?.[0]).toMatchObject({
+          expectFinal: true,
+          timeoutMs: null,
+          params: { message: prompt, modelRun: true },
         });
       }
       expect(runtime.writeJson).toHaveBeenCalledWith(expect.objectContaining({ ok: true }), 2);

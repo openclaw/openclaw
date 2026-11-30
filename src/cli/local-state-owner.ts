@@ -90,7 +90,7 @@ export async function runWithLocalStateOwner<T>(params: {
   databaseAccess?: "none";
   requiredCapabilities?: readonly string[];
   scopes?: readonly OperatorScope[];
-  timeoutMs?: number;
+  timeoutMs?: number | null;
   expectFinal?: boolean;
   requireLocalBackendSharedAuth?: boolean;
   onGatewayResponse?: (request: GatewayRequestFunction, signal: AbortSignal) => Promise<void>;
@@ -259,7 +259,7 @@ export async function runWithLocalStateOwner<T>(params: {
             GATEWAY_SERVER_CAPS.LOCAL_STATE_OWNER_ROUTING,
             ...(params.requiredCapabilities ?? []),
           ],
-          timeoutMs: params.timeoutMs ?? 600_000,
+          timeoutMs: params.timeoutMs === undefined ? 600_000 : params.timeoutMs,
           expectFinal: requestOptions?.expectFinal ?? (primary ? params.expectFinal : undefined),
           signal: requestOptions?.signal
             ? AbortSignal.any([controller.signal, requestOptions.signal])
