@@ -15,7 +15,7 @@ const menus = new WeakMap<
     id: string;
     frame: Frame;
     element: ElementHandle<SelectElement>;
-    options: JSHandle<HTMLOptionElement[]>;
+    options: JSHandle<{ option: HTMLOptionElement; label: string; value: string }[]>;
   }
 >();
 
@@ -25,10 +25,20 @@ export function frameOwnsPanelSelect(page: Page, frame: Frame): boolean {
 
 export async function isPanelSelectOpen(page: Page, id: string): Promise<boolean> {
   const menu = menus.get(page);
-  return (
-    menu?.id === id &&
+  if (!menu || menu.id !== id) {
+    return false;
+  }
+  if (
+    !menu.frame.isDetached() &&
     (await menu.element.evaluate((node) => node.matches(":open")).catch(() => false))
-  );
+  ) {
+    return menus.get(page) === menu;
+  }
+  if (menus.get(page) === menu) {
+    menus.delete(page);
+    await Promise.all([menu.element.dispose(), menu.options.dispose()]);
+  }
+  return false;
 }
 
 // The focused frame chain follows the actual click through transformed and cross-origin frames.
@@ -65,10 +75,16 @@ export async function readPanelSelect(page: Page): Promise<PanelSelectMenu | und
       continue;
     }
     const options = await element.evaluateHandle((node) =>
-      node instanceof HTMLSelectElement ? Array.from(node.options) : [],
+      node instanceof HTMLSelectElement
+        ? Array.from(node.options, (option) => ({
+            option,
+            label: option.label,
+            value: option.value,
+          }))
+        : [],
     );
     const choices = await options.evaluate((items) =>
-      items.flatMap((item, index) => {
+      items.flatMap(({ option: item, label }, index) => {
         const group = item.parentElement instanceof HTMLOptGroupElement ? item.parentElement : null;
         if (
           item.hidden ||
@@ -80,7 +96,7 @@ export async function readPanelSelect(page: Page): Promise<PanelSelectMenu | und
         return [
           {
             index,
-            label: item.label,
+            label,
             group: group?.label ?? "",
             disabled: item.matches(":disabled"),
             selected: item.selected,
@@ -126,10 +142,12 @@ export async function finishPanelSelect(
       .catch((error: unknown) => {
         // A navigation destroys the previous document and dismisses its popup.
         if (
-          error instanceof Error &&
-          /execution context was destroyed|frame was detached|cannot find context with specified id/i.test(
-            error.message,
-          )
+          menu.frame.isDetached() ||
+          page.isClosed() ||
+          (error instanceof Error &&
+            /execution context was destroyed|frame was detached|cannot find context with specified id/i.test(
+              error.message,
+            ))
         ) {
           return false;
         }
@@ -139,31 +157,39 @@ export async function finishPanelSelect(
   try {
     // Preserve the option the user actually saw if the site reorders or replaces its options.
     if (index !== null) {
-      const option = await menu.options.evaluateHandle((items, i) => items[i] ?? null, index);
       try {
-        const choice = option.asElement();
-        if (
-          !choice ||
-          !(await choice.evaluate(
-            (item, select) =>
-              select.matches(":open") &&
-              item.closest("select") === select &&
-              !item.matches(":disabled"),
-            menu.element,
-          ))
-        ) {
-          throw new Error("The dropdown changed. Open it again to choose an option.");
+        const option = await menu.options.evaluateHandle(
+          (rows, { optionIndex, select }) => {
+            const row = rows[optionIndex];
+            if (
+              !row ||
+              !select.matches(":open") ||
+              row.option.closest("select") !== select ||
+              row.option.matches(":disabled") ||
+              row.option.label !== row.label ||
+              row.option.value !== row.value
+            ) {
+              throw new Error("The dropdown changed. Open it again to choose an option.");
+            }
+            return row.option.selected ? null : row.option;
+          },
+          { optionIndex: index, select: menu.element },
+        );
+        try {
+          const choice = option.asElement();
+          if (choice) {
+            await menu.element.selectOption(choice, {
+              timeout: resolveActInteractionTimeoutMs(),
+              signal,
+            });
+          }
+        } finally {
+          await option.dispose();
         }
-        await menu.element.selectOption(choice, {
-          timeout: resolveActInteractionTimeoutMs(),
-          signal,
-        });
       } catch (error) {
-        // Preserve the choice error, including when the page disabled or removed the option.
+        // Preserve the choice error even if the page was replaced while dismissing it.
         await closeNativePopup().catch(() => {});
         throw error;
-      } finally {
-        await option.dispose();
       }
     }
     return await closeNativePopup();

@@ -1,7 +1,12 @@
 import type { Frame, Page, Request } from "playwright-core";
 import { assertBrowserNavigationResultAllowed } from "./navigation-guard.js";
 import { dismissPanelPasskey } from "./pw-panel-passkeys.js";
-import { finishPanelSelect, readPanelSelect, type PanelSelectMenu } from "./pw-panel-select.js";
+import {
+  finishPanelSelect,
+  isPanelSelectOpen,
+  readPanelSelect,
+  type PanelSelectMenu,
+} from "./pw-panel-select.js";
 import { runActionExecution } from "./pw-tools-core.interactions.execution.js";
 import {
   createInteractionFrameListener,
@@ -92,7 +97,7 @@ export async function sendOperatorInputViaPlaywright(
 ): Promise<BrowserOperatorInputResult> {
   const { inputs, ...executionOpts } = opts;
   let sent = 0;
-  let selectMenu: PanelSelectMenu | undefined;
+  let openedSelect: { page: Page; menu: PanelSelectMenu } | undefined;
   let navigated = false;
   let subframeDenied = false;
   const outcome = await runActionExecution(executionOpts, true, async (page, execution) => {
@@ -134,7 +139,7 @@ export async function sendOperatorInputViaPlaywright(
           const opened = await dispatchOperatorInput(page, input, execution.signal);
           sent += 1;
           if (opened) {
-            selectMenu = opened;
+            openedSelect = { page, menu: opened };
             return;
           }
         }
@@ -153,10 +158,16 @@ export async function sendOperatorInputViaPlaywright(
       ...(outcome.targetId ? { targetId: outcome.targetId } : {}),
     };
   }
+  // Navigation or detachment of the owning iframe can settle during the guard's
+  // post-click window, after the list was read but before this reply is sent.
+  const selectMenu =
+    openedSelect && !navigated && (await isPanelSelectOpen(openedSelect.page, openedSelect.menu.id))
+      ? openedSelect.menu
+      : undefined;
   return {
     sent,
     ...(navigated ? { navigated: true as const } : {}),
-    ...(!navigated && selectMenu ? { selectMenu } : {}),
+    ...(selectMenu ? { selectMenu } : {}),
     ...(outcome.targetId ? { targetId: outcome.targetId } : {}),
   };
 }

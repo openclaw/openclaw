@@ -94,12 +94,19 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
       expect(await select.inputValue()).toBe("May");
       expect(await select.evaluate((node) => node.matches(":open"))).toBe(false);
       expect(await button.isVisible()).toBe(true);
+      await select.evaluate((node) =>
+        node.addEventListener("change", () => node.setAttribute("data-changed", "true")),
+      );
+      const unchanged = await send([{ kind: "clickCoords", x: field.x + 4, y: field.y + 4 }]);
+      await send([{ kind: "selectOption", menuId: unchanged.selectMenu!.id, index: 1 }]);
+      expect(await select.getAttribute("data-changed")).toBeNull();
       const reopened = await send([{ kind: "clickCoords", x: field.x + 4, y: field.y + 4 }]);
       await select
         .locator("option")
         .first()
         .evaluate((option) => {
-          option.setAttribute("disabled", "");
+          option.textContent = "June";
+          option.setAttribute("value", "06");
         });
       await expect(
         send([{ kind: "selectOption", menuId: reopened.selectMenu!.id, index: 0 }]),
