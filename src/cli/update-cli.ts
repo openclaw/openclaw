@@ -5,6 +5,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { POST_CORE_UPDATE_ENV } from "../infra/update-post-core-context.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { inheritOptionFromParent } from "./command-options.js";
+import { rethrowExpectedCliError } from "./failure-output.js";
 import { formatHelpExamples } from "./help-format.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
 import { requestOneShotSettledExitWatchdog } from "./one-shot-exit.js";
@@ -28,6 +29,7 @@ function handleUpdateCommandError(error: unknown): void {
   if (error instanceof ExitError || isJsonOutputModeActive(process.argv)) {
     throw error;
   }
+  rethrowExpectedCliError(error);
   defaultRuntime.error(formatErrorMessage(error));
   defaultRuntime.exit(1);
 }

@@ -1,5 +1,6 @@
 import path from "node:path";
 import { satisfies } from "semver";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import {
   assertGlobalUpdateOwner,
   normalizeTag,
@@ -77,7 +78,13 @@ export async function updateSystemServicePackage(
       },
       unit,
     );
-    throw new Error(refusal.message);
+    process.stderr.write(`${refusal.message}\n`);
+    throw new ExpectedCliError({
+      message: refusal.message,
+      humanOutput: refusal.message,
+      humanOutputWritten: true,
+      machineOutput: refusal.message,
+    });
   }
   const installTarget = await resolveGlobalInstallTarget({
     manager,
