@@ -4,6 +4,7 @@ import { readdir } from "node:fs/promises";
 import os from "node:os";
 import { promisify } from "node:util";
 import { parseNodeReleaseVersion } from "../../node-version.mjs";
+import type { GatewayConfig } from "../config/types.gateway.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { readCgroupV2MemoryLimits } from "../infra/host-memory.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -75,7 +76,9 @@ function constrainToCgroupAncestors(capacity: HostExecMemoryBudget): void {
 }
 
 /** Reserve physical RAM for the host and Gateway; swap is a separate, finite allowance. */
-function resolveHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
+type HostExecConfig = NonNullable<GatewayConfig["resources"]>["hostExec"];
+
+function resolveHostExecMemoryBudget(config: HostExecConfig): HostExecMemoryBudget | undefined {
   if (process.platform !== "linux") {
     return undefined;
   }
@@ -98,16 +101,19 @@ function resolveHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
   // Extra growth reserves must not make a formerly fitting command unusable on
   // a small host. This floor is shared by all commands, rather than multiplied.
   const singleCommandAllowance = Math.min(total / 4, (total - gatewayRss) / 2);
-  const memoryBytes = Math.max(
+  const autoMemoryBytes = Math.max(
     1,
     Math.floor(Math.max(total - hostReserve - gatewayReserve, singleCommandAllowance)),
   );
+  const memoryBytes =
+    config?.ramMiB === undefined ? autoMemoryBytes : Math.min(total, config.ramMiB * 1024 ** 2);
+  const swapLimit = config?.swapMiB === undefined ? total / 4 : config.swapMiB * 1024 ** 2;
   return {
     // Whole MiB survive cgroup page rounding, avoiding repeated memory.high
     // writes (and writer-side reclaim on older kernels) for an unchanged budget.
     memoryBytes:
       memoryBytes < 1024 ** 2 ? memoryBytes : Math.floor(memoryBytes / 1024 ** 2) * 1024 ** 2,
-    swapBytes: Math.floor(Math.min(capacity.swapBytes, total / 4)),
+    swapBytes: Math.floor(Math.min(capacity.swapBytes, swapLimit)),
   };
 }
 
@@ -128,6 +134,7 @@ type Watch = {
 const owner = resolveGlobalSingleton(
   Symbol.for("openclaw.hostExecMemory"),
   (): {
+    config?: HostExecConfig;
     budget?: HostExecMemoryBudget;
     watches: Set<Watch>;
     pidWatches: Map<number, Set<Watch>>;
@@ -144,12 +151,18 @@ const owner = resolveGlobalSingleton(
   }),
 );
 
-/** Keep one automatic budget for this Gateway owner. */
+/** Gateway startup supplies the validated host policy; never accept it from a command. */
+export function initializeHostExecMemoryBudget(config: HostExecConfig): void {
+  owner.config = config;
+  owner.budget = undefined;
+}
+
+/** Keep the resolved allowance stable until the Gateway restarts. */
 export function getHostExecMemoryBudget(): HostExecMemoryBudget | undefined {
   if (process.platform !== "linux") {
     return undefined;
   }
-  return (owner.budget ??= resolveHostExecMemoryBudget());
+  return (owner.budget ??= resolveHostExecMemoryBudget(owner.config));
 }
 
 function formatLimit(observed: HostExecMemoryUsage, budget: HostExecMemoryBudget): string {

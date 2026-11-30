@@ -104,6 +104,12 @@ export const CORE_FIELD_HELP: Record<string, string> = {
   gateway:
     "Gateway runtime surface for bind mode, auth, web app, remote transport, and operational safety controls. Keep conservative defaults unless you intentionally expose the gateway beyond trusted local interfaces.",
   "gateway.resources": "Gateway resource profile selection. Changes require a Gateway restart.",
+  "gateway.resources.hostExec":
+    "Shared Linux host-exec memory limits. Changes require a Gateway restart.",
+  "gateway.resources.hostExec.ramMiB":
+    "Resident RAM allowance in MiB for all Gateway exec commands together; omit for automatic host and Gateway reserves.",
+  "gateway.resources.hostExec.swapMiB":
+    "Separate swap allowance in MiB for all Gateway exec commands together; zero permits no swap, and omitting uses the automatic allowance.",
   "gateway.resources.memoryBudgetMiB":
     "Lean only: worker memory budget in MiB. Extra workers beyond each pool's minimum start only while measured memory stays under it. Overrides the default of 85% of a cgroup-v2 memory.max, or 40% of host RAM without a container limit. Changes require a Gateway restart.",
   "gateway.resources.profile":

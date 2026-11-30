@@ -45,6 +45,7 @@ import {
   selectCurrentPluginMetadataCache,
 } from "../plugins/current-plugin-metadata-state.js";
 import { getPluginMetadataSnapshotCache } from "../plugins/plugin-cache.js";
+import { initializeHostExecMemoryBudget } from "../process/child-memory.js";
 import { isOpenClawIdEnabled } from "../shared/openclaw-id-policy.js";
 import {
   withArtifactPreservingStateReads,
@@ -339,6 +340,7 @@ async function prepareGatewayServerBootstrapSelected(input: {
     { omitErrorMessage: true },
   );
   const cfgAtStart = authBootstrap.cfg;
+  initializeHostExecMemoryBudget(cfgAtStart.gateway?.resources?.hostExec);
   initializeWorkerMemoryBudget(
     initializeGatewayResourceProfile(cfgAtStart.gateway?.resources),
     cfgAtStart.gateway?.resources,

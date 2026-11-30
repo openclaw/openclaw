@@ -6,6 +6,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import {
   getHostExecMemoryBudget,
+  initializeHostExecMemoryBudget,
   readCgroupMemoryUsage,
   watchHostExecMemory,
 } from "./child-memory.js";
@@ -73,6 +74,7 @@ vi.mock("node:fs", async (importOriginal) => ({
 const stops: Array<() => void> = [];
 
 beforeEach(() => {
+  initializeHostExecMemoryBudget(undefined);
   vi.useFakeTimers();
   mockProcessPlatform("linux");
   memoryOwner.current!.budget = { memoryBytes: 128 * 1024, swapBytes: 64 * 1024 };
@@ -121,6 +123,9 @@ it("reserves host and Gateway RAM instead of imposing a per-command quarter cap"
   const rss = vi.spyOn(process.memoryUsage, "rss").mockReturnValue(8 * GiB);
   expect(freshBudget()?.memoryBytes).toBe(144 * GiB);
   expect(freshBudget()?.swapBytes).toBe(48 * GiB);
+  initializeHostExecMemoryBudget({ swapMiB: 96 * 1024 });
+  expect(getHostExecMemoryBudget()).toEqual({ memoryBytes: 144 * GiB, swapBytes: 96 * GiB });
+  initializeHostExecMemoryBudget(undefined);
   constrained.mockReturnValue(64 * GiB);
   expect(freshBudget()?.memoryBytes).toBe(44 * GiB);
   expect(freshBudget()?.swapBytes).toBe(16 * GiB);
@@ -185,11 +190,18 @@ it.each([
     memoryBytes: (group === "/" ? 6 : 3) * GiB,
     swapBytes: 0,
   });
+  initializeHostExecMemoryBudget({ ramMiB: 1024, swapMiB: 4096 });
+  expect(getHostExecMemoryBudget()).toEqual({ memoryBytes: GiB, swapBytes: 0 });
+  initializeHostExecMemoryBudget(undefined);
   // An unreadable ancestor must not discard the tighter limits already read.
   delete files[`${root}/memory.max`];
   delete files[`${root}/memory.swap.max`];
   if (group !== "/") {
     expect(freshBudget()).toEqual({ memoryBytes: 3 * GiB, swapBytes: GiB / 2 });
+    initializeHostExecMemoryBudget({ ramMiB: 8192 });
+    expect(getHostExecMemoryBudget()).toEqual({ memoryBytes: 4 * GiB, swapBytes: GiB / 2 });
+    initializeHostExecMemoryBudget({ swapMiB: 0 });
+    expect(getHostExecMemoryBudget()).toEqual({ memoryBytes: 3 * GiB, swapBytes: 0 });
   }
 });
 
