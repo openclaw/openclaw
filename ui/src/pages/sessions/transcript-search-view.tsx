@@ -119,7 +119,7 @@ export function TranscriptSearchForm(props: TranscriptSearchProps) {
         }
         aria-controls="sessions-transcript-search-input"
         aria-expanded={expanded() ? "true" : "false"}
-        disabled={!props.transcriptSearchAvailable || loading()}
+        disabled={!props.transcriptSearchAvailable || (expanded() && loading())}
         onClick={(event: MouseEvent) => {
           if (!expanded()) {
             event.preventDefault();

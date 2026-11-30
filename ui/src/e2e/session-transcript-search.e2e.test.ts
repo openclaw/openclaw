@@ -320,6 +320,12 @@ suite.define(() => {
     await expect.poll(() => submit.isEnabled()).toBe(true);
     await input.press("Enter");
     await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(1);
+    await input.press("Escape");
+    await input.waitFor({ state: "hidden" });
+    await submit.click();
+    expect(await input.inputValue()).toBe("old phrase");
+    await input.press("Enter");
+    expect(await gateway.getRequests("sessions.search")).toHaveLength(1);
     await input.fill("new phrase");
     await resolveDeferredAndDrain(page, "sessions.search", {
       results: [searchHit("stale", "stale result must stay hidden", "user")],
