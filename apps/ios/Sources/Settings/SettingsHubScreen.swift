@@ -15,9 +15,11 @@ struct SettingsHubScreen: View {
     @Binding var navigationPath: [SettingsRoute]
     var headerSidebarAction: OpenClawSidebarHeaderAction?
     var onRouteChange: ((SettingsRoute?) -> Void)?
-    var onApprovalNotificationsRoute: ((String?) -> Void)?
     var onClose: (() -> Void)?
     var onSelectPage: ((RootTabs.SidebarDestination) -> Void)?
+    var onTrySkill: ((String) -> Void)?
+    /// Preset search text for the Skills or Plugins screen when search opens one for a named item.
+    var toolQuery = ""
     var gatewaySetupRequest: GatewaySetupRequest?
     var onGatewaySetupRequestHandled: ((Int) -> Void)?
 
@@ -54,13 +56,14 @@ struct SettingsHubScreen: View {
 
             Section {
                 self.appearance
+                NativeNotificationSettingsRow()
                 self.link("Voice & Talk", icon: "mic", route: .voiceAndTalk)
                 self.link("Permissions", icon: "checkmark.shield", route: .permissions)
                 self.link("Accessories", icon: "applewatch", route: .accessories)
                 Toggle(isOn: self.$preventSleep) {
                     self.label("Keep screen awake", icon: "display")
                 }
-                .tint(OpenClawBrand.ok)
+                .tint(OpenClawBrand.switchOn)
                 .accessibilityIdentifier("SettingsHub.KeepAwake")
                 self.link("Storage", icon: "internaldrive", route: .storage)
                     .accessibilityIdentifier("SettingsHub.Storage")
@@ -69,10 +72,18 @@ struct SettingsHubScreen: View {
             }
 
             Section {
+                NativePersonalSettingsRow(agentID: self.agentID, agentName: self.appModel.chatAgentName)
+                self.link("Chat", icon: "bubble.left", route: .chatPreferences)
                 self.link("Sidebar", icon: "sidebar.left", route: .sidebarPages)
-                self.link("About", icon: "info.circle", route: .about)
             } header: {
                 SettingsSectionTitle("App")
+            }
+
+            Section {
+                self.link("Skills", icon: "book", route: .skills)
+                self.link("Plugins", icon: "shippingbox", route: .plugins)
+            } header: {
+                SettingsSectionTitle("Tools")
             }
 
             Section {
@@ -91,6 +102,30 @@ struct SettingsHubScreen: View {
             } header: {
                 SettingsSectionTitle("OpenClaw")
             }
+
+            Section {
+                self.link("About", icon: "info.circle", route: .about)
+            }
+
+            Section {
+                EmptyView()
+            } footer: {
+                let metadata = DeviceInfoHelper.buildMetadata()
+                VStack(alignment: .leading, spacing: 2) {
+                    SettingsFootnote(verbatim: String(format: String(localized: "Version %@"), metadata.versionDisplay))
+                    let details = [
+                        metadata.shortCommit.map { String(format: String(localized: "Commit %@"), $0) },
+                        metadata.builtAt.map { date in
+                            String(
+                                format: String(localized: "Built %@"),
+                                date.formatted(.relative(presentation: .numeric)))
+                        },
+                    ].compactMap(\.self)
+                    if !details.isEmpty {
+                        SettingsFootnote(verbatim: details.joined(separator: " · "))
+                    }
+                }
+            }
         }
         .listStyle(.insetGrouped)
         .task(id: self.accountRequest) { await self.refreshAccount(self.accountRequest) }
@@ -105,6 +140,10 @@ struct SettingsHubScreen: View {
                 OpenClawSheetCloseItem(identifier: "SettingsHub.Close", action: onClose)
             }
         }
+    }
+
+    private var agentID: String {
+        self.appModel.chatAgentId.trimmedNonEmpty ?? "main"
     }
 
     private var accountRequest: SettingsAccount.Request {
@@ -242,10 +281,20 @@ struct SettingsHubScreen: View {
             .listStyle(.insetGrouped)
             .navigationTitle("Accessories")
             .navigationBarTitleDisplayMode(.inline)
+        case .chatPreferences:
+            NativeChatSettingsScreen()
         case .storage:
             NativeStorageSettingsScreen()
         case .sidebarPages:
             RootSidebarPagesEditor(onSelect: { self.onSelectPage?($0) }, presentedAsSheet: false)
+        case .skills, .plugins:
+            NativeToolSettingsScreen(
+                kind: route == .skills ? .skills : .plugins,
+                agentID: self.agentID,
+                agentName: self.appModel.chatAgentName,
+                gatewayName: self.appModel.gatewayServerName,
+                initialQuery: self.toolQuery,
+                onTrySkill: self.onTrySkill)
         case .advanced:
             self.advanced
         default:

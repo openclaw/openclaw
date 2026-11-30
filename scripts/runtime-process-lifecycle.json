@@ -1,4 +1,20 @@
 {
+  "attachmentProcessor": {
+    "pooledPreparation": {
+      "owner": "src/media/attachment-processor.ts",
+      "start": "lazy",
+      "retire": "Retire workers after one idle minute, extended to five on adaptive reuse, or sooner under memory pressure.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "controlUiFile": {
+    "assetReads": {
+      "owner": "src/gateway/server-control-ui-root.ts",
+      "start": "lazy",
+      "retire": "Retire workers after ten idle minutes or earlier under memory pressure. Stopping an asset root aborts and joins its reads. Gateway close or restart joins the shared pool.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
   "cronReadOnly": {
     "retainedReads": {
       "owner": "src/cron/store/read-only.ts",
@@ -51,6 +67,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
+  "imageProcessor": {
+    "pooledOperations": {
+      "owner": "src/media/image-processor.ts",
+      "start": "lazy",
+      "retire": "Retire the primary after one idle minute and the burst worker after five idle seconds. Adaptive reuse can extend these to five minutes and fifteen seconds respectively. Memory pressure can retire idle workers sooner.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
   "pluginGenerationPreparation": {
     "retainedCapture": {
       "owner": "src/plugins/plugin-generation-preparation-pool.ts",
@@ -99,6 +123,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
+  "publicSessionCard": {
+    "cardRenders": {
+      "owner": "src/gateway/control-ui-public-session-card.ts",
+      "start": "lazy",
+      "retire": "Retire after one idle minute, extended to five on adaptive reuse, or sooner under memory pressure. HTTP request-handler disposal requests pool close.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
   "sessionTranscript": {
     "pooledRequests": {
       "owner": "src/config/sessions/session-transcript-worker-resources.ts",
@@ -130,6 +162,20 @@
       "owner": "src/infra/shared-worker-host.ts",
       "start": "lazy",
       "retire": "Start with the first eligible endpoint and join the host when the last endpoint stops. A failed or overdue endpoint stop retires the host.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "skillsDiscovery": {
+    "gatewayStartup": {
+      "owner": "src/gateway/server-startup-early.ts",
+      "start": "eager",
+      "retire": "Use the shared discovery pool after Gateway readiness. Retire after one idle minute, extended to five on adaptive reuse, or sooner under memory pressure. Gateway shutdown joins the pool.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    },
+    "onDemand": {
+      "owner": "src/skills/runtime/refresh.ts",
+      "start": "lazy",
+      "retire": "Retire after one idle minute, extended to five on adaptive reuse, or sooner under memory pressure. Config reload replaces sources while preserving the healthy pool. Runtime shutdown joins the pool.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
@@ -273,6 +319,46 @@
       "start": "lazy",
       "retire": "Unreference the idle supervisor. Generation cleanup joins its execution owners and supervisor before releasing the captured runtime.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "workspaceMemory": {
+    "localWatch": {
+      "owner": "extensions/memory-core/src/memory/local-file-watcher.ts",
+      "start": "lazy",
+      "retire": "Share one worker across local memory subscriptions. Recover unexpected exits with bounded retries while subscriptions remain. Final close cancels pending restart and joins worker exit before replacement.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    },
+    "pairedNodeFiles": {
+      "owner": "extensions/file-transfer/src/node-host/workspace-memory.ts",
+      "start": "lazy",
+      "retire": "Start one subprocess per admitted file request. End stdin after sending the request, drain the reply, and join child close. Cancellation requests termination and still joins child close.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
+    },
+    "pairedNodeWatch": {
+      "owner": "extensions/file-transfer/src/node-host/workspace-memory.ts",
+      "start": "lazy",
+      "retire": "Keep one subprocess with stdin open for the watch subscription. Stream closure retires the child watcher and notifier. Cancellation requests termination, then the launcher drains stdout and joins child close.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
+    }
+  },
+  "workspaceSkills": {
+    "pairedNodeApplyRoot": {
+      "owner": "extensions/file-transfer/src/node-host/workspace-memory.ts",
+      "start": "lazy",
+      "retire": "Drain the result and join the child before releasing its source. Cancellation closes stdin to allow rollback, with a 30-second hard-stop backstop.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
+    },
+    "pairedNodeRequests": {
+      "owner": "extensions/file-transfer/src/node-host/workspace-memory.ts",
+      "start": "lazy",
+      "retire": "Start one subprocess per admitted finite request. Drain the result and join child close. Cancellation requests termination and still joins child close.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
+    },
+    "pairedNodeWatch": {
+      "owner": "extensions/file-transfer/src/node-host/workspace-memory.ts",
+      "start": "lazy",
+      "retire": "Keep one subprocess with stdin open for the watch subscription. Stream closure joins the child discovery worker and notifier. Cancellation requests termination, then the launcher drains stdout and joins child close.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   }
 }

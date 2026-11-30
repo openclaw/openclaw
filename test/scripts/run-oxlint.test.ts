@@ -411,8 +411,22 @@ describe("run-oxlint", () => {
       ],
     },
     {
-      name: "remote full gates",
+      name: "Testbox full gates",
       env: { CI: "1", OPENCLAW_TESTBOX_REMOTE_RUN: "1" },
+      targets: [
+        ["src/zeta"],
+        ["src/agents"],
+        ["src/alpha", "src/root.ts"],
+        ["src/beta"],
+        ["ui"],
+        ["packages"],
+        ["src/gateway"],
+        ["src/infra"],
+      ],
+    },
+    {
+      name: "Crabbox full gates",
+      env: { CI: "1", CRABBOX_LEASE_ID: "cbx_fixture" },
       targets: [
         ["src/zeta"],
         ["src/agents"],

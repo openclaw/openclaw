@@ -81,6 +81,7 @@ type RouteReplyParams = {
   threadId?: string | number;
   /** Originating inbound message fact for the owning channel's reply resolver. */
   currentMessageId?: string;
+  implicitFirstReplyToId?: string;
   /** Reply policy fallback for delivery kinds that do not carry payload metadata. */
   replyDelivery?: ReplyDeliveryContext;
   cfg: OpenClawConfig;
@@ -311,18 +312,29 @@ async function routeReplyOperation(
       replyToCurrent: normalized.replyToCurrent,
       replyDelivery,
     }) ?? null;
+  const firstReplyToId =
+    replyTransport?.replyToId === undefined &&
+    payload.replyToId === undefined &&
+    replyToId == null &&
+    payload.replyToCurrent !== false
+      ? params.implicitFirstReplyToId
+      : undefined;
   const resolvedReplyToId =
     replyTransport?.replyToId === null
       ? undefined
-      : (replyTransport?.replyToId ?? replyToId ?? undefined);
+      : (replyTransport?.replyToId ?? replyToId ?? firstReplyToId);
   const resolvedThreadId =
     replyTransport && Object.hasOwn(replyTransport, "threadId")
       ? (replyTransport.threadId ?? null)
       : (threadId ?? null);
-  const inferredReplyTarget = replyTransport?.replyToIdSource === "implicit";
+  const implicitReplyMode = firstReplyToId
+    ? "first"
+    : replyTransport?.replyToIdSource === "implicit"
+      ? (replyDelivery?.replyToMode ?? "all")
+      : undefined;
   const deliveryPayload = copyReplyPayloadMetadata(normalized, {
     ...externalPayload,
-    replyToId: inferredReplyTarget ? undefined : resolvedReplyToId,
+    replyToId: implicitReplyMode ? undefined : resolvedReplyToId,
   });
 
   try {
@@ -367,7 +379,7 @@ async function routeReplyOperation(
         },
       },
       replyToId: resolvedReplyToId ?? null,
-      ...(inferredReplyTarget ? { replyToMode: replyDelivery?.replyToMode ?? "all" } : {}),
+      ...(implicitReplyMode ? { replyToMode: implicitReplyMode } : {}),
       threadId: resolvedThreadId,
       session: outboundSession,
       signal: abortSignal,

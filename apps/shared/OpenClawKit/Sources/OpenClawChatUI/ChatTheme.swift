@@ -209,11 +209,8 @@ public enum OpenClawChatTheme {
         self.adaptiveColor(light: IOSPalette.lightTertiaryText, dark: IOSPalette.darkTertiaryText)
     }
 
-    /// The app's switch green, so a switch in a chat sheet matches the ones in Settings.
     static var switchOn: Color {
-        self.adaptiveColor(
-            light: UIColor(red: 22 / 255.0, green: 101 / 255.0, blue: 52 / 255.0, alpha: 1),
-            dark: UIColor(red: 95 / 255.0, green: 191 / 255.0, blue: 127 / 255.0, alpha: 1))
+        Color(uiColor: OpenClawIOSBrand.switchOn)
     }
     #endif
 

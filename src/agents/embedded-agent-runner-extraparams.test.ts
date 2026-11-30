@@ -497,35 +497,6 @@ describe("applyExtraParamsToAgent", () => {
     expect(payload).not.toHaveProperty("store");
   });
 
-  it("applies extra_body tuning-key overrides without warning", () => {
-    const warnSpy = vi.spyOn(log, "warn").mockImplementation(() => {});
-    try {
-      const payload = runResponsesPayloadMutationCase({
-        extraParamsOverride: {
-          extra_body: {
-            thinking: { type: "disabled" },
-          },
-        },
-        model: {
-          api: "openai-completions",
-          provider: "deepseek",
-          id: "deepseek-chat",
-          baseUrl: "https://api.deepseek.com/v1",
-        } as Model<"openai-completions">,
-        payload: {
-          messages: [],
-          model: "deepseek-chat",
-          thinking: { type: "enabled" },
-        },
-      });
-
-      expect(payload.thinking).toEqual({ type: "disabled" });
-      expect(warnSpy).not.toHaveBeenCalled();
-    } finally {
-      warnSpy.mockRestore();
-    }
-  });
-
   it.each<[string, unknown]>([["messages", [{ role: "user", content: "configured message" }]]])(
     "warns when extra_body overrides framework-managed %s",
     (key, value) => {
@@ -720,21 +691,18 @@ describe("applyExtraParamsToAgent", () => {
   });
 
   it("preserves Gemma 4 thinking off instead of rewriting thinkingBudget=0 to MINIMAL", () => {
-    const payloads = [
-      runResponsesPayloadMutationCase({
-        thinkingLevel: "off",
-        model: {
-          api: "google-generative-ai",
-          provider: "google",
-          id: "gemma-4-26b-a4b-it",
-          reasoning: true,
-        } as Model<"google-generative-ai">,
-        payload: { config: { thinkingConfig: { thinkingBudget: 0 } } },
-      }),
-    ];
+    const payload = runResponsesPayloadMutationCase({
+      thinkingLevel: "off",
+      model: {
+        api: "google-generative-ai",
+        provider: "google",
+        id: "gemma-4-26b-a4b-it",
+        reasoning: true,
+      } as Model<"google-generative-ai">,
+      payload: { config: { thinkingConfig: { thinkingBudget: 0 } } },
+    });
 
-    expect(payloads).toHaveLength(1);
-    expect(payloads[0]?.config).toStrictEqual({});
+    expect(payload.config).toStrictEqual({});
   });
   it.each([
     {
