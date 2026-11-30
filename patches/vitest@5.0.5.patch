@@ -17,7 +17,7 @@ index ea61b3c5bfa263708d356eefb3b6217af7d301f4..1523fcaeb9802e4823922f9de9aed238
  	if (arrayArgs[2] === "run" && !options.watch) options.run = true;
  	if (arrayArgs[2] === "related") {
 diff --git a/dist/chunks/cli-api.De07GUeT.js b/dist/chunks/cli-api.De07GUeT.js
-index ff6e63043ff8fa0b821d4b0b382d1fd998d85dbb..fd73f5824bf872f9f4c01c15fdf3981a69e0adc0 100644
+index ff6e63043ff8fa0b821d4b0b382d1fd998d85dbb..591877225582b9c5da0103ab22fa50270222e992 100644
 --- a/dist/chunks/cli-api.De07GUeT.js
 +++ b/dist/chunks/cli-api.De07GUeT.js
 @@ -5586,6 +5586,7 @@ class FileSystemModuleCache {
@@ -109,14 +109,20 @@ index ff6e63043ff8fa0b821d4b0b382d1fd998d85dbb..fd73f5824bf872f9f4c01c15fdf3981a
  		const files = [];
  		const dir = process.cwd();
  		const parsedFilters = filters.map((f) => parseFilter(f));
-@@ -12014,6 +12022,31 @@ class VitestWatcher {
+@@ -12014,9 +12022,45 @@ class VitestWatcher {
  	close() {
  		this.vitest.vite.watcher.close();
  	}
 +	initialGlob;
 +	initialChanges;
 +	startingAdds;
++	holdStartingAdds = false;
 +	coveredAdds;
++	releaseStartingAdds() {
++		this.holdStartingAdds = false;
++		const first = this.startingAdds?.values().next().value;
++		if (first !== void 0) this.scheduleRerun(first);
++	}
 +	prepareInitialTestFiles() {
 +		if (this.initialGlob) return this.initialGlob;
 +		const projects = this.vitest.projects.filter((project) => !project.testFilesList && !(project.config.typecheck.enabled && project.config.typecheck.only));
@@ -141,18 +147,27 @@ index ff6e63043ff8fa0b821d4b0b382d1fd998d85dbb..fd73f5824bf872f9f4c01c15fdf3981a
  	unregisterWatcher = noop;
  	registerWatcher() {
  		const watcher = this.vitest.vite.watcher;
-@@ -12024,6 +12057,10 @@ class VitestWatcher {
++		if (!watcher.options.useFsEvents) {
++			// Configuration hooks run after registration, before start can select the same file.
++			this.startingAdds = new Set();
++			this.holdStartingAdds = true;
++		}
+ 		if (this.vitest.config.forceRerunTriggers.length) watcher.add(this.vitest.config.forceRerunTriggers);
+ 		const projectFiles = this.vitest.projects.flatMap(getProjectWatchedFiles);
+ 		if (projectFiles.length) watcher.add(projectFiles);
+@@ -12024,6 +12068,11 @@ class VitestWatcher {
  		watcher.on("unlink", this.onFileDelete);
  		watcher.on("add", this.onFileCreate);
  		this.unregisterWatcher = () => {
 +			this.changedTests.clear();
 +			this.invalidates.clear();
 +			this.startingAdds = void 0;
++			this.holdStartingAdds = false;
 +			this.coveredAdds = void 0;
  			watcher.off("change", this.onFileChange);
  			watcher.off("unlink", this.onFileDelete);
  			watcher.off("add", this.onFileCreate);
-@@ -12054,6 +12091,7 @@ class VitestWatcher {
+@@ -12054,6 +12103,7 @@ class VitestWatcher {
  	}
  	onFileChange = (id) => {
  		id = slash(id);
@@ -160,7 +175,7 @@ index ff6e63043ff8fa0b821d4b0b382d1fd998d85dbb..fd73f5824bf872f9f4c01c15fdf3981a
  		this.vitest.logger.clearHighlightCache(id);
  		this.vitest.invalidateFile(id);
  		if (this.getTestFilesFromWatcherTrigger(id)) this.scheduleRerun(id);
-@@ -12061,10 +12099,13 @@ class VitestWatcher {
+@@ -12061,10 +12111,13 @@ class VitestWatcher {
  	};
  	onFileDelete = (id) => {
  		id = slash(id);
@@ -169,13 +184,13 @@ index ff6e63043ff8fa0b821d4b0b382d1fd998d85dbb..fd73f5824bf872f9f4c01c15fdf3981a
 +		this.startingAdds?.delete(id);
  		this.vitest.logger.clearHighlightCache(id);
  		this.invalidates.add(id);
-+		if (this.initialChanges || this.vitest.state.filesMap.has(id)) this.vitest.projects.forEach((project) => project._removeCachedTestFile(id));
++		if (this.initialChanges || this.startingAdds || this.vitest.state.filesMap.has(id)) this.vitest.projects.forEach((project) => project._removeCachedTestFile(id));
  		if (this.vitest.state.filesMap.has(id)) {
 -			this.vitest.projects.forEach((project) => project._removeCachedTestFile(id));
  			this.vitest.state.filesMap.delete(id);
  			this.changedTests.delete(id);
  			this.vitest.report("onTestRemoved", id);
-@@ -12077,12 +12118,18 @@ class VitestWatcher {
+@@ -12077,12 +12130,19 @@ class VitestWatcher {
  			this.scheduleRerun(id);
  			return;
  		}
@@ -189,12 +204,13 @@ index ff6e63043ff8fa0b821d4b0b382d1fd998d85dbb..fd73f5824bf872f9f4c01c15fdf3981a
 +			this.initialChanges?.set(id, matchingProjects);
 +			if (this.startingAdds) {
 +				this.startingAdds.add(id);
++				if (!this.holdStartingAdds) this.scheduleRerun(id);
 +				return;
 +			}
  			this.changedTests.add(id);
  			this.scheduleRerun(id);
  		} else if (this.handleFileChanged(id)) this.scheduleRerun(id);
-@@ -12373,6 +12420,8 @@ class Vitest {
+@@ -12373,6 +12433,8 @@ class Vitest {
  		this.runner = resolved.experimental.viteModuleRunner === false ? new NativeModuleRunner(resolved.root) : new ServerModuleRunner(environment, this._transformService, resolved);
  		this.vcs = await loadVCSProvider(this.runner, resolved.experimental.vcsProvider);
  		if (resolved.watch) {
@@ -203,7 +219,7 @@ index ff6e63043ff8fa0b821d4b0b382d1fd998d85dbb..fd73f5824bf872f9f4c01c15fdf3981a
  			this.watcher.registerWatcher();
  			// hijack server restart — re-run the full pipeline rather than letting
  			// Vite recreate the server in isolation, so Vitest's own resolution
-@@ -12442,6 +12491,7 @@ class Vitest {
+@@ -12442,6 +12504,7 @@ class Vitest {
  		// populate will merge all configs into every project,
  		// we don't want that when just listing tags
  		if (!resolved.listTags) populateProjectsTags(this.coreWorkspaceProject, this.projects);
@@ -211,15 +227,17 @@ index ff6e63043ff8fa0b821d4b0b382d1fd998d85dbb..fd73f5824bf872f9f4c01c15fdf3981a
  		this.reporters = await createReporters(resolved.reporters, this);
  		// API setup (watch mode only). Must run after the reporters array is built
  		// above, since `setup()` appends the UI/API WebSocket reporter to it. For a
-@@ -12458,7 +12508,6 @@ class Vitest {
+@@ -12458,8 +12521,8 @@ class Vitest {
  				setup(this, browserServer);
  			}
  		}
 -		await this.cache._load();
  		await Promise.all([...this._onSetServer.map((fn) => fn()), this._traces.waitInit()]);
++		this.watcher.releaseStartingAdds();
  	}
  	/** @internal */
-@@ -12500,7 +12549,7 @@ class Vitest {
+ 	get coverageProvider() {
+@@ -12500,7 +12563,7 @@ class Vitest {
  		if (this.coverageProvider?.onFileTransform) this.clearAllCachePaths();
  	}
  	clearAllCachePaths() {
@@ -228,21 +246,23 @@ index ff6e63043ff8fa0b821d4b0b382d1fd998d85dbb..fd73f5824bf872f9f4c01c15fdf3981a
  			Object.values(vite.environments).forEach((environment) => this.cache._modules.invalidateAllCachePaths(environment));
  		});
  	}
-@@ -12713,6 +12762,7 @@ class Vitest {
+@@ -12713,6 +12776,8 @@ class Vitest {
  	* @param filters String filters to match the test files
  	*/
  	async start(filters) {
-+		const adds = this.config.watch && !this.vite.watcher.options.useFsEvents ? this.watcher.startingAdds = new Set() : void 0;
++		const adds = this.config.watch && !this.vite.watcher.options.useFsEvents ? this.watcher.startingAdds ??= new Set() : void 0;
++		if (adds) this.watcher.holdStartingAdds = true;
  		return this._traces.$("vitest.start", { context: this._traces.getContextFromEnv(process.env) }, async (startSpan) => {
  			startSpan.setAttributes({ config: this.vite.config.configFile });
  			try {
-@@ -12741,6 +12791,16 @@ class Vitest {
+@@ -12741,6 +12806,17 @@ class Vitest {
  					return !testModule || testModule.task.mode !== "skip";
  				});
  			}
 +			if (adds) {
 +				// Only an executing snapshot owns a delayed add; API or standalone discovery does not.
 +				const selected = this.watcher.coveredAdds = new Set(specifications.map((spec) => spec.moduleId));
++				this.watcher.holdStartingAdds = false;
 +				this.watcher.startingAdds = void 0;
 +				for (const id of adds) {
 +					if (selected.delete(id)) continue;
@@ -253,16 +273,16 @@ index ff6e63043ff8fa0b821d4b0b382d1fd998d85dbb..fd73f5824bf872f9f4c01c15fdf3981a
  			// if run with --changed, don't exit if no tests are found
  			if (!specifications.length) {
  				await this._traces.$("vitest.test_run", async () => {
-@@ -12760,6 +12820,8 @@ class Vitest {
+@@ -12760,6 +12836,8 @@ class Vitest {
  			if (specifications.length) testModules = await this.runFiles(specifications, true);
  			if (this.config.watch) await this.report("onWatcherStart");
  			return testModules;
 +		}).finally(() => {
-+			if (this.watcher.startingAdds === adds) this.watcher.startingAdds = void 0;
++			if (adds && this.watcher.startingAdds === adds) this.watcher.releaseStartingAdds();
  		});
  	}
  	/**
-@@ -13143,6 +13205,7 @@ class Vitest {
+@@ -13143,13 +13221,24 @@ class Vitest {
  	async scheduleRerun(triggerId) {
  		const currentCount = this.restartsCount;
  		clearTimeout(this._rerunTimer);
@@ -270,7 +290,25 @@ index ff6e63043ff8fa0b821d4b0b382d1fd998d85dbb..fd73f5824bf872f9f4c01c15fdf3981a
  		await this.cancelPromise;
  		await this.runningPromise;
  		clearTimeout(this._rerunTimer);
-@@ -13219,6 +13282,7 @@ class Vitest {
+ 		// server restarted
+ 		if (this.restartsCount !== currentCount) return;
+ 		this._rerunTimer = setTimeout(async () => {
+-			if (this.closingPromise) return;
++			if (this.closingPromise || this.restartsCount !== currentCount) return;
++			const adds = this.watcher.startingAdds;
++			if (adds?.size && !this.watcher.holdStartingAdds) {
++				// Without an executing start (standalone/API), dispatch the adds with a populated project list.
++				await this.watcher.prepareInitialTestFiles();
++				if (this.closingPromise || this.restartsCount !== currentCount) return;
++				if (this.watcher.startingAdds === adds && !this.watcher.holdStartingAdds) {
++					for (const id of adds) this.watcher.changedTests.add(id);
++					this.watcher.startingAdds = void 0;
++				}
++			}
+ 			if (this.watcher.changedTests.size === 0) {
+ 				this.watcher.invalidates.clear();
+ 				return;
+@@ -13219,6 +13308,7 @@ class Vitest {
  			// its file stats and transforms would race the teardown and reject
  			// after the caller already cleaned up the test files
  			clearTimeout(this._rerunTimer);

@@ -228,7 +228,7 @@ patchedDependencies:
   proper-lockfile@4.1.2: ef83b3d51ecb27f8b06d2a3660d509c3da303d7e1d2074712b0ecc2f6256b7cf
   tinyglobby@0.2.17: 80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7
   vite@8.3.5: ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af
-  vitest@5.0.5: 1a227c87a7b24e63c0ec3bfca2c258d9ed4f5fa6c5177ca2d7d67999eb6b29a2
+  vitest@5.0.5: bbeb90dae900036fa0e68f39bb36806cb1aa5f4ba9827cced0e0ae3747e8c205
 
 importers:
 
@@ -639,7 +639,7 @@ importers:
         version: 8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
       vitest:
         specifier: 5.0.5
-        version: 5.0.5(patch_hash=1a227c87a7b24e63c0ec3bfca2c258d9ed4f5fa6c5177ca2d7d67999eb6b29a2)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+        version: 5.0.5(patch_hash=bbeb90dae900036fa0e68f39bb36806cb1aa5f4ba9827cced0e0ae3747e8c205)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
     optionalDependencies:
       sqlite-vec:
         specifier: 0.1.9
@@ -3371,7 +3371,7 @@ importers:
         version: 8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
       vitest:
         specifier: 5.0.5
-        version: 5.0.5(patch_hash=1a227c87a7b24e63c0ec3bfca2c258d9ed4f5fa6c5177ca2d7d67999eb6b29a2)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+        version: 5.0.5(patch_hash=bbeb90dae900036fa0e68f39bb36806cb1aa5f4ba9827cced0e0ae3747e8c205)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
 packages:
 
@@ -12370,7 +12370,7 @@ snapshots:
 
   '@copilotkit/aimock@1.47.0(vitest@5.0.5)':
     optionalDependencies:
-      vitest: 5.0.5(patch_hash=1a227c87a7b24e63c0ec3bfca2c258d9ed4f5fa6c5177ca2d7d67999eb6b29a2)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+      vitest: 5.0.5(patch_hash=bbeb90dae900036fa0e68f39bb36806cb1aa5f4ba9827cced0e0ae3747e8c205)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
   '@csstools/color-helpers@6.1.2': {}
 
@@ -15179,7 +15179,7 @@ snapshots:
       '@vitest/mocker': 5.0.5(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
       playwright: 1.64.1
       tinyrainbow: 3.2.0
-      vitest: 5.0.5(patch_hash=1a227c87a7b24e63c0ec3bfca2c258d9ed4f5fa6c5177ca2d7d67999eb6b29a2)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+      vitest: 5.0.5(patch_hash=bbeb90dae900036fa0e68f39bb36806cb1aa5f4ba9827cced0e0ae3747e8c205)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
     transitivePeerDependencies:
       - bufferutil
       - msw
@@ -15196,7 +15196,7 @@ snapshots:
       pngjs: 7.0.0
       sirv: 3.0.2
       tinyrainbow: 3.2.0
-      vitest: 5.0.5(patch_hash=1a227c87a7b24e63c0ec3bfca2c258d9ed4f5fa6c5177ca2d7d67999eb6b29a2)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+      vitest: 5.0.5(patch_hash=bbeb90dae900036fa0e68f39bb36806cb1aa5f4ba9827cced0e0ae3747e8c205)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
       ws: 8.22.0
     transitivePeerDependencies:
       - bufferutil
@@ -15214,7 +15214,7 @@ snapshots:
       obug: 3.0.0
       std-env: 4.3.0
       tinyrainbow: 3.2.0
-      vitest: 5.0.5(patch_hash=1a227c87a7b24e63c0ec3bfca2c258d9ed4f5fa6c5177ca2d7d67999eb6b29a2)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+      vitest: 5.0.5(patch_hash=bbeb90dae900036fa0e68f39bb36806cb1aa5f4ba9827cced0e0ae3747e8c205)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
     optionalDependencies:
       '@vitest/browser': 5.0.5(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.0.5)
 
@@ -15247,7 +15247,7 @@ snapshots:
       pathe: 2.0.3
       sirv: 3.0.2
       tinyrainbow: 3.2.0
-      vitest: 5.0.5(patch_hash=1a227c87a7b24e63c0ec3bfca2c258d9ed4f5fa6c5177ca2d7d67999eb6b29a2)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
+      vitest: 5.0.5(patch_hash=bbeb90dae900036fa0e68f39bb36806cb1aa5f4ba9827cced0e0ae3747e8c205)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
   '@vitest/utils@5.0.5':
     dependencies:
@@ -19300,7 +19300,7 @@ snapshots:
     optionalDependencies:
       vite: 8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
 
-  vitest@5.0.5(patch_hash=1a227c87a7b24e63c0ec3bfca2c258d9ed4f5fa6c5177ca2d7d67999eb6b29a2)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)):
+  vitest@5.0.5(patch_hash=bbeb90dae900036fa0e68f39bb36806cb1aa5f4ba9827cced0e0ae3747e8c205)(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.0.5(vite@8.3.5(patch_hash=ea4a9b219208773284ff3aceaad38f3b7578397605d430f8d88c0b96fce355af)(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))

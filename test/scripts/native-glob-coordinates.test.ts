@@ -185,7 +185,7 @@ it("preserves Windows drive and filename case in native test admission", async (
   expect(result.status, result.stderr + result.stdout).toBe(0);
 });
 
-it.for(["watcher scan", "test glob"])(
+it.for(["watcher scan", "test glob", "configuration", "after-server hook"])(
   "runs a failing test created during the initial %s",
   { timeout: 30_000 },
   async (phase, { signal }) => {
