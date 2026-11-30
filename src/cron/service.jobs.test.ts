@@ -1,5 +1,6 @@
 import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
 import { expect, it } from "vitest";
+import type { CronConfig } from "../config/types.cron.js";
 import { clearCronJobActive, markCronJobActive } from "./active-jobs.js";
 import { normalizeCronJobPatch } from "./normalize.js";
 import { DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS } from "./script-payload.js";
@@ -368,6 +369,38 @@ it.each<InvalidPatch>([
   ["channel", explicitChannelJob, { delivery: { channel: "last" } }, options],
 ])("rejects invalid %s patch", (error, makeJob, patch, opts) => {
   expect(() => applyJobPatch(makeJob(), patch, opts)).toThrow(patchErrors[error]);
+});
+
+const routeless = () => agentInput({ delivery: { mode: "announce" } });
+const createWithCron = (cronConfig: CronConfig, jobInput = routeless()) =>
+  createJob({ deps: { nowMs: () => NOW, cronConfig, defaultAgentId: "main" } }, jobInput, options);
+it.each<[string, CronConfig]>([
+  ["gateway", { delivery: { channel: "reef", to: "123" } }],
+  ["agent", { agents: { main: { delivery: { channel: "discord", to: "456" } } } }],
+  ["prefixed recipient", { delivery: { to: "reef:123" } }],
+])("accepts a route-less announce job covered by a %s default destination", (_, cronConfig) => {
+  expect(createWithCron(cronConfig).delivery).toEqual({ mode: "announce" });
+});
+
+it.each<[string, CronConfig]>([
+  ["no default", {}],
+  ["a default with no channel", { delivery: { to: "123" } }],
+  ["another agent's default", { agents: { ops: { delivery: { channel: "reef", to: "1" } } } }],
+])("still requires a channel with %s", (_, cronConfig) => {
+  expect(() => createWithCron(cronConfig)).toThrow(patchErrors.channel);
+});
+
+it("rejects clearing the channel when no default destination covers the job", () => {
+  const job = createWithCron({}, agentInput({ delivery: { mode: "announce", channel: "reef" } }));
+  expect(() => applyJobPatch(job, { delivery: { channel: "last" } }, options)).toThrow(
+    patchErrors.channel,
+  );
+  applyJobPatch(
+    job,
+    { delivery: { channel: "last" } },
+    { ...options, cronConfig: { delivery: { channel: "reef", to: "123" } } },
+  );
+  expect(job.delivery?.channel).toBe("last");
 });
 
 const creationErrors = {

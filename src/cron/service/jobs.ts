@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
-import { resolveCronDeliveryMode } from "../delivery-defaults.js";
+import { resolveCronDeliveryDefaultsScope, resolveCronDeliveryMode } from "../delivery-defaults.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { normalizeCronScriptPayload } from "../script-payload.js";
@@ -174,6 +174,7 @@ function validateFullJob(
     job,
     configuredChannels,
     context.kind === "patch" ? context.patch : undefined,
+    resolveCronDeliveryDefaultsScope(cronConfig, job, context.defaultAgentId),
   );
   assertFailureDestinationSupport(job);
   const scheduleTouched =
