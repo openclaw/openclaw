@@ -207,6 +207,9 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
     stopOutsideClick?.();
     stopContextMenu();
     stopEscape();
+    stopWindowResize();
+    stopViewportResize?.();
+    stopViewportScroll?.();
     confirmedActions.delete(owner);
     disposePopover();
     if (options?.restoreFocus && btn.isConnected) {
@@ -244,6 +247,11 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
   }
   const stopContextMenu = listen(document, "contextmenu", closeOnOutside, true);
   const stopEscape = listen(window, "keydown", closeOnEscape, true);
+  const reposition = () => placeConfirmedActionPopover(btn, popover);
+  const viewport = window.visualViewport;
+  const stopWindowResize = listen(window, "resize", reposition);
+  const stopViewportResize = viewport && listen(viewport, "resize", reposition);
+  const stopViewportScroll = viewport && listen(viewport, "scroll", reposition);
   ownerObserver = new MutationObserver(() => {
     if (!owner.isConnected || !btn.isConnected) {
       dismissPopover();
@@ -253,7 +261,7 @@ export function openChatRewindConfirmation(btn: HTMLElement, action: () => void)
   cancel.focus({ preventScroll: true });
   requestAnimationFrame(() => {
     if (!dismissed && popover.isConnected) {
-      placeConfirmedActionPopover(btn, popover);
+      reposition();
       stopOutsideClick = listen(document, "click", closeOnOutside, true);
     }
   });

@@ -87,6 +87,59 @@ async function expectHoverColor(
 }
 
 suite.define(() => {
+  it("keeps an open Rewind confirmation reachable after resizing to a phone viewport", async () => {
+    await withPage(
+      async ({ page }) => {
+        const prompt = "Review the synthetic garden staging checklist.";
+        const gateway = await installMockGateway(page, {
+          historyMessages: [
+            historyMessage("user", prompt, "rewind-source", 1, -2000),
+            historyMessage(
+              "assistant",
+              "The staged garden notes are ready.",
+              "rewind-reply",
+              2,
+              -1000,
+            ),
+          ],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
+        const draft = "Keep this draft unsent while checking the confirmation.";
+        const composer = page.locator(".agent-chat__composer-combobox textarea");
+        await composer.fill(draft);
+        await contextAction(
+          page.locator(".chat-bubble").filter({ hasText: prompt }),
+          "Rewind to here",
+        );
+        const dialog = page.locator(".chat-confirm-popover");
+        const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+        const rewind = dialog.getByRole("button", { name: "Rewind", exact: true });
+        await expect.poll(() => dialog.getByRole("checkbox").isChecked()).toBe(false);
+        const pointerReachable = (action: Locator) =>
+          action.evaluate((element) => {
+            const { left, top, right, bottom, width, height } = element.getBoundingClientRect();
+            return (
+              left >= 0 &&
+              top >= 0 &&
+              right <= innerWidth &&
+              bottom <= innerHeight &&
+              element.contains(document.elementFromPoint(left + width / 2, top + height / 2))
+            );
+          });
+        await expect.poll(() => pointerReachable(cancel)).toBe(true);
+        await page.setViewportSize({ width: 390, height: 844 });
+        await expect.poll(() => pointerReachable(cancel)).toBe(true);
+        await expect.poll(() => pointerReachable(rewind)).toBe(true);
+        await cancel.click();
+        await dialog.waitFor({ state: "hidden" });
+        expect(await composer.inputValue()).toBe(draft);
+        expect(await gateway.getRequests("sessions.rewind")).toHaveLength(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      },
+      { viewport: { width: 1280, height: 900 } },
+    );
+  });
+
   it.each([
     { name: "desktop", width: 1440, height: 900 },
     { name: "mobile", width: 390, height: 844 },
