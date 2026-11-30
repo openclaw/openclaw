@@ -94,6 +94,21 @@ it("shows one non-blocking grant notice only in the last 24 hours", async () => 
   ]);
 });
 
+it("keeps a dismissed grant notice dismissed after a reload", async () => {
+  const h = await setup(23 * 60 * 60_000, true);
+  h.harness.update({ selfUser: { id: "alice", name: "Alice" } });
+  await vi.advanceTimersByTimeAsync(0);
+  const [entry] = store?.entries ?? [];
+  store?.dismiss(entry!.dismissal!);
+  expect(store?.entries).toEqual([]);
+  store?.dispose();
+  store = createStore(h.harness.gateway);
+  store.activate(SidebarAttentionStoreOwner);
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.dynamicImportSettled();
+  expect(store.entries).toEqual([]);
+});
+
 it.each(["visible", "hidden"] as const)(
   "refreshes expired credentials once after a %s deadline",
   async (presentation) => {

@@ -460,15 +460,18 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                 this.#modelAuthStatus = status;
                 this.#modelAuthAgentId = agentId;
                 this.#modelAuthRefreshAt = nextModelAuthStatusRefreshAt(status);
-                this.#reconcileDismissals(agentId);
-                this.#scheduleHealthRefresh();
-                this.onChange();
-                if (
+                const loadDeadline =
                   !this.#authDeadline &&
                   status.providers.some((provider) =>
                     provider.profiles.some((profile) => profile.refreshExpiresAt !== undefined),
-                  )
-                ) {
+                  );
+                // Deadline dismissals stay saved until the module that lists those notices loads.
+                if (!loadDeadline) {
+                  this.#reconcileDismissals(agentId);
+                }
+                this.#scheduleHealthRefresh();
+                this.onChange();
+                if (loadDeadline) {
                   // Optional notices must never delay credential status or its deadlines.
                   void (async () => {
                     const { items } = await import("./sidebar-attention-auth-deadline.ts");
