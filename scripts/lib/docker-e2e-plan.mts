@@ -502,17 +502,16 @@ function expandUpgradeSurvivorBaselineLanes(
     poolLanes.some((lane) => lane.name === "update-restart-auth") &&
     parseUpgradeSurvivorScenarios(rawScenarios).includes("late-plugin-failure")
   ) {
-    if (parseUpgradeSurvivorScenarios(rawScenarios).length !== 1) {
+    if (parseUpgradeSurvivorScenarios(rawScenarios).length !== 1 || poolLanes.length !== 1) {
       throw new Error("Dispatch late-plugin-failure independently on update-restart-auth.");
     }
-    poolLanes = poolLanes.map((lane) =>
-      lane.name === "update-restart-auth"
-        ? {
-            ...lane,
-            command: `OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=late-plugin-failure ${lane.command}`,
-          }
-        : lane,
-    );
+    return {
+      lanes: poolLanes.map((lane) => ({
+        ...lane,
+        command: `OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=late-plugin-failure ${lane.command}`,
+      })),
+      omittedLaneNames: [],
+    };
   }
   const survivorLanes = poolLanes.filter(
     (poolLane) =>

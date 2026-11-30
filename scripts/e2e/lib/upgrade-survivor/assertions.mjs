@@ -1885,7 +1885,7 @@ function assertSuccessfulUpdateJson([file, expectedVersion, observationRoot, ver
   try {
     assert(file && expectedVersion, "assert-successful-update-json requires a path and version");
     result = readUpdateJson(file);
-    const lifecycle = assertSuccessfulUpdateResult(result, expectedVersion);
+    const lifecycle = assertSuccessfulUpdateResult(result, expectedVersion, verifyRestart);
     if (lifecycle && verifyRestart === "1") {
       assertStrict.equal(result.target?.version, expectedVersion);
       assertStrict.equal(result.verification?.runningVersion, expectedVersion);
@@ -1914,12 +1914,30 @@ function assertSuccessfulUpdateJson([file, expectedVersion, observationRoot, ver
   }
 }
 
-function assertSuccessfulUpdateResult(result, expectedVersion) {
+function assertSuccessfulUpdateResult(result, expectedVersion, verifyRestart) {
   const plugins = result?.postUpdate?.plugins;
   const lifecycle = assertCompletedUpdate(result);
   if (lifecycle) {
+    // Joined optional maintenance can settle before the CLI reads the completed
+    // core row. Only this fixture's verified future hop admits that late failure.
+    const latePluginFailure =
+      process.env.OPENCLAW_UPGRADE_SURVIVOR_SCENARIO === "late-plugin-failure" &&
+      verifyRestart === "1" &&
+      Number.isSafeInteger(result.finishedAtMs) &&
+      result.finishedAtMs > 0
+        ? result.steps?.find((step) => step.step === "plugins" && step.status === "failed")
+        : undefined;
     assert(
-      result.steps?.every((step) => step.status === "completed" || step.status === "skipped"),
+      result.steps?.every(
+        (step) =>
+          step.status === "completed" ||
+          step.status === "skipped" ||
+          (step === latePluginFailure &&
+            Number.isSafeInteger(step.startedAtMs) &&
+            step.startedAtMs >= result.finishedAtMs &&
+            Number.isSafeInteger(step.endedAtMs) &&
+            step.endedAtMs >= step.startedAtMs),
+      ),
       "successful update contained an unfinished step",
     );
   }

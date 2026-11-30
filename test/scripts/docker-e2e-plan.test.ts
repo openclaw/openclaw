@@ -622,6 +622,12 @@ describe("scripts/lib/docker-e2e-plan", () => {
         upgradeSurvivorScenarios: "base late-plugin-failure",
       }),
     ).toThrow("Dispatch late-plugin-failure independently");
+    expect(() =>
+      planFor({
+        selectedLaneNames: ["update-restart-auth", "published-upgrade-survivor"],
+        upgradeSurvivorScenarios: "late-plugin-failure",
+      }),
+    ).toThrow("Dispatch late-plugin-failure independently");
   });
 
   it("includes OpenWebUI exactly once in each legacy plugin aggregate", () => {

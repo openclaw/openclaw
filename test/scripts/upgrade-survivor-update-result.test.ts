@@ -94,6 +94,119 @@ it.each([
   }
 });
 
+it.each([
+  ["late plugin failure", {}, ""],
+  ["ordinary success", { scenario: "base", pluginStatus: "completed" }, ""],
+  ["normal failed plugin", { scenario: "base" }, "successful update contained an unfinished step"],
+  [
+    "other scenario",
+    { scenario: "configured-plugin-installs" },
+    "successful update contained an unfinished step",
+  ],
+  ["first hop", { verifyRestart: "0" }, "successful update contained an unfinished step"],
+  ["early plugin failure", { startedAtMs: 99 }, "successful update contained an unfinished step"],
+  [
+    "missing core timestamp",
+    { finishedAtMs: null },
+    "successful update contained an unfinished step",
+  ],
+  [
+    "missing plugin timestamp",
+    { startedAtMs: null },
+    "successful update contained an unfinished step",
+  ],
+  [
+    "unfinished plugin failure",
+    { endedAtMs: 100 },
+    "successful update contained an unfinished step",
+  ],
+  ["other failed step", { step: "database" }, "successful update contained an unfinished step"],
+  [
+    "additional failed step",
+    { extraFailure: true },
+    "successful update contained an unfinished step",
+  ],
+  [
+    "duplicate failed plugins",
+    { duplicatePlugins: true },
+    "successful update contained an unfinished step",
+  ],
+  [
+    "running plugins",
+    { pluginStatus: "in_progress" },
+    "successful update contained an unfinished step",
+  ],
+  ["failed core", { status: "failed" }, "expected finished/succeeded"],
+  [
+    "unhealthy core",
+    { coreReady: false },
+    "update did not verify activation of the serving Gateway",
+  ],
+  ["wrong installed version", { afterVersion: "2026.12.1" }, "successful update version changed"],
+] as const)("initial receipt with joined maintenance: %s", (_name, patch, error) => {
+  const options: Record<string, unknown> = patch;
+  const root = tempDirs.make("survivor-joined-plugin-receipt-");
+  const file = join(root, "update.json");
+  const version = "2026.12.2-first-hop.0";
+  const plugin = {
+    step: options.step ?? "plugins",
+    status: options.pluginStatus ?? "failed",
+    startedAtMs: Object.hasOwn(options, "startedAtMs") ? options.startedAtMs : 101,
+    endedAtMs: options.endedAtMs ?? 102,
+  };
+  writeFileSync(
+    file,
+    JSON.stringify({
+      runId: "future-update",
+      phase: "finished",
+      status: options.status ?? "succeeded",
+      finishedAtMs: Object.hasOwn(options, "finishedAtMs") ? options.finishedAtMs : 100,
+      target: { version },
+      before: { version: "2026.12.1" },
+      after: { version: options.afterVersion ?? version, buildId: "future-build" },
+      verification: {
+        booted: true,
+        serviceRunning: true,
+        coreReady: options.coreReady ?? true,
+        versionMatch: true,
+        runningVersion: version,
+        runningBuildId: "future-build",
+      },
+      steps: [
+        { step: "activating", status: "completed" },
+        plugin,
+        ...(options.extraFailure ? [{ step: "cleanup", status: "failed" }] : []),
+        ...(options.duplicatePlugins ? [{ ...plugin }] : []),
+      ],
+    }),
+  );
+  const result = spawnSync(
+    process.execPath,
+    [
+      command,
+      "assert-successful-update-json",
+      file,
+      version,
+      "",
+      String(options.verifyRestart ?? "1"),
+    ],
+    {
+      ...execOptions,
+      env: {
+        ...process.env,
+        OPENCLAW_UPGRADE_SURVIVOR_SCENARIO: String(options.scenario ?? "late-plugin-failure"),
+      },
+    },
+  );
+  if (error) {
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(error);
+  } else {
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("resident");
+  }
+});
+
 it.skipIf(process.platform === "win32").each<[string, SchemaOverrides]>([
   ["base tarball after archive removal", {}],
   ["unmigrated base tarball", { actual: 16, succeeds: false }],

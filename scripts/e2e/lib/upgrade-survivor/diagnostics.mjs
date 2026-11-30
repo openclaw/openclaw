@@ -2154,14 +2154,20 @@ function publishSettledRecovery(artifactRoot, destination, summary, redactSensit
   }
   const name = "recovery-update-settled.json";
   const raw = readOwned(artifactRoot, name, name);
-  if (raw === null) throw new Error("Missing settled recovery receipt");
+  if (raw === null) {
+    throw new Error("Missing settled recovery receipt");
+  }
   const receipt = JSON.parse(raw);
   const original = readOwned(artifactRoot, "summary.json", "summary");
-  if (original === null) throw new Error("Missing recovery package identity");
+  if (original === null) {
+    throw new Error("Missing recovery package identity");
+  }
   const snapshot = JSON.parse(original);
   const fixture = snapshot.restartFixture;
   const initialRaw = readOwned(artifactRoot, "recovery-update.json", "recovery command");
-  if (initialRaw === null) throw new Error("Missing automatic recovery update receipt");
+  if (initialRaw === null) {
+    throw new Error("Missing automatic recovery update receipt");
+  }
   const initial = JSON.parse(initialRaw.slice(initialRaw.indexOf("{")));
   if (
     receipt.phase !== "finished" ||
@@ -2193,7 +2199,9 @@ function publishSettledRecovery(artifactRoot, destination, summary, redactSensit
   let runtimeSummary;
   if (snapshot.scenario === "late-plugin-failure") {
     const summaryRaw = readOwned(artifactRoot, "recovery-update-summary.json", "recovery summary");
-    if (summaryRaw === null) throw new Error("Missing installed runtime retry summary");
+    if (summaryRaw === null) {
+      throw new Error("Missing installed runtime retry summary");
+    }
     const captured = JSON.parse(summaryRaw);
     const retry = "Run `openclaw plugins update discord` to retry.";
     const plugin = receipt.steps?.find((step) => step.step === "plugins");
