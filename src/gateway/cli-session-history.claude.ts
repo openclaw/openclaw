@@ -17,7 +17,11 @@ import { resolveClaudeCliProjectsDir } from "../agents/command/claude-cli-projec
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
 import { isToolCallBlock, isToolResultBlock, resolveToolUseId } from "../chat/tool-content.js";
-import type { CliSessionReseedReceipt, SessionEntry } from "../config/sessions.js";
+import type {
+  CliSessionBinding,
+  CliSessionReseedReceipt,
+  SessionEntry,
+} from "../config/sessions.js";
 import {
   getCliSessionBinding,
   normalizeCliSessionReseedReceipt,
@@ -58,7 +62,7 @@ type ClaudeCliUsage = ClaudeCliMessage["usage"];
 type TranscriptLikeMessage = Record<string, unknown>;
 type ToolNameRegistry = Map<string, string>;
 type ReseedImportState = {
-  receipt?: CliSessionReseedReceipt;
+  receipt?: Pick<CliSessionReseedReceipt, "promptHash" | "omittedAssistantId">;
   inspectedFirstUser: boolean;
 };
 
@@ -98,6 +102,7 @@ function resolveClaudeSessionCandidate(projectDir: string, sessionId: string): s
 export function createClaudeReseedImportState(params: {
   localSessionId?: string;
   reseedReceipt?: CliSessionReseedReceipt;
+  forkedCompactionSeed?: CliSessionBinding["forkedCompactionSeed"];
 }): ReseedImportState {
   const localSessionId = normalizeOptionalString(params.localSessionId);
   const normalizedReceipt = normalizeCliSessionReseedReceipt(params.reseedReceipt);
@@ -105,7 +110,7 @@ export function createClaudeReseedImportState(params: {
     receipt:
       normalizedReceipt && normalizedReceipt.localSessionId === localSessionId
         ? normalizedReceipt
-        : undefined,
+        : params.forkedCompactionSeed,
     inspectedFirstUser: false,
   };
 }

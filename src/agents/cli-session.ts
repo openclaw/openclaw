@@ -124,6 +124,12 @@ export function setCliSessionBinding(
   if (reseedReceipt) {
     nextBinding.reseedReceipt = reseedReceipt;
   }
+  const forkedCompactionSeed =
+    binding.forkedCompactionSeed ??
+    (previousBinding?.sessionId === trimmed ? previousBinding.forkedCompactionSeed : undefined);
+  if (forkedCompactionSeed && !reseedReceipt) {
+    nextBinding.forkedCompactionSeed = forkedCompactionSeed;
+  }
   entry.cliSessionBindings = {
     ...entry.cliSessionBindings,
     [normalized]: nextBinding,

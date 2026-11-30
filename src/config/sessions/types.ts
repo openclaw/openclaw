@@ -171,6 +171,8 @@ export type CliSessionBinding = {
   mcpResumeHash?: string;
   /** Identifies one synthetic history prompt and the trusted local handling of its user turn. */
   reseedReceipt?: CliSessionReseedReceipt;
+  /** Exact maintenance rows in a forked native transcript, not the parent's local reseed receipt. */
+  forkedCompactionSeed?: { promptHash: string; omittedAssistantId: string };
   /** Last input snapshot supplied to this native session, independent of recovery authority. */
   transcriptCursor?: {
     localSessionId: string;

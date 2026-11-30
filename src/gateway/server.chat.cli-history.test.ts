@@ -7,10 +7,13 @@ import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { hashCliImageTurnEntryId } from "../agents/cli-image-turn-correlation.js";
 import { prepareCliPromptImagePayload } from "../agents/cli-runner/helpers.js";
 import { resetConfigRuntimeState } from "../config/config.js";
+import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { historyLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import {
+  buildLegacyReseedPrompt,
   createClaudeTextHistoryLines,
+  receipt,
   withClaudeProjectsDir,
 } from "./cli-session-history.test-support.js";
 import { createTextTranscriptEvent } from "./server-chat.agent-events.test-helpers.js";
@@ -19,6 +22,7 @@ import {
   createDirectChatSessionStoreFixture,
   writeMainChatSessionTranscript as writeMainSessionTranscript,
 } from "./server.chat-session-store.test-support.js";
+import { registerForkableCliBackend } from "./server.sessions.create.forks.test-support.js";
 import { requireGatewayRecord } from "./test-helpers.assertions.js";
 import {
   connectOk,
@@ -27,6 +31,7 @@ import {
   rpcReq,
   writeSessionStore,
 } from "./test-helpers.js";
+import { seedSessionTranscript } from "./test/server-sessions.test-helpers.js";
 
 installGatewayTestHooks({ scope: "suite" });
 const directories = createTempDirTracker();
@@ -98,6 +103,87 @@ async function writeStoredMainSession(sessionDir: string, sessionId: string, cli
   };
   await writeSessionStore({ entries: { main: entry } });
 }
+
+test("chat.history hides native maintenance in a nested fork before its first turn", async () => {
+  await withGatewayChatHarness(async ({ ws, createSessionDir, filePath, cliSessionId }) => {
+    await connectOk(ws);
+    const dir = await createSessionDir({ fresh: true });
+    registerForkableCliBackend();
+    const sessionId = "recovered-fork";
+    const directive = "Restore this conversation for compaction. Reply only with OK.";
+    const prompt = buildLegacyReseedPrompt(directive);
+    await writeSessionStore({
+      entries: {
+        main: {
+          sessionId,
+          updatedAt: Date.now(),
+          sessionFile: path.join(dir, sessionId + ".jsonl"),
+          providerOverride: "claude-cli",
+          modelOverride: "claude-sonnet-4-6",
+          cliSessionBindings: {
+            "claude-cli": {
+              sessionId: cliSessionId,
+              resumeCheckpointId: "ordinary-ack",
+              reseedReceipt: {
+                ...receipt(prompt, sessionId),
+                userTurnDisposition: "omitted",
+                omittedAssistantId: "seed-ack",
+              },
+            },
+          },
+        },
+      },
+    });
+    await seedSessionTranscript({
+      sessionId,
+      sessionKey: "agent:main:main",
+      storePath: path.join(dir, "sessions.json"),
+      messages: [
+        { role: "user", content: "original question" },
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "original answer" }],
+          stopReason: "stop",
+        },
+      ],
+    });
+    await fs.writeFile(
+      filePath,
+      createClaudeTextHistoryLines([
+        { role: "user", uuid: "seed", content: prompt },
+        { role: "assistant", uuid: "seed-ack", content: "OK" },
+        { role: "user", uuid: "ordinary", content: "Ready?" },
+        { role: "assistant", uuid: "ordinary-ack", content: "OK" },
+      ]),
+    );
+    const checkHistory = async (key: string) => {
+      const result = await readHistory(ws, { sessionKey: key });
+      expect(result.ok, JSON.stringify(result.error)).toBe(true);
+      const rows = result.payload?.messages ?? [];
+      expect(JSON.stringify(rows), key).toContain("original question");
+      expect(
+        rows
+          .filter((row) => row.role === "assistant" && row.content === "OK")
+          .map((row) => requireGatewayRecord(row["__openclaw"], "native row").externalId),
+      ).toEqual(["ordinary-ack"]);
+      expect(JSON.stringify(rows)).not.toContain(directive);
+    };
+    await checkHistory("main");
+    const child = await rpcReq<{ key: string }>(ws, "sessions.create", {
+      parentSessionKey: "main",
+      fork: true,
+    });
+    expect(child.ok, JSON.stringify(child.error)).toBe(true);
+    const key = expectDefined(child.payload?.key, "fork key");
+    const binding = loadSessionEntry({
+      sessionKey: key,
+      storePath: path.join(dir, "sessions.json"),
+    })?.cliSessionBindings?.["claude-cli"];
+    expect(binding).toMatchObject({ sessionId: cliSessionId, forkNextResume: true });
+    expect(binding?.reseedReceipt).toBeUndefined();
+    await checkHistory(key);
+  });
+});
 
 test("chat.history keeps the submitted documents instead of a second expanded Claude prompt", async () => {
   await withGatewayChatHarness(async ({ ws, createSessionDir, filePath, cliSessionId }) => {

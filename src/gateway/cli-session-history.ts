@@ -120,6 +120,7 @@ export async function prepareCliSessionHistoryReader(
     projectsDir: params.cliHistoryProjectsDir,
     localSessionId: params.sessionId,
     reseedReceipt: binding.reseedReceipt,
+    forkedCompactionSeed: binding.forkedCompactionSeed,
   };
   const identity = JSON.stringify([params.storePath, params.sessionAgentId, params.sessionId]);
   const source = await resolveClaudeCliHistorySource(native);

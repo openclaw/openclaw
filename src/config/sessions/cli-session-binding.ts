@@ -99,6 +99,9 @@ export function getCliSessionBinding(
       mcpConfigHash: normalizeOptionalString(fromBindings?.mcpConfigHash),
       mcpResumeHash: normalizeOptionalString(fromBindings?.mcpResumeHash),
       reseedReceipt: normalizeCliSessionReseedReceipt(fromBindings?.reseedReceipt),
+      ...(fromBindings?.forkedCompactionSeed
+        ? { forkedCompactionSeed: fromBindings.forkedCompactionSeed }
+        : {}),
       transcriptCursor: normalizeCliTranscriptCursor(fromBindings?.transcriptCursor),
     };
   }
@@ -113,7 +116,7 @@ export function getCliSessionBinding(
 // A copied binding must branch at the recorded checkpoint even if the parent advances.
 // Retain account/environment validation; force-reuse and reseed receipts belong to the parent.
 export function forkCliSessionBindings(
-  parent: CliSessionBindingEntry | undefined,
+  parent: (CliSessionBindingEntry & Pick<SessionEntry, "sessionId">) | undefined,
   supportsFork: (provider: string) => boolean,
 ): Record<string, CliSessionBinding> | undefined {
   const providers = new Set([
@@ -125,11 +128,23 @@ export function forkCliSessionBindings(
     const binding = getCliSessionBinding(parent, provider);
     if (binding?.resumeCheckpointId && supportsFork(provider)) {
       const {
-        reseedReceipt: _reseedReceipt,
+        reseedReceipt,
         transcriptCursor: _transcriptCursor,
         forceReuse: _forceReuse,
         ...inherited
       } = binding;
+      // Only the two maintenance rows are intrinsic to the native history. An ordinary
+      // reseed receipt describes a user turn in the parent's local transcript (#155591).
+      if (
+        reseedReceipt?.omittedAssistantId &&
+        reseedReceipt.localSessionId === parent?.sessionId &&
+        reseedReceipt.userTurnDisposition === "omitted"
+      ) {
+        inherited.forkedCompactionSeed = {
+          promptHash: reseedReceipt.promptHash,
+          omittedAssistantId: reseedReceipt.omittedAssistantId,
+        };
+      }
       forked[normalizeProviderId(provider)] = { ...inherited, forkNextResume: true };
     }
   }

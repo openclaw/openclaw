@@ -2,8 +2,7 @@ import fs from "node:fs";
 import readline from "node:readline";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { CliSessionReseedReceipt } from "../config/sessions.js";
-import { normalizeCliSessionReseedReceipt } from "../config/sessions/cli-session-binding.js";
+import type { CliSessionBinding } from "../config/sessions.js";
 import {
   appendCoalescedClaudeCliToolMessage,
   createClaudeReseedImportState,
@@ -23,7 +22,8 @@ export type ClaudeCliHistoryParams = {
   cliSessionId: string;
   projectsDir?: string;
   localSessionId?: string;
-  reseedReceipt?: CliSessionReseedReceipt;
+  reseedReceipt?: CliSessionBinding["reseedReceipt"];
+  forkedCompactionSeed?: CliSessionBinding["forkedCompactionSeed"];
 };
 
 // The native file also contains the model's private acknowledgement after an
@@ -146,7 +146,7 @@ export async function resolveClaudeCliHistorySource(
       sourceFingerprint,
       params.cliSessionId,
       params.localSessionId?.trim() || null,
-      normalizeCliSessionReseedReceipt(params.reseedReceipt),
+      createClaudeReseedImportState(params).receipt,
     ]);
     return [filePath, cacheKey, stats.size];
   } catch {

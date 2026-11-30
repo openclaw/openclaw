@@ -208,11 +208,13 @@ describe("cli-session helpers", () => {
   it("validates a forked binding against the child's account before resuming it", () => {
     const forked = forkCliSessionBindings(
       {
+        sessionId: "parent",
         cliSessionBindings: {
           "claude-cli": {
             sessionId: "native-parent",
             resumeCheckpointId: "parent-checkpoint",
             transcriptCursor: { localSessionId: "parent", entryId: "input", runId: "run" },
+            reseedReceipt: receipt({ localSessionId: "parent" }),
             forceReuse: true,
             ...auth,
           },
