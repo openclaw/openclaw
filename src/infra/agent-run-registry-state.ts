@@ -24,6 +24,25 @@ export function getAgentRunRegistryState(): AgentRunRegistryState {
   return registryState;
 }
 
+/** Queue capacity waits and sweep-protected claims keep a current-lifecycle run alive. */
+export function isAgentRunContextSweepProtected(
+  state: AgentRunRegistryState,
+  runId: string,
+  context: AgentRunContext,
+): boolean {
+  if (
+    context.lifecycleGeneration === state.lifecycleGeneration &&
+    (state.queuedRunContextLeases?.get(context) ?? 0) > 0
+  ) {
+    return true;
+  }
+  const owners = state.owners.get(runId);
+  return (
+    owners?.lifecycleGeneration === state.lifecycleGeneration &&
+    owners.sweepProtectedClaimIds.size > 0
+  );
+}
+
 /** Reads the process-local version of the active-run projection inputs. */
 export function readAgentRunIndexVersion(): number {
   return registryState.version;

@@ -19,6 +19,7 @@ import {
 import {
   getAgentRunRegistryState,
   bumpAgentRunIndexVersion,
+  isAgentRunContextSweepProtected,
   getAgentRunContextOwnerStatus,
   getAgentRunLifecycleGeneration,
   readAgentRunIndexVersion,
@@ -729,18 +730,7 @@ export function sweepStaleRunContexts(maxAgeMs = 30 * 60 * 1000): number {
   const now = Date.now();
   let swept = 0;
   for (const [runId, context] of state.contexts) {
-    // Queue capacity waits are live ownership, but never protect a retired lifecycle.
-    if (
-      context.lifecycleGeneration === state.lifecycleGeneration &&
-      (state.queuedRunContextLeases?.get(context) ?? 0) > 0
-    ) {
-      continue;
-    }
-    const owners = state.owners.get(runId);
-    if (
-      owners?.lifecycleGeneration === state.lifecycleGeneration &&
-      owners.sweepProtectedClaimIds.size > 0
-    ) {
+    if (isAgentRunContextSweepProtected(state, runId, context)) {
       continue;
     }
     // Use lastActiveAt (refreshed on every event) to avoid sweeping active runs.
