@@ -15,7 +15,7 @@ import {
   readChatSessionProjectionScope,
   reduceChatSessionProjection,
 } from "./history-merge.ts";
-import { isIntermediateCliSnapshot, persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { prunePersistedAssistantStreamSegments } from "./stream-segment-pruning.ts";
 import { resetToolStreamRun } from "./tool-stream-state.ts";
 
@@ -147,14 +147,13 @@ export function applySessionMessagePayload(
   );
   if (isAssistant && projection.messages.includes(message)) {
     prunePersistedAssistantStreamSegments(state, message);
-    // A run ID on a snapshot is not a terminal receipt. The Gateway retires its exact span.
+    // Terminal rows replace the live tail; keyed commentary replaces only its segment.
     if (
       assistantOwnerRunId &&
       (runActive === false ||
         ((normalizeSessionProjectionRunId(event.runId) === assistantOwnerRunId ||
           incoming.idempotencyKey === `cli-assistant:${assistantOwnerRunId}`) &&
-          !readAssistantStreamSegmentIdentity(message) &&
-          !isIntermediateCliSnapshot(message, incoming)))
+          !readAssistantStreamSegmentIdentity(message)))
     ) {
       state.chatStream = null;
       state.chatStreamStartedAt = null;

@@ -676,11 +676,7 @@ export function applySessionMessageRewrite<T>(
                 seq: current.seq,
               },
             ],
-            {
-              projectionCurrent: facts !== undefined,
-              touchMutation: options.touchMutation,
-              assistantMetadataOnly: input.assistantMetadataOnly,
-            },
+            { projectionCurrent: facts !== undefined, touchMutation: options.touchMutation },
           );
         } catch (error) {
           if (error instanceof SqliteTranscriptMutationConflictError) {
