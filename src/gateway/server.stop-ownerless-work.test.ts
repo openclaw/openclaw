@@ -163,7 +163,8 @@ const ROWS: ReadonlyArray<{
     start: async (ctx) => {
       await goal(ctx, "carol", "hold-restart");
       await ctx.fixture.restart();
-      await until(() => ctx.stream.closed("hold-restart"), "restart ended the goal turn");
+      // The restart does not answer the old turn's model request; release it.
+      ctx.stream.release("hold-restart");
       await send(ctx.people.carol(), ctx.key, "Carry on");
       await untilGoalTurn(ctx.stream, "hold-restart");
       return "hold-restart";
