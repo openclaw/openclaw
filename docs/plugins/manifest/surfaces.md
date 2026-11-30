@@ -552,7 +552,8 @@ the plugin’s backend APIs or the sandboxed dashboard bindings below.
   "controlUi": {
     "entry": "dist/control-ui/<content-hash>/index.js",
     "styles": ["dist/control-ui/<content-hash>/index.css"],
-    "panelIcon": "assets/panel-icon.svg"
+    "panelIcon": "assets/panel-icon.svg",
+    "navigationIcon": "assets/navigation-icon.svg"
   }
 }
 ```
@@ -574,6 +575,14 @@ invalid artwork falls back to the panel's registered `icon` name, or the generic
 Manifest artwork takes precedence over the optional per-panel registry name.
 Icon bytes are captured with the browser revision; rebuild and reload the plugin UI
 after changing the declaration or artwork.
+
+`controlUi.navigationIcon` names an SVG file for the plugin's sidebar entries
+registered with `host.ui.registerNavigation`, under the same path, size, and
+content rules as `panelIcon`, and rendered the same way. The artwork replaces only
+the generic fallback: an entry that registers a built-in icon name or an emoji
+keeps it, and a child entry keeps a built-in name inherited from its parent. To use
+the artwork, omit the entry's `icon`; hosts without this field then show `plug`.
+Invalid artwork falls back to `plug` without disabling the entry.
 
 `controlUi.settingsViews` places a packaged presentation on a host-owned Settings page
 (`{ "section": "memory", "panel": "overview" | "memories" }` or

@@ -112,7 +112,12 @@ it("carries normalized built entrypoints through discovery into runtime ownershi
   useNoBundledPlugins();
   const style = "dist/control-ui/theme.css";
   const plugin = fixture(
-    { entry: `./${entry}`, styles: [`./${style}`, style], panelIcon: "./assets/panel.svg" },
+    {
+      entry: `./${entry}`,
+      styles: [`./${style}`, style],
+      panelIcon: "./assets/panel.svg",
+      navigationIcon: "./assets/nav.svg",
+    },
     ["widget", "page", "widget"],
   );
   const registry = loadOpenClawPlugins({
@@ -124,7 +129,12 @@ it("carries normalized built entrypoints through discovery into runtime ownershi
   expect(registry.plugins.find((record) => record.id === plugin.id)).toMatchObject({
     status: "loaded",
     uiCapabilities: ["page", "widget"],
-    controlUi: { entry, styles: [style], panelIcon: "assets/panel.svg" },
+    controlUi: {
+      entry,
+      styles: [style],
+      panelIcon: "assets/panel.svg",
+      navigationIcon: "assets/nav.svg",
+    },
   });
 });
 
@@ -194,6 +204,11 @@ it.each([
   { panelIcon: "https://example.com/icon.svg" },
   { panelIcon: "assets/icon.png" },
   { panelIcon: "assets\\icon.svg" },
+  { navigationIcon: "../outside.svg" },
+  { navigationIcon: "/absolute.svg" },
+  { navigationIcon: "https://example.com/icon.svg" },
+  { navigationIcon: "assets/icon.png" },
+  { navigationIcon: "" },
   { root: "/private" },
 ])("rejects unsafe or source declarations %j", (overrides) => {
   expect(readManifest({ entry, ...overrides })).toMatchObject({

@@ -60,6 +60,7 @@ export async function captureCronSchedulerSnapshot(
       memoryAllowsExtraRun: cronMemoryAllowsExtraRun(state),
       providerBackoff: captureCronProviderBackoff(),
       cronConfig: state.deps.cronConfig,
+      userTimezone: state.deps.resolveUserTimezone?.(),
       defaultAgentId: preparedOwner
         ? preparedOwner.defaultAgentId
         : needsDefault && state.deps.resolveDefaultAgentId

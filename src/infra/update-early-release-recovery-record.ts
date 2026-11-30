@@ -1,4 +1,5 @@
 import { VERSION } from "../version.js";
+import { settleWithCleanup } from "./error-graph-internal.js";
 import type { SchemaVersions } from "./update-candidate-check-early-release.js";
 
 /**
@@ -64,28 +65,36 @@ export async function recordOutcome(outcome: RecoveryOutcome) {
     outcome.runId === undefined
       ? await openHeldRun(outcome.plan)
       : { runId: outcome.runId, lock: undefined };
-  try {
-    await recordUpdateRunStepAsync(runId, {
-      step: "early-release-recovery",
-      status: outcome.status === "succeeded" ? "completed" : "failed",
-      endedAtMs: Date.now(),
-      detail: outcome.detail,
-    });
-    await finishUpdateRunAsync(runId, {
-      status: outcome.status,
-      reason: outcome.reason,
-      ...(outcome.nextAction ? { nextAction: outcome.nextAction } : {}),
-      ...(outcome.status === "succeeded"
-        ? { after: { version: VERSION, sha: outcome.plan.target } }
-        : {}),
-      ...(outcome.downtimeMs === undefined ? {} : { downtimeMs: outcome.downtimeMs }),
-    });
-  } finally {
-    // A finishing child records its parent's run; only the acquiring process releases custody.
-    if (lock?.acquired) {
-      await lock.release();
-    }
-  }
+  // A failed detail write must not leave the known outcome running. Record it
+  // before releasing local custody; a finishing child never releases its parent's lock.
+  await settleWithCleanup(
+    settleWithCleanup(
+      recordUpdateRunStepAsync(runId, {
+        step: "early-release-recovery",
+        status: outcome.status === "succeeded" ? "completed" : "failed",
+        endedAtMs: Date.now(),
+        detail: outcome.detail,
+      }),
+      async () => {
+        await finishUpdateRunAsync(runId, {
+          status: outcome.status,
+          reason: outcome.reason,
+          ...(outcome.nextAction ? { nextAction: outcome.nextAction } : {}),
+          ...(outcome.status === "succeeded"
+            ? { after: { version: VERSION, sha: outcome.plan.target } }
+            : {}),
+          ...(outcome.downtimeMs === undefined ? {} : { downtimeMs: outcome.downtimeMs }),
+        });
+      },
+      "Recovery detail and outcome recording both failed",
+    ),
+    async () => {
+      if (lock?.acquired) {
+        await lock.release();
+      }
+    },
+    "Recovery recording and lock release both failed",
+  );
 }
 
 async function openRun(plan: RecoveryPlan): Promise<string> {
@@ -112,19 +121,35 @@ async function openHeldRun(plan: RecoveryPlan) {
     import("../update/store.js"),
   ]);
   const runId = await openRun(plan);
-  const lock = await store.acquireUpdateLock({
-    runId,
-    deadlineMs: LOCK_DEADLINE_MS,
-  });
+  let lock: Awaited<ReturnType<typeof store.acquireUpdateLock>> | undefined;
   try {
+    lock = await store.acquireUpdateLock({ runId, deadlineMs: LOCK_DEADLINE_MS });
     if (lock.acquired && lock.reclaimedRunId) {
       // An interrupted runner's run; the Gateway would otherwise settle it at its next start.
       await finishUpdateRunAsync(lock.reclaimedRunId, { status: "failed", reason: "interrupted" });
     }
     return { runId, lock };
   } catch (error) {
-    if (lock.acquired) {
-      await lock.release();
+    // The row exists before custody is acquired. Settle it before releasing custody,
+    // and retain the initiating failure even if recording or release also fails.
+    try {
+      await settleWithCleanup(
+        finishUpdateRunAsync(runId, { status: "failed", reason: "early-release-recovery-error" }),
+        async () => {
+          if (lock?.acquired) {
+            await lock.release();
+          }
+        },
+        "Recovery outcome and lock release both failed",
+      );
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        `Recovery startup failed (${String(error)})`,
+        {
+          cause: cleanupError,
+        },
+      );
     }
     throw error;
   }
