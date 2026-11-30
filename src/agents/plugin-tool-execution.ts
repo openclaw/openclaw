@@ -223,6 +223,7 @@ export function preparePluginToolExecutionCapabilities(params: {
                 env: cleanup.env,
                 usePty: false,
                 stdin: input !== undefined,
+                signal: combined,
               });
               let completed = false;
               let exitCode: number | null = null;

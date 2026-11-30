@@ -293,4 +293,135 @@ describe("sandbox rollout while an exec is running", () => {
     ).rejects.toThrow(/still owns an active command/u);
     expect(rmCalls()).toHaveLength(0);
   });
+
+  it("does not claim a replacement when the generation inspect fails for another reason", async () => {
+    const workspaceDir = fs.realpathSync(tempDirs.make("openclaw-active-exec-inspect-"));
+    const cfg = createSandboxConfig([], []);
+    const params = {
+      scopeKey: "shared",
+      sessionKey: "shared",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      cfg,
+    };
+    const target = await import("./docker-persistent-target.js");
+    using capture = vi.spyOn(target, "captureDockerPersistentTarget");
+    capture.mockResolvedValue(undefined);
+    const { createSandboxBackend } = await import("./backend.js");
+
+    spawnState.inspectRunning = false;
+    spawnState.containerExists = false;
+    registryMocks.readRegistryEntry.mockResolvedValue(null);
+    const first = await createSandboxBackend(params);
+    const published = registryMocks.updateRegistry.mock.calls[0]?.[0];
+    expect(published).toBeDefined();
+
+    registryMocks.readRegistryEntry.mockResolvedValue(published);
+    spawnState.inspectRunning = true;
+    spawnState.mounts = JSON.stringify([
+      { Type: "bind", Source: workspaceDir, Destination: "/workspace", RW: true },
+    ]);
+    // The engine is unreachable: the generation check fails, and the container is not gone.
+    spawnState.idInspectError =
+      "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
+    const failure = await first
+      .buildExecSpec({ command: "sleep 600", env: {}, usePty: false })
+      .then(
+        () => "admitted",
+        (error: unknown) => String(error),
+      );
+    expect(failure).toContain("Cannot connect to the Docker daemon");
+    expect(failure).not.toMatch(/replaced/u);
+  });
+
+  it("refuses a name-based removal when the holder of the name cannot be identified", async () => {
+    const workspaceDir = fs.realpathSync(tempDirs.make("openclaw-active-exec-holder-"));
+    const cfg = createSandboxConfig([], []);
+    const params = {
+      scopeKey: "shared",
+      sessionKey: "shared",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      cfg,
+    };
+    const rmCalls = () => spawnState.calls.filter((call) => call.args[0] === "rm");
+    const target = await import("./docker-persistent-target.js");
+    using capture = vi.spyOn(target, "captureDockerPersistentTarget");
+    capture.mockResolvedValue(undefined);
+    const { createSandboxBackend } = await import("./backend.js");
+
+    spawnState.inspectRunning = false;
+    spawnState.containerExists = false;
+    registryMocks.readRegistryEntry.mockResolvedValue(null);
+    await createSandboxBackend(params);
+    const published = registryMocks.updateRegistry.mock.calls[0]?.[0];
+    expect(published).toBeDefined();
+
+    // The live container's identity cannot be read, so its exec state is unknown.
+    spawnState.idInspectError =
+      "Cannot connect to the Docker daemon at unix:///var/run/docker.sock";
+    const { removeSandboxContainerRuntime } = await import("./container-lifecycle.js");
+    const { DOCKER_SANDBOX_ENGINE } = await import("./container-engine.js");
+    await expect(
+      removeSandboxContainerRuntime(DOCKER_SANDBOX_ENGINE, published.containerName),
+    ).rejects.toThrow(/could not be identified/u);
+    expect(rmCalls()).toHaveLength(0);
+  });
+
+  it("releases the lifecycle queue when an aborted admission's generation check stalls", async () => {
+    const workspaceDir = fs.realpathSync(tempDirs.make("openclaw-active-exec-stall-"));
+    const cfg = createSandboxConfig([], []);
+    const params = {
+      scopeKey: "shared",
+      sessionKey: "shared",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      cfg,
+    };
+    const target = await import("./docker-persistent-target.js");
+    using capture = vi.spyOn(target, "captureDockerPersistentTarget");
+    capture.mockResolvedValue(undefined);
+    const { createSandboxBackend } = await import("./backend.js");
+
+    spawnState.inspectRunning = false;
+    spawnState.containerExists = false;
+    registryMocks.readRegistryEntry.mockResolvedValue(null);
+    const first = await createSandboxBackend(params);
+    const published = registryMocks.updateRegistry.mock.calls[0]?.[0];
+    expect(published).toBeDefined();
+
+    registryMocks.readRegistryEntry.mockResolvedValue(published);
+    spawnState.inspectRunning = true;
+    spawnState.mounts = JSON.stringify([
+      { Type: "bind", Source: workspaceDir, Destination: "/workspace", RW: true },
+    ]);
+    // The admission reaches its generation check inside the lock, and that check stalls.
+    const inspectStalled = new Promise<void>((resolve) => {
+      spawnState.idInspectStall = resolve;
+    });
+    const controller = new AbortController();
+    const aborted = first.buildExecSpec({
+      command: "sleep 600",
+      env: {},
+      usePty: false,
+      signal: controller.signal,
+    });
+    await inspectStalled;
+    controller.abort();
+    await expect(aborted).rejects.toThrow();
+
+    // The next waiter on this name must still be admitted.
+    spawnState.idInspectStall = undefined;
+    const next = first.buildExecSpec({ command: "sleep 600", env: {}, usePty: false }).then(
+      () => "admitted",
+      () => "rejected",
+    );
+    const outcome = await Promise.race([
+      next,
+      new Promise<string>((resolve) => {
+        setTimeout(() => resolve("still waiting"), 500);
+      }),
+    ]);
+    expect(outcome).toBe("admitted");
+  });
 });

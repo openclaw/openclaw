@@ -10,7 +10,14 @@ import { execContainer, type SandboxContainerEngine } from "./container-engine.j
 import { containerHasTerminated } from "./container-inspect.js";
 
 const log = createSubsystemLogger("docker");
+
+/** A removal the active-exec guard refused: nothing was removed, so the registry restores the prior row state. */
+export class SandboxRuntimeInUseError extends Error {
+  override name = "SandboxRuntimeInUseError";
+}
 const sandboxContainerLifecycleQueue = new KeyedAsyncQueue();
+// Matches the engine's stderr when the named container does not exist.
+const absentContainerError = /no such (?:container|object)|does not exist/iu;
 const pendingLifecycles = new Map<string, number>();
 const activeExecs = new Map<string, number>();
 
@@ -35,7 +42,14 @@ export async function admitSandboxContainerExec(params: {
     signal?.throwIfAborted();
     const current = await execContainer(engine, ["inspect", "-f", "{{.Id}}", name], {
       allowFailure: true,
+      signal,
     });
+    if (current.code !== 0 && !absentContainerError.test(current.stderr)) {
+      const detail = current.stderr.trim() || current.stdout.trim() || `exit ${current.code}`;
+      throw new Error(
+        `Could not confirm ${engine.displayName} sandbox ${name} before exec admission: ${detail}`,
+      );
+    }
     if (current.code !== 0 || current.stdout.trim() !== containerId) {
       throw new Error(
         `Sandbox ${name} was replaced before exec admission; refusing to run in generation ${containerId}`,
@@ -373,10 +387,7 @@ export async function removeSandboxContainerRuntime(
           allowFailure: true,
         });
         generation?.assertCurrent();
-        if (
-          inspected.code === 0 ||
-          !/no such (?:container|object)|does not exist/iu.test(inspected.stderr)
-        ) {
+        if (inspected.code === 0 || !absentContainerError.test(inspected.stderr)) {
           throw new Error("Sandbox generation absence is unconfirmed; custody retained");
         }
         releasePrivateContainer(key);
@@ -388,8 +399,14 @@ export async function removeSandboxContainerRuntime(
       const holder = await execContainer(engine, ["inspect", "-f", "{{.Id}}", name], {
         allowFailure: true,
       });
+      if (holder.code !== 0 && !absentContainerError.test(holder.stderr)) {
+        const detail = holder.stderr.trim() || holder.stdout.trim() || `exit ${holder.code}`;
+        throw new Error(
+          `Sandbox runtime ${name} owner could not be identified; refusing name-based removal: ${detail}`,
+        );
+      }
       if (holder.code === 0 && hasActiveSandboxContainerExec(holder.stdout.trim())) {
-        throw new Error(`Sandbox runtime ${name} still owns an active command`);
+        throw new SandboxRuntimeInUseError(`Sandbox runtime ${name} still owns an active command`);
       }
     }
     const result = await execContainer(engine, ["rm", "-f", target], {
@@ -398,7 +415,7 @@ export async function removeSandboxContainerRuntime(
     });
     if (result.code !== 0) {
       const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;
-      if (!/No such (container|object)|does not exist/iu.test(detail)) {
+      if (!absentContainerError.test(detail)) {
         throw new Error(
           `Failed to remove ${engine.displayName} sandbox runtime ${name}: ${detail}`,
         );

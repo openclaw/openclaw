@@ -25,6 +25,8 @@ function freshSpawnState() {
     inspectRunning: true,
     readOnlyRoot: true,
     inspectError: "",
+    idInspectError: "",
+    idInspectStall: undefined as (() => void) | undefined,
     createError: "",
     imageError: "",
     labelHash: "",
@@ -78,7 +80,10 @@ async function createNamespaceMock() {
   };
 }
 
-async function spawnDockerProcess(commandAndArgs: string[]) {
+async function spawnDockerProcess(
+  commandAndArgs: string[],
+  options?: { cancelSignal?: AbortSignal },
+) {
   const [command = "", ...rawArgs] = commandAndArgs;
   const globalArgs: string[] = [];
   let args = rawArgs;
@@ -135,6 +140,22 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
         : missing();
     }
     if (format === "{{.Id}}") {
+      const onStall = spawnState.idInspectStall;
+      if (onStall) {
+        // A stalled engine call reports that it started, then ends only when its caller cancels it.
+        onStall();
+        return await new Promise<never>((_resolve, reject) => {
+          const cancel = () => reject(new Error("inspect cancelled"));
+          if (options?.cancelSignal?.aborted) {
+            cancel();
+          } else {
+            options?.cancelSignal?.addEventListener("abort", cancel, { once: true });
+          }
+        });
+      }
+      if (spawnState.idInspectError) {
+        return result(125, "", spawnState.idInspectError);
+      }
       return result(0, spawnState.containerId);
     }
     if (format === '{"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}') {

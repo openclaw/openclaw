@@ -14,6 +14,7 @@ import {
 } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
+import { SandboxRuntimeInUseError } from "./container-lifecycle.js";
 import {
   assertSandboxRegistryFactsCurrent,
   captureSandboxRegistryFacts,
@@ -260,7 +261,26 @@ export async function removeSandboxRegistryRuntime(
       const identity = { ...context.admission.identity };
       const generation = structuredClone(current);
       const finish = async () => {
-        await removeRuntime(current);
+        try {
+          await removeRuntime(current);
+        } catch (error) {
+          if (error instanceof SandboxRuntimeInUseError) {
+            // A refused removal removed nothing, so the row goes back to the state the caller saw.
+            await executeRegistry(
+              {
+                type: "sandboxRegistry.write",
+                input: {
+                  operation: "update",
+                  entry: { ...generation, runtimeState: entry.runtimeState },
+                },
+              },
+              options.guard,
+              undefined,
+              context,
+            );
+          }
+          throw error;
+        }
         await finishSandboxRegistryRemoval(context, identity, generation, options.guard);
       };
       if ((current.backendId ?? "docker") !== "docker") {

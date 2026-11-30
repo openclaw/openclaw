@@ -18,6 +18,7 @@ import type {
   SandboxBackendManager,
 } from "./backend.types.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
+import { SandboxRuntimeInUseError } from "./container-lifecycle.js";
 import { resolveSandboxContext } from "./context.js";
 import { removeSandboxContainer } from "./manage.js";
 import { SandboxRuntimeRetiredError } from "./provisioning-error.js";
@@ -185,6 +186,26 @@ describe("durable sandbox runtime generations", () => {
     await pruneImmediately();
     expect(remove).toHaveBeenCalledOnce();
     await expectAbsent("reserved-1");
+  });
+
+  it("restores a runtime's prior state when its removal is refused", async () => {
+    install(
+      undefined,
+      vi.fn<SandboxBackendManager["removeRuntime"]>(async () => {
+        throw new SandboxRuntimeInUseError(
+          "Sandbox runtime reserved-1 still owns an active command",
+        );
+      }),
+    );
+    {
+      using _ = disposeContext(await resolve());
+      await expectRuntime("reserved-1", { runtimeState: "ready" });
+    }
+    await expect(removeSandboxContainer("reserved-1")).rejects.toThrow(
+      /still owns an active command/u,
+    );
+    // A refused removal must not leave the row in `removing`, which blocks every later start.
+    await expectRuntime("reserved-1", { runtimeState: "ready" });
   });
 
   it("waits only for the runtime slot whose pruning already started", async () => {
