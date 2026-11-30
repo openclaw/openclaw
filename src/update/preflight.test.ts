@@ -19,6 +19,7 @@ it.each(["supported", "unsupported"] as const)(
       });
       const result = await preflight({
         kind: "package",
+        runningRoot: state.root,
         target: {
           kind: "package",
           spec: "openclaw@2026.11.21",

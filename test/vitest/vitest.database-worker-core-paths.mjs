@@ -8,6 +8,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/update/plugins.test.ts",
   "src/update/legacy-trial.test.ts",
   "src/update/prepare.test.ts",
+  "src/update/prepare-serving-release.test.ts",
   "src/update/prepare-failure.test.ts",
   "src/state/state-upgrade.large-agent-db.test.ts",
   "src/state/state-upgrade.test.ts",

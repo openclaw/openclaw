@@ -15,6 +15,7 @@ import {
 import { VERSION } from "../version.js";
 import { node, repository, root } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
+import * as updateStore from "./store.js";
 import { createTrialPending, readTrial, resolvePrefix } from "./store.js";
 
 const exec = promisify(execFile);
@@ -153,6 +154,11 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
       return result;
     },
   );
+  const acquireLock = updateStore.acquireUpdateLock;
+  // Expire the advisory lock budget without changing worker admission clocks.
+  vi.spyOn(updateStore, "acquireUpdateLock").mockImplementationOnce((input, prefix) =>
+    acquireLock({ ...input, deadlineMs: 0 }, prefix),
+  );
   const preparing = prepareUpdate({
     runId: first.runId,
     runningRoot: checkout,
@@ -171,8 +177,9 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
       ]),
       signal,
     );
-    // Candidate checking has its own budget and can outlive the preparation deadline.
-    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_001);
+    const held = await updateStore.readUpdateLock();
+    expect(held).toMatchObject({ runId: first.runId, deadlineMs: 0, dead: false });
+    expect(held?.startedAt).toBeLessThan(Date.now());
     const second = await createUpdateRunAsync({ trigger: "cli" });
     expect(
       await prepareUpdate({

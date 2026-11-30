@@ -45,9 +45,10 @@ export function registerPretrialPluginMaintenanceTests() {
       maintained: false,
     },
     { version: VERSION, state: undefined, agent: undefined, maintained: false },
+    { version: "2026.11.6", runningVersion: "2026.11.5", state: undefined, agent: undefined, maintained: false },
   ])(
     "maintains downgrade plugins before a trial only without a newer schema ($version, state=$state, agent=$agent)",
-    async ({ version, state, agent, maintained }) => {
+    async ({ version, runningVersion = VERSION, state, agent, maintained }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const marker = path.join(root, "plugin-maintained");
       const { checkout } = await repository(
@@ -60,7 +61,7 @@ export function registerPretrialPluginMaintenanceTests() {
         version,
       );
       try {
-        const run = await createUpdateRunAsync({ trigger: "cli", before: { version: VERSION } });
+        const run = await createUpdateRunAsync({ trigger: "cli", before: { version: runningVersion } });
         const database = openOpenClawStateDatabase({ env: process.env });
         // An older candidate must be readable; keep its fixture's live schema at its version.
         if (state !== undefined && state < OPENCLAW_STATE_SCHEMA_VERSION) {
@@ -73,7 +74,7 @@ export function registerPretrialPluginMaintenanceTests() {
           await prepareUpdate({
             runId: run.runId,
             runningRoot: checkout,
-            runningVersion: "2026.11.5",
+            runningVersion,
             channel: "dev",
             node,
           }),
@@ -146,7 +147,7 @@ export function registerPretrialPluginMaintenanceTests() {
       await owner.run(async () => {
         const run = await createUpdateRunAsync({
           trigger: "cli",
-          before: { version: "2026.11.6" },
+          before: { version: VERSION },
         });
         // Keep the serving handles and ledger alive, but expose an older on-disk schema
         // to the separate candidate process, whose compiled schema contract is current.
@@ -157,7 +158,7 @@ export function registerPretrialPluginMaintenanceTests() {
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot: checkout,
-          runningVersion: "2026.11.6",
+          runningVersion: VERSION,
           channel: "dev",
           node,
           acceptCapabilities: true,

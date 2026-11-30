@@ -232,6 +232,11 @@ describe.skipIf(!connection)("PostgreSQL shared-state owner", () => {
         await closeOpenClawStateDatabaseAsync();
         let prior: Awaited<ReturnType<typeof backends>> = [];
         if (writer === "update-bookkeeping") {
+          // Keep a separate primary alive without relying on update creation to open it.
+          await executeOpenClawStateWorker(captureOpenClawStateWorkerContext(options), {
+            type: "machineState.write",
+            input: { key: "reconnect.primary", value: "retained" },
+          });
           const created = await createUpdateRunAsync({ runId, trigger: "cli" }, options);
           expect(created.runId).toBe(runId);
           prior = await backends();

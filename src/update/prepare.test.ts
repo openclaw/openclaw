@@ -779,6 +779,7 @@ describe("update preflight", () => {
     expect(
       await preflight({
         kind: "git",
+        runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
         stateDir: root,
@@ -795,6 +796,7 @@ describe("update preflight", () => {
     expect(
       await preflight({
         kind: "package",
+        runningRoot: root,
         target: {
           kind: "package",
           spec: path.join(root, "release.tgz"),
@@ -814,6 +816,7 @@ describe("update preflight", () => {
     expect(
       await preflight({
         kind: "git",
+        runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
         stateDir: root,
@@ -828,6 +831,7 @@ describe("update preflight", () => {
     expect(
       await preflight({
         kind: "git",
+        runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
         stateDir: root,
@@ -840,6 +844,7 @@ describe("update preflight", () => {
     const target = await repository();
     const params = {
       kind: "git" as const,
+      runningRoot: target.checkout,
       target: { kind: "git" as const, ...target, version: "2026.11.21" },
       prefix: root,
       stateDir: path.join(root, "data"),
@@ -870,6 +875,7 @@ describe("update preflight", () => {
     );
     const params = {
       kind: "git" as const,
+      runningRoot: target.checkout,
       target: { kind: "git" as const, ...target, version: "2026.11.21" },
       prefix: root,
       stateDir,
@@ -890,6 +896,7 @@ describe("update preflight", () => {
     expect(
       await preflight({
         kind: "git",
+        runningRoot: target.checkout,
         target: { kind: "git", ...target, version: "2026.11.21" },
         prefix: root,
         stateDir: root,
