@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.js";
 import type { AuthProfileReadOwner } from "../../agents/auth-profiles/runtime-read.types.js";
+import { prepareAgentAuthProfileRowsRead } from "../../agents/auth-profiles/sqlite-read.js";
 import {
   deletePersistedAuthProfileStoreRaw,
   runAuthProfileWriteTransaction,
@@ -17,6 +18,7 @@ import { collectModelBillingRouteMigrationWarnings } from "../../commands/doctor
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { isPostgresSqlConnection } from "../sql-connection.js";
+import { publishSqliteDatabaseSchemaChange } from "../sqlite-database-admission.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import { mixedAgentConnection, useMixedAgentPair } from "./mixed-agent.conformance.test-support.js";
 
@@ -100,6 +102,34 @@ describe.skipIf(!mixedAgentConnection).each(["shared-state", "agent"] as const)(
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL Doctor auth health", () => {
   const fixture = useMixedAgentPair("postgres", "postgres");
+
+  it("refuses an unsealed agent store without repairing its metadata during inspection", async () => {
+    const writer = withEngineStoreAdmission(() =>
+      openOpenClawAgentDatabase({ agentId: "unsealed" }),
+    );
+    const db = writer.db;
+    assert(isPostgresSqlConnection(db));
+    const metadata = () =>
+      withEngineStoreAdmission(() => db.prepare("SELECT * FROM openclaw_schema_meta").all());
+    withEngineStoreAdmission(() => {
+      db.exec("UPDATE openclaw_schema_meta SET fingerprint = NULL, ddl_hash = NULL");
+      publishSqliteDatabaseSchemaChange(db.anchor);
+    });
+    const before = metadata();
+    await withMaintenance(async () => {
+      const reader = await prepareAgentAuthProfileRowsRead({
+        databasePath: writer.path,
+        agentId: writer.agentId,
+        env: process.env,
+      });
+      try {
+        await expect(reader.read()).rejects.toThrow(/matching schema seal/);
+      } finally {
+        await reader.dispose();
+      }
+    });
+    expect(metadata()).toEqual(before);
+  });
 
   it("reports an expired agent token during schema maintenance without auth.order", async () => {
     const agentDir = path.join(fixture.root, "agents", "alpha", "agent");

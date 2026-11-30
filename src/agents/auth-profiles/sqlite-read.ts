@@ -3,7 +3,10 @@ import { isMainThread, MessagePort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Result } from "@openclaw/normalization-core/result";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
-import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
+import {
+  getDatabaseEngineSelection,
+  withDatabaseEngineSelection,
+} from "../../infra/database-engine/context.js";
 import { captureSqliteAuthSchema } from "../../infra/sqlite-readonly-auth-schema.js";
 import { runSqliteReadOnlyWorker } from "../../infra/sqlite-readonly-worker.js";
 import { getArtifactPreservingSqliteRead } from "../../infra/sqlite-snapshot-source.js";
@@ -101,7 +104,9 @@ export async function prepareAgentAuthProfileRowsRead(options: {
 }> {
   const databasePath = path.resolve(options.databasePath);
   const env = cloneEnvWithPlatformSemantics(options.env);
-  const postgres = getDatabaseEngineInput("agent") !== undefined;
+  const selection = getDatabaseEngineSelection();
+  const postgres =
+    selection?.effectiveEngines.agent === "postgres" ? selection.postgres : undefined;
   let captured: Result<OpenClawStateWorkerContext, unknown> = (() => {
     try {
       return {
@@ -113,6 +118,16 @@ export async function prepareAgentAuthProfileRowsRead(options: {
     }
   })();
   const maintenance = captured.ok ? captured.value.maintenanceScope : undefined;
+  const runMaintenanceRead =
+    maintenance?.ownsSchemaMaintenance && selection && postgres
+      ? <T>(read: () => T) =>
+          maintenance.run(() =>
+            withDatabaseEngineSelection(
+              { ...selection, postgres: { ...postgres, readOnly: true } },
+              read,
+            ),
+          )
+      : undefined;
   // Discovered candidates pin the read to their captured physical file.
   const uncached =
     options.databaseIdentity !== undefined ||
@@ -214,7 +229,7 @@ export async function prepareAgentAuthProfileRowsRead(options: {
           { path: databasePath, agentId, env },
           assertCurrent,
           controller.signal,
-          maintenance,
+          runMaintenanceRead,
         )
       : await runSqliteReadOnlyWorker(inspection?.canonicalPath ?? databasePath, {
           mode: "auth-profile-rows",
@@ -332,10 +347,10 @@ async function readAgentAuthProfileRows(
   options: { path: string; agentId: string; env: NodeJS.ProcessEnv },
   assertCurrent: () => void,
   signal: AbortSignal,
-  maintenance: OpenClawStateWorkerContext["maintenanceScope"],
+  runMaintenanceRead?: <T>(read: () => T) => T,
 ): Promise<AuthProfileRowRead> {
-  if (maintenance?.ownsSchemaMaintenance) {
-    return maintenance.run(() => {
+  if (runMaintenanceRead) {
+    return runMaintenanceRead(() => {
       const result = withFreshOpenClawAgentDatabaseReadOnly(
         ({ db }) => readAuthProfileRows(db, options.path, "agent"),
         options,
