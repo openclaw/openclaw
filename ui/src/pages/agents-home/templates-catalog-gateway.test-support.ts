@@ -54,10 +54,11 @@ export function createTemplateCatalogFixture(runtime: () => { browser: Browser; 
     viewport: { width: number; height: number; timezoneId?: string } = { width: 1440, height: 900 },
     entry: ClawHubTemplateCatalogEntry = workflowOperator,
     detailPublisher: Partial<Pick<ClawHubTemplateCatalogEntry, "ownerHandle" | "official">> = {},
-    loading = false,
+    loading: boolean | "detail" = false,
     colorScheme: "light" | "dark" = "light",
     linkPreviews = false,
     catalogEntries: ClawHubTemplateCatalogEntry[] = [entry],
+    path = "templates",
   ) {
     const { browser, baseUrl } = runtime();
     const context = await browser.newContext({
@@ -76,7 +77,7 @@ export function createTemplateCatalogFixture(runtime: () => { browser: Browser; 
       linkPreviews,
       catalogEntries,
     });
-    await page.goto(`${baseUrl}templates`);
+    await page.goto(`${baseUrl}${path}`);
     return { page, gateway };
   };
 }
@@ -86,7 +87,7 @@ async function installTemplateCatalogGateway(
   options: {
     entry: ClawHubTemplateCatalogEntry;
     detailPublisher: Partial<Pick<ClawHubTemplateCatalogEntry, "ownerHandle" | "official">>;
-    loading: boolean;
+    loading: boolean | "detail";
     linkPreviews: boolean;
     catalogEntries: ClawHubTemplateCatalogEntry[];
   },
@@ -106,7 +107,9 @@ async function installTemplateCatalogGateway(
         ],
       },
     ],
-    heldMethods: loading ? ["templates.catalog.search"] : [],
+    heldMethods: loading
+      ? [loading === "detail" ? "templates.catalog.detail" : "templates.catalog.search"]
+      : [],
     featureMethods: [
       "openclaw.chat",
       "templates.catalog.search",

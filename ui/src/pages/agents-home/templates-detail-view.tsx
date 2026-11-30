@@ -295,15 +295,35 @@ function TemplateMetadata(props: {
   return (
     <>
       {renderPackageMetadata({
-        loading: props.loading,
-        security: props.detail?.security,
         version: props.detail?.version ?? props.entry.latestVersion,
         updatedAt: props.entry.updatedAtMs,
-        createdAt: props.detail?.createdAtMs,
         downloads: props.entry.downloads,
-        categories: props.detail?.categories,
         rail: { links: undefined },
       })}
+      <Show when={props.loading}>
+        <div
+          class="plugin-metadata__loading"
+          role="status"
+          aria-label={t("pluginsPage.detailLoading")}
+        >
+          <span class="plugin-metadata__placeholder skeleton" aria-hidden="true" />
+        </div>
+      </Show>
+      <Show
+        when={
+          props.detail &&
+          (props.detail.security ||
+            props.detail.createdAtMs !== undefined ||
+            props.detail.categories?.length)
+        }
+      >
+        {renderPackageMetadata({
+          security: props.detail?.security,
+          createdAt: props.detail?.createdAtMs,
+          categories: props.detail?.categories,
+          rail: { links: undefined },
+        })}
+      </Show>
     </>
   );
 }

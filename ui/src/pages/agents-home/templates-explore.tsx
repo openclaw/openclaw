@@ -383,6 +383,11 @@ export function TemplatesExplore(
                       sections: sections.filter((section) => section.entries.length > 0),
                     };
                   };
+                  const select = (entry: TemplateCatalogEntry) => {
+                    if (current.isCurrent()) {
+                      props.onSelect?.(entry);
+                    }
+                  };
                   const result = createMemo<TemplateCatalog>(() => {
                     if (current.expandedEntries) {
                       return { entries: current.expandedEntries, featured: [], sections: [] };
@@ -436,7 +441,7 @@ export function TemplatesExplore(
                                 {(entry) => (
                                   <TemplateCard
                                     entry={entry()}
-                                    onSelect={props.onSelect}
+                                    onSelect={select}
                                     onAdd={props.onAdd}
                                     addingPackageName={props.addingPackageName}
                                     addDisabled={props.addDisabled}
@@ -479,7 +484,7 @@ export function TemplatesExplore(
                                     {(entry) => (
                                       <TemplateCard
                                         entry={entry()}
-                                        onSelect={props.onSelect}
+                                        onSelect={select}
                                         onAdd={props.onAdd}
                                         addingPackageName={props.addingPackageName}
                                         addDisabled={props.addDisabled}
@@ -510,7 +515,7 @@ export function TemplatesExplore(
                                 {(entry) => (
                                   <TemplateCard
                                     entry={entry()}
-                                    onSelect={props.onSelect}
+                                    onSelect={select}
                                     onAdd={props.onAdd}
                                     addingPackageName={props.addingPackageName}
                                     addDisabled={props.addDisabled}

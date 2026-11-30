@@ -1,5 +1,4 @@
 import { action, createMemo, createOptimistic, createSignal, onSettled, Show } from "solid-js";
-import { pathForTemplateCatalogEntry } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { FilePreviewModal } from "../../components/file-preview-modal.tsx";
 import { ModalDialog } from "../../components/modal-dialog.tsx";
@@ -34,13 +33,21 @@ registerEnglishCatalog(registerTemplatesEnglish);
 type TemplatesDialogProps = {
   onClose?: () => void;
 } & (
-  | { initialPackageName: string; initialVersion?: string; modal?: boolean; explore?: never }
+  | {
+      initialPackageName: string;
+      initialVersion?: string;
+      modal?: boolean;
+      explore?: never;
+      catalogEntry?: TemplateCatalogEntry;
+    }
   | {
       initialPackageName?: never;
       initialVersion?: never;
       modal?: never;
+      catalogEntry?: never;
       explore: {
         selection: Readonly<TemplatesExploreSelection>;
+        onSelect?: (entry: TemplateCatalogEntry) => void;
         onSelectionChange: (change: Partial<TemplatesExploreSelection>) => void;
       };
     }
@@ -269,16 +276,6 @@ class TemplatesCatalogModel {
     return true;
   }
 
-  openDetails(entry: TemplateCatalogEntry) {
-    this.resetSelection();
-    this.context.navigate("templates", {
-      pathname: pathForTemplateCatalogEntry(entry.packageName, this.context.basePath),
-      search: entry.latestVersion
-        ? `?${new URLSearchParams({ version: entry.latestVersion })}`
-        : "",
-    });
-  }
-
   private close() {
     this.props.onClose?.();
   }
@@ -398,7 +395,7 @@ class TemplatesCatalogModel {
     const presentations = this.pluginPresentations;
     return {
       basePath: this.context.basePath,
-      selected: this.selected,
+      selected: this.selected ?? this.props.catalogEntry ?? null,
       detail: this.detail,
       preview: this.preview,
       onClosePreview: () => this.closePreview(),
@@ -533,7 +530,7 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
         fallback={
           props.explore && (
             <TemplatesExplore
-              onSelect={(entry) => model.openDetails(entry)}
+              onSelect={props.explore.onSelect}
               onAdd={(entry) => void model.addEntry(entry)}
               addingPackageName={view().applying ? (view().selected?.packageName ?? null) : null}
               addDisabled={!view().canAdd || view().applying}

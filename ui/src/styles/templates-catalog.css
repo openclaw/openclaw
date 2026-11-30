@@ -2,6 +2,23 @@ section[aria-labelledby="template-catalog-detail-title"] .settings-row__desc {
   -webkit-line-clamp: 1;
 }
 
+/* In one column, release contents have unknown height. Keep the catalog facts
+   above them and leave detail-only facts below the reading column. */
+@container (max-width: 768px) {
+  openclaw-templates-detail-view .plugin-catalog-detail--rail .plugin-catalog-detail__content {
+    > .plugin-catalog-detail__main,
+    > .plugin-catalog-detail__sidebar {
+      display: contents;
+    }
+    .plugin-catalog-detail__summary {
+      order: -2;
+    }
+    .plugin-catalog-detail__sidebar > :first-child {
+      order: -1;
+    }
+  }
+}
+
 .template-actions {
   display: flex;
   justify-content: flex-end;

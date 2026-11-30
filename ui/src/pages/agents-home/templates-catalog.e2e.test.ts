@@ -217,7 +217,12 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       const { page } = await fixture(viewport);
       const detail = await openDetail(page);
       const rail = detail.locator(".plugin-catalog-detail__sidebar");
-      await capture(page, `detail-rail-${viewport.name}`, rail, rail);
+      await capture(
+        page,
+        `detail-rail-${viewport.name}`,
+        rail.locator("dl").last(),
+        rail.locator("dl").last(),
+      );
       const audit = rail.locator(".plugin-catalog-detail__security");
       expect(await audit.getByRole("link").getAttribute("href")).toBe(auditUrl);
       await audit.getByText("Clean", { exact: true }).waitFor();
@@ -238,18 +243,18 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       ).toEqual([
         ["Version", "1.2.0"],
         ["Updated", date(workflowOperator.updatedAtMs)],
-        ["Published", date(publishedAtMs)],
         ["Downloads", "1.2k"],
+        ["Published", date(publishedAtMs)],
       ]);
       expect(await rail.locator(".chip").allTextContents()).toEqual(["research", "productivity"]);
-      const railBox = (await rail.boundingBox())!;
+      const railBox = (await rail.locator("dl").first().boundingBox())!;
       const contents = (await detail.locator(".plugin-catalog-detail__panel").boundingBox())!;
-      // The rail sits beside the contents on a wide page and after them in one column.
+      // Keep known facts ahead of variable-height contents in one column.
       if (viewport.name === "desktop") {
         expect(railBox.x).toBeGreaterThanOrEqual(contents.x + contents.width);
         expect(railBox.y).toBeLessThan(contents.y + contents.height);
       } else {
-        expect(railBox.y).toBeGreaterThanOrEqual(contents.y + contents.height);
+        expect(railBox.y + railBox.height).toBeLessThanOrEqual(contents.y);
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
         viewport.width,
