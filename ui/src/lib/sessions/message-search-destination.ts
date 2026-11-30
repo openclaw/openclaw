@@ -18,7 +18,9 @@ export function messageSearchDestination(
   const search = "?" + query.toString();
   // Keep excerpts and search terms out of copied links.
   const location = new URLSearchParams({ hit: "entry" });
-  for (const line of hit.matchLines ?? []) location.append("line", String(line));
+  for (const line of hit.matchLines ?? []) {
+    location.append("line", String(line));
+  }
   const hash = hit.role === "assistant" ? `#${location}` : "";
   return {
     href: target.options.pathname + search + hash,

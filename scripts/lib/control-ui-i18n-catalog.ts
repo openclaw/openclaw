@@ -88,6 +88,7 @@ import { registerRolesEnglish } from "../../ui/src/i18n/locales/en-roles.ts";
 import { registerRouteSubtitlesEnglish } from "../../ui/src/i18n/locales/en-route-subtitles.ts";
 import { registerSecretsStoreEnglish } from "../../ui/src/i18n/locales/en-secrets-store.ts";
 import { registerSessionDeletionEnglish } from "../../ui/src/i18n/locales/en-session-deletion.ts";
+import { registerSessionMachineDetailsEnglish } from "../../ui/src/i18n/locales/en-session-machine-details.ts";
 import { registerSessionMachineEnglish } from "../../ui/src/i18n/locales/en-session-machine.ts";
 import { registerSessionMenuPermissionsEnglish } from "../../ui/src/i18n/locales/en-session-menu-permissions.ts";
 import { registerSessionMenuEnglish } from "../../ui/src/i18n/locales/en-session-menu.ts";
@@ -212,6 +213,7 @@ const sourceFiles = [
   "en-model-setup.ts",
   "en-personal-instructions.ts",
   "en-provider-usage.ts",
+  "en-session-machine-details.ts",
   "en-session-machine.ts",
   "en-session-menu.ts",
   "en-session-menu-permissions.ts",
@@ -780,6 +782,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerModelFavoritesEnglish.catalog,
     registerModelSetupEnglish.catalog,
     registerPersonalInstructionsEnglish.catalog,
+    registerSessionMachineDetailsEnglish.catalog,
     registerSessionMachineEnglish.catalog,
     registerSessionPlacementEnglish.catalog,
     registerNewSessionSetupEnglish.catalog,

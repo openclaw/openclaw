@@ -27,11 +27,15 @@ export class ChatMessageReveal {
     prepare: () => void,
   ): boolean {
     const row = rowFor(this.committed, target) ?? rowFor(this.candidate, target);
-    if (!row) return false;
+    if (!row) {
+      return false;
+    }
     prepare();
     state.scrollCommand = { behavior: resolveScrollBehavior(), target: "message", message: target };
     const index = rowIndexes.get(row);
-    if (index !== undefined) virtualizer.scrollToIndex(index, { align: "center" });
+    if (index !== undefined) {
+      virtualizer.scrollToIndex(index, { align: "center" });
+    }
     return true;
   }
 

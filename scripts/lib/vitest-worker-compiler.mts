@@ -143,6 +143,7 @@ async function compileVitestWorkerArtifacts(
       ? [
           "scripts/lib/vitest-batch-runner.mts",
           "scripts/test-projects.mts",
+          "scripts/ci-failed-tests.mts",
           "scripts/ci-refit-test-timings.mts",
         ]
       : preset === "runtime"

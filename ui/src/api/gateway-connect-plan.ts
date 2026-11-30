@@ -172,17 +172,6 @@ export async function buildBrowserGatewayConnectPlan({
   // Browsers know their own zone, so presence gets a location hint that survives
   // proxies, tunnels, and CGNAT ranges where the connecting IP tells us nothing.
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
-  let client: ConnectParams["client"] = {
-    id: opts.clientName ?? GATEWAY_CLIENT_NAMES.CONTROL_UI,
-    version: opts.clientVersion ?? "control-ui",
-    buildId: opts.clientBuildId,
-    platform: opts.platform ?? navigator.platform ?? "web",
-    deviceFamily:
-      opts.deviceFamily ?? (opts.platform === undefined ? browserDeviceFamily() : undefined),
-    mode: opts.mode ?? GATEWAY_CLIENT_MODES.WEBCHAT,
-    instanceId: opts.instanceId,
-    ...(timeZone ? { timeZone } : {}),
-  };
   const explicitGatewayToken = opts.token?.trim() || undefined;
   const explicitPassword = opts.password?.trim() || undefined;
 
@@ -209,17 +198,25 @@ export async function buildBrowserGatewayConnectPlan({
       signal: nativeSignal,
     });
     nativeSignal.throwIfAborted();
-    client = {
-      ...nativeAuth.client,
-      buildId: opts.clientBuildId,
-      ...(timeZone ? { timeZone } : {}),
-    };
     selectedAuth = {
       authToken: nativeAuth.auth.token,
       authPassword: nativeAuth.auth.password,
       resolvedDeviceToken: nativeAuth.auth.deviceToken,
     };
   }
+  const client: ConnectParams["client"] = {
+    ...(nativeAuth?.client ?? {
+      id: opts.clientName ?? GATEWAY_CLIENT_NAMES.CONTROL_UI,
+      version: opts.clientVersion ?? "control-ui",
+      platform: opts.platform ?? navigator.platform ?? "web",
+      deviceFamily:
+        opts.deviceFamily ?? (opts.platform === undefined ? browserDeviceFamily() : undefined),
+      mode: opts.mode ?? GATEWAY_CLIENT_MODES.WEBCHAT,
+      instanceId: opts.instanceId,
+    }),
+    buildId: opts.clientBuildId,
+    ...(timeZone ? { timeZone } : {}),
+  };
   // Native devices retain their signing key and grants in the app. Never mint
   // a browser identity or persist hello credentials for this connection path.
   const deviceIdentity = nativeAuth ? null : await loadOrCreateDeviceIdentity().catch(() => null);

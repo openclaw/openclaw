@@ -189,7 +189,8 @@ suite.define(() => {
     const final = "The east pier is ready for inspection.";
     const scope = { agentId: "main", sessionKey: key, sessionId, env: instance.env };
     const blocks = [other, selected, unrelated, final].map((value, index) => ({
-      ...text(value),
+      type: "text",
+      text: value,
       textSignature: JSON.stringify({
         v: 1,
         id: "item-" + index,
@@ -249,7 +250,7 @@ suite.define(() => {
         const split = query === "parser marker" || query === "parser 東京";
         const highlight = pane.locator(".chat-bubble--reply-target");
         await highlight.getByText(split ? other : selected, { exact: true }).waitFor();
-        expect((await highlight.allTextContents()).map((text) => text.trim())).toEqual(
+        expect((await highlight.allTextContents()).map((value) => value.trim())).toEqual(
           split ? [other, selected] : [selected],
         );
         expect(await pane.getByText(selected, { exact: true }).isVisible()).toBe(true);

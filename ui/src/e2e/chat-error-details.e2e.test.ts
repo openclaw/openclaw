@@ -3,6 +3,8 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page, Locator } from "playwright";
 import { assert, expect, it } from "vitest";
+import { renderFormatErrorCopy } from "../../../src/agents/failover/assistant-request-failure-copy.js";
+import { projectChatDisplayMessage } from "../../../src/gateway/chat-display-projection.core.js";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -53,6 +55,68 @@ async function expectMobileFit(page: Page, alert: Locator) {
 }
 
 suite.define(() => {
+  it("shows and copies the literal provider rejection while preserving channel Markdown", async () => {
+    const diagnostic = String.raw`Service tier fast is not allowed for example/chat-2.1; allowed tiers: default, priority. Path: C:\models\chat_1.`;
+    const content = renderFormatErrorCopy(
+      JSON.stringify({ error: { type: "invalid_request_error", message: diagnostic } }),
+    );
+    const runId = "provider-rejection";
+    const receipt = projectChatDisplayMessage({
+      role: "custom",
+      customType: "run-failed-before-reply",
+      content,
+      display: true,
+      details: { runId },
+      __openclaw: { id: "failure", seq: 2, runId },
+      timestamp: 2,
+    });
+    assert(receipt);
+    await suite.withPage(
+      { ...diagnosticContext, permissions: ["clipboard-read", "clipboard-write"] },
+      async ({ page }) => {
+        await installMockGateway(page, {
+          sessionKey,
+          historyMessages: [
+            {
+              role: "user",
+              content: "Check the model configuration.",
+              timestamp: 1,
+              __openclaw: { id: "input", seq: 1, runId },
+            },
+            receipt,
+          ],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const notice = page.locator(".chat-run-failure");
+        await notice.getByRole("button", { name: "Couldn’t finish this reply" }).click();
+        const details = notice.locator(".chat-run-failure__log");
+        await details.waitFor();
+        const displayed = await details.textContent();
+        await notice.locator(".chat-run-failure__copy button").click();
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          const directory = createControlUiE2eArtifactDir("provider-rejection");
+          const frame = await takeControlUiScreenshotFrame(
+            page,
+            page.locator(".shell"),
+            [details],
+            { animations: "disabled", elements: [details] },
+          );
+          await writeFile(path.join(directory, "clean.png"), frame.png);
+          await writeFile(
+            path.join(directory, "result.json"),
+            JSON.stringify({ displayed, copied, bounds: frame.elements[0]!.bounds }),
+          );
+        }
+        expect({ displayed, copied }).toEqual({
+          displayed: `LLM request rejected: ${diagnostic}`,
+          copied: `LLM request rejected: ${diagnostic}`,
+        });
+        expect(content).not.toBe(copied);
+      },
+    );
+  });
+
   it("preserves bounded OAuth facts in the full reply error without disclosure", async () => {
     await suite.withPage(diagnosticContext, async ({ page }) => {
       const gateway = await installMockGateway(page, { sessionKey, historyMessages: [] });

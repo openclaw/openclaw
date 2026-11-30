@@ -197,11 +197,6 @@ extension NodeAppModel {
 final class RootSidebarModel {
     static let sessionLimit = 200
 
-    struct TokenUsageSummary: Equatable {
-        let total: Int?
-        let isPartial: Bool
-    }
-
     private(set) var sessions: [OpenClawChatSessionEntry] = [] {
         didSet {
             self.resolvedSessionKeys = [:]
@@ -236,12 +231,12 @@ final class RootSidebarModel {
     }
 
     private(set) var now: Date = .now
-    private(set) var usage: CostUsageSummaryLite?
     private(set) var cronJobs: [CronJob] = []
     private(set) var isRefreshing = false
     private(set) var sessionErrorText: String?
     private(set) var isSessionRosterComplete = false
     private var loadedDrawerRosterAuthority: UInt64?
+    private var cachedDrawerAttempt: (identity: String, authority: UInt64)?
     private var loadedDrawerPinsAuthority: UInt64?
     private var liveDrawerOwner: IOSSidebarOwner?
     private var refreshIndicatorOwner: IOSSidebarOwner?
@@ -347,6 +342,7 @@ final class RootSidebarModel {
         }
         switch appModel.connection.operator {
         case .connecting(reconnect: true): return owner
+        case .connecting(reconnect: false): return appModel.cachedSidebarOwner == owner ? owner : nil
         case .connected:
             let awaitingRoster = self.loadedDrawerRosterAuthority != appModel.operatorAuthorityGeneration
             return self.isRefreshing || awaitingRoster ? owner : nil
@@ -367,11 +363,13 @@ final class RootSidebarModel {
         if !Task.isCancelled { self.refreshIndicatorOwner = owner }
     }
 
-    /// The offline roster is only a recent subset. Joining it with live placements would reveal
-    /// some pins now and move the other rows again when the first live roster arrives.
+    /// Never show the network skeleton while the saved drawer is still being read.
     func isPreparingDrawerSessions(appModel: NodeAppModel) -> Bool {
         guard !appModel.isLocalChatFixtureEnabled else { return false }
         if let owner = self.liveDrawerOwner { return owner != appModel.sidebarOwner }
+        if appModel.chatTranscriptCacheGatewayID != nil,
+           self.cachedDrawerAttempt?.identity != appModel.chatViewModelIdentityID
+        { return false }
         switch appModel.connection.operator {
         case .connecting(reconnect: false): return true
         case .connected:
@@ -387,8 +385,23 @@ final class RootSidebarModel {
             -> IOSSidebarPins? = { await $0.readPersonalSidebarPins() }) async
     {
         let authority = appModel.operatorAuthorityGeneration
-        let owner = appModel.sidebarOwner
         let sessionIdentity = appModel.chatViewModelIdentityID
+        if self.liveDrawerOwner == nil,
+           self.cachedDrawerAttempt?.identity != sessionIdentity || self.cachedDrawerAttempt?.authority != authority
+        {
+            let cached = await appModel.loadConfirmedSidebar()
+            guard !Task.isCancelled, authority == appModel.operatorAuthorityGeneration,
+                  sessionIdentity == appModel.chatViewModelIdentityID else { return }
+            self.cachedDrawerAttempt = (sessionIdentity, authority)
+            if let cached, !cached.snapshot.sessions.isEmpty {
+                appModel.cachedSidebarOwner = cached.owner
+                appModel.cachedSidebarCredentialBinding = cached.binding
+                appModel.personalSidebarPins = cached.pins
+                self.liveDrawerOwner = cached.owner
+                self.applyRoster(cached.snapshot, activeAgentID: cached.owner.agentID)
+            }
+        }
+        let owner = appModel.sidebarOwner
         if let previous = self.liveDrawerOwner, previous != owner {
             self.sessionChangesDuringLoad = [:]
             self.applyRoster(.init(sessions: [], isCached: false, isComplete: false))
@@ -416,7 +429,7 @@ final class RootSidebarModel {
         }
         let retainingRows = self.liveDrawerOwner != nil && self.liveDrawerOwner == owner
         async let pins = readPins(appModel)
-        async let dashboard = self.loadDashboard(appModel: appModel)
+        async let cronJobs = self.loadCronJobs(appModel: appModel)
         let loadedRoster = await self.loadRoster(appModel: appModel)
         // First display needs the pin order; a retained drawer can settle as soon as the roster answers.
         let startupPins = retainingRows ? nil : await pins
@@ -443,14 +456,16 @@ final class RootSidebarModel {
             appModel.personalSidebarPins = loadedPins
         }
         self.loadedDrawerPinsAuthority = authority
-
-        let loadedDashboard = await dashboard
-        guard !Task.isCancelled else { return }
-        if let usage = loadedDashboard.usage {
-            self.usage = usage
+        if acceptsPins, let owner, let loadedPins, rosterGeneration == self.rosterGeneration,
+           case let .success(roster) = loadedRoster, !roster.isCached, roster.isComplete
+        {
+            await appModel.storeConfirmedSidebar(roster.sessions, pins: loadedPins, owner: owner)
         }
-        if let cronJobs = loadedDashboard.cronJobs {
-            self.cronJobs = cronJobs
+
+        let loadedCronJobs = await cronJobs
+        guard !Task.isCancelled else { return }
+        if let loadedCronJobs {
+            self.cronJobs = loadedCronJobs
         }
     }
 
@@ -480,6 +495,16 @@ final class RootSidebarModel {
                 pinsPrepared: self.loadedDrawerPinsAuthority == authority)
             {
                 appModel.sessionGroups.pruneCollapsed(for: self.sessions)
+                if let owner, appModel.personalPinsOwner == owner, self.loadedDrawerPinsAuthority == authority,
+                   !roster.isCached, roster.isComplete
+                {
+                    await appModel.storeConfirmedSidebar(
+                        roster.sessions,
+                        pins: appModel.personalSidebarPins,
+                        owner: owner)
+                    guard authority == appModel.operatorAuthorityGeneration,
+                          rosterGeneration == self.rosterGeneration else { return }
+                }
             }
         case let .failure(message):
             self.sessionErrorText = self.pendingRosterOwner(appModel: appModel) == nil ? message : nil
@@ -499,8 +524,14 @@ final class RootSidebarModel {
         self.applyRoster(roster, activeAgentID: appModel.chatDeliveryAgentId)
         if pinsPrepared, !roster.isCached, roster.isComplete, appModel.isOperatorGatewayConnected {
             self.liveDrawerOwner = appModel.sidebarOwner
+            appModel.confirmedSidebarDrawer = self
         }
         return true
+    }
+
+    func pinnedRows(for owner: IOSSidebarOwner, missing keys: Set<String>) -> [OpenClawChatSessionEntry] {
+        guard self.liveDrawerOwner == owner, !keys.isEmpty else { return [] }
+        return self.sessions.filter { keys.contains($0.key) }
     }
 
     func setSessionObserverVisibility(appModel: NodeAppModel, visible: Bool) async {
@@ -700,17 +731,6 @@ final class RootSidebarModel {
         }
     }
 
-    static func tokenUsageSummary(
-        for sessions: [OpenClawChatSessionEntry],
-        rosterIsComplete: Bool = true) -> TokenUsageSummary
-    {
-        let knownTotals = sessions.compactMap(\.totalTokens)
-        return TokenUsageSummary(
-            total: knownTotals.isEmpty ? nil : knownTotals.reduce(0, +),
-            isPartial: !rosterIsComplete || knownTotals.count < sessions.count ||
-                sessions.contains { $0.totalTokensFresh == false })
-    }
-
     func applyRoster(_ roster: ChatSessionRosterSnapshot, activeAgentID: String? = nil) {
         var sessions = roster.sessions
         for change in self.sessionChangesDuringLoad.values {
@@ -758,60 +778,28 @@ final class RootSidebarModel {
         }
     }
 
-    private func loadDashboard(appModel: NodeAppModel) async -> DashboardSnapshot {
-        guard appModel.isOperatorGatewayConnected else {
-            return DashboardSnapshot(usage: nil, cronJobs: nil)
-        }
-        async let usage = self.request(
-            CostUsageSummaryLite.self,
-            appModel: appModel,
-            method: "usage.cost",
-            paramsJSON: CostUsageRequest.monthParamsJSON())
-        async let cronJobs = self.loadCronJobs(appModel: appModel)
-        let loadedUsage = await usage
-        let loadedCronJobs = await cronJobs
-        return DashboardSnapshot(usage: loadedUsage, cronJobs: loadedCronJobs)
-    }
-
     private func loadCronJobs(appModel: NodeAppModel) async -> [CronJob]? {
+        guard appModel.isOperatorGatewayConnected else { return nil }
         let snapshot = await CronJobsListLite.collect(maximumPageCount: 5, maximumJobCount: 1000) { offset in
             let paramsJSON = "{\"includeDisabled\":true,\"limit\":200,\"offset\":\(offset)," +
                 "\"sortBy\":\"name\",\"sortDir\":\"asc\"}"
-            return await self.request(
-                CronJobsListLite.self,
-                appModel: appModel,
-                method: "cron.list",
-                paramsJSON: paramsJSON)
+            do {
+                let data = try await appModel.operatorSession.request(
+                    method: "cron.list",
+                    paramsJSON: paramsJSON,
+                    timeoutSeconds: 12)
+                return try await GatewayPayloadDecoding.decode(CronJobsListLite.self, from: data)
+            } catch {
+                return nil
+            }
         }
         return snapshot?.jobs
-    }
-
-    private func request<T: Decodable & Sendable>(
-        _ type: T.Type,
-        appModel: NodeAppModel,
-        method: String,
-        paramsJSON: String) async -> T?
-    {
-        do {
-            let data = try await appModel.operatorSession.request(
-                method: method,
-                paramsJSON: paramsJSON,
-                timeoutSeconds: 12)
-            return try await GatewayPayloadDecoding.decode(type, from: data)
-        } catch {
-            return nil
-        }
     }
 
     static func isFailedCronJob(_ job: CronJob) -> Bool {
         let status = (job.lastrunstatus?.value as? String)?.lowercased()
         // This failure vocabulary mirrors the web sidebar-attention contract in ui/src/components/sidebar-attention.ts.
         return job.enabled && ["error", "failed", "timeout", "timed_out"].contains(status)
-    }
-
-    private struct DashboardSnapshot {
-        let usage: CostUsageSummaryLite?
-        let cronJobs: [CronJob]?
     }
 
     private enum RosterLoadResult {

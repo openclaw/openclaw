@@ -17,7 +17,9 @@ function selectedSearchKeys(parts: unknown[], match: URLSearchParams): Set<strin
       .map(Number),
   );
   // Some stores can locate the entry but not a narrower passage. Don't invent one.
-  if (!lines.size) return new Set(items.map((item) => item.key));
+  if (!lines.size) {
+    return new Set(items.map((item) => item.key));
+  }
   const keys = new Set<string>();
   const answerKeys: string[] = [];
   for (const { message, key } of items) {
@@ -27,7 +29,9 @@ function selectedSearchKeys(parts: unknown[], match: URLSearchParams): Set<strin
       continue;
     }
     const { startLine, endLine } = segment;
-    if (typeof startLine !== "number" || typeof endLine !== "number") continue;
+    if (typeof startLine !== "number" || typeof endLine !== "number") {
+      continue;
+    }
     for (const line of lines) {
       if (startLine <= line && line < endLine) {
         keys.add(key);
@@ -35,7 +39,11 @@ function selectedSearchKeys(parts: unknown[], match: URLSearchParams): Set<strin
       }
     }
   }
-  if (lines.size) for (const key of answerKeys) keys.add(key);
+  if (lines.size) {
+    for (const key of answerKeys) {
+      keys.add(key);
+    }
+  }
   return keys.size ? keys : new Set(items.map((item) => item.key));
 }
 

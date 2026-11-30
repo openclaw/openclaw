@@ -258,12 +258,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             onLayoutCorrection: this.#recordEndLayoutCorrection,
             invalidate,
             // Nested or canceled input must not admit offscreen measurements.
-            onOffset: (delta) => {
-              if (delta) {
-                this.initialRange.recordReaderMovement(delta);
-                this.prependAnchor.readerMoved(this.offsetState.nativeInputActive);
-              }
-            },
+            onOffset: (delta) => delta && this.initialRange.recordReaderMovement(delta),
             onWheel: (delta) => this.initialRange.recordWheel(delta),
             onComposerLayout: (changed) => this.#commitComposerResize(changed),
             onReaderScroll: (towardEnd) => this.callbacks.onReaderScroll?.(towardEnd),
@@ -634,6 +629,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     // Hydration/resize follow cannot replace a saved reader. A new latest
     // command intentionally supersedes restoration.
     if (source !== "auto") {
+      this.prependAnchor.setSearchReturn("end");
       // End-follow must not let speculative history measurements move its target.
       this.initialRange.finish(true);
     } else if (this.offsetState.pendingScrollOffset || !this.canFollowEnd) {
@@ -710,6 +706,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
       this.virtualizer,
       this.initialRange.rowIndexes,
       () => {
+        this.prependAnchor.setSearchReturn(null);
         this.initialRange.finish();
         this.cancelScroll();
       },

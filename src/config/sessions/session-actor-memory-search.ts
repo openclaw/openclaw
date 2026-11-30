@@ -189,15 +189,14 @@ export function readSessionActorMemorySearch(
   const hits = selected.slice(0, limit).map((row) => {
     // The actor authorizes each selected session once immediately before disclosure.
     context.get(row.sessionKey);
-    return {
+    return Object.assign(snippet(row, phrases, input.includeMatchLines), {
       sessionKey: row.sessionKey,
       sessionId: row.sessionId,
       messageId: row.messageId,
       role: row.role,
       timestamp: row.timestamp,
-      ...snippet(row, phrases, input.includeMatchLines),
       score: row.score,
-    };
+    });
   });
   return { hits, indexing: false, truncated: selected.length > limit };
 }

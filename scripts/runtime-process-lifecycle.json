@@ -1,4 +1,20 @@
 {
+  "attachmentProcessor": {
+    "pooledPreparation": {
+      "owner": "src/media/attachment-processor.ts",
+      "start": "lazy",
+      "retire": "Retire workers after one idle minute, extended to five on adaptive reuse, or sooner under memory pressure.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "computerHost": {
+    "gatewayDesktop": {
+      "owner": "src/gateway/desktop/computer-service.ts",
+      "start": "lazy",
+      "retire": "Retire after one idle minute for discovery or five for an execution. Execution close, provider or desktop replacement, and Gateway shutdown join the helper before releasing any desktop lease.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
+    }
+  },
   "controlUiFile": {
     "assetReads": {
       "owner": "src/gateway/server-control-ui-root.ts",
@@ -57,6 +73,22 @@
       "start": "lazy",
       "retire": "Retire the separate tail reader after one idle minute, extended to five on adaptive reuse, or sooner under memory pressure. Runtime cleanup closes the pool.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "imageProcessor": {
+    "pooledOperations": {
+      "owner": "src/media/image-processor.ts",
+      "start": "lazy",
+      "retire": "Retire the primary after one idle minute and the burst worker after five idle seconds. Adaptive reuse can extend these to five minutes and fifteen seconds respectively. Memory pressure can retire idle workers sooner.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "launchAgentOperatorDisable": {
+    "storeAccess": {
+      "owner": "src/daemon/launchd-operator-disable.ts",
+      "start": "lazy",
+      "retire": "Close the pool after each read, record, or clear operation, including on failure.",
+      "memory": { "scope": "worker-heap", "expectedMiB": 96 }
     }
   },
   "pluginGenerationPreparation": {
@@ -289,6 +321,14 @@
       "start": "eager",
       "retire": "Run once per macOS Gateway process. The worker closes its port after the CA read. Request termination on a failed reply or after ten seconds.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "terminalPty": {
+    "nodeHelper": {
+      "owner": "src/process/terminal-pty-node.ts",
+      "start": "lazy",
+      "retire": "Start one subprocess per terminal routed through the Node helper. Join helper exit, final IPC delivery, and output drain before reporting terminal completion. Broker loss waits for process tree cleanup.",
+      "memory": { "scope": "process-rss", "expectedMiB": null }
     }
   },
   "workerNativeLifecycle": {

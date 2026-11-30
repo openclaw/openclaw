@@ -418,9 +418,13 @@ function* readSessionTranscriptSearch(
           for (let start = 0, line = 0; start < folded.length; line++) {
             const end = folded.indexOf("\n", start);
             const body = folded.slice(start, end < 0 ? undefined : end);
-            if (needles.some((needle) => body.includes(needle))) lines.add(line);
-            if (end < 0 || lines.size >= SESSION_SEARCH_SNIPPET_TOKENS) break;
-            start = end + 1;
+            if (needles.some((needle) => body.includes(needle))) {
+              lines.add(line);
+            }
+            if (lines.size >= SESSION_SEARCH_SNIPPET_TOKENS) {
+              break;
+            }
+            start += body.length + 1;
           }
         }
         preview = lines.size

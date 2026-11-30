@@ -22,14 +22,19 @@ import { resolveDetailsSession } from "../chat-details-snapshot.ts";
 import type { ChatMobileHost } from "../chat-mobile-host.ts";
 import { projectSessionPeople } from "../chat-mobile-people.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
-import { DesktopDetailsContent } from "./chat-details-content-presence.ts";
+import {
+  DesktopDetailsContent,
+  hasDesktopDetailsMachine,
+} from "./chat-details-content-presence.ts";
 import { ChatDetailsDesktopContent } from "./chat-details-desktop-body.tsx";
 import { loadChatDetailsObservers } from "./chat-details-desktop-loader.ts";
 import {
   DETAILS_DESKTOP_INLINE_INSET,
   DETAILS_DOCK_MIN_WIDTH,
   DETAILS_WIDTH,
-  measureChatDetailsDockingWidth,
+  measureChatDetailsFrame,
+  chatDetailsResizeTargets,
+  observeChatDetailsDestination,
   positionChatDetails,
   type ChatDetailsElements,
 } from "./chat-details-geometry.ts";
@@ -69,6 +74,7 @@ export type ChatDetailsViewProps = {
   contentPending?: boolean;
   conversationVisible?: boolean;
   conversationMain?: boolean;
+  emptySidebar?: boolean;
   externalTrigger?: boolean;
   triggerContent?: Element;
 };
@@ -147,7 +153,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     const chat = props.chat;
     const environment = !chat?.sessionFactsReady && chat?.cachedDetails?.environment;
     return Boolean(
-      chat?.environment?.placement ||
+      hasDesktopDetailsMachine(chat) ||
       chat?.progressCard ||
       chat?.progressCardError === "access-denied" ||
       (chat?.displayPullRequests ?? chat?.pullRequests)?.length ||
@@ -246,7 +252,23 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       parent.append(surface);
     }
   };
-  const position = (layout: ReturnType<typeof readLayout>) => {
+  const publishDockingWidth = (dockingWidth: number, presented: boolean, isDesktop: boolean) => {
+    const wide = dockingWidth >= DETAILS_DOCK_MIN_WIDTH;
+    if (presented && dockingWidth > 0 && !wide) {
+      entrancePending = false;
+    }
+    setWideEnough(wide);
+    if (isDesktop && props.dockingLayout) {
+      props.chat?.onDetailsSnapshot?.({
+        docking: { layout: props.dockingLayout, wide: canDock(wide) },
+      });
+    }
+  };
+  const position = (
+    layout: ReturnType<typeof readLayout>,
+    entries?: ResizeObserverEntry[],
+    sideTransition = false,
+  ) => {
     const [
       currentPresentation,
       open,
@@ -264,34 +286,41 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       return;
     }
     const { pane, frame } = elements ?? {};
-    const bounds = (
-      mobile ? (pane ?? frame) : conversationVisible ? frame : (pane ?? host)
-    )?.getBoundingClientRect();
-    if (!panel || !bounds) {
+    // With no inspector or side surface, the pane is the conversation's destination.
+    // Read its delivered border box, not a DOMRect during the parent's DOM commit.
+    if (
+      isDesktop &&
+      !open &&
+      !layout[14] &&
+      conversationVisible &&
+      props.emptySidebar &&
+      pane &&
+      frame &&
+      !sideTransition &&
+      !frame.style.getPropertyValue("--chat-details-frame-width")
+    ) {
+      const size = entries?.find((entry) => entry.target === pane)?.borderBoxSize[0];
+      if (size) {
+        publishDockingWidth(size.inlineSize, presented, true);
+      }
       return;
     }
-    const dockingWidth = measureChatDetailsDockingWidth(bounds, isDesktop, pane, frame);
-    if (isDesktop) {
-      frame?.style.setProperty("--chat-details-frame-width", `${dockingWidth}px`);
+    const geometry = measureChatDetailsFrame({
+      pane,
+      frame,
+      host,
+      mobile,
+      conversationVisible,
+      isDesktop,
+    });
+    if (!panel || !geometry) {
+      return;
     }
-    const wide = dockingWidth >= DETAILS_DOCK_MIN_WIDTH;
-    // A visible narrow pane has already settled; a later resize is not its entrance.
-    if (presented && dockingWidth > 0 && !wide) {
-      entrancePending = false;
-    }
-    setWideEnough(wide);
-    if (isDesktop && props.dockingLayout) {
-      // Hidden conversation widths must not prewarm a closed destination.
-      props.chat?.onDetailsSnapshot?.({
-        docking: { layout: props.dockingLayout, wide: canDock(wide) },
-      });
-    }
+    const { bounds, dockingWidth } = geometry;
+    publishDockingWidth(dockingWidth, presented, isDesktop);
     if (!open) {
       return;
     }
-    const footerBounds = conversationVisible
-      ? elements?.footer?.getBoundingClientRect()
-      : undefined;
     positionChatDetails(
       panel,
       bounds,
@@ -299,7 +328,6 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       mobile,
       conversationVisible,
       elements,
-      footerBounds,
       docked,
       () => focusSource(mobile, externalTrigger, currentPresentation),
     );
@@ -461,38 +489,25 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       }
     }
   });
-  const reposition = () => {
+  const reposition = (entries?: ResizeObserverEntry[], sideTransition = false) => {
     const layout = readLayout();
     mountSurface(layout);
-    position(layout);
+    position(layout, entries, sideTransition);
   };
   // Parent snapshots may change while these native observation targets stay the same.
-  const resizeTargets = createMemo(
-    () =>
-      [
-        props.elements?.pane,
-        props.elements?.header,
-        props.elements?.frame,
-        props.elements?.footer,
-        props.elements?.getComposerInput?.(),
-      ].filter((element): element is HTMLElement => Boolean(element)),
-    {
-      lazy: true,
-      equals: (before, after) =>
-        before.length === after.length &&
-        before.every((element, index) => element === after[index]),
-    },
-  );
-  createResizeObserver(resizeTargets, reposition);
+  const resizeTargets = createMemo(() => chatDetailsResizeTargets(props.elements), {
+    lazy: true,
+    equals: (before, after) =>
+      before.length === after.length && before.every((element, index) => element === after[index]),
+  });
+  createResizeObserver(resizeTargets, (entries) => reposition(entries));
   onSettled(() => {
     props.setRef({ open: openFrom, close: () => close(true) });
     const pane = layoutElements()?.pane;
-    // The pane publishes target geometry in its class/style before CSS starts
-    // interpolating. ResizeObserver remains responsible for actual placement.
-    const layout = new MutationObserver(reposition);
-    if (pane && desktop()) {
-      layout.observe(pane, { attributes: true, attributeFilter: ["class", "style"] });
-    }
+    const stopLayout = observeChatDetailsDestination(
+      pane && desktop() ? pane : undefined,
+      (sideTransition) => reposition(undefined, sideTransition),
+    );
     const initialLayout = readLayout();
     mountSurface(initialLayout);
     // Open surfaces already measured in the presentation effect. Closed ones
@@ -500,8 +515,15 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     if (!initialLayout[1]) {
       position(initialLayout);
     }
+    const repositionViewport = () => {
+      // The closed desktop inspector uses pane size and the side-panel destination,
+      // both observed above. Viewport offsets position only a visible surface.
+      if (!desktop() || opened()) {
+        reposition();
+      }
+    };
     const stop = [
-      listen(window, "resize", reposition),
+      listen(window, "resize", repositionViewport),
       listen(document, "pointerdown", outside),
       listen(document, "focusin", (event) => {
         detailsFocus = ownsEvent(event) ? presentation() : undefined;
@@ -514,14 +536,14 @@ export function ChatDetails(props: ChatDetailsViewProps) {
       }),
       ...(window.visualViewport
         ? [
-            listen(window.visualViewport, "resize", reposition),
-            listen(window.visualViewport, "scroll", reposition),
+            listen(window.visualViewport, "resize", repositionViewport),
+            listen(window.visualViewport, "scroll", repositionViewport),
           ]
         : []),
     ];
     return () => {
       props.setRef(undefined);
-      layout.disconnect();
+      stopLayout();
       stop.forEach((dispose) => dispose());
       hide();
       const frame = props.elements?.frame;
