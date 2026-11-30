@@ -764,7 +764,9 @@ it("reveals the selected provider on open, vertical navigation and reorder", asy
 it("opens account choices without covering model choices while closed", async () => {
   await page.viewport(1280, 900);
   const { picker, params, update, toggle, trigger } = mountPicker();
+  const prefetch = vi.fn();
   params.accountSection = {
+    prefetch,
     onClose() {},
     viewProps: (startIndex) => ({
       selectionKind: "automatic",
@@ -788,6 +790,7 @@ it("opens account choices without covering model choices while closed", async ()
       false,
     );
   });
+  expect(prefetch).toHaveBeenCalledOnce();
   await page.getByRole("button", { name: "Account", exact: true }).click();
   expect(picker.querySelector(".chat-controls__account-popover")?.matches(":popover-open")).toBe(
     true,
