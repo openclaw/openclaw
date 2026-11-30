@@ -35,11 +35,6 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.ViewModelStoreOwner
-import androidx.lifecycle.createSavedStateHandle
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -2993,10 +2988,7 @@ class WearChatEventFlowTest {
     private val existingLoopers = ShadowLooper.getAllLoopers().toSet()
     private val app = RuntimeEnvironment.getApplication() as WearApplication
     private var originalScale: Float? = null
-    private val owner =
-      object : ViewModelStoreOwner {
-        override val viewModelStore = ViewModelStore()
-      }
+    private val owner = WearViewModelTestOwner(app)
     private val clientField = WearApplication::class.java.getDeclaredField("proxyClient\$delegate").apply { isAccessible = true }
     private val repositoryField = WearApplication::class.java.getDeclaredField("gatewayRepository\$delegate").apply { isAccessible = true }
     private val previousClient = clientField.get(app)
@@ -3044,7 +3036,7 @@ class WearChatEventFlowTest {
     init {
       clientField.set(app, lazyOf(client))
       repositoryField.set(app, lazyOf(WearGatewayRepository(client)))
-      vm = ViewModelProvider(owner, ViewModelProvider.AndroidViewModelFactory(app))[WearViewModel::class.java]
+      vm = owner.viewModel
       idle()
       assertTrue(state.connected)
     }
@@ -3060,8 +3052,7 @@ class WearChatEventFlowTest {
       val activity = Robolectric.buildActivity(ComponentActivity::class.java)
       if (replyObserver == null) activity.setup() else activity.setup(saved)
       replyObserver = activity
-      val factory = viewModelFactory { initializer { WearViewModel(app, createSavedStateHandle()) } }
-      vm = ViewModelProvider(activity.get(), factory)[WearViewModel::class.java]
+      vm = ViewModelProvider(activity.get())[WearViewModel::class.java]
       idle()
     }
 
@@ -3122,11 +3113,9 @@ class WearChatEventFlowTest {
       owner.viewModelStore.clear()
       idle()
       val controller = Robolectric.buildActivity(MainActivity::class.java, Intent().putExtra(extraWearLaunchTarget, target.rawValue))
-      // Bind this test application before Activity's cached default factory can
-      // reuse an Application from an earlier Robolectric test.
-      vm = ViewModelProvider(controller.get(), ViewModelProvider.AndroidViewModelFactory(app))[WearViewModel::class.java]
       replyObserver = controller
       controller.setup().visible()
+      vm = ViewModelProvider(controller.get())[WearViewModel::class.java]
       val root = controller.get().window.decorView
       val metrics = app.resources.displayMetrics
       root.measure(View.MeasureSpec.makeMeasureSpec(metrics.widthPixels, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(metrics.heightPixels, View.MeasureSpec.EXACTLY))

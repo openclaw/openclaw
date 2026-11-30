@@ -419,9 +419,6 @@ internal class WearViewModel(
   application: Application,
   private val savedState: SavedStateHandle,
 ) : AndroidViewModel(application) {
-  // Non-activity owners (including the headless test fixtures) do not have a saved-state registry.
-  constructor(application: Application) : this(application, SavedStateHandle())
-
   private val mutableDrafts = MutableStateFlow(savedState.get<ArrayList<Pair<WearDraftTarget, WearComposerDraft>>>("composerDraftSnapshot").orEmpty().toMap())
   val drafts = mutableDrafts.asStateFlow()
 
