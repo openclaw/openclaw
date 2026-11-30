@@ -239,6 +239,24 @@ describe("GPT-Live gateway relay bridge", () => {
     expect(events).toEqual(["sideband:session.context.append", "audio:01020304", "audio:0506"]);
   });
 
+  it("fails the connection and drops held caller audio when the session never starts", async () => {
+    const { bridge, peer, onReady } = createBridge({ connectTimeoutMs: 100 });
+    onTestFinished(() => bridge.close());
+
+    const connection = bridge.connect();
+    bridge.sendAudio(Buffer.from([0x01, 0x02]));
+
+    await expect(connection).rejects.toMatchObject({ name: "TimeoutError" });
+    // The answer was applied, so the deadline expired while waiting for session.started.
+    expect(peer.applyAnswer).toHaveBeenCalledOnce();
+    expect(onReady).not.toHaveBeenCalled();
+    expect(bridge.isConnected()).toBe(false);
+    expect(peer.close).toHaveBeenCalledOnce();
+    expect((bridge as unknown as TestableGatewayBridge).pendingAudio).toHaveLength(0);
+    expect(peer.adoptPendingAudio).not.toHaveBeenCalled();
+    expect(peer.sendAudio).not.toHaveBeenCalled();
+  });
+
   it("discards queued microphone audio when media peer creation fails", async () => {
     const { bridge, connection, peer, rejectPeer, waitForPeerStart, testBridge } =
       createPendingPeerBridge();
