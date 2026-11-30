@@ -75,7 +75,7 @@ export async function dispatchCapturedChatSlashCommand(
       if (confirmation !== "confirmed") {
         return confirmation;
       }
-      if (!isChatCommandTargetCurrent(host, target)) {
+      if (!isCurrent() || !isChatCommandTargetCurrent(host, target)) {
         setChatError(host, t("chat.commandResults.connectionChanged"));
         return "failed";
       }

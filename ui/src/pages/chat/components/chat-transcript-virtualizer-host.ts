@@ -276,6 +276,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
               // Measurement may have consumed this offset before its native event.
               // Commit its queued rows now, ahead of this frame's paint.
               this.#presentation.flushChange();
+              // Native input can cross the measured start without changing the virtual row range.
+              this.#readerAnchor.settle();
               this.#readerAnchor.captureReaderContent();
               this.callbacks.onNativeScroll?.(event);
             },
@@ -622,6 +624,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
 
   get isProgrammaticScroll(): boolean {
     return isTranscriptProgrammaticScroll(this.offsetState, this.scrollElement);
+  }
+
+  get hasMessageRows(): boolean {
+    return this.#acceptedRows?.some((row) => row.kind === "item") ?? false;
   }
 
   get isPositionSettled(): boolean {

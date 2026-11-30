@@ -33,6 +33,7 @@ import {
   retireInitialChatSnapshot,
   setChatHistoryLoad,
   setChatHistoryRetrying,
+  shouldRequestCompactOpening,
 } from "./chat-history-state.ts";
 import {
   materializeVisibleAssistantStreamMessages,
@@ -101,20 +102,30 @@ export async function hydrateChatHistory(
   // Any pending input-history snapshot becomes invalid once we start reloading transcript state.
   state.resetChatInputHistoryNavigation?.();
   state.chatLoading = true;
-  const request = (cursor?: string) => {
+  const matchesOpeningReceipt = (compactOpening: boolean) => {
+    const receipt = requests.initialHistory;
+    return (
+      method === "chat.startup" &&
+      receipt?.isCurrent() &&
+      receipt.paramsKey ===
+        JSON.stringify(
+          chatHistoryRequestParams(
+            method,
+            sessionKey,
+            requestAgentId,
+            undefined,
+            inputRunIds,
+            undefined,
+            compactOpening,
+          ),
+        )
+    );
+  };
+  const request = (cursor?: string, compactOpening = false) => {
+    // Keep the exact request check: changed input-run receipts need a fresh read.
+    const requestedCursor = matchesOpeningReceipt(compactOpening) ? undefined : cursor;
     const initialHistory = requests.initialHistory;
     delete requests.initialHistory;
-    // A full page already covers a cache restored while its subscription was pending.
-    // Keep the exact request check: changed input-run receipts still need a fresh read.
-    const requestedCursor =
-      method === "chat.startup" &&
-      initialHistory?.isCurrent() &&
-      initialHistory.paramsKey ===
-        JSON.stringify(
-          chatHistoryRequestParams(method, sessionKey, requestAgentId, undefined, inputRunIds),
-        )
-        ? undefined
-        : cursor;
     const historyState = readChatHistoryState(state, requestedCursor);
     const key = `${requestKeyPrefix}${requestedCursor === undefined ? "page" : `cursor:${requestedCursor}`}${JSON.stringify(historyState?.stateRevision ?? null)}`;
     const load = requests.historyLoad;
@@ -144,6 +155,7 @@ export async function hydrateChatHistory(
       inputRunIds,
       historyState,
       initialHistory,
+      compactOpening,
     );
   };
   try {
@@ -189,16 +201,27 @@ export async function hydrateChatHistory(
     }
     // The snapshot covers activity emitted before the foreground observer was
     // admitted; subsequent activity arrives through its acknowledged full stream.
-    const priorCursor = readChatHistoryCursor(state);
+    const cursor = readChatHistoryCursor(state);
+    const compactReceipt =
+      state.settings?.compactSessionOpening === true && matchesOpeningReceipt(true);
+    const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
+    let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
     const { captureHeldHistoryContinuity, readContinuousHeldHistory } =
-      priorCursor && state.chatHistoryPagination.hasNewer
-        ? await import("./chat-history-held-gap.ts")
+      cursor && state.chatHistoryPagination.hasNewer
+        ? await subscribeToSharedRequest(
+            {
+              promise: import("./chat-history-held-gap.ts"),
+              subscribers: new Set<AbortController>(),
+            },
+            read,
+            read.signal,
+          )
         : {};
     if (!isCurrent()) {
       return undefined;
     }
-    const predecessor = priorCursor
-      ? captureHeldHistoryContinuity?.(state, priorCursor)
+    const predecessor = cursor
+      ? captureHeldHistoryContinuity?.(state, cursor)
       : undefined;
     let continuousRead:
       | {
@@ -208,13 +231,37 @@ export async function hydrateChatHistory(
         }
       | undefined;
     const beforeRead = readChatSessionPublication(state);
-    let response = await request(priorCursor);
+    let response = await request(cursor, compactOpening);
     if (!isCurrent()) {
       return undefined;
+    }
+    if (
+      compactPageRequested &&
+      cursor !== undefined &&
+      state.chatMessages.length &&
+      !isHistoryCursor(response)
+    ) {
+      const { compactOpeningOverlapsSavedHistory } = await subscribeToSharedRequest(
+        { promise: loadChatHistoryTailPreparation(), subscribers: new Set<AbortController>() },
+        read,
+        read.signal,
+      );
+      if (!isCurrent()) {
+        return undefined;
+      }
+      if (!compactOpeningOverlapsSavedHistory(state, response)) {
+        compactPageRequested = false;
+        response = await request(cursor);
+        if (!isCurrent()) {
+          return undefined;
+        }
+      }
     }
     const cursorReset = isHistoryCursor(response) && response.kind === "reset";
     let heldGapPagination: ChatHistoryPagination | undefined;
     if (cursorReset) {
+      compactPageRequested = false;
+      delete requests.compactOpeningSessionKey;
       // Retain the rejected cursor until publication so a superseding read
       // repeats the reset and fills any held prefix before adopting its tail.
       response = await request();
@@ -229,7 +276,17 @@ export async function hydrateChatHistory(
     let runResponse = response;
     // Compaction and Stop cursor resets can cut a transcript this pane shows; a window reset asks for a fresh window instead.
     if (cursorReset && !isHistoryCursor(response) && !requests.windowReset?.isCurrent()) {
-      const { fillHeldHistoryGap } = await import("./chat-history-held-gap.ts");
+      const { fillHeldHistoryGap } = await subscribeToSharedRequest(
+        {
+          promise: import("./chat-history-held-gap.ts"),
+          subscribers: new Set<AbortController>(),
+        },
+        read,
+        read.signal,
+      );
+      if (!isCurrent()) {
+        return undefined;
+      }
       const filled = await fillHeldHistoryGap(
         state,
         client,
@@ -430,6 +487,15 @@ export async function hydrateChatHistory(
       previousPublication?: symbol;
       uninterrupted?: boolean;
     } = {};
+    if (
+      compactPageRequested &&
+      !res.windowReset &&
+      !requests.windowReset?.isCurrent() &&
+      !requests.acceptedHistory &&
+      previousMessages.length === 0
+    ) {
+      requests.compactOpeningSessionKey = sessionKey;
+    }
     const messages = Array.isArray(res.messages) ? res.messages : [];
     const nextPagination = resolveChatHistoryPagination(res);
     const nextSessionId = historySessionId(res);
