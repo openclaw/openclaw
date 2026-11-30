@@ -329,14 +329,14 @@ it.skipIf(process.platform === "win32").for([".", "test/scripts"])(
         pnpmArgs: [
           "exec",
           "node",
-          "node_modules/vitest/vitest.mjs",
+          path.join(root, "node_modules/vitest/vitest.mjs"),
           "--watch",
           "--config",
           config,
           "--configLoader",
           "runner",
         ],
-        spawnParams: resolveVitestSpawnParams(env),
+        spawnParams: { ...resolveVitestSpawnParams(env), cwd: directory },
         env,
       });
       const wait = (token: string) =>
