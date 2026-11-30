@@ -167,7 +167,7 @@ enum QuickChatAck {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChatRoutingTarget {
     pub(crate) session_key: String,
@@ -814,14 +814,11 @@ impl GatewayClient {
     pub async fn chat_send(
         &self,
         message: String,
-        selected_agent_id: &str,
-        scope: &str,
-        main_key: &str,
+        target: ChatRoutingTarget,
         idempotency_key: &str,
         generation: GatewayGeneration,
     ) -> Result<ChatSendResult, String> {
         self.with_generation(generation, || Ok(()))?;
-        let target = routing_target(scope, selected_agent_id, main_key);
         let ack: QuickChatAck = self
             .request(GatewayRequest::ChatSend {
                 params: ChatSendParams {
@@ -1591,7 +1588,11 @@ fn driver_should_run(window_exists: bool, sleep_active: bool) -> bool {
     window_exists || sleep_active
 }
 
-fn routing_target(scope: &str, selected_agent_id: &str, main_key: &str) -> ChatRoutingTarget {
+pub(crate) fn routing_target(
+    scope: &str,
+    selected_agent_id: &str,
+    main_key: &str,
+) -> ChatRoutingTarget {
     if scope.trim().eq_ignore_ascii_case("global") {
         ChatRoutingTarget {
             session_key: "global".to_string(),
@@ -2459,9 +2460,7 @@ pub(crate) mod tests {
             .client
             .chat_send(
                 "old draft".into(),
-                "work",
-                "global",
-                "main",
+                routing_target("global", "work", "main"),
                 "old-key",
                 caller,
             )
@@ -2472,9 +2471,7 @@ pub(crate) mod tests {
             client
                 .chat_send(
                     "new draft".into(),
-                    "work",
-                    "global",
-                    "main",
+                    routing_target("global", "work", "main"),
                     "new-key",
                     current,
                 )
@@ -2808,9 +2805,7 @@ pub(crate) mod tests {
             .await;
             let mut send = Box::pin(client.chat_send(
                 "route-bound fixture message".into(),
-                "main",
-                "per-sender",
-                "main",
+                routing_target("per-sender", "main", "main"),
                 "fixture-chat-request",
                 GatewayGeneration(generation),
             ));

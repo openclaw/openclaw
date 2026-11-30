@@ -688,6 +688,11 @@ test("/stop can interrupt the reply streaming in Quick Chat", async () => {
   harness.setMessage("/stop");
   assert.equal(harness.sendDisabled(), false);
   const stopping = harness.send(false);
+  expect(harness.callsFor("quickchat_send").at(-1)?.args.expectedReply).toEqual({
+    sessionKey: "global",
+    agentId: "work",
+    gatewayGeneration: 1,
+  });
   harness.event("first", "aborted");
   harness.resolveSend({ sessionKey: "global", ok: true, aborted: true, runIds: ["first"] });
   await stopping;

@@ -1261,7 +1261,15 @@ async function send(openDashboard) {
   renderStatus();
   updateSendButton();
   try {
-    const result = await invoke("quickchat_send", { message, displayedAgentId: activeIdentity?.id });
+    const result = await invoke("quickchat_send", {
+      message,
+      displayedAgentId: activeIdentity?.id,
+      expectedReply: activeReply && !activeReply.terminalState ? {
+        gatewayGeneration: activeReply.gatewayGeneration,
+        sessionKey: activeReply.sessionKey,
+        agentId: activeReply.agentId,
+      } : null,
+    });
     if (!result || typeof result.sessionKey !== "string") {
       throw new Error("Gateway accepted the message without a routing target.");
     }

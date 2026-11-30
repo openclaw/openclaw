@@ -1,9 +1,10 @@
 use crate::gateway_ws::{
-    AgentsListResult, ChatHistoryPage, ChatSendResult, GatewayClient, GatewayGeneration,
+    routing_target, AgentsListResult, ChatHistoryPage, ChatRoutingTarget, ChatSendResult,
+    GatewayClient, GatewayGeneration,
 };
 use crate::quickchat_widgets::QuickChatWidgetState;
 use crate::DesktopState;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
@@ -69,6 +70,14 @@ struct QuickChatRetryIdentity {
     attempt: Uuid,
     terminal: Option<ChatSendResult>,
     session_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ExpectedReply {
+    #[serde(flatten)]
+    target: ChatRoutingTarget,
+    gateway_generation: GatewayGeneration,
 }
 
 #[derive(Debug, Serialize)]
@@ -188,6 +197,7 @@ impl QuickChatState {
         gateway: &GatewayClient,
         message: String,
         displayed_agent_id: Option<&str>,
+        expected_reply: Option<ExpectedReply>,
     ) -> Result<QuickChatReply, String> {
         let message = message.trim().to_string();
         if message.is_empty() {
@@ -226,6 +236,14 @@ impl QuickChatState {
                     agent.name
                 ));
             }
+            let target = routing_target(&catalog.scope, &agent.id, &catalog.main_key);
+            if expected_reply.is_some_and(|reply| {
+                reply.gateway_generation != generation || reply.target != target
+            }) {
+                return Err(
+                    "Stop not sent. The active reply belongs to a different conversation.".into(),
+                );
+            }
             let identity = gateway.with_generation(generation, || {
                 self.begin_send(
                     &message,
@@ -238,9 +256,7 @@ impl QuickChatState {
             let result = gateway
                 .chat_send(
                     message,
-                    &identity.agent.id,
-                    &identity.scope,
-                    &identity.main_key,
+                    target,
                     &identity.idempotency_key,
                     identity.gateway_generation,
                 )
@@ -1112,10 +1128,16 @@ pub async fn quickchat_send(
     state: State<'_, QuickChatState>,
     message: String,
     displayed_agent_id: Option<String>,
+    expected_reply: Option<ExpectedReply>,
 ) -> Result<QuickChatReply, String> {
     require_quickchat_webview(&webview)?;
     state
-        .send(gateway.inner(), message, displayed_agent_id.as_deref())
+        .send(
+            gateway.inner(),
+            message,
+            displayed_agent_id.as_deref(),
+            expected_reply,
+        )
         .await
 }
 
@@ -1315,7 +1337,7 @@ mod tests {
         let message = message.to_string();
         tokio::spawn(async move {
             state
-                .send(&gateway, message, Some(displayed_agent_id))
+                .send(&gateway, message, Some(displayed_agent_id), None)
                 .await
         })
     }
@@ -1353,6 +1375,35 @@ mod tests {
             }
         }
         fixture.no_request().await;
+    }
+
+    #[tokio::test]
+    async fn refreshed_recipient_cannot_redirect_a_stop_from_the_streaming_reply() {
+        let mut fixture = RpcFixture::new().await;
+        let state = QuickChatState::new(true);
+        let gateway = fixture.client.clone();
+        let expected = ExpectedReply {
+            target: routing_target("global", "work", "main"),
+            gateway_generation: gateway.generation(),
+        };
+        let sending = tokio::spawn(async move {
+            state
+                .send(&gateway, "/stop".into(), Some("writer"), Some(expected))
+                .await
+        });
+        fixture
+            .request("agents.list")
+            .await
+            .1
+            .send(Ok(json!({
+                "defaultId": "writer", "mainKey": "main", "scope": "global",
+                "agents": [{"id": "writer"}],
+            })))
+            .unwrap();
+        tokio::select! {
+            result = sending => assert!(result.unwrap().unwrap_err().contains("Stop not sent")),
+            _ = fixture.request("chat.send") => panic!("redirected /stop to Writer"),
+        }
     }
 
     #[tokio::test]
