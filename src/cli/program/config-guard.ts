@@ -119,6 +119,8 @@ export async function ensureConfigReady(params: {
       throw new Error("The managed node runtime state directory changed after launcher admission.");
     }
   }
+  const isServiceStart =
+    (commandName === "gateway" || commandName === "daemon") && subcommandName === "start";
   const isRestartController =
     (commandName === "gateway" || commandName === "daemon") && subcommandName === "restart";
   let preflightResult: StartupConfigPreflightResult | null = null;
@@ -140,7 +142,7 @@ export async function ensureConfigReady(params: {
       (await import("../../commands/startup-config-preflight.js")).runStartupConfigPreflight({
         gateway: prepareGatewayState,
         ...(params.measure ? { measure: params.measure } : {}),
-        ...(commandName === "status" ? { observe: false } : {}),
+        ...(commandName === "status" || isServiceStart ? { observe: false } : {}),
         ...(prepareGatewayState
           ? {
               validateStartupConfig: async (snapshot: ConfigFileSnapshot) => {
@@ -177,7 +179,25 @@ export async function ensureConfigReady(params: {
         // Readiness has released any preparation lease before handing off the exit.
         params.runtime.exit(error.code);
       }
-      throw error;
+      if (!isServiceStart) {
+        throw error;
+      }
+      const { StateDatabaseOfflineMaintenanceError } =
+        await import("../../infra/gateway-state-owner-errors.js");
+      if (
+        !(error instanceof StateDatabaseOfflineMaintenanceError) ||
+        !error.localHolder ||
+        !error.holderPid
+      ) {
+        throw error;
+      }
+      const { resolveGatewayService } = await import("../../daemon/service.js");
+      const service = await resolveGatewayService().readRuntime(process.env);
+      if (service.status !== "running" || service.pid !== error.holderPid) {
+        throw error;
+      }
+      // The native service is preparing its own state. Validate configuration
+      // without recording health and let the lifecycle action prove readiness.
     }
   }
 
@@ -186,7 +206,7 @@ export async function ensureConfigReady(params: {
   const isPassiveConfigOnly = params.validateConfigOnly || commandName === "logs";
   const configSnapshotOptions = isPassiveConfigOnly
     ? ({ observe: false, pluginValidation: "core-only" } as const)
-    : isManagedNodeRuntime || commandName === "status" || isRestartController
+    : isManagedNodeRuntime || commandName === "status" || isRestartController || isServiceStart
       ? ({ observe: false } as const)
       : undefined;
   const snapshot =

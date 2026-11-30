@@ -6,6 +6,7 @@ import { note } from "../../../packages/terminal-core/src/note.js";
 import { createPluginPackagingConfigIssues } from "../../commands/test-runtime-config-helpers.js";
 import type { ConfigSnapshotReadMeasure } from "../../config/io.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "../../config/types.js";
+import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import {
   adoptProcessPluginCache,
@@ -205,6 +206,39 @@ describe("ensureConfigReady", () => {
     }
     expect(preflightMock).not.toHaveBeenCalled();
     expect(readSnapshotMock).toHaveBeenCalledWith({ observe: false });
+  });
+
+  it("lets service start reach readiness only for its own maintenance holder", async () => {
+    const services = await import("../../daemon/service.js");
+    const service = services.resolveGatewayService();
+    const readRuntime = vi.fn<typeof service.readRuntime>();
+    const resolve = vi
+      .spyOn(services, "resolveGatewayService")
+      .mockReturnValue({ ...service, readRuntime });
+    try {
+      const held = new StateDatabaseOfflineMaintenanceError(
+        statePath,
+        "offline maintenance",
+        42,
+        true,
+      );
+      const unknown = new StateDatabaseOfflineMaintenanceError(statePath, "unknown namespace", 42);
+      preflightMock
+        .mockRejectedValueOnce(unknown)
+        .mockRejectedValueOnce(held)
+        .mockRejectedValueOnce(held);
+      await expect(guard("gateway start")).rejects.toBe(unknown);
+      expect(readRuntime).not.toHaveBeenCalled();
+      resetConfigGuardStateForTests();
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: 41 });
+      await expect(guard("gateway start")).rejects.toBe(held);
+      resetConfigGuardStateForTests();
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+      await guard("daemon start");
+      expect(readSnapshotMock).toHaveBeenCalledWith({ observe: false });
+    } finally {
+      resolve.mockRestore();
+    }
   });
 
   it("rejects changed state selectors before config or migration work", async () => {

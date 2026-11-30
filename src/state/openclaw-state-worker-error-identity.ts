@@ -191,6 +191,7 @@ export function identifyError(error: Error) {
       type: "state-offline-maintenance" as const,
       databasePath: error.databasePath,
       holderPid: error.holderPid,
+      localHolder: error.localHolder,
     };
   }
   if (error instanceof StateDatabaseMaintenanceScopeError) {
@@ -297,6 +298,7 @@ export function createError(node: ErrorIdentity & { message: string }): Error {
         node.databasePath,
         node.message,
         node.holderPid,
+        node.localHolder,
       );
     case "state-maintenance-scope":
       return new StateDatabaseMaintenanceScopeError("");
