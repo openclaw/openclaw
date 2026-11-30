@@ -775,11 +775,11 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       return;
     }
     const descriptor = resolveTuiCommandDescriptor(name);
-    if (sessionTransition.active && !["exit", "stop", "abort"].includes(descriptor?.name ?? "")) {
-      chatLog.addSystem(
-        `session change in progress; wait for /${sessionTransition.active} to finish`,
-      );
-      tui.requestRender();
+    const command = sessionTransition.active;
+    const commandName = descriptor?.name ?? "";
+    const sideQuestion = commandName === "btw" && args;
+    if (command && !sideQuestion && !["exit", "stop", "abort"].includes(commandName)) {
+      reportBlockedMessageSubmit({ status: "blocked", reason: "session-transition", command });
       return;
     }
     const sendCommand = () => sendMessage(raw, opts.timeoutMs, onBlockedChat);
