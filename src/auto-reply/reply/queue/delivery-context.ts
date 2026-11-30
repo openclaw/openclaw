@@ -100,6 +100,7 @@ export function resolveFollowupReplyDeliveryKey(run: FollowupRun): string {
       accountId: run.originatingAccountId,
       threadId: run.originatingThreadId,
     }),
+    run.originatingDeliveryTo ?? "",
     resolveFollowupReplyAnchor(run) ?? "",
     run.originatingReplyToMode ?? "",
     normalizeChatType(run.originatingChatType) ?? "",
@@ -440,6 +441,7 @@ export function getFollowupOriginRouting(source: FollowupRun) {
   return {
     originatingChannel: source.originatingChannel,
     originatingTo: source.originatingTo,
+    originatingDeliveryTo: source.originatingDeliveryTo,
     originatingAccountId: source.originatingAccountId,
     originatingThreadId: source.originatingThreadId,
     originatingChatId: source.originatingChatId,

@@ -97,6 +97,26 @@ describe("reply dedupe uses the plugin's delivery destination", () => {
     );
   });
 
+  it("suppresses the queued final only for the same physical conversation and thread", () => {
+    const sent = { tool: "message", provider: "test-flat", to: "dm", threadId: "root" };
+    const sentTargets = [
+      { ...sent, text: "Already posted" },
+      { ...sent, to: "another-dm", text: "Different conversation" },
+      { ...sent, threadId: "another-root", text: "Different thread" },
+    ];
+    const replies = resolveFollowupDeliveryPayloads({
+      cfg: {},
+      messageProvider: "test-flat",
+      originatingTo: "peer",
+      originatingDeliveryTo: "dm",
+      originatingThreadId: "root",
+      originatingReplyToMode: "all",
+      payloads: sentTargets.map(({ text }) => ({ text })),
+      sentTargets,
+    });
+    expect(replies.map(({ text }) => text)).toEqual(["Different conversation", "Different thread"]);
+  });
+
   it.each([
     { mode: "off", toolThread: undefined, count: 0 },
     { mode: "off", toolThread: "inbound-thread", count: 1 },

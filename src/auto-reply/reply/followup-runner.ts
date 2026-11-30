@@ -622,7 +622,7 @@ export function createFollowupRunner(
                 ? await routeReply({
                     payload: { text: refusal.message, isError: true },
                     channel: origin,
-                    to: queued.originatingTo,
+                    to: queued.originatingDeliveryTo ?? queued.originatingTo,
                     agentId: queued.run.agentId,
                     sessionKey,
                     accountId: queued.originatingAccountId,

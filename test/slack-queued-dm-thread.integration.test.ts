@@ -79,6 +79,7 @@ async function expectThreadedDmReplies(chatType: "direct" | "group", mode: "firs
   const idleTs = "1700000000.000001";
   const queuedTs = "1700000000.000002";
   const posts: Record<string, string>[] = [];
+  const openedUsers: string[] = [];
   await withServer(
     (req, res) => {
       void readBody(req).then((body) => {
@@ -94,6 +95,7 @@ async function expectThreadedDmReplies(chatType: "direct" | "group", mode: "firs
         } else if (req.url === "/api/conversations.info" && fields.get("channel") === channel) {
           reply = { ok: true, channel: { id: channel, is_mpim: chatType === "group" } };
         } else if (req.url === "/api/conversations.open" && fields.get("users") === user) {
+          openedUsers.push(user);
           reply = { ok: true, channel: { id: channel } };
         } else if (req.url === "/api/users.info" && fields.get("user") === user) {
           reply = { ok: true, user: { id: user, name: "fixture" } };
@@ -171,6 +173,7 @@ async function expectThreadedDmReplies(chatType: "direct" | "group", mode: "firs
                 currentInboundEventKind: ctx.InboundEventKind,
                 originatingChannel: route.channel,
                 originatingTo: route.to,
+                originatingDeliveryTo: ctx.ReplyDeliveryTo,
                 originatingAccountId: route.accountId,
                 originatingChatType: route.chatType,
                 originatingReplyToId: ctx.ReplyToId,
@@ -217,6 +220,7 @@ async function expectThreadedDmReplies(chatType: "direct" | "group", mode: "firs
     { channel, text: "Idle answer", thread_ts: idleTs },
     { channel, text: "Queued answer", thread_ts: queuedTs },
   ]);
+  expect(openedUsers).toEqual([]);
 }
 
 it.each([

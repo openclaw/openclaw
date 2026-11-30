@@ -147,6 +147,8 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
    * The chat/channel/user ID where the reply should be sent.
    */
   originatingTo?: string;
+  /** Concrete transport destination captured alongside the logical reply target. */
+  originatingDeliveryTo?: string;
   /** Transport-native chat/conversation ID for hook identity context. */
   originatingChatId?: string;
   /** Provider account id (multi-account). */

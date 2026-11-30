@@ -29,6 +29,7 @@ type FollowupDeliveryRoute = {
   originatingReplyToMode?: ReplyToMode;
   originatingReplyThreading?: ReplyThreadingPolicy;
   originatingTo?: string;
+  originatingDeliveryTo?: string;
   originatingThreadId?: string | number;
 };
 
@@ -56,6 +57,7 @@ export function resolveFollowupPayloadContext(turn: AdmittedFollowupTurn) {
     originatingReplyToMode: turn.queued.originatingReplyToMode,
     originatingReplyThreading: turn.queued.originatingReplyThreading,
     originatingTo: turn.queued.originatingTo,
+    originatingDeliveryTo: turn.queued.originatingDeliveryTo,
     originatingThreadId: turn.queued.originatingThreadId,
   };
 }
@@ -117,6 +119,7 @@ export function createFollowupPayloadPreparer(params: FollowupDeliveryRoute) {
         messageProvider: replyMessageProvider,
         messagingToolSentTargets: options.sentTargets,
         originatingTo: params.originatingTo,
+        originatingDeliveryTo: params.originatingDeliveryTo,
         originatingThreadId: params.originatingThreadId,
         accountId,
         sentMediaUrls: options.sentMediaUrls,

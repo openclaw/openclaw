@@ -18,6 +18,7 @@ type OriginRoutingMetadata = Pick<
   FollowupRun,
   | "originatingChannel"
   | "originatingTo"
+  | "originatingDeliveryTo"
   | "originatingAccountId"
   | "originatingThreadId"
   | "originatingChatId"

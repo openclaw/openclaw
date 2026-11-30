@@ -481,6 +481,7 @@ export async function executePreparedReplyRun(
     media: promptMediaForRun,
     originatingChannel: replyRoute.channel,
     originatingTo: replyRoute.to,
+    originatingDeliveryTo: ctx.ReplyDeliveryTo,
     originatingAccountId: replyRoute.accountId,
     originatingThreadId: replyRoute.threadId ?? originatingThreadId,
     originatingReplyToId: promptSessionCtx.ReplyToId,

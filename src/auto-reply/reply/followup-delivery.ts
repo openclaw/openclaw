@@ -488,7 +488,8 @@ export async function deliverFollowupDecision(params: {
     decision.kind === "deliver" && params.kind && params.kind !== "final" ? false : undefined;
   const resolved = decision.resolved;
   const onObservedReplyDelivery = params.onObservedReplyDelivery;
-  const { originatingChannel, originatingTo } = turn.queued;
+  const { originatingChannel } = turn.queued;
+  const originatingTo = turn.queued.originatingDeliveryTo ?? turn.queued.originatingTo;
   const originRoutable = Boolean(isRoutableChannel(originatingChannel) && originatingTo);
   const deliveryPlan = buildAgentRuntimeDeliveryPlan({
     provider: resolved?.provider ?? turn.queued.run.provider,

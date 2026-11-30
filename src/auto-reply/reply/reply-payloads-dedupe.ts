@@ -31,6 +31,7 @@ type MessagingToolDedupeRouteParams = {
   messageProvider?: string;
   messagingToolSentTargets?: MessagingToolSend[];
   originatingTo?: string;
+  originatingDeliveryTo?: string;
   originatingThreadId?: string | number;
   replyToId?: string;
   replyToIsExplicit?: boolean;
@@ -189,6 +190,16 @@ function getMatchingMessagingToolReplyTargets(
       threadId: target.threadId ?? (target.threadImplicit ? originThreadId : undefined),
     };
     if (channelRouteTargetsMatchExact({ left: originRoute, right: targetRoute })) {
+      return true;
+    }
+    const deliveryTo = normalizeTargetForDedupe(provider, params.originatingDeliveryTo);
+    if (
+      deliveryTo &&
+      channelRouteTargetsMatchExact({
+        left: { ...originRoute, to: deliveryTo },
+        right: targetRoute,
+      })
+    ) {
       return true;
     }
     const match = getChannelPlugin(provider)?.outbound?.targetsMatchForReplySuppression;
