@@ -40,6 +40,7 @@ import {
   TSDOWN_UNIFIED_DTS_CONFIG_GROUPS,
 } from "./lib/tsdown-config-groups.mts";
 import {
+  DEFAULT_TSDOWN_MAX_OLD_SPACE_MB,
   describeInsufficientTsdownHeap,
   resolveTsdownMemoryBudget,
   type ResolvedMemoryLimitParams,
