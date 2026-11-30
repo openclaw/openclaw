@@ -1,7 +1,11 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it } from "vitest";
-import { buildMatrixToolProgressMentionSafetyPrompt } from "../../live-transports/matrix/scenarios/scenario-runtime-prompts.js";
+import {
+  buildMatrixToolProgressErrorPrompt,
+  buildMatrixToolProgressMentionSafetyPrompt,
+  buildMentionPrompt,
+} from "../../live-transports/matrix/scenarios/scenario-runtime-prompts.js";
 import { runLoadedScenarioFlow } from "../../scenario-flow-runner.test-support.js";
 import {
   buildChannelStreamingFixtureEvents,
@@ -24,6 +28,7 @@ import {
   expectOk,
   makeToolOutputWithCallId,
   outputItems,
+  outputToolArgsFromItem,
   outputToolCall,
   postJson,
   outputText,
@@ -315,6 +320,33 @@ it.each([
   expectResponseText(final, fixture.final);
   const check = await respond(server, [
     ...completedTool,
+    ...outputItems(final),
+    ...userInputs(COMPLETION_CHECK),
+  ]);
+  expectResponseText(check, "NO_REPLY");
+});
+
+it("keeps the Matrix failed-read final through the completion check in a shared room", async () => {
+  const server = await startMockServer();
+  const sutUserId = "@qa-sut:matrix-qa.test";
+  const previousPrompt = userInputs(buildMentionPrompt(sutUserId, "MATRIX_QA_EDIT_ORIGINAL"));
+  const previousReply = await respond(server, previousPrompt);
+  const input = [
+    ...previousPrompt,
+    ...outputItems(previousReply),
+    ...userInputs(buildMatrixToolProgressErrorPrompt(sutUserId, "MATRIX_QA_TOOL_PROGRESS_ERROR")),
+  ];
+  const read = outputToolCall(await respond(server, input), "read");
+  expect(outputToolArgsFromItem(read)).toEqual({ path: "missing-matrix-tool-progress-target.txt" });
+  const completedRead = [
+    ...input,
+    read,
+    makeToolOutputWithCallId(String(read.call_id), "Error: ENOENT: file not found"),
+  ];
+  const final = await respond(server, completedRead);
+  expectResponseText(final, "MATRIX_QA_TOOL_PROGRESS_ERROR");
+  const check = await respond(server, [
+    ...completedRead,
     ...outputItems(final),
     ...userInputs(COMPLETION_CHECK),
   ]);
