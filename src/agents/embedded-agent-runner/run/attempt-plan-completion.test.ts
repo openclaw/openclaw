@@ -177,7 +177,7 @@ it.each([
         const check = context.messages.findLast(
           (message) =>
             message.role === "user" &&
-            JSON.stringify(message.content).includes("Continue unfinished work"),
+            JSON.stringify(message.content).includes("saved plan still has unfinished steps"),
         );
         expect(check).toBeDefined();
         return respond(model, [toolCall("remaining-repair", "repair")], "toolUse");
@@ -255,8 +255,8 @@ it("checks the original assignment after a child settles", async () => {
     "The deployment needs operator approval. I reported that blocker; the independent repair remains.",
     (model, context) => {
       const reminder = JSON.stringify(context.messages.at(-1)?.content);
-      expect(reminder).toContain("If nothing can advance");
       expect(reminder).toContain("do not repeat completed actions");
+      expect(reminder).toContain("end with only NO_REPLY");
       return respond(model, [toolCall("independent-repair", "repair")], "toolUse");
     },
     "Verified.",

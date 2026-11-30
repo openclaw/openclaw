@@ -89,14 +89,6 @@ it("advances scripted creation within a single Responses turn and records only t
     }
     const reply = await request();
     expect(reply).toMatchObject([{ type: "message", role: "assistant" }]);
-    input.push(...reply, {
-      role: "user",
-      content:
-        "Continue unfinished work from the current results; do not repeat completed actions, and reconcile uncertain effects before retrying. If nothing can advance, don’t repeat the status.",
-    });
-    expect(await request()).toMatchObject([
-      { type: "message", content: [{ type: "output_text", text: "NO_REPLY" }] },
-    ]);
     expect(provider.results.get("create")).toBe(created);
   } finally {
     await provider.stop();

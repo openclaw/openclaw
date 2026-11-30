@@ -191,7 +191,9 @@ export async function startWaitClockProvider(options: { updateVia?: WaitClockUpd
             // is not a second child wake and must not deliver the report again.
             expect(step).toBe(5);
             expect(JSON.stringify(body.input?.at(-2))).toContain(waitClockFixture.resumedReply);
-            expect(JSON.stringify(body.input?.at(-1))).toContain("Continue unfinished work");
+            expect(JSON.stringify(body.input?.at(-1))).toContain(
+              "saved plan still has unfinished steps",
+            );
             writeReply(response, "NO_REPLY", "checked");
           }
         })();

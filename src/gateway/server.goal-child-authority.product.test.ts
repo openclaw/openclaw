@@ -205,7 +205,10 @@ async function answer(scenario: Scenario, body: string, response: ServerResponse
       expect(input.at(-1)).toMatchObject({
         role: "user",
         content: [
-          { type: "input_text", text: expect.stringContaining("Continue unfinished work") },
+          {
+            type: "input_text",
+            text: expect.stringContaining("saved plan still has unfinished steps"),
+          },
         ],
       });
       textReply(response, "NO_REPLY");
