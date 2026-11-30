@@ -138,6 +138,23 @@ it("leaves a running parent's chat alone; its turn reads the status entry", () =
     expect(await customRows(scope, "subagent-completion-notice")).toEqual([]);
   }));
 
+it("still tells an idle parent when another agent's session shares its raw key", () =>
+  withOpenClawTestState({ label: "child-status-notice-shared-key" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    // Same logical key, different agent and physical session: its run is not this parent's turn.
+    const other = { ...scope, agentId: "worker", sessionId: "worker-session" };
+    await withSessionTurn(other, () =>
+      settleRequesterCompletionBatch({
+        entries: [child],
+        outcome: { delivered: false, path: "direct", error: refusal },
+      }),
+    );
+    await expectIdleParentNotice(scope);
+  }));
+
 it("adds no row when the completion turn took the result", () =>
   withOpenClawTestState({ label: "child-status-delivered" }, async (state) => {
     const scope = await seedRequester(state);

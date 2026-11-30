@@ -8,7 +8,7 @@ import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions
 import type { DeliveryQueueStoredStatus } from "../../../infra/delivery-queue-sqlite.kernel.js";
 import type { QueuedSessionDelivery } from "../../../infra/session-delivery-queue.records.js";
 import type { SessionDeliveryWorkerOperations } from "../../../infra/session-delivery-queue.worker.js";
-import { isSessionRunActiveForKey } from "../../../sessions/session-controller.queries.js";
+import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
@@ -198,7 +198,8 @@ async function appendChildStatusToRequester(
   });
   // A running requester turn reads the entry on its next model call. An idle requester has
   // nothing left to wake it, so the person gets one short line; the result stays in the entry.
-  if (isSessionRunActiveForKey(requester.sessionKey)) {
+  // The physical session id scopes this to this parent; raw keys like "global" are shared.
+  if (isSessionRunActive(current.sessionId)) {
     return;
   }
   const labels = shown
