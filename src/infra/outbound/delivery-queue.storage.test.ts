@@ -299,20 +299,56 @@ describe("delivery-queue storage", () => {
     expect(readQueuedEntry(tmpDir(), id).attemptCount).toBe(2);
   });
 
-  it("claimless ack rejects a live-claimed row instead of deleting it", async () => {
+  it.each(
+    ["producer_claimed", "send_attempt_started"].flatMap((stage) =>
+      [undefined, "permanent" as const].map((retention) => ({ stage, retention })),
+    ),
+  )("preserves claimed custody for $stage with $retention retention", async ({ stage, retention }) => {
     const stateDir = tmpDir();
+    const content = "the current delivery owner still needs these bytes";
+    const artifact = await createMedia("000000000092", content);
     const id = await enqueueTextDelivery({
-      to: "+1",
-      payloads: [{ text: "claimless-ack-guard" }],
+      payloads: [{ text: "claimless-ack-guard", mediaUrl: artifact }],
+      completionRetention: retention,
     });
     const attemptId = await claimDeliveryPlatformSendAttempt(id, stateDir);
     assert(attemptId, "test invariant: the unclaimed row must accept a platform claim");
-    await expect(ackDelivery(id, stateDir)).rejects.toThrow(
-      `Delivery platform claim was lost: ${id}`,
-    );
+    if (stage === "send_attempt_started") {
+      await markDeliveryPlatformSendAttemptStarted(id, stateDir, undefined, attemptId);
+    }
     const pending = await loadPendingDelivery(id, stateDir);
-    expect(pending).toMatchObject({ id, producerClaimId: attemptId });
-    expect(readStatus(id)).toBe("pending");
+    assert(pending, "test invariant: the claimed delivery must be pending");
+    expect(pending.recoveryState).toBe(stage);
+    const stored = readQueuedEntry(stateDir, id);
+    for (const options of [
+      undefined,
+      {},
+      { expectedPlatformSendAttemptId: null },
+      { expectedPlatformSendAttemptId: "foreign-claim" },
+    ]) {
+      const failure = await ackDelivery(id, stateDir, options).catch((error: unknown) => error);
+
+      expect(readStatus(id)).toBe("pending");
+      expect(readQueuedEntry(stateDir, id)).toEqual(stored);
+      expect(await loadPendingDelivery(id, stateDir)).toEqual(pending);
+      expect(await fs.readFile(artifact, "utf8")).toBe(content);
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).toHaveProperty("message", `Delivery platform claim was lost: ${id}`);
+    }
+
+    await ackDelivery(id, stateDir, { expectedPlatformSendAttemptId: attemptId });
+    expect(await loadPendingDelivery(id, stateDir)).toBeNull();
+    await expect(fs.stat(artifact)).rejects.toMatchObject({ code: "ENOENT" });
+    if (retention) {
+      expect(readStatus(id)).toBe("completed");
+      expect(readQueuedEntry(stateDir, id)).toMatchObject({
+        completionRetention: retention,
+        recoveryState: "completed_permanent",
+      });
+      expect(readQueuedEntry(stateDir, id)).not.toHaveProperty("preparedBatch");
+    } else {
+      expect(readStatus(id)).toBeUndefined();
+    }
   });
 
   it("claimless ack reads the current retention policy only once", async () => {
