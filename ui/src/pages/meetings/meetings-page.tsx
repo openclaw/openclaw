@@ -94,6 +94,7 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   let active = true;
   const [drafts, setDrafts] = createStore<Record<string, string>>({});
   const [list, setList] = createSignal<TranscriptsListResult | null>(null, { ownedWrite: true });
+  const [librarySelection, setLibrarySelection] = createSignal<string | null>(null);
   const [listDenial, setListDenial] = createSignal<unknown>(null, { ownedWrite: true });
   const [readerDenial, setReaderDenial] = createSignal<unknown>(null, { ownedWrite: true });
   let accessGeneration = 0;
@@ -431,6 +432,9 @@ export function MeetingsPage(props: { routeSearch?: string }) {
   }
 
   function navigate(patch: Record<string, string | null>) {
+    if ("selector" in patch) {
+      setLibrarySelection(patch.selector ?? null);
+    }
     // Clear/submit must also synchronize when the URL value was already equal.
     setDrafts((draft) => {
       for (const [key, value] of Object.entries(patch)) {
@@ -579,6 +583,9 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         setSummary(null);
         lastReaderRefresh = 0;
       }
+      if (connectionChanged || authorizationChanged || filtersChanged) {
+        setLibrarySelection(null);
+      }
       if (filtersChanged) {
         setList(null);
       }
@@ -659,6 +666,12 @@ export function MeetingsPage(props: { routeSearch?: string }) {
         listLoading={!listDenial() && listTask.loading()}
         listError={listDenial()}
         reader={{
+          get preview() {
+            const selector = selection().selector;
+            return selector && selector === librarySelection() && !readerDenial()
+              ? list()?.sessions.find((entry) => entry.selector === selector)
+              : undefined;
+          },
           get summary() {
             return summary();
           },

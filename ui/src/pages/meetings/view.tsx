@@ -321,6 +321,18 @@ function Reader(props: TranscriptsViewProps) {
   const transcriptPage = () => props.reader.pages.at(-1);
   const page = () => props.reader.summary ?? transcriptPage();
   const tabPage = () => (props.readerTab === "summary" ? props.reader.summary : transcriptPage());
+  const session = createMemo(
+    () => page()?.session ?? (props.reader.loading ? props.reader.preview : undefined),
+  );
+  const waiting = () => props.reader.loading && !tabPage();
+  const loading = () =>
+    waiting() ? (
+      <LoadingIndicator
+        label={t(
+          props.readerTab === "summary" ? "meetings.loadingSummary" : "meetings.loadingTranscript",
+        )}
+      />
+    ) : null;
   return (
     <article
       class="transcripts-reader"
@@ -356,40 +368,29 @@ function Reader(props: TranscriptsViewProps) {
           onFocusTarget={(element) => props.onFocusTarget?.("reader-error", element)}
         />
       )}
-      {props.reader.loading && !tabPage() ? (
-        <LoadingIndicator
-          label={t(
-            props.readerTab === "summary"
-              ? "meetings.loadingSummary"
-              : "meetings.loadingTranscript",
-          )}
-        />
-      ) : null}
-      <Show when={page()}>
-        {(currentPage) => (
+      <Show when={session()} fallback={loading()}>
+        {(current) => (
           <>
             <header class="transcripts-reader__header">
               <ReaderHeading
-                title={currentPage().session.title || currentPage().session.sessionId}
+                title={current().title || current().sessionId}
                 onFocusTarget={props.onFocusTarget}
               />
               <p class="transcripts-caption">
-                {currentPage().session.providerName || currentPage().session.providerId} ·{" "}
-                <time datetime={currentPage().session.startedAt}>
-                  {transcriptTime(currentPage().session.startedAt)}
-                </time>
+                {current().providerName || current().providerId} ·{" "}
+                <time datetime={current().startedAt}>{transcriptTime(current().startedAt)}</time>
                 {" · "}
                 {t("transcripts.savedCount", {
-                  count: String(currentPage().session.utteranceCount),
+                  count: String(current().utteranceCount),
                 })}
               </p>
-              {currentPage().session.active ? (
+              {current().active ? (
                 <div class="meetings-live-status" role="status">
                   <div class="meetings-live-status__heading">
                     <span class="meetings-live">{t("meetings.liveCapture")}</span>
                     <span class="meetings-live-status__elapsed" role="timer" aria-live="off">
                       {formatDurationCompact(
-                        Math.max(0, props.now - Date.parse(currentPage().session.startedAt)),
+                        Math.max(0, props.now - Date.parse(current().startedAt)),
                       )}
                     </span>
                   </div>
@@ -404,20 +405,18 @@ function Reader(props: TranscriptsViewProps) {
               ) : null}
               <details class="transcripts-source-details">
                 <summary>{t("transcripts.sourceDetails")}</summary>
+                <p class="transcripts-caption">{transcriptSourceLabel(current().source)}</p>
                 <p class="transcripts-caption">
-                  {transcriptSourceLabel(currentPage().session.source)}
-                </p>
-                <p class="transcripts-caption">
-                  {currentPage().session.agentId ?? t("transcripts.unattributed")}
+                  {current().agentId ?? t("transcripts.unattributed")}
                 </p>
                 <p class="transcripts-caption">
                   {t("transcripts.lastUtterance", {
-                    time: transcriptTime(currentPage().session.lastUtteranceAt),
+                    time: transcriptTime(current().lastUtteranceAt),
                   })}
                 </p>
                 <p class="transcripts-caption">
                   {t(
-                    currentPage().session.activeSubscription
+                    current().activeSubscription
                       ? "transcripts.armedHint"
                       : "transcripts.inactiveHint",
                   )}
@@ -428,7 +427,7 @@ function Reader(props: TranscriptsViewProps) {
                   {(format) => (
                     <button
                       class="btn"
-                      disabled={props.exporting}
+                      disabled={!page() || props.exporting}
                       onClick={() => props.onDownload(format())}
                     >
                       <Icon name="download" />
@@ -469,6 +468,10 @@ function Reader(props: TranscriptsViewProps) {
               role="tabpanel"
               aria-labelledby={`transcript-reader-tab-${props.readerTab}`}
             >
+              <Show when={waiting() && props.readerTab === "summary" && session()?.overview}>
+                {(overview) => <p class="transcripts-caption">{overview()}</p>}
+              </Show>
+              {loading()}
               {props.readerTab === "summary" ? (
                 <Show when={props.reader.summary}>
                   {(summaryPage) => (
@@ -558,7 +561,7 @@ function Reader(props: TranscriptsViewProps) {
                         {t(
                           params().get("find")
                             ? "transcripts.noMatches"
-                            : currentPage().session.active
+                            : current().active
                               ? "meetings.waitingForSpeech"
                               : "transcripts.noUtterances",
                         )}

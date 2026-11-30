@@ -106,6 +106,60 @@ async function expectDetailRequests(gateway: Gateway) {
 }
 
 suite.define(() => {
+  it("keeps only the selected library row visible while opening its notes", () =>
+    suite.withPage({ viewport: { width: 400, height: 840 } }, async ({ page }) => {
+      const earlier = { ...meeting, selector: "2026-08-11/design-review", title: "Earlier review" };
+      const gateway = await installMockGateway(page, {
+        heldMethods: ["transcripts.get"],
+        methodResponses: { "transcripts.list": { sessions: [earlier, meeting], nextCursor: null } },
+      });
+      await page.goto(suite.server.baseUrl + "meetings");
+      await page.getByRole("link", { name: /Design review/u }).click();
+      const reader = page.locator(".transcripts-reader");
+      const heading = reader.getByRole("heading", { name: meeting.title, exact: true });
+      const download = reader.getByRole("button", { name: "Download Markdown" });
+      await reader.getByText("Loading summary…", { exact: true }).waitFor();
+      await expectVisible(heading);
+      await expectVisible(reader.getByText(meeting.overview!, { exact: true }));
+      expect(await download.isDisabled()).toBe(true);
+      await gateway.resolveDeferred("transcripts.get", {
+        ...detail,
+        session: { ...meeting, title: "Final design review" },
+      });
+      await reader.getByRole("heading", { name: "Final design review" }).waitFor();
+      expect(await download.isEnabled()).toBe(true);
+
+      await reader.getByRole("link", { name: "Back to library" }).click();
+      await gateway.deferNext(
+        "transcripts.get",
+        { selector: earlier.selector },
+        { exactParams: true },
+      );
+      await gateway.deferNext("transcripts.get", {
+        selector: earlier.selector,
+        includeUtterances: true,
+      });
+      await page.getByRole("link", { name: /Earlier review/u }).click();
+      await reader.getByRole("heading", { name: earlier.title }).waitFor();
+      await expectAbsent(reader.getByText("Final design review", { exact: true }));
+      await gateway.waitForRequest("transcripts.get", {
+        match: { selector: earlier.selector, includeUtterances: true },
+      });
+      await gateway.rejectDeferred("transcripts.get", {
+        code: "INVALID_REQUEST",
+        message: "Meeting not found",
+      });
+      await reader.getByRole("alert").waitFor();
+      await expectAbsent(reader.getByRole("heading", { name: earlier.title }));
+      await expectAbsent(download);
+
+      await page.reload();
+      await reader.getByText("Loading summary…", { exact: true }).waitFor();
+      await page.locator(".meetings-row").first().waitFor({ state: "attached" });
+      await expectAbsent(reader.locator("h1"));
+      await expectAbsent(download);
+    }));
+
   it("keeps a fallback speaker ID compact beside the timestamp", () =>
     suite.withPage(
       { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },

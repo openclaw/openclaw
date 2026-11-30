@@ -1,10 +1,12 @@
 import type {
+  TranscriptSessionSummary,
   TranscriptsExportParams,
   TranscriptsGetResult,
   TranscriptsListResult,
 } from "@openclaw/gateway-protocol";
 
 type TranscriptReadState = {
+  preview?: TranscriptSessionSummary;
   summary: TranscriptsGetResult | null;
   pages: TranscriptsGetResult[];
   read: () => void;

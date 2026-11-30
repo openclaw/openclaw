@@ -50,9 +50,10 @@ Meeting notes are separate from agent chat history in **Sessions**.
 
 Meetings appear in a newest-first timeline grouped by their start date, with a
 saved summary preview for each meeting. Opening the library shows the timeline
-at full width; selecting a meeting opens its reader. The library and reader
-show loading indicators while fetching data, and stored notes render as Markdown
-even when a long meeting exceeds chat-message rendering limits.
+at full width. Select a meeting to see its title, source, and saved summary preview
+while the reader loads the full notes. A bookmark opened directly shows a loading
+indicator until the meeting arrives. Stored notes render as Markdown even when
+a long meeting exceeds chat-message rendering limits.
 
 Search titles, session/source IDs, saved summary notes, and transcript text;
 meeting URLs are not searched. Filter by
