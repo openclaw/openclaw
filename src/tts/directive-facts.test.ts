@@ -9,17 +9,16 @@ const speechCases = [
   "hello world",
   "time: to speak",
   "first line\nsecond line",
-].flatMap((speech) =>
-  [
-    { form: "wrapped", input: `[[tts:${speech}]]`, expected: speech },
-    { form: "padded", input: `[[ \tTtS :\n${speech} \t]]`, expected: speech },
-    {
-      form: "surrounded",
-      input: `Go [[tts:${speech}]] and return`,
-      expected: `Go ${speech} and return`,
-    },
-  ].map((entry) => ({ ...entry, speech })),
-);
+].flatMap((speech) => [
+  { form: "wrapped", input: `[[tts:${speech}]]`, expected: speech, speech },
+  { form: "padded", input: `[[ \tTtS :\n${speech} \t]]`, expected: speech, speech },
+  {
+    form: "surrounded",
+    input: `Go [[tts:${speech}]] and return`,
+    expected: `Go ${speech} and return`,
+    speech,
+  },
+]);
 
 it("loads and cleans streamed text without provider discovery", async () => {
   vi.resetModules();
