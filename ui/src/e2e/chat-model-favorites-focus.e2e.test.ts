@@ -241,7 +241,9 @@ suite.define(() => {
       async ({ page }) => {
         const gateway = await installMockGateway(page, {
           agentModel: "openai/gpt-4o",
-          sessionInfo: { model: "gpt-4o-mini", modelProvider: "openai" },
+          // Describe, list and history all read this row; a history-only override loses
+          // to a describe that lands after it.
+          sessions: [{ key: "agent:main:main", model: "gpt-4o-mini", modelProvider: "openai" }],
           models: [
             { provider: "openai", id: "gpt-4o", name: "GPT-4o" },
             { provider: "openai", id: "gpt-4o-mini", name: "GPT-4o mini" },
