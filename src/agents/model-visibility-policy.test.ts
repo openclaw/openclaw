@@ -271,7 +271,7 @@ describe("explicit model visibility policy", () => {
         { provider: "other", id: "Exact", wildcard: false, allowed: true },
         { provider: "other", id: "ExactExtra", wildcard: false, allowed: false },
       ];
-      const ordered = reversed ? [...candidates].reverse() : candidates;
+      const ordered = reversed ? candidates.toReversed() : candidates;
       const catalog = ordered.map(({ provider, id }) => ({ provider, id, name: id }));
       const policy = createModelVisibilityPolicy({
         cfg: {
