@@ -2404,7 +2404,7 @@ final class TalkModeManager {
             if let owner = session.voiceSessionOwner {
                 _ = self.adoptRealtimeVoiceSession(owner)
             }
-            self.stopRealtimeSession(preserveRuns: voiceChange != nil)
+            self.stopRealtimeSession()
             let issue = Self.runtimeIssue(from: error)
             GatewayDiagnostics
                 .log("talk realtime: unavailable; falling back to speech pipeline error=\(error.localizedDescription)")
@@ -2797,7 +2797,7 @@ final class TalkModeManager {
         self.activeRealtimeVoiceSession = nil
         self.prefetchedRealtimeSession = nil
         self.realtimeVoiceSessionGeneration &+= 1
-        direct?.stop(preserveRuns: true)
+        direct?.stop()
         self.isListening = false
         self.isSpeaking = false
         self.isUserSpeechDetected = false
@@ -2920,7 +2920,7 @@ final class TalkModeManager {
         return session
     }
 
-    private func stopRealtimeSession(preserveRuns: Bool = false) {
+    private func stopRealtimeSession() {
         let realtimeSession = self.realtimeSession
         if self.activeRealtimeVoiceSession == nil {
             // A stopped create may have returned its ID before the manager adopted it.
@@ -2930,7 +2930,7 @@ final class TalkModeManager {
             self.realtimeRelaySession != nil ||
             self.realtimeRelayStartGeneration != nil
         self.realtimeSession = nil
-        realtimeSession?.stop(preserveRuns: preserveRuns)
+        realtimeSession?.stop()
         // Relay callbacks do not carry the session object. Advance their owner
         // token before stop so buffered status/audio cannot reclaim PTT state.
         self.realtimeRelayGeneration &+= 1
@@ -4748,11 +4748,20 @@ extension TalkModeManager {
         self.handleRealtimeRelayTermination(termination)
     }
 
-    func _test_prepareEnabledRealtimeSessionForClose() {
+    func _test_prepareEnabledRealtimeSessionForClose(
+        direct: TalkRealtimeWebRTCSession? = nil,
+        relay: RealtimeTalkRelaySession? = nil)
+    {
         self.isEnabled = true
         self.gatewayConnected = true
         self.captureMode = .idle
         self.realtimeSessionReadyAt = nil
+        if let direct {
+            self.realtimeSession = direct
+        }
+        if let relay {
+            self.realtimeRelaySession = relay
+        }
     }
 
     func _test_rapidRealtimeRestartCount() -> Int {
