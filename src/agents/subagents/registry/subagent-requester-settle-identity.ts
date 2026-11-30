@@ -7,7 +7,7 @@ import {
   subagentWorkerOutcomeStatus,
 } from "./subagent-lifecycle-events.js";
 import type { RequesterSettleWakeState, SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
   isSameSubagentRun,
@@ -65,7 +65,7 @@ export function isRequesterSettleWakeForRun(params: {
   if (!wake) {
     return false;
   }
-  const pauseNotice = isSubagentPausedByYield(entry) && wake.pauseNotice;
+  const pauseNotice = isSubagentPaused(entry) && wake.pauseNotice;
   // Dispatch selects the surviving members of its frozen generation. Retired
   // rows no longer contribute to the admitted wake's identity.
   const batchRunIds = pauseNotice
@@ -188,7 +188,7 @@ export function isRequesterCompletionCohortCurrent(
   ) => SubagentRunRecord | null,
 ): boolean {
   const taskRunId = entry.taskRunId ?? entry.runId;
-  const paused = isSubagentPausedByYield(entry);
+  const paused = isSubagentPaused(entry);
   const owner = latestForSession(
     entry.childSessionKey,
     (candidate) =>
@@ -288,9 +288,7 @@ export function resolveCurrentRequesterSettleWakeBatch(params: {
         (observed.requesterSettleWake?.yieldedFinalDeliverable === true) ||
       !wake ||
       wake.rearmGeneration !== params.rearmGeneration ||
-      (params.pause
-        ? !isSubagentPausedByYield(entry) || !wake.pauseNotice
-        : isSubagentPausedByYield(entry))
+      (params.pause ? !isSubagentPaused(entry) || !wake.pauseNotice : isSubagentPaused(entry))
     ) {
       return undefined;
     }

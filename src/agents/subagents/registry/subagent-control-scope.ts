@@ -53,7 +53,7 @@ import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import { getSubagentControlRunsSnapshotForRead } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isRequesterSettleWakeForRun } from "./subagent-requester-settle-identity.js";
-import { isSubagentPausedByYield, hasRequesterTurn } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused, hasRequesterTurn } from "./subagent-requester-turn-custody.js";
 import {
   isSameSubagentRun,
   isSameSubagentRunOwner,
@@ -99,7 +99,7 @@ export async function prepareSessionSubagentKillSelection(params: {
     if (
       entry.execution.status !== "terminal" ||
       entry.execution.suppressSessionEffects !== true ||
-      isSubagentPausedByYield(entry) ||
+      isSubagentPaused(entry) ||
       !ownsRoot(entry)
     ) {
       continue;
@@ -113,7 +113,7 @@ export async function prepareSessionSubagentKillSelection(params: {
         !ownsRoot(current) ||
         current.execution.status !== "terminal" ||
         current.execution.suppressSessionEffects !== true ||
-        isSubagentPausedByYield(current)
+        isSubagentPaused(current)
       ) {
         throw new Error("Subagent completion changed during session cleanup; retry.");
       }
@@ -453,7 +453,7 @@ export async function buildControlledSubagentRunsReadContext(
     return {
       runIds: visible.map((entry) => entry.runId),
       sessionKeys: visible
-        .filter((entry) => isSubagentPausedByYield(entry))
+        .filter((entry) => isSubagentPaused(entry))
         .map((entry) => entry.childSessionKey),
     };
   };

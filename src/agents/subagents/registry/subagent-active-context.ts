@@ -16,7 +16,7 @@ import { withSubagentSessionListRead } from "./subagent-registry-read-index.js";
 import type { SubagentRunReadRecord } from "./subagent-registry-read.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isRequesterSettleWakeForRun } from "./subagent-requester-settle-identity.js";
-import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
 
 // Prompt data is sanitized then JSON-quoted so active subagent state cannot add
 // executable prompt instructions through labels or task text.
@@ -108,7 +108,7 @@ export async function buildActiveSubagentRuntimeContext(params: {
     [controllerSessionKey],
     ({ latestRunsByChildSessionKey: latest }) => {
       const yielded = [...latest.values()].filter(
-        (entry) => isVisible(entry) && isSubagentPausedByYield(entry),
+        (entry) => isVisible(entry) && isSubagentPaused(entry),
       );
       return {
         latest,

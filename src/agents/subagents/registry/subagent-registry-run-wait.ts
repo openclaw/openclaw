@@ -28,8 +28,9 @@ import {
   assertSubagentRegistryWriteSourceCurrent,
   mutateSubagentRuns,
 } from "./subagent-registry-persistence.js";
+import { readPendingChildRateLimitResume } from "./subagent-registry-rate-limit-pause.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
   getSubagentRunRuntimeKey,
@@ -210,6 +211,7 @@ export abstract class SubagentWaitManager {
           this.options.resumedRuns.delete(getSubagentRunRuntimeKey(paused));
           this.options.resumeSubagentRun(runId);
         },
+        readRateLimitResume: readPendingChildRateLimitResume,
       });
       if (!observedCompletion) {
         return;
@@ -389,7 +391,7 @@ export abstract class SubagentWaitManager {
       if (
         typeof current.execution.endedAt === "number" &&
         !current.cleanupCompletedAt &&
-        !isSubagentPausedByYield(current)
+        !isSubagentPaused(current)
       ) {
         const resume = await mutateSubagentRuns(
           [runId],
@@ -401,7 +403,7 @@ export abstract class SubagentWaitManager {
             if (
               typeof latest.execution.endedAt !== "number" ||
               latest.cleanupCompletedAt ||
-              isSubagentPausedByYield(latest)
+              isSubagentPaused(latest)
             ) {
               return { value: false };
             }

@@ -39,7 +39,7 @@ import type {
 } from "../registry/subagent-registry.types.js";
 import {
   hasRequesterTurnYielded,
-  isSubagentPausedByYield,
+  isSubagentPaused,
 } from "../registry/subagent-requester-turn-custody.js";
 import { isClaimedByLiveRequesterTurn } from "../registry/subagent-requester-turn-liveness.js";
 import { getSubagentTerminalReplySummary } from "../registry/subagent-run-payload-facts.js";
@@ -531,7 +531,7 @@ function planTerminalTermination(
     isAgentEventLifecycleGenerationCurrent(existingKillIntent.lifecycleGeneration);
   if (
     typeof entry.execution.endedAt === "number" &&
-    !isSubagentPausedByYield(entry) &&
+    !isSubagentPaused(entry) &&
     !wasKilledLifecycle
   ) {
     // An abort lifecycle event can mark the run killed before this shared
@@ -539,7 +539,7 @@ function planTerminalTermination(
     // it receives the same reconciliation tombstone as a direct kill.
     return undefined;
   }
-  const wasYielded = isSubagentPausedByYield(entry);
+  const wasYielded = isSubagentPaused(entry);
   const wasQueuedCollector = entry.collect && entry.execution.status === "queued";
   const collectorLaunchInFlight =
     wasQueuedCollector &&
@@ -667,7 +667,7 @@ function planCompletionRetry(
     // Retain live result evidence until the terminal row is durably published.
     return { kind: "completion", entry };
   }
-  if (!entry || typeof entry.cleanupCompletedAt === "number" || isSubagentPausedByYield(entry)) {
+  if (!entry || typeof entry.cleanupCompletedAt === "number" || isSubagentPaused(entry)) {
     return { kind: "none" };
   }
   // A collector has no announce tail to retry terminal resource cleanup.

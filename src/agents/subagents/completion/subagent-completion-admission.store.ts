@@ -41,7 +41,7 @@ import {
   captureRequesterSettleWakeProgress,
   sameRequesterSettleRunIdentity,
 } from "../registry/subagent-requester-settle-identity.js";
-import { isSubagentPausedByYield } from "../registry/subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "../registry/subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
   isSameSubagentRunOwner,
@@ -133,7 +133,7 @@ async function appendChildStatusToRequester(
     (child) =>
       child.expectsCompletionMessage !== false &&
       child.execution.status === "terminal" &&
-      !isSubagentPausedByYield(child) &&
+      !isSubagentPaused(child) &&
       !hasConsumedRequesterInput(child) &&
       child.delivery?.status !== "delivered",
   );
@@ -638,8 +638,8 @@ function currentRequesterEntries(
     // A pause notice belongs to this child, even when a resumed sibling rekeys the cohort.
     const settlesPauseNotice =
       operation === "settle" &&
-      isSubagentPausedByYield(current) &&
-      isSubagentPausedByYield(expected) &&
+      isSubagentPaused(current) &&
+      isSubagentPaused(expected) &&
       current.requesterSettleWake?.pauseNotice;
     if (
       !current ||

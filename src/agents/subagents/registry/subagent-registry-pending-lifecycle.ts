@@ -7,7 +7,7 @@ import {
 } from "./subagent-lifecycle-events.js";
 import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
 
 const PENDING_LIFECYCLE_TERMINAL_TTL_MS = 5 * 60_000;
 
@@ -49,7 +49,7 @@ export function createPendingLifecycleScheduler(params: {
     expected: SubagentRunRecord,
   ) =>
     entry.execution.startedAt === expected.execution.startedAt &&
-    !isSubagentPausedByYield(entry) &&
+    !isSubagentPaused(entry) &&
     entry.execution.outcome?.status !== "ok" &&
     (kind !== "error" || entry.endedReason !== SUBAGENT_ENDED_REASON_COMPLETE);
 
@@ -75,7 +75,7 @@ export function createPendingLifecycleScheduler(params: {
         const current = getCurrentSubagentRunOwner(params.runs, pending.expectedEntry);
         return (
           current !== undefined &&
-          !isSubagentPausedByYield(current) &&
+          !isSubagentPaused(current) &&
           (publication
             ? current.endedReason === publication.endedReason &&
               isDeepStrictEqual(current.execution, publication.execution)

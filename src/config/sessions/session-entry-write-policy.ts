@@ -34,6 +34,7 @@ export function applySessionEntryWritePolicy(
     delete normalizedEntry.pendingShellCalls;
     delete normalizedEntry.lifecycleRestartScope;
     delete normalizedEntry.mainRestartRecovery;
+    delete normalizedEntry.rateLimitResume;
   } else {
     // Public projections omit the shutdown marker and the run's restart resume scope;
     // same-incarnation bookkeeping retains them.
@@ -44,6 +45,25 @@ export function applySessionEntryWritePolicy(
           ? { resumeAfterRestart: canonicalPreviousEntry.resumeAfterRestart }
           : {}),
       };
+    }
+    // The rate-limit resume record follows the same rule: public projections omit it.
+    if (
+      !Object.hasOwn(normalizedEntry, "rateLimitResume") &&
+      canonicalPreviousEntry.rateLimitResume
+    ) {
+      normalizedEntry = {
+        ...normalizedEntry,
+        rateLimitResume: canonicalPreviousEntry.rateLimitResume,
+      };
+    }
+    // A model or account change means the blocked selection no longer applies: cancel the resume.
+    if (
+      normalizedEntry.rateLimitResume &&
+      (canonicalPreviousEntry.providerOverride !== normalizedEntry.providerOverride ||
+        canonicalPreviousEntry.modelOverride !== normalizedEntry.modelOverride ||
+        canonicalPreviousEntry.authProfileOverride !== normalizedEntry.authProfileOverride)
+    ) {
+      delete normalizedEntry.rateLimitResume;
     }
     if (!options.shellCallMutation) {
       // Whole-row bookkeeping can carry an older list. Only the fenced shell writer

@@ -474,6 +474,7 @@ export async function startGatewayPostAttachRuntime(params: {
             | PluginHookGatewayCronService
             | undefined,
         isClosing: params.isClosing,
+        scheduler: params.scheduler,
         unlockStartupMethods: () => {
           params.onChannelsStarted?.();
           return params.unlockStartupMethods();

@@ -1,19 +1,26 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
-import type { AuthProfileCredential } from "./auth-profiles/types.js";
+import type { AuthProfileCredential, ProfileUsageStats } from "./auth-profiles/types.js";
 import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   order: [] as string[],
+  orderByProvider: {} as Record<string, { profileIds: string[]; hasExplicitOrder: boolean }>,
   profiles: {} as Record<string, AuthProfileCredential>,
+  usageStats: {} as Record<string, ProfileUsageStats>,
 }));
 // mock-isolation: profile selection uses fixture credentials without opening runtime auth stores.
 vi.mock("./auth-profiles/store-runtime.js", () => ({
-  loadAuthProfileStoreForRuntimeAsync: async () => ({ version: 1, profiles: mocks.profiles }),
+  loadAuthProfileStoreForRuntimeAsync: async () => ({
+    version: 1,
+    profiles: mocks.profiles,
+    usageStats: mocks.usageStats,
+  }),
 }));
 // mock-isolation: fixture ordering avoids consulting runtime auth profile state.
 vi.mock("./auth-profiles/order.js", () => ({
-  resolveAuthProfileOrderWithMetadata: () => ({ profileIds: mocks.order, hasExplicitOrder: false }),
+  resolveAuthProfileOrderWithMetadata: (params: { provider: string }) =>
+    mocks.orderByProvider[params.provider] ?? { profileIds: mocks.order, hasExplicitOrder: false },
 }));
 import { resolveCliExecutionAuthProfileId } from "./cli-execution-auth.js";
 
@@ -55,7 +62,9 @@ function resolve(
 }
 beforeEach(() => {
   mocks.order = [];
+  mocks.orderByProvider = {};
   mocks.profiles = {};
+  mocks.usageStats = {};
   cliBackendsTesting.setDepsForTest({
     resolveRuntimeCliBackends: () => [
       claude,
@@ -150,4 +159,68 @@ it("rejects a missing explicit profile instead of changing identities", async ()
   await expect(resolve(G, G, G + ":missing")).rejects.toThrow(
     'No credentials found for profile "' + G + ':missing"',
   );
+});
+
+function rotationFixture() {
+  mocks.profiles = {
+    acct1: credential("anthropic", "token"),
+    acct2: credential("anthropic", "token"),
+  };
+  mocks.order = ["acct1", "acct2"];
+}
+const rateLimited: ProfileUsageStats = {
+  cooldownUntil: Date.now() + 3_600_000,
+  cooldownReason: "rate_limit",
+};
+function resolveBound(source: "auto" | "user") {
+  return resolve(C, "anthropic", "acct1", {
+    selected: { authProfileId: "acct1", authProfileIdSource: source },
+    sessionBinding: { authProfileId: "acct1" } as never,
+  });
+}
+
+it("rotates an auto-selected bound account in rate_limit cooldown to the next eligible profile", async () => {
+  rotationFixture();
+  mocks.usageStats = { acct1: rateLimited };
+  // The real order resolver sorts cooled-down profiles last.
+  mocks.order = ["acct2", "acct1"];
+  await expect(resolveBound("auto")).resolves.toBe("acct2");
+});
+
+it("keeps the bound account while it is healthy or after its cooldown expired", async () => {
+  rotationFixture();
+  await expect(resolveBound("auto")).resolves.toBe("acct1");
+  mocks.usageStats = {
+    acct1: { cooldownUntil: Date.now() - 1_000, cooldownReason: "rate_limit" as const },
+  };
+  await expect(resolveBound("auto")).resolves.toBe("acct1");
+});
+
+it("does not rotate an explicit user pin in cooldown", async () => {
+  rotationFixture();
+  mocks.usageStats = { acct1: rateLimited };
+  await expect(resolveBound("user")).resolves.toBe("acct1");
+});
+
+it("keeps the bound account when every ordered profile is in cooldown", async () => {
+  rotationFixture();
+  mocks.usageStats = { acct1: rateLimited, acct2: rateLimited };
+  await expect(resolveBound("auto")).resolves.toBe("acct1");
+});
+
+it("does not treat a profile behind an explicit empty claude-cli order as a replacement", async () => {
+  rotationFixture();
+  mocks.usageStats = { acct1: rateLimited };
+  mocks.order = ["acct2", "acct1"];
+  // auth.order["claude-cli"] = [] stops the provider walk before the canonical provider.
+  mocks.orderByProvider[C] = { profileIds: [], hasExplicitOrder: true };
+  await expect(resolveBound("auto")).resolves.toBe("acct1");
+});
+
+it("rotates through the same canonical-provider walk the selection loop uses", async () => {
+  rotationFixture();
+  mocks.usageStats = { acct1: rateLimited };
+  mocks.orderByProvider[C] = { profileIds: [], hasExplicitOrder: false };
+  mocks.orderByProvider.anthropic = { profileIds: ["acct2", "acct1"], hasExplicitOrder: false };
+  await expect(resolveBound("auto")).resolves.toBe("acct2");
 });

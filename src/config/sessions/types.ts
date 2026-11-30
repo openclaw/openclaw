@@ -779,6 +779,8 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   >;
   /** Upgrade-only cycle; remove once stable includes the restart redesign (#185730). */
   mainRestartRecovery?: { cycleId: string };
+  /** One automatic resume once a rate limit lifts (private; see src/sessions/rate-limit-resume.ts). */
+  rateLimitResume?: import("../../sessions/rate-limit-resume.js").RateLimitResumeRecord;
 };
 
 export interface InternalSessionEntry extends InternalSessionEntryCore {}

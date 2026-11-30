@@ -15,7 +15,7 @@ import type {
 } from "./subagent-registry.types.js";
 import {
   hasPendingRequesterTurnResult,
-  isSubagentPausedByYield,
+  isSubagentPaused,
 } from "./subagent-requester-turn-custody.js";
 
 export function resetRequesterSettleWakeRetry(
@@ -34,7 +34,7 @@ export function resetRequesterSettleWakeRetry(
 /** A pause uses the existing retry owner, but never consumes the completion cohort. */
 export function consumeSubagentPauseNotice(entry: SubagentRunRecord): boolean {
   const wake = entry.requesterSettleWake;
-  if (!isSubagentPausedByYield(entry) || !wake?.pauseNotice) {
+  if (!isSubagentPaused(entry) || !wake?.pauseNotice) {
     return false;
   }
   const { pauseNotice: _notice, ...completionWake } = wake;
@@ -273,7 +273,7 @@ export function isDeliveryTerminalForRequesterSettle(
 ): boolean {
   return (
     entry.delivery?.status === "delivered" ||
-    (entry.delivery?.status === "not_required" && !isSubagentPausedByYield(entry)) ||
+    (entry.delivery?.status === "not_required" && !isSubagentPaused(entry)) ||
     entry.delivery?.status === "discarded" ||
     entry.delivery?.disposition === "delivered" ||
     // A yielded requester's batch owns an ended child's delivery; the earlier per-child
@@ -399,5 +399,5 @@ export function isSubagentRetirementSettled(entry: SubagentRunRecord): boolean {
 
 export function completeRequesterSettleWakeState(entry: SubagentRunRecord): boolean {
   entry.requesterSettleWake = undefined;
-  return !isSubagentPausedByYield(entry) && isSubagentRetirementSettled(entry);
+  return !isSubagentPaused(entry) && isSubagentRetirementSettled(entry);
 }

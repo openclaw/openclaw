@@ -15,3 +15,16 @@ export function buildGatewayRestartResumeText(
   const shell = unresolvedShell ? " A shell command has no saved terminal result." : "";
   return `${GATEWAY_RESTART_RESUME_TEXT} Use saved results${source} (nested calls, IDs, errors).${shell} Report unknown effects without retrying them. Keep working on the request.`;
 }
+
+/** Same saved-results contract as a restart resume, without claiming the Gateway restarted. */
+export function buildRateLimitResumeText(sourceRunId?: string): string {
+  const source =
+    sourceRunId && /^[A-Za-z0-9_.:-]{1,128}$/.test(sourceRunId)
+      ? ` for interrupted run ${sourceRunId}`
+      : "";
+  return (
+    "The provider rate limit that interrupted your work has reset. Resume without replaying the request. " +
+    `Use saved results${source} (nested calls, IDs, errors). Report unknown effects without retrying them. ` +
+    "Keep working on the request."
+  );
+}

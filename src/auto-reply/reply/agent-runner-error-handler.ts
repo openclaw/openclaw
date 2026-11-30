@@ -34,6 +34,7 @@ import {
   resolveReplyFailureSummary,
 } from "./agent-runner-failure-reply.js";
 import type { AgentFallbackCycleState } from "./agent-runner-fallback-cycle.types.js";
+import { scheduleRateLimitResumeForFailure } from "./agent-runner-rate-limit-resume.js";
 import type { AgentTurnTimingTracker } from "./agent-runner-turn-timing.js";
 import {
   resolveReplyOperationAbortReason,
@@ -87,6 +88,8 @@ export async function handleAgentExecutionError(params: {
     params.state.pendingLifecycleTerminal = undefined;
     return terminal;
   };
+  // Set once a rate-limit resume record was actually written for this failure.
+  let rateLimitResumeNotice: string | undefined;
   const settleFailure = async ({
     isGenericRunnerFailure = false,
     summaryAsTitle,
@@ -96,6 +99,9 @@ export async function handleAgentExecutionError(params: {
     isGenericRunnerFailure?: boolean;
     summaryAsTitle?: true;
   }): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
+    if (rateLimitResumeNotice) {
+      payload.text = `${payload.text}\n\n${rateLimitResumeNotice}`;
+    }
     // History can persist this terminal before the rendered reply is delivered.
     takePendingLifecycleTerminal().emit(
       "error",
@@ -263,6 +269,19 @@ export async function handleAgentExecutionError(params: {
     attempts: isFailoverError(err) ? err.attempts : undefined,
     config: params.runtimeConfig,
   });
+  if (failureSummary?.kind === "rate_limit") {
+    // Capture requester authority now, before the failed operation is settled below.
+    rateLimitResumeNotice = await scheduleRateLimitResumeForFailure({
+      error: err,
+      runId: params.runId,
+      sessionKey: turn.sessionKey,
+      storePath: turn.storePath,
+      agentId: turn.followupRun.run.agentId,
+      scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
+      replyOperation: turn.replyOperation,
+      config: params.runtimeConfig,
+    });
+  }
   const failoverReason = failoverFacts.reason;
   const isBilling = failureSummary?.kind === "billing";
   const isContextOverflow =

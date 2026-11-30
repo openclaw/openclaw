@@ -9,7 +9,7 @@ import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import { getSubagentRunsForChildSession } from "./subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
 import { latestSubagentRun } from "./subagent-run-generation.js";
 
 type ProgressItem = Parameters<ProgressContinuationDraft["push"]>[0];
@@ -82,7 +82,7 @@ function projectActivity(event: AgentEventPayload, itemId: string): ProgressItem
 }
 
 function projectChild(entry: SubagentRunRecord): ProgressItem {
-  const paused = isSubagentPausedByYield(entry);
+  const paused = isSubagentPaused(entry);
   const ended = entry.execution.status === "terminal" && !paused;
   const outcome = ended
     ? subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome)

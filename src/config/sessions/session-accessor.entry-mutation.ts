@@ -545,6 +545,10 @@ export async function markSessionAbortTarget(params: {
           abortedLastRun: true,
           updatedAt: params.now?.() ?? Date.now(),
         };
+        // Stop ends the work: a pending automatic rate-limit resume must not bring it back.
+        if (currentEntry.rateLimitResume) {
+          entry.rateLimitResume = undefined;
+        }
         const cutoff = params.resolveAbortCutoff?.({ entry: { ...currentEntry }, sessionKey });
         entry.abortCutoffMessageSid = cutoff?.messageSid;
         entry.abortCutoffTimestamp = cutoff?.timestamp;

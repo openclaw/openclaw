@@ -93,6 +93,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "pendingShellCalls",
   "operatorSources",
   "mainRestartRecovery",
+  "rateLimitResume",
   "pluginOwnerId",
   "systemSent",
   "abortedLastRun",

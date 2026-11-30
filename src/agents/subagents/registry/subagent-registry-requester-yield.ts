@@ -35,7 +35,7 @@ import {
 import {
   hasPendingRequesterTurnResult,
   hasRequesterTurnYielded,
-  isSubagentPausedByYield,
+  isSubagentPaused,
   hasRequesterTurn,
 } from "./subagent-requester-turn-custody.js";
 import {
@@ -258,7 +258,7 @@ export function listUnsettledRequesterChildrenInRuns(params: {
         continue;
       }
       state = "running";
-    } else if (isSubagentPausedByYield(entry)) {
+    } else if (isSubagentPaused(entry)) {
       // markSubagentRunPausedAfterYield records a pause as an ended execution
       // without an outcome; the child resumes only through a continuation.
       state = "paused";
@@ -639,7 +639,7 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     afterRelease: (members) => {
       const entries = children(members);
       for (const entry of entries) {
-        if (isSubagentPausedByYield(entry) && entry.requesterSettleWake?.pauseNotice) {
+        if (isSubagentPaused(entry) && entry.requesterSettleWake?.pauseNotice) {
           params.schedule(entry.runId, entry, "settle");
           continue;
         }

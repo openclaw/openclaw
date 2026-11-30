@@ -9,6 +9,7 @@ import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-w
 import type { AgentRunTerminalOutcome } from "../../agent-run-terminal-outcome.js";
 import { subagentTerminalTransition } from "../completion/subagent-terminal-transition.js";
 import { classifySubagentTerminalOutcome } from "../subagent-terminal-outcome.js";
+import { resetRequesterSettleWakeRetry } from "./subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_ERROR,
@@ -25,7 +26,7 @@ import {
 } from "./subagent-registry-persistence.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
-import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "./subagent-requester-turn-custody.js";
 import { getSubagentRunRuntimeKey, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 /** Admit terminal evidence before transport-specific grace or deadline reconciliation. */
@@ -40,9 +41,20 @@ export async function prepareSubagentTerminalObservation(params: {
   clearPending: () => void;
   adoptPaused: (entry: SubagentRunRecord) => Promise<boolean>;
   resumePaused: (entry: SubagentRunRecord) => void;
+  /** Pending automatic rate-limit resume for the child session, when one is recorded. */
+  readRateLimitResume?: (
+    entry: SubagentRunRecord,
+  ) => Promise<{ dueAtMs: number; notice: string } | undefined>;
 }): Promise<(SubagentCompletionRequest & { expectedEntry: SubagentRunRecord }) | undefined> {
   const { entry, terminal, runs, context, assertCurrent } = params;
-  if (params.yielded && !entry.collect) {
+  const rateLimitPause =
+    !params.yielded &&
+    !entry.collect &&
+    params.readRateLimitResume &&
+    classifySubagentTerminalOutcome(terminal) === "failure"
+      ? await params.readRateLimitResume(entry)
+      : undefined;
+  if ((params.yielded || rateLimitPause) && !entry.collect) {
     await mutateSubagentRuns(
       [entry.runId],
       (rows) => {
@@ -54,29 +66,45 @@ export async function prepareSubagentTerminalObservation(params: {
           return { value: undefined };
         }
         const draft = structuredClone(current);
+        let changed = markSubagentRunPausedAfterYield({
+          entry: draft,
+          startedAt: terminal.startedAt ?? current.execution.startedAt,
+          endedAt: terminal.endedAt,
+          ...(rateLimitPause ? { reason: "rate_limit_resume" as const } : {}),
+        });
+        if (rateLimitPause && isSubagentPaused(draft)) {
+          // Same parked shape as a message wait: the sweep settles it if the requester ends.
+          draft.waitForMessage = true;
+          if (draft.expectsCompletionMessage === true) {
+            draft.requesterSettleWake = {
+              ...resetRequesterSettleWakeRetry(draft.requesterSettleWake),
+              batchRunIds: draft.requesterSettleWake?.batchRunIds ?? [draft.runId],
+              pauseNotice: { acknowledgment: rateLimitPause.notice },
+            };
+          }
+          changed = true;
+        }
         return {
           value: undefined,
-          ...(markSubagentRunPausedAfterYield({
-            entry: draft,
-            startedAt: terminal.startedAt ?? current.execution.startedAt,
-            endedAt: terminal.endedAt,
-          })
-            ? { postimages: new Map([[entry.runId, draft]]) }
-            : {}),
+          ...(changed ? { postimages: new Map([[entry.runId, draft]]) } : {}),
         };
       },
       { runs, context, assertCurrent },
     );
     assertCurrent();
     const paused = runs.get(entry.runId);
-    if (isSubagentPausedByYield(paused)) {
+    if (isSubagentPaused(paused)) {
       params.clearPending();
       if (!(await params.adoptPaused(paused)) && paused.requesterSettleWake?.pauseNotice) {
         assertCurrent();
         params.resumePaused(paused);
       }
+      return undefined;
     }
-    return undefined;
+    // A deferral that could not park (killed, settled elsewhere) is still a failure.
+    if (!rateLimitPause) {
+      return undefined;
+    }
   }
   assertCurrent();
   if (params.yielded) {
@@ -176,7 +204,7 @@ export function createSubagentRegistryCompletionRuntime(config: {
             "Subagent cleanup address changed before retry",
           );
         }
-        if (typeof current.cleanupCompletedAt === "number" || isSubagentPausedByYield(current)) {
+        if (typeof current.cleanupCompletedAt === "number" || isSubagentPaused(current)) {
           return { value: false };
         }
         return {

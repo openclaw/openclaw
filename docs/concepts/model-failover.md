@@ -446,6 +446,17 @@ Switching models mid-session discards the provider prompt cache, so bouncing bet
 
 This preference is per session and in memory. Restarting, a fallback failure, changing the selected model, or removing the fallback from the allowed chain clears it. It never applies to strict selections with no fallbacks, turns whose model a `before_model_resolve` hook rerouted, or other sessions, and it adds no auth-profile cooldown. Compaction and other internal model calls keep turn-local fallback. Sticky turns are still fallback turns: `/status` shows the active fallback, and completion reports on them follow the fallback delegation rule above.
 
+### Automatic resume when the rate limit resets
+
+When a turn fails on a rate limit and no eligible auth profile is left (every profile in the order is cooling down, or the session's pinned profile is), OpenClaw can resume the interrupted turn once the limit lifts. The reply then ends with "Resuming automatically at <time>.", using the same locale and time zone as the reset copy above.
+
+- **Record.** The session keeps one private record with the due time (the soonest cooldown expiry; for a pinned profile, that profile's own expiry), the interrupted turn's run id, and the requester's recorded operator source. A later failure of the same turn lowers the due time to the minimum and never adds a second record.
+- **Bounds.** No record is written when the reset is unknown, already past, or more than 35 days away. Only a Gateway process that can fire the resume writes one, so the notice is never shown otherwise. Subagent, cron, ACP and archived sessions are excluded.
+- **Loop guard.** A resume is attempted at most once per turn. After it fires, a tombstone stays on the session so a second rate limit in the resumed run does not reschedule it. The tombstone and any pending record are removed by a new user message (chat or channel), a model or account change, or a session reset or archive.
+- **Firing.** The Gateway arms one wake (`cli-resume:<sessionKey>`, earliest wins) and re-arms every pending record at startup, so a record that fell due while the Gateway was down fires promptly. The turn is re-admitted through restart-resume admission with the original requester's authority restored; normal auto-selection then picks the recovered profile. If that authority cannot be restored safely (it was never recorded, or the requester lost access), the turn does not run: the session gets a notice that the limit has reset and asks the user to retry. The turn never runs under a different principal.
+
+Resuming does not replay the request; the model gets the saved results of the interrupted run, as after a Gateway restart.
+
 ## Auth failure skip cache
 
 By default, every new turn keeps the existing fallback retry behavior. OpenClaw retries each configured fallback candidate again. This includes non-primary candidates that recently failed with `auth` or `auth_permanent`.

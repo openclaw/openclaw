@@ -131,6 +131,15 @@ export function restartResumeSkipReason(
   return entry?.incognito ? "incognito" : undefined;
 }
 
+/**
+ * Skip reason for the rate-limit resume only: a registered subagent child is eligible because
+ * the registry parks its run until the record fires. Restart resume keeps skipping children.
+ */
+export function rateLimitResumeSkipReason(sessionKey: string, entry?: SessionEntry) {
+  const reason = restartResumeSkipReason(sessionKey, entry);
+  return reason === "subagent" ? undefined : reason;
+}
+
 function isFiniteTimestamp(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
 }

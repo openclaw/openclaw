@@ -499,7 +499,17 @@ Native login makes the Claude CLI route available; it does not supply an Anthrop
 
 New sessions select saved subscription credentials through the configured account
 order and forward them to the CLI through a protected file descriptor. Existing
-sessions keep their account until you select another or remove its saved profile.
+sessions keep their account until you select another or remove its saved profile. An
+automatically chosen account is the exception: while it is in cooldown (for example after a
+session limit) and another account in the order is eligible, the next turn uses that account and
+starts a fresh native Claude session without replaying saved history across accounts. When
+the cooldown ends, the session keeps the new account. Explicit selections (`/model ...@profile`
+and personal-account links) never rotate.
+
+When every account is cooling down (or the pinned account is) and the reset time is known,
+the Gateway resumes the interrupted turn automatically at the earliest reset and says
+"Resuming automatically at <time>." in the rate-limit reply. See
+[Automatic resume when the rate limit resets](/concepts/model-failover#automatic-resume-when-the-rate-limit-resets).
 Saved accounts are checked again before starting a CLI process and sending its first input.
 If the account was removed during preparation, the reply and saved history explain that the turn was not submitted. Select a connected account or sign in again under **Models**, then retry. Group replies omit account identifiers; personal account storage identifiers are never included in this notice.
 Explicit account selections and empty account orders remain authoritative. API keys saved
@@ -979,6 +989,9 @@ Claude CLI backends scale this cap with the resolved Claude context window inste
 - OpenClaw does not inject tool calls into the CLI backend protocol. Backends only see Gateway tools when they opt into `bundleMcp: true`.
 - Streaming is backend-specific: some backends stream JSONL, others buffer until exit.
 - Structured outputs depend on the CLI's own JSON format.
+- Automatic resume at a rate-limit reset covers the requester's own session only. A subagent session
+  that fails this way keeps its failed completion and is not resumed or scheduled; it has no resume time
+  in its completion text. Resuming children is not implemented.
 
 ## Troubleshooting
 

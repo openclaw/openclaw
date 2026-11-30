@@ -9,6 +9,7 @@ import {
   getLatestLiveSubagentRunByChildSessionKey,
   getLatestSubagentRunByChildSessionKey,
 } from "../agents/subagents/registry/subagent-registry-read.js";
+import { isSubagentPaused } from "../agents/subagents/registry/subagent-requester-turn-custody.js";
 import {
   isSameSubagentRun,
   isSameSubagentRunOwner,
@@ -43,9 +44,8 @@ export async function reactivateCompletedSubagentSession(params: {
   const sessionEntry = admittedEntry
     ? { sessionId: admittedEntry.sessionId, lifecycleRevision: admittedEntry.lifecycleRevision }
     : undefined;
-  const paused = getLatestLiveSubagentRunByChildSessionKey(
-    params.sessionKey,
-    (entry) => entry.pauseReason === "sessions_yield",
+  const paused = getLatestLiveSubagentRunByChildSessionKey(params.sessionKey, (entry) =>
+    isSubagentPaused(entry),
   );
   if (
     params.continuesPausedTask &&
@@ -122,7 +122,7 @@ export async function reactivateCompletedSubagentSession(params: {
     ? { gatewayContextResolver: params.gatewayContextResolver }
     : {};
   const replace = async () =>
-    source.pauseReason === "sessions_yield"
+    isSubagentPaused(source)
       ? await runtime.adoptPausedSubagentRunForFollowUp({
           childSessionKey: params.sessionKey,
           sessionEntry,

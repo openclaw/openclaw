@@ -47,7 +47,7 @@ import {
   prepareSubagentSessionListReadCache,
 } from "../subagents/registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.types.js";
-import { isSubagentPausedByYield } from "../subagents/registry/subagent-requester-turn-custody.js";
+import { isSubagentPaused } from "../subagents/registry/subagent-requester-turn-custody.js";
 import { isSameSubagentRunOwner } from "../subagents/registry/subagent-run-generation.js";
 import {
   jsonResult,
@@ -86,7 +86,7 @@ function mapRun(
   // Observe announced children from the snapshot, as the list does; a parent waiting on them is not a leaf.
   const pausedForMs = resolveYieldedLeafPausedForMs(
     run,
-    observeSubagentExecution(run, isSubagentPausedByYield(run) ? snapshot.values() : []),
+    observeSubagentExecution(run, isSubagentPaused(run) ? snapshot.values() : []),
     now,
   );
   const ended = subagentWorkerOutcomeStatus(run.endedReason, run.execution.outcome);
@@ -94,7 +94,7 @@ function mapRun(
     runId: run.runId,
     sessionKey: run.childSessionKey,
     label: sanitizeRunStatusText(run.label, { maxChars: 80 }) || undefined,
-    status: isSubagentPausedByYield(run) ? "waiting" : run.execution.status,
+    status: isSubagentPaused(run) ? "waiting" : run.execution.status,
     // An ended reason alone (a stop without a recorded outcome) still reports how the run ended.
     // A stop is not an error, so its recorded termination text is not repeated.
     outcome:
@@ -120,7 +120,7 @@ function mapRun(
 
 // Only the current tree grants visibility. A settled predecessor cannot extend it.
 function isReadablePredecessor(run: SubagentRunRecord, readable: SubagentRunReadRecord[]): boolean {
-  if (run.execution.status !== "terminal" || isSubagentPausedByYield(run)) {
+  if (run.execution.status !== "terminal" || isSubagentPaused(run)) {
     return false;
   }
   return readable.some(
@@ -157,7 +157,7 @@ function waitForSelectedRuns(params: {
       return task.delivery?.status === "suspended" || wait?.kind === "external";
     });
     const completed = tasks.filter(
-      (task) => task.execution.status === "terminal" && !isSubagentPausedByYield(task),
+      (task) => task.execution.status === "terminal" && !isSubagentPaused(task),
     );
     return {
       reason: unavailable.length
