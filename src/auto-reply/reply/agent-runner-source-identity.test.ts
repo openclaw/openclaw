@@ -95,7 +95,7 @@ it("transfers queued input and takes the writer claim before source adoption", a
       ]),
     );
   } finally {
-    recorder.finishPendingInput?.("interrupted", "failed");
+    recorder.finishPendingInput?.("interrupted");
     await recorder.waitForPendingInputSettlement?.();
   }
 });
