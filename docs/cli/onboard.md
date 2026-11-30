@@ -382,7 +382,7 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
   --custom-model-id "qwen3.5:27b"
 ```
 
-`--custom-base-url` defaults to `http://127.0.0.1:11434`. `--custom-model-id` is optional; if omitted, onboarding uses Ollama's suggested defaults. Cloud model IDs such as `kimi-k2.6:cloud` also work here.
+`--custom-base-url` defaults to `http://127.0.0.1:11434`. If you specify `--custom-model-id` and Ollama cannot download that local model, onboarding exits with an error instead of saving a different model. Omit the flag to let onboarding choose an available model. Cloud model IDs such as `kimi-k2.6:cloud` also work here.
 
 Non-interactive llama.cpp against an existing `llama-server`:
 

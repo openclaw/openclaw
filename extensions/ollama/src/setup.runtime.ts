@@ -38,7 +38,7 @@ import {
   scanOllamaModelsForSetup,
   selectAppGuidedOllamaModelFromDiscovery,
 } from "./setup-model-selection.js";
-import { pullOllamaModel, pullOllamaModelNonInteractive } from "./setup-pull.js";
+import { pullOllamaModel, requestOllamaModelPull } from "./setup-pull.js";
 
 export { buildOllamaProvider, resolveOllamaSetupDefaultBaseUrl };
 
@@ -412,13 +412,16 @@ export async function configureOllamaNonInteractive(params: {
   if (requestedCloudModel) {
     availableModelNames.add(requestedDefaultModelId);
   } else if (!availableDefaultModelId) {
-    pulledRequestedModel = await pullOllamaModelNonInteractive(
-      baseUrl,
-      requestedDefaultModelId,
-      params.runtime,
-    );
-    if (pulledRequestedModel) {
+    params.runtime.log(`Downloading ${requestedDefaultModelId}...`);
+    const pull = await requestOllamaModelPull({ baseUrl, modelName: requestedDefaultModelId });
+    if (pull.ok) {
+      params.runtime.log(`Downloaded ${requestedDefaultModelId}`);
+      pulledRequestedModel = true;
       availableModelNames.add(requestedDefaultModelId);
+    } else if (explicitModel) {
+      throw new Error(`Cannot configure Ollama model ${explicitModel}. ${pull.message}`);
+    } else {
+      params.runtime.error(pull.message);
     }
   }
 

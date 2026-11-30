@@ -1,5 +1,4 @@
 import { formatErrorMessage, toErrorObject } from "openclaw/plugin-sdk/error-runtime";
-import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import type { WizardPrompter } from "openclaw/plugin-sdk/setup";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
@@ -47,7 +46,7 @@ async function readOllamaPullChunkWithIdleTimeout(
   );
 }
 
-async function pullOllamaModelCore(params: {
+export async function requestOllamaModelPull(params: {
   baseUrl: string;
   modelName: string;
   onStatus?: (status: string, percent: number | null) => void;
@@ -146,7 +145,7 @@ export async function pullOllamaModel(
   signal?: AbortSignal,
 ): Promise<boolean> {
   const spinner = prompter.progress(`Downloading ${modelName}...`);
-  const result = await pullOllamaModelCore({
+  const result = await requestOllamaModelPull({
     baseUrl,
     modelName,
     ...(signal ? { signal } : {}),
@@ -157,20 +156,5 @@ export async function pullOllamaModel(
     },
   });
   spinner.stop(result.ok ? `Downloaded ${modelName}` : result.message);
-  return result.ok;
-}
-
-export async function pullOllamaModelNonInteractive(
-  baseUrl: string,
-  modelName: string,
-  runtime: RuntimeEnv,
-): Promise<boolean> {
-  runtime.log(`Downloading ${modelName}...`);
-  const result = await pullOllamaModelCore({ baseUrl, modelName });
-  if (result.ok) {
-    runtime.log(`Downloaded ${modelName}`);
-  } else {
-    runtime.error(result.message);
-  }
   return result.ok;
 }

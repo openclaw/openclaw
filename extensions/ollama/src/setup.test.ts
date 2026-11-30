@@ -579,31 +579,23 @@ describe("Ollama non-interactive onboarding", () => {
     expect(runtime.exit).not.toHaveBeenCalled();
   });
 
-  it("does not persist unavailable local models when the model pull ends before success", async () => {
-    const { body, error } = {
-      body: '{"status":"pulling manifest"}\n',
-      error: "Failed to download missing-model: pull stream ended before success",
-    };
+  it.each([
+    ['{"error":"disk full"}\n', "disk full"],
+    ['{"status":"pulling manifest"}\n', "pull stream ended before success"],
+  ])(
+    "rejects a failed explicit pull even with an installed chat model: %s",
+    async (body, cause) => {
+      const { configure, nextConfig } = startNonInteractive({
+        tags: ["qwen2.5-coder:7b"],
+        pullResponse: new Response(body),
+      });
 
-    const { configure, runtime, nextConfig } = startNonInteractive({
-      tags: [],
-      pullResponse: new Response(body, { status: 200 }),
-      fallbackCapabilities: true,
-    });
+      await expect(configure({ customModelId: "missing-model" })).rejects.toThrow(cause);
+      expect(nextConfig).toEqual({});
+    },
+  );
 
-    await expect(configure({ customModelId: "missing-model" })).rejects.toThrow(
-      [
-        "No Ollama chat models are available at http://127.0.0.1:11434.",
-        "Pull a chat model first, then re-run setup.",
-      ].join("\n"),
-    );
-    expect(runtime.error).toHaveBeenCalledWith(error);
-    expect(runtime.log).not.toHaveBeenCalledWith("Downloaded missing-model");
-    expect(runtime.exit).not.toHaveBeenCalled();
-    expect(nextConfig).toEqual({});
-  });
-
-  it("handles embedding models before chat when a requested download fails", async () => {
+  it("skips embedding models when a suggested download fails", async () => {
     const embeddingNames = Array.from({ length: 201 }, (_, index) => `embedding-${index}`);
     const { configure, runtime } = startNonInteractive(
       {
@@ -626,7 +618,7 @@ describe("Ollama non-interactive onboarding", () => {
         },
       },
     );
-    const result = await configure({ customModelId: "missing-model" });
+    const result = await configure();
     expect(runtime.error).toHaveBeenCalledWith("Download failed: disk full");
     expect(result.agents?.defaults?.model).toEqual({
       primary: "ollama/qwen2.5-coder:7b",
