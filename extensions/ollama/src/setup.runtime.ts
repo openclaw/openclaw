@@ -1,7 +1,7 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import type { ProviderAuthMethod } from "openclaw/plugin-sdk/plugin-entry";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
-import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
+import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import { applyAgentDefaultModelPrimary } from "openclaw/plugin-sdk/provider-onboard";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { WizardCancelledError, type WizardPrompter } from "openclaw/plugin-sdk/setup";
@@ -23,17 +23,19 @@ import {
   fetchOllamaModels,
   isOllamaCloudModel,
   isOllamaEmbeddingOnlyModel,
+  isOllamaRemoteModel,
   queryOllamaModelShowInfo,
   resolveOllamaApiBase,
   type OllamaModelWithContext,
+  type OllamaTagModel,
 } from "./provider-models.js";
 import {
   buildOllamaModelsConfig,
-  discoverOllamaModelsForSetup,
   findAvailableOllamaModelName,
   inspectOllamaModelsForSetup,
   mergeUniqueModelNames,
   normalizeOllamaModelName,
+  scanOllamaModelsForSetup,
   selectAppGuidedOllamaModelFromDiscovery,
 } from "./setup-model-selection.js";
 import { pullOllamaModel, pullOllamaModelNonInteractive } from "./setup-pull.js";
@@ -57,20 +59,6 @@ type OllamaSetupOptions = {
 // Hosted ollama.com access is the separate `ollama-cloud` auth choice.
 type OllamaInteractiveMode = "cloud-local" | "local-only";
 
-const HOST_BACKED_OLLAMA_MODE_CONFIG: Record<
-  OllamaInteractiveMode,
-  { includeCloudModels: boolean; noteTitle: string }
-> = {
-  "cloud-local": {
-    includeCloudModels: true,
-    noteTitle: "Ollama Cloud + Local",
-  },
-  "local-only": {
-    includeCloudModels: false,
-    noteTitle: "Ollama",
-  },
-};
-
 function buildOllamaUnreachableLines(baseUrl: string, retry: boolean): string[] {
   return [
     `Ollama could not be reached at ${baseUrl}.`,
@@ -89,9 +77,17 @@ function buildOllamaCloudSigninLines(signinUrl?: string): string[] {
   ];
 }
 
+export const OLLAMA_CLOUD_AUTH_UNAVAILABLE =
+  "Ollama could not verify cloud sign-in. Try again later.";
+
+type OllamaCloudAuth =
+  | { status: "signed-in" | "unavailable" }
+  | { status: "signed-out"; signinUrl?: string };
+
 export async function checkOllamaCloudAuth(
   baseUrl: string,
-): Promise<{ signedIn: boolean; signinUrl?: string }> {
+  signal?: AbortSignal,
+): Promise<OllamaCloudAuth> {
   try {
     const apiBase = resolveOllamaApiBase(baseUrl);
     const { response, release } = await fetchWithSsrFGuard({
@@ -103,19 +99,20 @@ export async function checkOllamaCloudAuth(
       timeoutMs: 5000,
       policy: buildOllamaBaseUrlSsrFPolicy(apiBase),
       auditContext: "ollama-setup.me",
+      signal,
     });
     try {
       if (response.status === 401) {
-        const data = await readProviderJsonResponse<{ signin_url?: string }>(
-          response,
-          "ollama.cloud-auth",
+        // The status confirms sign-out even when the optional sign-in URL cannot be read.
+        const data = await readProviderJsonObjectResponse(response, "ollama.cloud-auth").catch(
+          () => undefined,
         );
-        return { signedIn: false, signinUrl: data.signin_url };
+        return {
+          status: "signed-out",
+          signinUrl: typeof data?.signin_url === "string" ? data.signin_url : undefined,
+        };
       }
-      if (!response.ok) {
-        return { signedIn: false };
-      }
-      return { signedIn: true };
+      return { status: response.ok ? "signed-in" : "unavailable" };
     } finally {
       // Capture can retain a cloned tee branch, so cancellation must not delay
       // the guard's bounded dispatcher release.
@@ -123,7 +120,8 @@ export async function checkOllamaCloudAuth(
       await release();
     }
   } catch {
-    return { signedIn: false };
+    signal?.throwIfAborted();
+    return { status: "unavailable" };
   }
 }
 
@@ -185,14 +183,8 @@ export async function promptAndConfigureOllama(params: {
   })) as OllamaInteractiveMode;
   const { cfg, prompter, env, signal } = params;
   const baseUrl = await promptForOllamaBaseUrl(prompter, env);
-  let discovery = await discoverOllamaModelsForSetup({
-    baseUrl,
-    includeRemoteModels: HOST_BACKED_OLLAMA_MODE_CONFIG[mode].includeCloudModels,
-    inspectTools: true,
-    ...(signal ? { signal } : {}),
-  });
-
-  if (!discovery.reachable) {
+  let listing = await fetchOllamaModels(baseUrl, { signal });
+  if (!listing.reachable) {
     await prompter.note(buildOllamaUnreachableLines(baseUrl, true).join("\n"), "Ollama");
     const shouldRetry = await prompter.confirm({
       message: "Retry this Ollama address now?",
@@ -202,25 +194,34 @@ export async function promptAndConfigureOllama(params: {
       throw new WizardCancelledError("Ollama setup cancelled");
     }
     signal?.throwIfAborted();
-    discovery = await discoverOllamaModelsForSetup({
-      baseUrl,
-      includeRemoteModels: HOST_BACKED_OLLAMA_MODE_CONFIG[mode].includeCloudModels,
-      inspectTools: true,
-      ...(signal ? { signal } : {}),
-    });
+    listing = await fetchOllamaModels(baseUrl, { signal });
+    if (!listing.reachable) {
+      throw new WizardCancelledError(`Ollama is still not reachable at ${baseUrl}`);
+    }
   }
 
-  if (!discovery.reachable) {
-    throw new WizardCancelledError(`Ollama is still not reachable at ${baseUrl}`);
+  const cloudAuth =
+    mode === "cloud-local" ? await checkOllamaCloudAuth(baseUrl, signal) : undefined;
+  signal?.throwIfAborted();
+  if (cloudAuth?.status === "signed-out") {
+    await prompter.note(
+      buildOllamaCloudSigninLines(cloudAuth.signinUrl).join("\n"),
+      "Ollama Cloud + Local",
+    );
   }
-
-  const {
-    models,
-    inspectedModels,
-    discoveredModelsByName,
-    inspectionFailures,
-    hasToolsCapableModel,
-  } = discovery;
+  const localOnly = mode === "local-only" || cloudAuth?.status === "signed-out";
+  const models: OllamaTagModel[] = [];
+  // Keep excluded names so suggestions cannot reintroduce a remote tag via its :latest alias.
+  const excludedRemoteNames: string[] = [];
+  for (const model of listing.models) {
+    if (localOnly && isOllamaRemoteModel(model)) {
+      excludedRemoteNames.push(model.name);
+    } else {
+      models.push(model);
+    }
+  }
+  const { inspectedModels, discoveredModelsByName, inspectionFailures, hasToolsCapableModel } =
+    await scanOllamaModelsForSetup({ baseUrl, models, inspectTools: true, signal });
 
   if (inspectionFailures.length > 0) {
     await prompter.note(
@@ -270,27 +271,12 @@ export async function promptAndConfigureOllama(params: {
       ]);
     }
   }
-  const resolveHostBackedSuggestedModelNames = async (): Promise<string[]> => {
-    const modeConfig = HOST_BACKED_OLLAMA_MODE_CONFIG[mode];
-    if (!modeConfig.includeCloudModels) {
-      return OLLAMA_SUGGESTED_MODELS_LOCAL;
-    }
-
-    const auth = await checkOllamaCloudAuth(baseUrl);
-    if (auth.signedIn) {
-      return mergeUniqueModelNames(
-        OLLAMA_SUGGESTED_MODELS_LOCAL,
-        OLLAMA_SUGGESTED_MODELS_LOCAL_CLOUD,
-      );
-    }
-
-    await prompter.note(
-      buildOllamaCloudSigninLines(auth.signinUrl).join("\n"),
-      modeConfig.noteTitle,
-    );
-    return OLLAMA_SUGGESTED_MODELS_LOCAL;
-  };
-  const suggestedModelNames = await resolveHostBackedSuggestedModelNames();
+  const suggestedModelNames =
+    cloudAuth?.status === "signed-in"
+      ? mergeUniqueModelNames(OLLAMA_SUGGESTED_MODELS_LOCAL, OLLAMA_SUGGESTED_MODELS_LOCAL_CLOUD)
+      : OLLAMA_SUGGESTED_MODELS_LOCAL.filter(
+          (name) => !findAvailableOllamaModelName(name, excludedRemoteNames),
+        );
   const cloudDefaultModelId = suggestedModelNames.find(isOllamaCloudModel);
   const defaultModelId =
     selectAppGuidedOllamaModelFromDiscovery(discoveredModelsByName.values()) ?? cloudDefaultModelId;
@@ -329,7 +315,10 @@ export async function validateOllamaNonInteractive(
   const availableModelNames = discovery.models.map((model) => model.name);
   if (requestedModel && isOllamaCloudModel(requestedModel)) {
     const cloudAuth = await checkOllamaCloudAuth(baseUrl);
-    if (!cloudAuth.signedIn) {
+    if (cloudAuth.status === "unavailable") {
+      throw new Error(OLLAMA_CLOUD_AUTH_UNAVAILABLE);
+    }
+    if (cloudAuth.status === "signed-out") {
       throw new Error(
         `Cloud models on this Ollama host need \`ollama signin\`.\n${
           cloudAuth.signinUrl ?? "Run `ollama signin` on the configured Ollama host."
@@ -391,15 +380,13 @@ export async function configureOllamaNonInteractive(params: {
   if (isHostedOllamaCloud(baseUrl)) {
     throw new Error(OLLAMA_HOSTED_BASE_URL_MESSAGE);
   }
-  const { reachable, models, discoveredModelsByName } = await discoverOllamaModelsForSetup({
-    baseUrl,
-  });
-  const explicitModel = normalizeOllamaModelName(params.opts.customModelId);
-
+  const { reachable, models } = await fetchOllamaModels(baseUrl);
   if (!reachable) {
     throw new Error(buildOllamaUnreachableLines(baseUrl, false).join("\n"));
   }
 
+  const { discoveredModelsByName } = await scanOllamaModelsForSetup({ baseUrl, models });
+  const explicitModel = normalizeOllamaModelName(params.opts.customModelId);
   const modelNames = models.map((model) => model.name);
   // Configured local models are advertised as available, so suggested models
   // belong in the inventory only when Ollama actually reports them as installed.
@@ -455,7 +442,10 @@ export async function configureOllamaNonInteractive(params: {
         )[0],
         "selected Ollama setup model",
       );
-    discoveredModelsByName.set(name, model);
+    // Older daemons may not know an unlisted Cloud tag. Keep its setup defaults on failure.
+    if (!model.showInspectionFailed || !requestedCloudModel || availableDefaultModelId) {
+      discoveredModelsByName.set(name, model);
+    }
     return model;
   };
 
@@ -487,13 +477,10 @@ export async function configureOllamaNonInteractive(params: {
     );
   }
 
-  if (!requestedCloudModel) {
-    const selectedModel = await inspectAvailableModel(defaultModelId);
-    if (isOllamaEmbeddingOnlyModel(selectedModel)) {
-      throw new Error(
-        `Ollama model ${defaultModelId} only supports embeddings. Choose a chat model instead.`,
-      );
-    }
+  if (isOllamaEmbeddingOnlyModel(await inspectAvailableModel(defaultModelId))) {
+    throw new Error(
+      `Ollama model ${defaultModelId} only supports embeddings. Choose a chat model instead.`,
+    );
   }
 
   const config = applyOllamaProviderConfig(

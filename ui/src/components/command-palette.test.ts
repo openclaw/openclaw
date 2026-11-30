@@ -98,7 +98,7 @@ describe("CommandPalette search", () => {
   it("lazily searches compact automation names once per connection", async () => {
     const request = catalogRequest({
       "models.list": { models: [] },
-      "cron.list": automationPage("nightly-invoices", "Nightly invoices"),
+      "cron.list": automationPage("nightly/invoices & receipts", "Nightly invoices"),
     });
     const empty = { ...createSessionResult("agent:main:none", "None"), sessions: [] };
     const { palette, emit, setConnected } = await mountSearch(
@@ -109,8 +109,10 @@ describe("CommandPalette search", () => {
     await searchPalette(palette, "nightly");
     await vi.waitFor(() => expect(palette.textContent).toContain("Nightly invoices"));
     const item = findPaletteOption(palette, "Nightly invoices");
+    const search = "?job=nightly%2Finvoices%20%26%20receipts";
+    expect(item?.getAttribute("href")).toBe(`/automations${search}`);
     item?.click();
-    expect(palette.onNavigate).toHaveBeenCalledWith("cron");
+    expect(palette.onNavigate).toHaveBeenCalledWith("cron", { search });
 
     await vi.advanceTimersByTimeAsync(60_000);
     await searchPalette(palette, "invoices");
@@ -356,34 +358,26 @@ describe("CommandPalette search", () => {
     },
   );
 
-  it("moves the keyboard selection through catalog groups in visible order", async () => {
-    const { gateway } = createGateway(true, {
-      methods: ["cron.list"],
-      request: vi.fn(async () => automationPage("bravo", "Needle Bravo")),
+  it("links and navigates to the installed skill in the agent whose catalog was searched", async () => {
+    const request = catalogRequest({
+      "skills.status": { skills: [{ skillKey: "field.notes", name: "Field Notes" }] },
     });
+    const { gateway } = createGateway(true, { methods: ["skills.status"], request });
     const context = createContext(gateway);
-    const { palette, query, queryAll } = await mountPalette(
-      agentContext(
-        context,
-        [
-          { id: "alpha", name: "Needle Alpha" },
-          { id: "charlie", name: "Needle Charlie" },
-        ],
-        "alpha",
-      ),
+    context.agentSelection.set("research");
+    const { palette } = await mountPalette({ ...context, basePath: "/operator" });
+
+    await searchPalette(palette, "Field Notes");
+    const item = findPaletteOption(palette, "Field Notes");
+    expect(request).toHaveBeenCalledWith("skills.status", { agentId: "research" });
+    expect(item?.getAttribute("href")).toBe(
+      "/operator/skills/installed/field%2Enotes?agent=research",
     );
-    await searchPalette(palette, "Needle");
-    const items = [...queryAll<HTMLElement>('[role="option"]')];
-    expect(items.map((item) => item.textContent?.replace(/\s+/g, " ").trim())).toEqual([
-      "Needle Alpha alpha",
-      "Needle Charlie charlie",
-      "Needle Bravo",
-    ]);
-    for (const expectedIndex of [1, 2, 0]) {
-      pressKey(paletteInput(palette), "ArrowDown");
-      await palette.updateComplete;
-      expect(query('[role="option"][aria-selected="true"]')).toBe(items[expectedIndex]);
-    }
+    pressKey(paletteInput(palette), "Enter");
+    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("skills", {
+      pathname: "/operator/skills/installed/field%2Enotes",
+      search: "?agent=research",
+    });
   });
 
   it("scrolls the current session result across search groups and stops after closing", async () => {
@@ -582,7 +576,10 @@ describe("CommandPalette search", () => {
       expect(palette.textContent).not.toContain("Couldn’t search sessions");
       expect(Boolean(findPaletteOption(palette, "Archived needle"))).toBe(outcome === "success");
       pressKey(paletteInput(palette), "Enter");
-      expect(palette.onSelectSession).toHaveBeenCalledWith("agent:main:message");
+      expect(palette.onNavigate).toHaveBeenCalledWith("chat", {
+        pathname: "/chat/main/message",
+        search: "?message=message&transcript=message",
+      });
     },
   );
 
@@ -613,20 +610,6 @@ describe("CommandPalette search", () => {
     expect(palette.textContent).not.toContain("Couldn’t search sessions");
     await settlePalette(palette);
     expect(palette.textContent).toContain("Recovered chat");
-  });
-
-  it("opens the capture section from the palette without losing its deep link", async () => {
-    const { gateway } = createGateway(true, { methods: [] });
-    gateway.snapshot.hello!.auth = { role: "operator", scopes: ["operator.admin"] };
-    const { palette } = await mountPalette(createContext(gateway));
-    await searchPalette(palette, "meeting capture");
-    const item = findPaletteOption(palette, "Meeting capture");
-    expect(item).toBeDefined();
-    item!.click();
-    expect(palette.onNavigate).toHaveBeenCalledWith("communications", {
-      search: "?section=transcripts",
-      hash: "#settings-communications-meeting-capture",
-    });
   });
 
   it("flushes a new query on Enter without selecting the retained command", async () => {

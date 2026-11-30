@@ -122,6 +122,7 @@ export function buildCommandPaletteSessionItems(params: {
       label,
       icon: "messageSquare",
       category: inMessages ? "messages" : "chats",
+      messageHit: inMessages ? transcriptHit : undefined,
       action: `${SESSION_ACTION_PREFIX}${row.key}`,
       session: row,
       description:

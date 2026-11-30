@@ -148,7 +148,10 @@ function CatalogCard(props: {
     !busy() &&
     !props.state.messages?.[`install:${props.plugin.id}`]?.savedInstall;
   return (
-    <article class="plugin-catalog-card plugin-catalog-row" data-plugin-id={props.plugin.id}>
+    <article
+      class="plugin-catalog-card plugin-catalog-row plugin-catalog-entry"
+      data-plugin-id={props.plugin.id}
+    >
       <a
         class="plugin-catalog-card__primary-link"
         href={props.state.entryHref(props.plugin.id)}
@@ -162,8 +165,12 @@ function CatalogCard(props: {
           <CatalogIcon plugin={props.plugin} state={props.state} />
           <div class="plugin-catalog-row__text">
             <div class="plugin-card-title-row">
-              <h3>{props.plugin.catalog.name}</h3>
-              {props.plugin.catalog.official ? renderPluginOfficialBadge() : undefined}
+              <div class="plugin-catalog-row__name">
+                <h3 title={props.plugin.catalog.name}>
+                  <bdi>{props.plugin.catalog.name}</bdi>
+                </h3>
+                {props.plugin.catalog.official ? renderPluginOfficialBadge() : undefined}
+              </div>
               {renderPluginAuthor(props.plugin.catalog.author)}
             </div>
             <PluginCardSummary
@@ -316,12 +323,6 @@ function BuiltinCategoryChips(props: PluginCatalogResultsProps): JSX.Element {
 function CategoryChips(props: PluginCatalogResultsProps): JSX.Element {
   const recordedError = createMemo(() => props.categoriesError);
   const { ready, receipt } = createCatalogRead(() => props.reads.categories, recordedError);
-  const sourceCategories = createMemo(() => props.categories);
-  const categories = createMemo(() =>
-    sourceCategories()
-      .filter((category) => category.slug !== "other")
-      .toSorted((left, right) => left.order - right.order),
-  );
   return (
     <Loading
       on={[recordedError(), receipt().promise]}
@@ -352,11 +353,11 @@ function CategoryChips(props: PluginCatalogResultsProps): JSX.Element {
       >
         <CatalogDiscoveryChips
           label={t("pluginsPage.categoriesLabel")}
-          revision={ready() ? categories() : undefined}
+          revision={ready() ? props.categories : undefined}
         >
           <BuiltinCategoryChips {...props} />
           {ready() && (
-            <For each={categories()} keyed={(item) => item.slug}>
+            <For each={props.categories} keyed={(item) => item.slug}>
               {(item) => (
                 <CatalogDiscoveryChip
                   active={props.category === item().slug}
@@ -480,15 +481,9 @@ function RawResults(props: CatalogResultsState): JSX.Element {
 
 function GroupedCatalog(props: CatalogResultsState & { loading?: boolean }): JSX.Element {
   const items = createMemo(() => props.listed);
-  const sourceCategories = createMemo(() => props.categories);
-  const categories = createMemo(() =>
-    sourceCategories()
-      .filter((category) => category.slug !== "other")
-      .toSorted((left, right) => left.order - right.order),
-  );
   const hasCategoryItems = createMemo(() =>
     items().some((plugin) =>
-      categories().some((category) => plugin.catalog.categories.includes(category.slug)),
+      props.categories.some((category) => plugin.catalog.categories.includes(category.slug)),
     ),
   );
   const hasAnySection = () =>
@@ -514,7 +509,7 @@ function GroupedCatalog(props: CatalogResultsState & { loading?: boolean }): JSX
               />
             )}
           </For>
-          <For each={categories()} keyed={(category) => category.slug}>
+          <For each={props.categories} keyed={(category) => category.slug}>
             {(category) => (
               <CatalogSection
                 id={category().slug}
@@ -537,6 +532,12 @@ function GroupedCatalog(props: CatalogResultsState & { loading?: boolean }): JSX
 }
 
 export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JSX.Element {
+  const sourceCategories = createMemo(() => props.categories);
+  const visibleCategories = createMemo(() =>
+    sourceCategories()
+      .filter((category) => category.slug !== "other")
+      .toSorted((left, right) => left.order - right.order),
+  );
   const inventory = createMemo(() => props.inventory);
   const installedByCatalogId = createMemo(() => indexInstalledCatalog(inventory()));
   const recordedError = createMemo(() => props.error);
@@ -608,7 +609,7 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
       </CatalogDiscoverySearch>
       {/* First results enter below the settled categories; later reads keep their own boundaries. */}
       <Reveal collapsed>
-        <CategoryChips {...props} />
+        <CategoryChips {...props} categories={visibleCategories()} />
         {connected() && props.remoteError
           ? renderError(props.remoteError, props.onRetry, true)
           : undefined}
@@ -629,6 +630,7 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
               {grouped() ? (
                 <GroupedCatalog
                   {...props}
+                  categories={visibleCategories()}
                   installedByCatalogId={installedByCatalogId()}
                   listed={listed()}
                   trending={trending()}
@@ -665,6 +667,7 @@ export function renderPluginCatalogResults(props: PluginCatalogResultsProps): JS
             ) : grouped() ? (
               <GroupedCatalog
                 {...props}
+                categories={visibleCategories()}
                 installedByCatalogId={installedByCatalogId()}
                 listed={listed()}
                 trending={trending()}

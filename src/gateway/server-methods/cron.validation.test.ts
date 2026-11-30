@@ -180,10 +180,7 @@ async function invokeCronUpdate(
   return await invokeCron("cron.update", params, { currentJob, ...options });
 }
 
-async function invokeCronUpdateDelivery(
-  delivery: Record<string, unknown>,
-  currentJob = createCronJob(),
-) {
+async function invokeCronUpdateDelivery(delivery: Record<string, unknown>, currentJob: CronJob) {
   return await invokeCronUpdate(
     {
       id: "cron-1",
@@ -325,7 +322,7 @@ describe("cron method validation", () => {
     ["cron.get", false, "channel-owner", true],
     ["cron.update", false, "channel-owner", false],
     ["cron.run", false, "channel-owner", true],
-    ["cron.remove", true, "control-ui-admin", true],
+    ["cron.remove", true, "operator", true],
   ] as const)(
     "%s manages a foreign automation (close after commit: %s, source: %s, trusted: %s)",
     async (method, closeAfterCommit, source, trusted) => {

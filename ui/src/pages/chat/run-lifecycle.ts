@@ -2,8 +2,10 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
+import { plainTextProviderRejection } from "../../../../src/shared/provider-rejection-text.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus, SessionsListResult } from "../../api/types.ts";
+import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatQuestionsEnglish } from "../../i18n/locales/en-chat-questions.ts";
 import { redactToolDetail } from "../../lib/browser-redact.ts";
@@ -63,6 +65,8 @@ export type ChatRunError = {
     | "chatgpt_business_usage_limit"
     | "chatgpt_consumer_usage_limit";
   summary: string;
+  /** Structured provider from this run's auth refresh failure, never an account. */
+  provider?: string;
   /** Display ownership only; the session reducer retains each run's diagnostic. */
   runId?: string;
 };
@@ -215,6 +219,7 @@ export function setChatRunError(
   summary: string,
   runId?: string,
   kind?: ChatRunError["kind"],
+  provider?: string,
 ) {
   chatRunPresentation(state).batch(() => {
     setChatRunOwner(state, runId);
@@ -223,7 +228,8 @@ export function setChatRunError(
     }
     state.chatRunError = {
       ...(kind ? { kind } : {}),
-      summary: redactToolDetail(summary.trim()),
+      ...(provider ? { provider } : {}),
+      summary: redactToolDetail(plainTextProviderRejection(summary.trim())),
       ...(runId ? { runId } : {}),
     };
   });
@@ -313,8 +319,6 @@ async function settleChatAbortResponse(
       } else {
         setChatRunError(state, message, intent.runId ?? undefined, "stop");
       }
-    } else if (result.warning) {
-      setChatRunError(state, result.warning, intent.runId ?? undefined, "stop");
     } else if (result.noActiveRun && state.connected) {
       // Only the refreshed owner may retire a run that is still finalizing.
       await state.refreshCurrentChat?.();
@@ -371,11 +375,19 @@ export async function replayPendingChatAbort(host: ChatAbortHost): Promise<boole
   const access = readChatSessionActionAccess(
     { client, hello: host.hello, phase: "connected" },
     true,
-    { session, sessionAbortable: intent.sessionAbortable },
+    { session, sessionAbortable: intent.sessionAbortable, runId: intent.runId },
   ).abort;
-  if (!access.allowed && access.cause === "session-not-owned" && !session) {
-    // Reconnect can precede the canonical row. Its publication retries this
-    // one exact intent; absence must neither authorize it nor discard it.
+  if (
+    !access.allowed &&
+    !session &&
+    (access.cause === "session-not-owned" ||
+      (access.cause === "missing-scope" &&
+        intent.invitedSend &&
+        host.hello?.auth &&
+        hasOperatorSelfReadAccess(host.hello.auth)))
+  ) {
+    // Reconnect can precede ownership or invitation evidence on the canonical row.
+    // Its publication retries this exact intent; absence cannot authorize it.
     return false;
   }
   // Consume before sending so repeated publications cannot duplicate the

@@ -352,6 +352,12 @@ export async function buildDiscordMessageProcessContext(params: {
   if (!isHistoryCurrent()) {
     return null;
   }
+  const batchMessageIds =
+    ctx.sourceMessageIds && ctx.sourceMessageIds.length > 1 ? [...ctx.sourceMessageIds] : undefined;
+  const replyThreading = resolveBatchedReplyThreadingPolicy(
+    replyToMode,
+    batchMessageIds !== undefined,
+  );
   const replyPlan = await resolveDiscordAutoThreadReplyPlan({
     client,
     message,
@@ -364,7 +370,7 @@ export async function buildDiscordMessageProcessContext(params: {
     channelDescription: channelInfo?.topic,
     baseText: baseText ?? "",
     combinedBody,
-    replyToMode,
+    replyToMode: replyThreading?.implicitCurrentMessage === "deny" ? "off" : replyToMode,
     agentId: route.agentId,
     channel: route.channel,
     cfg,
@@ -432,8 +438,6 @@ export async function buildDiscordMessageProcessContext(params: {
     return null;
   }
 
-  const batchMessageIds =
-    ctx.sourceMessageIds && ctx.sourceMessageIds.length > 1 ? [...ctx.sourceMessageIds] : undefined;
   const ctxPayload = await (ctx.buildContext ?? buildChannelInboundEventContext)({
     channelIngress,
     channel: "discord",
@@ -560,10 +564,7 @@ export async function buildDiscordMessageProcessContext(params: {
       MessageSids: batchMessageIds,
       MessageSidFirst: batchMessageIds?.[0],
       MessageSidLast: batchMessageIds?.at(-1),
-      ReplyThreading: resolveBatchedReplyThreadingPolicy(
-        replyToMode,
-        batchMessageIds !== undefined,
-      ),
+      ReplyThreading: replyThreading,
       GroupThread: ctx.groupThread,
       ...(preflightAudioTranscript !== undefined ? { Transcript: preflightAudioTranscript } : {}),
       GroupSubject: isDirectMessage ? undefined : groupChannel,

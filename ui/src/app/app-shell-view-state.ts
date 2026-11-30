@@ -260,6 +260,7 @@ export function readShellView(host: ShellViewHost) {
     method: "sessions.create",
     params: {},
     sessionScope: true,
+    missingScopeReasonKey: "sessionsView.createPermissionDenied",
   });
   const newSessionDisabledReason = newSessionAccess.allowed ? undefined : newSessionAccess.reason;
   const workspacePluginsEnabled = activeRoute !== "plugins" && activeRoute !== "plugin-settings";
@@ -278,7 +279,7 @@ export function readShellView(host: ShellViewHost) {
       isTemplatesAvailable(context.runtimeConfig.state) === true
         ? APP_ROUTE_IDS
         : APP_ROUTE_IDS.filter((routeId) => routeId !== "templates"),
-    sessionKey: host.routeState.sessionRouteNotice ? "" : host.activeSessionKey,
+    sessionKey: sessionRoute ? (host.routeState.renderedSessionKey ?? "") : host.activeSessionKey,
     connected: gatewayConnected,
     communityInviteAllowed: host.shellNavigation.communityInviteAllowed,
     connectionStatus,
@@ -418,7 +419,7 @@ export function readShellView(host: ShellViewHost) {
     sessionRoute,
     workbenchRoute:
       !host.routeState.routeFailed &&
-      !host.routeState.sessionRouteNotice &&
+      host.routeState.renderedSessionKey !== null &&
       isSessionRouteId(host.routeState.routeId),
     reloadRequired,
     nativeEmbed,
