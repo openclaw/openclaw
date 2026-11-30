@@ -23,14 +23,12 @@ export async function handoffBrowserTab(params: {
   ) {
     throw new Error("Tab handoff requires a regular tab on the default Gateway profile");
   }
+  const profile = params.profile;
   const runtime = getOptionalBrowserStateRuntime() ?? undefined;
   const assertCurrent = () => {
     params.assertCurrent();
     for (const dashboard of runtime?.sessionDashboards?.values() ?? []) {
-      if (
-        dashboard.definition.profile === params.profile &&
-        (dashboard.page?.targetId === tab.targetId || (!dashboard.page && !dashboard.paused))
-      ) {
+      if (dashboard.mayOwnTarget(profile, tab.targetId)) {
         throw new Error("Isolated dashboard tabs are not eligible for handoff");
       }
     }

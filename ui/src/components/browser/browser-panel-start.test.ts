@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { t } from "../../lib/reactive/i18n.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
@@ -13,6 +14,47 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
 });
+
+it.each([false, true])(
+  "reports an empty panel only for a running browser (running=%s)",
+  async (running) => {
+    const panel = document.createElement("openclaw-browser-panel");
+    panel.available = panel.embedded = panel.presented = true;
+    const { client, request } = createBrowserClient(async () => ({ running, tabs: [] }));
+    panel.client = client;
+    const mounted = mountSolid(() => panel);
+    await waitForSolid(() =>
+      expect(mounted.getByRole("status").textContent).toContain(
+        t(running ? "chat.sidePanel.browserEmpty" : "browser.notRunning"),
+      ),
+    );
+    vi.useFakeTimers();
+    try {
+      panel.handleToggleRequest(
+        new CustomEvent("openclaw:browser-toggle", {
+          detail: { open: true, requestId: "show" },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(8_000);
+      const reports = request.mock.calls.filter(([method]) => method === "ui.command.result");
+      expect(reports).toEqual(
+        running
+          ? [
+              [
+                "ui.command.result",
+                {
+                  requestId: "show",
+                  presentation: { panel: "browser", status: "opened-empty" },
+                },
+              ],
+            ]
+          : [],
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("warms stopped Chrome on the first address edit without sending the draft", async () => {
   const panel = document.createElement("openclaw-browser-panel");

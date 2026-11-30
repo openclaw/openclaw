@@ -181,7 +181,6 @@ function ViewportContent(
           icon={<Icon name="globe" />}
           heading={t("chat.sidePanel.browser")}
           description={t("browser.notRunning")}
-          statusRef={(element) => (props.controller.input.elements.empty = element)}
           action={
             props.controller.host.fixedTab ? undefined : (
               <button

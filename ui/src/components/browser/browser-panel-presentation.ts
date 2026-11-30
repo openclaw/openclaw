@@ -298,8 +298,7 @@ export function createBrowserPanelPresentation(
         element.sessionKey !== sessionKey ||
         !browserPanelIsOpen() ||
         document.visibilityState !== "visible" ||
-        browser.loading ||
-        browser.errorText
+        browser.loading
       ) {
         continue;
       }
@@ -310,12 +309,13 @@ export function createBrowserPanelPresentation(
         node.checkVisibility({ visibilityProperty: true, opacityProperty: true });
       const presentation =
         tab &&
+        browser.view?.targetId === tab.id &&
         preview?.complete &&
         preview.naturalWidth > 0 &&
         preview.getAttribute("src") === browser.view?.dataUrl &&
         visible(preview)
           ? ({ panel: "browser", status: "tab-displayed", targetId: tab.targetId } as const)
-          : browser.tabs.length === 0 && empty && visible(empty)
+          : !browser.errorText && browser.tabs.length === 0 && empty && visible(empty)
             ? ({ panel: "browser", status: "opened-empty" } as const)
             : undefined;
       if (presentation) {
