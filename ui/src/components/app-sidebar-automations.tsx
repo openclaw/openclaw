@@ -16,6 +16,7 @@ import { formatCronCadence } from "../lib/presenter.ts";
 import { projectGateway } from "../lib/reactive/application.ts";
 import { useApplication } from "../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
+import { createPendingFocus } from "../lib/reactive/pending-focus.ts";
 import { createDocumentVisibility } from "../lib/reactive/platform.ts";
 import { createSectionItemsSource, sectionLocation } from "../lib/section-navigation.ts";
 import { resolveSessionNavigationAgentId } from "../lib/sessions/route-navigation.ts";
@@ -168,6 +169,24 @@ export function SidebarAutomations(props: {
     }
     return rows;
   });
+  let navigation: HTMLElement | undefined;
+  // A sorted refresh can move a keyed link without replacing it, which may blur it.
+  createPendingFocus(
+    () => {
+      groups();
+      const active = navigation?.ownerDocument.activeElement;
+      return active instanceof HTMLAnchorElement &&
+        navigation?.contains(active) &&
+        active.classList.contains("sidebar-automations__row")
+        ? active
+        : undefined;
+    },
+    {
+      requested: (row) =>
+        Boolean(row?.isConnected && row.ownerDocument.activeElement === row.ownerDocument.body),
+      focus: (row) => row?.focus({ preventScroll: true }),
+    },
+  );
   const groupFailureIndicator = (jobs: CronCompactJob[]) =>
     jobs.some(failing) ? (
       <span
@@ -207,7 +226,11 @@ export function SidebarAutomations(props: {
     );
   };
   return (
-    <nav class="sidebar-automations" aria-label={t("tabs.cron")}>
+    <nav
+      ref={(element) => (navigation = element)}
+      class="sidebar-automations"
+      aria-label={t("tabs.cron")}
+    >
       <Show when={inventory().error}>
         {(error) => (
           <InlineAlert
