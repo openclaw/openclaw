@@ -2,7 +2,7 @@ import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import * as markdownCodeRegions from "../../packages/markdown-core/src/markdown-code-regions.js";
 import * as markdownOwnership from "../../packages/markdown-core/src/reasoning-tag-parser.js";
 import * as reasoningSyntax from "../../packages/markdown-core/src/reasoning-tag-syntax.js";
-import * as inboundMetadata from "../auto-reply/reply/strip-inbound-meta.js";
+import * as inboundMetadataBlock from "../auto-reply/reply/strip-inbound-meta-block.js";
 import { MESSAGE_TOOL_DELIVERY_HINTS } from "../plugin-sdk/message-tool-delivery-hints.js";
 import { assistantVisibleTextFilters } from "../shared/text/assistant-visible-text.js";
 import { expectPrefixParity, streamChunks } from "../shared/text/streaming.test-support.js";
@@ -20,7 +20,7 @@ const ownership = vi.spyOn(markdownOwnership, "parseMarkdownOwnership");
 const regions = vi.spyOn(markdownCodeRegions, "findMarkdownCodeRegions");
 const spans = vi.spyOn(markdownCodeRegions, "findMarkdownCodeSpans");
 const canonicalWork = [reasoning, ownership, regions, spans];
-const inbound = vi.spyOn(inboundMetadata, "stripInboundMetadata");
+const inbound = vi.spyOn(inboundMetadataBlock, "stripInboundMetadata");
 beforeEach(() => [...canonicalWork, inbound].forEach((spy) => spy.mockClear()));
 afterAll(() => [...canonicalWork, inbound].forEach((spy) => spy.mockRestore()));
 function characters(calls: ReadonlyArray<readonly [string, ...unknown[]]>) {
@@ -113,10 +113,11 @@ it("preserves marker-free trailing whitespace when requested", () => {
   expect(stream.append("Hello.\n\n").text).toBe("Hello.\n\n");
 });
 
-it.each(["[docs](https://example.com) ", "Context: "])(
+it.each(["[docs](https://example.com) ", "Context: ", "[note: "])(
   "bounds inbound-metadata work after ordinary %s with append and replacement starts",
   (prefix) => {
-    const body = "The operator reads the next line. ".repeat(128) + "Done.";
+    const sentence = "The operator reads the next line. ";
+    const body = sentence.repeat(Math.ceil((64 * 1024) / sentence.length)).slice(0, 64 * 1024);
     for (const replace of [false, true]) {
       inbound.mockClear();
       const stream = createAssistantVisibleStreamText();
@@ -157,6 +158,8 @@ it.each([
   ...MESSAGE_TOOL_DELIVERY_HINTS.map((hint) => `${hint}\nVisible answer`),
   `[Mon 2026-10-24 12:34 ${"long timezone ".repeat(16)}] Visible answer`,
   "[docs](https://example.com)\nContext: ordinary prose",
+  "Context: ordinary prose",
+  "[note: ordinary prose",
   "[^note]: Ordinary footnote\nInline Context: prose",
   "\n\tContext: \t\r\n<active_memory_plugin>\nPrivate context\n</active_memory_plugin>\n\nVisible answer",
   'Conversation info: ⟦openclaw:ctx⟧\n```json\n{"id":"synthetic"}\n```\n\nVisible answer',

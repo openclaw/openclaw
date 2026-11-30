@@ -66,6 +66,7 @@ export function createInboundMetadataStreamProjector(options?: {
   let published = "";
   let discardSuffix = false;
   let holdLine = false;
+  let holdLineMayBeRejected = false;
   let skipBlankLines = false;
   let removedMetadata = false;
   let sourceLength = 0;
@@ -93,6 +94,7 @@ export function createInboundMetadataStreamProjector(options?: {
     }
     discardSuffix = false;
     holdLine = false;
+    holdLineMayBeRejected = false;
     skipBlankLines = false;
     removedMetadata = false;
     sourceLength = 0;
@@ -182,7 +184,29 @@ export function createInboundMetadataStreamProjector(options?: {
     prepareCurrentLine(text);
     cursor = lineStart;
     holdLine = true;
+    holdLineMayBeRejected = false;
     appendOnly = false;
+  };
+  const settleLeadingTimestamp = (text: string) => {
+    if (!holdLine) {
+      return false;
+    }
+    const timestamp = LEADING_TIMESTAMP_PREFIX_RE.exec(text.slice(lineStart));
+    if (timestamp?.index !== 0) {
+      return false;
+    }
+    prepareCurrentLine(text);
+    const timestampEnd = lineStart + timestamp[0].length;
+    removedMetadata = true;
+    appendOnly = false;
+    resumePassthrough(timestampEnd);
+    cursor = timestampEnd;
+    lineStart = timestampEnd;
+    lineBodyStart = body.length;
+    lineMayStartMetadata = true;
+    holdLine = false;
+    holdLineMayBeRejected = false;
+    return true;
   };
 
   const jsonBlockLookaheadIsSettled = (text: string, header: TextLine) => {
@@ -247,6 +271,7 @@ export function createInboundMetadataStreamProjector(options?: {
       appendOnly = false;
       cursor = lineStart;
       holdLine = false;
+      holdLineMayBeRejected = false;
     }
     const trimmed = text.slice(lineStart, newline).trim();
 
@@ -395,6 +420,17 @@ export function createInboundMetadataStreamProjector(options?: {
     );
     const tailStart = Math.max(cursor, lineStart, text.length - INBOUND_CONTEXT_MARKER.length + 1);
     const markerTail = suffixThatMayStartMarker(text.slice(tailStart));
+    if (
+      holdLineMayBeRejected &&
+      !lineStartCandidate &&
+      markerStart < 0 &&
+      markerTail === 0 &&
+      !hasPotentialLeadingTimestamp(text.slice(lineStart))
+    ) {
+      // Rejected candidates are ordinary prose; retain their bytes and append raw deltas.
+      holdLine = false;
+      holdLineMayBeRejected = false;
+    }
     if (holdLine || markerStart >= 0 || lineStartCandidate || markerTail > 0) {
       // The mutable candidate is bounded by one line. Canonicalizing that line keeps
       // every streamed prefix consistent without rescanning the settled reply.
@@ -403,6 +439,7 @@ export function createInboundMetadataStreamProjector(options?: {
       body += stripInboundMetadata(text.slice(lineStart));
       cursor = text.length;
       holdLine = true;
+      holdLineMayBeRejected = true;
       return;
     }
     advanceRaw(text, text.length);
@@ -414,6 +451,9 @@ export function createInboundMetadataStreamProjector(options?: {
       return;
     }
     while (cursor < text.length) {
+      if (settleLeadingTimestamp(text)) {
+        continue;
+      }
       if (skipBlankLines) {
         const newline = text.indexOf("\n", cursor);
         if (newline < 0) {
@@ -453,6 +493,7 @@ export function createInboundMetadataStreamProjector(options?: {
           body += stripInboundMetadata(remaining);
           cursor = text.length;
           holdLine = true;
+          holdLineMayBeRejected = true;
           return;
         }
       }

@@ -3,6 +3,8 @@ import { MESSAGE_TOOL_DELIVERY_HINTS } from "./delivery-hints.js";
 import { INBOUND_CONTEXT_MARKER } from "./inbound-context-marker.js";
 
 const LEADING_TIMESTAMP_PREFIX_RE = /^\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} \d{2}:\d{2}[^\]]*\] */;
+const LEADING_TIMESTAMP_PREFIX_PARTIAL_RE =
+  /^\[(?:[A-Za-z]{0,3}(?: \d{0,4}(?:-\d{0,2}(?:-\d{0,2}(?: \d{0,2}(?::\d{0,2})?)?)?)?)?)?$/u;
 const CHANNEL_CONTEXT_HEADER = `Context: ${INBOUND_CONTEXT_MARKER}`;
 const ACTIVE_MEMORY_CONTEXT_HEADER = "Context:";
 const ACTIVE_MEMORY_OPEN_TAG = "<active_memory_plugin>";
@@ -78,18 +80,16 @@ function hasPotentialLeadingTimestamp(text: string): boolean {
   if (!text.startsWith("[")) {
     return false;
   }
+  const fixedPrefix = text.slice(0, 21);
+  const fixedPrefixValid =
+    fixedPrefix.length === 21
+      ? LEADING_TIMESTAMP_PREFIX_RE.test(`${fixedPrefix}]`)
+      : LEADING_TIMESTAMP_PREFIX_PARTIAL_RE.test(fixedPrefix);
+  if (!fixedPrefixValid) {
+    return false;
+  }
   const close = text.indexOf("]");
-  if (close >= 0) {
-    return LEADING_TIMESTAMP_PREFIX_RE.test(text.slice(0, close + 1));
-  }
-  // The fixed grammar through minutes is 21 ASCII characters. Once that prefix is
-  // complete, every remaining character is part of the timezone until the closer.
-  if (text.length >= 21) {
-    return LEADING_TIMESTAMP_PREFIX_RE.test(`${text}]`);
-  }
-  const grammarPrefix =
-    /^\[(?:[A-Za-z]{0,3}(?: \d{0,4}(?:-\d{0,2}(?:-\d{0,2}(?: \d{0,2}(?::\d{0,2})?)?)?)?)?)?$/u;
-  return grammarPrefix.test(text);
+  return close < 0 || LEADING_TIMESTAMP_PREFIX_RE.test(text.slice(0, close + 1));
 }
 
 function trimInboundStreamBoundary(text: string): string {
