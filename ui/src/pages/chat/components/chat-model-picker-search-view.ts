@@ -16,19 +16,35 @@ const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("
 
 function modelMatchRank(row: ChatModelSearchRow, query: string, terms: string[]): number | null {
   const reference = normalizeSearch(row.reference);
-  if (reference === query && reference.includes("/")) return 0;
+  if (reference === query && reference.includes("/")) {
+    return 0;
+  }
   const name = normalizeSearch(row.name);
-  if (name.startsWith(query)) return 1;
-  if (name.includes(query)) return 2;
+  if (name.startsWith(query)) {
+    return 1;
+  }
+  if (name.includes(query)) {
+    return 2;
+  }
   const keywords = normalizeSearch(row.keywords ?? "");
-  if (keywords.includes(query)) return 3;
+  if (keywords.includes(query)) {
+    return 3;
+  }
   const providerLabel = normalizeSearch(row.providerLabel);
-  if (providerLabel.startsWith(query)) return 4;
-  if (providerLabel.includes(query)) return 5;
-  if (reference.includes(query)) return 6;
+  if (providerLabel.startsWith(query)) {
+    return 4;
+  }
+  if (providerLabel.includes(query)) {
+    return 5;
+  }
+  if (reference.includes(query)) {
+    return 6;
+  }
   if (terms.length > 1) {
     const text = [name, keywords, providerLabel, reference].join(" ");
-    if (terms.every((term) => text.includes(term))) return 7;
+    if (terms.every((term) => text.includes(term))) {
+      return 7;
+    }
   }
   return null;
 }
