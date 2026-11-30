@@ -17,7 +17,7 @@ function imageConfig(primary: string, fallbacks: string[] = [], timeoutMs?: numb
   return { agents: { defaults: { mediaModels: { image: { primary, fallbacks, timeoutMs } } } } };
 }
 
-function runGenerateImage(params: Partial<GenerateImageParams> = {}) {
+function runGenerateImage(params: Partial<GenerateImageParams>) {
   return generateImage({ cfg: {}, prompt: "draw a cat", ...params }, runtimeDeps);
 }
 
