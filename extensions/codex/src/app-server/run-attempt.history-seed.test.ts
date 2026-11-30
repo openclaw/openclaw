@@ -649,3 +649,25 @@ it.each([
     expect(JSON.stringify(selectedItems(await turn))).toContain("REPLACED_BASE_HISTORY");
   },
 );
+
+it("seeds the host handoff pointer when the allowance fits no history", async () => {
+  const { params } = seedParams();
+  delete params.contextEngine;
+  params.config = {
+    ...params.config,
+    agents: { defaults: { compaction: { maxActiveTranscriptBytes: "2mb" } } },
+  };
+  // The host reserves its pointer outside the history allowance; it may exceed that allowance.
+  const prepareBoundedSeed = vi.fn<
+    NonNullable<EmbeddedRunAttemptParams["hostCapabilities"]["prepareBoundedSeed"]>
+  >(async ({ tokenBudget }) => [
+    {
+      role: "user",
+      content: `[OpenClaw context handoff] POINTER_ONLY ${"p".repeat((tokenBudget ?? 1) * 4)}`,
+      timestamp: 0,
+    },
+  ]);
+  params.hostCapabilities = { ...params.hostCapabilities, prepareBoundedSeed };
+  const requests = await runTurn(params, selectedHarness(), "pointer-only");
+  expect(JSON.stringify(selectedItems(requests))).toContain("POINTER_ONLY");
+});

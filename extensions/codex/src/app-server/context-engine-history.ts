@@ -40,6 +40,8 @@ import type {
 } from "./thread-lifecycle-types.js";
 
 type ProjectionParams = Parameters<typeof projectContextEngineAssemblyForCodex>[0];
+// Rendered label and separator around one quoted history message.
+const FRAGMENT_OVERHEAD_CHARS = 32;
 
 function selectHistoryPrefix(
   messages: AgentMessage[],
@@ -139,12 +141,22 @@ export async function prepareCodexContextEngineHistory(params: {
       prepareFileContext: includeAttachments ? projectionParams.prepareFileContext : undefined,
     });
   const projection = await renderProjection(projectionDecision.project);
-  const buildSeed = (seedMessages: AgentMessage[]) =>
-    buildCodexSelectedHistoryItems({
+  const buildSeed = (seedMessages: AgentMessage[]) => {
+    // A host seed may open with its handoff pointer (timestamp 0), which is reserved
+    // outside the history allowance so it arrives even when no history fits.
+    const pointer = seedMessages[0]?.role === "user" && seedMessages[0].timestamp === 0;
+    const pointerTokens = pointer
+      ? Math.ceil((JSON.stringify(seedMessages[0]).length + FRAGMENT_OVERHEAD_CHARS) / 4)
+      : 0;
+    return buildCodexSelectedHistoryItems({
       messages: seedMessages,
-      tokenBudget: params.historyTokenBudget,
+      tokenBudget:
+        params.historyTokenBudget === undefined
+          ? undefined
+          : params.historyTokenBudget + pointerTokens,
       prepareFileContext: projectionParams.prepareFileContext,
     });
+  };
   const historyBootstrapItems = !configured
     ? undefined
     : prepareSeed
