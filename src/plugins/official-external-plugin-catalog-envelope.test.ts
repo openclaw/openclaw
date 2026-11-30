@@ -49,15 +49,19 @@ const trustedFirst = createSigningKey("trusted-first");
 const trustedSecond = createSigningKey("trusted-second");
 const untrusted = createSigningKey("untrusted");
 const signingKeys = [trustedFirst, trustedSecond, untrusted];
-const signerOrders = signingKeys.flatMap((first) => [
-  [first],
-  ...signingKeys
-    .filter((second) => second !== first)
-    .flatMap((second) => [
-      [first, second],
-      [first, second, ...signingKeys.filter((third) => third !== first && third !== second)],
-    ]),
-]);
+const signerOrders: SigningKey[][] = [];
+for (const first of signingKeys) {
+  signerOrders.push([first]);
+  for (const second of signingKeys) {
+    if (first === second) {
+      continue;
+    }
+    signerOrders.push([first, second]);
+    const third = signingKeys.find((candidate) => candidate !== first && candidate !== second);
+    assert(third);
+    signerOrders.push([first, second, third]);
+  }
+}
 
 it.each(
   signerOrders.flatMap((signers) =>
@@ -73,7 +77,7 @@ it.each(
     {
       ...signed,
       extension: { publisher: "fixture" },
-      signatures: signed.signatures.map((signature) => ({ ...signature, extension: "ignored" })),
+      signatures: signed.signatures.map(({ keyid, sig }) => ({ keyid, sig, extension: "ignored" })),
     },
     {
       trustedKeys: [trustedFirst, trustedSecond].map(({ keyId, publicKey }) => ({
