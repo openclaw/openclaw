@@ -184,9 +184,9 @@ export function buildSidebarAttentionEntries(params: {
               : t(failed ? "attention.automationFailed" : "attention.automationOverdue", { time }),
             meta: {
               ...(context ? { context } : {}),
-              ...(!meaningfulBlocker
-                ? { status: t(failed ? "attention.failed" : "attention.overdue") }
-                : {}),
+              status: meaningfulBlocker
+                ? t("chat.sessionDetails.automationAttention")
+                : t(failed ? "attention.failed" : "attention.overdue"),
             },
             arrivedAtMs: timestamp(job),
             action: { kind: "navigate", routeId: "cron" },
