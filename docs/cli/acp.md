@@ -51,6 +51,8 @@ such as the Control UI, restores structured questions in the same Gateway sessio
 
 Gateway failure explanations appear as `[OpenClaw interruption]` message updates before the prompt settles and are included in session replay. A partial answer that reaches the model output token limit returns the ACP stop reason `max_tokens`; user cancellation returns `cancelled`. If you press Stop during a bridge disconnect, keep the bridge open: it sends the Stop for that specific run when it reconnects.
 
+If a prompt also delivers its reply to a channel (`_meta.deliver: true`), a brief bridge reconnect resumes the pending editor prompt without resending the message to the channel.
+
 ## Known limitations
 
 - ACP v1 cannot retract or replace text already displayed. Repeated snapshots of the same item append only a suffix that extends the displayed text; incompatible rewrites are ignored rather than replayed as duplicated narration.
