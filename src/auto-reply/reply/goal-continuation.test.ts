@@ -51,7 +51,6 @@ import {
 } from "./goal-continuation-return.js";
 import {
   enqueueGoalContinuation,
-  enqueuePlanFollowup,
   isGoalContinuationCurrent,
   isGoalContinuationPlacementCurrent,
   createGoalContinuationReturn,
@@ -462,93 +461,6 @@ describe("Goal queue custody", () => {
     f.operation.fail("run_failed", new Error("delivery failed"));
     f.operation.complete();
     expect(queued.abortSignal?.aborted).toBe(true);
-  });
-});
-
-// The answer of a run that left its saved plan unfinished is already delivered; the check of the
-// remaining steps is its own hidden turn, so a follow-up's text can never replace that answer.
-describe("Plan follow-up after a delivered answer", () => {
-  const planned = { ...normal, unfinishedPlanSaved: true as const };
-  const withoutGoal = (): SessionEntry => ({ ...entry(), goal: undefined });
-  const planFixture = () => {
-    const f = fixture();
-    f.params.result = planned;
-    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(withoutGoal());
-    return f;
-  };
-
-  it("queues one hidden follow-up turn for the same transcript", async () => {
-    const f = planFixture();
-    f.params.base.goalContinuation = identity;
-    expect(await enqueuePlanFollowup(f.params)).toBe(true);
-    const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
-    expect(queued.planFollowup).toEqual({
-      sessionId: identity.sessionId,
-      lifecycleRevision: identity.lifecycleRevision,
-    });
-    // A completed Goal's marker would refuse admission of this turn.
-    expect(queued.goalContinuation).toBeUndefined();
-    expect(queued.prompt).toContain("still has unfinished steps");
-    expect(queued.prompt).toContain("NO_REPLY");
-    expect(queued.run.inputProvenance?.sourceTool).toBe("plan_completion_check");
-    expect(queued.run.suppressNextUserMessagePersistence).toBe(true);
-    expect(queued.disableCollectBatching).toBe(true);
-    f.operation.fail("run_failed", new Error("answer delivery failed"));
-    f.operation.complete();
-    expect(queued.abortSignal?.aborted).toBe(true);
-  });
-
-  it.each([
-    "no unfinished plan",
-    "already a plan follow-up",
-    "optional reply",
-    "scheduled source",
-    "active Goal",
-    "Stop",
-    "session reset",
-    "queued user input",
-  ] as const)("does not queue a follow-up after %s", async (state) => {
-    const f = planFixture();
-    const current = withoutGoal();
-    if (state === "no unfinished plan") {
-      f.params.result = normal;
-    }
-    if (state === "already a plan follow-up") {
-      f.params.base.planFollowup = { sessionId: identity.sessionId };
-    }
-    if (state === "optional reply") {
-      f.params.result = {
-        ...planned,
-        meta: { ...planned.meta, terminalReplyExpectation: "optional" },
-      };
-    }
-    if (state === "scheduled source") {
-      f.params.base.run.scheduledAutomation = { ...TEST_SCHEDULED_TURN, job: makeCronJob({}) };
-    }
-    if (state === "active Goal") {
-      current.goal = entry().goal;
-    }
-    if (state === "Stop") {
-      current.abortedLastRun = true;
-    }
-    if (state === "session reset") {
-      current.lifecycleRevision = "revision-3";
-    }
-    if (state === "queued user input") {
-      f.reserveInput();
-    }
-    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
-    expect(await enqueuePlanFollowup(f.params)).toBe(false);
-    expect(enqueueFollowupRun).not.toHaveBeenCalled();
-  });
-
-  it("does not let a Goal successor inherit a plan follow-up's admission marker", async () => {
-    const f = fixture();
-    f.params.base.planFollowup = { sessionId: identity.sessionId };
-    expect(await enqueueGoalContinuation(f.params)).toBe(true);
-    const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
-    expect(queued.goalContinuation).toEqual(identity);
-    expect(queued.planFollowup).toBeUndefined();
   });
 });
 

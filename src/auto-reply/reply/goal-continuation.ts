@@ -391,12 +391,12 @@ export async function enqueueGoalContinuation(params: GoalContinuationParams): P
 
 const PLAN_FOLLOWUP_SOURCE_TOOL = "plan_completion_check";
 
-/** The same transcript, not stopped since the answer. */
+/** The same session lifecycle (an acknowledged compaction successor counts), not stopped. */
 function isPlanFollowupCurrent(followup: PlanFollowup, entry: SessionEntry | undefined): boolean {
   return Boolean(
     entry &&
     !entry.abortedLastRun &&
-    matchesSessionGeneration({ ...followup, exact: "transcript" }, entry),
+    matchesSessionGeneration({ ...followup, exact: "lifecycle" }, entry),
   );
 }
 
@@ -424,6 +424,8 @@ export async function enqueuePlanFollowup(
     !params.result.unfinishedPlanSaved ||
     params.base.planFollowup ||
     params.result.meta.terminalReplyExpectation === "optional" ||
+    // An authored NO_REPLY ends the turn deliberately; it is not an answer to check after.
+    params.result.meta.terminalReply?.disposition === "silent" ||
     !hasIndependentGoalSource(params.base) ||
     !isGoalContinuationOutcome(params.result) ||
     !eligible() ||
