@@ -23,6 +23,19 @@ sidebarTitle: "Client UI"
 - Realtime relay closes send `disposition: "detach"` when the Gateway advertises `talk-session-close-disposition` (older Gateways keep their legacy aborting close); direct WebRTC stops preserve accepted consult runs by default.
 - Ending Talk does not retarget chat focus if the active Talk call belongs to a different session than the displayed chat.
 
+## Apple status chimes
+
+iOS and macOS play three device-local cues during Talk:
+
+- **Listening**: the call is ready for speech.
+- **Call end**: you end a call that reached readiness.
+- **Ready for reply**: native speech recognition resumes after a completed spoken reply.
+
+Live calls are always listening, so they don't play **Ready for reply**.
+Use **Status chimes** in the device controls on **Settings → Talk** to change each cue.
+The cues default to on. An existing macOS **Phase sounds** opt-out keeps unset chime preferences off.
+On macOS, the new cues replace Submarine and Bottle. Pop no longer plays, and **Phase sounds** retains Tink.
+
 ## Apple Watch UI
 
 Tap **Connect Apple Watch** in iPhone **Settings → Apple Watch**, then open

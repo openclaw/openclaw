@@ -25,9 +25,9 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual(status.label, "Listening")
         XCTAssertEqual(talk.label, "End voice conversation")
         XCTAssertEqual(talk.value as? String, "Listening")
-        // One place says the state: no strip above the card, no Model sign-in under it.
+        // One place says the state: no strip above the card or idle sign-in row under it.
         XCTAssertFalse(app.otherElements["chat-talk-activity"].exists)
-        XCTAssertFalse(app.buttons["Model sign-in"].exists)
+        XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)
         XCTAssertEqual(surface.frame.height, restingHeight, accuracy: 1, "Talk keeps the card's height")
         self.assertMinimumTouchTarget(app.buttons["chat-talk-microphone"].firstMatch)
         self.assertMinimumTouchTarget(talk)
@@ -38,6 +38,29 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(input.waitForExistence(timeout: 3))
         XCTAssertEqual(talk.label, "Start voice conversation")
         XCTAssertEqual(surface.frame.height, restingHeight, accuracy: 1)
+    }
+
+    func testTalkKeepsSignInOneTapAwayWhenModelAuthFails() throws {
+        let app = try self.launchTalkFixture(
+            "listening",
+            live: false,
+            extra: [
+                "--openclaw-selected-model-auth-failure-fixture",
+                "--openclaw-model-sign-in-fixture", "ordinary",
+            ])
+        let talk = app.buttons["chat-realtime-control"].firstMatch
+        XCTAssertTrue(talk.waitForExistence(timeout: 8))
+        talk.tap()
+        XCTAssertTrue(app.staticTexts["chat-talk-status"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["Sign-in failed for this model."].exists)
+        // Talk hides the model chip; the row under the card takes its place.
+        XCTAssertFalse(app.buttons["chat-composer-inline-model"].exists)
+        let signIn = app.buttons["chat-model-sign-in"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 3))
+        XCTAssertEqual(signIn.label, "Sign in again")
+        self.attachScreenshot(named: "talk-model-auth-failed")
+        signIn.tap()
+        XCTAssertTrue(app.navigationBars["Provider accounts"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
     func testTalkSaysEachStateInOnePlace() throws {
@@ -134,7 +157,8 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(status.waitForExistence(timeout: 20))
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "Talk puts the keyboard away")
         self.attachScreenshot(named: "talk-over-draft")
-        app.buttons["chat-realtime-control"].firstMatch.tap()
+        // The held draft keeps its own hidden copy of the main button (below the card with a draft); End is the row's.
+        app.otherElements["chat-talk-row"].buttons["chat-realtime-control"].tap()
         XCTAssertTrue(status.waitForNonExistence(timeout: 3))
         self.waitForValue("Keep this draft", of: input)
         XCTAssertTrue(app.buttons["chat-send-message"].waitForExistence(timeout: 3))

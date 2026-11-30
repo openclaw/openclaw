@@ -212,7 +212,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
     }
 
     func watchSessionPullRequests(sessionKeys: [String]) async throws -> Bool? {
-        guard ActivityPillsFixture.isEnabled, !ActivityPillsFixture.goalOnly,
+        guard ActivityPillsFixture.isEnabled, !ActivityPillsFixture.goalOnly, !ActivityPillsFixture.statusMarks,
               let key = sessionKeys.first, ActivityPillsFixture.child(forKey: key) == nil else { return nil }
         let store = self.store
         Task {
@@ -286,6 +286,16 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
     }
 
     func listModels(agentID _: String?) async throws -> [OpenClawChatModelChoice] {
+        if ScreenshotFixtureMode.modelSignInScenario == "provider-detail" {
+            return try OpenClawChatGatewayPayloadCodec.decodeModelChoices(Data(#"""
+            {"models":[
+              {"id":"claude-sonnet-4","name":"Claude Sonnet 4","provider":"claude-cli","available":true},
+              {"id":"claude-sonnet-4","name":"Claude Sonnet 4","provider":"anthropic","available":true},
+              {"id":"openai/gpt-4.1","name":"GPT-4.1","provider":"clawrouter","available":true},
+              {"id":"anthropic/claude-sonnet-4","name":"Claude Sonnet 4","provider":"clawrouter","available":true}
+            ]}
+            """#.utf8))
+        }
         if ScreenshotFixtureMode.modelSignInScenario == "empty" { return [] }
         if ProcessInfo.processInfo.arguments.contains("--openclaw-unavailable-model-fixture") {
             return try OpenClawChatGatewayPayloadCodec.decodeModelChoices(Data(#"""
@@ -403,10 +413,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
                 status: "running",
                 hasActiveRun: true))
         }
-        await ActivityPillsFixture.decorate(
-            sessions: &sessions,
-            parentKey: self.fixture.sessionKey,
-            stoppedAt: self.store.stoppedChildAt)
+        await ActivityPillsFixture.decorate(sessions: &sessions, stoppedAt: self.store.stoppedChildAt)
         if ScreenshotFixtureMode.groupControlsEnabled { sessions += await DrawerGroupFixture.store.sessions() }
         if ScreenshotFixtureMode.sessionStatesEnabled { sessions += ScreenshotFixtureMode.sessionStateRows() }
         if ScreenshotFixtureMode.toolFailuresEnabled {
@@ -557,7 +564,7 @@ actor LocalFixtureChatStore {
 
     init(fixture: LocalChatFixture) {
         self.fixture = fixture
-        self.messages = Self.seedMessages(fixture: fixture)
+        self.messages = PhotoAlbumFixture.messages ?? Self.seedMessages(fixture: fixture)
         self.modelID = fixture.modelID
         if Self.playsToolRunFixture || Self.commandStretchModel != nil {
             self.activeRunID = Self.toolRunID
@@ -674,8 +681,8 @@ actor LocalFixtureChatStore {
             thinkingLevel: self.thinkingLevel,
             // The progress card is read only for a session whose owner the history names.
             sessionInfo: OpenClawChatSessionInfo(
-                hasActiveRun: self.activeRunID != nil,
-                activeRunIds: self.activeRunID.map { [$0] },
+                hasActiveRun: self.historyRunID(normalizedSessionKey) != nil,
+                activeRunIds: self.historyRunID(normalizedSessionKey).map { [$0] },
                 key: owner.map { "agent:\($0):\(normalizedSessionKey)" },
                 agentId: owner),
             inFlightRun: startupSnapshot ?? self.duplicateReplaySessionKey.flatMap { _ in
@@ -1026,7 +1033,7 @@ actor LocalFixtureChatStore {
     func reset() {
         self.duplicateReplaySessionKey = nil
         self.duplicateReplayStarted = false
-        self.messages = Self.seedMessages(fixture: self.fixture)
+        self.messages = PhotoAlbumFixture.messages ?? Self.seedMessages(fixture: self.fixture)
         self.nestedSuccessPending = false
         self.reactionOverrides.removeAll()
         self.modelID = self.fixture.modelID
@@ -1289,12 +1296,12 @@ actor LocalFixtureChatStore {
                     transcriptMessageID: "fixture-long-latest"),
             ]
         }
-        return fixture.seedMessages.enumerated().map { index, text in
+        return ScreenshotFixtureMode.numberedPrompt(at: now) ?? fixture.seedMessages.enumerated().map { i, text in
             self.message(
                 role: "assistant",
                 text: text,
-                timestamp: now + Double(index),
-                transcriptMessageID: "\(fixture.sessionIDPrefix)-seed-\(index)")
+                timestamp: now + Double(i),
+                transcriptMessageID: "\(fixture.sessionIDPrefix)-seed-\(i)")
         }
     }
 
@@ -1443,9 +1450,28 @@ actor LocalFixtureChatStore {
                 transcriptMessageID: "fixture-step-answer"),
         ]
     }
+}
 
+extension LocalFixtureChatStore {
     /// Each chat is several screens tall; its first and latest rows carry markers.
     private static func chatSwitchTranscript(secondSession: Bool) -> [OpenClawChatMessage] {
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-session-links-fixture") {
+            let answer = secondSession
+                ? "The launch plan is ready for review."
+                : """
+                The schedule is in [Launch plan](/chat/main/~key/launch-plan).
+
+                The earlier draft was in [Previous plan](/chat/main/~key/previous-plan).
+                """
+            return [
+                Self.message(
+                    role: "user",
+                    text: "Where can I find the release schedule?",
+                    timestamp: 1,
+                    transcriptMessageID: "question"),
+                Self.message(role: "assistant", text: answer, timestamp: 2, transcriptMessageID: "answer"),
+            ]
+        }
         let id = secondSession ? "B" : "A"
         let topic = secondSession ? "launch plan" : "release checklist"
         let paragraph = String(repeating: "Notes for the \(topic), kept here for later review. ", count: 14)

@@ -231,6 +231,53 @@ export function composerAtomicEditing(
   return [
     separateTypedText,
     keepSelectionOutsideAtoms,
+    EditorView.domEventHandlers({
+      beforeinput(event, view) {
+        const { state } = view;
+        const caret = state.selection.main;
+        const boundary = caret.head - 1;
+        if (
+          event.inputType !== "insertText" ||
+          !event.data ||
+          !event.cancelable ||
+          event.isComposing ||
+          view.composing ||
+          !canEdit() ||
+          !caret.empty ||
+          boundary < 0 ||
+          state.sliceDoc(boundary, caret.head) !== " "
+        ) {
+          return false;
+        }
+        const chip = readRanges(state).iter(boundary);
+        if (!chip.value || chip.to !== boundary) {
+          return false;
+        }
+        // WebKit can place its insertion range before the separator even after
+        // focus restored the caret after it. Insert at the editor's caret once.
+        const target = event.getTargetRanges?.()[0];
+        if (
+          !target?.collapsed ||
+          view.posAtDOM(target.startContainer, target.startOffset) !== boundary
+        ) {
+          return false;
+        }
+        const selection = view.contentDOM.ownerDocument.getSelection();
+        if (
+          !selection?.isCollapsed ||
+          !selection.focusNode ||
+          !view.contentDOM.contains(selection.focusNode) ||
+          view.posAtDOM(selection.focusNode, selection.focusOffset) !== caret.head
+        ) {
+          return false;
+        }
+        view.dispatch(state.replaceSelection(event.data), {
+          userEvent: "input.type",
+          scrollIntoView: true,
+        });
+        return true;
+      },
+    }),
     Prec.highest(
       EditorView.domEventHandlers({
         compositionstart(_event, view) {

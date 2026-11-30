@@ -22,6 +22,7 @@ import { formatUiErrorDetails } from "../../lib/format-error.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ToastNotice } from "../../lib/toast-notice.tsx";
+import { openModelProviderSettings } from "../model-providers/navigation.ts";
 import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
 import { isChatSendReconnecting } from "./chat-send-presentation.ts";
 import type { ChatComposerNoticesProps, ChatViewNoticesProps } from "./chat-view-notices.tsx";
@@ -301,7 +302,12 @@ function renderWorkerRuntimeInstallNotice(
   );
 }
 
+// Composer neighbors share the composer's quiet card frame instead of a
+// floating toast surface, whose shadow the scrolling context would clip.
+const COMPOSER_ERROR_CARD = "chat-composer-neighbor-card chat-composer-neighbor-card--danger";
+
 function ChatErrorNotice(props: {
+  class?: string;
   error: string;
   detail?: unknown;
   action?: JSX.Element;
@@ -338,13 +344,13 @@ function ChatErrorNotice(props: {
   // The toast reads its action for presence and rendering; retain one DOM slot.
   const actions = (
     <div class="stack chat-error__actions">
-      {props.action}
       {props.reportIssue !== false ? <ReportIssueLink /> : undefined}
+      {props.action}
     </div>
   );
   return (
     <ToastNotice
-      class="chat-error"
+      class={props.class ? `chat-error ${props.class}` : "chat-error"}
       toast={toast()}
       action={actions}
       onDismiss={props.onDismiss}
@@ -399,7 +405,9 @@ function ChatReplyErrorNotice(props: {
             type="button"
             class="btn btn--sm chat-error__refresh"
             disabled={!signIn() && !props.connected}
-            onClick={() => (signIn() ? app?.navigate("model-providers") : props.onRefresh?.())}
+            onClick={() =>
+              signIn() ? openModelProviderSettings(app, props.error.provider) : props.onRefresh?.()
+            }
           >
             {t(
               signIn()
@@ -462,7 +470,7 @@ export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
   const refresh = (
     <Show when={props.onRefresh}>
       <button
-        class="app-toast__action app-toast__action--primary chat-error__refresh"
+        class="btn btn--sm chat-error__refresh"
         type="button"
         disabled={!props.connected}
         onClick={() => props.onRefresh?.()}
@@ -489,6 +497,7 @@ export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
             when={error().kind !== "stop"}
             fallback={
               <ChatErrorNotice
+                class={COMPOSER_ERROR_CARD}
                 error={error().summary}
                 action={refresh}
                 onDismiss={props.onDismissRunError}
@@ -582,6 +591,7 @@ export function ChatPlacementStartupNotice(props: {
       </Show>
       <Show when={props.status?.phase === "failed"}>
         <ChatErrorNotice
+          class={COMPOSER_ERROR_CARD}
           error={error()}
           action={
             <Show

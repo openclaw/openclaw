@@ -374,7 +374,7 @@ extension OpenClawChatComposer {
             HStack(spacing: 3) {
                 CleanChatEffortGauge(
                     angle: self.viewModel.composerInlineEffortAngle,
-                    fastModeEnabled: self.viewModel.fastModeIsEnabled,
+                    speedBolt: ChatSpeedBolt(rawValue: self.viewModel.composerSpeedSelection),
                     accentProgress: self.viewModel.thinkingLevel == "ultra",
                     width: CleanChatComposerMetrics.effortGaugeWidth,
                     ink: CleanChatComposerMetrics.footerInk,
@@ -404,7 +404,7 @@ extension OpenClawChatComposer {
         } label: {
             CleanChatEffortGauge(
                 angle: self.viewModel.composerInlineEffortAngle,
-                fastModeEnabled: self.viewModel.fastModeIsEnabled,
+                speedBolt: self.viewModel.fastModeIsEnabled ? .fast : nil,
                 accentProgress: self.viewModel.thinkingLevel == "ultra",
                 width: 20,
                 ink: .secondary,
@@ -456,13 +456,13 @@ extension OpenClawChatComposer {
         #endif
     }
 
-    /// Keep recovery visible when authentication blocks send or a voice note replaces the model menu.
-    /// Talk hides the model chip too, but a working chat needs no sign-in link under it.
+    /// The model chip opens sign-in itself when authentication blocks send. This row stands in for it only
+    /// while Talk or voice-note capture hides the chip.
     var showsModelSignInRow: Bool {
         #if os(iOS)
         guard self.composerChrome == .clean else { return true }
-        return self.viewModel.composerModelAvailabilityMessage != nil ||
-            self.voiceNoteControl?.recorder.isRecording == true
+        if self.voiceNoteControl?.recorder.isRecording == true { return true }
+        return self.isTalkLive && self.viewModel.composerModelAvailabilityMessage != nil
         #else
         !self.usesDesktopModelMenu
         #endif

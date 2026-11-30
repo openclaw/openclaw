@@ -143,6 +143,7 @@ export function createPageState(
   const presentedFields = {
     settings,
     inlineCommandPresentation: page.inlineCommandPresentation,
+    chatSessionCommandCatalog: undefined as ChatPageHost["chatSessionCommandCatalog"],
     assistantName: assistantIdentity.name,
     assistantAvatar: assistantIdentity.avatar,
     assistantAvatarStatus: assistantIdentity.avatarStatus ?? null,
@@ -268,10 +269,6 @@ export function createPageState(
     basePath: context.basePath,
     resourceBasePath: context.resourceBasePath,
     chatLocalInputHistoryBySession: {},
-    chatInputHistorySessionKey: null,
-    chatInputHistoryItems: null,
-    chatInputHistoryIndex: -1,
-    chatDraftBeforeHistory: null,
     chatStreamRenderFrame: null,
     chatLastScrollTop: 0,
     chatLastScrollHeight: 0,

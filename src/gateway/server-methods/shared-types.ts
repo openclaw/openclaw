@@ -331,6 +331,10 @@ type GatewayTransportContext = {
   ensureSandboxHostPort?: () => Promise<number>;
   broadcast: GatewayBroadcastFn;
   broadcastToConnIds: GatewayBroadcastToConnIdsFn;
+  captureChatHistoryEventSeq?: (
+    client: GatewayClient | null,
+    group?: AbortSignal,
+  ) => number | undefined;
   getClientConnIds?: (filter?: (client: GatewayClient) => boolean) => ReadonlySet<string>;
   nodeSendToSession: (
     sessionKey: string,
@@ -464,6 +468,17 @@ export type GatewayRequestContext = GatewayKernelContext &
     trackExecution: typeof import("../../shared/async-work-scope.js").trackAsyncWork;
     /** Local commands can dispatch methods without owning a Gateway server. */
     localEmbedded?: true;
+    /** Agent-turn admission facts; a host without a Gateway publication supplies its own. */
+    loadReplyDispatchRuntime?: (params: {
+      agentId: string;
+      abortSignal?: AbortSignal;
+      onRuntimeLease: (
+        lease: import("../../agents/prepared-model-runtime.types.js").PreparedModelRuntimeLease,
+      ) => void;
+    }) => Promise<
+      | import("../../agents/prepared-model-runtime.types.js").PreparedReplyDispatchRuntime
+      | undefined
+    >;
     /** Live instance routing only; never authorization or wire state. */
     resolveGatewayContext?: GatewayContextResolver;
     hostLifecycle?: import("../server-public.js").GatewayHostLifecycle;

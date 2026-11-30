@@ -185,6 +185,7 @@ export async function prepareParentSubagentResume(params: {
     });
     const adopted = await runtime.adoptPausedSubagentRunForFollowUp({
       childSessionKey: params.resume.childSessionKey,
+      sessionEntry,
       runId: params.runId,
       task: params.task,
       expected,

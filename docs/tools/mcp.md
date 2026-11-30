@@ -72,6 +72,7 @@ When OpenClaw's built-in MCP client cannot start a server, it retries with expon
 Native OAuth authorization failures wait for a credential change instead of a
 timer. The Gateway remembers the failure across sessions, logs it once, and hides
 that server's tools while retaining the sign-in guidance in its catalog diagnostic.
+If a previous OAuth refresh has an uncertain outcome, sign in again to restore the server's tools.
 Signing in, updating that credential, changing the server configuration, or
 explicitly reloading MCP allows discovery again. Other users' credential changes
 do not clear the failure. Inspect `openclaw mcp status --verbose` or
@@ -228,7 +229,7 @@ To sign out of a plugin-declared server, open the plugin's page and select **Acc
 
 ### A stdio server needs a new sign-in
 
-A server that manages its own credentials, such as a local stdio server, can ask for a new sign-in through MCP URL-mode elicitation. OpenClaw declares URL mode on every connection. When a tool call sends a URL request, or fails with a URL elicitation error (`-32042`), the owner sees a sign-in button for that address in a direct chat: **Sign in** on a card below the reply in the Control UI, with the destination domain shown on the card, or a `Connect <server>` button on the reply in other channels. OpenClaw never opens the address itself, and the address stays out of the model's text. The request is answered `cancel` at once because the button arrives with the reply. After signing in, ask again. Group chats, other senders, and turns that have handled untrusted content get no link. Form-mode requests still need the [MCP Apps host](/cli/mcp/apps).
+A server that manages its own credentials, such as a local stdio server, can ask for a new sign-in through MCP URL-mode elicitation. OpenClaw declares URL mode on every connection. When a tool call sends a URL request, or fails with a URL elicitation error (`-32042`), the owner sees a sign-in button for that address in a direct chat: **Sign in** on a card below the reply in the Control UI, with the destination domain shown on the card, or a `Connect <server>` button on the reply in other channels. OpenClaw never opens the address itself, and the address stays out of the model's text. The request is answered `cancel` at once because the button arrives with the reply. After signing in, ask again. Group chats, other senders, and turns that have handled untrusted content get no link. Form-mode requests still need the [MCP Apps host](/cli/mcp/apps). When you receive a form, the question card shows the server’s message above the fields so you can see what your answer applies to.
 
 ### Changes do not reach an active agent
 
