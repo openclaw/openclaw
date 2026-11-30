@@ -470,6 +470,7 @@ describe("ollama setup", () => {
     async ({ modelId, capabilities, input }) => {
       const { fetchMock, configure } = startNonInteractive({
         tags: [],
+        meResponse: capabilities ? jsonResponse({}) : new Response(null, { status: 503 }),
         showResponse: (name) =>
           name === modelId && capabilities
             ? jsonResponse({ capabilities })
@@ -487,6 +488,7 @@ describe("ollama setup", () => {
       expect(result.agents?.defaults?.model).toEqual({ primary: `ollama/${modelId}` });
       expect(fetchMock.mock.calls.map(([url]) => new URL(requestUrl(url)).pathname)).toEqual([
         "/api/tags",
+        "/api/me",
         "/api/show",
       ]);
     },
@@ -543,6 +545,20 @@ describe("Ollama non-interactive onboarding", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
+
+  it.each(["gpt-oss:120b-cloud", "team-model"])(
+    "rejects the requested remote model %s on a signed-out daemon",
+    async (customModelId) => {
+      const { configure } = startNonInteractive({
+        tagModels: [
+          { name: "qwen3:0.6b" },
+          { name: "team-model:latest", remote_model: "gpt-oss:120b" },
+        ],
+        meResponse: new Response(null, { status: 401 }),
+      });
+      await expect(configure({ customModelId })).rejects.toThrow("ollama signin");
+    },
+  );
 
   it("requires verified cloud access before reset without telling an unverified host to sign in", async () => {
     const { runtime } = startNonInteractive({

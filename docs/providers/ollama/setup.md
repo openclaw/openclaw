@@ -84,9 +84,12 @@ sidebarTitle: "Setup"
     suggested model.
 
     You can select a Cloud tag such as `gemma4:cloud` even when the daemon doesn't
-    list it. Setup asks the daemon for the selected model's capabilities without
-    pulling it. If the daemon doesn't report capabilities, OpenClaw uses its
-    bundled Cloud catalog for image support. Unrecognized tags then default to text only.
+    list it. If the daemon reports that it is signed out, setup fails without saving
+    the requested Cloud model or choosing a substitute. Run `ollama signin` on the
+    configured host and retry. Otherwise, setup asks the daemon for the selected
+    model's capabilities without pulling it. If the daemon doesn't report capabilities,
+    OpenClaw uses its bundled Cloud catalog for image support. Unrecognized tags
+    then default to text only.
 
     A local model advertised as embedding-only cannot be selected as the chat
     default. Setup reports an error and leaves the existing configuration intact;
