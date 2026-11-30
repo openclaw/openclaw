@@ -443,59 +443,56 @@ describe("diagnostic memory", () => {
     }
   });
 
-  it.each(["/", "/pod"])(
-    "keeps reclaimable cgroup file cache out of process pressure under mount root %s",
-    (root) => {
-      mockProcessPlatform("linux");
-      vi.spyOn(os, "totalmem").mockReturnValue(4000);
-      vi.spyOn(process, "constrainedMemory").mockReturnValue(1000);
-      // libuv's raw reading: the limit minus a charge that is mostly page cache.
-      vi.spyOn(process, "availableMemory").mockReturnValue(50);
-      const leaf = "/sys/fs/cgroup/service";
-      const files = new Map([
-        ["/proc/self/cgroup", root === "/" ? "0::/service" : "0::/pod/service"],
-        ["/proc/self/mountinfo", `30 1 0:27 ${root} /sys/fs/cgroup rw - cgroup2 cgroup rw`],
-        [`${leaf}/memory.max`, "1000"],
-        [`${leaf}/memory.high`, "max"],
-        [`${leaf}/memory.current`, "950"],
-        [`${leaf}/memory.stat`, "anon 5\nfile 945\ninactive_file 945\n"],
-      ]);
-      const actualRead = fsSync.readFileSync;
-      vi.spyOn(fsSync, "readFileSync").mockImplementation(
-        (file, options) => files.get(String(file)) ?? actualRead(file, options),
-      );
-      const options = {
-        emitSample: false,
-        isBunRuntime: false,
-        physicalMemoryBytes: 4000,
-        heapSizeLimitBytes: 8000,
-        memoryUsage: memoryUsage({}),
-      };
-      const retire = vi.fn();
-      const pressure = channel("openclaw.memory.critical");
-      pressure.subscribe(retire);
-      try {
-        emitDiagnosticMemorySample(options, true, readProcessMemory);
-        expect(events).toEqual([]);
-        expect(retire).not.toHaveBeenCalled();
+  it("keeps reclaimable cgroup file cache out of process pressure and retirement", () => {
+    mockProcessPlatform("linux");
+    vi.spyOn(os, "totalmem").mockReturnValue(4000);
+    vi.spyOn(process, "constrainedMemory").mockReturnValue(1000);
+    // libuv's raw reading: the limit minus a charge that is mostly page cache.
+    vi.spyOn(process, "availableMemory").mockReturnValue(50);
+    const leaf = "/sys/fs/cgroup/service";
+    const files = new Map([
+      ["/proc/self/cgroup", "0::/service"],
+      ["/proc/self/mountinfo", "30 1 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup rw"],
+      [`${leaf}/memory.max`, "1000"],
+      [`${leaf}/memory.high`, "max"],
+      [`${leaf}/memory.current`, "950"],
+      [`${leaf}/memory.stat`, "anon 5\nfile 945\ninactive_file 945\n"],
+    ]);
+    const actualRead = fsSync.readFileSync;
+    vi.spyOn(fsSync, "readFileSync").mockImplementation(
+      (file, options) => files.get(String(file)) ?? actualRead(file, options),
+    );
+    const options = {
+      emitSample: false,
+      isBunRuntime: false,
+      physicalMemoryBytes: 4000,
+      heapSizeLimitBytes: 8000,
+      memoryUsage: memoryUsage({}),
+    };
+    const retire = vi.fn();
+    const pressure = channel("openclaw.memory.critical");
+    pressure.subscribe(retire);
+    try {
+      emitDiagnosticMemorySample(options, true, readProcessMemory);
+      expect(events).toEqual([]);
+      expect(retire).not.toHaveBeenCalled();
 
-        // Anonymous memory holds the same charge.
-        files.set(`${leaf}/memory.stat`, "anon 900\nfile 50\ninactive_file 50\n");
-        emitDiagnosticMemorySample(options, true, readProcessMemory);
-        expect(events).toEqual([
-          expect.objectContaining({
-            level: "critical",
-            reason: "process_memory_threshold",
-            limitBytes: 1000,
-            usedBytes: 900,
-          }),
-        ]);
-        expect(retire.mock.calls.map(([critical]) => critical)).toEqual([true]);
-      } finally {
-        pressure.unsubscribe(retire);
-      }
-    },
-  );
+      // Anonymous memory holds the same charge.
+      files.set(`${leaf}/memory.stat`, "anon 900\nfile 50\ninactive_file 50\n");
+      emitDiagnosticMemorySample(options, true, readProcessMemory);
+      expect(events).toEqual([
+        expect.objectContaining({
+          level: "critical",
+          reason: "process_memory_threshold",
+          limitBytes: 1000,
+          usedBytes: 900,
+        }),
+      ]);
+      expect(retire.mock.calls.map(([critical]) => critical)).toEqual([true]);
+    } finally {
+      pressure.unsubscribe(retire);
+    }
+  });
 
   it.each([
     [1000, 210, false, false],

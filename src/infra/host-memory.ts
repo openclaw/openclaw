@@ -93,12 +93,15 @@ export type ProcessMemory = { limitBytes: number; availableBytes: number | undef
 
 function readProcessMemoryIn(view: ReturnType<typeof readCgroupV2View>): ProcessMemory {
   // libuv reads the leaf too (a delegated mount's unmapped path), but counts file cache as used.
-  return view?.verified
-    ? readLeafCgroupMemory(view)
-    : {
-        limitBytes: process.constrainedMemory(),
-        availableBytes: readProcessAvailableMemoryBytes(),
-      };
+  const leaf = view?.verified ? readLeafCgroupMemory(view) : undefined;
+  // An ordinary leaf without memory files, such as the root cgroup, keeps libuv's host reading.
+  if (leaf && (view?.delegated || leaf.availableBytes !== undefined)) {
+    return leaf;
+  }
+  return {
+    limitBytes: process.constrainedMemory(),
+    availableBytes: readProcessAvailableMemoryBytes(),
+  };
 }
 
 /**

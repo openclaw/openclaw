@@ -464,6 +464,20 @@ it("follows the delegated leaf's charge across moves without consulting a second
   expect(reads.mock.calls.some(([file]) => String(file).startsWith(`${mount}/pod/`))).toBe(false);
 });
 
+it("keeps libuv's host reading when an ordinary leaf has no memory controller files", () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  delete (process.versions as { bun?: string }).bun;
+  vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+  vi.spyOn(process, "availableMemory").mockReturnValue(3 * GiB);
+  mockCgroupFiles(
+    new Map([
+      ["/proc/self/cgroup", "0::/"],
+      ["/proc/self/mountinfo", "30 1 0:27 / /sys/fs/cgroup rw - cgroup2 cgroup rw"],
+    ]),
+  );
+  expect(readProcessMemory()).toEqual({ limitBytes: 0, availableBytes: 3 * GiB });
+});
+
 it.each(["/", "/pod"])(
   "counts the leaf's inactive file cache as available under cgroup mount root %s",
   (root) => {
