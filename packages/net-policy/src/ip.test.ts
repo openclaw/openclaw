@@ -94,7 +94,7 @@ it.each(
         0x0064ff9b000100000000000000000000n ^ (bit < 0 ? 0n : 1n << BigInt(127 - bit));
       const hex = address.toString(16).padStart(32, "0");
       return {
-        literal: Array.from({ length: 8 }, (_, part) => hex.slice(part * 4, part * 4 + 4)).join(
+        literal: Array.from({ length: 8 }, (_word, part) => hex.slice(part * 4, part * 4 + 4)).join(
           ":",
         ),
         local: bit < 0 || bit >= 48,
