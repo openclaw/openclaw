@@ -531,9 +531,7 @@ try {
               );
             } catch (error) {
               receipt.monitorError = String(error);
-              if (!receipt.error) {
-                throw error;
-              }
+              receipt.status = "failed";
             }
             if (receipt.status === "passed") {
               assert.equal(receipt.availability.outageOngoing, false, "Gateway outage is ongoing");
@@ -543,6 +541,7 @@ try {
               `${step}: ${receipt.status}; downtimeMs=${receipt.availability?.downtimeMs}`,
             );
           }
+          assert.equal(receipt.monitorError, undefined, "Availability monitor failed");
         }
         record.outcome = "manual-then-root-package-only-update";
       } else {

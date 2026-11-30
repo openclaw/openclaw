@@ -77,7 +77,9 @@ export function inspectNativeSystemState({ state, uid, packageRoot }) {
     assert.equal(stat.uid, Number(uid), `State is not owned by the service account: ${file}`);
     files.push({ path: file, uid: stat.uid });
     if (stat.isDirectory()) {
-      for (const name of readdirSync(file)) visit(path.join(file, name));
+      for (const name of readdirSync(file)) {
+        visit(path.join(file, name));
+      }
     }
   }
   visit(state);
