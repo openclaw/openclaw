@@ -1,33 +1,42 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../../i18n/index.ts";
-import { extractTextCached } from "../../lib/chat/message-extract.ts";
-import { foldSearchText } from "../../lib/text-match.ts";
 import type { ChatPaneReplyNavigation } from "./chat-pane-reply-navigation.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { buildMessageItems, persistedMessageEntryId } from "./chat-thread-items.ts";
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
 
-// The search index names an entry. Its commentary and answer can be separate bubbles.
-function selectSearchPart(messages: unknown[], query: string) {
-  const parts = buildMessageItems(messages);
-  const words = (value: string) => foldSearchText(value).match(/[\p{L}\p{N}\p{Co}]+/gu) ?? [];
-  const terms = words(query);
-  return terms.length
-    ? parts.find(({ message }) => {
-        const source = words(extractTextCached(message) ?? "");
-        return terms.every((term, index) =>
-          source.some(
-            (word) =>
-              word === term ||
-              (index === terms.length - 1 && word.startsWith(term)) ||
-              (/[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}\p{Script=Hangul}]/u.test(
-                term,
-              ) &&
-                word.includes(term)),
-          ),
-        );
-      })
-    : undefined;
+// Search identifies lines in the saved entry, not words to search for again. A line
+// outside the projected commentary belongs to the remaining answer.
+function selectedSearchKeys(parts: unknown[], match: URLSearchParams): Set<string> {
+  const items = buildMessageItems(parts);
+  const lines = new Set(
+    match
+      .getAll("line")
+      .filter((value) => /^\d+$/u.test(value))
+      .map(Number),
+  );
+  // Some stores can locate the entry but not a narrower passage. Don't invent one.
+  if (!lines.size) return new Set(items.map((item) => item.key));
+  const keys = new Set<string>();
+  const answerKeys: string[] = [];
+  for (const { message, key } of items) {
+    const segment = asOptionalRecord(asOptionalRecord(message)?.openclawStreamFallback);
+    if (!segment) {
+      answerKeys.push(key);
+      continue;
+    }
+    const { startLine, endLine } = segment;
+    if (typeof startLine !== "number" || typeof endLine !== "number") continue;
+    for (const line of lines) {
+      if (startLine <= line && line < endLine) {
+        keys.add(key);
+        lines.delete(line);
+      }
+    }
+  }
+  if (lines.size) for (const key of answerKeys) keys.add(key);
+  return keys.size ? keys : new Set(items.map((item) => item.key));
 }
 
 /** Load the original on a reader action rather than at chat startup. */
@@ -88,25 +97,21 @@ export async function revealOriginalMessage(
         search.close();
       }
     }
-    const query = route && new URLSearchParams(route.hash.slice(1)).get("match");
-    let selectedKey: string | undefined;
-    if (parts.length === 1 && isKeyedAssistantStreamFallbackMessage(parts[0])) {
-      selectedKey = buildMessageItems(parts)[0]?.key;
-    } else if (query && parts.length > 1) {
-      selectedKey = selectSearchPart(parts, query)?.key;
-    }
-    if (query && parts.length > 1 && !selectedKey) {
-      state.lastError = t("chat.messages.originalUnavailable");
-      return;
-    }
+    const match = route && new URLSearchParams(route.hash.slice(1));
+    const matchedKeys = match?.has("hit")
+      ? selectedSearchKeys(parts, match)
+      : parts.length === 1 && isKeyedAssistantStreamFallbackMessage(parts[0])
+        ? new Set(buildMessageItems(parts).map((item) => item.key))
+        : undefined;
+    const firstKey = matchedKeys?.values().next().value;
     pane.revealedMessage =
-      selectedKey && state.currentSessionId
-        ? { sessionId: state.currentSessionId, key: selectedKey }
+      matchedKeys && state.currentSessionId
+        ? { sessionId: state.currentSessionId, keys: matchedKeys }
         : undefined;
     await pane.awaitDomCommit();
     if (
       current() &&
-      !pane.transcript.revealMessage(selectedKey ? { messageKey: selectedKey } : messageId)
+      !pane.transcript.revealMessage(firstKey ? { messageKey: firstKey, matchedKeys } : messageId)
     ) {
       state.lastError = t("chat.messages.originalUnavailable");
     }
@@ -114,7 +119,7 @@ export async function revealOriginalMessage(
     if (route && current()) {
       route.searchParams.delete("message");
       route.searchParams.delete("transcript");
-      if (route.hash.startsWith("#match=")) {
+      if (route.hash.startsWith("#hit=")) {
         route.hash = "";
       }
       pane.context.replace("chat", route);

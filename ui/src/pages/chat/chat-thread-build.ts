@@ -202,7 +202,7 @@ export function buildChatItems(
       continue;
     }
     if (
-      itemKey !== props.revealedMessageKey &&
+      !props.revealedMessageKeys?.has(itemKey) &&
       isHiddenChatCommentary(props, msg, activeCommentaryRunId)
     ) {
       items.push({

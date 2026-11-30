@@ -7,6 +7,7 @@ import {
   SESSION_SEARCH_SNIPPET_TOKENS,
   sessionTranscriptSearchLimit,
   sessionTranscriptSearchTerms,
+  transcriptLineAt,
 } from "./session-transcript-search-policy.js";
 import type { SessionTranscriptSearchResult } from "./session-transcript-search.types.js";
 
@@ -59,39 +60,63 @@ function rankRows(rows: SearchRow[], phrases: Phrase[]): void {
   }
 }
 
-function snippet(row: SearchRow, phrases: Phrase[]): string {
+function snippet(row: SearchRow, phrases: Phrase[], includeMatchLines: boolean | undefined) {
   const { text, tokens } = row;
-  if (tokens.length <= SESSION_SEARCH_SNIPPET_TOKENS) {
-    return boundSessionTranscriptSearchSnippet(text);
-  }
-  const maxStart = tokens.length - SESSION_SEARCH_SNIPPET_TOKENS;
-  const candidates = new Set([0]);
-  for (const matches of row.matches) {
-    for (const offset of matches) {
-      candidates.add(Math.min(maxStart, Math.max(0, offset - SESSION_SEARCH_SNIPPET_TOKENS / 2)));
-    }
-  }
+  const maxStart = Math.max(0, tokens.length - SESSION_SEARCH_SNIPPET_TOKENS);
   let bestStart = 0;
-  let bestScore = -1;
-  for (const start of candidates) {
-    const end = start + SESSION_SEARCH_SNIPPET_TOKENS;
-    const score = row.matches.reduce((sum, matches, index) => {
-      const count = matches.filter(
-        (offset) => offset >= start && offset + phrases[index]!.terms.length <= end,
-      ).length;
-      return sum + (count > 0 ? 1000 + count : 0);
-    }, 0);
-    if (score > bestScore) {
-      bestScore = score;
-      bestStart = start;
+  if (maxStart > 0) {
+    const candidates = new Set([0]);
+    for (const matches of row.matches) {
+      for (const offset of matches) {
+        candidates.add(Math.min(maxStart, Math.max(0, offset - SESSION_SEARCH_SNIPPET_TOKENS / 2)));
+      }
+    }
+    let bestScore = -1;
+    for (const start of candidates) {
+      const end = start + SESSION_SEARCH_SNIPPET_TOKENS;
+      const score = row.matches.reduce((sum, matches, index) => {
+        const count = matches.filter(
+          (offset) => offset >= start && offset + phrases[index]!.terms.length <= end,
+        ).length;
+        return sum + (count > 0 ? 1000 + count : 0);
+      }, 0);
+      if (score > bestScore) {
+        bestScore = score;
+        bestStart = start;
+      }
     }
   }
-  const end = bestStart + SESSION_SEARCH_SNIPPET_TOKENS;
+  const end = Math.min(tokens.length, bestStart + SESSION_SEARCH_SNIPPET_TOKENS);
+  const startChar = bestStart ? tokens[bestStart]!.start : 0;
+  const prefix = bestStart ? " … " : "";
+  const excerpt =
+    prefix +
+    text.slice(startChar, end < tokens.length ? tokens[end - 1]!.end : undefined) +
+    (end < tokens.length ? " … " : "");
+  if (!includeMatchLines) {
+    return boundSessionTranscriptSearchSnippet(excerpt);
+  }
+  // At most one span per token in the selected window, even when query phrases repeat.
+  const ends = new Map<number, number>();
+  for (const [i, matches] of row.matches.entries()) {
+    for (const offset of matches) {
+      const after = offset + phrases[i]!.terms.length;
+      if (offset >= bestStart && after <= end) {
+        ends.set(offset, Math.max(ends.get(offset) ?? 0, after));
+      }
+    }
+  }
+  const shift = prefix.length - startChar;
+  const ranges = [...ends]
+    .toSorted(([a], [b]) => a - b)
+    .map(([from, to]) => ({
+      start: tokens[from]!.start + shift,
+      end: tokens[to - 1]!.end + shift,
+    }));
   return boundSessionTranscriptSearchSnippet(
-    `${bestStart > 0 ? " … " : ""}${text.slice(
-      bestStart === 0 ? 0 : tokens[bestStart]!.start,
-      end === tokens.length ? text.length : tokens[end - 1]!.end,
-    )}${end < tokens.length ? " … " : ""}`,
+    excerpt,
+    { ranges },
+    transcriptLineAt(text, startChar),
   );
 }
 
@@ -170,7 +195,7 @@ export function readSessionActorMemorySearch(
       messageId: row.messageId,
       role: row.role,
       timestamp: row.timestamp,
-      snippet: snippet(row, phrases),
+      ...snippet(row, phrases, input.includeMatchLines),
       score: row.score,
     };
   });

@@ -68,7 +68,9 @@ export type TranscriptProjectionSource = {
   search: TranscriptSearchProjection;
 };
 
-export type TranscriptMessageTarget = string | { messageKey: string };
+export type TranscriptMessageTarget =
+  | string
+  | { messageKey: string; matchedKeys?: ReadonlySet<string> };
 
 export type ChatTranscriptSession = {
   readonly layout: Pick<TranscriptLayoutOwner, "viewportResizePending" | "configureRows" | "ready">;

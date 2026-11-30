@@ -139,7 +139,7 @@ export function projectChatTranscript(
         : undefined,
     showToolCalls: props.showToolCalls,
     persistCommentary: props.persistCommentary,
-    revealedMessageKey: props.replyMessageAccess?.revealedMessageKey,
+    revealedMessageKeys: props.replyMessageAccess?.revealedMessageKeys,
     runWorking: Boolean(props.runWorking),
     runFinalizing: props.runFinalizing,
     runActive: Boolean(props.runActive),
@@ -234,7 +234,7 @@ export function projectChatTranscript(
       transcriptItems,
       expandedToolCards,
       replyNavigationId,
-      props.replyMessageAccess?.revealedMessageKey,
+      props.replyMessageAccess?.revealedMessageKeys,
     );
   }
   const readerExpandedWork = state.readerExpandedWork?.keys;

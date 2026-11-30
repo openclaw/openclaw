@@ -11,7 +11,7 @@ const rowFor = (rows: RevealRows, target: TranscriptMessageTarget) =>
 export class ChatMessageReveal {
   candidate = emptyRows;
   committed = emptyRows;
-  private highlight: { element: HTMLElement; timer: number } | null = null;
+  private highlight: { elements: HTMLElement[]; timer: number } | null = null;
 
   constructor(private readonly messageElements: ReadonlyMap<string, HTMLElement>) {}
 
@@ -95,10 +95,26 @@ export class ChatMessageReveal {
     state.scrollCommand = { behavior, target: "message-offset" };
     virtualizer.scrollToOffset(offset, { behavior });
     const duration = behavior === "auto" ? 1_000 : 1_200;
-    bubble.style.setProperty("--duration", `${duration}ms`);
-    bubble.classList.add("chat-bubble--reply-target");
+    const elements = [bubble];
+    if (typeof message !== "string" && message.matchedKeys) {
+      for (const key of message.matchedKeys) {
+        const part = this.messageElements.get(key);
+        if (
+          part &&
+          part !== bubble &&
+          root.contains(part) &&
+          !part.closest(".chat-virtual-row[data-prepared-row]")
+        ) {
+          elements.push(part);
+        }
+      }
+    }
+    for (const part of elements) {
+      part.style.setProperty("--duration", `${duration}ms`);
+      part.classList.add("chat-bubble--reply-target");
+    }
     this.highlight = {
-      element: bubble,
+      elements,
       timer: window.setTimeout(() => this.clear(), duration),
     };
     return true;
@@ -109,8 +125,10 @@ export class ChatMessageReveal {
       return;
     }
     window.clearTimeout(this.highlight.timer);
-    this.highlight.element.classList.remove("chat-bubble--reply-target");
-    this.highlight.element.style.removeProperty("--duration");
+    for (const part of this.highlight.elements) {
+      part.classList.remove("chat-bubble--reply-target");
+      part.style.removeProperty("--duration");
+    }
     this.highlight = null;
   }
 }

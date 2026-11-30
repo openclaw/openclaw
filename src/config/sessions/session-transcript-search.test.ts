@@ -135,6 +135,31 @@ function agentDatabase() {
 }
 
 describe("searchSessionTranscripts", () => {
+  it("locates only native phrase occurrences in the bounded interactive excerpt", async () => {
+    const scope = transcriptScope("inspection", "agent:main:inspection");
+    await appendTranscriptMessage(scope, {
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "🚉 TOML parser accepted the beta settings." },
+          { type: "text", text: "Found the marker beside beta.toml." },
+        ],
+      },
+    });
+    for (const [query, expected] of [
+      ["beta.toml", [1]],
+      ["parser mark", [0, 1]],
+    ] as const) {
+      const { hits } = searchSessionTranscripts({
+        ...scope,
+        query,
+        match: "prefix",
+        includeMatchLines: true,
+      });
+      expect(hits[0]?.matchLines).toEqual(expected);
+    }
+  });
+
   it.each([
     { query: "cafe", match: undefined, word: "café" },
     { query: "caf", match: "prefix", word: "caféteria" },
@@ -143,16 +168,18 @@ describe("searchSessionTranscripts", () => {
     "keeps the native match for $query in a long preview",
     async ({ query, match, word }) => {
       const suffix = `note\u0001: ${word}\u0001 at the station.`;
-      const text = `decaféteria\u0001 ${"LongFilename ".repeat(43)}${suffix}`;
+      const text = `omitted\n${"context ".repeat(55)}decaféteria\u0001 ${"LongFilename ".repeat(43)}\n${suffix}`;
       await appendUserMessage("trip", "agent:main:main", text);
       const result = await searchSessionTranscriptsAsync({
         agentId: "main",
         env: env(),
         query,
+        includeMatchLines: true,
         ...(match && { match }),
       });
       expect(result.hits).toHaveLength(1);
       const snippet = result.hits[0]!.snippet;
+      expect(result.hits[0]?.matchLines).toEqual([2]);
       expect(snippet.endsWith(suffix)).toBe(true);
       expect(snippet.length).toBeLessThanOrEqual(501);
     },

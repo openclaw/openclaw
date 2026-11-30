@@ -112,6 +112,7 @@ export async function searchProjectedSessionTranscripts(params: {
             sessionKeys: [...rows.keys()],
             query: params.query,
             match: "prefix",
+            includeMatchLines: true,
             limit,
           },
           { agentId: target.agentId, path: target.storePath },

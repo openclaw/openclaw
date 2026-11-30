@@ -1,15 +1,10 @@
-import type {
-  SessionsSearchHit,
-  SessionsSearchResult,
-} from "../../../../packages/gateway-protocol/src/index.js";
+import type { SessionsSearchResult } from "../../../../packages/gateway-protocol/src/index.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { SessionListOptions } from "./session-capability.ts";
 import { buildSessionListParams } from "./session-requests.ts";
 
-export type MessageSearchHit = SessionsSearchHit & { query: string };
-export type VisibleSessionTranscriptSearchResult = Omit<SessionsSearchResult, "results"> & {
-  results: MessageSearchHit[];
+type VisibleSessionTranscriptSearchResult = SessionsSearchResult & {
   sessions: GatewaySessionRow[];
 };
 
@@ -34,12 +29,9 @@ export async function searchVisibleSessionTranscripts(params: {
     source: _source,
     ...scope
   } = buildSessionListParams(params.listOptions);
-  const result = await params.client.request<
-    SessionsSearchResult & { sessions: GatewaySessionRow[] }
-  >("sessions.search", {
+  return params.client.request<VisibleSessionTranscriptSearchResult>("sessions.search", {
     query: params.query,
     limit: 25,
     scope,
   });
-  return { ...result, results: result.results.map((hit) => ({ ...hit, query: params.query })) };
 }

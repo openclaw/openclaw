@@ -95,6 +95,8 @@ export const SessionsSearchHitSchema = closedObject({
   role: stringLiteralUnion(["user", "assistant"]),
   timestamp: Type.Integer({ minimum: 0 }),
   snippet: Type.String(),
+  /** Zero-based lines of indexed text covered by native matches in the displayed excerpt. */
+  matchLines: Type.Optional(Type.Array(Type.Integer({ minimum: 0 }), { maxItems: 48 })),
   score: Type.Number(),
 });
 

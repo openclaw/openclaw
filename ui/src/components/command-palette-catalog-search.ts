@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import type { SessionsSearchHit } from "../../../packages/gateway-protocol/src/index.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type {
   AgentsListResult,
@@ -19,7 +20,6 @@ import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palett
 import { registerRouteSubtitlesEnglish } from "../i18n/locales/en-route-subtitles.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
 import type { PluginListResult } from "../lib/plugins/index.ts";
-import type { MessageSearchHit } from "../lib/sessions/transcript-search.ts";
 import { settingsNavigationLabelForRoute } from "../lib/settings-navigation.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../pages/config/settings-targets.ts";
 import type { IconName } from "./icon-data.ts";
@@ -51,7 +51,7 @@ export type CommandPaletteItem = {
     | "messages";
   action: string;
   session?: GatewaySessionRow;
-  messageHit?: MessageSearchHit;
+  messageHit?: SessionsSearchHit;
   search?: string;
   hash?: string;
   agentId?: string;

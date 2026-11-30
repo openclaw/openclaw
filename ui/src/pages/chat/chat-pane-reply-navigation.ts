@@ -10,7 +10,7 @@ registerChatMessageMetadataEnglish();
 
 export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
   routeMessageId?: string = undefined;
-  revealedMessage: { sessionId: string; key: string } | undefined = undefined;
+  revealedMessage: { sessionId: string; keys: ReadonlySet<string> } | undefined = undefined;
   private activeReplyNavigation: symbol | null = null;
   replyNavigationSessionKey: string | null = null;
   replyNavigationId: string | null = null;
@@ -71,9 +71,9 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     return {
       revision: this.replyMessageRevision,
       navigationId: this.currentReplyNavigationId(sessionKey),
-      revealedMessageKey:
+      revealedMessageKeys:
         this.revealedMessage?.sessionId === this.state?.currentSessionId
-          ? this.revealedMessage?.key
+          ? this.revealedMessage?.keys
           : undefined,
       read: this.readReplyMessage,
       status: this.replyMessageStatus,

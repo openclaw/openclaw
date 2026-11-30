@@ -647,10 +647,12 @@ export function expandReplyTargetWork(
   transcriptItems: readonly ChatRenderItem[],
   expandedToolCards: Map<string, boolean>,
   messageId: string,
-  messageKey?: string,
+  messageKeys?: ReadonlySet<string>,
 ): void {
   const matches = (source: MessageGroup["messages"][number]) =>
-    messageKey ? source.key === messageKey : persistedMessageEntryId(source.message) === messageId;
+    messageKeys
+      ? messageKeys.has(source.key)
+      : persistedMessageEntryId(source.message) === messageId;
   for (const item of transcriptItems) {
     const parts = item.kind === "agent-run-frame" ? item.parts : [item];
     for (const part of parts) {

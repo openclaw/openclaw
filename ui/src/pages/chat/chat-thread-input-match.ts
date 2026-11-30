@@ -55,7 +55,7 @@ export function sameChatItemsStructuralInput(
     previous.workerSetupPending === next.workerSetupPending &&
     previous.showToolCalls === next.showToolCalls &&
     previous.persistCommentary === next.persistCommentary &&
-    previous.revealedMessageKey === next.revealedMessageKey &&
+    previous.revealedMessageKeys === next.revealedMessageKeys &&
     (ignoreWorkingPhase ||
       (previous.runWorking === next.runWorking && previous.runFinalizing === next.runFinalizing)) &&
     previous.runActive === next.runActive &&
