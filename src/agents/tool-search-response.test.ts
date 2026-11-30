@@ -1,20 +1,41 @@
 import { expect, it } from "vitest";
 import { summarizeToolSearchResponse } from "./tool-search-response.test-support.js";
 
-it("keeps the terminal tool metadata without consuming the response or exposing content", async () => {
+it("reports terminal metadata before EOF without consuming the caller's stream or logging content", async () => {
   const output = [
     { type: "message", content: [{ text: "private reply" }] },
     { type: "function_call", name: "dispatch_action", arguments: "private input" },
+    { type: "function_call", name: "sensitive_model_supplied_name" },
   ];
-  const event = { type: "response.completed", response: { model: "fixture-model", output } };
-  const wire = "data: " + JSON.stringify(event) + "\n\n";
-  const response = new Response(wire);
-  expect(await summarizeToolSearchResponse(response)).toEqual({
-    http: 200,
-    model: "fixture-model",
-    terminal: "response.completed",
-    items: ["message", "function_call:dispatch_action"],
-    truncated: false,
-  });
+  const envelope = {
+    model: "private-model",
+    output,
+    error: { code: "server_error", message: "private error" },
+  };
+  const wire =
+    'data: {"type":"response.failed",\r\ndata: "response":' +
+    JSON.stringify(envelope) +
+    "}\r\n\r\n";
+  let close!: () => void;
+  const response = new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(wire));
+        close = () => controller.close();
+      },
+    }),
+  );
+  try {
+    expect(await summarizeToolSearchResponse(response, ["dispatch_action"])).toEqual({
+      http: 200,
+      model: "other",
+      terminal: "response.failed",
+      errorCode: "server_error",
+      items: ["message", "function_call:dispatch_action", "function_call:unknown"],
+      partial: false,
+    });
+  } finally {
+    close();
+  }
   expect(await response.text()).toBe(wire);
 });

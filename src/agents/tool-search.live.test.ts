@@ -115,6 +115,7 @@ async function runLane(
 ): Promise<RequestMetrics> {
   const definitions = [...distractors.slice(0, distractorCount), ...requiredDefinitions];
   const fixtureToolNames = definitions.map((tool) => tool.name);
+  const diagnosticToolNames = [...fixtureToolNames, ...CONTROLS];
   const sessionId = `tool-search-live-${distractorCount}-${lane}`;
   return await withOpenClawTestState(
     { label: sessionId, env: { OPENAI_API_KEY: apiKey } },
@@ -261,7 +262,7 @@ module.exports = {
                 }
                 // Inspect a bounded clone; the runner consumes the original stream.
                 const response = await fetchModel(input, init);
-                responses.push(summarizeToolSearchResponse(response));
+                responses.push(summarizeToolSearchResponse(response, diagnosticToolNames));
                 return response;
               };
             },
@@ -390,13 +391,17 @@ module.exports = {
                   return ["assistant:" + message.stopReason];
                 }
                 return message.role === "toolResult"
-                  ? ["tool:" + message.toolName.slice(0, 96)]
+                  ? [
+                      "tool:" +
+                        (diagnosticToolNames.includes(message.toolName)
+                          ? message.toolName
+                          : "unknown"),
+                    ]
                   : [];
               });
             logLiveProgress(
               JSON.stringify({
                 suite: "tool-search-failure",
-                requestedModel: modelId,
                 lane,
                 distractorCount,
                 responses: await Promise.all(responses),
