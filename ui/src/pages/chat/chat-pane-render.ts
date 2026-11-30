@@ -225,7 +225,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     });
     const setReply = (target: ChatProps["replyTarget"]) => {
       state.chatReplyTarget = target;
-      state.handleChatDraftChange(state.chatMessage);
+      state.composerDraftChanged?.();
     };
     const replyMessageAccess = this.currentReplyMessageAccess(state.sessionKey);
     const composerControls = catalogKey
