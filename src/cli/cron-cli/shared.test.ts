@@ -182,6 +182,28 @@ it.each`
   ${"auto-disabled after schedule errors"} | ${disabled("schedule-errors", 3)}                                                                                                                                                                                                         | ${["disabled (schedule)"]}             | ${[]}                                                             | ${undefined} | ${undefined}
 `("renders $name", expectRendering);
 
+it("shows the next admission retry and waiting reason without changing the last run outcome", () => {
+  const now = Date.now();
+  vi.useFakeTimers().setSystemTime(now);
+  const due = now - 60_000;
+  const reason = "Outside this automation's active hours";
+  const job = makeJob({
+    schedule: { kind: "at", at: new Date(due).toISOString() },
+    state: {
+      nextRunAtMs: due,
+      lastRunStatus: "ok",
+      admissionDeferred: { reason, sinceMs: due, retryAtMs: now + 30_000, attempts: 1 },
+    },
+  });
+  expectRendering({
+    name: "waiting for admission",
+    job,
+    list: ["in <1m", "waiting", `waiting: ${reason}`],
+    show: ["next: in <1m", "status: waiting", `waiting: ${reason}`],
+    json: { status: "ok", state: { nextRunAtMs: due } },
+  });
+});
+
 it("sanitizes, truncates and aligns names and session targets by terminal width", () => {
   const prefix20 = "x".repeat(20);
   const injectedMarker = "cron-table-injection";
