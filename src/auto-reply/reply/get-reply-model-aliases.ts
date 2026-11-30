@@ -1,7 +1,8 @@
 import { listModelAliasCandidates } from "../../agents/model-selection-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 
-const DEFAULT_MODEL_SHORTCUT_PATTERN = /(?<!\S)\/default(?=$|\s|:)/i;
+// Earlier directives can be stripped before the parser checks the left boundary.
+const DEFAULT_MODEL_SHORTCUT_PATTERN = /\/default(?=$|\s|:)/i;
 
 /**
  * Lists `/<alias>` model shorthands a slash message may use. `/default` is a

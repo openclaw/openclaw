@@ -303,7 +303,8 @@ describe("reply directive resolution", () => {
       expected: { rawModelDirective: "default", modelDirectiveSource: "alias" },
     },
     {
-      body: "/think high /DEFAULT now",
+      body: "/think high/DEFAULT now",
+      cfg: { commands: { text: true } },
       cleaned: "now",
       expected: { hasThinkDirective: true, thinkLevel: "high", rawModelDirective: "DEFAULT" },
     },
