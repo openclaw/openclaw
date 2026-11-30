@@ -839,11 +839,6 @@
   font-size: 12px;
 }
 
-.usage-empty-block--compact {
-  padding: 10px;
-  border-style: solid;
-}
-
 .usage-summary-grid,
 .session-summary-grid,
 .usage-insights-grid,
@@ -921,8 +916,7 @@
 
 .usage-summary-sub,
 .session-summary-meta,
-.usage-list-sub,
-.usage-section-meta {
+.usage-list-sub {
   font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;

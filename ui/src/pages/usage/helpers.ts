@@ -45,7 +45,7 @@ export function toggleUsageRangeSelection<T>(
   value: T,
   orderedValues: T[],
   shiftKey: boolean,
-  mode: "toggle" | "append" | "replace",
+  mode: "toggle" | "replace",
 ): T[] {
   if (shiftKey && selected.length > 0) {
     for (const lastSelected of selected.slice(-1)) {
@@ -64,7 +64,7 @@ export function toggleUsageRangeSelection<T>(
   if (selected.includes(value)) {
     return selected.filter((entry) => entry !== value);
   }
-  return mode === "append" ? [...selected, value] : [value];
+  return [value];
 }
 
 export function parseSessionLog(log: SessionLogEntry) {
