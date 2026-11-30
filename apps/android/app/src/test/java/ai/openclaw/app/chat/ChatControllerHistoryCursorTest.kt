@@ -211,6 +211,30 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
+  fun refreshKeepsLoadedOlderRowsWithoutADeltaCursor() =
+    runTest {
+      val rows = (1..240).map { row("note-$it") }
+      val controller =
+        openChatAndLoadOlder { cursor, limit ->
+          // The refreshed tail fits only 210 rows within its byte budget.
+          if (cursor != null) {
+            page(rows.take(cursor.toInt()).takeLast(limit).joinToString(","))
+          } else {
+            val tail = rows.takeLast(limit.coerceAtMost(210))
+            page(tail.joinToString(","), """, "olderCursor":"${rows.size - tail.size}"""")
+          }
+        }
+      val marker = controller.messages.value.first()
+      assertEquals("note-1", marker.entryId)
+      controller.refresh()
+      runCurrent()
+      val refreshed = controller.messages.value
+      assertEquals(marker.id, refreshed.first().id)
+      assertEquals(240, refreshed.size)
+      assertTrue(controller.historyPaging.value.olderComplete)
+    }
+
+  @Test
   fun reopenedSettingsReadKeepsItsRequestedWindowSize() =
     runTest {
       fun rows(range: IntRange) = range.joinToString(",") { positioned("note-$it", it) }
