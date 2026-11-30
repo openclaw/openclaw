@@ -407,17 +407,21 @@ export const sessionSuggestionHandlers: GatewayRequestHandlers = {
             const captureResponse: RespondFn = (...args) => {
               response = args;
             };
-            const label = suggestion.authorLabel ?? suggestion.authorId;
+            // The synthetic dispatch retains its admission behavior; only the sender
+            // attributed to the resulting transcript turn changes.
+            const approver = gatewayClientSessionCreator(client);
             const chatClient: GatewayClient = {
               ...client,
               internal: {
                 ...client.internal,
                 syntheticClient: true,
-                senderAttribution: {
-                  id: suggestion.authorId,
-                  identity: { type: "profile", id: suggestion.authorId },
-                  name: `Suggested by ${label}`,
-                },
+                senderAttribution: approver
+                  ? {
+                      id: approver.id,
+                      identity: { type: "profile", id: approver.id },
+                      ...(approver.label ? { name: approver.label } : {}),
+                    }
+                  : undefined,
               },
             };
             const assertRequestCurrent = () => {

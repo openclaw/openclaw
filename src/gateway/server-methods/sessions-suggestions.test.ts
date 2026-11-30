@@ -402,9 +402,9 @@ it("keeps an uncertain dispatch claimed until retry reconciliation", () =>
         internal: expect.objectContaining({
           syntheticClient: true,
           senderAttribution: {
-            id: "alice",
-            name: "Suggested by Alice",
-            identity: { type: "profile", id: "alice" },
+            id: "owner",
+            name: "Owner",
+            identity: { type: "profile", id: "owner" },
           },
         }),
       },
