@@ -476,7 +476,7 @@ describe("skills cli commands", () => {
   ] as const)("lets the remote Gateway select its inventory: %s", async (argv, params) => {
     const config = { gateway: { mode: "remote" }, agents: { entries: { client: {} } } } as const;
     mocks.bestEffortConfig.mockReturnValue(config);
-mocks.explicitAgent.mockImplementation((_config, id) => resolveConfiguredAgentId(config, id));
+    mocks.explicitAgent.mockImplementation((_config, id) => resolveConfiguredAgentId(config, id));
     mocks.gateway.mockResolvedValue({ ...mocks.report, workspaceDir: "/gateway/research" });
     await run(argv);
     expectOptions(mocks.gateway, { method: "skills.status", params });
