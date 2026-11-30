@@ -1,9 +1,6 @@
 import type { ServerResponse } from "node:http";
 import { expect, it, vi } from "vitest";
-import {
-  writeOpenAiResponsesSse,
-  writeOpenAiResponsesText,
-} from "../../test/helpers/openai-responses-sse.js";
+import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
@@ -55,7 +52,12 @@ async function startIncognitoRun(fixture: Fixture, signal: AbortSignal, runId: s
  * then fails, so the reply needs the fallback model. Every step after the hold retains the
  * run's authority again (exec spawn, model fallback).
  */
-function scriptExecThenFallback(fixture: Fixture, runId: string) {
+async function scriptExecThenFallback(fixture: Fixture, runId: string) {
+  // Model fallback is the proof here; retry pacing has its own coverage.
+  await fixture.state.writeText(
+    "agents/main/agent/settings.json",
+    JSON.stringify({ retry: { provider: { maxRetries: 0 } } }),
+  );
   const release = createDeferred<void>();
   const calls: ProviderCall[] = [];
   const closed: string[] = [];
@@ -78,17 +80,9 @@ function scriptExecThenFallback(fixture: Fixture, runId: string) {
       return;
     }
     if (model !== "fallback-model") {
-      writeOpenAiResponsesSse(response, [
-        {
-          type: "response.failed",
-          response: {
-            id: `failed-${calls.length}`,
-            status: "failed",
-            output: [],
-            error: { code: null, message: "Internal server error" },
-          },
-        },
-      ]);
+      const error = { message: "Rate limit exceeded", type: "rate_limit_exceeded" };
+      response.writeHead(429, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { ...error, code: error.type } }));
       return;
     }
     writeOpenAiResponsesText(response, {
@@ -114,7 +108,7 @@ it("finishes a started Incognito turn after a role-definition edit and refuses t
     signal,
     async (fixture) => {
       const runId = "incognito-role-edit";
-      const script = scriptExecThenFallback(fixture, runId);
+      const script = await scriptExecThenFallback(fixture, runId);
       const sessionKey = await startIncognitoRun(fixture, signal, runId);
       await until(() => script.calls.length === 1, "held first model call");
 
@@ -156,7 +150,7 @@ it("stops a running Incognito turn when users.setRole removes its starter's acce
     signal,
     async (fixture) => {
       const runId = "incognito-role-loss";
-      const script = scriptExecThenFallback(fixture, runId);
+      const script = await scriptExecThenFallback(fixture, runId);
       await startIncognitoRun(fixture, signal, runId);
       await until(() => script.calls.length === 1, "held first model call");
 
