@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CliSessionBinding } from "../config/sessions.js";
+import type { ClaudeCliProjectEntry } from "./cli-session-history.claude-entries.js";
 import {
   appendCoalescedClaudeCliToolMessage,
   createClaudeReseedImportState,
   visitClaudeCliProjectEntries,
-  type ClaudeCliProjectEntry,
   parseClaudeCliHistoryEntry,
   redactClaudeCliHistoryMessage,
   resolveClaudeCliSessionFilePathAsync,
@@ -173,6 +173,9 @@ export async function visitClaudeCliSessionMessages(
     (decoded, lineNumber, lineChars) => {
       let parsedMessage: Message | null = null;
       try {
+        if (reseedState.compactionSeed?.observe(decoded)) {
+          return;
+        }
         const entry =
           lineChars > OVERSIZED_JSONL_LINE_CHARS ? projectOversizedClaudeEntry(decoded) : decoded;
         if (!entry) {

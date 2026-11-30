@@ -269,17 +269,33 @@ export async function compactNativeCliSession(params: {
         abortSignal: params.compactParams.abortSignal,
       });
       compactedMeta = result.meta.agentMeta;
-      if (compactedMeta?.compactionCount === 0) {
-        return; // The transcript was not rewritten; its checkpoint is still current.
+      if (!entry || !target?.storePath || !target.sessionKey) {
+        return;
       }
-      if (entry && target?.storePath && target.sessionKey && compactedMeta?.cliSessionBinding) {
+      let checkpoint = compactedMeta?.cliSessionBinding;
+      let expectedCheckpoint: string | undefined;
+      if (compactedMeta?.compactionCount === 0) {
+        if (!claudeBinding || forkOnResume) {
+          return;
+        }
+        const { readLostClaudeSeedSummary } =
+          await import("../../gateway/cli-session-history.claude.js");
+        const summaryId = await readLostClaudeSeedSummary(claudeBinding, entry.sessionId);
+        if (!summaryId) {
+          return;
+        }
+        expectedCheckpoint = claudeBinding.resumeCheckpointId;
+        checkpoint = { sessionId: claudeBinding.sessionId, resumeCheckpointId: summaryId };
+      }
+      if (checkpoint) {
         await persistCliCompactionCheckpoint({
           agentId: sessionAgentId,
           provider: runtime,
           storePath: target.storePath,
           sessionKey: target.sessionKey,
           expectedSession: entry,
-          binding: compactedMeta.cliSessionBinding,
+          binding: checkpoint,
+          expectedCheckpoint,
           assertCommitAllowed: () => params.compactParams.abortSignal?.throwIfAborted(),
         });
       }

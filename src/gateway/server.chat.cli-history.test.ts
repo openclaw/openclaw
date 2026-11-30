@@ -13,7 +13,7 @@ import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcri
 import {
   buildLegacyReseedPrompt,
   createClaudeTextHistoryLines,
-  receipt,
+  recoveryReceipt,
   withClaudeProjectsDir,
 } from "./cli-session-history.test-support.js";
 import { createTextTranscriptEvent } from "./server-chat.agent-events.test-helpers.js";
@@ -125,9 +125,7 @@ test("chat.history hides native maintenance in a nested fork before its first tu
               sessionId: cliSessionId,
               resumeCheckpointId: "ordinary-ack",
               reseedReceipt: {
-                ...receipt(prompt, sessionId),
-                userTurnDisposition: "omitted",
-                omittedAssistantId: "seed-ack",
+                ...recoveryReceipt(prompt, sessionId),
                 omittedSummaryId: "recovery-summary",
               },
             },
@@ -150,7 +148,7 @@ test("chat.history hides native maintenance in a nested fork before its first tu
     });
     const recoveryRows = createClaudeTextHistoryLines([
       { role: "user", uuid: "seed", content: prompt },
-      { role: "assistant", uuid: "seed-ack", content: "OK" },
+      { role: "assistant", uuid: "seed-ack", parentUuid: "seed", content: "OK" },
       {
         role: "user",
         uuid: "recovery-summary",

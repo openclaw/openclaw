@@ -218,6 +218,7 @@ export async function persistCliCompactionCheckpoint(
   params: CliSessionStoreTarget & {
     expectedSession: InternalSessionEntry;
     binding: CliSessionBinding;
+    expectedCheckpoint?: string;
     assertCommitAllowed?: SessionSourceAssertion;
   },
 ): Promise<void> {
@@ -230,6 +231,8 @@ export async function persistCliCompactionCheckpoint(
       if (
         !current ||
         current.forkNextResume ||
+        (params.expectedCheckpoint !== undefined &&
+          current.resumeCheckpointId !== params.expectedCheckpoint) ||
         current.resumeCheckpointId === params.binding.resumeCheckpointId
       ) {
         return false;
