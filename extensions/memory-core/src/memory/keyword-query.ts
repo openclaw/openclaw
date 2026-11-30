@@ -143,7 +143,21 @@ export function planKeywordSearch(params: {
     // terms already present in a different case or canonical spelling.
     const key = (term: string) => Array.from(term.normalize("NFC"), simpleCaseFold).join("");
     const seen = new Set(tokens.map(key));
-    const expanded = extractKeywords(params.query.normalize("NFC"), params).slice(0, 6);
+    const [first] = tokens;
+    // A single unspaced Han phrase otherwise retries the exact same MATCH.
+    // Use indexable trigrams within the existing six-term body retry budget.
+    const hanRun =
+      params.ftsTokenizer === "trigram" &&
+      tokens.length === 1 &&
+      first &&
+      /^\p{Script=Han}{4,}$/u.test(first)
+        ? Array.from(first)
+        : undefined;
+    const expanded = hanRun
+      ? hanRun
+          .slice(0, Math.min(6, hanRun.length - 2))
+          .map((_, i) => hanRun.slice(i, i + 3).join(""))
+      : extractKeywords(params.query.normalize("NFC"), params).slice(0, 6);
     for (const token of tokenizeFtsQuery(expanded.join(" "))) {
       if (!seen.has(key(token))) {
         seen.add(key(token));
