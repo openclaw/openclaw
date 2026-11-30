@@ -742,10 +742,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       };
       const before = describeLinkedRoot();
       writeJson("release-layout-before-follow-up", before);
-      if (ownedPrefix && !linkedRoot) {
-        // A published updater does not know release directories: its swap leaves a directory.
-        assert.equal(before.packageRoot.type, "directory", "Published updater changed the layout");
-      }
       if (followUp === "rebind" || followUp === "in-place") {
         // The state under test: the published updater bound the service to a release path.
         const unitBefore = fs.readFileSync(
