@@ -73,6 +73,8 @@ export function registerActiveMemoryProviderTests(params: MemoryProviderTestPara
   it.each([
     ["剛剛白色水平飾帶最後是怎麼處理的？", "白色水平飾帶"],
     ["那個屋頂後來怎麼樣了？", "屋頂"],
+    ["請解釋這兩段文字的差異：把新版跟我們上次討論過的草稿比較一下。", "草稿"],
+    ["請比較這兩段文字：把新版與我們上次討論過的配色方案對照。", "配色方案"],
   ])("searches for the named topic but keeps %j in the helper context", async (question, topic) => {
     params.registerPluginConfig({ mode: "escalate", queryMode: "message" });
     params.seedSession(ownerContext.sessionKey, ownerContext.sessionId);

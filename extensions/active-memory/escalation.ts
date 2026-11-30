@@ -55,8 +55,9 @@ function chinesePastOutcomeTopic(message: string): string | undefined {
 }
 
 const CHINESE_RECALL = {
-  intent:
-    /[还還][记記]得|[记記]得(?=.{0,24}(?:[吗嗎]|[?？]))|(?:[之以]前|上(?:次|回)|曾[经經])[\s,，、:：]{0,3}(?:(?:我们|我們|我|你|您)?(?:(?:聊|[说說]|[谈談]|[讨討][论論]|提)(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|[了的])|[决決]定(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了)|[记記][录錄](?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了))|(?:的)?(?:聊天|[对對][话話])[记記][录錄]|的[资資]料)/u,
+  memoryQuestion: /[还還][记記]得|[记記]得(?=.{0,24}(?:[吗嗎]|[?？]))/u,
+  pastReference:
+    /(?:[之以]前|上(?:次|回)|曾[经經])[\s,，、:：]{0,3}(?:(?:我们|我們|我|你|您)?(?:(?:聊|[说說]|[谈談]|[讨討][论論]|提)(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|[了的])|[决決]定(?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了)|[记記][录錄](?:[过過](?=[了的这這那什吗嗎么麼?？。，、\s]|$)|了))|(?:的)?(?:聊天|[对對][话話])[记記][录錄]|的[资資]料)/u,
   future:
     /明(?:天|日|晚|年|早)|今(?:晚|夜|后|後)|[后後](?:天|日)|下(?:周|週|星期|(?:个|個)?月|次|回|礼拜|禮拜)|以(?:后|後)|之(?:后|後)|将来|將來|未来|未來|稍(?:后|後|晚)|待(?:会|會)|等(?:会|會|下)/u,
   retrospective:
@@ -143,35 +144,50 @@ export function resolveRecallEscalationDecision(params: {
     return { decision: "strong-lane-one-hit" };
   }
   const normalized = params.message.replace(/\s+/g, " ").trim();
-  if (RECALL_INTENT_PATTERNS.some((pattern) => pattern.test(normalized))) {
+  const unquoted = normalized.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/gu, " ");
+  // Transforming or quoting supplied text does not ask for its history. An
+  // explanation or comparison can refer to a past discussion after the colon.
+  const instruction =
+    /^(?:[請请](?:你|您)?\s*)?(?:[幫帮]我\s*)?(?:翻[譯译]|引用|引述|改[寫写]|朗[讀读]|[轉转]述|[複复]述|(?<explain>解[釋释])|(?<compare>比[較较]|[對对][比照]))/u.exec(
+      unquoted,
+    );
+  const colon = instruction ? unquoted.search(/[:：]/u) : -1;
+  const directive = colon < 0 ? unquoted : unquoted.slice(0, colon);
+  const continuation = colon < 0 ? "" : unquoted.slice(colon + 1).trim();
+  const asksForContext =
+    instruction?.groups?.compare ||
+    (instruction?.groups?.explain &&
+      (/^(?:一下)?\s*$/u.test(directive.slice(instruction[0].length)) ||
+        /^(?:[請请]\s*)?(?:比[較较]|[對对][比照]|[參参]考|依[據据照]|(?:把|[將将]|用|拿).{1,80}(?:比[較较]|[對对][比照]|相比))/u.test(
+          continuation,
+        )));
+  const historyEvidence = asksForContext ? unquoted : directive;
+  const otherLanguageEvidence = instruction ? historyEvidence : normalized;
+  if (RECALL_INTENT_PATTERNS.some((pattern) => pattern.test(otherLanguageEvidence))) {
     return { decision: "recall" };
   }
-  // Quoted or explicitly supplied text is not evidence of a recall request.
-  // Its dates still count when distinguishing a future reminder from recall.
-  const unquoted = normalized.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/gu, " ");
-  const [lead] = unquoted.split(/[:：]/u, 1);
-  // A named text object can have modifiers; a bare pointer must end the header.
-  // 這段文字的意思 supplies text, whereas 這兩個版本的差異 introduces a comparison.
-  const request =
-    lead &&
-    lead.length < unquoted.length &&
-    /^(?:[請请](?:你|您)?)?(?:[幫帮]我)?(?:翻[譯译]|改[寫写]|朗[讀读]|解[釋释])/u.test(lead) &&
-    /(?:(?:下列|以下|下面)的?(?:[這这])?|[這这])(?:[一兩两]?[段句篇行個个份]|些)?(?:文字|文本|句子|段落|文章|[內内]容|[話话]|(?=\s*$))|原文|(?:翻[譯译]|朗[讀读]|改[寫写])\s*$/u.test(
-      lead,
-    )
-      ? lead
-      : unquoted;
   const topic = chinesePastOutcomeTopic(normalized);
+  const pastReference = CHINESE_RECALL.pastReference.exec(historyEvidence);
   if (
-    (topic !== undefined || CHINESE_RECALL.intent.test(request)) &&
-    (!CHINESE_RECALL.future.test(normalized) || CHINESE_RECALL.retrospective.test(request))
+    (topic !== undefined ||
+      CHINESE_RECALL.memoryQuestion.test(directive) ||
+      pastReference !== null) &&
+    (!CHINESE_RECALL.future.test(normalized) || CHINESE_RECALL.retrospective.test(historyEvidence))
   ) {
-    return { decision: "recall", searchTopic: topic || undefined };
+    // Search the earlier operand, not the entire instruction to compare it.
+    const comparisonTopic =
+      asksForContext &&
+      pastReference &&
+      /^的?([\p{L}\p{N} ]{1,30}?)(?:相比|比[較较]|[對对][比照])(?:一下)?[。！？?!]?$/u
+        .exec(historyEvidence.slice(pastReference.index + pastReference[0].length))?.[1]
+        ?.trim();
+    return { decision: "recall", searchTopic: topic || comparisonTopic || undefined };
   }
   if (
     LOCALIZED_RECALL_INTENT_PATTERNS.some(
       ({ intent, future, retrospective }) =>
-        intent.test(normalized) && (!future.test(normalized) || retrospective.test(normalized)),
+        intent.test(otherLanguageEvidence) &&
+        (!future.test(normalized) || retrospective.test(otherLanguageEvidence)),
     )
   ) {
     return { decision: "recall" };

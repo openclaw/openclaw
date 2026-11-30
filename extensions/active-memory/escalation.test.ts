@@ -187,8 +187,16 @@ describe("active-memory escalation", () => {
 
   it.each([
     ["請解釋這兩個版本的差異：把新版跟我們上次討論過的配色方案比較一下。", "recall"],
+    ["請解釋這兩段文字的差異：把新版跟我們上次討論過的草稿比較一下。", "recall"],
+    ["請翻譯這封郵件：你還記得嗎？", "no-recall-intent"],
+    ["請引用這封郵件：把新版跟我們上次討論過的草稿比較一下。", "no-recall-intent"],
+    ["請比較這封郵件：把新版跟我們上次討論過的草稿比較一下。", "recall"],
+    ["請翻譯我們上次討論過的草稿：保留原有格式。", "recall"],
     ["請翻譯這段文字：你還記得嗎？", "no-recall-intent"],
     ["請解釋這段文字的意思：你還記得嗎？", "no-recall-intent"],
+    ["請解釋這段文字的意思：我們上次討論過的草稿太長了。", "no-recall-intent"],
+    ["請解釋這段文字的意思：你還記得之前討論過的方案嗎？", "no-recall-intent"],
+    ["請解釋：我們上次討論過的配色方案。", "recall"],
     ["請翻譯以下文字並保留格式：你還記得嗎？", "no-recall-intent"],
   ])("distinguishes a comparison instruction from supplied text: %s", (message, expected) => {
     expect(decide("escalate", message)).toBe(expected);
