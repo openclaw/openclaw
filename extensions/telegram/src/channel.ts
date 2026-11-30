@@ -68,7 +68,11 @@ import {
   buildTelegramModelsProviderChannelData,
 } from "./command-ui.js";
 import { resolveTelegramConfigAccessorAccount, telegramConfigAdapter } from "./config-adapter.js";
-import { prepareTelegramConversationRouteOwnersAsync } from "./conversation-route-owner.js";
+import {
+  captureTelegramBoundConversationPermissions,
+  prepareTelegramConversationRouteOwnersAsync,
+  prepareTelegramOutboundConversationPermissionKeys,
+} from "./conversation-route-owner.js";
 import { resolveTelegramOutboundDirectBaseSessionKey } from "./conversation-route.js";
 import {
   listTelegramDirectoryGroupsFromConfig,
@@ -370,6 +374,8 @@ export const telegramPlugin = createChatChannelPlugin({
       defaultMarkdownTableMode: "block",
       targetPrefixes: ["telegram", "tg"],
       prepareConversationRouteOwnersAsync: prepareTelegramConversationRouteOwnersAsync,
+      captureBoundConversationPermissions: captureTelegramBoundConversationPermissions,
+      prepareOutboundConversationPermissionKeys: prepareTelegramOutboundConversationPermissionKeys,
       normalizeTarget: normalizeTelegramMessagingTarget,
       resolveInboundConversation: ({ to, conversationId, threadId }) =>
         resolveTelegramInboundConversation({ to, conversationId, threadId }),

@@ -759,6 +759,11 @@ const deferredOwnerCases: Array<[string, string[], string[], boolean?]> = [
     ],
   ],
   [
+    "agent database read-only access",
+    ["src/state/openclaw-agent-db-readonly.ts"],
+    ["src/state/openclaw-agent-db-schema.ts", "src/state/openclaw-agent-db-schema-helpers.ts"],
+  ],
+  [
     "cold archive preparation",
     [
       "src/config/sessions/session-cold-storage-selection.ts",

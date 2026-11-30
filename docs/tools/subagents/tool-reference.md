@@ -572,6 +572,12 @@ descendants. Cancellation requires current controller authority; read access to
 history or completion results does not grant control. ACP session controls,
 not this tool, own ACP cancellation.
 
+If the Gateway no longer has a live controller for the selected worker,
+cancellation can return `killed: true` with `reason: "no_controller_record"`.
+Local cancellation succeeded. The worker may still finish remotely.
+Check the original worker and its effects before retrying. If you requested
+`cleanup: "delete"`, cancellation can remove the local child session.
+
 Messages and control have distinct effects. `sessions_send` with
 `mode: "steer"` injects guidance into an active supported run and rejects an
 idle target. `mode: "followup"` starts or queues another turn without steering.

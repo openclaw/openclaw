@@ -2258,6 +2258,7 @@
                       "providers/github-copilot",
                       "providers/gmi",
                       "providers/google",
+                      "providers/google-ai-ultra-plan",
                       "providers/google-vertex",
                       "providers/groq",
                       "providers/huggingface",
@@ -3272,7 +3273,7 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
-                  "releases/2026.12.1",
+                  "releases/2026.11.12",
                   "releases/2026.11.11",
                   "releases/2026.11.10",
               "releases/2026.11.9",

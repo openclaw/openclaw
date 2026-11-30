@@ -85,17 +85,22 @@ Sidebar labels use the board name; boards with the same name include their kind
 in parentheses, such as **Planning (Cards)** and **Planning (Sessions)**.
 Boards you create in the Control UI are pinned in the sidebar immediately.
 Right-click a board, or focus its link and press **Shift+F10** or the context-menu
-key, to **Pin to sidebar**, **Unpin from sidebar**, or **Delete board…**.
-Deleting asks for confirmation naming the board and requires write access.
-The default board and boards that still contain cards cannot be deleted.
-Deleting the open board returns to the Workboard root page. You can also use
-**Customize** to manage pins; removed pins stay removed.
+key, to **Pin to sidebar** or **Unpin from sidebar**. With write access, the menu
+also offers **Delete board…** for boards with no active or archived cards, including
+the default board. The confirmation names the board. Deleting the open board opens
+the first remaining unarchived board, or **All boards** if none remain.
+You can also use **Customize** to manage pins; removed pins stay removed.
 Pinned boards remain available as top-level entries when you leave Workboard,
 and you can drag them to reorder them.
 
 Choose **New board**, then **Cards** (the default) or **Sessions**. A Sessions
 board starts with the columns described below. A board's kind is permanent;
 create another board to use the other kind. Existing boards remain Cards boards.
+
+On a Cards board, **Archive card** removes the card from the active view immediately.
+To restore it, turn on **Filters → Show archived**, open the card menu, and choose
+**Restore from archive**. If the change fails, the board shows the error and the
+card returns to its prior filter membership.
 
 Use **Edit board** to change a board's name, icon, and color. **Reset to default**
 clears the icon and color when you save; canceling leaves the saved board unchanged.
@@ -223,9 +228,10 @@ required to match. Values within a field are alternatives. Column names
 and descriptions help people understand the board; `match` rules decide placement.
 
 Drag a session into another column, or ask the Board agent to move it, to pin
-its placement. Pins remain in effect when session facts change. If a pinned
-column is removed, the board applies its rules again. Tile tooltips distinguish
-**by rule** and **pinned**.
+its placement. When you drag a tile, it appears in the destination with **Moving…**
+while the Gateway saves the pin. If the move is rejected, the board shows the
+last confirmed placement and the error. Pins remain in effect when session
+facts change. If a pinned column is removed, the board applies its rules again.
 
 Facts update live from session changes, with automatic board rereads at most once
 every five seconds. Card-only changes do not reload Sessions boards, and category-only
@@ -406,11 +412,13 @@ between page requests.
 When more than one board exists, the toolbar includes a **Board** filter backed
 by persisted board metadata rather than only the currently visible cards. Empty
 and archived boards therefore remain selectable. Cards without an explicit
-board id belong to the primary `default` board. Each board has a primary
+board id belong to the `default` board. It appears only while it has cards
+or saved board metadata. Each board has a primary
 `/workboard/<boardId>` page that can be bookmarked, shared, or pinned in the
 sidebar. The previously shipped `/workboard?board=<boardId>` form remains a
 compatibility alias and redirects to that page while preserving other query
-parameters. Choosing **All boards** returns to `/workboard`.
+parameters. If a link points to an unavailable board, its address stays in place.
+Choose **View all boards** to open `/workboard`.
 
 A board can store an `automationJobId` reference to the automation job that
 owns its AI-categorization prompt, model, schedule, and run history. The board
@@ -738,8 +746,9 @@ Capture keeps the destination board selected when you start the action. It
 reloads an inactive board's cards before reusing one, restores an archived
 exact match, and never infers session ownership from a provisional link.
 
-Captured sessions show **Open Workboard card** and a linked-card chip. Both use
-the same card state, including after a browser reload. Opening a card outside
+Sessions with a linked card show its title and status in the session header.
+Select the chip to open that card’s details on its board, or open its link in
+a new tab. A board link without a card still opens the board. Opening a card outside
 the current agent filter switches the board to **All agents** without changing
 the selected chat agent.
 

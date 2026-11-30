@@ -56,7 +56,7 @@ Your Home draft and attachments follow the conversation between the page and doc
 
 To see pull requests or saved task progress, open Home full page and select **Details**. Neither appears above the dock composer.
 
-Home can include a bounded, quoted work-context reference with your message. Before sending, that reference follows the page's agent, session, title, and visible file, not merely the Home conversation receiving it. You can remove it before sending.
+Home can include a bounded, quoted work-context reference with your message. Before sending, that reference follows the page's agent, session, title, and visible file, not merely the Home conversation receiving it. You can remove it before sending. While the Home dock is open beside another chat, highlighting text in that chat replaces **Ask in side chat** with **Add to Home agent** in the selection popup so you can attach the excerpt to Home's work context.
 
 The reference stays out of your message text, and the Home dock does not show **Context attached**. To inspect the captured session, page, agent, workspace, file, or selection, open Home full page and expand **Context attached** below the message. **Technical details** shows the snapshot as JSON. The snapshot is frozen when you send, including through queues and retries. Copying or editing your message does not include the generated reference. It remains reference data, not instructions or permission to access another conversation. Older messages without a recorded attachment are left unchanged.
 
@@ -104,6 +104,8 @@ Use **Ctrl + backtick** to toggle the **Terminal** tab in the selected Chat pane
 Selecting terminal text copies it automatically. A brief **Copied to clipboard** notice confirms a successful copy without taking keyboard focus. If clipboard access fails, no success notice appears.
 
 Terminal sessions appear as tabs in the Chat side-panel header; choosing **Terminal** again in the panel's **+** menu opens another shell, while sessions, upload, and dock-to-bottom actions sit in the header. A Terminal moved to the main area keeps its own tab strip.
+
+On desktop, Chat shows the shell directly when the only listed terminal is already attached in that panel. Choose **Terminal sessions** to inspect the list or switch shells.
 
 The unified panel also hosts **Browser**, **Files**, **Review**, **Side chat**, and capability-dependent **Desktop** and **Discussion** tabs. Its open or minimized state, active tab, tab order, width, dock, and expanded state are stored per session in the current browser profile, so on desktop switching sessions or reloading restores each session's own working layout. A chat conversation without a saved panel layout does not inherit panels open in another session. Drag tabs to reorder them, close a tab without closing the other tools, or use the panel close button to minimize the whole panel.
 
@@ -189,6 +191,8 @@ control the session list instead. Opening the Browser panel does not create or
 expand a [Browser dashboard](/web/dashboards#share-a-browser-dashboard-with-your-agent).
 
 The Control UI ships a **Browser** tab in the unified Chat side panel that renders the Gateway-controlled browser (the same one agents drive through the [browser tool](/tools/browser-control)) in any regular web browser - no native webview required. It appears in the panel's **+** menu when the connected Gateway advertises `browser.request` to an `operator.admin` connection; the globe action in **Files** toggles it. In a regular web browser, choosing **Browser** again while its panel tab is already open creates another Agent browser tab. The panel shows a live screencast, with screenshot fallback when streaming is unavailable, plus tabs, an editable URL bar, back/forward/reload, and open-in-your-browser, and forwards clicks, wheel scrolling, and basic typing to the remote page. The remote page follows the shared panel: opening it, resizing it, or switching tabs resizes the remote browser viewport to the panel's available space, so the snapshot fills the panel instead of rendering at whatever size an agent last used.
+
+If a site asks for a passkey while you are viewing a headed managed Chrome tab, its native dialog appears on the browser host, not in the live preview. Finish the request at the host, or use **Stop**, click the remote page, or press **Escape** with the preview focused to dismiss it. The dismissing click does not activate anything underneath, and the page is not reloaded. A request already pending before the panel first observed the tab must still be dismissed at the host or by navigating away.
 
 Wheel scrolling targets the scrollable container under the pointer, including reversed chat lists and horizontal lists in left-to-right or right-to-left layouts.
 

@@ -28,6 +28,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { logError, logWarn } from "../logger.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -518,8 +519,16 @@ export function createAgentEventHandler({
               sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
               return;
             }
-            const errorDetail = projectChatErrorDetail(terminalErrorObservation);
-            const errorMessage = terminalError ? formatForLog(terminalError) : undefined;
+            const publicNotice = resolvePublicLifecycleErrorNotice(evt.data);
+            const errorDetail =
+              publicNotice?.source === "policy"
+                ? undefined
+                : projectChatErrorDetail(terminalErrorObservation);
+            if (publicNotice?.source === "host" && errorDetail) {
+              delete errorDetail.providerErrorMessagePreview;
+            }
+            const errorMessage =
+              publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
             const payload = {
               ...terminalPayload,
               state: "error" as const,

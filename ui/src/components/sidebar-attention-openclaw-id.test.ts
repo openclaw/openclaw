@@ -15,7 +15,7 @@ import type {
 } from "../lib/openclaw-id/types.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import { bindJoinRequestPrompt } from "./openclaw-id/join-request-prompt.tsx";
-import { readOpenClawIdAttention } from "./sidebar-attention-openclaw-id.ts";
+import { readOpenClawIdAttention } from "./sidebar-attention-health.ts";
 import { createStore, cronPage } from "./sidebar-attention-store.test-support.ts";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 
@@ -246,10 +246,14 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
         action: {
           kind: "navigate",
           routeId: "plugin",
-          search: "?plugin=openclaw-id-access&id=access",
+          search: "?plugin=openclaw-id-access&id=access&p.request=member%3Aada",
         },
       },
-      { kind: "openClawIdRequest", label: "Mac mini asked to join as a node" },
+      {
+        kind: "openClawIdRequest",
+        label: "Mac mini asked to join as a node",
+        action: { search: "?plugin=openclaw-id-access&id=access&p.request=node%3Amini" },
+      },
     ]),
   );
   await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
@@ -281,7 +285,7 @@ it("prompts once per new request and clears when requests resolve or expire", as
   press("Review");
   await waitForFast(() =>
     expect(navigate).toHaveBeenCalledWith("plugin", {
-      search: "?plugin=openclaw-id-access&id=access",
+      search: "?plugin=openclaw-id-access&id=access&p.request=member%3Abo",
     }),
   );
 

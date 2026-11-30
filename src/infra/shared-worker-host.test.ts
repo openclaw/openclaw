@@ -1,10 +1,15 @@
+import { once } from "node:events";
 import { mkdirSync, readdirSync, readlinkSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
+import { MessageChannel, type MessagePort, Worker } from "node:worker_threads";
+import { afterEach, expect, it, vi } from "vitest";
+import { withinTest } from "../../test/helpers/promise.js";
+import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { initializeGatewayResourceProfile } from "./gateway-resource-profile.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
+import { resolveRuntimeWorkerThreadExecArgv } from "./runtime-worker-url.js";
 import {
   claimsSharedHostSlot,
   createHostedWorker,
@@ -56,9 +61,50 @@ afterEach(async () => {
   );
 });
 
+it("keeps console capture out of the shared host until an endpoint needs it", () => {
+  expect(
+    findSourceImportBackedges("src/infra/shared-worker-host.worker.ts", ["src/logging/console.ts"]),
+  ).toEqual([]);
+});
+
 it("hosts nothing outside the lean profile", () => {
   initializeGatewayResourceProfile({ profile: "standard" });
   expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:agent")).toBe(false);
+});
+
+it("routes diagnostics before loading the SQLite endpoint's file logger", async ({ signal }) => {
+  const host = resolveRuntimeProcessEntrypointUrl("sharedWorkerHost");
+  const probe = `
+    import { workerData } from "node:worker_threads";
+    const fileLoggerLoaded = () => Object.hasOwn(globalThis, Symbol.for("openclaw.fileLogTransport"));
+    await import(workerData.host);
+    const routed = globalThis[Symbol.for("openclaw.loggingState")].forceConsoleToStderr;
+    const cold = fileLoggerLoaded();
+    await import(workerData.sqlite);
+    workerData.control.postMessage([routed, cold, fileLoggerLoaded()]);
+  `;
+  const { port1, port2 } = new MessageChannel();
+  const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(probe)}`), {
+    execArgv: resolveRuntimeWorkerThreadExecArgv(host),
+    workerData: {
+      sharedWorkerHost: true,
+      control: port2,
+      host: host.href,
+      sqlite: sqliteStore.href,
+    },
+    transferList: [port2],
+  });
+  worker.once("message", ({ port }: { port: MessagePort }) => port.close());
+  try {
+    const [states] = await withinTest(
+      Promise.race([once(port1, "message"), once(worker, "exit")]),
+      signal,
+    );
+    expect(states).toEqual([true, false, true]);
+  } finally {
+    port1.close();
+    await worker.terminate();
+  }
 });
 
 it("replaces the whole host when one endpoint needs physical termination", async () => {
@@ -315,15 +361,22 @@ it("charges hosted endpoints once while reserving dedicated same-kind slots", as
   );
 });
 
-it("settles a retried stop that was rejected before the host joined", async () => {
+it("releases a rejected stop's deadline and accepts a retry after the host joins", async () => {
   initializeGatewayResourceProfile({ profile: "lean" });
   const agent = carrier("sqlite-store:agent");
   await agent.started;
   // The supervisor could not confirm exit, then the physical join arrived later.
-  agent.endpoint.retiring("cancelled");
-  const first = agent.endpoint.stop();
-  agent.endpoint.rejectStop(new Error("synthetic supervisor loss"));
-  expect(first.read().status).toBe("rejected");
-  agent.endpoint.finish(1, new Error("synthetic join"));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    agent.endpoint.retiring("shutdown");
+    const first = agent.endpoint.stop();
+    agent.endpoint.rejectStop(new Error("synthetic supervisor loss"));
+    expect(first.read().status).toBe("rejected");
+    expect(vi.getTimerCount()).toBe(0);
+    expect(agent.endpoint.stopDeadlineAt).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+  await agent.exited;
   expect(agent.endpoint.stop().read().status).toBe("fulfilled");
 });
