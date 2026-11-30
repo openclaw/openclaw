@@ -12,11 +12,11 @@ import { modelCatalogEventInvalidation } from "../lib/model-catalog-cache.ts";
 import { ModelCatalogReader } from "../lib/model-catalog-reader.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { createSessionEventRefreshCoordinator } from "../lib/sessions/event-refresh-coordinator.ts";
 import {
   resolveUiConfiguredMainKey,
   resolveUiSelectedGlobalAgentId,
 } from "../lib/sessions/session-key.ts";
-import { searchVisibleSessionTranscripts } from "../lib/sessions/transcript-search.ts";
 import {
   createHumanMentionMenu,
   type HumanMentionMenuHost,
@@ -34,11 +34,7 @@ import {
   type CommandPaletteInputHandoff,
 } from "./command-palette-contract.ts";
 import { CommandPaletteModes, paletteDraftShape } from "./command-palette-mode.ts";
-import {
-  buildCommandPaletteSessionItems,
-  listCommandPaletteSessions,
-  SESSION_SEARCH_SCOPE,
-} from "./command-palette-session-search.ts";
+import { CommandPaletteSessionSearch } from "./command-palette-session-search.ts";
 import type { OpenClawModalDialog } from "./modal-dialog.tsx";
 
 const SEARCH_DEBOUNCE_MS = 200;
@@ -130,15 +126,26 @@ export class CommandPaletteState {
     },
   });
   private activeId: string | null = null;
-  private sessionItems: readonly CommandPaletteItem[] = [];
   private catalogItems: readonly CommandPaletteItem[] = [];
-  private sessionSearchRead: { promise: Promise<void> } | undefined;
-  private sessionSearchFailed = false;
-  private sessionSearchPartial = false;
-  private sessionSearchIndexing = false;
+  private readonly sessionSearch: CommandPaletteSessionSearch;
 
+  private readonly sessionEventRefresh = createSessionEventRefreshCoordinator({
+    active: false,
+    refresh: async () => {
+      const search = normalizeOptionalString(this.draft.message);
+      if (
+        !search ||
+        search.length < SESSION_SEARCH_MIN_CHARS ||
+        this.modes.current === "compose" ||
+        this.composing ||
+        this.mentionMenu.open
+      ) {
+        return;
+      }
+      await this.sessionSearch.search(search);
+    },
+  });
   private sessionSearchTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
-  private sessionSearchId = 0;
   private catalogLoad?: {
     client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
     agentId: string;
@@ -172,6 +179,7 @@ export class CommandPaletteState {
     private readonly onDraftInitialized: () => void,
     private readonly publish: () => void,
   ) {
+    this.sessionSearch = new CommandPaletteSessionSearch(context, () => this.open, this.changed);
     this.draft = new PaletteSessionDraft(
       element,
       () => ({ context: this.context, open: this.open }),
@@ -193,7 +201,7 @@ export class CommandPaletteState {
       getGateway: () => this.context?.gateway,
       invalidateRequests: (change) => {
         this.invalidateSessionSearch();
-        this.sessionSearchRead = undefined;
+        this.sessionSearch.read = undefined;
         this.catalogLoad = undefined;
         this.modelReader.clear();
         this.modelSearchRead = undefined;
@@ -206,13 +214,25 @@ export class CommandPaletteState {
       },
       onSnapshot: () => this.synchronizePresentationScope(),
       ensureInitialData: () => this.scheduleSessionSearch(this.draft.message),
-      onPageActivation: () => void this.ensureCatalogItems(),
+      onPageActivation: () => {
+        this.sessionEventRefresh.setActive(
+          this.open && this.gateway.connected && document.visibilityState !== "hidden",
+        );
+        void this.ensureCatalogItems();
+      },
     });
   }
 
   readonly handleGatewayEvent: Parameters<ApplicationContext["gateway"]["subscribeEvents"]>[0] = (
     event,
   ) => {
+    if (
+      this.open &&
+      event.event === "sessions.changed" &&
+      asNullableRecord(event.payload)?.reason !== "activity-summary"
+    ) {
+      this.sessionEventRefresh.schedule();
+    }
     const invalidation = modelCatalogEventInvalidation(event);
     const cron = this.context && isCronInventoryInvalidation(event);
     if (invalidation === "clear") {
@@ -400,21 +420,19 @@ export class CommandPaletteState {
   };
 
   private invalidateSessionSearch() {
+    this.sessionEventRefresh.reset();
     if (this.sessionSearchTimer !== null) {
       globalThis.clearTimeout(this.sessionSearchTimer);
       this.sessionSearchTimer = null;
     }
-    this.sessionSearchId += 1;
+    this.sessionSearch.invalidate();
     this.changed();
   }
 
   private clearSessionSearch() {
     this.invalidateSessionSearch();
-    this.sessionItems = [];
-    this.sessionSearchRead = undefined;
-    this.sessionSearchFailed = false;
-    this.sessionSearchPartial = false;
-    this.sessionSearchIndexing = false;
+    this.sessionEventRefresh.setActive(false);
+    this.sessionSearch.clear();
   }
 
   private clearCatalogSearch() {
@@ -527,9 +545,12 @@ export class CommandPaletteState {
       if (search.length < SESSION_SEARCH_MIN_CHARS) {
         return;
       }
+      this.sessionEventRefresh.setActive(
+        this.gateway.connected && document.visibilityState !== "hidden",
+      );
       void this.ensureCatalogItems();
       if (this.props.onSelectSession) {
-        this.sessionSearchRead = { promise: this.searchSessions(search) };
+        void this.sessionSearch.search(search);
         this.changed();
       }
     };
@@ -537,67 +558,6 @@ export class CommandPaletteState {
       applySearch();
     } else {
       this.sessionSearchTimer = globalThis.setTimeout(applySearch, SEARCH_DEBOUNCE_MS);
-    }
-  }
-
-  private async searchSessions(search: string) {
-    const { sessions, gateway } = this.context;
-    const client = gateway.snapshot.client;
-    if (!sessions || gateway?.snapshot.phase !== "connected" || !client) {
-      return;
-    }
-    const requestId = ++this.sessionSearchId;
-    this.sessionSearchFailed = false;
-    const scope = gatewayPresentationScope(gateway);
-    const isCurrent = () =>
-      requestId === this.sessionSearchId &&
-      gatewayPresentationScope(gateway) === scope &&
-      this.open &&
-      gateway.snapshot.client === client &&
-      gateway.snapshot.phase === "connected";
-    const transcriptSearch = searchVisibleSessionTranscripts({
-      client,
-      query: search,
-      listOptions: SESSION_SEARCH_SCOPE,
-      isCurrent,
-    })
-      .then((result) => ({ error: false as const, result }))
-      .catch(() => ({ error: true as const, result: null }));
-    try {
-      const reads = listCommandPaletteSessions(sessions, search);
-      const result = await reads.live;
-      if (!isCurrent() || !result) {
-        return;
-      }
-      const visibleRows = result.sessions;
-      const visibleKeys = new Set(visibleRows.map((row) => row.key));
-      const transcriptOutcome = await transcriptSearch;
-      if (!isCurrent()) {
-        return;
-      }
-      const transcriptResult = transcriptOutcome.result;
-      this.sessionSearchPartial = transcriptOutcome.error;
-      this.sessionSearchIndexing = transcriptResult?.indexing === true;
-      const matches = { visibleRows, visibleKeys, transcriptResult, search };
-      this.sessionItems = buildCommandPaletteSessionItems(matches);
-      void reads.archived.then((archived) => {
-        if (isCurrent() && archived?.sessions.length) {
-          this.sessionItems = buildCommandPaletteSessionItems({
-            ...matches,
-            archivedRows: archived.sessions,
-          });
-          this.changed();
-        }
-      });
-    } catch {
-      // Keep search failures visible rather than presenting a successful empty result.
-      if (isCurrent()) {
-        this.sessionSearchFailed = true;
-      }
-    } finally {
-      if (isCurrent()) {
-        this.changed();
-      }
     }
   }
 
@@ -698,7 +658,7 @@ export class CommandPaletteState {
       defaultAgentId:
         this.context?.agentSelection.state.selectedId ??
         resolveUiSelectedGlobalAgentId(gateway ?? {}),
-      sessionItems: this.sessionItems,
+      sessionItems: this.sessionSearch.items,
       remoteSearchOffline:
         !this.gateway.connected && Boolean(normalizeOptionalString(this.searchQuery)),
       modelSearchError:
@@ -708,13 +668,13 @@ export class CommandPaletteState {
       nativeDeviceSettings: this.context?.nativeDeviceSettings ?? null,
       catalogItems: this.catalogItems,
       modelItems: this.modelItems,
-      sessionSearchRead: this.sessionSearchRead,
+      sessionSearchRead: this.sessionSearch.read,
       catalogSearchRead: this.catalogLoad,
       modelSearchRead: this.modelSearchRead,
       catalogSearchPending: Boolean(this.catalogLoad && this.catalogLoad.loadedAt === undefined),
-      sessionSearchFailed: this.sessionSearchFailed,
-      sessionSearchPartial: this.sessionSearchPartial,
-      sessionSearchIndexing: this.sessionSearchIndexing,
+      sessionSearchFailed: this.sessionSearch.failed,
+      sessionSearchPartial: this.sessionSearch.partial,
+      sessionSearchIndexing: this.sessionSearch.indexing,
       onToggle: this.togglePalette,
       onQueryChange: (query: string, event: InputEvent) => {
         this.draft.setMessage(

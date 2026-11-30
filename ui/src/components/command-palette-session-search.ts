@@ -6,9 +6,11 @@ import {
 } from "../../../src/shared/session-search-text.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { clampText } from "../lib/format.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { SESSION_SEARCH_SCOPE } from "../lib/sessions/session-requests.ts";
+import { searchVisibleSessionTranscripts } from "../lib/sessions/transcript-search.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 
 export const SESSION_ACTION_PREFIX = "session:";
@@ -153,4 +155,101 @@ export function buildCommandPaletteSessionItems(params: {
       session: row,
     }));
   return [...live, ...archived];
+}
+
+/** Remote search results retain their own request lifetime across palette updates. */
+export class CommandPaletteSessionSearch {
+  items: readonly CommandPaletteItem[] = [];
+  read: { promise: Promise<void> } | undefined;
+  failed = false;
+  partial = false;
+  indexing = false;
+  private revision = 0;
+
+  constructor(
+    private readonly context: ApplicationContext,
+    private readonly isOpen: () => boolean,
+    private readonly changed: () => void,
+  ) {}
+
+  invalidate() {
+    this.revision += 1;
+  }
+
+  clear() {
+    this.invalidate();
+    this.items = [];
+    this.read = undefined;
+    this.failed = false;
+    this.partial = false;
+    this.indexing = false;
+  }
+
+  search(query: string) {
+    const promise = this.run(query);
+    this.read = { promise };
+    this.changed();
+    return promise;
+  }
+
+  private async run(search: string) {
+    const { sessions, gateway } = this.context;
+    const client = gateway.snapshot.client;
+    if (!sessions || gateway?.snapshot.phase !== "connected" || !client) {
+      return;
+    }
+    const requestId = ++this.revision;
+    this.failed = false;
+    const scope = gatewayPresentationScope(gateway);
+    const isCurrent = () =>
+      requestId === this.revision &&
+      gatewayPresentationScope(gateway) === scope &&
+      this.isOpen() &&
+      gateway.snapshot.client === client &&
+      gateway.snapshot.phase === "connected";
+    const transcriptSearch = searchVisibleSessionTranscripts({
+      client,
+      query: search,
+      listOptions: SESSION_SEARCH_SCOPE,
+      isCurrent,
+    })
+      .then((result) => ({ error: false as const, result }))
+      .catch(() => ({ error: true as const, result: null }));
+    try {
+      const reads = listCommandPaletteSessions(sessions, search);
+      const result = await reads.live;
+      if (!isCurrent() || !result) {
+        return;
+      }
+      const visibleRows = result.sessions;
+      const visibleKeys = new Set(visibleRows.map((row) => row.key));
+      const transcriptOutcome = await transcriptSearch;
+      if (!isCurrent()) {
+        return;
+      }
+      const transcriptResult = transcriptOutcome.result;
+      this.partial = transcriptOutcome.error;
+      this.indexing = transcriptResult?.indexing === true;
+      const matches = { visibleRows, visibleKeys, transcriptResult, search };
+      this.items = buildCommandPaletteSessionItems(matches);
+      void reads.archived.then((archived) => {
+        if (isCurrent() && archived?.sessions.length) {
+          this.items = buildCommandPaletteSessionItems({
+            ...matches,
+            archivedRows: archived.sessions,
+          });
+          this.changed();
+        }
+      });
+    } catch {
+      // Keep search failures visible rather than presenting a successful empty result.
+      if (isCurrent()) {
+        this.failed = true;
+      }
+    } finally {
+      if (isCurrent()) {
+        this.changed();
+      }
+    }
+  }
 }

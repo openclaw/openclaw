@@ -95,6 +95,36 @@ function agentContext(
 describe("CommandPalette search", () => {
   registerCommandPaletteTestHooks();
 
+  it("refreshes renamed sessions in an open search and stops refreshing when closed", async () => {
+    let result = createSessionResult("agent:main:garden", "Alder spring care");
+    const list = vi.fn(async () => result);
+    const { palette, query, emit } = await mountSearch({ methods: ["sessions.search"] }, list);
+    await searchPalette(palette, "Alder");
+    const input = paletteInput(palette);
+    pressKey(input, "ArrowDown");
+    await palette.updateComplete;
+    const selected = input.getAttribute("aria-activedescendant");
+    expect(findPaletteOption(palette, "Alder spring care")).toBeDefined();
+
+    result = createSessionResult("agent:main:garden", "Alder summer care");
+    emit("sessions.changed", { sessionKey: "agent:main:garden", reason: "patch" });
+    await settlePalette(palette, 5_000);
+    expect(findPaletteOption(palette, "Alder summer care")).toBeDefined();
+    expect(findPaletteOption(palette, "Alder spring care")).toBeUndefined();
+    expect(input.value).toBe("Alder");
+    expect(input.getAttribute("aria-activedescendant")).toBe(selected);
+    expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain(
+      "Alder summer care",
+    );
+
+    pressKey(input, "Escape");
+    await palette.updateComplete;
+    list.mockClear();
+    emit("sessions.changed", { sessionKey: "agent:main:garden", reason: "patch" });
+    await settlePalette(palette, 20_000);
+    expect(list).not.toHaveBeenCalled();
+  });
+
   it("lazily searches compact automation names once per connection", async () => {
     const request = catalogRequest({
       "models.list": { models: [] },
