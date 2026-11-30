@@ -68,8 +68,8 @@ export function describeToolGroup(
       total: all.length,
       label: t(
         all.length === 1
-          ? "chat.toolCards.savedSubagentResult"
-          : "chat.toolCards.savedSubagentResults",
+          ? "chat.toolCards.subagentResultDeliveryFailed"
+          : "chat.toolCards.subagentResultsDeliveryFailed",
       ),
       outcomes: [],
     };

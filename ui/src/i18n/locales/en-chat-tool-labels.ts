@@ -4,8 +4,8 @@ import { en } from "./en.ts";
 const enChatToolLabels = {
   chat: {
     toolCards: {
-      savedSubagentResult: "Saved subagent result",
-      savedSubagentResults: "Saved subagent results",
+      subagentResultDeliveryFailed: "Couldn’t deliver subagent result",
+      subagentResultsDeliveryFailed: "Couldn’t deliver subagent results",
       subagentResult: "Subagent result",
       patch: {
         move: "Move {source} → {path}",
