@@ -80,19 +80,23 @@ it.each(["same", "different"] as const)(
     let replaceFrame: (() => Promise<void>) | undefined;
     let pending: Promise<void> | undefined;
     const staging = mountSolid(() => {
-      const [frame, setFrame] = createSignal(props);
+      const [frame, setFrame] = createSignal({ props, ready: null as Promise<null> | null });
+      const readiness = createMemo(() => frame().ready);
       replaceFrame = action(function* () {
         setFrame({
-          ...props,
-          displayFacts: createChatDisplayFacts(nextCache, nextHost, target),
+          props: { ...props, displayFacts: createChatDisplayFacts(nextCache, nextHost, target) },
+          ready: held.promise,
         });
         yield held.promise;
       });
       const publication = createMemo(() => {
         // A new view frame creates function-backed props before its render settles.
-        createTranscriptActions(context, merge(frame));
+        createTranscriptActions(
+          context,
+          merge(() => frame().props),
+        );
         publications++;
-        return null;
+        return readiness();
       });
       return <Loading>{publication()}</Loading>;
     });
