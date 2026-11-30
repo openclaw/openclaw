@@ -56,21 +56,66 @@ describe("state-dir-gateway-check", () => {
     ).toEqual({ kind: "allow" });
   });
 
-  it.skipIf(process.platform !== "win32")(
-    "treats state and config paths that differ only by case as the same directory",
-    () => {
-      const lowerStateDir = path.join(root, ".openclaw");
-      const upperStateDir = path.join(root, ".OPENCLAW");
+  it
+    .skipIf(process.platform !== "win32")
+    .each(
+      [1, 2, 3, 4].flatMap((depth) =>
+        (["upper", "lower", "alternating", "inverse"] as const).flatMap((casing) =>
+          (["live Gateway", "installed Gateway service"] as const).flatMap((source) =>
+            (["warn", "refuse"] as const).map((mode) => ({ depth, casing, source, mode })),
+          ),
+        ),
+      ),
+    )(
+    "preserves Windows identity at depth $depth with $casing case for $source/$mode",
+    async ({ depth, casing, source, mode }) => {
+      const renderCase = (value: string) => {
+        if (casing === "upper") return value.toUpperCase();
+        if (casing === "lower") return value.toLowerCase();
+        return Array.from(value, (char, index) =>
+          (index % 2 === 0) === (casing === "alternating")
+            ? char.toUpperCase()
+            : char.toLowerCase(),
+        ).join("");
+      };
+      const suffix = Array.from({ length: depth }, (_, index) => `State${index}Leaf`);
+      const cliStateDir = path.join(root, ...suffix);
+      const gatewayStateDir = path.join(root, ...suffix.map(renderCase));
+      const cliConfigPath = path.join(cliStateDir, "OpenClaw.json");
+      const gatewayConfigPath = path.join(gatewayStateDir, renderCase("OpenClaw.json"));
+      // Missing suffixes retain input spelling after the existing ancestor is resolved.
+      await expect(fs.lstat(cliStateDir)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.lstat(gatewayStateDir)).rejects.toMatchObject({ code: "ENOENT" });
+      const params = {
+        cliStateDir,
+        cliConfigPath,
+        gatewayStateDir,
+        gatewayConfigPath,
+        source,
+        mode,
+      };
+
       expect(
         compareCliGatewayStateDirs({
-          cliStateDir: lowerStateDir,
-          cliConfigPath: path.join(lowerStateDir, "openclaw.json"),
-          gatewayStateDir: upperStateDir,
-          gatewayConfigPath: path.join(upperStateDir, "openclaw.json"),
-          source: "installed Gateway service",
-          mode: "refuse",
+          ...params,
+          gatewayStateDir: path.join(root, "OtherState"),
+          gatewayConfigPath: cliConfigPath,
         }),
-      ).toEqual({ kind: "allow" });
+      ).toMatchObject({
+        kind: mode,
+        message: expect.stringContaining("different state directories"),
+      });
+      expect(
+        compareCliGatewayStateDirs({
+          ...params,
+          gatewayStateDir: cliStateDir,
+          gatewayConfigPath: path.join(cliStateDir, "OtherConfig.json"),
+        }),
+      ).toMatchObject({
+        kind: mode,
+        message: expect.stringContaining("different config paths"),
+      });
+      expect(compareCliGatewayStateDirs(params)).toEqual({ kind: "allow" });
     },
   );
 
