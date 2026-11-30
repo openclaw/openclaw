@@ -153,6 +153,16 @@ timing weights, process boundaries, runner requirements, and admission limits
 remain authoritative. If compaction cannot fit the complete inventory, preflight
 fails instead of dropping work or increasing either cap.
 
+GitHub-hosted compact plans retain their usual short time targets when they fit.
+If newly measured work still exceeds the row cap after normal packing retries,
+the planner rebuilds from the same owners with a larger non-tooling time target.
+It tries a scale based on the excess row count, then at most an eightfold scale;
+the largest composite target is 1,680 seconds, below half the ordinary 60-minute
+deadline. These are planning targets, not wall-time guarantees. Tooling file
+partitions, incident-backed file ceilings, distinct-family rules, worker limits,
+prerequisite ownership, row caps, and execution deadlines remain in force.
+Every resulting job must fit its existing deadline, or admission still fails.
+
 The approved row-cap increase raises compact plans from 80 to 90 rows and final Node matrices from 64/120 to 70/130 push/PR rows. It reserves room for the measured isolated Gateway-server family and measured plugin-envelope packing. At the limits, each run can admit six more Node registrations on push or ten more on PR; compact rows are already included in that total. Across the retained four-main/21-PR arrival envelope, the increase is `4 × 6 + 21 × 10 = 234`, taking the conservative ceiling from 4,776 to 5,010. Runner classes, workers, matrix concurrency and timeouts retain their existing policies. The cap increase alone does not establish a runtime improvement.
 
 Full manual Node plans split the Gateway isolated/database-worker cohort with
