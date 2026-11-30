@@ -13,6 +13,7 @@ import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gatewa
 import { withOperatorToolGatewayAuthority } from "../../gateway/server-plugin-in-process-dispatch.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
+import { admitScheduledOccurrence } from "../execution-context-admission.js";
 import {
   readCronRunHistoryPageForTests,
   readCronRunRecordsForTests,
@@ -122,6 +123,8 @@ it.each<AccountCase>([
       storePath,
       defaultAgentId: "main",
       onEvent: (event) => events.push(structuredClone(event)),
+      admitScheduledOccurrence: ({ job: scheduledJob }) =>
+        admitScheduledOccurrence({ cfg, job: scheduledJob, agentId: "main", trigger: "cron" }),
       runSchedulerOwned: createScheduledGatewayRunner(),
       runIsolatedAgentJob: async (params) => {
         await continuePayload.promise;
