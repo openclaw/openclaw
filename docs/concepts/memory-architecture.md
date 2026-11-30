@@ -123,15 +123,13 @@ classified from the sender, while a memory flush records the least-trusted
 class for the whole file; trusted lines in a downgraded file intentionally lose
 promotion eligibility so untrusted content cannot ride a trusted file hash.
 
-Content origin also propagates within a turn. When a tool result declares
-network-sourced content (web fetches, browser reads, search results), the rest
-of that turn is marked tainted: every assistant message produced after that
-result carries the taint, and memory classification treats it as `untrusted`
-even inside an owner turn. The taint clears on the next user message. The
-remaining gap is declaration coverage: only tools that declare their results
-as network-sourced participate, so output from tools that do not — local file
-reads, for example — does not taint the turn, and assistant text derived from
-it keeps its normal turn-derived provenance (`agent` in an owner turn).
+Content origin also propagates within a turn. A tool result or execution error
+with a network marker taints the rest of the turn. Subsequent assistant messages
+carry the taint, and memory classification treats them as `untrusted` even in
+an owner turn. A local file read adds no taint of its own.
+
+A new user turn starts with fresh provenance. A follow-up that steers an active
+run keeps that run's taint for tracked file writes.
 See [Freeform edits and quarantine](/concepts/memory-provenance#freeform-edits-and-quarantine)
 for the tools that affect writes to `MEMORY.md` and `USER.md`.
 

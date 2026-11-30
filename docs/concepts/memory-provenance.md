@@ -280,17 +280,20 @@ one trust record per file with the file hash, origin class, time, and session
 of the latest tracked write. Tracked writes are the agent `write`, `edit`, and
 `apply_patch` tools, dreaming promotion, and `memory forget` rewrites.
 
-| What happened in the turn                                                                                        | When a tracked agent write records `untrusted` |
-| ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| A non-owner sent the current message, including in a group chat                                                  | From the start of the turn                     |
-| `web_search`, `web_fetch`, `browser`, or `decision_evaluate` returned a result                                   | After the result, even in an owner turn        |
-| A [bundle MCP tool](/plugins/bundles#mcp-for-embedded-openclaw) returned a result, including from a local server | After the result                               |
-| A [plugin tool](/plugins/tool-plugins#network-sourced-results) returned content marked as network-sourced        | After the result                               |
+| Source                                                         | When a tracked agent write records `untrusted`                                                                     |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Sender                                                         | From the start of a non-owner turn. In groups, OpenClaw checks who started the turn.                               |
+| `web_search`, `web_fetch`, `browser`, or `decision_evaluate`   | After a tool result, even in an owner turn.                                                                        |
+| [Bundle MCP tools](/plugins/bundles#mcp-for-embedded-openclaw) | After any tool result, including one from a local server.                                                          |
+| Tool Search                                                    | After a call to a network-marked tool, or when `tool_search` or `tool_describe` returns an external catalog entry. |
+| [Plugin tools](/plugins/tool-plugins#network-sourced-results)  | After a tool returns content marked as network-sourced.                                                            |
 
-Tool Search carries the called tool's marker. For provider-native search, the
-marker depends on what the provider integration reports. A local file read adds
-no marker. In a group, OpenClaw checks the current sender even if the history
-includes other participants. The next user message clears the turn marker.
+Network-marked execution errors count too. OpenClaw's own preflight refusals
+and the caller's cancellation reason add no marker. A local file read adds none
+either. For provider-native search, coverage depends on what the integration reports.
+
+A user message that starts a new run clears the previous run's marker.
+Retrying or steering an active run keeps its marker for later writes.
 Existing file trust records still apply.
 
 A record applies only to the exact content it hashed. A Control UI save, a
