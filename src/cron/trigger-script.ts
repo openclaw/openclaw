@@ -486,6 +486,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       wallClockMs: number;
       maxToolCalls: number;
       label: string;
+      describeTimeout?: Parameters<typeof runCodeModeScriptHeadless>[0]["describeTimeout"];
     },
   ): Promise<
     | { kind: "completed"; result: Extract<CodeModeHeadlessResult, { status: "completed" }> }
@@ -633,6 +634,7 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           maxToolCalls: params.maxToolCalls,
           extraNamespaces: [triggerStateNamespace(triggerState, params.streamBatch)],
           signal: evaluationScope.signal,
+          describeTimeout: params.describeTimeout,
         });
         if (result.status === "failed") {
           // A failed server is absent from `MCP`; name why when the script fails.
@@ -688,6 +690,19 @@ export function createCronScriptRuntime(deps: CronTriggerEvaluatorDeps) {
         wallClockMs: HEADLESS_TRIGGER_WALL_CLOCK_MS,
         maxToolCalls: HEADLESS_TRIGGER_TOOL_BUDGET,
         label: "cron trigger evaluation",
+        describeTimeout: (awaiting) => {
+          const phases = new Set(
+            awaiting.flatMap((wait) => (wait.kind === "exec" ? [wait.phase] : [])),
+          );
+          const details = [];
+          if (phases.has("waiting-approval")) {
+            details.push("exec was waiting for approval");
+          }
+          if (phases.has("running")) {
+            details.push("an exec command had already started");
+          }
+          return details.join("; ") || undefined;
+        },
       });
       return outcome.kind === "completed" ? parseTriggerResult(outcome.result) : outcome;
     },

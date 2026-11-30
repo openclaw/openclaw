@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { asPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { codeModeGcAttribution } from "../logging/code-mode-diagnostic.js";
+import type { DiagnosticToolAwaiting } from "../sessions/session-controller.watchdog.types.js";
 import { clampNumber } from "../utils.js";
 import { createCodeModeCatalogProjection } from "./code-mode-catalog.js";
 import { CodeModeHeadlessAbortError, CodeModeHeadlessTimeoutError } from "./code-mode-errors.js";
@@ -168,6 +169,7 @@ export async function runCodeModeScriptHeadless(params: {
   maxToolCalls?: number;
   extraNamespaces?: CodeModeNamespaceDescriptor[];
   signal?: AbortSignal;
+  describeTimeout?: (awaiting: readonly DiagnosticToolAwaiting[]) => string | undefined;
 }): Promise<CodeModeHeadlessResult> {
   const config = resolveCodeModeConfig(
     params.ctx.runtimeConfig ?? params.ctx.config,
@@ -189,8 +191,23 @@ export async function runCodeModeScriptHeadless(params: {
   const output = new CodeModeOutputState(config.maxOutputBytes);
   let pending: PendingBridgeState[] = [];
   let toolCallCount = 0;
-  const fail = (code: CodeModeFailureCode | "tool_budget_exceeded", error: string) =>
-    output.takeResult({ status: "failed" as const, code, toolCallCount }, { error });
+  const readAwaiting = () => pending.flatMap((entry) => entry.readAwaitingBeforeClose?.() ?? []);
+  let awaitingAtAbort: readonly DiagnosticToolAwaiting[] | undefined;
+  const onAbort = () => {
+    // Capture still-pending waits before cancellation retires the bridge calls.
+    awaitingAtAbort = readAwaiting();
+  };
+  if (params.describeTimeout) {
+    abortScope.signal.addEventListener("abort", onAbort, { once: true });
+  }
+  const fail = (code: CodeModeFailureCode | "tool_budget_exceeded", error: string) => {
+    const detail =
+      code === "timeout" && params.describeTimeout?.(awaitingAtAbort ?? readAwaiting());
+    return output.takeResult(
+      { status: "failed" as const, code, toolCallCount },
+      { error: detail ? `${error}; ${detail}` : error },
+    );
+  };
   let releaseReservation: (() => void) | undefined;
   try {
     // Headless runs publish no resumable snapshot/handle, so collector globals stay unavailable.
@@ -252,6 +269,7 @@ export async function runCodeModeScriptHeadless(params: {
           ctx: params.ctx,
           signal: abortScope.signal,
           bridgeDispatch,
+          observeAwaiting: Boolean(params.describeTimeout),
         }),
       );
     };
@@ -407,6 +425,7 @@ export async function runCodeModeScriptHeadless(params: {
       timedOut || aborted ? failure.message : codeModeFailureMessage(failure),
     );
   } finally {
+    abortScope.signal.removeEventListener("abort", onAbort);
     cancelPendingBridgeStates(pending);
     abortScope.cleanup();
     releaseReservation?.();
