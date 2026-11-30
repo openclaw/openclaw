@@ -704,14 +704,17 @@ describe("sidebar attention source publication", () => {
       });
       const harness = startAuthenticatedStore(request);
       store = harness.attention;
-      const warning = () => store?.entries.find(({ kind }) => kind === "cronFailed");
-      await waitForFast(() => expect(warning()?.meta?.status).toBe("Needs attention"));
+      const warning = () =>
+        store?.entries.find((entry) => entry.type === "attention" && entry.kind === "cronFailed");
+      await waitForFast(() =>
+        expect(warning()).toMatchObject({ meta: { status: "Needs attention" } }),
+      );
       const publish = (state: ReturnType<typeof eventJob>["state"]) => {
         const job = eventJob({ state });
         harness.emitEvent("cron", { action: "finished", jobId: job.id, job });
       };
       publish({ lastRunStatus: "ok", lastRunAtMs: 20, lastMeaningfulResult });
-      expect(warning()?.meta?.status).toBe("Needs attention");
+      expect(warning()).toMatchObject({ meta: { status: "Needs attention" } });
       publish({
         lastRunStatus: "ok",
         lastMeaningfulResult: { outcome: "progress", summary: "Source processed", atMs: 30 },
