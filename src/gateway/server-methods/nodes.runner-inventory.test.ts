@@ -44,6 +44,11 @@ vi.mock("../../infra/device-pairing-store-readonly.js", async (importOriginal) =
   readDevicePairingNodeSnapshot: vi.fn(),
 }));
 
+vi.mock("../../plugins/worker-profile-suggestions.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/worker-profile-suggestions.js")>()),
+  resolveSuggestedWorkerProfile: vi.fn(async () => undefined),
+}));
+
 const AVAILABLE_CAPACITY = { total: 2, available: 2 } as const;
 const FULL_CAPACITY = { total: 2, available: 0 } as const;
 const RETRY_ERROR = { code: "UNAVAILABLE", message: expect.stringContaining("retry") };
