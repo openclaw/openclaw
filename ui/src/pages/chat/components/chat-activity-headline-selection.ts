@@ -1,3 +1,4 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentActivityItem } from "../../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automations-tool-name.js";
@@ -42,7 +43,8 @@ export function selectActivityHeadline(
       }
       hasRawCard = true;
       const addressed = addressedSession(card, subagentSessions, recordedStopNames);
-      const toolName = unwrapToolCallForDisplay(card).name.trim().toLowerCase();
+      const call = unwrapToolCallForDisplay(card);
+      const toolName = call.name.trim().toLowerCase();
       const outcome = status === "completed" ? "succeeded" : (status ?? "unknown");
       operationLabel =
         (toolName === AUTOMATIONS_TOOL_NAME
@@ -54,7 +56,11 @@ export function selectActivityHeadline(
         toolName !== "agents_wait"
           ? operation.title
           : resolveToolOperationLabel(card, outcome, addressed, operation.meta));
-      if (outcome === "running" && operationLabel === resolveToolDisplayIdentity(toolName).label) {
+      if (
+        outcome === "running" &&
+        asNullableRecord(call.args)?.dryRun !== true &&
+        operationLabel === resolveToolDisplayIdentity(toolName).label
+      ) {
         operationLabel = catalogToolOperation(card, outcome, addressed)?.label ?? operationLabel;
       }
       if (operationLabel) {
