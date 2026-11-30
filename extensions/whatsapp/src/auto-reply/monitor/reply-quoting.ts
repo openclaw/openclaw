@@ -1,9 +1,5 @@
 import type { ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
-import {
-  copyReplyPayloadMetadata,
-  resolveSendableOutboundReplyParts,
-  type ReplyPayload,
-} from "openclaw/plugin-sdk/reply-payload";
+import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import type { FinalizedMsgContext, ReplyDispatchKind } from "openclaw/plugin-sdk/reply-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
@@ -23,14 +19,6 @@ export function createWhatsAppReplyQuoting(
             (kind === "final" ? swipeReplyTarget : undefined) ??
             null);
     },
-    prepareQueuedOriginReply:
-      replyToMode === undefined && swipeReplyTarget
-        ? (payload: ReplyPayload) => {
-            const { hasText, hasMedia } = resolveSendableOutboundReplyParts(payload);
-            return hasText && !hasMedia && payload.replyToId === undefined
-              ? copyReplyPayloadMetadata(payload, { ...payload, replyToId: swipeReplyTarget })
-              : payload;
-          }
-        : undefined,
+    queuedOriginFirstReplyToId: replyToMode === undefined ? swipeReplyTarget : undefined,
   };
 }

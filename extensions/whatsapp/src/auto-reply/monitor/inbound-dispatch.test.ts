@@ -370,7 +370,7 @@ describe("WhatsApp reply delivery", () => {
     { mode: "off" as const, replyToId: undefined, expected: null },
     { replyToId: null, expected: null },
   ])(
-    "resolves the final reply target $replyToId to $expected without quoting the earlier bot reply",
+    "resolves durable reply target $replyToId to $expected without quoting the earlier bot reply",
     async ({ mode, replyToId, expected }) => {
       const { plan } = await fixture({
         context: {
@@ -390,8 +390,6 @@ describe("WhatsApp reply delivery", () => {
         to: "+1000",
         replyToId: expected,
       });
-      const queued = plan.replyOptions.prepareQueuedOriginReply?.(payload) ?? payload;
-      expect(queued.replyToId ?? null).toBe(expected);
     },
   );
 

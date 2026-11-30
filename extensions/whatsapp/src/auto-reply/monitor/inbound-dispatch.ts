@@ -706,7 +706,7 @@ export function createWhatsAppReplyPlan(params: {
         ? !blockStreamingEnabled
         : undefined,
     ...(sourceReplyDeliveryMode ? { sourceReplyDeliveryMode } : {}),
-    prepareQueuedOriginReply: quoting.prepareQueuedOriginReply,
+    queuedOriginFirstReplyToId: quoting.queuedOriginFirstReplyToId,
     onModelSelected: params.onModelSelected,
     ...(statusReactionController
       ? {
