@@ -1,10 +1,7 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import {
-  buildMentionRegexes,
   classifyChannelInboundEvent,
   recordChannelBotPairLoopAndCheckSuppression,
-  resolveInboundMentionDecision,
-  resolveGroupThreadMentionFacts,
   resolveUnmentionedGroupInboundPolicy,
   toHistoryMediaEntries,
   toInboundMediaFactsWithMetadata,
@@ -17,8 +14,9 @@ import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { getChildLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
-import { MessageType, type User } from "../internal/discord.js";
+import { MessageType } from "../internal/discord.js";
 import { resolveDiscordMentionPolicy } from "./allow-list.js";
+import { discordRouteMentionRegexes, resolveDiscordMessageAddress } from "./message-address.js";
 import { resolveDiscordMessageChannelId } from "./message-channel-info.js";
 import { hasDiscordOtherAddress } from "./message-debounce.js";
 import { resolveDiscordMessageStickers } from "./message-forwarded.js";
@@ -30,11 +28,8 @@ import { resolveDiscordDmPreflightAccess } from "./message-handler.dm-preflight.
 import type { DiscordHistoryEntry } from "./message-handler.history.js";
 import { hydrateDiscordMessageIfNeeded } from "./message-handler.hydration.js";
 import {
-  hasRawDiscordUserMention,
   isBoundThreadBotSystemMessage,
   isDiscordThreadChannelMessage,
-  matchesActiveDiscordMentionPatterns,
-  resolveDiscordMentionState,
   shouldIgnoreBoundThreadWebhookMessage,
 } from "./message-handler.preflight-helpers.js";
 import { buildDiscordPreflightHistoryEntry } from "./message-handler.preflight-history.js";
@@ -50,11 +45,7 @@ import type {
 } from "./message-handler.preflight.types.js";
 import { resolveDiscordPreflightRoute } from "./message-handler.routing-preflight.js";
 import { resolveDiscordMessageBatchMedia, resolveMediaList } from "./message-media.js";
-import {
-  resolveDiscordMessageBatchText,
-  resolveDiscordMessageMentionDocuments,
-} from "./message-text.js";
-import { buildDiscordRoutePeer } from "./route-resolution.js";
+import { resolveDiscordMessageBatchText } from "./message-text.js";
 import { resolveDiscordSenderIdentity, resolveDiscordWebhookId } from "./sender-identity.js";
 import {
   DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
@@ -313,38 +304,13 @@ export async function preflightDiscordMessage(
   if (ignoreBoundThreadMessage(threadBinding, () => isBoundThreadSession)) {
     return null;
   }
-  const mentionRegexes = buildMentionRegexes(params.cfg, effectiveRoute.agentId, {
-    provider: "discord",
-    conversationId: messageChannelId,
-    providerPolicy: params.discordConfig?.mentionPatterns,
-  });
+  const mentionRegexes = discordRouteMentionRegexes(
+    params,
+    effectiveRoute.agentId,
+    messageChannelId,
+  );
   const requiresActiveBotMention =
     author.bot === true && !sender.isPluralKit && allowBotsMode === "mentions";
-  const mentionSources = hydratedSources.map(({ message: source, kind }) => {
-    const documents = resolveDiscordMessageMentionDocuments(source);
-    const hasRawMention =
-      (kind === "unavailable" || (requiresActiveBotMention && source.type === MessageType.Reply)) &&
-      documents.some((text) => hasRawDiscordUserMention(text, botId));
-    const explicitlyMentioned = Boolean(
-      botId &&
-      (source.mentionedUsers?.some((user: User) => user.id === botId) ||
-        (kind === "unavailable" && hasRawMention)),
-    );
-    return {
-      documents,
-      explicitlyMentioned,
-      activeNativeMention:
-        explicitlyMentioned && (source.type !== MessageType.Reply || hasRawMention),
-    };
-  });
-  const explicitlyMentioned = mentionSources.some((source) => source.explicitlyMentioned);
-  const hasUserOrRoleMention =
-    !isDirectMessage &&
-    ((message.mentionedUsers?.length ?? 0) > 0 || (message.mentionedRoles?.length ?? 0) > 0);
-  const hasAnyMention =
-    hasUserOrRoleMention ||
-    (!isDirectMessage && message.mentionedEveryone && (!author.bot || sender.isPluralKit));
-
   if (
     isGuildMessage &&
     (message.type === MessageType.ChatInputCommand ||
@@ -437,66 +403,31 @@ export async function preflightDiscordMessage(
     return null;
   }
 
-  const { implicitMentionKinds, wasMentioned: wasNormallyMentioned } = resolveDiscordMentionState({
-    botId,
-    authorIsBot: Boolean(author.bot),
-    hasAnyMention,
-    isDirectMessage,
-    isExplicitlyMentioned: explicitlyMentioned,
-    mentionRegexes,
-    mentionText: hasTypedText ? baseText : "",
-    mentionedEveryone: message.mentionedEveryone,
-    referencedAuthorId: message.referencedMessage?.author?.id,
-    senderIsPluralKit: sender.isPluralKit,
-    transcript: preflightTranscript,
-  });
-  const hasActiveBotMention =
-    requiresActiveBotMention &&
-    !isDirectMessage &&
-    (mentionSources.some(
-      (source) =>
-        source.activeNativeMention ||
-        source.documents.some((text) => matchesActiveDiscordMentionPatterns(text, mentionRegexes)),
-    ) ||
-      matchesActiveDiscordMentionPatterns(preflightTranscript ?? "", mentionRegexes));
-  const groupThread = resolveGroupThreadMentionFacts({
-    cfg: params.cfg,
-    channel: "discord",
-    peerId: isDirectMessage
-      ? buildDiscordRoutePeer({
-          isDirectMessage,
-          isGroupDm,
-          directUserId: author.id,
-          conversationId: messageChannelId,
-        }).id
-      : params.cfg.broadcast?.[`discord:${messageChannelId}`] !== undefined
-        ? messageChannelId
-        : (threadParentId ?? messageChannelId),
-    text: (hasTypedText ? baseText : "") || preflightTranscript || "",
-    sessionKey: boundSessionKey || effectiveRoute.sessionKey,
-    acpBinding: Boolean(configuredBinding),
-  });
-  const wasMentioned =
-    wasNormallyMentioned || hasActiveBotMention || Boolean(groupThread?.mentionedAgentIds.length);
-
   const hasAbortRequest = isAbortRequestText(baseText);
 
-  const canDetectMention = Boolean(groupThread) || Boolean(botId) || mentionRegexes.length > 0;
-  const mentionDecision = resolveInboundMentionDecision({
-    facts: {
-      canDetectMention,
-      wasMentioned,
-      hasAnyMention,
-      implicitMentionKinds,
-    },
-    policy: {
-      isGroup: isGuildMessage,
-      requireMention: shouldRequireMention,
-      allowedImplicitMentionKinds: mentionPolicy.allowedImplicitMentionKinds,
-      allowTextCommands,
-      hasControlCommand: hasControlCommandInMessage,
-      commandAuthorized,
-    },
+  const {
+    groupThread,
+    hasAnyMention,
+    hasActiveBotMention,
+    wasMentioned,
+    canDetectMention,
+    mentionDecision,
+  } = resolveDiscordMessageAddress({
+    preflight: params,
+    location,
+    message,
+    author,
+    hydratedSources,
+    route: routeState,
+    senderIsPluralKit: sender.isPluralKit,
+    requiresActiveBotMention,
+    mentionRegexes,
+    mentionText: hasTypedText ? baseText : "",
+    transcript: preflightTranscript,
+    mentionPolicy: { ...mentionPolicy, requireMention: shouldRequireMention },
+    allowTextCommands,
+    hasControlCommand: hasControlCommandInMessage,
+    commandAuthorized,
   });
   const effectiveWasMentioned = mentionDecision.effectiveWasMentioned;
   const inboundEventKind = classifyChannelInboundEvent({

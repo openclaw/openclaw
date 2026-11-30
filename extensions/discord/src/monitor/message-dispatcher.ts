@@ -337,16 +337,26 @@ export function createDiscordMessageDispatcher(
       const channelId =
         data.message &&
         resolveDiscordMessageChannelId({ message: data.message, eventChannelId: data.channel_id });
-      const authorId = data.author?.id;
-      if (channelId && authorId) {
+      const author = data.author;
+      if (channelId && author?.id) {
         const replyTargetId = resolveDiscordReferencedReplyMessageId(data.message);
-        entry.debounceKey = `discord:${params.accountId}:${channelId}:${authorId}:reply:${replyTargetId ?? "none"}`;
+        entry.debounceKey = `discord:${params.accountId}:${channelId}:${author.id}:reply:${replyTargetId ?? "none"}`;
         if (data.guild_id && debouncer.shouldBuffer(entry)) {
           entry.prepared = await racePromiseWithAbortSignal(async () => {
             const { prepareDiscordDebounceSource } = await import("./message-debounce.js");
-            const { guildEntries } = await readPolicy();
+            const { guildEntries, cfg, discordConfig } = await readPolicy();
             return await prepareDiscordDebounceSource(
-              { data, client, abortSignal, guildEntries, botUserId: params.botUserId },
+              {
+                author,
+                data,
+                client,
+                abortSignal,
+                cfg,
+                discordConfig,
+                accountId: params.accountId,
+                guildEntries,
+                botUserId: params.botUserId,
+              },
               channelId,
             );
           }, abortSignal);
