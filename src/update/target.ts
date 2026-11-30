@@ -262,6 +262,16 @@ export async function resolveTarget(params: {
     const candidates = (
       await git(["rev-list", `--max-count=${DEV_UPDATE_CANDIDATE_LIMIT}`, upstream])
     ).split("\n");
+    // A fresh clone can contain local commits without having an identity for new ones.
+    const commitConfig: string[] = [];
+    for (const [key, fallback] of Object.entries({
+      "user.name": "OpenClaw",
+      "user.email": "openclaw@localhost",
+    })) {
+      if (!(await git(["-C", worktreeDir, "config", "--get", key], true))) {
+        commitConfig.push(`${key}=${fallback}`);
+      }
+    }
     const replayGit = { worktreeDir, runCommand, timeoutMs };
     let conflict: { sha: string; paths: string[]; base: string } | undefined;
     let failure: UpdatePreMutationError | undefined;
@@ -287,6 +297,7 @@ export async function resolveTarget(params: {
         sha,
         rebaseFrom: main,
         mergeLocalHistory,
+        commitConfig,
         step,
         workStep: step,
       });

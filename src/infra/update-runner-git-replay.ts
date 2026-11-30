@@ -114,6 +114,7 @@ export async function replayLocalCommits(
     rebaseFrom: string;
     referenceSource?: unknown;
     mergeLocalHistory?: boolean;
+    commitConfig?: string[];
     step: StepFactory;
     workStep: StepFactory;
   },
@@ -149,13 +150,20 @@ export async function replayLocalCommits(
     "--detach",
     params.mergeLocalHistory ? params.sha : params.rebaseFrom,
   ]);
+  const commitGit = gitCommandArgv(params.worktreeDir, [], params.commitConfig);
   const rebase =
     source ??
     (params.mergeLocalHistory
       ? // Recreating merges can discard edits made during the merge itself. Use its recorded tree.
-        await replayStep("merge", [...git, "merge", "--no-ff", "--no-edit", params.rebaseFrom])
+        await replayStep("merge", [
+          ...commitGit,
+          "merge",
+          "--no-ff",
+          "--no-edit",
+          params.rebaseFrom,
+        ])
       : await replayStep("rebase", [
-          ...git,
+          ...commitGit,
           // Detached candidate worktrees can share operator branches. Never move those refs.
           "-c",
           "rebase.updateRefs=false",

@@ -5,6 +5,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
+import { isolateGitIdentity } from "../infra/update-runner-git-candidate.test-support.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -136,6 +137,19 @@ describe("preparing the selected Git release", () => {
       await git(checkout, "add", ".");
       await git(checkout, "commit", "-m", "private work");
       const ownerRefs = await git(checkout, "show-ref", "--heads");
+      const noIdentity = selection === "merge" || selection === "implicit";
+      isolateGitIdentity();
+      vi.stubEnv("EMAIL", undefined);
+      if (noIdentity) {
+        vi.stubEnv("GIT_CONFIG_GLOBAL", path.join(root, "empty-gitconfig"));
+        vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+        await git(checkout, "config", "--unset", "user.name");
+        await git(checkout, "config", "--unset", "user.email");
+        await git(checkout, "config", "user.useConfigOnly", "true");
+        await expect(git(checkout, "var", "GIT_COMMITTER_IDENT")).rejects.toMatchObject({
+          code: 128,
+        });
+      }
 
       // An upstream-only build is not current if local main adds a patch.
       vi.stubEnv("GIT_COMMIT", selection === "pinned" ? base : upstream);
@@ -174,6 +188,14 @@ describe("preparing the selected Git release", () => {
         code: "ENOENT",
       });
       const head = await git(release, "rev-parse", "HEAD");
+      expect(await git(release, "show", "-s", "--format=%cn <%ce>", head)).toBe(
+        noIdentity ? "OpenClaw <openclaw@localhost>" : "Prepare Fixture <prepare@example.invalid>",
+      );
+      if (noIdentity) {
+        await expect(git(checkout, "var", "GIT_COMMITTER_IDENT")).rejects.toMatchObject({
+          code: 128,
+        });
+      }
       if (selection !== "conflicting tip") {
         expect(await git(release, "rev-parse", "HEAD^1")).toBe(candidate);
       }
