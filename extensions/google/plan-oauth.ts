@@ -49,8 +49,8 @@ const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000;
 const TOKEN_TIMEOUT_MS = 30_000;
 const TOKEN_MAX_BYTES = 256 * 1024;
 
-export const GOOGLE_PLAN_DEFAULT_MODEL = "google/gemini-4-hydrogen";
-export const GOOGLE_PLAN_CONNECTIONS_URL = "https://myaccount.google.com/connections";
+const GOOGLE_PLAN_DEFAULT_MODEL = "google/gemini-4-hydrogen";
+const GOOGLE_PLAN_CONNECTIONS_URL = "https://myaccount.google.com/connections";
 const SIGN_IN_NOTE =
   'Sign in with the Google account that has your Google AI Ultra plan, and keep "Use your Google Account to access generative AI capabilities" checked.';
 const PASTE_NOTE =
