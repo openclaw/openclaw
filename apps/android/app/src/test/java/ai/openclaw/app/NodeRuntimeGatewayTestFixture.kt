@@ -37,10 +37,11 @@ internal class NodeRuntimeGatewayTestFixture(
 
   private fun createServer(): GatewayWireTestServer =
     GatewayWireTestServer { request ->
-      requests += request
       val hello = hellos[request.gatewayId] ?: Hello()
+      val responder = respond
+      requests += request
       suspend {
-        val payload = respond(request) ?: defaultResponse(request, hello)
+        val payload = responder(request) ?: defaultResponse(request, hello)
         request.reply(payload)
       }
     }.also(servers::add)
