@@ -7,6 +7,7 @@ import { gatewayServiceCommandMatchesRoot } from "../../daemon/service-layout.js
 import { findInstalledSystemdGatewayScope } from "../../daemon/systemd-scope.js";
 import { readSystemdServiceExecStart } from "../../daemon/systemd-service-files.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
+import { quoteCliArg } from "../quote-cli-arg.js";
 
 const SYSTEM_SERVICE_UPDATE_DOCS =
   "https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account";
@@ -22,9 +23,11 @@ export async function inspectSystemServiceAccountForAdmission(params: {
   if (!mismatch) {
     return undefined;
   }
+  const unit = quoteCliArg(mismatch.unitName);
+  const nextAction = `Run sudo systemctl stop ${unit} && sudo npm install -g openclaw@latest --allow-scripts=openclaw && sudo systemctl start ${unit}. Follow the backup and ownership-repair instructions at ${SYSTEM_SERVICE_UPDATE_DOCS}.`;
   return {
-    message: `Gateway service ${mismatch.unitName} runs as ${mismatch.serviceUser || "root"}, but this update runs as ${os.userInfo().username}; the candidate cannot check that account's state.`,
-    nextAction: `This installed updater cannot safely update another account's state. Follow the manual package replacement and ownership-repair instructions at ${SYSTEM_SERVICE_UPDATE_DOCS}.`,
+    message: `Gateway service ${mismatch.unitName} runs as ${mismatch.serviceUser || "root"}, but this update runs as ${os.userInfo().username}; the candidate cannot check that account's state. ${nextAction}`,
+    nextAction,
   };
 }
 

@@ -159,6 +159,14 @@ describe("candidate admission for a system unit run by another account", () => {
     expect(verdict.verdict).toBe("refuse");
     expect(verdict.reasons[0]?.code).toBe("service-account-mismatch");
     expect(verdict.reasons[0]?.message).toContain(`this update runs as ${username}`);
+    expect(verdict.reasons[0]?.message).toContain(
+      "sudo systemctl stop openclaw-gateway.service && sudo npm install -g openclaw@latest --allow-scripts=openclaw && sudo systemctl start openclaw-gateway.service",
+    );
+    expect(verdict.reasons[0]?.message).toContain(
+      "https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account",
+    );
+    expect(verdict.reasons[0]?.nextAction).toBeTruthy();
+    expect(verdict.reasons[0]?.message).toContain(verdict.reasons[0]?.nextAction);
     expect(snapshotUpdateFixtureFiles(home)).toEqual(before);
   });
 
@@ -168,7 +176,9 @@ describe("candidate admission for a system unit run by another account", () => {
       return null;
     });
     const verdict = await admit();
-    expect(verdict.reasons[0]?.message).toContain("company-gateway.service");
+    expect(verdict.reasons[0]?.message).toContain(
+      "sudo systemctl stop company-gateway.service && sudo npm install -g openclaw@latest --allow-scripts=openclaw && sudo systemctl start company-gateway.service",
+    );
     expect(verdict.verdict).toBe("refuse");
   });
 
