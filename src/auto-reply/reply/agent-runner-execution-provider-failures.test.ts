@@ -29,6 +29,14 @@ import {
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import { buildKnownAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 
+// mock-isolation: The scheduler owns storage and the Gateway runtime; this file proves only how the
+// error handler appends its returned line.
+const scheduleRateLimitResumeMock = vi.hoisted(() => vi.fn());
+vi.mock("./agent-runner-rate-limit-resume.js", () => ({
+  scheduleRateLimitResumeForFailure: scheduleRateLimitResumeMock,
+  cancelRateLimitResumeForUserTurn: vi.fn(),
+}));
+
 const state = await setupAgentRunnerExecutionTestState();
 
 async function executeTestTurn(
@@ -388,6 +396,31 @@ describe("executeAgentTurn: provider failures", () => {
       }),
     );
     expect(payload.presentation).toBeUndefined();
+  });
+
+  it("appends the automatic-resume line only when a resume was actually scheduled", async () => {
+    const soonestCooldownExpiry = Date.parse("2026-11-26T02:00:00Z");
+    const failure = () =>
+      new FailoverError("All models failed (1): rate limited", {
+        reason: "rate_limit",
+        status: 429,
+        rawError: "rate limited",
+        soonestCooldownExpiry,
+      });
+    scheduleRateLimitResumeMock.mockReset();
+    scheduleRateLimitResumeMock.mockResolvedValueOnce("Resuming automatically at 2am.");
+    const scheduled = await rejectedPayload(failure());
+    expect(scheduled.text.endsWith("\n\nResuming automatically at 2am.")).toBe(true);
+    expect(scheduleRateLimitResumeMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        error: expect.objectContaining({ soonestCooldownExpiry }),
+        sessionKey: "main",
+      }),
+    );
+
+    scheduleRateLimitResumeMock.mockResolvedValueOnce(undefined);
+    const declined = await rejectedPayload(failure());
+    expect(declined.text).not.toContain("Resuming automatically");
   });
 
   it("scopes fallback exhaustion copy to the attempted models", () => {
