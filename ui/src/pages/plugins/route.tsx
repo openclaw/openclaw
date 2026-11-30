@@ -1,9 +1,10 @@
 import { definePage, type RouteLoaderOptions, type RouteLocation } from "@openclaw/uirouter";
-import { routePageSpec } from "../../app-route-paths.ts";
+import { pluginSettingsIdFromPath, routePageSpec } from "../../app-route-paths.ts";
 import type { SolidRouteProps } from "../../app-route-types.tsx";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
+import { takeSelectedPlugin } from "../../lib/plugins/selected-plugin.ts";
 import { pluginsRouteLocation, type PluginsRouteData } from "./route-data.ts";
 
 type PluginsSurface = "discovery" | "settings";
@@ -27,6 +28,13 @@ function definePluginsPage(routeId: "plugins" | "plugin-settings", surface: Plug
         hasOperatorReadAccess(snapshot.hello?.auth ?? null)
       ) {
         const signal = options.signal;
+        const { pathname, search, hash } = data.location;
+        data.selectedPlugin = takeSelectedPlugin(
+          gateway,
+          surface === "settings" && !search && !hash
+            ? pluginSettingsIdFromPath(pathname, context.basePath)
+            : null,
+        );
         data.inventory = {
           gateway,
           gatewaySnapshot: { ...snapshot },

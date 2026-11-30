@@ -13,13 +13,18 @@ import {
   visibleSettingsNavigationGroups,
 } from "../app-navigation.ts";
 import type { RouteId } from "../app-route-paths.ts";
+import type { ApplicationContext } from "../app/context.ts";
+import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import type { NativeDeviceSettingsCapability } from "../app/native-device-settings.ts";
+import { hasOperatorReadAccess } from "../app/operator-access.ts";
 import { t } from "../i18n/index.ts";
 import { registerAppsEnglish } from "../i18n/locales/en-apps.ts";
 import { registerCommandPaletteEnglish } from "../i18n/locales/en-command-palette.ts";
 import { registerRouteSubtitlesEnglish } from "../i18n/locales/en-route-subtitles.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
+import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
 import type { PluginListResult } from "../lib/plugins/index.ts";
+import { handOffSelectedPlugin } from "../lib/plugins/selected-plugin.ts";
 import { settingsNavigationLabelForRoute } from "../lib/settings-navigation.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../pages/config/settings-targets.ts";
 import type { IconName } from "./icon-data.ts";
@@ -57,6 +62,7 @@ export type CommandPaletteItem = {
   agentId?: string;
   skillKey?: string;
   pluginId?: string;
+  prepareNavigation?: () => void;
   catalogId?: string;
   hasPluginIcon?: boolean;
   description?: string;
@@ -267,10 +273,43 @@ export function getStaticCommandPaletteCatalogItems(
   ];
 }
 
+export function commandPaletteCatalogSource(
+  context: ApplicationContext,
+  iconUrl: (id: string) => string | undefined,
+) {
+  const { gateway, agentSelection } = context;
+  const { hello, client, pluginCapabilities } = gateway.snapshot;
+  const generation = pluginCapabilities?.generation;
+  const scope = gatewayPresentationScope(gateway);
+  const agent = agentSelection.state.selectedId;
+  const agentRevision = agentSelection.intentRevision;
+  return {
+    agents: () => context.agents?.ensureList?.() ?? Promise.resolve(null),
+    methodAvailable: (method: string) =>
+      hasOperatorReadAccess(hello?.auth ?? null) &&
+      Boolean(isGatewayMethodAdvertised({ hello }, method)),
+    onSelectInstalledPlugin: (plugin: PluginListResult["plugins"][number]) =>
+      handOffSelectedPlugin(gateway, {
+        plugin,
+        iconUrl: iconUrl(plugin.id),
+        agentRevision,
+        current: () =>
+          gatewayPresentationScope(gateway) === scope &&
+          gateway.snapshot.phase === "connected" &&
+          gateway.snapshot.hello === hello &&
+          gateway.snapshot.client === client &&
+          gateway.snapshot.pluginCapabilities?.generation === generation &&
+          agentSelection.state.selectedId === agent &&
+          agentSelection.intentRevision === agentRevision,
+      }),
+  };
+}
+
 export async function loadCommandPaletteCatalogItems(params: {
   client: GatewayBrowserClient;
   agentId: string;
   agents: () => Promise<AgentsListResult | null>;
+  onSelectInstalledPlugin?: (plugin: PluginListResult["plugins"][number]) => void;
   methodAvailable: (method: string) => boolean;
 }): Promise<CommandPaletteItem[]> {
   const requestIfAvailable = async <T>(
@@ -335,6 +374,9 @@ export async function loadCommandPaletteCatalogItems(params: {
       category: "plugins" as const,
       action: plugin.installed ? "nav:plugin-settings" : "nav:plugins",
       pluginId: plugin.id,
+      prepareNavigation: plugin.installed
+        ? () => params.onSelectInstalledPlugin?.(plugin)
+        : undefined,
       catalogId: plugin.installed ? undefined : plugin.catalogId,
       hasPluginIcon: plugin.hasIcon,
       description: plugin.description,

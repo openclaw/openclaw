@@ -31,6 +31,7 @@ import {
 } from "../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import { projectAgentSelection } from "../../lib/reactive/application.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { renderPluginCatalogResults as PluginCatalogResults } from "./catalog-results.tsx";
 import "./custom-elements.ts";
@@ -263,6 +264,18 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
   }
 
   function InstalledDetail(detailProps: { pluginId: string }) {
+    const selection = createMemo(() => page().routeData?.selectedPlugin);
+    const agent = projectAgentSelection(props.page.context.agentSelection);
+    const preview = () => {
+      const row = selection();
+      return row &&
+        row.plugin.id === detailProps.pluginId &&
+        row.agentRevision === agent.read().intentRevision &&
+        row.current()
+        ? row
+        : undefined;
+    };
+    const verifyingSelection = () => Boolean(preview() && (page().loading || page().state.error));
     const inspection = () => page().state.detail?.inspection;
     const components = () => inspection()?.components;
     const skills = createMemo(
@@ -292,6 +305,9 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
           {...shared()}
           promptBusy={page().recommendedPrompts.pending}
           pluginId={detailProps.pluginId}
+          preview={preview()}
+          result={verifyingSelection() ? null : page().state.result}
+          canMutate={!verifyingSelection() && page().canMutate()}
           installProgress={page().consent.getActiveInstall(pluginRowKey(detailProps.pluginId))}
           inspection={inspection() ?? null}
           onConnectProvider={

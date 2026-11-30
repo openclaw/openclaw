@@ -9,6 +9,7 @@ import {
 } from "../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
+import type { SelectedPlugin } from "../../lib/plugins/selected-plugin.ts";
 
 export type PluginsInventoryRead = {
   readonly gateway: ApplicationContext["gateway"];
@@ -20,6 +21,7 @@ export type PluginsInventoryRead = {
 
 export type PluginsRouteData = {
   location: RouteLocation;
+  selectedPlugin?: SelectedPlugin;
   inventory?: PluginsInventoryRead;
 };
 

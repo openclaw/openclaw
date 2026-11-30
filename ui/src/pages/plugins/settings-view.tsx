@@ -20,6 +20,7 @@ import type { JsonSchema } from "../../lib/config-form-utils.ts";
 import { configSecretFields } from "../../lib/config/config-secret-fields.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import type { PluginDiscoveryDetailResult, PluginsInspectResult } from "../../lib/plugins/index.ts";
+import type { SelectedPlugin } from "../../lib/plugins/selected-plugin.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { renderPluginReadme } from "./catalog-detail.tsx";
 import { renderPluginDetailShell as PluginDetailShell } from "./detail-shell.tsx";
@@ -116,6 +117,7 @@ export type DetailProps = SharedProps &
     };
     onOpenTool?: (tool: PluginToolPreview) => void;
     settingsHref?: string;
+    preview?: SelectedPlugin;
     inspection: PluginsInspectResult | null;
     inspectionRead: PluginDetailRead;
     catalog?: PluginDiscoveryDetailResult;
@@ -235,7 +237,6 @@ function PluginNotices(props: DetailProps) {
   return (
     <>
       {props.error ? <PluginRetryError error={props.error} onRetry={props.onRefresh} /> : null}
-      <PluginInspectionStatus {...props} />
       {plugin()?.error ? (
         <InlineAlert tone="danger">{formatUiExternalText(plugin()!.error!)}</InlineAlert>
       ) : null}
@@ -253,7 +254,11 @@ export function renderPluginSettingsDetail(props: DetailProps): JSX.Element {
     configSecretFields: configSecretFields(props.settingsContext),
   }));
   const plugin = createMemo(() =>
-    props.result?.plugins.find((entry) => entry.id === props.pluginId),
+    props.result
+      ? props.result.plugins.find((entry) => entry.id === props.pluginId)
+      : props.preview?.plugin.id === props.pluginId
+        ? props.preview.plugin
+        : undefined,
   );
   const canConnectProvider = () =>
     plugin()?.enabled &&
@@ -272,7 +277,7 @@ export function renderPluginSettingsDetail(props: DetailProps): JSX.Element {
         <SettingsPage carapace={true}>
           <PluginRetryError error={props.error} onRetry={props.onRefresh} />
         </SettingsPage>
-      ) : !props.result ? (
+      ) : !props.result && !plugin() ? (
         <SettingsPage carapace={true}>
           <SettingsLoadingSkeleton rows={5} carapace={true} />
         </SettingsPage>
@@ -293,6 +298,7 @@ export function renderPluginSettingsDetail(props: DetailProps): JSX.Element {
       ) : props.tab === "configuration" ? (
         <SettingsPage wide={true} carapace={true}>
           <PluginNotices {...props} />
+          <PluginInspectionStatus {...props} />
           <PluginSettingsEditor
             model={model()}
             onConnectProvider={canConnectProvider() ? props.onConnectProvider : undefined}
@@ -306,15 +312,13 @@ export function renderPluginSettingsDetail(props: DetailProps): JSX.Element {
           />
         </SettingsPage>
       ) : (
-        <PluginOverview {...props} />
+        <PluginOverview {...props} plugin={plugin()!} />
       )}
     </>
   );
 }
-function PluginOverview(props: DetailProps): JSX.Element {
-  const plugin = createMemo(() =>
-    props.result!.plugins.find((entry) => entry.id === props.pluginId)!,
-  );
+function PluginOverview(props: DetailProps & { plugin: SelectedPlugin["plugin"] }): JSX.Element {
+  const plugin = () => props.plugin;
   const catalog = createMemo(() => props.catalog ?? props.inspection?.catalog);
   const components = createMemo(() => props.inspection?.components);
   const mcpDescription = () => {
@@ -344,6 +348,20 @@ function PluginOverview(props: DetailProps): JSX.Element {
       src: url ? props.catalogIconUrls?.[url] : undefined,
       loading: Boolean(url && props.catalogIconLoading?.(url)),
     };
+  };
+  const installedIcon = () => {
+    const preview = props.preview;
+    return (
+      props.iconUrls[plugin().id] ??
+      (preview &&
+      plugin().hasIcon &&
+      plugin().id === preview.plugin.id &&
+      plugin().packageName === preview.plugin.packageName &&
+      plugin().version === preview.plugin.version
+        ? preview.iconUrl
+        : undefined) ??
+      catalogIcon().src
+    );
   };
   const authorIcon = () => {
     const url = catalog()?.detail.author?.imageUrl;
@@ -454,7 +472,7 @@ function PluginOverview(props: DetailProps): JSX.Element {
             registerIcon={props.registerIcon}
             slug={plugin().id}
             name={plugin().name}
-            iconUrl={props.iconUrls[plugin().id] ?? catalogIcon().src}
+            iconUrl={installedIcon()}
             onIconError={() => props.onIconError(plugin().id)}
             authorIconUrl={authorIcon().src}
             loading={
@@ -475,11 +493,11 @@ function PluginOverview(props: DetailProps): JSX.Element {
               props.inspection?.overview?.recommendedPrompts ??
               catalog()?.detail.recommendedPrompts
             }
-            iconUrl={props.iconUrls[plugin().id] ?? catalogIcon().src}
+            iconUrl={installedIcon()}
             registerIcon={props.registerIcon}
             onIconError={() => props.onIconError(plugin().id)}
             busy={Boolean(props.busy[pluginRowKey(plugin().id)]) || props.promptBusy}
-            disabled={Boolean(props.promptBlockedReason)}
+            disabled={!props.result || Boolean(props.promptBlockedReason)}
             disabledReason={props.promptBlockedReason}
             onSelect={props.onSelectPrompt}
           />
@@ -520,6 +538,12 @@ function PluginOverview(props: DetailProps): JSX.Element {
         notices={<PluginNotices {...props} />}
         panel={
           <>
+            <Show
+              when={props.result}
+              fallback={<SettingsLoadingSkeleton rows={2} carapace={true} />}
+            >
+              <PluginInspectionStatus {...props} />
+            </Show>
             {renderPluginCapabilitySection(
               t("pluginsPage.auth.accounts"),
               (props.inspection?.mcpAuth ?? []).map((server) => ({

@@ -6,7 +6,6 @@ import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../app/operator-access.ts";
 import { updateHumanMentions, type HumanMentionInput } from "../lib/chat/human-mentions.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
-import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
 import { GatewayPageBinding } from "../lib/gateway-page-binding.ts";
 import { modelCatalogEventInvalidation } from "../lib/model-catalog-cache.ts";
 import { ModelCatalogReader } from "../lib/model-catalog-reader.ts";
@@ -24,6 +23,7 @@ import {
 import { PaletteSessionDraft } from "../pages/new-session/palette-session-draft.ts";
 import { PluginIconOwner, pluginIconFetchContext } from "../pages/plugins/plugin-icon-owner.ts";
 import {
+  commandPaletteCatalogSource,
   getCommandPaletteModelItems,
   loadCommandPaletteCatalogItems,
   type CommandPaletteItem,
@@ -459,15 +459,11 @@ export class CommandPaletteState {
     if (reuseCatalog) {
       return current.promise;
     }
-    const snapshot = gateway.snapshot;
     const scope = gatewayPresentationScope(gateway);
     const promise = loadCommandPaletteCatalogItems({
       client,
       agentId,
-      agents: () => context.agents?.ensureList?.() ?? Promise.resolve(null),
-      methodAvailable: (method) =>
-        hasOperatorReadAccess(snapshot.hello?.auth ?? null) &&
-        Boolean(isGatewayMethodAdvertised(snapshot, method)),
+      ...commandPaletteCatalogSource(context, (id) => this.pluginIconUrls[id]),
     }).then((items) => {
       if (
         this.catalogLoad?.promise === promise &&

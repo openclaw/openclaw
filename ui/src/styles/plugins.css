@@ -2616,6 +2616,22 @@
     gap: 18px 16px;
   }
 
+  /* Keep known facts below the summary, not below capabilities and README of unknown height. */
+  .shell--settings
+    openclaw-plugins-page
+    .plugin-catalog-detail__content
+    > .plugin-catalog-detail__main {
+    display: contents;
+  }
+
+  .shell--settings openclaw-plugins-page .plugin-catalog-detail__main {
+    > .plugin-recommended-prompts,
+    > .plugin-catalog-detail__panel,
+    > .plugin-catalog-detail__readme-section {
+      order: 1;
+    }
+  }
+
   .plugin-metadata__facts--rail > .plugin-catalog-detail__security,
   .plugin-metadata__facts--rail > .plugin-metadata__section,
   .plugin-metadata__facts--rail > div:has(.plugin-metadata__link) {
