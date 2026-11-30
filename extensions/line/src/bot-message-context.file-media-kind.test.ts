@@ -32,7 +32,7 @@ const streamCases = [undefined, "application/octet-stream"].flatMap((header) =>
         Buffer.alloc(0),
       ],
     },
-  ].map((stream) => ({ ...stream, header, headerName: header ?? "absent" })),
+  ].map(({ layout, chunks }) => ({ layout, chunks, header, headerName: header ?? "absent" })),
 );
 
 const account: ResolvedLineAccount = {
