@@ -6,20 +6,17 @@ import {
   listRpcSourceEntries,
   type RpcSourceRef,
 } from "../sessions/session-controller.rpc-sources.js";
-import { projectInFlightRunSnapshot, type InFlightRunSnapshot } from "./chat-inflight-snapshot.js";
-import type { ChatRunState } from "./server-chat-state.js";
 import { captureRpcSourceScopeMatcher, type SessionRuntimeScope } from "./session-runtime-scope.js";
 
-/** Restore the newest visible run for this Gateway's physical session store. */
-export function resolveInFlightRunSnapshot(
+/** Select the newest visible run for this Gateway's physical session store. */
+export function selectInFlightRun(
   params: SessionRuntimeScope & {
-    chatRunState: Pick<ChatRunState, "resolveBuffer" | "runs">;
     requestedSessionKey: string;
     canonicalSessionKey: string;
     agentId?: string;
     defaultAgentId?: string;
   },
-): InFlightRunSnapshot | undefined {
+) {
   const matchesScope = captureRpcSourceScopeMatcher(params);
   const matchesKey = (entry: RpcSourceRef, key: string): boolean => {
     const identity = getRpcSourceIdentity(entry);
@@ -63,13 +60,6 @@ export function resolveInFlightRunSnapshot(
       best = { runId, startedAtMs };
     }
   }
-  if (best === undefined) {
-    return undefined;
-  }
   // Accepted preparation must replay before execution starts or any text arrives.
-  return projectInFlightRunSnapshot({
-    chatRunState: params.chatRunState,
-    runId: best.runId,
-    startedAtMs: best.startedAtMs,
-  });
+  return best;
 }

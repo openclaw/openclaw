@@ -297,6 +297,7 @@ function measureHistoryPayload(payload: { bytes: number }): number {
 }
 
 export function createSessionsHistoryTool(opts?: {
+  historyAfter?: (key: string) => number | undefined;
   agentSessionKey?: string;
   sessionReadScopeKey?: string;
   sessionReadAgentOnly?: boolean;
@@ -337,7 +338,9 @@ export function createSessionsHistoryTool(opts?: {
         throw new ToolInputError("sessionId requires messageId");
       }
       // Keep redundant model arguments out of the strict Gateway pagination contract.
-      const paginationOffset = messageId ? undefined : offset;
+      // A Scribe needs the tail page's pagination metadata before checkpointing it.
+      const paginationOffset =
+        messageId || cursor ? undefined : (offset ?? (opts?.sessionReadAgentOnly ? 0 : undefined));
       const conversationOnly = params.conversationOnly === true;
       const includeTools = !conversationOnly && Boolean(params.includeTools);
       const {
@@ -464,6 +467,7 @@ export function createSessionsHistoryTool(opts?: {
         expectedSessionId: access.expectedSessionId,
         targetSessionKey: resolvedKey,
         run: async () => {
+          const after = messageId ? undefined : opts?.historyAfter?.(displayKey);
           let pageLimit = limit;
           let initialVisibleCount: number | undefined;
           let windowReset = false;
@@ -491,9 +495,17 @@ export function createSessionsHistoryTool(opts?: {
               readOffset = page.offset ?? 0;
             }
             const raw = page.messages;
+            // Already learned text cannot clip or consume the new Scribe window's budget.
+            const windowMessages =
+              after === undefined
+                ? raw
+                : raw.filter((message) => {
+                    const stamp = asOptionalRecord(message)?.timestamp;
+                    return typeof stamp !== "number" || stamp > after;
+                  });
             const visible = includeTools
-              ? raw
-              : stripToolMessages(raw, { allResultRoles: conversationOnly });
+              ? windowMessages
+              : stripToolMessages(windowMessages, { allResultRoles: conversationOnly });
             const sanitized = visible.map((message) =>
               sanitizeHistoryMessage(message, {
                 maxChars,
@@ -506,11 +518,21 @@ export function createSessionsHistoryTool(opts?: {
             const pageOffset = messageId || cursor ? undefined : (page.offset ?? readOffset);
             initialVisibleCount ??= visible.length;
             const droppedMessages = visible.length < initialVisibleCount;
+            const oldest = asOptionalRecord(raw[0])?.timestamp;
+            const reachedCheckpoint =
+              after !== undefined &&
+              typeof oldest === "number" &&
+              oldest <= after &&
+              !droppedMessages &&
+              !contentTruncated;
+            const olderCursor = reachedCheckpoint ? undefined : page.olderCursor;
             const hasMore = pageCursor
-              ? Boolean(pageCursor.direction === "older" ? page.olderCursor : page.newerCursor)
+              ? Boolean(pageCursor.direction === "older" ? olderCursor : page.newerCursor)
               : messageId
                 ? undefined
-                : page.hasMore;
+                : reachedCheckpoint
+                  ? false
+                  : page.hasMore;
             const payload = {
               sessionKey: displayKey,
               messages: sanitized.map((item) => item.message),
@@ -527,10 +549,10 @@ export function createSessionsHistoryTool(opts?: {
               ...(pageOffset !== undefined ? { offset: pageOffset } : {}),
               ...(page.totalMessages !== undefined ? { totalMessages: page.totalMessages } : {}),
               ...(hasMore !== undefined ? { hasMore } : {}),
-              ...(!messageId && !cursor && page.hasMore && page.nextOffset !== undefined
+              ...(!messageId && !cursor && hasMore && page.nextOffset !== undefined
                 ? { nextOffset: page.nextOffset }
                 : {}),
-              ...(page.olderCursor ? { olderCursor: page.olderCursor } : {}),
+              ...(olderCursor ? { olderCursor } : {}),
               ...(page.newerCursor ? { newerCursor: page.newerCursor } : {}),
             };
             const bytes = measureHistoryPayload(payload);
@@ -564,16 +586,33 @@ export function createSessionsHistoryTool(opts?: {
             }
             // Even the minimum source window can project multiple fragments. Keep its
             // references and its cursors; never present one surviving fragment as complete.
-            payload.messages = visible.map((message) => {
-              const id = readChatHistoryMessageId(message);
-              const seq = readChatHistoryMessageSeq(message);
+            const placeholders = visible.map((message) => {
+              const entry = asOptionalRecord(message);
+              const transport = asOptionalRecord(
+                asOptionalRecord(entry?.["__openclaw"])?.transport,
+              );
               return {
-                role: asOptionalRecord(message)?.role ?? "assistant",
+                role: entry?.role ?? "assistant",
+                timestamp: typeof entry?.timestamp === "number" ? entry.timestamp : undefined,
                 content: "[sessions_history omitted: message too large]",
-                __openclaw: { id, seq, truncated: true, reason: "oversized" },
+                __openclaw: {
+                  id: readChatHistoryMessageId(message),
+                  seq: readChatHistoryMessageSeq(message),
+                  ...(transport ? { transport } : {}),
+                  truncated: true,
+                  reason: "oversized",
+                },
               };
             });
+            payload.messages = placeholders;
             payload.contentTruncated = payload.truncated = payload.droppedMessages = true;
+            if (measureHistoryPayload(payload) <= SESSIONS_HISTORY_MAX_BYTES) {
+              return jsonResult(payload);
+            }
+            // An unbounded channel reference must not make the transcript anchor unreadable.
+            for (const placeholder of placeholders) {
+              delete placeholder["__openclaw"].transport;
+            }
             return measureHistoryPayload(payload) <= SESSIONS_HISTORY_MAX_BYTES
               ? jsonResult(payload)
               : jsonResult({

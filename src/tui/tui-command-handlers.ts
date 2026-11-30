@@ -759,9 +759,9 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     },
     stop: async () => {
       context.localCli?.cancel();
-      // Queued client runs can terminalize before the followup executes, so
-      // local run ids are not a complete stop target inventory.
-      await abortActive({ preferActive: true });
+      // /stop is the whole-session Stop, as in channels and the Control UI; Esc and
+      // /abort stop only the current turn.
+      await abortActive({ wholeSession: true });
     },
     settings: openSettings,
     question: async () => {
@@ -812,7 +812,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     const isBtw = isTuiBtwCommand(text);
     const forgetRunId = isBtw ? forgetLocalBtwRunId : forgetLocalRunId;
     if (isTuiSlashStopCommand(text) || (hasTrackedAbortTarget() && isAbortRequestText(text))) {
-      await abortActive({ preferActive: true });
+      await abortActive({ wholeSession: true });
       return;
     }
     // The Gateway owns queue policy. TUI only serializes pending RPC admission;

@@ -65,7 +65,7 @@ import { HUB_PAGE_BUDGET_CHARS, PAGE_BUDGET_CHARS } from "./page-budget.js";
 import { QueryFreshness } from "./query-freshness.js";
 import { RecentInput, RecentOutput } from "./recent.js";
 import { RelinkInput, RelinkOutput } from "./relink-contract.js";
-import { RememberInput, RememberOutput } from "./remember-contract.js";
+import { conversationTools, RememberInput, RememberOutput } from "./remember-contract.js";
 import { SearchInput, SearchOutput, LookupInput, LookupOutput } from "./retrieval-contract.js";
 import { SessionActivityInput, SessionActivityOutput } from "./session-activity.js";
 import {
@@ -341,6 +341,7 @@ export const contract = defineFeatureContract({
       output: receipt,
       tool: { name: "knowledge_save_page", label: "Save knowledge page" },
     },
+    ...conversationTools,
     memory_import_progress: {
       kind: "action",
       description:

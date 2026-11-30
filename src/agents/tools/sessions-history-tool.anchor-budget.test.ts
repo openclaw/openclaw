@@ -1,5 +1,6 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it } from "vitest";
+import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { createSessionsHistoryTool } from "./sessions-history-tool.js";
 import {
   historyFixture,
@@ -102,6 +103,51 @@ it("narrows excess pending metadata without changing IDs or losing its continuat
   expect(await readHistory(single.tool)).toMatchObject({ status: "error" });
 });
 
+it("finishes the new window at the saved cursor even when older text was clipped", async () => {
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+  )!;
+  work.observe(
+    "sessions_list",
+    { details: { sessions: [{ key: "main", updatedAt: 1046 }], hasMore: false } },
+    false,
+  );
+  work.observe(
+    "knowledge_plan_conversations",
+    {
+      details: {
+        pending: ["main"],
+        covered: [],
+        previousCursors: [{ sessionKey: "main", through: 900 }],
+      },
+    },
+    false,
+  );
+  const { tool } = historyFixture(
+    {
+      messages: [
+        { role: "user", timestamp: 900, content: "old".repeat(3000) },
+        { role: "user", timestamp: 1000, content: "new decision" },
+      ],
+      offset: 0,
+      nextOffset: 2,
+      hasMore: true,
+      totalMessages: 20,
+    },
+    { historyAfter: (key) => work.historyAfter(key) },
+  );
+  const page = await tool.execute("after-checkpoint", { sessionKey: "main", offset: 0 });
+  expect(page.details).toMatchObject({
+    messages: [{ timestamp: 1000, content: "new decision" }],
+    truncated: false,
+    hasMore: false,
+  });
+  expect(page.details).not.toHaveProperty("nextOffset");
+  work.observe("sessions_history", page, false);
+  expect(work.publicationWindow("main", 1000)).toBe(1046);
+});
+
 it("continues a reset offset page from its replacement window, not the discarded one", async () => {
   const offsets: number[] = [];
   const { tool } = historyFixture((request) => {
@@ -125,7 +171,12 @@ it.each([{ offset: 0 }, { messageId: "boundary" }])(
     const message = {
       role: "user",
       content: "€".repeat(10_000),
-      __openclaw: { id: "boundary", seq: 1 },
+      timestamp: 1_700_000_000_000,
+      __openclaw: {
+        id: "boundary",
+        seq: 1,
+        transport: { channel: "a2a", messageId: "inbound-42" },
+      },
     };
     const { tool } = historyFixture(
       {
@@ -167,8 +218,22 @@ it.each([{ offset: 0 }, { messageId: "boundary" }])(
     expect(oversized).toMatchObject({
       contentTruncated: true,
       droppedMessages: true,
-      messages: [{ role: "user", __openclaw: { id: "boundary", seq: 1, reason: "oversized" } }],
+      messages: [
+        {
+          role: "user",
+          timestamp: message.timestamp,
+          __openclaw: { ...message["__openclaw"], reason: "oversized" },
+        },
+      ],
     });
     expect(oversized.bytes).toBeLessThanOrEqual(limit);
+
+    message["__openclaw"].transport.messageId = "界".repeat(30_000);
+    const unbounded = await run();
+    expect(unbounded.messages).toMatchObject([
+      { timestamp: message.timestamp, __openclaw: { id: "boundary", seq: 1, reason: "oversized" } },
+    ]);
+    expect(unbounded.messages).not.toHaveProperty("0.__openclaw.transport");
+    expect(unbounded.bytes).toBeLessThanOrEqual(limit);
   },
 );

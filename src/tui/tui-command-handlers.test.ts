@@ -1072,7 +1072,7 @@ describe("tui command handlers", () => {
     const abortActive = vi.fn().mockResolvedValue(undefined);
     const h = createHarness({ abortActive });
     await h.handleCommand("/stop");
-    expect(abortActive).toHaveBeenCalledWith({ preferActive: true });
+    expect(abortActive).toHaveBeenCalledWith({ wholeSession: true });
     expectUnused(h.sendChat, h.addPendingUser);
   });
 

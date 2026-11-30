@@ -35,7 +35,6 @@ import {
   decodeChatHistoryPageCursor,
   resolveChatHistorySelectorError,
 } from "../chat-history-page-cursor.js";
-import { resolveInFlightRunSnapshot } from "../chat-inflight-snapshot.runtime.js";
 import { resolveClaudeCliBindingSessionId } from "../cli-session-history.claude.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
@@ -49,14 +48,14 @@ import { prepareProjectedSessionPresentation } from "../session-row-presentation
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { resolveGatewayModelThinkingProfile } from "../session-utils-model.js";
 import { getSessionDefaults, resolveSessionModelRef } from "../session-utils.js";
-import type { GatewaySessionRow } from "../session-utils.types.js";
 import { withPreparedSessionResolve } from "../sessions-resolve.js";
 import { readChatHistoryDelta } from "./chat-history-delta.js";
 import { readChatHistoryPendingInputs } from "./chat-history-pending-inputs.js";
 import {
-  resolveEmbeddedAgentRunRecoverySnapshot,
   respondChatHistoryUnavailable,
   respondChatHistoryReadError,
+  captureHistoryRunCut,
+  applyHistoryActiveRun,
   type ChatHistoryMethod,
 } from "./chat-history-recovery.js";
 import {
@@ -217,11 +216,21 @@ export async function handleChatHistoryRequest({
         },
         { cfg, method, respond, signal, deltaCursor, projectMentions },
       );
+    const compatibilityOwnerAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
+    const readInFlightRun = captureHistoryRunCut({
+      ...runtimeScope,
+      chatRunState: context.chatRunState,
+      captureEventSeq: (group) => context.captureChatHistoryEventSeq?.(client, group),
+      requestedSessionKey: sessionKey,
+      canonicalSessionKey: canonicalKey,
+      sessionId,
+      agentId: sessionAgentId,
+      defaultAgentId: compatibilityOwnerAgentId,
+    });
     const initialPage = await readPage(maxResponseBytes);
     if (!initialPage) {
       return;
     }
-    const compatibilityOwnerAgentId = tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey);
     const startupProjection = await (startupProjectionPromise ?? readStartupProjection());
     const startupMetadata = method === "chat.startup" ? startupProjection?.metadata : undefined;
     const { pendingInputs, inputReceipts, inputConsumptions, hasCompatibleQueue } =
@@ -290,18 +299,6 @@ export async function handleChatHistoryRequest({
         // History stays active until the terminal row is queryable or its write fails.
         includeTerminalPersistence: true,
       });
-    const applyActiveRun = (
-      sessionInfo: GatewaySessionRow,
-      active: ReturnType<typeof readActiveRun>,
-    ) => {
-      sessionInfo.hasActiveRun = active.active;
-      if (active.runIds !== undefined) {
-        sessionInfo.activeRunIds = active.runIds;
-      }
-      if (active.active) {
-        sessionInfo.status = active.status ?? "running";
-      }
-    };
     const [unsavedAcpMeta] = entry
       ? []
       : await readAcpSessionMetaForEntries({
@@ -351,7 +348,7 @@ export async function handleChatHistoryRequest({
       const activeRunState = readActiveRun(read);
       if (sessionInfo) {
         Object.assign(sessionInfo, currentSharing);
-        applyActiveRun(sessionInfo, activeRunState);
+        applyHistoryActiveRun(sessionInfo, activeRunState);
       }
       if (sessionInfo && Object.hasOwn(historyPage, "activeLeafEntryId")) {
         sessionInfo.activeLeafEntryId = historyPage.activeLeafEntryId ?? null;
@@ -418,20 +415,6 @@ export async function handleChatHistoryRequest({
       if (sessionInfo) {
         sessionInfo.verboseLevel = verboseLevel;
       }
-      const recoveryScope = {
-        ...runtimeScope,
-        physicalPaths: read.physicalPaths,
-        chatRunState: context.chatRunState,
-        requestedSessionKey: sessionKey,
-        canonicalSessionKey: canonicalKey,
-        sessionId,
-        agentId: sessionAgentId,
-        defaultAgentId: compatibilityOwnerAgentId,
-      };
-      // Native controller turns without a visible chat RPC source still need a recovery snapshot.
-      const inFlightRun =
-        resolveInFlightRunSnapshot(recoveryScope) ??
-        resolveEmbeddedAgentRunRecoverySnapshot(recoveryScope);
       if (deltaCursor !== undefined) {
         return async () => {
           if (!sessionInfo || !sessionId || !storePath || resolveClaudeCliBindingSessionId(entry)) {
@@ -494,20 +477,27 @@ export async function handleChatHistoryRequest({
               respond(true, delta);
               return undefined;
             }
+            const inFlightRun = readInFlightRun(publicationRead.physicalPaths);
+            if (inFlightRun === "run-changed") {
+              return "run-changed" as const;
+            }
             if (
-              !sessionInfo.hasActiveRun &&
-              sessionInfo.lastRunId &&
-              isTerminalSessionStatus(sessionInfo.status)
+              inFlightRun ||
+              sessionInfo.hasActiveRun ||
+              (sessionInfo.lastRunId && isTerminalSessionStatus(sessionInfo.status))
             ) {
               const current = readActiveRun(publicationRead);
               if (current.active) {
-                // The previous exact IDs no longer describe this live run.
+                // The cursor read may have crossed a start or a queued successor.
                 sessionInfo.activeRunIds = current.runIds;
-                applyActiveRun(sessionInfo, current);
+                applyHistoryActiveRun(sessionInfo, current);
+              } else if (sessionInfo.hasActiveRun) {
+                // Read the settled row and its queue receipts together.
+                return "run-changed" as const;
               }
             }
             if (!hasCompatibleQueue(sessionInfo)) {
-              return "queue-changed" as const;
+              return "run-changed" as const;
             }
             sessionInfo.activeLeafEntryId = delta.activeLeafEntryId;
             const boundedInFlightRun = boundInFlightRunSnapshotForChatHistory({
@@ -533,8 +523,9 @@ export async function handleChatHistoryRequest({
           });
         };
       }
-      if (!hasCompatibleQueue(sessionInfo)) {
-        return "queue-changed" as const;
+      const inFlightRun = readInFlightRun(read.physicalPaths);
+      if (inFlightRun === "run-changed" || !hasCompatibleQueue(sessionInfo)) {
+        return "run-changed" as const;
       }
       const boundedInFlightRun = boundInFlightRunSnapshotForChatHistory({
         snapshot: inFlightRun,
@@ -621,11 +612,10 @@ export async function handleChatHistoryRequest({
     return typeof publish === "function" ? publish() : publish;
   };
   try {
-    // A run can finish between the queue snapshot and row publication. Read the
-    // same selection once more so its transcript, receipts and terminal run agree.
+    // Re-read the same selection once so its transcript, live tail and queue receipts agree.
     for (let attempt = 0; attempt < 2; attempt++) {
       signal?.throwIfAborted();
-      if ((await readSelectedHistory()) !== "queue-changed") {
+      if ((await readSelectedHistory()) !== "run-changed") {
         return;
       }
     }
