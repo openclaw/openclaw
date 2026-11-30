@@ -66,7 +66,7 @@ export class TranscriptPrependAnchor {
     }
   }
 
-  /** Track the source history boundary and the reader to restore across an empty search. */
+  /** Track the source history boundary and the reader to restore after filtering. */
   project(
     messageKeys: TranscriptMessageKeys,
     source: TranscriptProjectionSource | undefined,
@@ -99,11 +99,11 @@ export class TranscriptPrependAnchor {
     if (!projection) {
       this.searchReturn = null;
     }
-    if (previous?.empty && !projection?.query) {
+    if (previous?.query && !projection?.query) {
       if (position === "end") {
         this.searchPlacement = "end";
       } else if (position && this.messageKeys.has(position.messageKey)) {
-        // The saved target belongs to the restored projection, not the empty viewport.
+        // The saved target belongs to the restored transcript, not the filtered viewport.
         this.pending = { ...position, measured: false, prepended: false, movesWithReader: false };
         this.searchPlacement = "reader";
       }

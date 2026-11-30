@@ -88,11 +88,12 @@ suite.define(() => {
 
   it.each([
     "close",
+    "escape with a match",
     "close while streaming",
     "clear after reading results",
     "close from latest",
   ] as const)(
-    "restores the last reading position after a search with no matches (%s)",
+    "restores the last reading position when closing or clearing transcript search (%s)",
     async (action) => {
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
         const gateway = await installMockGateway(page, { historyMessages });
@@ -140,8 +141,12 @@ suite.define(() => {
           expect(result.id).not.toBe(mark.id);
           mark = result;
         }
-        await search.fill("absent-from-the-transcript");
-        if (streaming) {
+        const matching = action === "escape with a match";
+        await search.fill(matching ? "Folio 3 · orchard" : "absent-from-the-transcript");
+        if (matching) {
+          await thread.getByText("Folio 3 · orchard", { exact: true }).waitFor();
+          await waitForTranscriptScrollIdle(thread);
+        } else if (streaming) {
           await expect.poll(() => thread.locator('[data-entry-id^="folio-"]').count()).toBe(0);
           await thread.locator(".chat-bubble.streaming").getByText(liveText).waitFor();
         } else {
@@ -149,6 +154,8 @@ suite.define(() => {
         }
         if (action === "clear after reading results") {
           await search.fill("");
+        } else if (matching) {
+          await search.press("Escape");
         } else {
           await pane.getByRole("button", { name: "Close search" }).click();
         }
