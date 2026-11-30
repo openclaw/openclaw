@@ -42,9 +42,11 @@ async function createSession(
   const server = createServer();
   const wss = new WebSocketServer({ server, maxPayload: 1024 * 1024 });
   const requests: URL[] = [];
+  const chunks: { audio_base_64: string; commit?: boolean }[] = [];
   const apiKeys: unknown[] = [];
   let connectionCount = 0;
   wss.on("connection", (ws, request) => {
+    ws.on("message", (data) => chunks.push(JSON.parse(data.toString())));
     requests.push(new URL(request.url ?? "/", "http://127.0.0.1"));
     apiKeys.push(request.headers["xi-api-key"]);
     for (const event of [initialEvent, ...(eventsByConnection[connectionCount++] ?? [])]) {
@@ -71,7 +73,7 @@ async function createSession(
     await promisify(wss.close.bind(wss))();
     await promisify(server.close.bind(server))();
   };
-  return { session, requests, apiKeys };
+  return { session, requests, apiKeys, chunks };
 }
 
 describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
@@ -116,6 +118,35 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     expect(requests[0]?.searchParams.get("commit_strategy")).toBe("vad");
     expect(requests[0]?.searchParams.get("language_code")).toBe("en");
   });
+
+  it.each([
+    ["manual", "ulaw_8000", 8000, 1, 0xff],
+    ["manual", "pcm_16000", 16000, 2, 0],
+    ["vad", "ulaw_8000", 8000, 1, 0xff],
+  ] as const)(
+    "segments %s %s audio independently of packet size",
+    async (commitStrategy, audioFormat, sampleRate, bytesPerSample, zero) => {
+      const { session, chunks } = await createSession([], {
+        providerConfig: { commitStrategy, audioFormat, sampleRate },
+      });
+      await session.connect();
+      const speech = Buffer.alloc((sampleRate / 50) * bytesPerSample, 0x20);
+      const quiet = Buffer.alloc((sampleRate / 2) * bytesPerSample, zero);
+      const frames = [quiet, quiet, speech, quiet, speech, quiet, quiet, quiet, speech];
+      for (const frame of frames) {
+        session.sendAudio(frame);
+      }
+      session.close();
+      await vi.waitFor(() => expect(chunks).toHaveLength(frames.length + 1));
+      expect(chunks.flatMap((chunk, index) => (chunk.commit ? [index] : []))).toEqual(
+        commitStrategy === "manual" ? [6, frames.length] : [frames.length],
+      );
+      expect(chunks.map((chunk) => chunk.audio_base_64)).toEqual([
+        ...frames.map((frame) => frame.toString("base64")),
+        "",
+      ]);
+    },
+  );
 
   it.each([false, true])(
     "reports provider errors exactly once (pre-ready: %s)",
