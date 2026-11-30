@@ -57,6 +57,7 @@ type SchedulerActor = {
   channels: Map<string, { channel: BroadcastChannel; paused: boolean }>;
   timer?: ReturnType<typeof setTimeout>;
   lastWallMs?: number;
+  activeHoursUserTimezone?: string | null;
   lastMonotonicMs?: number;
   wakeAtMs?: number;
   catchupNeeded?: boolean;
@@ -612,7 +613,10 @@ export function runCronSchedulerInWorker(
     }
     // Due work is selected before maintenance; backward clock movement never
     // recomputes a valid future deadline or rewinds an already-consumed slot.
+    const userTimezone = snapshot.config.userTimezone ?? null;
     const options = {
+      activeHoursUserTimezone:
+        userTimezone !== actor.activeHoursUserTimezone ? userTimezone : undefined,
       recomputeExpired: command.type !== "cron.schedulerRefresh",
       repairFutureCronNextRunAtMs: command.type !== "cron.schedulerRefresh" && elapsedWallMs >= 0,
       ...(command.type === "cron.schedulerRefresh" ? command.input.options : undefined),
@@ -627,6 +631,7 @@ export function runCronSchedulerInWorker(
         }).outcome,
       );
     }
+    actor.activeHoursUserTimezone = userTimezone;
   }
   result.jobs = [...new Map(result.jobs.map((job) => [job.id, job])).values()];
   result.nextWakeAtMs = armActor(input.storeKey, actor, snapshot, currentJobs(), nowMs);
