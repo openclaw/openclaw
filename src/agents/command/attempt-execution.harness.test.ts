@@ -165,9 +165,10 @@ describe("embedded attempt harness pinning", () => {
   });
 
   it.each([
-    { route: "telegram", allowlisted: "111, 333" },
-    { route: undefined, allowlisted: "333" },
-  ])("renders the session's owners on a sessions_send turn ($route)", async (testCase) => {
+    { route: "telegram", channel: "webchat", allowlisted: "111, 333" },
+    { route: "telegram", channel: "discord", allowlisted: "111, 333" },
+    { route: undefined, channel: "webchat", allowlisted: "333" },
+  ])("renders the session's owners on a $channel turn (route $route)", async (testCase) => {
     const cfg: OpenClawConfig = {
       commands: { ownerAllowFrom: ["telegram:111", "discord:222", "333"] },
     };
@@ -177,11 +178,12 @@ describe("embedded attempt harness pinning", () => {
           origin: { provider: testCase.route, surface: testCase.route, chatType: "direct" },
         })
       : undefined;
-    // sessions_send turns run on the internal channel with no route of their own.
+    // sessions_send turns run on the internal channel with no route of their own; the session's
+    // stored route decides whichever channel the turn names.
     await runHarnessAttempt({
       cfg,
       sessionEntry: makeSessionEntry("peer-owner-session", delivery ? { delivery } : {}),
-      messageChannel: "webchat",
+      messageChannel: testCase.channel,
       opts: { inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" } },
     });
     const peer = runEmbeddedAgentMock.mock.calls[0]?.[0];
