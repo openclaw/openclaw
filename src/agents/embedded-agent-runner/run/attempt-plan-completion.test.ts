@@ -203,9 +203,10 @@ it.each([
   },
 );
 
-// A direct request that used tools and ended with an answer is finished: no hidden
-// completion check, no second model call, no repeated tool call.
-it("ends a direct tool turn at its final answer", async () => {
+// A channel turn (Telegram-style: delivery deferred until the run ends) that used a tool
+// and answered is finished: that answer is delivered once, with no hidden follow-up turn
+// whose text could replace it.
+it("delivers a channel tool turn's final answer once", async () => {
   const repair = vi.fn(async (_id: string) => ({
     content: [{ type: "text" as const, text: "ok" }],
     details: {},
@@ -217,25 +218,19 @@ it("ends a direct tool turn at its final answer", async () => {
     activeSession: session,
     attempt: {
       completionCheck: { unfinishedPlan: false, checked: false },
-      inputProvenance: { kind: "external_user" },
+      currentInboundEventKind: "user_request",
     },
+    streamReplies: false,
   });
   const requests = mockTurns(
     [toolCall("first", "repair")],
     "Fixed the failing check.",
-    [toolCall("repeat", "repair")],
-    "Fixed it again.",
+    "Also looked at the build cache; nothing else to do.",
   );
   await session.prompt("Fix the failing check.");
   await prepared.subscription.waitForPendingEvents();
   expect(requests()).toBe(2);
   expect(repair.mock.calls.map(([id]) => id)).toEqual(["first"]);
-  expect(
-    session.messages.filter(
-      (message) =>
-        message.role === "custom" && message.customType === "openclaw.plan-completion-check",
-    ),
-  ).toHaveLength(0);
   expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Fixed the failing check."]);
 });
 
