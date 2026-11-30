@@ -181,7 +181,9 @@ describe("GPT-Live werift audio peer", () => {
     assert(callbacks, "expected the bridge to start peer creation");
     const { peer, testPeer } = await createAudioPeer(callbacks);
     vi.spyOn(peer, "createOffer").mockResolvedValue("v=offer\r\n");
-    vi.spyOn(peer, "applyAnswer").mockResolvedValue();
+    vi.spyOn(peer, "applyAnswer").mockImplementation(async () =>
+      emitSideband(getSocket(), { type: "session.started", session: {} }),
+    );
     const sendRtp = vi.spyOn(testPeer.state.transceiver.sender, "sendRtp").mockResolvedValue();
     const frames = vi.spyOn(testPeer, "takeNextRelayFrame");
     const { sequenceNumber, timestamp } = testPeer;
@@ -189,8 +191,6 @@ describe("GPT-Live werift audio peer", () => {
     try {
       pending.resolve(peer);
       await connection;
-      expect(testBridge.pendingAudio).toBe(retained);
-      emitSideband(getSocket(), { type: "session.started", session: {} });
       expect(copy).not.toHaveBeenCalled();
       expect(testPeer.pendingAudio).toBe(retained);
       expect(testPeer.pendingAudio).toHaveLength(250 * OPENAI_QUICKSILVER_RELAY_FRAME_BYTES);

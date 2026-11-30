@@ -27,7 +27,11 @@ it.each(["direct", "webrtc"] as const)(
           : { type: "oauth", token: "synthetic-token", accountId: "synthetic-account" },
       createPeer: async (value) => {
         callbacks = value;
-        return createAudioPeer((audio) => input.push(audio));
+        return {
+          ...createAudioPeer((audio) => input.push(audio)),
+          applyAnswer: async () =>
+            emitSideband(getSocket(), { type: "session.started", session: {} }),
+        };
       },
       fetchImpl: vi.fn(async () => createCallResponse("v=answer\r\n", "rtc_audio")),
       startSession: {},
@@ -41,9 +45,6 @@ it.each(["direct", "webrtc"] as const)(
       bridge.sendAudio(Buffer.alloc(160, 0x80));
       await bridge.connect();
       const socket = getSocket();
-      if (transport === "webrtc") {
-        emitSideband(socket, { type: "session.started", session: {} });
-      }
       const captured = input[0]!;
       expect(captured).toBeDefined();
       expect(captured.length).toBeGreaterThanOrEqual(transport === "direct" ? 960 : 801);

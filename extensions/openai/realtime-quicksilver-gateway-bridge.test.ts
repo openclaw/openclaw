@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, type Mock, onTestFinished, vi } from "vitest";
 import { openAIRealtimeHost } from "./realtime-host.js";
 import { OpenAIQuicksilverPendingAudio } from "./realtime-quicksilver-audio-buffer.js";
 import { createBridgeCallbacks } from "./realtime-quicksilver-bridge.test-support.js";
@@ -27,6 +27,11 @@ type TestableGatewayBridge = {
 
 function delegate(socket: FakeSocket, id: string, text: string) {
   emitSideband(socket, delegation(id, text));
+}
+
+async function startSession(createSocket: Mock<() => FakeSocket>) {
+  await vi.waitFor(() => expect(createSocket).toHaveBeenCalledOnce());
+  emitSideband(createSocket.mock.results[0]!.value, { type: "session.started", session: {} });
 }
 
 type BridgeOverrides = NonNullable<Parameters<typeof createGatewayHarness>[0]>;
@@ -85,10 +90,12 @@ function connectSideband(
 
 describe("GPT-Live gateway relay bridge", () => {
   it("sends the explicit Live 1.1 selector in the Discord relay's ChatGPT WebRTC offer", async () => {
-    const { bridge, fetchImpl } = createBridge({ model: "gpt-live-1.1-codex" });
+    const { bridge, createSocket, fetchImpl } = createBridge({ model: "gpt-live-1.1-codex" });
     onTestFinished(() => bridge.close());
 
-    await bridge.connect();
+    const connection = bridge.connect();
+    await startSession(createSocket);
+    await connection;
 
     expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
       "https://chatgpt.com/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas",
@@ -197,6 +204,7 @@ describe("GPT-Live gateway relay bridge", () => {
     const harness = createPendingPeerBridge();
     await harness.waitForPeerStart();
     harness.resolvePeer();
+    await startSession(harness.createSocket);
     await harness.connection;
     harness.triggerPeerMediaError(new Error("synthetic-private-token"));
     expect(harness.bridge.isConnected()).toBe(true);
@@ -224,16 +232,16 @@ describe("GPT-Live gateway relay bridge", () => {
     peer.sendAudio.mockImplementation((audio: Buffer) =>
       events.push(`audio:${audio.toString("hex")}`),
     );
+    peer.applyAnswer.mockImplementation(async () => {
+      // The session can start before the answer settles; audio in that window still waits.
+      emitSideband(createSocket.mock.results[0]!.value, { type: "session.started", session: {} });
+      bridge.sendAudio(Buffer.from([0x03, 0x04]));
+    });
     onTestFinished(() => bridge.close());
 
     const connection = bridge.connect();
     bridge.sendAudio(Buffer.from([0x01, 0x02]));
     await connection;
-    bridge.sendAudio(Buffer.from([0x03, 0x04]));
-    expect(events).toEqual([]);
-
-    const socket = createSocket.mock.results[0]!.value;
-    emitSideband(socket, { type: "session.started", session: { id: "rtc_opening" } });
     bridge.sendAudio(Buffer.from([0x05, 0x06]));
 
     expect(events).toEqual(["sideband:session.context.append", "audio:01020304", "audio:0506"]);
@@ -457,7 +465,9 @@ describe("GPT-Live gateway relay bridge", () => {
   it("treats a normal upstream sideband close as completion", async () => {
     const { bridge, createSocket, onClose, onError } = createBridge();
 
-    await bridge.connect();
+    const connection = bridge.connect();
+    await startSession(createSocket);
+    await connection;
     const socket = createSocket.mock.results[0]!.value;
     socket.close(1000, "complete");
     expect(onError).not.toHaveBeenCalled();
