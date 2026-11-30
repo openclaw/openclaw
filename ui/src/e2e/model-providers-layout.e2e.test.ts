@@ -59,6 +59,48 @@ const gatewayScenario = {
 };
 
 suite.define(() => {
+  it("shows the differing suffixes of long options without search on mobile", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "en-US" },
+      async ({ page }) => {
+        const name = "Google: Gemma 3 27B Instruction-Tuned Multimodal";
+        const variants = [
+          { id: "google/gemma-3-27b-it", name: name + " (Standard)" },
+          { id: "google/gemma-3-27b-it:free", name: name + " (Free)" },
+        ].map((model) => ({ ...model, provider: "openrouter", available: true }));
+        await installMockGateway(page, {
+          ...gatewayScenario,
+          methodResponses: {
+            ...gatewayScenario.methodResponses,
+            "models.list": { ...catalog, models: [...models, ...variants] },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/model-providers");
+        const primary = page.getByRole("button", { name: /^Model: GPT-5.5/ });
+        await primary.tap();
+        const options = page.getByRole("listbox").getByRole("option").filter({ hasText: name });
+        await expect.poll(() => options.count()).toBe(2);
+        const labels = options.locator(".picker-select__label");
+        const measurements = await labels.evaluateAll((elements) =>
+          elements.map((label) => {
+            const range = document.createRange();
+            range.selectNodeContents(label);
+            const box = label.getBoundingClientRect();
+            const lines = Array.from(range.getClientRects());
+            return {
+              wraps: lines.length > 1,
+              clipped: lines.some((line) => line.right > box.right + 1),
+            };
+          }),
+        );
+        expect(measurements).toEqual([
+          { wraps: true, clipped: false },
+          { wraps: true, clipped: false },
+        ]);
+      },
+    );
+  });
+
   it.each([
     [390, 844],
     [820, 1180],
