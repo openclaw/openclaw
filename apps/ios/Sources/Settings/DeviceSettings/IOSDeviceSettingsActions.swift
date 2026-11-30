@@ -47,6 +47,15 @@ enum IOSDeviceSettingsActions {
         case let (.talkBackgroundEnabled, .boolean(enabled)):
             UserDefaults.standard.set(enabled, forKey: "talk.background.enabled")
         case let (.speakerphoneEnabled, .boolean(enabled)): appModel.setTalkSpeakerphoneEnabled(enabled)
+        case let (.talkStartChimeEnabled, .boolean(enabled)):
+            UserDefaults.standard.set(enabled, forKey: TalkChimePlayer.startPreferenceKey)
+            return true
+        case let (.talkEndChimeEnabled, .boolean(enabled)):
+            UserDefaults.standard.set(enabled, forKey: TalkChimePlayer.endPreferenceKey)
+            return true
+        case let (.talkReplyChimeEnabled, .boolean(enabled)):
+            UserDefaults.standard.set(enabled, forKey: TalkChimePlayer.replyPreferenceKey)
+            return true
         case let (.locationMode, .string(raw)):
             guard let mode = DeviceSettingsLocationMode(rawValue: raw) else { return false }
             return await self.applyLocationMode(
