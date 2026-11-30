@@ -260,9 +260,8 @@ it("attributes only directly authored Telegram forum requests without changing r
     })),
   );
   const contexts = harness.replySpy.mock.calls.map(([ctx]) => ctx);
-  expect(contexts.map((ctx) => ctx.RawBody).toSorted()).toEqual(
-    requests.map(({ text }) => text).toSorted(),
-  );
+  expect(contexts).toHaveLength(requests.length);
+  expect(new Set(contexts.map((ctx) => ctx.RawBody))).toEqual(new Set(requests.map((r) => r.text)));
   expect(contexts.find((ctx) => ctx.RawBody === "direct request")).toMatchObject({
     SessionKey: "agent:main:telegram:group:-10042001:topic:99",
   });
