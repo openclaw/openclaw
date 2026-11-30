@@ -68,15 +68,13 @@ const { goalReturns, goalSettlements, cohortReturns, retainedReturns, goalStarte
     cohortReturns: new WeakMap<object, GoalReturn>(),
     retainedReturns: new Set<GoalReturn>(),
     // Who started each session's current Goal, by canonical session key: the identity admitted
-    // for the turn that started it. In memory only; a restart forgets it, and on a miss only an
-    // administrator or the session creator can stop that Goal's turns.
-    goalStarters: new Map<
-      string,
-      { sessionId: string; goalId: string; starter: AdmittedRunOperatorAuthority }
-    >(),
+    // for the turn that started it. Goal ids are fresh per Goal, so a reset or replaced Goal never
+    // matches. In memory only; a restart forgets it, and on a miss only an administrator or the
+    // session creator can stop that Goal's turns.
+    goalStarters: new Map<string, { goalId: string; starter: AdmittedRunOperatorAuthority }>(),
   }));
 
-type GoalIdentity = { sessionKey: string; sessionId: string; goalId: string };
+type GoalIdentity = { sessionKey: string; goalId: string };
 
 /** Records who started a Goal; a Goal started with no person leaves none. */
 export function recordGoalStarter(
@@ -84,7 +82,7 @@ export function recordGoalStarter(
   starter: AdmittedRunOperatorAuthority | undefined,
 ): void {
   if (starter) {
-    goalStarters.set(goal.sessionKey, { ...goal, starter });
+    goalStarters.set(goal.sessionKey, { goalId: goal.goalId, starter });
   } else {
     goalStarters.delete(goal.sessionKey);
   }
@@ -93,9 +91,7 @@ export function recordGoalStarter(
 /** The person who started exactly this Goal, if any; every later turn of the Goal carries it. */
 export function readGoalStarter(goal: GoalIdentity): AdmittedRunOperatorAuthority | undefined {
   const recorded = goalStarters.get(goal.sessionKey);
-  return recorded?.sessionId === goal.sessionId && recorded.goalId === goal.goalId
-    ? recorded.starter
-    : undefined;
+  return recorded?.goalId === goal.goalId ? recorded.starter : undefined;
 }
 
 /** A completed Goal keeps no starter; a newer Goal's starter is never touched. */
@@ -197,9 +193,8 @@ export function bindCreatedGoalContinuation(params: GoalToolContinuation): void 
   if (!owner) {
     return;
   }
-  const { sessionId } = owner.params.expectedSession;
   recordGoalStarter(
-    { sessionKey: params.sessionKey, sessionId, goalId: params.goalId },
+    { sessionKey: params.sessionKey, goalId: params.goalId },
     owner.params.base.controllerInput?.sourceAdapter?.initiatingPersonalOperator,
   );
   if (!owner.continuation) {

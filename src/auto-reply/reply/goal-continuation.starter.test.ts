@@ -15,7 +15,6 @@ import {
   BASE_SOURCE_KEY,
   bindBaseSource,
   entry,
-  identity,
   operations,
   person,
   retainedGoal,
@@ -35,11 +34,7 @@ vi.mock("./queue/enqueue.js", () => ({
 }));
 
 const sessionKey = "agent:main:goal";
-const goal = (goalId: string, sessionId = identity.sessionId) => ({
-  sessionKey,
-  sessionId,
-  goalId,
-});
+const goal = (goalId: string) => ({ sessionKey, goalId });
 
 beforeEach(() => {
   // A restart forgets every Goal's starter; each test starts from that state.
@@ -66,7 +61,7 @@ it("answers only for the exact Goal its starter started", () => {
   recordGoalStarter(goal("goal-1"), carol);
   expect(readGoalStarter(goal("goal-1"))).toBe(carol);
   expect(readGoalStarter(goal("goal-2"))).toBeUndefined();
-  expect(readGoalStarter(goal("goal-1", "reset-session"))).toBeUndefined();
+  expect(readGoalStarter({ sessionKey: "agent:main:other", goalId: "goal-1" })).toBeUndefined();
 });
 
 it("replaces the starter when a new Goal starts, with none when no person started it", () => {

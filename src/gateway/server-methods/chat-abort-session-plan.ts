@@ -53,7 +53,9 @@ import { createSessionAbortPersistence } from "./session-abort-persistence.js";
 function startedBy(input: SessionControllerInput, adapter = input.sourceAdapter) {
   const goal = input.source?.goalContinuation;
   const sessionKey = getSessionControllerSourceIdentity(input).sessionKey;
-  return goal ? readGoalStarter({ sessionKey, ...goal }) : adapter?.initiatingPersonalOperator;
+  return goal
+    ? readGoalStarter({ sessionKey, goalId: goal.goalId })
+    : adapter?.initiatingPersonalOperator;
 }
 
 /** Resolve once at the cancellation boundary; persist captured partials only after Stop. */

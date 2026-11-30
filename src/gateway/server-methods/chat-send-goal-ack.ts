@@ -25,9 +25,8 @@ export async function acknowledgeRuntimeGoal(params: {
       request.goalOperation.action === "start" &&
       !persisted.sessionTurnMutationResult?.replayed
     ) {
-      const { sessionId, goalId } = result;
       const starter = admission.sourceRef.adapter.initiatingPersonalOperator;
-      recordGoalStarter({ sessionKey: session.sessionKey, sessionId, goalId }, starter);
+      recordGoalStarter({ sessionKey: session.sessionKey, goalId: result.goalId }, starter);
     }
     await publishCommittedSessionGoalChange(context, {
       sessionKey: session.sessionKey,

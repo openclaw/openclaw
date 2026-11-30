@@ -458,9 +458,8 @@ export async function handleChatSendWithStorage(
           throw new Error("Goal and its input were not durably admitted.");
         }
         if (goalOperation.action === "start") {
-          const { sessionId, goalId } = goalResult;
           const starter = admission.sourceRef.adapter.initiatingPersonalOperator;
-          recordGoalStarter({ sessionKey, sessionId, goalId }, starter);
+          recordGoalStarter({ sessionKey, goalId: goalResult.goalId }, starter);
         }
         if (admission.initialSessionEntry) {
           await recordSessionCreated(session.cfg, {
