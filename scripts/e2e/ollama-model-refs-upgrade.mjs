@@ -78,7 +78,16 @@ try {
     assert.deepEqual(config("plugins.entries.llm-task.llm"), llm);
   };
   check();
-  run(cli, ["update", "--tag", `file:${target}`, "--yes", "--no-restart", "--json"]);
+  run(cli, [
+    "update",
+    "--channel",
+    "stable",
+    "--tag",
+    `file:${target}`,
+    "--yes",
+    "--no-restart",
+    "--json",
+  ]);
   const installed = JSON.parse(
     readFileSync(path.join(prefix, "lib/node_modules/openclaw", buildInfo), "utf8"),
   );
