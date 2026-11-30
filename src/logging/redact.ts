@@ -23,12 +23,9 @@ import {
 } from "./redact-json.js";
 import { LINEAR_MATCHER_SOURCES } from "./redact-linear-matchers.js";
 import {
-  isEmptyShellParameterExpansionTail,
-  isShellReferenceToKey,
   maskToken,
   maskSecretFieldValue,
   maskSecretValue,
-  shouldPreserveShellReferenceMatch,
   splitSecretValueForMask,
   splitFormAwareCredentialValue,
 } from "./redact-mask.js";
@@ -147,7 +144,6 @@ const STRUCTURED_SECRET_ENV_FIELD_RE = new RegExp(
 );
 
 type RedactOptions = {
-  omitSecretHints?: boolean;
   mode?: RedactSensitiveMode;
   patterns?: readonly RedactPattern[];
 };
@@ -379,13 +375,12 @@ function redactAssignmentValues(
   text: string,
   kind: SensitiveAssignmentKind,
   onEdits?: PreparationEditSink,
-  omitSecretHints = false,
 ): string {
   const parts: string[] = [];
   const edits: RedactionEdit[] = [];
   let cursor = 0;
   visitSensitiveAssignments(text, kind, (start, end, maskable) => {
-    const replacement = kind === "url" && !omitSecretHints ? maskToken(maskable) : "***";
+    const replacement = kind === "url" ? maskToken(maskable) : "***";
     parts.push(text.slice(cursor, start), replacement);
     if (onEdits) {
       edits.push({ start, end, replacement });
@@ -478,6 +473,27 @@ function redactFormBody(text: string, onEdits?: PreparationEditSink): string {
   return redactFormBodyLine(text, onEdits);
 }
 
+function isShellReferenceToKey(key: string, value: string): boolean {
+  if (!/^[A-Z_][A-Z0-9_]*$/.test(key)) {
+    return false;
+  }
+  const bare = value.match(/^\$([A-Z_][A-Z0-9_]*)$/);
+  if (bare) {
+    return bare[1] === key;
+  }
+  const braced = value.match(/^\$\{([A-Z_][A-Z0-9_]*)(?::[-=?+])?\}$/);
+  return braced?.[1] === key;
+}
+
+function shouldPreserveShellReferenceMatch(match: string, token: string): boolean {
+  const key = match.match(/\b([A-Z_][A-Z0-9_]*)\b\s*[=:]/)?.[1];
+  return key ? isShellReferenceToKey(key, token) : false;
+}
+
+function isEmptyShellParameterExpansionTail(token: string): boolean {
+  return /^[-=?+]\}$/.test(token);
+}
+
 function prepareRedactionCapture(
   { match, groups, input, offset, sourceOffset = 0, replacement: policyReplacement }: RedactMatch,
   pattern: ResolvedRedactPattern,
@@ -543,16 +559,12 @@ function prepareRedactionCapture(
   };
 }
 
-function redactMatch(
-  match: RedactMatch,
-  pattern: ResolvedRedactPattern,
-  omitSecretHints = false,
-): string {
+function redactMatch(match: RedactMatch, pattern: ResolvedRedactPattern): string {
   const capture = prepareRedactionCapture(match, pattern);
   const edit = capture?.redact(capture);
   return edit
     ? match.match.slice(0, edit.start - match.offset) +
-        (omitSecretHints ? "***" : edit.replacement) +
+        edit.replacement +
         match.match.slice(edit.end - match.offset)
     : match.match;
 }
@@ -570,22 +582,16 @@ export function redactText(
   patterns: ResolvedRedactPattern[],
   options?: {
     fullContext?: boolean;
-    omitSecretHints?: boolean;
   },
 ): string {
   const finishMeasurement = startRedactionMeasurement("text");
   let outcome: "ok" | "error" = "error";
   try {
     let next = redactFormBody(
-      redactAssignmentValues(
-        redactStructuredAuthHeaders(text, "***"),
-        "url",
-        undefined,
-        options?.omitSecretHints,
-      ),
+      redactAssignmentValues(redactStructuredAuthHeaders(text, "***"), "url"),
     );
     let pattern: ResolvedRedactPattern;
-    const replace = (match: RedactMatch) => redactMatch(match, pattern, options?.omitSecretHints);
+    const replace = (match: RedactMatch) => redactMatch(match, pattern);
     const replaceRegex = (...args: unknown[]) => replace(readRedactMatch(args));
     let vendorInput: string | undefined;
     let vendorMatch = false;
@@ -648,10 +654,7 @@ export function redactSensitiveText(text: string, options?: RedactOptions): stri
   if (!text) {
     return text;
   }
-  const exactRedacted = redactRegisteredSecretValues(
-    text,
-    options?.omitSecretHints ? () => "***" : maskToken,
-  );
+  const exactRedacted = redactRegisteredSecretValues(text, maskToken);
   return redactSensitiveTextWithOptions(exactRedacted, options ?? resolveConfigRedaction());
 }
 
@@ -669,9 +672,7 @@ function redactSensitiveTextWithOptions(
     return exactRedacted;
   }
   const resolved = resolveRedactOptions(resolvedOptions);
-  return redactText(exactRedacted, resolved.patterns, {
-    omitSecretHints: resolvedOptions.omitSecretHints,
-  });
+  return redactText(exactRedacted, resolved.patterns);
 }
 
 export function redactToolDetail(detail: string): string {
@@ -693,11 +694,6 @@ function resolveToolPayloadRedaction(
 // logging.redactSensitive="off" to expose credentials in support output.
 export function redactToolPayloadText(text: string): string {
   return redactToolPayloadTextWithConfig(text, readLoggingConfig());
-}
-
-/** Shared receipts must not reveal even the identifying hints used by diagnostic logs. */
-export function redactPublicDiagnosticText(text: string): string {
-  return redactSensitiveText(text, { ...resolveToolPayloadRedaction(), omitSecretHints: true });
 }
 
 export function redactToolPayloadTextWithConfig(
