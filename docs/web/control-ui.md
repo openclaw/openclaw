@@ -502,6 +502,9 @@ viewers without steer access, tools that cannot be interrupted safely, and
 runtimes without tool interruption, the newest waiting message shows a muted
 **Steering…** label instead; hovering it explains what the steer is waiting for.
 A refused **Send now** returns the row to **Steering…** without a separate error.
+A steer sent while the model is still answering, with no tool running, also shows
+**Steering…**; it reaches the model on its next turn. This includes steers into
+an automation turn that runs in the chat.
 Tools that cannot be interrupted safely include Code Mode aggregate tools and
 native or remote backends, which do not support tool-only interruption.
 

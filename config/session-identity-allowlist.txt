@@ -860,7 +860,6 @@ src/gateway/server-methods/chat-inject.ts	4
 src/gateway/server-methods/chat-message-get-handler.ts	4
 src/gateway/server-methods/chat-metadata-runtime.ts	1
 src/gateway/server-methods/chat-pending-inputs-dismiss-handler.ts	5
-src/gateway/server-methods/chat-pending-inputs.ts	4
 src/gateway/server-methods/chat-prediction-handler.ts	6
 src/gateway/server-methods/chat-reply-media.ts	1
 src/gateway/server-methods/chat-send-admission-errors.ts	1
@@ -885,7 +884,6 @@ src/gateway/server-methods/chat-send-source-finalization.ts	4
 src/gateway/server-methods/chat-send-tool-event-recipients.ts	2
 src/gateway/server-methods/chat-send-turn-adoption.ts	8
 src/gateway/server-methods/chat-send-work-admission.ts	13
-src/gateway/server-methods/chat-steer-now-handler.ts	4
 src/gateway/server-methods/chat-transcript-inject.ts	8
 src/gateway/server-methods/chat-transcript-media-enrichment.ts	3
 src/gateway/server-methods/chat-transcript-persistence.ts	7

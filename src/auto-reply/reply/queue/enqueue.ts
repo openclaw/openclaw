@@ -10,6 +10,7 @@ import {
 } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../../runtime.js";
+import type { SessionControllerSourceInjection } from "../../../sessions/session-controller.contracts.js";
 import { settleSessionControllerSourceInjectionOrder } from "../../../sessions/session-controller.mailbox-source.js";
 import {
   beginSessionControllerSourceInjection,
@@ -468,7 +469,7 @@ function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): vo
 
 type MailboxSteerReservation = {
   admit: () => Promise<"steer" | "fallback" | "cancelled">;
-  accepted: (accepted: boolean) => void;
+  accepted: SessionControllerSourceInjection["accepted"];
   /** Native outcome settled without consumption, or no native handoff occurred. */
   fallback: () => void;
   /** Native outcome settled; accepted/uncertain input must never be replayed. */
@@ -561,7 +562,7 @@ export function reserveSteerCandidate(
         throw error;
       }
     },
-    accepted: (accepted) => injection.accepted(accepted),
+    accepted: injection.accepted,
     fallback: () => finish(false),
     consume: (disposition) => finish(true, disposition),
   };

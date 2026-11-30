@@ -192,7 +192,7 @@ export function beginSessionControllerSourceInjection(
         throw error;
       }
     },
-    accepted(accepted) {
+    accepted(accepted, steerNow) {
       if (!started || finished || input.injection !== pending) {
         return;
       }
@@ -200,6 +200,7 @@ export function beginSessionControllerSourceInjection(
         // Native acceptance releases successors; final settlement alone decides replay custody.
         // Native commits can depend on later input, e.g. an answer to a pending question.
         settleSessionControllerSourceInjectionOrder(input, true);
+        input.steerNow = steerNow ?? input.steerNow;
       }
     },
     finish,
