@@ -20,6 +20,7 @@ import { gitCommandArgv } from "../infra/git-exec.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
+import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
@@ -77,6 +78,9 @@ export type UpdateRunOutcome =
 
 /** Where the checkout lives: a Git install runs from a checkout or from a release worktree of one. */
 async function detectInstall(runningRoot: string): Promise<InstallKind> {
+  if ((await resolveUpdateInstallKind(runningRoot)) !== "git") {
+    return { kind: "package" };
+  }
   const common = await runCommandWithTimeout(
     ["git", "-C", runningRoot, "rev-parse", "--path-format=absolute", "--git-common-dir"],
     { timeoutMs: 10_000 },

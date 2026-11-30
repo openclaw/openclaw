@@ -40,17 +40,14 @@ export async function resolveUpdateInstallationIdentity(
   root: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<CheckoutIdentity> {
-  const git = await runCommandWithTimeout(
-    ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-    { timeoutMs: 10_000 },
-  ).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
+  if ((await resolveUpdateInstallKind(root)) === "git") {
+    const git = await runCommandWithTimeout(
+      ["git", "-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+      { timeoutMs: 10_000 },
+    );
+    if (git.code === 0) {
+      return { gitCommonDir: await fs.realpath(git.stdout.trim()) };
     }
-    return undefined;
-  });
-  if (git?.code === 0) {
-    return { gitCommonDir: await fs.realpath(git.stdout.trim()) };
   }
   const canonicalRoot = await fs.realpath(root);
   const prefix = await fs.realpath(resolvePrefix(env)).catch((error: unknown) => {
