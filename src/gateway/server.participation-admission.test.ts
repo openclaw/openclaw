@@ -3,6 +3,7 @@ import "./server-start.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import type { ChatEvent } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import * as spawnRuntime from "../agents/subagents/spawn/subagent-spawn.runtime.js";
@@ -13,6 +14,107 @@ import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-
 import { loadCronJobsStore } from "../cron/store.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
+import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
+
+it("finishes both sends when a role-wide writer loses a redundant membership", async ({
+  signal,
+}) => {
+  await withInvitedGuestGateway(
+    signal,
+    async ({ sender, invited, carol, providerRequests, events }) => {
+      const { key: sessionKey } = await sender.request<{ key: string }>(
+        "sessions.create",
+        { agentId: "main", label: "Role-wide writer", visibility: "shared" },
+        { signal },
+      );
+      await sender.request(
+        "session.members.add",
+        { agentId: "main", sessionKey, identityId: carol.id },
+        { signal },
+      );
+      const target = { agentId: "main", sessionKey };
+      const send = (runId: string) =>
+        invited.request(
+          "chat.send",
+          { ...target, message: `Reply to ${runId}`, idempotencyKey: runId },
+          { signal },
+        );
+      const first = "writer-preparing";
+      const next = "writer-followup";
+      const release = createDeferred();
+      const dispatch = chatDispatch.startChatDispatch;
+      using delayed = vi
+        .spyOn(chatDispatch, "startChatDispatch")
+        .mockImplementationOnce(async (params) => {
+          await release.promise;
+          return await dispatch(params);
+        });
+      try {
+        await send(first);
+        expect(delayed).toHaveBeenCalledOnce();
+        await sender.request(
+          "session.members.remove",
+          { agentId: "main", sessionKey, identityId: carol.id },
+          { signal },
+        );
+      } finally {
+        release.resolve();
+        await delayed.mock.results[0]?.value;
+      }
+
+      const outcomes = [];
+      for (const runId of [first, next]) {
+        if (runId === next) {
+          await send(next);
+        }
+        const terminals = (client: "sender" | "invited") =>
+          vi.waitFor(
+            () => {
+              const states = events[client].flatMap(({ event, payload }) => {
+                const chat = payload as ChatEvent;
+                if (event !== "chat" || chat?.runId !== runId) {
+                  return [];
+                }
+                if (chat.state === "aborted") {
+                  return [chat.stopReason ?? chat.state];
+                }
+                return chat.state === "final" || chat.state === "error" ? [chat.state] : [];
+              });
+              expect(states, `terminal chat event for ${client} on ${runId}`).not.toHaveLength(0);
+              return states;
+            },
+            { timeout: 10_000 },
+          );
+        const ownerEvents = await terminals("sender");
+        const writerEvents = await terminals("invited");
+        // Count before sending the successor, which carries the first prompt in its history.
+        const calls = providerRequests.filter(
+          (body) =>
+            !body.includes("Generate a concise session title") &&
+            body.includes(`Reply to ${runId}`),
+        ).length;
+        outcomes.push({ runId, calls, sender: ownerEvents, invited: writerEvents });
+      }
+      expect.soft(outcomes).toEqual(
+        [first, next].map((runId) => ({
+          runId,
+          calls: 1,
+          sender: ["final"],
+          invited: ["final"],
+        })),
+      );
+      const history = await sender.request<{ messages: unknown[] }>(
+        "chat.history",
+        { ...target, limit: 50 },
+        { signal },
+      );
+      expect(JSON.stringify(history.messages)).not.toContain(
+        "Stopped 1 run started by Carol: their access to this session changed.",
+      );
+    },
+    { carolRole: "creator" },
+  );
+});
 
 it("readmits pending native child and scheduled work under current invitation bounds", async ({
   signal,

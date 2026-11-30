@@ -45,12 +45,21 @@ type StoppedConversation = { chat: ChatRef; pin: TranscriptPin };
  */
 export async function stopWorkStartedBy(
   context: GatewayRequestContext,
-  params: { profileId: string; sessionKey?: string; stopReason: AccessLossStopReason },
+  params: {
+    profileId: string;
+    sessionKey?: string;
+    stopReason: AccessLossStopReason;
+    lostWriteAccess?: (scopes: readonly string[]) => boolean;
+  },
 ): Promise<void> {
   const { profileId, sessionKey } = params;
-  const startedBy = (identity: { sessionKey?: string }, initiator?: { profileId?: string }) =>
+  const startedBy = (
+    identity: { sessionKey?: string },
+    initiator?: { profileId: string; scopes: readonly string[] },
+  ) =>
     initiator?.profileId === profileId &&
-    (sessionKey === undefined || identity.sessionKey === sessionKey);
+    (sessionKey === undefined || identity.sessionKey === sessionKey) &&
+    (params.lostWriteAccess?.(initiator.scopes) ?? true);
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
   // Only an enqueued follow-up is admitted again. A preparing direct send keeps its grant.
   const runs = listRpcSourceEntries().filter(

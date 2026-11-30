@@ -6,22 +6,25 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { profileCatalogPath } from "../../state/user-profile-identity.read.js";
 import {
   listResidentUserProfileDisplayFacts,
   readResidentUserProfileRevision,
   readResidentUserProfileId,
 } from "../../state/user-profile-list.js";
+import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { operatorRoleSubject } from "../operator-role-enforcement.js";
 import {
   resolveOperatorRolePolicyForAssignment,
   resolveOperatorRolePolicyForProfile,
 } from "../operator-role-policy.js";
-import { prepareSessionCreatorProfile } from "../session-creator.js";
+import { isSessionCreatorProfile, prepareSessionCreatorProfile } from "../session-creator.js";
 import {
   resolveSessionMemberAccess,
   resolveSessionInvitationAccess,
+  type SessionMemberAccessFacts,
 } from "../session-member-access.js";
 import {
   authorizeOwnSessionMutation,
@@ -31,7 +34,49 @@ import {
 } from "../session-sharing-policy.js";
 import { prepareProjectedSessionSharing } from "../session-sharing-read.js";
 import { sessionSuggestionAddPermissionError } from "./sessions-suggestions-access.js";
-import type { GatewayClient } from "./types.js";
+import type { GatewayClient, GatewayRequestContext } from "./types.js";
+
+function memberRolePolicy(identityId: string, cfg: OpenClawConfig) {
+  const profileId = readResidentUserProfileId(identityId);
+  return profileId ? resolveOperatorRolePolicyForProfile(profileId, cfg) : undefined;
+}
+
+/** Compare only this membership write. Each device keeps the scopes its run was admitted with. */
+export function stopWorkLosingSessionWrite(
+  context: GatewayRequestContext,
+  target: SessionSharingTarget,
+  identityId: string,
+  previousAccess: SessionMemberPermissionLevel | undefined,
+  remainingAccess?: SessionMemberPermissionLevel,
+) {
+  const cfg = context.getCommittedRuntimeConfig?.() ?? context.getRuntimeConfig();
+  const facts = {
+    policy: memberRolePolicy(identityId, cfg),
+    creator: isSessionCreatorProfile(target.entry.createdActor, identityId),
+    visibility: resolveSessionVisibility(target.entry),
+    incognito: target.entry.incognito === true || isIncognitoSessionKey(target.canonicalKey),
+  };
+  return stopWorkStartedBy(context, {
+    profileId: identityId,
+    sessionKey: target.canonicalKey,
+    stopReason: remainingAccess === undefined ? "access-removed" : "access-reduced",
+    lostWriteAccess(scopes) {
+      const canSend = (member: SessionMemberAccessFacts["member"]) => {
+        const access = resolveSessionMemberAccess({
+          ...facts,
+          scopes,
+          admin: scopes.includes("operator.admin"),
+          member,
+        });
+        return access.canRead && (access.level === "send" || access.access === "send");
+      };
+      return (
+        canSend({ present: true, access: previousAccess }) &&
+        !canSend({ present: remainingAccess !== undefined, access: remainingAccess })
+      );
+    },
+  });
+}
 
 /** Role ceilings govern people; non-human members retain unspecified access. */
 export function resolveSessionMemberInvitationAccess(
@@ -39,12 +84,7 @@ export function resolveSessionMemberInvitationAccess(
   access: SessionMemberPermissionLevel | undefined,
   cfg: OpenClawConfig,
 ) {
-  return resolveSessionInvitationAccess(
-    readResidentUserProfileId(identityId)
-      ? resolveOperatorRolePolicyForProfile(identityId, cfg)
-      : undefined,
-    access,
-  );
+  return resolveSessionInvitationAccess(memberRolePolicy(identityId, cfg), access);
 }
 
 /** Synchronous profile-policy projection, not a login or transport admission. */

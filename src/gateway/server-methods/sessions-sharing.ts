@@ -33,7 +33,6 @@ import {
   runSessionMutation,
 } from "../../sessions/session-controller.lifecycle.js";
 import { listResidentUserProfileDisplayFacts } from "../../state/user-profile-list.js";
-import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import {
   encodePublicSessionShareLocator,
   loadPublicSessionShareTokenCodec,
@@ -58,6 +57,7 @@ import { knownSessionIdentities, type SharingActorFacts } from "./sessions-shari
 import {
   projectSessionMemberPermissions,
   resolveSessionMemberInvitationAccess,
+  stopWorkLosingSessionWrite,
 } from "./sessions-sharing-permissions.js";
 import {
   publishSharingChange,
@@ -403,8 +403,6 @@ function createSessionMemberMutationHandler(
           }
           now = Date.now();
           actor = actorIdentity(client);
-        }
-        if (action === "remove") {
           publishSessionMemberAccessReduced({
             context,
             actor,
@@ -412,11 +410,12 @@ function createSessionMemberMutationHandler(
             identityId: params.identityId,
             ts: now,
           });
-          stopped = stopWorkStartedBy(context, {
-            profileId: params.identityId,
-            sessionKey: current.canonicalKey,
-            stopReason: "access-removed",
-          });
+          stopped = stopWorkLosingSessionWrite(
+            context,
+            current,
+            removed.identityId,
+            removed.access,
+          );
           return;
         }
         publishSharingChange({
@@ -686,11 +685,13 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
             ts,
           });
           // Start Stop in the commit continuation; join its I/O outside the mutation.
-          stopped = stopWorkStartedBy(context, {
-            profileId: params.identityId,
-            sessionKey: target.canonicalKey,
-            stopReason: "access-reduced",
-          });
+          stopped = stopWorkLosingSessionWrite(
+            context,
+            target,
+            params.identityId,
+            changed.previousAccess,
+            params.access,
+          );
         } else {
           publishSharingChange({
             context,
