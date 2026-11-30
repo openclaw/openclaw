@@ -81,8 +81,15 @@ function chatFinal(runId: string, sessionKey: string, text: string, extra = {}) 
   };
 }
 
-/** The agent connection streams `events`, answers the yielded turn, then streams `later`. */
-function mockYieldedGatewayTurn(events: unknown[], later: unknown[] = []) {
+/**
+ * The agent connection streams `events`, answers the yielded turn, then streams `later`
+ * once `armed` holds. The CLI must still be waiting at that point.
+ */
+function mockYieldedGatewayTurn(
+  events: unknown[],
+  later: unknown[] = [],
+  armed = () => expect(runtime.log).toHaveBeenCalledWith("Checking with a helper."),
+) {
   callGateway.mockImplementationOnce(async (value: unknown) => {
     const request = value as {
       onAccepted?: (payload: unknown) => void;
@@ -93,14 +100,19 @@ function mockYieldedGatewayTurn(events: unknown[], later: unknown[] = []) {
     for (const event of events) {
       request.onEvent?.(event);
     }
-    const waiting = request.onResponse?.(vi.fn(), new AbortController().signal, yieldedTurn);
+    let settled = false;
+    const waiting = Promise.resolve(
+      request.onResponse?.(vi.fn(), new AbortController().signal, yieldedTurn),
+    ).finally(() => {
+      settled = true;
+    });
     if (later.length) {
-      // The wait is armed once the turn's own reply has printed.
-      await vi.waitFor(() => expect(runtime.log).toHaveBeenCalledWith("Checking with a helper."));
+      await vi.waitFor(armed);
       // One zero-length timer turn: a zero deadline (the --timeout 0 bug) would fire first.
       await new Promise((resolve) => {
         setTimeout(resolve, 0);
       });
+      expect(settled).toBe(false);
     }
     for (const event of later) {
       request.onEvent?.(event);
@@ -171,11 +183,67 @@ it("says where a yielded turn's result goes when the connection drops during the
   expect(process.exitCode).toBe(1);
 });
 
-it("keeps --json output and timing unchanged for a yielded turn", async () => {
-  mockYieldedGatewayTurn([]);
+it.each([
+  {
+    label: "the turn's response once the follow-up replies",
+    followUp: chatFinal("settle-1", "agent:main:main", "Done: 323."),
+    json: yieldedTurn,
+    stderr: undefined,
+    exitCode: 0,
+  },
+  {
+    label: "the failure envelope when the follow-up fails",
+    followUp: {
+      event: "chat",
+      payload: {
+        runId: "settle-1",
+        sessionKey: "agent:main:main",
+        state: "error",
+        errorMessage: "provider down",
+      },
+    },
+    json: {
+      ok: false,
+      runId: "turn-1",
+      origin: "gateway",
+      error: { type: "cli_error", message: "The follow-up reply failed: provider down" },
+    },
+    stderr: "The follow-up reply failed: provider down",
+    exitCode: 1,
+  },
+  {
+    label: "the failure envelope when the follow-up is aborted",
+    followUp: {
+      event: "chat",
+      payload: { runId: "settle-1", sessionKey: "agent:main:main", state: "aborted" },
+    },
+    json: {
+      ok: false,
+      runId: "turn-1",
+      origin: "gateway",
+      error: {
+        type: "cli_error",
+        message: "The follow-up reply failed: the follow-up was aborted",
+      },
+    },
+    stderr: "The follow-up reply failed: the follow-up was aborted",
+    exitCode: 1,
+  },
+])("--json waits for a yielded turn's follow-up, then writes $label", async (expected) => {
+  const main = "agent:main:main";
+  mockYieldedGatewayTurn(
+    [lifecycle("child-1", "agent:main:subagent:c1", "end")],
+    [lifecycle("settle-1", main, "start"), expected.followUp],
+    // Nothing is written before the follow-up settles.
+    () => expect(jsonRuntime.writeJson).not.toHaveBeenCalled(),
+  );
 
-  await agentCliCommand({ message: "hi", sessionKey: "agent:main:main", json: true }, jsonRuntime);
+  await agentCliCommand({ message: "hi", sessionKey: main, json: true }, jsonRuntime);
 
-  expect(jsonRuntime.writeJson).toHaveBeenCalledWith(yieldedTurn, 2);
-  expect(jsonRuntime.error).not.toHaveBeenCalled();
+  expect(jsonRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(expected.json, 2);
+  expect(jsonRuntime.log).not.toHaveBeenCalled();
+  expect(vi.mocked(jsonRuntime.error).mock.calls).toEqual(
+    expected.stderr ? [[expected.stderr]] : [],
+  );
+  expect(process.exitCode).toBe(expected.exitCode);
 });
