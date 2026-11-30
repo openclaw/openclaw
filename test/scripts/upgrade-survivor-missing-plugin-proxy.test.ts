@@ -29,9 +29,8 @@ async function startUpstream(body: string) {
   return { url: await listenLoopback(server), requests };
 }
 
-it.each(["@openclaw/codex", "@openclaw/discord"])(
-  "pins registry upstreams and preserves availability for %s",
-  async (blockedPackage, { signal }) => {
+for (const blockedPackage of ["@openclaw/codex", "@openclaw/discord"]) {
+  it(`pins upstreams and gates ${blockedPackage} availability`, async ({ signal }) => {
     const root = tempDirs.make("openclaw-missing-plugin-proxy-");
     const upstream = await startUpstream("upstream");
     const decoy = await startUpstream("decoy");
@@ -93,5 +92,5 @@ process.send(JSON.parse(readFileSync(process.argv[3], "utf8")));`,
     await available.body?.cancel();
     expect(await (await fetch(`${endpoints.npm}${codexPath}`)).text()).toBe("upstream");
     expect(upstream.requests.at(-1)).toBe(codexPath);
-  },
-);
+  });
+}
