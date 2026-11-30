@@ -50,6 +50,7 @@ import {
   prepareGoalContinuationContext,
   recordGoalContinuationSettlement,
   finishGoalContinuationSettlement,
+  adoptGoalContinuationReturn,
   revokeGoalContinuationReturn,
 } from "./goal-continuation-return.js";
 import {
@@ -852,6 +853,45 @@ describe("Goal return from committed child custody", () => {
     await f.finish();
     expect(enqueueFollowupRun).toHaveBeenCalledOnce();
   });
+
+  it.each(["resumed", "replaced session", "unknown session", "stopped"])(
+    "retains a yielded goal across paused child adoption: %s",
+    async (state) => {
+      const f = retainedGoal();
+      const release = vi.fn();
+      f.params.base.operatorAuthority = createTestOperatorAuthority({
+        profileId: "goal-owner",
+        scopes: ["operator.write"],
+        retain: () => release,
+      });
+      f.child.childSessionIdentity = { sessionId: "worker", lifecycleRevision: "first" };
+      f.retain();
+      f.operation.complete();
+      const next = {
+        ...f.child,
+        runId: "resumed-child",
+        taskRunId: f.child.runId,
+        requesterSettleWake: { ...f.child.requesterSettleWake!, batchRunIds: ["resumed-child"] },
+      };
+      const admitted =
+        state === "unknown session"
+          ? undefined
+          : {
+              sessionId: "worker",
+              lifecycleRevision: state === "replaced session" ? "other" : "first",
+            };
+      adoptGoalContinuationReturn(f.child, next, admitted);
+      if (state === "stopped") {
+        revokeGoalContinuationReturn(next);
+      }
+      expect(f.publish()).toBeUndefined();
+      const context = f.publish(true, "settle-run", normal, true, [next]);
+      expect(context !== undefined).toBe(state === "resumed");
+      await finishGoalContinuationSettlement([next], true);
+      expect(enqueueFollowupRun).toHaveBeenCalledTimes(state === "resumed" ? 1 : 0);
+      expect(release).toHaveBeenCalled();
+    },
+  );
 
   it("does not lend a chat Goal to a different command executing in inherited context", async () => {
     const f = retainedGoal();
