@@ -5,6 +5,7 @@ import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatFullMessageState
 import ai.openclaw.app.chat.ChatFullMessageUnavailable
 import ai.openclaw.app.closeNodeRuntimeTestFixture
@@ -67,10 +68,11 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -208,11 +210,7 @@ class ChatFullMessageOwnershipLayoutTest {
     val input = composeRule.onNode(hasSetTextAction())
     input.performTextInput(draft)
     composeRule.onNodeWithText(earlier).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-    val jobs = model.viewModelScope.coroutineContext.job
-    val existing = jobs.children.toSet()
-    composeRule.onNodeWithText("Rewind to here").performClick()
-    awaitRewind { gateway.heldResponses.value.isNotEmpty() }
-    val rewind = jobs.children.single { it !in existing }
+    val rewind = clickRewindAndAwaitRequest()
     input.performTextClearance()
     input.performTextInput(draft)
     gateway.releaseFullResponses()
@@ -235,14 +233,12 @@ class ChatFullMessageOwnershipLayoutTest {
     gateway.historyTruncated = false
     gateway.historyTextOverride = earlier
     refreshSelectedChat()
-    val owner = currentOwner()
     val input = composeRule.onNode(hasSetTextAction())
 
     fun inputText() = input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text
 
     composeRule.onNodeWithText(earlier).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-    composeRule.onNodeWithText("Rewind to here").performClick()
-    awaitRewind { gateway.heldResponses.value.isNotEmpty() }
+    val rewind = clickRewindAndAwaitRequest()
     gateway.holdHistoryFor = FULL_MESSAGE_FIRST_CHAT
     gateway.releaseFullResponses()
     awaitRewind { gateway.heldResponses.value.isNotEmpty() }
@@ -250,7 +246,8 @@ class ChatFullMessageOwnershipLayoutTest {
     selectChat(FULL_MESSAGE_SECOND_CHAT)
     gateway.holdHistoryFor = null
     gateway.releaseFullResponses()
-    awaitRewind { model.chatComposerState.textDrafts[owner] == earlier }
+    awaitRewind { rewind.isCompleted }
+    assertFalse(rewind.isCancelled)
     assertEquals("", inputText())
     if (reply) {
       composeRule.onNodeWithText(other).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
@@ -266,6 +263,27 @@ class ChatFullMessageOwnershipLayoutTest {
       }
     }
     assertEquals("Rewound chat's composer after returning", earlier, inputText())
+  }
+
+  private fun clickRewindAndAwaitRequest(): Job {
+    // Capture the caller at the real RPC: its lifetime includes applying the result after history returns.
+    val field = ChatController::class.java.getDeclaredField("requestGatewayForGateway").apply { isAccessible = true }
+
+    @Suppress("UNCHECKED_CAST")
+    val original = field.get(runtime.chat) as suspend (String, String, String?) -> String
+    val rewind = AtomicReference<Job>()
+    val observe: suspend (String, String, String?) -> String = { gatewayId, method, params ->
+      if (method == "sessions.rewind") rewind.set(currentCoroutineContext().job)
+      original(gatewayId, method, params)
+    }
+    field.set(runtime.chat, observe)
+    try {
+      composeRule.onNodeWithText("Rewind to here").performClick()
+      awaitRewind { gateway.heldResponses.value.isNotEmpty() }
+      return checkNotNull(rewind.get())
+    } finally {
+      field.set(runtime.chat, original)
+    }
   }
 
   private fun awaitRewind(condition: () -> Boolean) {
