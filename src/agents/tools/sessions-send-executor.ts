@@ -412,7 +412,6 @@ export async function executeSessionsSend(
     );
   }
   const expectedSessionId = opts?.expectedTargetSessionId ?? access.expectedSessionId;
-  // A durable parent's binding is not temporary, but explicit invocation ceilings remain.
   const persistentChildAccess =
     access.basis === "parent-lineage" && opts?.expectedTargetSessionId === undefined;
   if (mode === "notify" && expectedSessionId && !persistentChildAccess) {
