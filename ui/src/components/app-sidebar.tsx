@@ -242,7 +242,7 @@ function AppSidebarContent(
     if (!narrationEnabled()) {
       return null;
     }
-    const loaded = createMemo(() => owner.loadNarration(), { loadingValue: null });
+    const loaded = createMemo(owner.narrationLoader.load, { loadingValue: null });
     return loaded;
   });
   const narrationProjection = createMemo(() => {
@@ -257,7 +257,7 @@ function AppSidebarContent(
       return props.navigationVisible && owner.sessionsShowPreview;
     },
   );
-  onSettled(() => context.gateway.subscribeEvents((event) => owner.handleNarrationEvent(event)));
+  onSettled(() => context.gateway.subscribeEvents(owner.narrationLoader.handleEvent));
   const applicationConfig = projectApplicationConfig(context.config);
   const presentationRevision = createParkedProjection(
     () => {
@@ -384,9 +384,7 @@ function AppSidebarContent(
     () => {
       owner.sessionData.refreshPresentation();
       owner.commitRender();
-      if (owner.isConnected) {
-        owner.narration?.sync(owner.narrationSyncInput());
-      }
+      owner.narrationLoader.sync();
       snapshot.capture();
       people.syncRendered();
       scroll.restore();

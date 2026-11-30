@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import "../test-helpers/app-sidebar-suite.ts";
 import {
   createGatewayHarness,
@@ -11,9 +11,7 @@ import { waitForSolid } from "../test-helpers/solid-settle.ts";
 
 const narration = vi.hoisted(() => ({
   beforeCreate: vi.fn(),
-  create: vi.fn().mockImplementationOnce(() => {
-    throw new Error("Narration chunk unavailable");
-  }),
+  create: vi.fn(),
 }));
 
 // mock-isolation: fail optional narration initialization without replacing the sidebar owner.
@@ -22,14 +20,22 @@ vi.mock("./app-sidebar-session-narration.ts", async (original) => {
   narration.create.mockImplementation(module.createSidebarNarration);
   return {
     ...module,
-    createSidebarNarration: () => {
+    createSidebarNarration: (...args: Parameters<typeof module.createSidebarNarration>) => {
       narration.beforeCreate();
-      return narration.create();
+      return narration.create(...args);
     },
   };
 });
 
+beforeEach(() => {
+  narration.beforeCreate.mockReset();
+  narration.create.mockClear();
+});
+
 it("keeps navigation usable after narration fails and shows the first update during reactivation", async () => {
+  narration.create.mockImplementationOnce(() => {
+    throw new Error("Narration chunk unavailable");
+  });
   const sessions = createSessionsHarness("main", ["agent:main:run"]);
   const gateway = createGatewayHarness(createTestGatewayClient(vi.fn().mockResolvedValue({})));
   const { sidebar } = await mountSidebar(gateway.gateway, sessions.sessions);
@@ -69,4 +75,53 @@ it("keeps navigation usable after narration fails and shows the first update dur
   );
   expect(narration.create).toHaveBeenCalledTimes(2);
   expect(sidebar.querySelector(".sidebar-footer-bar__home")).toBe(home);
+});
+
+it("shows the first targeted narration for a background run while its renderer loads", async () => {
+  const openKey = "agent:main:open";
+  const backgroundKey = "agent:main:background";
+  const runId = "background-run";
+  const text = "Checking the background report.";
+  const sessions = createSessionsHarness("main", [openKey, backgroundKey]);
+  const gateway = createGatewayHarness(createTestGatewayClient(vi.fn().mockResolvedValue({})));
+  const { sidebar } = await mountSidebar(gateway.gateway, sessions.sessions);
+  sidebar.activeRouteId = "chat";
+  sidebar.sessionKey = openKey;
+  sidebar.connected = true;
+  sidebar.sessionsShowPreview = true;
+  await sidebar.updateComplete;
+
+  const backgroundSubscriptions = new Set<string>();
+  sessions.subscribeMessages.mockImplementation((key, options) => {
+    if (options?.mode === "narration") {
+      backgroundSubscriptions.add(key);
+    }
+    return Promise.resolve({ key, agentId: options?.agentId ?? null });
+  });
+  narration.beforeCreate.mockImplementationOnce(() => {
+    if (backgroundSubscriptions.has(backgroundKey)) {
+      gateway.publishEvent("session.narration", { sessionKey: backgroundKey, runId, text });
+    }
+  });
+  sessions.publishList({
+    result: {
+      ...sessions.result,
+      sessions: [
+        sessions.row(openKey),
+        {
+          ...sessions.row(backgroundKey),
+          hasActiveRun: true,
+          activeRunIds: [runId],
+          status: "running",
+        },
+      ],
+    },
+  });
+
+  await waitForSolid(() => expect(narration.create).toHaveBeenCalledOnce());
+  const preview = () =>
+    sidebar.querySelector(
+      `[data-session-key="${backgroundKey}"] .sidebar-recent-session__subtitle`,
+    );
+  await waitForSolid(() => expect(preview()?.textContent).toBe(text));
 });

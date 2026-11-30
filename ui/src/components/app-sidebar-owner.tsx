@@ -1,7 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, lazy, Match, onSettled, Show, Switch } from "solid-js";
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
-import type { GatewayEventFrame } from "../api/gateway.ts";
 import { isSessionRouteId } from "../app-route-paths.ts";
 import { finishBootFrame } from "../app/boot-composer.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
@@ -12,7 +11,7 @@ import {
 } from "../lib/sessions/catalog-key.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
 import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
-import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
+import { createSidebarNarrationLoader } from "./app-sidebar-narration-loader.ts";
 import { SidebarPluginSection } from "./app-sidebar-pages.tsx";
 import {
   SidebarAutomationsHeader,
@@ -32,16 +31,11 @@ import "../styles/sidebar-pinned-agents.css";
 import "../styles/sidebar-agent-roster.css";
 import { renderSessionListToolbar } from "./app-sidebar-session-filter-summary.tsx";
 import { renderSessionList as SessionList } from "./app-sidebar-session-list-render.tsx";
-import type {
-  SidebarNarrationSyncInput,
-  SidebarNarration,
-} from "./app-sidebar-session-narration.ts";
 import { AppSidebarSessionNavigationElement } from "./app-sidebar-session-navigation.ts";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import {
   loadStoredSidebarCatalogGrouping,
   SIDEBAR_SESSION_PAGE_SIZE,
-  sidebarNarrationPayload,
   sidebarSessionPagination,
   storeSidebarCatalogGrouping,
   type SidebarRecentSession,
@@ -224,83 +218,14 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     return this.activeChipAgent().agent?.workspace;
   }
 
-  // Token suppression and schema validation stay behind the live-activity boundary.
-  narration: SidebarNarration | null = null;
-  private narrationLoad: Promise<SidebarNarration | null> | null = null;
-  private readonly firstNarrationEvents: Array<
-    (narration: SidebarNarration, input: SidebarNarrationSyncInput) => void
-  > = [];
+  readonly narrationLoader = createSidebarNarrationLoader(() =>
+    this.isConnected ? this.narrationSyncInput() : null,
+  );
 
-  handleNarrationEvent(event: GatewayEventFrame): void {
-    if (this.narration) {
-      this.narration.handleEvent(event);
-      return;
-    }
-    if (!this.narrationLoad || document.hidden) {
-      return;
-    }
-    const payload = sidebarNarrationPayload(event);
-    const sessionKey = payload?.sessionKey;
-    const runId = payload?.runId;
-    if (typeof sessionKey !== "string" || typeof runId !== "string") {
-      return;
-    }
-    const input = this.narrationSyncInput();
-    const sessions = this.context.sessions;
-    const scope = sessions.captureConnectionScope();
-    const row = input.rows.find(
-      (r) => r.hasActiveRun && areUiSessionKeysEquivalent(r.key, sessionKey),
-    );
-    if (!scope || !row || (row.activeRunIds?.length && !row.activeRunIds.includes(runId))) {
-      return;
-    }
-    const { key, startedAt } = row;
-    const { agentId } = input;
-    // Keep only a short ordered tail during the first import, never a session event history.
-    if (this.firstNarrationEvents.length === 32) {
-      this.firstNarrationEvents.shift();
-    }
-    this.firstNarrationEvents.push((narration, current) => {
-      if (
-        current.source === sessions &&
-        current.agentId === agentId &&
-        sessions.isConnectionScopeCurrent(scope) &&
-        current.rows.some(
-          (r) =>
-            r.key === key &&
-            r.hasActiveRun &&
-            (r.activeRunIds?.length ? r.activeRunIds.includes(runId) : r.startedAt === startedAt),
-        )
-      ) {
-        narration.handleEvent(event);
-      }
-    });
+  get narration() {
+    return this.narrationLoader.read();
   }
 
-  loadNarration(): SidebarNarration | Promise<SidebarNarration | null> {
-    return (
-      this.narration ??
-      (this.narrationLoad ??= import("./app-sidebar-session-narration.ts")
-        .then((module) => {
-          const narration = module.createSidebarNarration();
-          if (this.isConnected) {
-            const input = this.narrationSyncInput();
-            narration.sync(input);
-            for (const replay of this.firstNarrationEvents) {
-              replay(narration, input);
-            }
-          }
-          this.firstNarrationEvents.length = 0;
-          return (this.narration = narration);
-        })
-        .catch(() => {
-          // Optional row decoration degrades until the next live-activity activation.
-          this.narrationLoad = null;
-          this.firstNarrationEvents.length = 0;
-          return null;
-        }))
-    );
-  }
   get nativeGatewaySnapshot(): NativeGatewaysSnapshot | null {
     // SAFETY: The macOS dashboard injects its encoded gateway snapshot at this key; browsers leave it unset.
     const snapshot = (window as Window & { __OPENCLAW_NATIVE_GATEWAYS__?: NativeGatewaysSnapshot })[
@@ -335,8 +260,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     this.sidebarMenus.disconnect();
     this.sessionData.disconnect();
     this.peopleView?.dismiss();
-    this.firstNarrationEvents.length = 0;
-    this.narration?.disconnect();
+    this.narrationLoader.disconnect();
     super.disconnectedCallback();
     this.snapshot.disconnect();
   }
@@ -372,7 +296,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
     );
   }
 
-  narrationSyncInput(): SidebarNarrationSyncInput {
+  narrationSyncInput() {
     const gateway = this.context.gateway.snapshot;
     const enabled = this.narrationEnabled();
     return {
