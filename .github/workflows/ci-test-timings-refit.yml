@@ -49,6 +49,7 @@ jobs:
         run: |
           set -euo pipefail
           pnpm --silent ci:timings:refit > "$RUNNER_TEMP/ci-test-timings-report.md"
+          cp config/ci-test-timings.json "$RUNNER_TEMP/ci-test-timings.json"
           node --input-type=module <<'NODE'
           import { appendFileSync, readFileSync } from "node:fs";
           import path from "node:path";
@@ -95,7 +96,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-test-timings-report-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/ci-test-timings-report.md
+          path: |
+            ${{ runner.temp }}/ci-test-timings-report.md
+            ${{ runner.temp }}/ci-test-timings.json
           if-no-files-found: error
           retention-days: 30
 
@@ -188,4 +191,4 @@ jobs:
 
             Generated with `pnpm ci:timings:refit` from runs: ${{ steps.refit.outputs.run_ids }}.
 
-            [Download the complete timing report](${{ steps.report.outputs.artifact-url }}).
+            [Download the complete timing report and generated snapshot](${{ steps.report.outputs.artifact-url }}).
