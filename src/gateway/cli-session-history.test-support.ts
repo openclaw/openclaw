@@ -96,96 +96,14 @@ export function claudeUser(content: unknown, fields: Record<string, unknown> = {
   return { type: "user", ...fields, message: { role: "user", content } };
 }
 
-export function cliMessage(
-  sessionId: string,
-  uuid: string,
-  role: string,
-  content: string | Record<string, unknown>[],
-  timestamp: number,
-  parentUuid: string | null = null,
-) {
-  return {
-    type: role,
-    uuid,
-    parentUuid,
-    sessionId,
-    timestamp: new Date(timestamp).toISOString(),
-    message: { role, content },
-  };
-}
-
-export function writeCliRows(sourcePath: string, rows: unknown[]) {
-  return fs.writeFile(sourcePath, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
-}
-
-export function recoveryReceipt(
-  prompt: string,
-  sessionId: string,
-  omittedAssistantId = "seed-ack",
-) {
-  return {
-    ...receipt(prompt, sessionId),
-    userTurnDisposition: "omitted" as const,
-    omittedAssistantId,
-  };
-}
-
-export function nativeCompactRows(sessionId: string, uuid: string, parent: string, time: number) {
-  const boundary = uuid + "-boundary";
-  const summary = cliMessage(
-    sessionId,
-    uuid,
-    "user",
-    "Summary quoting the internal directive",
-    time,
-    boundary,
-  );
-  return [
-    {
-      type: "system",
-      subtype: "compact_boundary",
-      uuid: boundary,
-      logicalParentUuid: parent,
-      compactMetadata: { trigger: "manual" },
-    },
-    { ...summary, isCompactSummary: true },
-  ];
-}
-
-export function nativeRecoveryRows(sessionId: string, prompt: string, time = 0) {
-  const part = (uuid: string, parentUuid: string, block: Record<string, string>) => ({
-    type: "assistant",
-    uuid,
-    parentUuid,
-    timestamp: new Date(time + 2).toISOString(),
-    message: { role: "assistant", id: "seed-response", content: [block] },
-  });
-  return [
-    cliMessage(sessionId, "seed", "user", prompt, time + 1),
-    { type: "attachment", uuid: "pre-snapshot", parentUuid: "seed" },
-    part("thinking", "pre-snapshot", { type: "thinking", thinking: "internal recovery reasoning" }),
-    part("seed-ack", "thinking", { type: "text", text: "OK" }),
-    { type: "attachment", uuid: "post-snapshot", parentUuid: "seed-ack" },
-    ...nativeCompactRows(sessionId, "summary", "post-snapshot", time + 3),
-  ];
-}
-
 export function createClaudeTextHistoryLines(
-  entries: Array<{
-    content: string;
-    role: "assistant" | "user";
-    uuid: string;
-    isCompactSummary?: true;
-    parentUuid?: string;
-  }>,
+  entries: Array<{ content: string; role: "assistant" | "user"; uuid: string }>,
 ): string {
   return entries
     .map((entry, index) =>
       JSON.stringify({
         type: entry.role,
         uuid: entry.uuid,
-        parentUuid: entry.parentUuid,
-        isCompactSummary: entry.isCompactSummary,
         timestamp: new Date(Date.parse("2026-03-26T16:29:54.800Z") + index).toISOString(),
         message: { role: entry.role, content: entry.content },
       }),

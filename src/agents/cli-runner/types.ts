@@ -1,8 +1,7 @@
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import type { ToolResultContentSource } from "../../../packages/agent-core/src/types.js";
 import type { SessionEventSourcePolicy } from "../../auto-reply/reply/session-event-contract.js";
-import type { SessionEntry } from "../../config/sessions.js";
-import type { InternalCliSessionBinding as CliSessionBinding } from "../../config/sessions/cli-session-binding.types.js";
+import type { CliSessionBinding, SessionEntry } from "../../config/sessions.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionSystemPromptReport } from "../../config/sessions/types.js";
@@ -102,7 +101,7 @@ export type RunCliAgentParams = Pick<
   isolatedCompletionPurpose?: IsolatedCompletionPurpose;
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
   /** Internal backend control command: reuse the native session without recording a conversation turn. */
-  controlOperation?: "compact" | "reseed-fork";
+  controlOperation?: "compact";
   /** Persist the successful CLI assistant reply into the OpenClaw session transcript. */
   persistAssistantTranscript?: boolean;
   /** Session store path used when assistant transcript persistence is enabled. */
@@ -136,7 +135,7 @@ export type RunCliAgentParams = Pick<
   /** Persist the successor ID as soon as the CLI reports the forked session. */
   persistCliSessionForkSuccessor?: (
     sessionId: string,
-    reseed?: Pick<CliSessionBinding, "resumeCheckpointId" | "reseedReceipt">,
+    checkpoint?: Pick<CliSessionBinding, "resumeCheckpointId" | "reseedReceipt">,
   ) => Promise<void>;
   /** Bind a directly stopped first turn's flushed native session into an empty binding. */
   persistStoppedFirstCliSession?: (binding: CliSessionBinding) => Promise<void>;

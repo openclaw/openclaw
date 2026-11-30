@@ -3,16 +3,10 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { SessionEntry as TranscriptEntry } from "../../agents/sessions/session-manager-types.js";
-import type {
-  InternalCliSessionBinding as CliSessionBinding,
-  InternalCliSessionReseedReceipt as CliSessionReseedReceipt,
-} from "./cli-session-binding.types.js";
-import type { SessionEntry } from "./types.js";
+import type { CliSessionBinding, CliSessionReseedReceipt, SessionEntry } from "./types.js";
 
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
-type CliSessionBindingEntry = Pick<SessionEntry, "cliSessionIds"> & {
-  cliSessionBindings?: Record<string, CliSessionBinding>;
-};
+type CliSessionBindingEntry = Pick<SessionEntry, "cliSessionBindings" | "cliSessionIds">;
 
 export function normalizeCliTranscriptCursor(value: CliSessionBinding["transcriptCursor"]) {
   const localSessionId = normalizeOptionalString(value?.localSessionId);
@@ -80,8 +74,6 @@ export function normalizeCliSessionReseedReceipt(
   const promptHash = normalizeOptionalString(value?.promptHash);
   const localSessionId = normalizeOptionalString(value?.localSessionId);
   const userTurnDisposition = value?.userTurnDisposition;
-  const omittedAssistantId = normalizeOptionalString(value?.omittedAssistantId);
-  const omittedSummaryId = normalizeOptionalString(value?.omittedSummaryId);
   if (
     value?.version !== 1 ||
     !promptHash ||
@@ -96,8 +88,6 @@ export function normalizeCliSessionReseedReceipt(
     promptHash,
     localSessionId,
     userTurnDisposition,
-    ...(omittedAssistantId ? { omittedAssistantId } : {}),
-    ...(omittedSummaryId ? { omittedSummaryId } : {}),
   };
 }
 
@@ -160,9 +150,6 @@ export function getCliSessionBinding(
       mcpConfigHash: normalizeOptionalString(fromBindings?.mcpConfigHash),
       mcpResumeHash: normalizeOptionalString(fromBindings?.mcpResumeHash),
       reseedReceipt: normalizeCliSessionReseedReceipt(fromBindings?.reseedReceipt),
-      ...(fromBindings?.forkedCompactionSeed
-        ? { forkedCompactionSeed: fromBindings.forkedCompactionSeed }
-        : {}),
       transcriptCursor: normalizeCliTranscriptCursor(fromBindings?.transcriptCursor),
     };
   }
@@ -177,7 +164,7 @@ export function getCliSessionBinding(
 // A copied binding must branch at the recorded checkpoint even if the parent advances.
 // Retain account/environment validation; force-reuse and reseed receipts belong to the parent.
 export function forkCliSessionBindings(
-  parent: (CliSessionBindingEntry & Pick<SessionEntry, "sessionId">) | undefined,
+  parent: CliSessionBindingEntry | undefined,
   supportsFork: (provider: string) => boolean,
 ): Record<string, CliSessionBinding> | undefined {
   const providers = new Set([
@@ -189,26 +176,11 @@ export function forkCliSessionBindings(
     const binding = getCliSessionBinding(parent, provider);
     if (binding?.resumeCheckpointId && supportsFork(provider)) {
       const {
-        reseedReceipt,
+        reseedReceipt: _reseedReceipt,
         transcriptCursor: _transcriptCursor,
         forceReuse: _forceReuse,
         ...inherited
       } = binding;
-      // Only the maintenance rows are intrinsic to the native history. An ordinary
-      // reseed receipt describes a user turn in the parent's local transcript (#155591).
-      if (
-        reseedReceipt?.omittedAssistantId &&
-        reseedReceipt.localSessionId === parent?.sessionId &&
-        reseedReceipt.userTurnDisposition === "omitted"
-      ) {
-        inherited.forkedCompactionSeed = {
-          promptHash: reseedReceipt.promptHash,
-          omittedAssistantId: reseedReceipt.omittedAssistantId,
-          ...(reseedReceipt.omittedSummaryId
-            ? { omittedSummaryId: reseedReceipt.omittedSummaryId }
-            : {}),
-        };
-      }
       forked[normalizeProviderId(provider)] = { ...inherited, forkNextResume: true };
     }
   }

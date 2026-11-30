@@ -25,13 +25,6 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { registerChatAbortController } from "../chat-abort.js";
 import { chatHistoryActivityBytes } from "../chat-history-budget.js";
-import {
-  cliMessage,
-  nativeCompactRows,
-  nativeRecoveryRows,
-  recoveryReceipt,
-  writeCliRows,
-} from "../cli-session-history.test-support.js";
 import { serializeGatewayFrame } from "../serialized-json.js";
 import { readChatHistoryMessageId } from "../session-history-tail.js";
 import { readSessionMessageByIdAsync } from "../session-transcript-readers.js";
@@ -88,6 +81,28 @@ async function seedCliHistory(
   };
 }
 
+function cliMessage(
+  sessionId: string,
+  uuid: string,
+  role: string,
+  content: string | Record<string, unknown>[],
+  timestamp: number,
+  parentUuid: string | null = null,
+) {
+  return {
+    type: role,
+    uuid,
+    parentUuid,
+    sessionId,
+    timestamp: new Date(timestamp).toISOString(),
+    message: { role, content },
+  };
+}
+
+function writeCliRows(sourcePath: string, rows: unknown[]) {
+  return fs.writeFile(sourcePath, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+}
+
 function withCliHistory(
   run: (fixture: Awaited<ReturnType<typeof seedCliHistory>>) => Promise<void>,
 ) {
@@ -136,41 +151,6 @@ it("keeps delivered replies and only omits the acknowledgement after a final sou
     );
     expect(ids(page)).not.toContain("sent-ack");
   }));
-
-it.each([false, true])(
-  "hides lost-result recovery rows but not a genuine turn (wrong saved IDs: %s)",
-  (wrongIds) =>
-    withCliHistory(async ({ scope, cliSessionId, timestamp, native, append, write }) => {
-      const prompt = "synthetic fork recovery prompt";
-      const acknowledgement = [{ type: "text", text: "OK" }];
-      await upsertSessionEntryCore(scope, {
-        cliSessionBindings: {
-          "claude-cli": {
-            sessionId: cliSessionId,
-            resumeCheckpointId: "seed-ack",
-            reseedReceipt: {
-              ...recoveryReceipt(prompt, scope.sessionId, wrongIds ? "ordinary-ack" : "seed-ack"),
-              ...(wrongIds ? { omittedSummaryId: "question" } : {}),
-            },
-          },
-        },
-      });
-      await append("user", "Original fork question", timestamp, {}, "original");
-      await write([
-        ...nativeRecoveryRows(cliSessionId, prompt, timestamp),
-        native("question", "user", "Ready?", timestamp + 4, "summary"),
-        native("ordinary-ack", "assistant", acknowledgement, timestamp + 5, "question"),
-        ...nativeCompactRows(cliSessionId, "later-summary", "ordinary-ack", timestamp + 6),
-      ]);
-      expect(ids(await (await historyReader(scope.sessionKey))({}))).toEqual([
-        "original",
-        ...(wrongIds ? ["thinking", "seed-ack", "summary"] : []),
-        "question",
-        "ordinary-ack",
-        "later-summary",
-      ]);
-    }),
-);
 
 const foundMessage = (content: string) => ({
   ok: true,

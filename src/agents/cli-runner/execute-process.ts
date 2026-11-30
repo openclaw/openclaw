@@ -82,6 +82,8 @@ export async function executeCliProcess(params: {
   executionArgv0?: string;
   executionLeadingArgv: readonly string[];
   resolveExecutionArgs: () => string[];
+  /** A data-only write must never enter the normal reply parser or its transcript callbacks. */
+  finishHistoryAppend?: (stdout: string) => CliOutput;
   env: Record<string, string>;
   prompt: string;
   promptContext?: PreparedCliRunContext["promptContext"];
@@ -167,7 +169,7 @@ export async function executeCliProcess(params: {
       rawError: output.errorText,
     });
   };
-  const hasJsonlOutput = params.outputMode === "jsonl";
+  const hasJsonlOutput = !params.finishHistoryAppend && params.outputMode === "jsonl";
   const eventDelivery =
     runParams.sourceReplyDeliveryMode === "message_tool_only" ||
     getAgentRunContext(runParams.runId)?.sessionEventDelivery === false
@@ -513,6 +515,15 @@ export async function executeCliProcess(params: {
     throw createCliAbortError(runParams.abortSignal);
   }
   params.options?.onPhase?.("resolve");
+  if (params.finishHistoryAppend) {
+    runParams.abortSignal?.throwIfAborted();
+    if (result.reason !== "exit" || result.exitCode !== 0 || stdoutCapture.truncatedBytes > 0) {
+      throw new Error("Claude history append did not exit successfully with a complete receipt.");
+    }
+    return params.finishHistoryAppend(
+      Buffer.concat(stdoutCapture.chunks, stdoutCapture.bytes).toString("utf8"),
+    );
+  }
   streamingParser?.finish();
   const streamingParserErrorText = streamingParser?.getErrorText();
   if (streamingParserErrorText) {

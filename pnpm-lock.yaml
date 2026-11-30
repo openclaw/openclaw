@@ -776,6 +776,10 @@ importers:
         version: link:../../packages/plugin-sdk
 
   extensions/anthropic:
+    dependencies:
+      '@anthropic-ai/claude-agent-sdk':
+        specifier: 0.3.312
+        version: 0.3.312(@anthropic-ai/sdk@0.137.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.2(supports-color@10.2.2)(zod@4.6.7))(zod@4.6.7)
     devDependencies:
       '@openclaw/plugin-sdk':
         specifier: workspace:*

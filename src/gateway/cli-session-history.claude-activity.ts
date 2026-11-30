@@ -2,12 +2,10 @@ import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-
 import { parseCliReseedPrompt } from "../agents/cli-runner/reseed-envelope.js";
 import { INTER_SESSION_PROMPT_PREFIX_BASE } from "../sessions/input-provenance.js";
 import {
-  type ClaudeCliProjectEntry,
-  resolveClaudeCliPromptTextCandidates,
-} from "./cli-session-history.claude-entries.js";
-import {
   decodeClaudeCliProjectEntry,
   parseClaudeCliHistoryEntry,
+  resolveClaudeCliPromptTextCandidates,
+  type ClaudeCliProjectEntry,
 } from "./cli-session-history.claude.js";
 
 export type ClaudeCliHistoryLineClassification = {

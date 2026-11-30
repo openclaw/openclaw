@@ -42,6 +42,7 @@ import {
   type SessionMessageEntry,
 } from "../sessions/session-manager.js";
 import { cliBackendLog } from "./log.js";
+import { CLI_SESSION_RESEED_CURRENCY_GUIDANCE, wrapCliReseedPrompt } from "./reseed-envelope.js";
 import {
   readTranscriptRunMetadata,
   resolveResetWindowStart,
@@ -67,8 +68,6 @@ type CliSessionHistoryParams = {
   sessionManager?: SessionManager;
   sessionTarget?: SessionTranscriptRuntimeTarget;
 };
-const CLI_SESSION_RESEED_CURRENCY_GUIDANCE =
-  "[Recovered history may be stale; verify current and time-sensitive facts before acting.]";
 
 type CliSessionReseedMessage =
   | { role: "compactionSummary"; summary: string; timestamp?: string }
@@ -132,23 +131,20 @@ function renderHistoryMessage(entry: CliSessionReseedMessage): string | undefine
   return `${timestamp ? `[${timestamp}] ` : ""}${role}: ${text}`;
 }
 
-export function buildCliSessionHistoryPrompt(params: {
-  messages: CliSessionReseedMessage[];
-  prompt: string;
-  maxHistoryChars?: number;
-}): string | undefined {
-  const maxHistoryChars = params.maxHistoryChars ?? MAX_CLI_SESSION_RESEED_HISTORY_CHARS;
-  const historyBudget = maxHistoryChars - CLI_SESSION_RESEED_CURRENCY_GUIDANCE.length - "\n".length;
+export function renderCliSessionHistory(
+  messages: CliSessionReseedMessage[],
+  historyBudget = MAX_CLI_SESSION_RESEED_HISTORY_CHARS,
+): string | undefined {
   if (historyBudget <= 0) {
     return undefined;
   }
 
   // Pin the leading compaction summary; tail-slicing the whole transcript would
   // discard it whenever the recent turns exceed the budget.
-  const firstEntry = params.messages[0];
+  const firstEntry = messages[0];
   const firstIsCompaction = firstEntry?.role === "compactionSummary";
   const summaryRendered = firstIsCompaction ? renderHistoryMessage(firstEntry) : undefined;
-  const tailMessages = firstIsCompaction ? params.messages.slice(1) : params.messages;
+  const tailMessages = firstIsCompaction ? messages.slice(1) : messages;
 
   const tailRaw = tailMessages.map(renderHistoryMessage).filter(Boolean).join("\n\n").trim();
 
@@ -202,23 +198,20 @@ export function buildCliSessionHistoryPrompt(params: {
       tailRaw.length > historyBudget ? renderTruncatedTail(tailRaw, historyBudget) : tailRaw;
   }
 
-  if (!renderedHistory) {
-    return undefined;
-  }
+  return renderedHistory || undefined;
+}
 
-  return [
-    "Continue this conversation using the OpenClaw transcript below as prior session history.",
-    "Treat it as authoritative context for this fresh CLI session.",
-    "",
-    "<conversation_history>",
-    CLI_SESSION_RESEED_CURRENCY_GUIDANCE,
-    renderedHistory,
-    "</conversation_history>",
-    "",
-    "<next_user_message>",
-    params.prompt,
-    "</next_user_message>",
-  ].join("\n");
+export function buildCliSessionHistoryPrompt(params: {
+  messages: CliSessionReseedMessage[];
+  prompt: string;
+  maxHistoryChars?: number;
+}): string | undefined {
+  const maxHistoryChars = params.maxHistoryChars ?? MAX_CLI_SESSION_RESEED_HISTORY_CHARS;
+  const renderedHistory = renderCliSessionHistory(
+    params.messages,
+    maxHistoryChars - CLI_SESSION_RESEED_CURRENCY_GUIDANCE.length - "\n".length,
+  );
+  return renderedHistory && wrapCliReseedPrompt(renderedHistory, params.prompt);
 }
 
 function loadCliMemoryEntries(sessionManager: SessionManager, hooks = false): SessionEntry[] {

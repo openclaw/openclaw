@@ -6,12 +6,11 @@
 import crypto from "node:crypto";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { SessionEntry } from "../config/sessions.js";
+import type { CliSessionBinding, SessionEntry } from "../config/sessions.js";
 import {
   normalizeCliSessionReseedReceipt,
   normalizeCliTranscriptCursor,
 } from "../config/sessions/cli-session-binding.js";
-import type { InternalCliSessionBinding as CliSessionBinding } from "../config/sessions/cli-session-binding.types.js";
 import { readErrorName } from "../infra/errors.js";
 import { isFailoverError } from "./failover-error.js";
 import type { FailoverReason } from "./failover/signal.js";
@@ -82,7 +81,7 @@ export function setCliSessionBinding(
   if (!trimmed) {
     return;
   }
-  const previousBinding: CliSessionBinding | undefined = entry.cliSessionBindings?.[normalized];
+  const previousBinding = entry.cliSessionBindings?.[normalized];
   const previousReceipt =
     normalizeOptionalString(previousBinding?.sessionId) === trimmed
       ? normalizeCliSessionReseedReceipt(previousBinding?.reseedReceipt)
@@ -102,9 +101,9 @@ export function setCliSessionBinding(
       ? { authEpochVersion: binding.authEpochVersion }
       : {}),
   };
-  const sameSessionBinding = previousBinding?.sessionId === trimmed ? previousBinding : undefined;
   const transcriptCursor = normalizeCliTranscriptCursor(
-    binding.transcriptCursor ?? sameSessionBinding?.transcriptCursor,
+    binding.transcriptCursor ??
+      (previousBinding?.sessionId === trimmed ? previousBinding.transcriptCursor : undefined),
   );
   if (transcriptCursor) {
     nextBinding.transcriptCursor = transcriptCursor;
@@ -124,11 +123,6 @@ export function setCliSessionBinding(
   }
   if (reseedReceipt) {
     nextBinding.reseedReceipt = reseedReceipt;
-  }
-  const forkedCompactionSeed =
-    binding.forkedCompactionSeed ?? sameSessionBinding?.forkedCompactionSeed;
-  if (forkedCompactionSeed && !reseedReceipt) {
-    nextBinding.forkedCompactionSeed = forkedCompactionSeed;
   }
   entry.cliSessionBindings = {
     ...entry.cliSessionBindings,

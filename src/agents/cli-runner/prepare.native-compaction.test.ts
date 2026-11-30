@@ -4,7 +4,6 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { McpLoopbackRequestContext } from "../../gateway/mcp-grant-store.js";
 import {
@@ -21,8 +20,6 @@ import {
   createCliRunnerPrepareFixture,
   createTestMcpLoopbackClientGrant,
 } from "../cli-runner.test-helpers.js";
-import { loadPersistedSessionEntry } from "../command/session-store.test-support.js";
-import { compactNativeCliSession } from "../embedded-agent-runner/compact.js";
 import { executePreparedCliRun } from "./execute.js";
 import {
   createManagedRun,
@@ -92,136 +89,11 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  supervisorSpawnMock.mockReset();
   await fixture.cleanup();
   resetCliRunnerPrepareTestDeps();
   cliBackendsTesting.resetDepsForTest();
   clearRuntimeConfigSnapshot();
   vi.unstubAllEnvs();
-});
-
-it("recovers manual compaction from a fork checkpoint lost to parent compaction", async () => {
-  const { dir, sessionTarget } = fixture.session;
-  vi.stubEnv("HOME", dir);
-  const { sessionKey, storePath } = sessionTarget;
-  const config = {
-    agents: { defaults: { workspace: dir } },
-    session: { store: storePath },
-    plugins: { enabled: false },
-  };
-  setRuntimeConfigSnapshot(config);
-  const pin = "11111111-2222-3333-4444-555555555555";
-  const child = "22222222-2222-3333-4444-555555555555";
-  const binding = {
-    sessionId: nativeSessionId,
-    resumeCheckpointId: pin,
-    forkNextResume: true as const,
-  };
-  await patchSessionEntryCore(sessionTarget, () => ({
-    cliSessionBindings: { "claude-cli": binding },
-  }));
-  fixture.appendTranscript({
-    id: "fork-point",
-    parentId: null,
-    timestamp: "2026-01-01T00:00:00Z",
-    message: { role: "user", content: "the blue notebook", timestamp: 1 },
-  });
-  const reply = (records: object[], exitCode = 0) =>
-    createManagedRun({
-      ...createSuccessfulProcessExit(),
-      exitCode,
-      stdout: records.map((r) => JSON.stringify(r)).join("\n"),
-    });
-  supervisorSpawnMock.mockImplementation(async (spawn) => {
-    if (spawn.mode !== "child") {
-      throw new Error("expected a child process");
-    }
-    const { argv } = spawn;
-    if (argv.includes(nativeSessionId)) {
-      expect(argv).toContain("--fork-session");
-      expect(argv[argv.indexOf("--resume-session-at") + 1]).toBe(pin);
-      return reply(
-        [
-          {
-            type: "result",
-            subtype: "error_during_execution",
-            is_error: true,
-            num_turns: 0,
-            session_id: "rejected-launch",
-            errors: [`No message found with message.uuid of: ${pin}`],
-          },
-        ],
-        1,
-      );
-    }
-    if (!argv.includes("--resume")) {
-      expect(spawn.input).toContain("the blue notebook");
-      expect(argv[argv.indexOf("--tools") + 1]).toBe("");
-      return reply([
-        {
-          type: "assistant",
-          uuid: "seed-row",
-          session_id: child,
-          message: { role: "assistant", content: [{ type: "text", text: "OK" }] },
-        },
-        { type: "result", subtype: "success", result: "OK", session_id: child },
-      ]);
-    }
-    expect(argv[argv.indexOf("--resume") + 1]).toBe(child);
-    expect(argv).not.toContain("--fork-session");
-    expect(argv.at(-1)).toBe("/compact keep decisions");
-    return reply([
-      { type: "system", subtype: "compact_boundary", session_id: child },
-      {
-        type: "user",
-        isSynthetic: true,
-        isReplay: false,
-        uuid: "child-summary",
-        session_id: child,
-      },
-      { type: "result", subtype: "success", result: "", session_id: child },
-    ]);
-  });
-  const compact = async () => {
-    const entry = loadPersistedSessionEntry(storePath, sessionKey);
-    const result = await compactNativeCliSession({
-      runtime: "claude-cli",
-      runControlOperation: (run) => run(entry),
-      compactParams: {
-        sessionTarget,
-        sessionId: sessionTarget.sessionId,
-        sessionKey,
-        sessionFile: sessionKey,
-        workspaceDir: dir,
-        agentId: "main",
-        provider: "anthropic",
-        model: "opus",
-        trigger: "manual",
-        skillsSnapshot: { prompt: "", skills: [] },
-        config,
-        customInstructions: "keep decisions",
-        cliSessionBinding: entry?.cliSessionBindings?.["claude-cli"],
-      },
-    });
-    if (!result?.ok) {
-      throw new Error(
-        `Compaction failed after ${supervisorSpawnMock.mock.calls.length} CLI launches. ${result?.reason?.split("failed to compact its native session: ").at(-1)}`,
-      );
-    }
-    expect(result.compacted).toBe(true);
-  };
-  await compact();
-  const saved = loadPersistedSessionEntry(storePath, sessionKey)?.cliSessionBindings?.[
-    "claude-cli"
-  ];
-  expect(saved).toMatchObject({
-    sessionId: child,
-    resumeCheckpointId: "child-summary",
-    reseedReceipt: { omittedAssistantId: "seed-row", omittedSummaryId: "child-summary" },
-  });
-  expect(saved?.forkNextResume).toBeUndefined();
-  await compact();
-  expect(supervisorSpawnMock).toHaveBeenCalledTimes(4);
 });
 
 it.each([

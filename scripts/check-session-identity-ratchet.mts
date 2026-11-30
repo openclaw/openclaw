@@ -18,10 +18,15 @@ const BASELINE_HEADER = [
 const ROOTS = ["src", "extensions"];
 const OWNER = /^src\/config\/sessions\//u;
 const ID = String.raw`(?:\w*[sS]essionId|lifecycleRevision|\w*[rR]unId|generation|\w*[lL]eafEntryId)`;
+// A run belongs to the chat whose controller owns it. Copying the key or agent off a source
+// identity to compare again re-answers that question; select by chat membership instead.
+const SOURCE_KEY = String.raw`(?:\w*[iI]dentity\??\.(?:sessionKey|agentId)|getRpcSourceIdentity\([^()]*\)\.(?:sessionKey|agentId))`;
 const PATTERNS = [
   /\bexpected(?:SessionId|LifecycleRevision)\b/gu,
   new RegExp(String.raw`(?:^|[^\w$])${ID}\s*[!=]==`, "gu"),
   new RegExp(String.raw`[!=]==\s*[\w$.?()[\]]*(?:^|[^\w$])${ID}\b`, "gu"),
+  new RegExp(String.raw`(?:^|[^\w$])${SOURCE_KEY}\s*[!=]==`, "gu"),
+  new RegExp(String.raw`[!=]==\s*${SOURCE_KEY}\b`, "gu"),
   /differs from the captured|no longer active|changed before|was replaced/giu,
 ];
 const TYPEOF_COMPARISON = new RegExp(
@@ -34,6 +39,7 @@ const TOKENS = [
   "unId",
   "generation",
   "eafEntryId",
+  "dentity",
   "differs from the captured",
   "no longer active",
   "changed before",

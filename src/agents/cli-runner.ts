@@ -20,7 +20,6 @@ import type { CliOutput } from "./cli-output-contracts.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { acceptsCliLiveSession } from "./cli-runner/cli-live-session-registry.js";
 import {
-  runCliControlOperation,
   resolveCliSessionId,
   runCliRecovery,
   type CliRecoveryOptions,
@@ -48,6 +47,7 @@ import {
   resolveCliAssistantStopReason,
   runCliAgentEndHook,
 } from "./cli-runner/cli-run-transcript.js";
+import { runCliControlOperation } from "./cli-runner/compact-fork.js";
 import { startCliContextEngineTurn } from "./cli-runner/context-engine-turn.js";
 import {
   attachCliMessagingDeliveryEvidence,

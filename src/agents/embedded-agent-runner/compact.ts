@@ -269,20 +269,17 @@ export async function compactNativeCliSession(params: {
         abortSignal: params.compactParams.abortSignal,
       });
       compactedMeta = result.meta.agentMeta;
-      if (!entry || !target?.storePath || !target.sessionKey) {
-        return;
+      if (compactedMeta?.compactionCount === 0) {
+        return; // The transcript was not rewritten; its checkpoint is still current.
       }
-      const skipped = compactedMeta?.compactionCount === 0;
-      const binding = skipped ? !forkOnResume && claudeBinding : compactedMeta?.cliSessionBinding;
-      if (binding) {
+      if (entry && target?.storePath && target.sessionKey && compactedMeta?.cliSessionBinding) {
         await persistCliCompactionCheckpoint({
           agentId: sessionAgentId,
           provider: runtime,
           storePath: target.storePath,
           sessionKey: target.sessionKey,
           expectedSession: entry,
-          binding,
-          skipped,
+          binding: compactedMeta.cliSessionBinding,
           assertCommitAllowed: () => params.compactParams.abortSignal?.throwIfAborted(),
         });
       }

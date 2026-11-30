@@ -1,6 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { InternalSessionEntry, SessionEntry } from "../config/sessions.js";
-import type { InternalCliSessionBinding as CliSessionBinding } from "../config/sessions/cli-session-binding.types.js";
+import type { CliSessionBinding, InternalSessionEntry, SessionEntry } from "../config/sessions.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
@@ -134,34 +133,6 @@ export async function armCliSessionForkInStore(
   );
 }
 
-type CompactedSeed = { seedId: string; summaryId: string };
-
-async function findCompactedSeed(binding: CliSessionBinding | undefined, localSessionId: string) {
-  const seed = binding?.reseedReceipt ?? binding?.forkedCompactionSeed;
-  if (!binding || !seed?.omittedAssistantId || seed.omittedSummaryId) {
-    return undefined;
-  }
-  const { readLostClaudeSeedSummary } = await import("../gateway/cli-session-history.claude.js");
-  return await readLostClaudeSeedSummary(binding, localSessionId);
-}
-
-function withCompactedSeed(binding: CliSessionBinding, proof?: CompactedSeed): CliSessionBinding {
-  const seed = binding.reseedReceipt ?? binding.forkedCompactionSeed;
-  if (!proof || !seed || seed.omittedAssistantId !== proof.seedId || seed.omittedSummaryId) {
-    return binding;
-  }
-  return binding.reseedReceipt
-    ? { ...binding, reseedReceipt: { ...binding.reseedReceipt, omittedSummaryId: proof.summaryId } }
-    : {
-        ...binding,
-        forkedCompactionSeed: {
-          promptHash: seed.promptHash,
-          omittedAssistantId: proof.seedId,
-          omittedSummaryId: proof.summaryId,
-        },
-      };
-}
-
 /** The admitted CLI lane owns launch; only a distinct native successor consumes the durable marker. */
 export function buildCliSessionForkRunParams(
   params: CliSessionForkStoreParams &
@@ -206,14 +177,8 @@ export function buildCliSessionForkRunParams(
     },
     persistCliSessionForkSuccessor: async (
       successorCliSessionId: string,
-      reseed?: Pick<CliSessionBinding, "resumeCheckpointId" | "reseedReceipt">,
+      checkpoint?: Pick<CliSessionBinding, "resumeCheckpointId" | "reseedReceipt">,
     ) => {
-      // Claude can prune the original seed chain from the successor. Carry the
-      // proof from the pinned source while it is still available.
-      const proof =
-        claimed && !reseed
-          ? await findCompactedSeed(getCliSessionForkSource(claimed, params), claimed.sessionId)
-          : undefined;
       const persisted =
         claimed &&
         successorCliSessionId !== expectedCliSessionId &&
@@ -222,10 +187,10 @@ export function buildCliSessionForkRunParams(
           (binding) =>
             binding.forkNextResume
               ? {
-                  ...withCompactedSeed(binding, proof),
+                  ...binding,
+                  ...checkpoint,
                   sessionId: successorCliSessionId,
                   forkNextResume: undefined,
-                  ...reseed,
                 }
               : undefined,
           claimed,
@@ -253,47 +218,26 @@ export async function persistCliCompactionCheckpoint(
   params: CliSessionStoreTarget & {
     expectedSession: InternalSessionEntry;
     binding: CliSessionBinding;
-    skipped: boolean;
     assertCommitAllowed?: SessionSourceAssertion;
   },
 ): Promise<void> {
-  const source = getResumedCliSessionBinding(
-    params.expectedSession,
-    params.provider,
-    params.binding,
-  );
-  const recovered = await findCompactedSeed(source, params.expectedSession.sessionId);
-  if (params.skipped && !recovered) {
-    return;
-  }
   await patchCliSessionBindingInStore({
     ...params,
     preserveActivity: true,
     skipMaintenance: true,
     update: (entry) => {
       const current = getResumedCliSessionBinding(entry, params.provider, params.binding);
-      if (!current || current.forkNextResume) {
+      if (
+        !current ||
+        current.forkNextResume ||
+        current.resumeCheckpointId === params.binding.resumeCheckpointId
+      ) {
         return false;
       }
-      const seed = current.reseedReceipt ?? current.forkedCompactionSeed;
-      const seedId = seed?.omittedAssistantId;
-      const atSeed = seedId !== undefined && seedId === current.resumeCheckpointId;
-      const checkpoint = params.skipped
-        ? current.resumeCheckpointId
-        : params.binding.resumeCheckpointId;
-      const proof =
-        recovered ??
-        (!params.skipped && atSeed && checkpoint ? { seedId, summaryId: checkpoint } : undefined);
-      const next = withCompactedSeed(current, proof);
-      // A retry can heal missing evidence after ordinary turns. Never rewind their checkpoint.
-      const resumeCheckpointId =
-        params.skipped && recovered && atSeed && recovered.seedId === seedId
-          ? recovered.summaryId
-          : checkpoint;
-      if (next === current && resumeCheckpointId === current.resumeCheckpointId) {
-        return false;
-      }
-      setCliSessionBinding(entry, params.provider, { ...next, resumeCheckpointId });
+      setCliSessionBinding(entry, params.provider, {
+        ...current,
+        resumeCheckpointId: params.binding.resumeCheckpointId,
+      });
       return true;
     },
   });

@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { InternalCliSessionBinding as CliSessionBinding } from "../config/sessions/cli-session-binding.types.js";
-import type { ClaudeCliProjectEntry } from "./cli-session-history.claude-entries.js";
+import type { CliSessionReseedReceipt } from "../config/sessions.js";
+import { normalizeCliSessionReseedReceipt } from "../config/sessions/cli-session-binding.js";
 import {
   appendCoalescedClaudeCliToolMessage,
   createClaudeReseedImportState,
   visitClaudeCliProjectEntries,
-  traceClaudeCompactionSeed,
+  type ClaudeCliProjectEntry,
   parseClaudeCliHistoryEntry,
   redactClaudeCliHistoryMessage,
   resolveClaudeCliSessionFilePathAsync,
@@ -21,8 +21,7 @@ export type ClaudeCliHistoryParams = {
   projectsDir?: string;
   throughCheckpointId?: string;
   localSessionId?: string;
-  reseedReceipt?: CliSessionBinding["reseedReceipt"];
-  forkedCompactionSeed?: CliSessionBinding["forkedCompactionSeed"];
+  reseedReceipt?: CliSessionReseedReceipt;
 };
 
 // The native file also contains the model's private acknowledgement after an
@@ -145,7 +144,7 @@ export async function resolveClaudeCliHistorySource(
       sourceFingerprint,
       params.cliSessionId,
       params.localSessionId?.trim() || null,
-      createClaudeReseedImportState(params).receipt,
+      normalizeCliSessionReseedReceipt(params.reseedReceipt),
       ...(params.throughCheckpointId ? [params.throughCheckpointId] : []),
     ]);
     return [filePath, cacheKey, stats.size];
@@ -163,17 +162,6 @@ export async function visitClaudeCliSessionMessages(
   const messages: Message[] = [];
   const toolNames = new Map<string, string>();
   const reseedState = createClaudeReseedImportState(params);
-  if (
-    reseedState.compactionSeed &&
-    !(await traceClaudeCompactionSeed(
-      filePath,
-      reseedState.compactionSeed,
-      params.throughCheckpointId,
-      byteLength,
-    ))
-  ) {
-    return false;
-  }
   let lastMessageUuid: unknown;
   // The native prompt, synthetic ones included, that the following rows answer.
   let turnExternalId: unknown;
@@ -185,9 +173,6 @@ export async function visitClaudeCliSessionMessages(
     (decoded, lineNumber, lineChars) => {
       let parsedMessage: Message | null = null;
       try {
-        if (reseedState.compactionSeed?.omits(decoded)) {
-          return;
-        }
         const entry =
           lineChars > OVERSIZED_JSONL_LINE_CHARS ? projectOversizedClaudeEntry(decoded) : decoded;
         if (!entry) {

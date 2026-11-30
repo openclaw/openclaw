@@ -1,6 +1,6 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Locator, Page } from "playwright";
+import { devices, type Locator, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -108,6 +108,136 @@ const expectDraft = async (textarea: Locator, value: string) => {
 };
 
 suite.define(() => {
+  it.each([
+    ["new", false],
+    ["new", true],
+    ["chat", false],
+  ] as const)(
+    "keeps phone dictation actions inside the %s composer (desktop identity: %s)",
+    (route, desktopIdentity) =>
+      suite.withPage(
+        {
+          ...devices["iPhone 13"],
+          deviceScaleFactor: 1,
+          colorScheme: "dark",
+          ...(desktopIdentity
+            ? {
+                userAgent:
+                  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+              }
+            : {}),
+        },
+        async ({ page }) => {
+          if (desktopIdentity) {
+            await page.addInitScript(() => {
+              Object.defineProperty(navigator, "platform", { get: () => "MacIntel" });
+              Object.defineProperty(navigator, "maxTouchPoints", { get: () => 5 });
+            });
+          }
+          const { gateway, textarea, admit, emit, close } = await openDictation(page, { route });
+          const draft = "Review the sample notes.\nKeep the agenda short.\nList the next steps.";
+          await textarea.fill(draft);
+          await textarea.blur();
+          const surface = page.locator(
+            route === "new"
+              ? ".new-session-page__composer > .agent-chat__input"
+              : ".agent-chat__input--chat",
+          );
+          const mic = button(page, route === "new" ? "Dictate" : "Dictation", true);
+          const send = surface.getByRole("button", { name: "Send", exact: true });
+          await mic.waitFor();
+          const footerPadding = () =>
+            surface
+              .locator(".agent-chat__composer-footer")
+              .evaluate((el) => getComputedStyle(el).padding);
+          const idlePadding = await footerPadding();
+          await mic.tap();
+          await admit();
+          await emit("Use fictional names.");
+          await expect.poll(() => textarea.inputValue()).toContain("Use fictional names.");
+          const wave = surface.locator('.agent-chat__voice-activity[data-status="listening"]');
+          const stop = surface.getByRole("button", { name: "Stop and keep text", exact: true });
+          await wave.waitFor();
+          await page.evaluate(() => {
+            const fixture = (window as Window & { openclawTalkE2eState?: { meterLevel: number } })
+              .openclawTalkE2eState;
+            if (!fixture) {
+              throw new Error("Talk media fixture was not installed");
+            }
+            fixture.meterLevel = 0.16;
+          });
+          await wave.locator("canvas[data-ready]").waitFor();
+          await stop.waitFor();
+          await send.waitFor();
+          const geometry = await surface.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            const read = (selector: string) => {
+              const node = [...el.querySelectorAll(selector)].find(
+                (candidate) => candidate.getBoundingClientRect().width > 0,
+              )!;
+              const rect = node.getBoundingClientRect();
+              const style = getComputedStyle(node);
+              return {
+                x: rect.x,
+                y: rect.y,
+                width: rect.width,
+                height: rect.height,
+                right: box.right - rect.right,
+                bottom: box.bottom - rect.bottom,
+                padding: style.padding,
+                hit: node.contains(
+                  document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
+                ),
+              };
+            };
+            return {
+              surface: box.toJSON(),
+              wave: read('.agent-chat__voice-activity[data-status="listening"]'),
+              footer: read(".agent-chat__composer-footer"),
+              actions: read(".agent-chat__composer-actions"),
+              stop: read(".chat-send-btn--dictating"),
+              send: read(".chat-send-btn--dictation-commit"),
+              keyboard: document.documentElement.hasAttribute("data-shell-keyboard"),
+            };
+          });
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            console.info(route, { desktopIdentity, idlePadding, ...geometry });
+            await captureFullPage(
+              page,
+              `phone-dictation-${route}-${desktopIdentity ? "desktop" : "mobile"}`,
+            );
+          }
+          if (route === "new") {
+            await textarea.focus();
+            expect(await footerPadding()).toBe(desktopIdentity ? idlePadding : "4px 8px 8px");
+            await textarea.blur();
+          }
+          await stop.tap();
+          await gateway.waitForRequest("talk.session.close");
+          await close();
+          await mic.waitFor();
+          expect(await footerPadding()).toBe(idlePadding);
+          expect(
+            await gateway.getRequests(route === "new" ? "sessions.create" : "chat.send"),
+          ).toHaveLength(0);
+          for (const action of [geometry.stop, geometry.send]) {
+            expect(action.hit).toBe(true);
+            expect(Math.min(action.width, action.height)).toBeGreaterThanOrEqual(36);
+            expect(action.bottom).toBeGreaterThan(0);
+          }
+          expect(geometry.wave.x + geometry.wave.width).toBeLessThanOrEqual(geometry.stop.x);
+          expect(geometry.stop.x + geometry.stop.width).toBeLessThanOrEqual(geometry.send.x);
+          expect(geometry.keyboard).toBe(false);
+          if (route === "new") {
+            expect(geometry.send.right).toBeCloseTo(geometry.send.bottom, 0);
+            expect(geometry.stop.bottom).toBeCloseTo(geometry.send.bottom, 0);
+            expect(geometry.send.bottom).toBeGreaterThan(4);
+          } else {
+            expect(geometry.send).toMatchObject({ right: 9, bottom: 1 });
+          }
+        },
+      ),
+  );
   it.each(["chat", "new"])(
     "keeps native microphone capture across background events in %s",
     (route) =>
