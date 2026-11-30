@@ -113,10 +113,15 @@ flow:
         - set: scenarioRequests
           value:
             expr: "(await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).filter((request) => String(request.allInputText ?? '').includes(config.promptSnippet))"
+        # Only the embedded OpenClaw runner adds a same-turn completion check.
+        # Native Codex settles on the answer; a fourth request there is extra work.
+        - set: expectsCompletionCheck
+          value:
+            expr: "env.runtimeId !== 'codex'"
         - assert:
-            expr: scenarioRequests.length === 4
+            expr: "scenarioRequests.length === (expectsCompletionCheck ? 4 : 3)"
             message:
-              expr: "`expected one memory_search plan, one memory_get plan, one answer request, and one completion check: ${JSON.stringify(scenarioRequests.map(({cursor, plannedToolName, toolOutputCallId}) => ({cursor, plannedToolName, toolOutputCallId})))}`"
+              expr: "`expected one memory_search plan, one memory_get plan, and one answer request${expectsCompletionCheck ? ' plus one OpenClaw completion check' : ''} (${env.runtimeId}): ${JSON.stringify(scenarioRequests.map(({cursor, plannedToolName, toolOutputCallId}) => ({cursor, plannedToolName, toolOutputCallId})))}`"
         - set: searchPlanRequest
           value:
             expr: scenarioRequests[0]
@@ -142,7 +147,7 @@ flow:
             message:
               expr: "`thread answer request did not consume the matching memory_get result: ${JSON.stringify(getResultRequest)}`"
         - assert:
-            expr: "completionCheckRequest.cursor > getResultRequest.cursor && completionCheckRequest.sessionId === getResultRequest.sessionId && String(completionCheckRequest.allInputText ?? '').includes('Continue unfinished work from the current results.') && completionCheckRequest.toolOutputCallId === getResultRequest.toolOutputCallId && completionCheckRequest.toolOutputStructuredError !== true && !completionCheckRequest.plannedToolName"
+            expr: "!expectsCompletionCheck || (completionCheckRequest.cursor > getResultRequest.cursor && completionCheckRequest.sessionId === getResultRequest.sessionId && String(completionCheckRequest.allInputText ?? '').includes('Continue unfinished work from the current results.') && completionCheckRequest.toolOutputCallId === getResultRequest.toolOutputCallId && completionCheckRequest.toolOutputStructuredError !== true && !completionCheckRequest.plannedToolName)"
             message: thread completion check did not retain the matching memory_get result without replanning tools
         - call: waitForOutboundMessage
           saveAs: outbound
