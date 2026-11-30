@@ -27,10 +27,17 @@ export function resolveCliTranscriptResumeStart(params: {
 }): number | undefined {
   const { entries, binding, localSessionId, lastOrdinaryReply, windowStart } = params;
   if (binding?.forkNextResume) {
-    if (!binding.resumeCheckpointId) {
+    const checkpointId = binding.resumeCheckpointId;
+    if (!checkpointId) {
       return undefined;
     }
     const checkpoint = entries.findLastIndex((entry) => {
+      if (
+        binding.compactionAnchor?.checkpointId === checkpointId &&
+        entry.id === binding.compactionAnchor.entryId
+      ) {
+        return true;
+      }
       if (
         entry.type !== "message" ||
         entry.message.role !== "assistant" ||
@@ -42,7 +49,7 @@ export function resolveCliTranscriptResumeStart(params: {
       return (
         meta?.importedFrom === "claude-cli" &&
         meta.cliSessionId === binding.sessionId &&
-        meta.externalId === binding.resumeCheckpointId
+        meta.externalId === checkpointId
       );
     });
     return checkpoint >= windowStart ? checkpoint + 1 : undefined;
@@ -138,6 +145,9 @@ export function getCliSessionBinding(
     return {
       sessionId: bindingSessionId,
       resumeCheckpointId: normalizeOptionalString(fromBindings?.resumeCheckpointId),
+      ...(fromBindings?.compactionAnchor
+        ? { compactionAnchor: fromBindings.compactionAnchor }
+        : {}),
       ...(fromBindings?.forceReuse === true ? { forceReuse: true } : {}),
       ...(fromBindings?.forkNextResume === true ? { forkNextResume: true } : {}),
       authProfileId: normalizeOptionalString(fromBindings?.authProfileId),

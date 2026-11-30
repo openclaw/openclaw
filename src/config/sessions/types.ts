@@ -154,6 +154,8 @@ export type CliSessionBinding = {
   sessionId: string;
   /** Last transcript checkpoint accepted by the backend's resume contract. */
   resumeCheckpointId?: string;
+  /** Copied transcript position for a native summary that has no local assistant row. */
+  compactionAnchor?: { checkpointId: string; entryId: string };
   /** Fork this source on resume until a distinct successor is saved. */
   forkNextResume?: true;
   /** Trust an explicitly attached CLI session even when auth, prompt, or MCP fingerprints drift. */
