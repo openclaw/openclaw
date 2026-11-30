@@ -24,6 +24,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { resolveStateContentionPresentation } from "../../sessions/session-run-error-presentation.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { SESSION_REFRESH_GUIDANCE } from "../../shared/run-failure-notice.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import {
   captureChatAbortRegistrationGuard,
@@ -165,10 +166,7 @@ function resolveDesktopChatSendErrorNotice(error: unknown): string | undefined {
 
 function formatChatSendError(error: unknown): string {
   if (error instanceof DispatchSessionRefreshRequiredError) {
-    return (
-      "Your message didn't run because the conversation changed. Refresh the conversation, then send it again." +
-      `\n\n${String(error)}`
-    );
+    return `${SESSION_REFRESH_GUIDANCE}\n\n${String(error)}`;
   }
   const failover = describeFailoverError(error);
   return (
