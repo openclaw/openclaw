@@ -23,8 +23,10 @@ import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { getLocale, projectI18n } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { createParkedProjection } from "../../lib/reactive/parked-projection.ts";
-import { controlUiPluginDistributions } from "../../plugins/control-ui-distribution.ts";
 import { createControlUiSettingsComponents } from "../../plugins/control-ui-settings-components.solid.tsx";
+import { controlUiSettingsDistributions } from "../../plugins/control-ui-settings-distribution.ts";
+import { configTargetIdFromHash } from "../config/route-data.ts";
+import { linkedChannel } from "./channel-link.ts";
 import { ChannelConfig } from "./view.config.tsx";
 import type { ChannelSettingsPresentation, ChannelsProps } from "./view.types.ts";
 
@@ -69,18 +71,24 @@ export function createChannelSettingsPresentation(
   const [presented, setPresented] = createStore<Record<string, boolean>>({});
   let disposed = false;
   const has = (channelId: string) =>
-    controlUiPluginDistributions.some((distribution) =>
-      distribution.settingsViews?.some(
+    controlUiSettingsDistributions.some((distribution) =>
+      distribution.settingsViews.some(
         (view) => view.section === "channels" && view.channelId === channelId,
       ),
     );
   const snapshot = (channelId: string): ControlUiChannelSettingsSnapshot => {
     const props = hooks.getProps();
+    const application = hooks.getContext();
+    const location = application.router.getState().location;
     const allAccounts = props.channels.channelsSnapshot?.channelAccounts;
     const accounts =
       allAccounts && Object.hasOwn(allAccounts, channelId) ? allAccounts[channelId] : undefined;
     return {
       channelId,
+      linkedSettingId:
+        location.hash && linkedChannel(application, location) === channelId
+          ? (configTargetIdFromHash(location.hash) ?? undefined)
+          : undefined,
       status: props.channels.channelsSnapshot?.channels[channelId],
       defaultAccountId: props.channels.channelsSnapshot?.channelDefaultAccountId[channelId],
       ...(channelId === "whatsapp"
@@ -94,7 +102,7 @@ export function createChannelSettingsPresentation(
           }
         : {}),
       accounts: Array.isArray(accounts) ? accounts : [],
-      connected: hooks.getContext().gateway.snapshot.phase === "connected",
+      connected: application.gateway.snapshot.phase === "connected",
       canAdmin: props.canAdmin,
       connectionEpoch: hooks.getConnection().epoch,
       locale: getLocale(),
@@ -219,7 +227,7 @@ export function createChannelSettingsPresentation(
         const context: ControlUiChannelSettingsContext = {
           signal: loaded.signal,
           props: snapshot(channelId),
-          components: createControlUiSettingsComponents(loaded.signal),
+          components: createControlUiSettingsComponents(loaded.signal, loaded.settings),
           async request(request) {
             current();
             if (request.method !== "PUT" && request.method !== "POST") {

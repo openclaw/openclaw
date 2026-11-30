@@ -8,7 +8,6 @@ import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions
 import type { DeliveryQueueStoredStatus } from "../../../infra/delivery-queue-sqlite.kernel.js";
 import type { QueuedSessionDelivery } from "../../../infra/session-delivery-queue.records.js";
 import type { SessionDeliveryWorkerOperations } from "../../../infra/session-delivery-queue.worker.js";
-import type { OpenClawStateDatabaseOptions } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
@@ -19,7 +18,10 @@ import {
   ensureDeliveryState,
   hasConsumedRequesterInput,
 } from "../registry/subagent-delivery-state.js";
-import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
+import {
+  SUBAGENT_ENDED_REASON_KILLED,
+  subagentWorkerOutcomeStatus,
+} from "../registry/subagent-lifecycle-events.js";
 import { subagentRegistryLog } from "../registry/subagent-registry-lifecycle-log.js";
 import {
   getSubagentRunsForChildSession,
@@ -37,6 +39,7 @@ import {
   captureRequesterSettleWakeProgress,
   sameRequesterSettleRunIdentity,
 } from "../registry/subagent-requester-settle-identity.js";
+import { isSubagentPausedByYield } from "../registry/subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
   isSameSubagentRunOwner,
@@ -67,20 +70,23 @@ const NEXT_ACTION =
 /** `budget` is this child's share of the whole entry, so a large cohort stays bounded. */
 async function formatChildStatus(child: SubagentRunRecord, budget: number): Promise<string> {
   const outcome = child.execution.outcome;
-  const killed = child.endedReason === SUBAGENT_ENDED_REASON_KILLED;
+  const ended = subagentWorkerOutcomeStatus(child.endedReason, outcome);
+  const killed = ended === "killed";
   const status = killed
     ? "killed"
-    : outcome?.status === "ok"
-      ? "completed"
-      : outcome?.status === "timeout"
-        ? `timed out${outcome.error ? `: ${outcome.error}` : ""}`
-        : outcome?.status === "error"
-          ? outcome.error === "Gateway stopped"
-            ? "interrupted by Gateway restart"
-            : `failed: ${outcome.error || "unknown error"}`
-          : "ended with unknown status";
+    : ended === "interrupted"
+      ? (outcome?.error ?? "Gateway tracking interrupted; worker outcome unknown")
+      : ended === "ok"
+        ? "completed"
+        : ended === "timeout"
+          ? `timed out${outcome?.error ? `: ${outcome.error}` : ""}`
+          : ended === "error"
+            ? outcome?.error === "Gateway stopped"
+              ? "interrupted by Gateway restart"
+              : `failed: ${outcome?.error || "unknown error"}`
+            : "ended with unknown status";
   const label = child.label?.trim() || child.task?.trim() || "child task";
-  const nextAction = killed || outcome?.status === "ok" ? "" : NEXT_ACTION;
+  const nextAction = killed || ended === "interrupted" || ended === "ok" ? "" : NEXT_ACTION;
   // Every rendered part, its "\n\n" joins and the truncation note count against `budget`.
   const actionChars = nextAction ? nextAction.length + 2 : 0;
   const header = truncateUtf16Safe(
@@ -120,7 +126,7 @@ async function appendChildStatusToRequester(batch: readonly SubagentRunRecord[])
     (child) =>
       child.expectsCompletionMessage !== false &&
       child.execution.status === "terminal" &&
-      child.pauseReason !== "sessions_yield" &&
+      !isSubagentPausedByYield(child) &&
       !hasConsumedRequesterInput(child) &&
       child.delivery?.status !== "delivered",
   );
@@ -344,7 +350,6 @@ export async function admitSubagentCompletionDelivery(params: {
 
 type CompletionMutationOptions = {
   context?: OpenClawStateWorkerContext;
-  databaseOptions?: OpenClawStateDatabaseOptions;
   assertCurrent?: () => void;
 };
 
@@ -403,12 +408,7 @@ async function mutateCompletion(
   } = {},
 ): Promise<CompletionMutationPublication> {
   const runIds = entries.map((entry) => entry.runId);
-  const context =
-    options.context ??
-    captureOpenClawStateWorkerContext({
-      path: options.databaseOptions?.database?.path ?? options.databaseOptions?.path,
-      env: options.databaseOptions?.env,
-    });
+  const context = options.context ?? captureOpenClawStateWorkerContext();
   const result = await mutateSubagentRuns(
     runIds,
     (rows) => {
@@ -597,8 +597,8 @@ function currentRequesterEntries(
     // A pause notice belongs to this child, even when a resumed sibling rekeys the cohort.
     const settlesPauseNotice =
       operation === "settle" &&
-      current?.pauseReason === "sessions_yield" &&
-      expected.pauseReason === "sessions_yield" &&
+      isSubagentPausedByYield(current) &&
+      isSubagentPausedByYield(expected) &&
       current.requesterSettleWake?.pauseNotice;
     if (
       !current ||

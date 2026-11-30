@@ -211,6 +211,7 @@ export async function collectPackageReleases(params: {
   /** The resident preparer knows the last trial's two sides, including the last deselection. */
   resident?: {
     knownTrial: boolean;
+    publishedOnly?: boolean;
     rolledBack?: { root: string; runId: string };
     interrupted?: string;
   };
@@ -310,6 +311,13 @@ export async function collectPackageReleases(params: {
       continue;
     }
     try {
+      if (
+        resident?.publishedOnly &&
+        (!residentId.test(id) ||
+          now - (await fs.lstat(directory)).mtimeMs < PACKAGE_RELEASE_MIN_AGE_MS)
+      ) {
+        continue;
+      }
       if (resident && unownedStage.test(id)) {
         failures.push(
           await retainedReleaseWarning(
@@ -374,6 +382,9 @@ export async function collectPackageReleases(params: {
             continue;
           }
           if (run.status !== "succeeded") {
+            if (resident.publishedOnly) {
+              continue;
+            }
             if (run.reason === "interrupted") {
               const stageName = run.steps.find(({ step }) => step === "staging")?.detail ?? "";
               const owner = stageId.exec(stageName);
@@ -397,7 +408,8 @@ export async function collectPackageReleases(params: {
       }
       if (
         selected &&
-        (resident?.knownTrial ||
+        (resident?.publishedOnly ||
+          resident?.knownTrial ||
           now - (await fs.lstat(directory)).mtimeMs >= PACKAGE_RELEASE_MIN_AGE_MS)
       ) {
         await discard(directory);

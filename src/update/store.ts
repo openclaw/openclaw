@@ -233,21 +233,24 @@ export async function switchLink(target: string, prefix = resolvePrefix()): Prom
   });
 }
 
-/** Called under the preparation lock, before allocation. A settled trial bounds the startup
- * grace to the most recently deselected release instead of every build made in the past day. */
+/** Preparation holds the lock and can reclaim abandoned work. After ready, only collect
+ * old published releases; leave preparation and the last trial to their owners. */
 export async function collectReleases(
   prefix: string,
-  runningRoot: string,
+  runningRoot?: string,
   env = process.env,
   previousLock?: UpdateLock,
 ) {
+  if (!runningRoot && !readPackageReleaseSlotSync(servingGitReleaseSlot(prefix))) {
+    return { removed: [], warnings: [] };
+  }
   const trial = await readTrial(prefix);
   const actualPrefix = await fs.realpath(prefix);
   const updater = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
   // A Gateway that could not write its release lease still owns its loaded code. Do not
   // shorten the old grace on the strength of a selected link alone.
   const gateway =
-    trial?.v === 2
+    runningRoot && trial?.v === 2
       ? await (
           await import("./installation-identity.js")
         ).readUpdateGatewayRoot(env, updater ?? runningRoot)
@@ -261,6 +264,7 @@ export async function collectReleases(
     };
   }
   const expiredTrial =
+    runningRoot &&
     trial?.v === 2 &&
     trial.reported &&
     ["committed", "rolled-back"].includes(trial.phase) &&
@@ -275,6 +279,7 @@ export async function collectReleases(
     .realpath(path.join(actualPrefix, "lib", "node_modules", "openclaw"))
     .catch(ignoreMissingPath);
   const rolledBack =
+    runningRoot &&
     trial?.v === 2 &&
     trial.phase === "rolled-back" &&
     trial.reported &&
@@ -291,7 +296,7 @@ export async function collectReleases(
     prefix: actualPrefix,
     slot: servingGitReleaseSlot(actualPrefix),
     keep: [
-      runningRoot,
+      ...(runningRoot ? [runningRoot] : []),
       ...(selectedRoot ? [selectedRoot] : []),
       ...(previousLock && !interrupted
         ? [path.join(actualPrefix, "releases", previousLock.runId)]
@@ -305,7 +310,12 @@ export async function collectReleases(
           )
         : []),
     ],
-    resident: { knownTrial: trial?.v === 2, rolledBack, interrupted },
+    resident: {
+      knownTrial: Boolean(runningRoot && trial?.v === 2),
+      publishedOnly: !runningRoot,
+      rolledBack,
+      interrupted,
+    },
     env,
   });
 }

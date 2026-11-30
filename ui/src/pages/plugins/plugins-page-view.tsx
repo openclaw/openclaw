@@ -356,11 +356,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
               : undefined
           }
           tools={page().state.detail?.tools}
-          onOpenTool={(name) =>
-            page().skillPreview.openTool(
-              page().state.detail?.tools?.find((entry) => entry.name === name) ?? { name },
-            )
-          }
+          onOpenTool={(tool) => page().skillPreview.openTool(tool)}
           skillsSection={
             skills().length
               ? renderPluginSkillsSection(skills(), (skill) =>

@@ -1,4 +1,5 @@
 // Records a confirmed outbound send in the destination conversation's model history.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
@@ -23,10 +24,7 @@ import type { RoutePeer } from "../routing/resolve-route.js";
 import { normalizeAgentId, toAgentStoreSessionKey } from "../routing/session-key.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { deliveryContextKey } from "../utils/delivery-context.shared.js";
-import {
-  commitBackgroundPayloadsToSession,
-  type BackgroundPayloadsCommit,
-} from "./background-result-payloads.js";
+import type { BackgroundPayloadsCommit } from "./background-result-payloads.js";
 import type { BackgroundSessionResultProvenance } from "./background-session-result.js";
 
 /** Inputs describing one payload the channel confirmed as delivered. */
@@ -57,11 +55,26 @@ export type ConfirmedVisibleMessageParams = {
 
 type ConfirmedDestination = { sessionKey: string; peer?: RoutePeer };
 
-const skipped = (diagnostics?: string): BackgroundPayloadsCommit => ({
+const skipped = (diagnostics: string): BackgroundPayloadsCommit => ({
   ok: true,
   skipped: true,
-  ...(diagnostics ? { diagnostics } : {}),
+  diagnostics,
 });
+
+// One plugin action is one visible send. When its handler already recorded the send
+// through core delivery (under the queue's own identity, which recovery reuses), the
+// action's receipt commit must not add a second row.
+const pluginActionScope = new AsyncLocalStorage<{ recorded: boolean }>();
+
+/** Runs a plugin action so its receipt commit can see sends core delivery already recorded. */
+export function runPluginActionHistoryScope<T>(run: () => Promise<T>): Promise<T> {
+  return pluginActionScope.run({ recorded: false }, run);
+}
+
+/** True when a send inside the current plugin action was already added to history. */
+export function pluginActionSendRecorded(): boolean {
+  return pluginActionScope.getStore()?.recorded === true;
+}
 
 /** Commits only confirmed external output; a producing conversation already owns its own turn. */
 export async function commitConfirmedVisibleMessage(
@@ -76,35 +89,24 @@ export async function commitConfirmedVisibleMessage(
   const toStoreKey = (requestKey: string) =>
     toAgentStoreSessionKey({ agentId, requestKey, mainKey: params.config.session?.mainKey });
   const producerKey = params.producer?.key ? toStoreKey(params.producer.key) : undefined;
-  // A producer replying into its own conversation already wrote this turn.
-  if (params.route && producerKey === toStoreKey(params.route.sessionKey)) {
-    return skipped();
-  }
-  const matchesProducer = await createProducerMatcher({ params, producerKey, storePath });
-  if (matchesProducer(params.route?.to ?? params.to, params.route?.threadId ?? params.threadId)) {
-    return skipped();
-  }
 
   const resolved = await resolveConfirmedDestination({ params, agentId, storePath });
   if ("skip" in resolved) {
     return skipped(resolved.skip);
   }
   const { destination, route } = resolved;
+  const destinationKey = toStoreKey(destination.sessionKey);
+  if (producerKey === destinationKey) {
+    return { ok: true };
+  }
   if (!belongsToAgent(params, destination, agentId)) {
     return skipped("Conversation context skipped: the destination belongs to a different agent.");
-  }
-  const destinationKey = toStoreKey(destination.sessionKey);
-  if (
-    producerKey === destinationKey ||
-    (route && matchesProducer(route.to, route.threadId ?? params.threadId))
-  ) {
-    return skipped();
   }
   if (!hasRecordablePayload(params.payload)) {
     return skipped(
       hasReplyChannelData(params.payload.channelData)
         ? "native-only payload not added to conversation"
-        : undefined,
+        : "empty payload not added to conversation",
     );
   }
 
@@ -128,8 +130,11 @@ export async function commitConfirmedVisibleMessage(
   if (!entry) {
     return { ok: false, reason: "destination conversation is unavailable" };
   }
+  // Loaded at use: only a confirmed external send needs this commit graph (gateway media
+  // helpers), and a one-shot turn would otherwise load it on its startup path.
+  const { commitBackgroundPayloadsToSession } = await import("./background-result-payloads.js");
   // The destination is another conversation, so the producer's write claim must not apply.
-  return await runWithoutOwnedSessionTranscriptWrites(() =>
+  const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     commitBackgroundPayloadsToSession({
       agentId,
       sessionKey: destinationKey,
@@ -141,37 +146,11 @@ export async function commitConfirmedVisibleMessage(
       assertCurrent: params.assertCurrent,
     }),
   );
-}
-
-// Returns a predicate that is true when a delivery address is the producer's own chat.
-async function createProducerMatcher(input: {
-  params: ConfirmedVisibleMessageParams;
-  producerKey: string | undefined;
-  storePath: string;
-}): Promise<(to: string, threadId: string | number | null | undefined) => boolean> {
-  const { params, producerKey } = input;
-  if (!producerKey) {
-    return () => false;
+  const scope = pluginActionScope.getStore();
+  if (scope && result.ok && !result.skipped) {
+    scope.recorded = true;
   }
-  const producer = await readSessionEntryInWorker({
-    sessionKey: producerKey,
-    storePath: input.storePath,
-    readConsistency: "latest",
-  });
-  const context = deliveryContextFromSession(producer);
-  const producerContext = deliveryContextKey({
-    ...context,
-    accountId: normalizeAccountId(context?.accountId),
-  });
-  return (to, threadId) => {
-    const destinationContext = deliveryContextKey({
-      channel: params.channel,
-      to,
-      accountId: normalizeAccountId(params.accountId),
-      threadId: threadId ?? undefined,
-    });
-    return Boolean(destinationContext && destinationContext === producerContext);
-  };
+  return result;
 }
 
 // Prefers a recorded live conversation for the address, then the channel route.

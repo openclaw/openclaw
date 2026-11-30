@@ -195,6 +195,7 @@ function prepareParticipant(
         onQueuedFollowupAdmitted: undefined,
         onQueuedFollowupSettled: undefined,
         queuedDeliveryCorrelations: undefined,
+        prepareQueuedOriginReply: undefined,
       }),
       { sessionKey },
     ),

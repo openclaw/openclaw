@@ -12,22 +12,18 @@ import {
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
 import type { PostCorePluginUpdateResult } from "../cli/update-cli/update-command-plugins-internals.js";
-import { resolveStateDir } from "../config/paths.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { hasErrnoCode } from "../infra/errno.js";
-import { formatErrorMessage } from "../infra/errors.js";
+import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommitPrefixesMatch, resolveLoadedCommitHash } from "../infra/git-commit.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
-import {
-  describeRetainedReleases,
-  discardReleaseTree,
-} from "../infra/package-release-retention.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { isPackageTargetAlreadyCurrent } from "../infra/update-global.js";
 import { describeUnavailableMacosSystemGit } from "../infra/update-macos-git.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
+import { listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunStep } from "../infra/update-run-record.js";
 import { assertUpdateRecoveryAdmission } from "../infra/update-run-recovery-admission.js";
 import {
@@ -36,8 +32,12 @@ import {
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
 import { SystemPackageOwnershipError } from "../infra/update-system-package-ownership.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  parsePackageOpenClawSchemaVersions,
+} from "../state/openclaw-schema-versions.js";
 import { VERSION } from "../version.js";
 import { checkRelease } from "./check-release.js";
 import { stageReleaseService } from "./convert-service.js";
@@ -48,6 +48,7 @@ import {
 } from "./installation-identity.js";
 import { writeLauncher } from "./launcher.js";
 import { preflight } from "./preflight.js";
+import { createCleanupReporter, discardUnpublishedStaging } from "./prepare-cleanup.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import {
@@ -156,30 +157,9 @@ export async function prepareUpdate(params: {
     );
     return { status: "failed", reason, message };
   };
-  const cleanupWarnings: string[] = [];
-  const recordCleanup = async (warnings: string[]) => {
-    if (!warnings.length) {
-      return;
-    }
-    cleanupWarnings.push(...warnings);
-    // A full disk can also refuse the warning receipt. Keep the preparation result intact.
-    const detail = cleanupWarnings
-      .map((warning) =>
-        sliceUtf16Safe(warning, 0, Math.floor(UPDATE_RUN_TEXT_LIMIT / cleanupWarnings.length) - 1),
-      )
-      .join("\n");
-    const saved = await recordUpdateRunStepAsync(
-      params.runId,
-      { step: "warning:release-cleanup", status: "completed", detail, endedAtMs: Date.now() },
-      { env },
-    ).catch(() => undefined);
-    if (!saved) {
-      createSubsystemLogger("update").warn(
-        `Could not record release cleanup in update history: ${detail}`,
-      );
-    }
-  };
+  const recordCleanup = createCleanupReporter(params.runId, env);
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
+  let gitCheckout: string | undefined;
   try {
     const lock = await acquireUpdateLock(
       { runId: params.runId, pid: process.pid, deadlineMs: timeoutMs },
@@ -196,15 +176,45 @@ export async function prepareUpdate(params: {
           "Another update is switching releases. Try again in a few minutes.",
         );
       }
-      if (lock.previous) {
-        await finishUpdateRunAsync(
-          lock.previous.runId,
-          { status: "failed", reason: "interrupted" },
-          { env },
-        );
-      }
       await checkUpdateInstallationSlot(params.runningRoot, env);
       await assertUpdateRecoveryAdmission({ env });
+      const runningRoot = await fs.realpath(params.runningRoot);
+      const servingTrialRoot =
+        trial && (trial.phase === "committed" || trial.phase === "rolled-back")
+          ? await fs
+              .realpath(
+                path.resolve(prefix, trial.phase === "rolled-back" ? trial.previous : trial.target),
+              )
+              .catch((error: unknown) => {
+                if (!hasErrnoCode(error, "ENOENT")) {
+                  throw error;
+                }
+                return undefined;
+              })
+          : undefined;
+      // The serving release may still own its handed-over plugin work after commit.
+      const handedOverRunId = servingTrialRoot === runningRoot ? trial?.runId : undefined;
+      for (;;) {
+        const unfinished = await listUpdateRunsAsync(
+          {
+            active: true,
+            limit: 100,
+            excludeRunIds: handedOverRunId ? [params.runId, handedOverRunId] : [params.runId],
+          },
+          { env },
+          { current: true },
+        );
+        if (unfinished.length === 0) {
+          break;
+        }
+        for (const run of unfinished) {
+          await finishUpdateRunAsync(
+            run.runId,
+            { status: "failed", reason: "interrupted" },
+            { env },
+          );
+        }
+      }
       const missingGit = await describeUnavailableMacosSystemGit(runCommandWithTimeout, {
         timeoutMs: Math.min(10_000, Math.max(1, deadline - Date.now())),
       });
@@ -317,7 +327,7 @@ export async function prepareUpdate(params: {
         } catch {
           return await fail(
             "package-not-writable",
-            `The global package at ${params.runningRoot} is not writable. Update it as its owning user.`,
+            `The global package at ${params.runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
           );
         }
       }
@@ -332,7 +342,6 @@ export async function prepareUpdate(params: {
         kind: install.kind,
         target,
         prefix,
-        stateDir: resolveStateDir(env),
         node,
         env,
       });
@@ -356,6 +365,7 @@ export async function prepareUpdate(params: {
           { env },
         );
       };
+      gitCheckout = target.kind === "git" ? target.checkout : undefined;
       const prepared: PrepareResult =
         target.kind === "git"
           ? await prepareGit({
@@ -489,18 +499,27 @@ export async function prepareUpdate(params: {
         }
       }
       await markForwarding(params.runningRoot, launcher, prefix);
-      // Older releases do not have post-ready maintenance. A downgrade does not migrate
-      // state forward, so retain their pre-trial maintenance and warning recording.
+      // Older releases lack post-ready maintenance, but a lower semver can still have
+      // newer schemas. Never let that candidate migrate live state before the trial.
       if ((compareSemverStrings(VERSION, prepared.version) ?? 0) > 0) {
-        const { step } = await runPluginMaintenance({
-          root: releaseRoot,
-          node,
-          env,
-          channel: params.channel,
-          timeoutMs: Math.max(1, deadline - Date.now()),
-          acceptCapabilities: params.acceptCapabilities,
-        });
-        await recordUpdateRunStepAsync(params.runId, step, { env });
+        const schemas = parsePackageOpenClawSchemaVersions(
+          JSON.parse(await fs.readFile(path.join(releaseRoot, "package.json"), "utf8")),
+        );
+        if (
+          !schemas ||
+          (schemas.state <= OPENCLAW_STATE_SCHEMA_VERSION &&
+            schemas.agent <= OPENCLAW_AGENT_SCHEMA_VERSION)
+        ) {
+          const { step } = await runPluginMaintenance({
+            root: releaseRoot,
+            node,
+            env,
+            channel: params.channel,
+            timeoutMs: Math.max(1, deadline - Date.now()),
+            acceptCapabilities: params.acceptCapabilities,
+          });
+          await recordUpdateRunStepAsync(params.runId, step, { env });
+        }
       }
       // Only an admitted global frontend is attached; arbitrary local artifacts stay independent.
       if (frontend) {
@@ -546,24 +565,9 @@ export async function prepareUpdate(params: {
       return { status: "pending", target: { version: prepared.version }, releaseRoot };
     } finally {
       try {
-        // A trial write can throw *after* its atomic rename; do not remove its published target.
         if (staging) {
-          const { releaseRoot } = staging;
-          const trial = path.basename(staging.path) === staging.id ? await readTrial(prefix) : null;
-          if (
-            !trial ||
-            ![trial.target, trial.previous].some(
-              (root) => path.resolve(prefix, root) === releaseRoot,
-            )
-          ) {
-            const warning = await discardReleaseTree(staging.path);
-            if (warning) {
-              await recordCleanup([describeRetainedReleases([warning])]);
-            }
-          }
+          await recordCleanup(await discardUnpublishedStaging(staging, prefix, gitCheckout));
         }
-      } catch (error) {
-        await recordCleanup([`Release cleanup skipped: ${formatErrorMessage(error)}`]);
       } finally {
         await releaseUpdateLock(prefix).catch(() => undefined);
       }
@@ -572,7 +576,8 @@ export async function prepareUpdate(params: {
     return await fail(
       "update-failed",
       "The update failed before anything changed. The current version is still running.",
-      error instanceof Error && error.stack ? error.stack : formatErrorMessage(error),
+      // Exceptions put the cause first; fail() retains command-output tails.
+      sliceUtf16Safe(formatUncaughtError(error), 0, UPDATE_RUN_TEXT_LIMIT),
     );
   }
 }
@@ -657,6 +662,8 @@ export async function runPluginMaintenance(params: {
     params.env,
     args,
     params.timeoutMs,
+    // The maintenance CLI must unwind package work and release its lease before the next boot.
+    5_000,
   );
   // SAFETY: the child is this release's own `update plugins --json`, which writes updatePluginsAfterCoreUpdate's result.
   const plugins = result.parsed as PostCorePluginUpdateResult | undefined;
@@ -722,6 +729,7 @@ async function runReleaseCommand(
   env: NodeJS.ProcessEnv,
   args: string[],
   timeoutMs: number,
+  killGraceMs?: number,
 ) {
   // The child is not a launcher child, whatever this process is.
   const childEnv = { ...env };
@@ -729,7 +737,7 @@ async function runReleaseCommand(
   // The process owner ends the whole tree (npm and its children too) and waits for it at timeout.
   const result = await runCommandWithTimeout(
     [node, path.join(root, "openclaw.mjs"), "update", ...args],
-    { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true },
+    { cwd: root, baseEnv: childEnv, timeoutMs, killProcessTree: true, killGraceMs },
   );
   let parsed: unknown;
   try {

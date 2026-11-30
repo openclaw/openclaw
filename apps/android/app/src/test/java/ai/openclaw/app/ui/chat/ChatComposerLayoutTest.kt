@@ -10,7 +10,6 @@ import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.GatewayTalkSetupIssue
 import ai.openclaw.app.GatewayTalkSetupReadiness
 import ai.openclaw.app.GatewayTalkSetupState
-import ai.openclaw.app.GatewayTalkSetupTarget
 import ai.openclaw.app.GatewayTalkSetupTargetIssue
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
@@ -31,6 +30,7 @@ import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestRejected
@@ -701,6 +701,32 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  fun confirmedBeginningStaysVisibleWhileRefreshingGatewaySettings() {
+    val releaseHistory = CompletableDeferred<Unit>()
+    var refreshing = false
+    withReaderHistory(
+      assistantCount = 1,
+      historyReply = { history ->
+        if (refreshing) releaseHistory.await()
+        JsonObject(history + ("hasMore" to JsonPrimitive(false)))
+      },
+    ) { model ->
+      val beginning = composeRule.onNodeWithText(nativeString("Beginning of conversation"))
+      beginning.assertIsDisplayed()
+      try {
+        composeRule.runOnIdle {
+          refreshing = true
+          controller.handleGatewayEvent("config.changed", "{}")
+        }
+        composeRule.waitUntil { model.chatHistoryLoading.value }
+        beginning.assertIsDisplayed()
+      } finally {
+        releaseHistory.complete(Unit)
+      }
+    }
+  }
+
+  @Test
   fun overflowingLoadedHistoryStartsAtLatestAndManualReadingOffersJump() {
     withReaderHistory(assistantCount = 24) {
       val transcript = readerTranscript()
@@ -853,7 +879,7 @@ class ChatComposerLayoutTest {
           .joinToString("\n"),
       )
       assertEquals(0, model.pendingRunCount.value)
-      assertTrue(model.chatStreamingAssistantText.value == null)
+      assertTrue(model.chatStreamingAssistant.value?.text == null)
       val beginning = readerMarkerBounds(head, speaker = "You")
       val ending = readerMarkerBounds(tail, speaker = "You")
       assertTrue(
@@ -1338,7 +1364,7 @@ class ChatComposerLayoutTest {
           readiness.value.copy(
             realtimeTalk =
               GatewayTalkSetupState.NeedsSetup(
-                GatewayTalkSetupIssue.Targeted(GatewayTalkSetupTargetIssue.ConfigureProvider, GatewayTalkSetupTarget.REALTIME_TALK),
+                GatewayTalkSetupIssue.Targeted(GatewayTalkSetupTargetIssue.ConfigureProvider),
               ),
           )
       }
@@ -3433,7 +3459,7 @@ class ChatComposerLayoutTest {
       composeRule.runOnUiThread { sheetTouch(dialog, MotionEvent.ACTION_UP, nextX, nextY, nextTime, nextTime + 80) }
       composeRule.waitUntil { requests.size == 1 }
       composeRule.runOnIdle {
-        release.completeExceptionally(GatewayRequestRejected(GatewaySession.ErrorShape("FORBIDDEN", "Effort update rejected")))
+        release.completeExceptionally(GatewayRequestRejected(ErrorShape("FORBIDDEN", "Effort update rejected")))
       }
       composeRule.waitUntil {
         composeRule.runOnIdle { model.chatThinkingLevel.value == "low" && model.chatPendingSessionSettingsKeys.value.isEmpty() }
@@ -6157,6 +6183,7 @@ class ChatComposerLayoutTest {
     displayFeatures: (() -> List<DisplayFeature>)? = null,
     additionalAssistantMessages: () -> List<String> = { emptyList() },
     onRequest: (String) -> Unit = {},
+    historyReply: suspend (JsonObject) -> JsonObject = { it },
     userText: String = "Reader prompt",
     inFlightRunId: String? = null,
     assertions: (MainViewModel) -> Unit,
@@ -6181,7 +6208,7 @@ class ChatComposerLayoutTest {
             }
           },
         )
-      }.toString()
+      }
     val requestField = ChatController::class.java.getDeclaredField("requestGatewayForGateway").apply { isAccessible = true }
 
     @Suppress("UNCHECKED_CAST")
@@ -6189,7 +6216,7 @@ class ChatComposerLayoutTest {
     val request: suspend (String, String, String?) -> String = { gatewayId, method, params ->
       onRequest(method)
       when (method) {
-        "chat.history" -> history()
+        "chat.history" -> historyReply(history()).toString()
         "question.list" -> """{"questions":[]}"""
         "progressCard.get" -> """{"card":null}"""
         else -> originalRequest(gatewayId, method, params)
@@ -6220,7 +6247,7 @@ class ChatComposerLayoutTest {
           model.chatSessionKey.value == sessionKey &&
             !model.chatHistoryLoading.value && model.chatHealthOk.value &&
             model.chatMessages.value.map { message -> message.content.mapNotNull { it.text }.joinToString("\n") } == texts &&
-            runReady && model.chatStreamingAssistantText.value == null &&
+            runReady && model.chatStreamingAssistant.value?.text == null &&
             model.chatPendingToolCalls.value.isEmpty() &&
             model.chatOutboxItems.value.isEmpty() && model.chatProgressCard.value == null &&
             questionsForSession(model.chatQuestions.value, sessionKey, model.mainSessionKey.value, "main").isEmpty()
@@ -6285,7 +6312,7 @@ class ChatComposerLayoutTest {
         if (actual.width > transcriptWidth + 1f || kotlin.math.abs(reference.right - actual.right) > 1f) {
           geometryFailures += "$label: user message exceeds transcript width or differs from confirmed trailing edge: $actual vs $reference"
         }
-        if (model.chatSelectedActiveRunPresentation.value.count > 0 && model.chatStreamingAssistantText.value == null) {
+        if (model.chatSelectedActiveRunPresentation.value.count > 0 && model.chatStreamingAssistant.value?.text == null) {
           val typing =
             composeRule
               .onNode(hasContentDescription("OpenClaw") and hasAnyDescendant(hasContentDescription("Working")))

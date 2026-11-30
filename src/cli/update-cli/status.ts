@@ -1,7 +1,6 @@
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { getTerminalTableWidth, renderTable } from "../../../packages/terminal-core/src/table.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
-import type { ChannelStatusIssue } from "../../channels/plugins/types.public.js";
 import { readSessionSqliteMigrationWarnings } from "../../commands/doctor-session-sqlite-warnings.js";
 import { collectNodeRuntimeFindings } from "../../commands/node-runtime-diagnostics.js";
 import {
@@ -59,36 +58,6 @@ import { readUpdateChannelConfig } from "./update-command-config.js";
 import { withUpdateDatabaseEngine } from "./update-command-database-engine.js";
 import { resolveRefusedRestartRecovery } from "./update-refused-restart-recovery.js";
 
-async function readChannelStatusIssues(
-  config: OpenClawConfig,
-  timeoutMs = 5_000,
-  signal?: AbortSignal,
-): Promise<ChannelStatusIssue[]> {
-  try {
-    const [{ callGateway }, { collectChannelStatusIssues }, { loadDeviceIdentityIfPresentAsync }] =
-      await Promise.all([
-        import("../../gateway/call.js"),
-        import("../../infra/channels-status-issues.js"),
-        import("../../infra/device-identity-async.js"),
-      ]);
-    const payload = await callGateway({
-      method: "channels.status",
-      params: { probe: false, timeoutMs },
-      timeoutMs,
-      signal,
-      config,
-      sharedStateMode: "read-only",
-      // The RPC's default async identity lookup uses a writable actor, even for existing-only reads.
-      deviceIdentity: await loadDeviceIdentityIfPresentAsync(),
-    });
-    return collectChannelStatusIssues(payload, []);
-  } catch (error) {
-    throw new Error(`Channel inspection unavailable: ${formatErrorMessage(error)}`, {
-      cause: error,
-    });
-  }
-}
-
 export async function updateStatusCommand(opts: UpdateStatusOptions): Promise<void> {
   const checkTimeoutMs = parseUpdateTimeoutMs(opts.timeout);
   // --timeout bounds update checks; a short network budget must not discard local history.
@@ -131,7 +100,9 @@ async function inspectUpdateStatus(
     return retainedRunStatus;
   };
   const deadline = performance.now() + timeoutMs;
-  const remainingMs = () => Math.max(1, deadline - performance.now());
+  // RPC and child-process timeouts require integer milliseconds; a fractional
+  // remainder is rejected by the channels.status schema (`at /timeoutMs: must be integer`).
+  const remainingMs = () => Math.max(1, Math.ceil(deadline - performance.now()));
   const inspect = async <T>(
     section: string,
     operation: () => T | Promise<T>,
@@ -239,33 +210,25 @@ async function inspectUpdateStatus(
         )
       : null;
 
-  const [update, channelIssues] = await Promise.all([
-    inspect<UpdateCheckResult>(
-      "installation",
-      () =>
-        checkUpdateStatus({
-          root,
-          timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
-          signal,
-          fetchGit: true,
-          useDetachedDevUpstream: configChannel === "dev",
-          includeRegistry: true,
-          resolveRegistryChannel: ({ installKind, git }) =>
-            resolveStatusRegistryUpdateChannel({
-              configChannel,
-              installKind,
-              git,
-            }),
-        }),
-      { root, installKind: "unknown", packageManager: "unknown" },
-    ),
-    inspect(
-      "channels",
-      () =>
-        readChannelStatusIssues(config, Math.min(checkTimeoutMs ?? 5_000, remainingMs()), signal),
-      [],
-    ),
-  ]);
+  const update = await inspect<UpdateCheckResult>(
+    "installation",
+    () =>
+      checkUpdateStatus({
+        root,
+        timeoutMs: Math.min(checkTimeoutMs ?? Infinity, remainingMs()),
+        signal,
+        fetchGit: true,
+        useDetachedDevUpstream: configChannel === "dev",
+        includeRegistry: true,
+        resolveRegistryChannel: ({ installKind, git }) =>
+          resolveStatusRegistryUpdateChannel({
+            configChannel,
+            installKind,
+            git,
+          }),
+      }),
+    { root, installKind: "unknown", packageManager: "unknown" },
+  );
   const git = update.git;
   const currentSha = git?.sha;
   const preferredTarget =
@@ -398,14 +361,6 @@ async function inspectUpdateStatus(
       };
     }
   }
-  const safeChannelIssues = channelIssues.map((issue) =>
-    Object.assign({}, issue, {
-      channel: safeMessage(issue.channel),
-      accountId: safeMessage(issue.accountId),
-      message: safeMessage(issue.message),
-      ...(issue.fix ? { fix: safeMessage(issue.fix) } : {}),
-    }),
-  );
   const [pendingMigrations, sessionWarnings] = databaseInspection
     ? await databaseInspection.warnings
     : [[], []];
@@ -440,7 +395,6 @@ async function inspectUpdateStatus(
       ...(runtimeFindings.length > 0 ? { runtimeFindings } : {}),
       ...(serviceDefinition ? { serviceDefinition } : {}),
       ...(lastGatewayInstallationReplacement ? { lastGatewayInstallationReplacement } : {}),
-      ...(safeChannelIssues.length > 0 ? { channelIssues: safeChannelIssues } : {}),
       ...(migrationWarnings.length > 0 ? { migrationWarnings } : {}),
       ...(migrationWarningsError ? { migrationWarningsError } : {}),
       ...runStatus,
@@ -574,15 +528,6 @@ async function inspectUpdateStatus(
   }
   for (const warning of serviceDefinition?.warnings ?? []) {
     printWarning(`Warning: ${warning}`);
-  }
-  for (const issue of safeChannelIssues) {
-    printWarning(`Channel ${issue.channel} ${issue.accountId}: ${issue.message}`);
-    if (issue.fix) {
-      defaultRuntime.log(issue.fix);
-    }
-  }
-  if (safeChannelIssues.length > 0) {
-    defaultRuntime.log("");
   }
 
   for (const warning of migrationWarnings) {

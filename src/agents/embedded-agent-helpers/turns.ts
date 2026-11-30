@@ -5,6 +5,7 @@ import { hasRuntimeContextMarker } from "../../llm/types.js";
 import { readSessionForkSource } from "../../sessions/input-provenance.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
+import { isStoppedPartialMessage } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { isThinkingLikeBlock } from "../thinking-block.js";
 import { extractToolCallsFromAssistant, extractToolResultId } from "../tool-call-id.js";
@@ -340,6 +341,13 @@ function mergeConsecutiveAssistantTurns(
     ...(Array.isArray(previous.content) ? previous.content : []),
     ...(Array.isArray(current.content) ? current.content : []),
   ];
+  // A stopped partial has no billed usage, terminal state or provider identity of its own.
+  if (isStoppedPartialMessage(current)) {
+    return { ...previous, content: mergedContent };
+  }
+  if (isStoppedPartialMessage(previous)) {
+    return { ...current, content: mergedContent };
+  }
   return {
     ...previous,
     content: mergedContent,
