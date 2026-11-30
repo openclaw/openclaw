@@ -90,6 +90,7 @@ export type TransportDropScenario = {
   retryConnectionErrors?: boolean;
   replaySafe?: boolean;
   fallbackConfigured?: boolean;
+  isFinalFallbackAttempt?: boolean;
   providerRetryMaxDelayMs?: number;
   terminal?: Parameters<typeof makeEmbeddedRunnerAttempt>[0]["terminal"];
   usage?: AssistantMessage["usage"];
@@ -239,6 +240,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           trigger: scenario.trigger,
           modelRun: scenario.modelRun,
           promptMode: scenario.promptMode,
+          isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
           resolveReplyDelivery: scenario.resolveReplyDelivery,
           sessionId: "session:transport-drop",
           // This fixture owns no durable session, including under a frozen retry clock.

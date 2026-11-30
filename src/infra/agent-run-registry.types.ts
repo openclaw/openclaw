@@ -35,6 +35,11 @@ export type AgentRunContext = {
   eventState?: AgentRunEventState;
   /** Model request numbering survives provider fallback within this registered run. */
   modelCallSequence?: { value: number };
+  /**
+   * Set when a candidate handed its settled, replay-unsafe turn to model fallback.
+   * Later candidates of this run continue the transcript instead of resubmitting input.
+   */
+  transcriptContinuation?: { unsettledTail: boolean };
   /** Accepted human input owns a reply even when the run began as an optional wake. */
   acceptedUserReply?: {
     operationalRunInstance: AgentRunDelegatedAuthority["operationalRunInstance"];
