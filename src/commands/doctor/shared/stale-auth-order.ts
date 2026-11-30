@@ -188,8 +188,12 @@ async function loadConfiguredAgentAuthStores(
       registeredOwnersByDir.set(agentDir, owners);
     }
   } catch {
-    // Explicit routing is safer than a repair based on an incomplete inventory.
-    return undefined;
+    return {
+      status: "blocked",
+      warnings: [
+        "- Skipped auth.order repair because Doctor could not read the agent database registry. Check the state database, then rerun doctor.",
+      ],
+    };
   }
 
   const entries: Array<{ agentDir?: string; store: AuthProfileStore | null; isShared: boolean }> =
