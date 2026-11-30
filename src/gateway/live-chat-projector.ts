@@ -282,6 +282,7 @@ function createMediaDirectiveDisplayFilter(
 
         if (!active && !completedMediaLine) {
           source = input.text;
+          visible = source;
           return input;
         }
         active ||= Boolean(completedMediaLine);

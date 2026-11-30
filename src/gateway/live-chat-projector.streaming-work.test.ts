@@ -189,10 +189,14 @@ it.each([
   }
 });
 
-it("matches the canonical live projection when a private block arrives in one delta", () => {
-  const source = `Before.\n${INTERNAL_RUNTIME_CONTEXT_BEGIN}\nsecret\n${INTERNAL_RUNTIME_CONTEXT_END}\nAfter.`;
-  const expected = normalizeLiveAssistantBufferedText(source);
-  expect(stream(source, undefined, source.length).text).toBe(expected);
+it("keeps the visible baseline when managed media activates after identity appends", () => {
+  const projection = createLiveAssistantTextProjection({ managedMediaUrls: ["chart.png"] });
+
+  expect(projection.append("Intro.\n\n").delta).toBe("Intro.\n\n");
+  const result = projection.append("MEDIA:chart.png\nTail");
+
+  expect(result.text).toBe("Intro.\n\nTail");
+  expect(result.delta).toBe("Tail");
 });
 
 it("does not republish sanitized runtime context while withholding a partial delimiter", () => {

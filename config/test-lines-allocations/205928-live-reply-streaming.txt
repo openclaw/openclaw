@@ -1,6 +1,6 @@
-# PR #205928 adds 457 net test lines against upstream/main 3c427448a4915998c885b2af445cabfc83ea0392.
+# PR #205928 adds 522 net test lines against upstream/main 3c427448a4915998c885b2af445cabfc83ea0392.
 # The streaming-work suite proves canonical output and bounded work through the
 # production Gateway projection for audio, managed media, runtime context,
 # replacement snapshots, Markdown ownership, and append-boundary regressions.
-# Allocate only the 57 lines above the unchanged 400-line ordinary allowance.
-57
+# Allocate only the 122 lines above the unchanged 400-line ordinary allowance.
+122

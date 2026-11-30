@@ -106,6 +106,18 @@ describe("inline directive display stream", () => {
     expect(text).toBe(expected);
   });
 
+  test("rechecks raw audio ownership when a character invalidates a provisional table", () => {
+    const chunks = ["`\n[[audio_as_voice]]\n` |\n---|", "x"];
+    const source = chunks.join("");
+    const projection = createTextProjection([inlineDirectiveDisplayTextFilter]);
+
+    for (const chunk of chunks) {
+      projection.append(chunk);
+    }
+
+    expect(projection.text).toBe(source);
+  });
+
   test("preserves a later audio marker when the first marker is already literal", () => {
     const chunks = ["[[audio_as_voice]] Intro `[[audio_as_voice]]", "`"];
     const source = chunks.join("");

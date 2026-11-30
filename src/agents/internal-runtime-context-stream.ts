@@ -123,13 +123,19 @@ function canContinueCarrierTarget(target: string): boolean {
   return false;
 }
 
-function advanceCarrierProbe(probe: CarrierProbe, text: string): boolean {
+function advanceCarrierProbe(probe: CarrierProbe, text: string, stopAtMatch = true): boolean {
   for (const char of text) {
     if (probe.target !== null) {
       if (/\s/u.test(char)) {
         probe.targetWhitespace = true;
         if (char === "\n" && CARRIER_TARGETS.has(probe.target)) {
-          return true;
+          if (stopAtMatch) {
+            return true;
+          }
+          probe.target = null;
+          probe.targetWhitespace = false;
+          probe.line = "";
+          probe.lineWhitespace = false;
         }
         continue;
       }
@@ -145,7 +151,7 @@ function advanceCarrierProbe(probe: CarrierProbe, text: string): boolean {
     }
 
     if (char === "\r" || char === "\n") {
-      if (probe.line !== null && canStartCarrierHeader(probe.line)) {
+      if (probe.line !== null && probe.line.length > 0 && canStartCarrierHeader(probe.line)) {
         probe.lineWhitespace = true;
       } else {
         probe.line = "";
@@ -183,7 +189,9 @@ function primeCarrierProbe(text: string): CarrierProbe {
   const alignedNewline = windowStart === 0 ? -1 : text.indexOf("\n", windowStart);
   const scanStart =
     alignedNewline >= 0 && alignedNewline < text.length ? alignedNewline + 1 : windowStart;
-  advanceCarrierProbe(probe, text.slice(scanStart));
+  // Priming must pass completed carriers and retain the actual tail. Incremental
+  // scans still stop at the first match so the canonical scrub runs immediately.
+  advanceCarrierProbe(probe, text.slice(scanStart), false);
   return probe;
 }
 
@@ -316,7 +324,7 @@ function advanceLineStart(lineStart: boolean, appended: string): boolean {
 
 function canonicalOutputReachedSourceTail(source: string, visible: string): boolean {
   const visibleTail = visible.trimEnd().slice(-64);
-  return visibleTail.length > 0 && source.trimEnd().endsWith(visibleTail);
+  return visibleTail.length > 0 && source.endsWith(visibleTail);
 }
 
 /**

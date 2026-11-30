@@ -23,6 +23,12 @@ function privateBlock(before: string, after: string, indent = "", newline = "\n"
   return [before, indent + begin, secret, indent + end, after].filter(Boolean).join(newline);
 }
 
+const runtimeCarrier = [
+  "OpenClaw runtime event.",
+  "This context is runtime-generated, not user-authored. Keep internal details private.",
+  "",
+].join("\n");
+
 function expectCanonicalStream(source: string, size: number, label?: string): void {
   const stream = createAssistantVisibleStreamText();
   const result = streamChunks(source, size, stream, (chunk, offset) => {
@@ -124,6 +130,49 @@ it.each([1, 3, 5, 7])(
       expect(result.text).toBe(runtimeContext.stripInternalRuntimeContext(source.slice(0, offset)));
     });
     expect(snapshot.text).toBe("Visible reply.");
+  },
+);
+
+it("scrubs a carrier after a blank line without treating the newline as carrier padding", () => {
+  const stream = createTextProjection(userFacingTextFilters(false, true));
+  stream.replace("Before.\n\n");
+
+  const result = stream.append(`${runtimeCarrier}Visible.`);
+
+  expect([result.text, result.delta]).toEqual(["Before.\n\nVisible.", "Visible."]);
+});
+
+it.each(["Visible.\n", ""])(
+  "primes the carrier tail after a complete carrier and %j in replacement text",
+  (between) => {
+    const partialCarrier = "OpenClaw runtime event.\nThis context is runtime-generated";
+    const stream = createTextProjection(userFacingTextFilters(false, true));
+    stream.replace(`${runtimeCarrier}${between}${partialCarrier}`);
+    expect(stream.text).toBe(`${between}${partialCarrier}`);
+
+    const result = stream.append(
+      ", not user-authored. Keep internal details private.\nVisible again.",
+    );
+
+    expect(result.text).toBe(`${between}Visible again.`);
+  },
+);
+
+it.each(["append", "replacement"] as const)(
+  "retains trailing carrier whitespace after %s initialization",
+  (initialization) => {
+    const stream = createTextProjection(userFacingTextFilters(false, true));
+    const initial = `${runtimeCarrier}Hello `;
+    if (initialization === "append") {
+      stream.append(initial);
+    } else {
+      stream.replace(initial);
+    }
+    expect(stream.text).toBe("Hello");
+
+    const result = stream.append("world");
+
+    expect([result.text, result.delta]).toEqual(["Hello world", " world"]);
   },
 );
 

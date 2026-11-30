@@ -88,15 +88,22 @@ const AUDIO_DIRECTIVES = /\[\[\s*audio_as_voice\s*\]\]/giu;
 
 function hasProvisionalAudioOwnership(source: string): boolean {
   const ownership = buildCodeSpanIndex(source);
-  if (!ownership.inlineState.open) {
-    return false;
-  }
-  for (const marker of source.matchAll(AUDIO_DIRECTIVES)) {
-    if (ownership.isInside(marker.index)) {
-      return true;
+  if (ownership.inlineState.open) {
+    for (const marker of source.matchAll(AUDIO_DIRECTIVES)) {
+      if (ownership.isInside(marker.index)) {
+        return true;
+      }
     }
   }
-  return false;
+  const lineStart = Math.max(source.lastIndexOf("\n"), source.lastIndexOf("\r")) + 1;
+  const delimiterLine = source.slice(lineStart);
+  if (!/^[ \t>|:-]*$/u.test(delimiterLine) || !/[-|:]/u.test(delimiterLine)) {
+    return false;
+  }
+  const headerEnd = lineStart - 1;
+  const headerStart =
+    Math.max(source.lastIndexOf("\n", headerEnd - 1), source.lastIndexOf("\r", headerEnd - 1)) + 1;
+  return source.slice(headerStart, headerEnd).trim().length > 0;
 }
 
 function hasUnsettledDirectiveMarker(source: string): boolean {
