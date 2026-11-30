@@ -323,7 +323,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // Binding inspection: +1 (#192623); service V3 types in core and plugin-entry: +8 (#176886).
       // Decisions HTTP replaces the unshipped OpenAI executor: +3 net (#195641).
       // Gateway person principal and access-refresh classifier: +2 (#196276, #176886).
-      3888,
+      // +1: hasReplyRestartResume lets channels identify a restart-owned reply (#206839).
+      3889,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(
@@ -380,7 +381,8 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
       // +1: the same appendReplyMediaFailures receipt formatter (#186751).
       // +7 net: the callable subset of the same source-audited feature-cut exports.
       // Harness +2, transcript replay +1, binding inspection +1, Decisions +1 net, Gateway +2.
-      2243,
+      // +1: hasReplyRestartResume lets channels identify a restart-owned reply (#206839).
+      2244,
       env,
     ),
     publicDeprecatedExports: readPluginSdkSurfaceBudgetEnv(
