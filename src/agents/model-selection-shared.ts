@@ -48,8 +48,8 @@ import {
   providerAliasKey,
 } from "./model-selection-alias-scope.js";
 import { findNormalizedProviderValue, parseModelRef } from "./model-selection-normalize.js";
+import { resolveDisallowedCatalogSelection } from "./model-selection-policy-fallback.js";
 import {
-  warnDisallowedConfiguredModel,
   warnUnqualifiedConfiguredModel,
   warnUnresolvedConfiguredModel,
 } from "./model-selection-warnings.js";
@@ -1438,19 +1438,12 @@ export function createModelVisibilityPolicyWithFallbacks(
       ) {
         return current;
       }
-      const fallback = allowed.allowedCatalog.find((entry) =>
-        allowed.allows({ provider: entry.provider, model: entry.id }),
-      );
-      if (!fallback) {
-        return null;
-      }
-      warnDisallowedConfiguredModel(
-        modelKey(current.provider, current.model),
-        modelKey(fallback.provider, fallback.id),
-        visibility.configPath,
-        visibility.repairConfigPath,
-      );
-      return { provider: fallback.provider, model: fallback.id };
+      return resolveDisallowedCatalogSelection({
+        current,
+        allowed,
+        hasFallbacks: params.fallbackModels.length > 0,
+        visibility,
+      });
     },
     visibleCatalog: ({ catalog, defaultVisibleCatalog, view }) => {
       if (view === "all") {

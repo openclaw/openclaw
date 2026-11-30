@@ -344,6 +344,7 @@ src/agents/model-runtime-policy.ts
 src/agents/model-selection-alias-scope.ts
 src/agents/model-selection-config.ts
 src/agents/model-selection-normalize.ts
+src/agents/model-selection-policy-fallback.ts
 src/agents/model-selection-shared.ts
 src/agents/model-selection-resolve.ts
 src/agents/model-selection-warnings.ts
@@ -374,6 +375,7 @@ src/agents/core-tool-facts.ts
 src/agents/tool-catalog.ts
 src/agents/tool-description-presets.ts
 src/agents/tool-display-call.ts
+src/agents/tool-input-error.ts
 src/agents/tool-policy-match.ts
 src/agents/tool-policy-shared.ts
 src/agents/tool-policy.ts
