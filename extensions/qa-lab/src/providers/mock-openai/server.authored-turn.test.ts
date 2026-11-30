@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { respondOpenAi, userInputs } from "./server.fixtures.test-support.js";
 import {
   createMockServerTestHarness,
+  readDebugRequest,
   outputItems,
   outputText,
   outputToolArgsFromItem,
@@ -64,4 +65,30 @@ it("does not reissue a completed call after a producer-shaped stalled recovery",
     expect.objectContaining({ type: "function_call" }),
   );
   expect(outputText(payload)).toContain("synthetic-result.txt");
+});
+
+it("keeps the failed request's marker and records its tool continuation only once", async () => {
+  const server = await startMockServer();
+  const failedTurn = userInputs(
+    "Reply with exact marker: `OLD-MARKER`.",
+    "Failed tool terminal recovery QA check: read the missing file, then respond with exact marker: CURRENT-MARKER.",
+    {
+      type: "function_call",
+      name: "read",
+      call_id: "missing-read",
+      arguments: '{"path":"missing.txt"}',
+    },
+    { type: "function_call_output", call_id: "missing-read", output: "ENOENT: missing.txt" },
+  );
+  const answer = await respondOpenAi(server, failedTurn);
+  const check = await respondOpenAi(
+    server,
+    userInputs(
+      ...failedTurn,
+      ...outputItems(answer),
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+    ),
+  );
+  expect(outputText(check)).toBe("The requested file could not be read: ENOENT. CURRENT-MARKER");
+  expect(await readDebugRequest(server)).not.toHaveProperty("toolOutputCallId");
 });

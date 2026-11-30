@@ -5,9 +5,12 @@ import {
   type ResponsesInputItem,
   type StreamEvent,
   parseJsonObjectBody,
+  QA_PLAN_COMPLETION_CHECK,
 } from "./mock-openai-contracts.js";
 import {
   findNamedToolDefinition,
+  extractExactMarkerDirective,
+  extractExactReplyDirective,
   hasToolErrorOutput,
   hasDeclaredTool,
   hasToolDefinition,
@@ -15,6 +18,10 @@ import {
 import { buildAssistantEvents, extractPlannedTool } from "./mock-openai-events.js";
 import {
   extractAllRequestTexts,
+  extractLastMatchingUserTurn,
+  extractLastUserText,
+  hasToolOutput,
+  splitMockConversationContext,
   extractToolOutput,
   extractToolOutputValue,
   extractLatestToolOutput,
@@ -306,6 +313,36 @@ export function unwrapScenarioCatalogOutput(
     : output;
 }
 
+export function buildCompletedToolScenarioEvents(
+  input: ResponsesInputItem[],
+  currentPrompt: string,
+  tools: Record<string, unknown>,
+) {
+  const checking = currentPrompt.trim().replace(/^\[System\]\s*/u, "") === QA_PLAN_COMPLETION_CHECK;
+  // Inspect the finished task without attributing its tool output to the check itself.
+  const taskInput = checking ? input.slice(0, extractLastMatchingUserTurn(input)?.index) : input;
+  const task = checking
+    ? splitMockConversationContext(extractLastUserText(taskInput)).current
+    : currentPrompt;
+  if (!/failed tool terminal recovery qa check/i.test(task)) {
+    return checking ? buildAssistantEvents("NO_REPLY") : undefined;
+  }
+  if (!checking && !hasToolOutput(taskInput)) {
+    return buildScenarioToolCallEvents(tools, "read", {
+      path: "qa-failed-terminal-missing-file.txt",
+    });
+  }
+  const receipt = extractToolOutput(taskInput);
+  if (!hasToolErrorOutput(parseToolOutputJson(receipt), receipt)) {
+    return buildAssistantEvents("BUG-TOOL-DID-NOT-FAIL");
+  }
+  const marker =
+    extractExactMarkerDirective(task) ??
+    extractExactReplyDirective(task) ??
+    "QA-FAILED-TOOL-FINALIZED-OK";
+  return buildAssistantEvents(`The requested file could not be read: ENOENT. ${marker}`);
+}
+
 export function readScenarioToolCompletion(
   toolDeclarationBody: Record<string, unknown>,
   input: ResponsesInputItem[],
@@ -348,7 +385,6 @@ export function readScenarioToolCompletion(
     !hasToolErrorOutput(toolJson, "") &&
     typeof toolJson?.changed === "boolean";
   return {
-    rawToolOutput,
     hasCodeModeControlOutput,
     codeModeControlJson,
     toolOutput,
