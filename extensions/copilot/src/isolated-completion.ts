@@ -218,6 +218,10 @@ export async function runCopilotIsolatedCompletion(
       },
     });
     session = createdSession;
+    await awaitWithinCompletionBoundary({
+      boundary,
+      start: () => createdSession.rpc.remote.disable(),
+    });
     unsubscribeUsage = createdSession.on("assistant.usage", (event) => {
       if (event.agentId === undefined) {
         usage = normalizeCopilotUsage(event.data);

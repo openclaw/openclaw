@@ -1987,6 +1987,7 @@ describe("runCopilotAttempt", () => {
       const sdk = makeFakeSdk({
         onResumeSession: (session, _sessionId, config) => {
           session.sendAndWait.mockImplementationOnce(async (options) => {
+            expect(session.rpc.remote.disable).toHaveBeenCalledBefore(session.sendAndWait);
             const systemMessage = (config.systemMessage as { content?: unknown } | undefined)
               ?.content;
             if (typeof systemMessage === "string") {
@@ -2081,7 +2082,6 @@ describe("runCopilotAttempt", () => {
         mcpServers: {},
         memory: { enabled: false },
         pluginDirectories: [],
-        remoteSession: "off",
         requestCanvasRenderer: false,
         requestExtensions: false,
         skillDirectories: [],

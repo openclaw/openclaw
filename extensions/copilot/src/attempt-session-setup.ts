@@ -13,6 +13,7 @@ import {
   normalizeUniqueStringEntries,
   readNonEmptyStringPreservingWhitespace as readNonEmptyString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import { readResolvedAttemptPath, type resolvePoolAcquire } from "./attempt-config.js";
 import { isRawCopilotModelRun } from "./attempt-mode.js";
 import {
@@ -21,8 +22,10 @@ import {
   COPILOT_SETTLED_FINALIZATION_SYSTEM_MESSAGE,
 } from "./attempt-types.js";
 import type { AttemptParamsLike, CopilotAgentEndHookParams, ModelRef } from "./attempt-types.js";
+import type { SessionLike } from "./event-bridge.js";
 import { createHooksBridge } from "./hooks-bridge.js";
 import { createPermissionBridge, rejectAllPolicy } from "./permission-bridge.js";
+import { createPromptError } from "./prompt-error.js";
 import type { ResolvedCopilotProvider } from "./provider-bridge.js";
 import { createCopilotIsolatedSessionRestrictions } from "./session-restrictions.js";
 import { shouldForceCopilotMessageTool, type createCopilotToolBridge } from "./tool-bridge.js";
@@ -31,6 +34,35 @@ import { loadCopilotWorkspaceInstructions } from "./workspace-bootstrap.js";
 
 const COPILOT_HARNESS_IDENTITY =
   "You are a personal agent running inside OpenClaw. Your available OpenClaw capabilities are policy-filtered for this turn; use only the exact tools exposed to you.";
+
+export async function prepareCopilotAttemptSession(
+  session: SessionLike,
+  fallbackId: string | undefined,
+  finalization?: { timeoutMs: number; signal?: AbortSignal },
+): Promise<string> {
+  if (finalization) {
+    const remote = session.rpc?.remote;
+    if (!remote) {
+      throw new Error("[copilot] SDK cannot disable remote export for finalization");
+    }
+    await raceWithTimeout(
+      () => remote.disable(),
+      finalization.timeoutMs,
+      () => {
+        throw new Error("[copilot] timed out disabling remote export for finalization");
+      },
+      { signal: finalization.signal },
+    );
+  }
+  const id = readNonEmptyString(session.sessionId) ?? readNonEmptyString(session.id) ?? fallbackId;
+  if (!id) {
+    throw createPromptError(
+      "transcript_persistence_failed",
+      "[copilot-attempt] saved transcript persistence requires the Copilot SDK session id",
+    );
+  }
+  return id;
+}
 
 export async function createCopilotSessionSetup(params: {
   attempt: AttemptParamsLike;
