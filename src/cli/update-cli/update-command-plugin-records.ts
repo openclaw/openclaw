@@ -24,7 +24,8 @@ export function collectPluginReloadTargets(
   const targets: PluginInstallBatchTarget[] = [];
   for (const [pluginId, record] of Object.entries(current)) {
     if (artifactKey(previous[pluginId]) !== artifactKey(record)) {
-      targets.push({ pluginId, installHash: hashStableJson(record) });
+      // Reload checks the JSON-published record, which omits optional undefined fields.
+      targets.push({ pluginId, installHash: hashStableJson(JSON.parse(JSON.stringify(record))) });
     }
   }
   return targets;
