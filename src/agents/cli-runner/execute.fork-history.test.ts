@@ -1,0 +1,130 @@
+import path from "node:path";
+import { assert, expect, it, vi } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { forkCliSessionBindings } from "../../config/sessions/cli-session-binding.js";
+import {
+  forkSessionFromParentTranscript,
+  upsertSessionEntryCore,
+} from "../../config/sessions/session-accessor.js";
+import { appendInjectedAssistantMessageToTranscript } from "../../gateway/server-methods/chat-transcript-inject.js";
+import type { CliBackendExecuteContext } from "../../plugins/cli-backend.types.js";
+import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
+import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { requireArgAfter } from "../cli-runner.test-helpers.js";
+import { SessionManager } from "../sessions/session-manager.js";
+import { persistCliAssistantTranscript } from "./cli-run-transcript.js";
+import {
+  closePluginTestAdmissions,
+  createExecution,
+  SUCCESS_RESULT,
+} from "./execute-plugin.test-support.js";
+import { executePreparedCliRun } from "./execute.js";
+import { loadCliSessionPromptContext } from "./session-history.js";
+
+it("sends the stopped turn after the pinned checkpoint to a full Claude fork", async ({
+  onTestFinished,
+}) => {
+  const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-fork-history-").make();
+  const { context } = await createExecution({
+    config: {},
+    resumeArgs: ["--resume", "{sessionId}"],
+  });
+  onTestFinished(closePluginTestAdmissions);
+  const native = { sessionId: "native-parent", resumeCheckpointId: "completed-checkpoint" };
+  const parent = {
+    agentId: "main",
+    sessionKey: "agent:main:parent",
+    sessionId: "parent",
+    storePath: path.join(dir, "openclaw-agent.sqlite"),
+  };
+  const parentEntry = {
+    sessionId: parent.sessionId,
+    updatedAt: 1,
+    cliSessionBindings: { "claude-cli": native },
+  };
+  await upsertSessionEntryCore(parent, parentEntry);
+  const appendUser = (text: string, idempotencyKey?: string) => {
+    const message = { ...makeUserMessage(text, Date.now()), idempotencyKey };
+    return SessionManager.appendMessageToTranscriptAsync(parent, message);
+  };
+  await appendUser("already at checkpoint");
+  const seed = await persistCliAssistantTranscript({
+    runParams: { ...context.params, ...parent, persistAssistantTranscript: true },
+    text: "saved anchor",
+    modelId: "sonnet",
+    stopReason: "stop",
+    nativeIdentity: { cliSessionId: native.sessionId, externalId: native.resumeCheckpointId },
+  });
+  assert(seed.owned);
+  await appendUser("Remember STOPPED-123", "stopped:user");
+  const partial = await appendInjectedAssistantMessageToTranscript({
+    ...parent,
+    message: "BEGIN-FABLE",
+    abortMeta: { aborted: true, origin: "rpc", runId: "stopped" },
+  });
+  assert(partial.ok);
+  await appendUser("unrelated queued input");
+  const sessionKey = "agent:main:fork";
+  const fork = await forkSessionFromParentTranscript({
+    ...parent,
+    parentEntry,
+    parentSessionKey: parent.sessionKey,
+    sessionKey,
+  });
+  assert(fork.status === "created");
+  const target = { ...parent, sessionKey, sessionId: fork.transcript.sessionId };
+  await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+  await appendUser("parent only after fork");
+  const binding = forkCliSessionBindings(parentEntry, () => true)?.["claude-cli"];
+  assert(binding?.forkNextResume);
+  context.params = {
+    ...context.params,
+    ...target,
+    sessionTarget: target,
+    cliSessionBinding: binding,
+    cliSessionResumeAt: binding.resumeCheckpointId,
+    forkCliSessionOnResume: binding.forkNextResume,
+    prompt: "What was stopped?",
+  };
+  context.reusableCliSession = { mode: "reuse", sessionId: binding.sessionId };
+  const load = (
+    rawTranscriptReseedReason: "session-expired" | "auth-unknown",
+    resumeCheckpointId = binding.resumeCheckpointId,
+  ) =>
+    loadCliSessionPromptContext({
+      ...context.params,
+      nativeSessionId: binding.sessionId,
+      cliSessionBinding: { ...binding, resumeCheckpointId },
+      rawTranscriptReseedReason,
+    });
+  expect((await load("auth-unknown")).resumeContext).toBeUndefined();
+  expect((await load("session-expired", "missing-checkpoint")).resumeContext).toBeUndefined();
+  context.resumeContext = (await load("session-expired")).resumeContext;
+  context.backendResolved.bundleMcp = false;
+  context.preparedBackend.backend = {
+    ...context.preparedBackend.backend,
+    forkArg: "--fork-session",
+    resumeAtArg: "--resume-session-at",
+    jsonlDialect: "claude-stream-json",
+  };
+  context.params.claimCliSessionFork = async () => true;
+  context.params.persistCliSessionForkSuccessor = vi.fn();
+  const execute = vi.fn(async function* (_request: CliBackendExecuteContext) {
+    yield SUCCESS_RESULT;
+  });
+  context.executionTarget = { kind: "plugin", execute };
+  await executePreparedCliRun(context, binding.sessionId);
+  const request = execute.mock.calls[0]?.[0];
+  assert(request);
+  const args = [...request.args];
+  expect(requireArgAfter(args, "--resume")).toBe(native.sessionId);
+  expect(request.args).toContain("--fork-session");
+  expect(requireArgAfter(args, "--resume-session-at")).toBe(native.resumeCheckpointId);
+  expect(request.prompt).toBe("What was stopped?");
+  expect(request.promptContext?.prependContext ?? "").toContain("Remember STOPPED-123");
+  expect(request.promptContext?.prependContext).toContain("BEGIN-FABLE");
+  expect(request.promptContext?.prependContext).toContain(STOPPED_PARTIAL_MODEL_TAG);
+  expect(request.promptContext?.prependContext).not.toMatch(
+    /already at checkpoint|saved anchor|parent only after fork|unrelated queued input/,
+  );
+});

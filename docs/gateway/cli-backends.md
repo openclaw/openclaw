@@ -579,7 +579,11 @@ bindings without a checkpoint start from their last ordinary backend reply. A mi
 anchor after reset or bounded history truncation withholds the handoff.
 
 This handoff applies only to an actual resume of the same native session, including
-opaque native logins. It never accompanies a fresh recovery attempt or a fork.
+opaque native logins. It never accompanies a fresh recovery attempt. A Claude CLI
+conversation fork stays pinned to the parent's recorded checkpoint. If that checkpoint
+is present in the copied chat history and the history account boundary permits replay,
+the fork also receives stopped replies after it and their matching chat prompts.
+It does not receive the parent's later messages or the ordinary same-session handoff.
 The resumed session already holds this conversation; supplying its newly committed
 rows does not grant permission to seed another native session with older history.
 Fresh-session seeding, saved notes, and interrupted-input recovery retain the
