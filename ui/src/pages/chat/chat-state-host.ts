@@ -2,6 +2,7 @@ import type { ChatAccountSelection } from "../../../../packages/gateway-protocol
 import type { SessionObserverDigest } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
 import type {
   AgentsListResult,
+  CyberAccessProgram,
   ModelAuthStatusResult,
   ModelCatalogResult,
   SessionsListResult,
@@ -52,6 +53,11 @@ export type ChatPageHost = ChatHost &
     chatMetadataIsPresented?: () => boolean;
     chatSessionCommandCatalog?: { scope: string; commands: readonly SlashCommandDef[] };
     accessPreferences?: DraftPreferenceState;
+    rememberAccessProgram?: (
+      agentId: string,
+      program: CyberAccessProgram,
+      isCurrent: () => boolean,
+    ) => Promise<void>;
     assistantName: string;
     assistantAvatar: string | null;
     assistantAvatarStatus: "none" | "local" | "remote" | "data" | null;

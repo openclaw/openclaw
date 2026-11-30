@@ -245,6 +245,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/model-catalog-reader.ts":
     case "ui/src/components/lobster-pet-contract.ts":
     case "ui/src/lib/mac-form-factor.ts":
+    case "ui/src/pages/new-session/draft-preference-state.ts":
+    case "ui/src/pages/new-session/preferences.ts":
     case "ui/src/pages/new-session/model-location.ts":
     case "ui/src/components/agent-select.tsx":
     case "ui/src/components/agent-select-registration.ts":
@@ -638,9 +640,6 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("ui/src/lib/reactive/callback-owner.ts");
                 // Portal polling must not load optional session controls or a separate chunk.
                 modules.add("ui/src/lib/reactive/visible-poll.ts");
-                // Chat and creation share the same identity-scoped preference owner.
-                modules.add("ui/src/pages/new-session/draft-preference-state.ts");
-                modules.add("ui/src/pages/new-session/preferences.ts");
                 // Opened person cards share labels with New Session, not its composer chunk.
                 modules.add("ui/src/lib/platform-label.ts");
                 // Keep existing cross-route config writers in their shared boot chunk.

@@ -235,7 +235,8 @@ function AppSidebarContent(
     snapshotModel();
     Object.values(props);
     contextual()?.read();
-    return owner.narrationEnabled();
+    const input = owner.narrationSyncInput();
+    return input.enabled && input.connected && input.rows.some((row) => row.hasActiveRun);
   });
   const narration = createMemo(() => {
     if (!narrationEnabled()) {
