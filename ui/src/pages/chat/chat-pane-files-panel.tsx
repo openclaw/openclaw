@@ -1,19 +1,20 @@
-import { createMemo } from "solid-js";
+import { createMemo, onSettled } from "solid-js";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { ContentPresentation } from "../../lib/solid/presentation.ts";
+import { PaneAttachmentCatalog } from "./chat-pane-attachment-catalog.ts";
 import type { SidebarPanelData } from "./chat-pane-embedded-types.ts";
 import { usePanePresentation } from "./chat-pane-presentation.ts";
 import { ChatDetailSlot } from "./components/chat-detail-slot-view.tsx";
 import { ChatFilesPanel } from "./components/chat-files-panel.tsx";
-import { browseSessionWorkspacePreviewPath } from "./components/chat-session-workspace-reader.ts";
+import { createSessionWorkspaceProps } from "./components/chat-session-workspace-panel.ts";
 import {
+  browseSessionWorkspacePreviewPath,
   pinSessionWorkspacePreview,
   requestCloseSessionWorkspacePreview,
   setSessionWorkspacePreviewDraft,
-  selectSessionWorkspacePreview,
-} from "./components/chat-session-workspace-state.ts";
-import { createSessionWorkspaceProps } from "./components/chat-session-workspace.ts";
+} from "./components/chat-session-workspace-reader.ts";
+import { selectSessionWorkspacePreview } from "./components/chat-session-workspace-state.ts";
 import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
 import type { SidebarPanelHostRegistration } from "./components/chat-sidebar-panel-host.ts";
 import { sidebarMainPanel } from "./sidebar-layout.ts";
@@ -21,9 +22,19 @@ import { sidebarMainPanel } from "./sidebar-layout.ts";
 export function WorkspacePanel(
   props: SidebarPanelData & { registerPanelHost?: SidebarPanelHostRegistration },
 ) {
-  const workspace = createMemo(
-    () => props.workspace && createSessionWorkspaceProps(props.state, props.workspace),
-  );
+  const catalog = new PaneAttachmentCatalog();
+  onSettled(() => () => catalog.dispose());
+  const workspace = createMemo(() => {
+    if (!props.workspace) {
+      return undefined;
+    }
+    const workspace = createSessionWorkspaceProps(props.state, props.workspace);
+    const source = props.workspaceAttachmentSource?.();
+    if (source) {
+      workspace.transcriptAttachments = catalog.read(source);
+    }
+    return workspace;
+  });
   const presented = usePanePresentation(() => props.panePresentation ?? true);
   const workspaceVisible = usePanePresentation(
     () => props.workspacePresented ?? props.panePresentation ?? true,

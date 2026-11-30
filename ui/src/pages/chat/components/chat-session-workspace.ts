@@ -41,7 +41,6 @@ registerChatSessionEnglish();
 
 registerFilePreviewEnglish();
 
-export { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 export { retireSessionWorkspaceCheckout } from "./chat-session-workspace-state.ts";
 export type { SessionWorkspaceHost } from "./chat-session-workspace-types.ts";
 

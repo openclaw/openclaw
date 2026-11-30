@@ -11,6 +11,7 @@ import type { HostDesktopRuntimeConfig } from "../../components/desktop/host-des
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import type { PresentationValue } from "../../lib/presentation.ts";
 import type { ControlUiRegistration } from "../../plugins/control-ui-capability.ts";
+import type { PaneAttachmentCatalog } from "./chat-pane-attachment-catalog.ts";
 import type { ChatBoardPanelSource, ChatDiscussionPanelSource } from "./chat-pane-panel-source.ts";
 import type { PaneSessionChangeOptions } from "./chat-pane-shared.ts";
 import type {
@@ -97,6 +98,7 @@ export type SidebarPanelDefinitionParams = {
   ) => void;
   dashboard: ChatBoardPanelSource | null;
   workspace: ReturnType<typeof prepareSessionWorkspace> | undefined;
+  workspaceAttachmentSource?: () => Parameters<PaneAttachmentCatalog["read"]>[0];
   workspacePresented?: PresentationValue;
   detail: Omit<ChatDetailSlotProps, "content">;
   digest: SessionObserverDigest | null;

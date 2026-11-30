@@ -3,6 +3,7 @@ import { loadSettings } from "../../app/settings.ts";
 import { canonicalUiSessionKeyForPersistence } from "../../lib/sessions/session-key.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
+import type { ChatProps } from "./chat-view.tsx";
 import type { WorkspaceFileSearchTarget } from "./components/chat-message-media-actions.ts";
 import { clearSessionWorkspacePreviews } from "./components/chat-session-workspace-state.ts";
 import { prepareSessionWorkspace } from "./components/chat-session-workspace.ts";
@@ -37,6 +38,25 @@ export function openPreferredSidebarPanel(
         next,
         override ?? selectedChatSessionRow(state)?.boardPresentation ?? "split",
       );
+}
+
+export function filesJump(
+  chat: ChatProps,
+  mobile: { close: () => void } | null | undefined,
+  visible: boolean,
+  open: (slot: "conversation") => void,
+) {
+  const access = chat.replyMessageAccess;
+  return access
+    ? (id: string) => {
+        if (mobile) {
+          mobile.close();
+        } else if (!visible) {
+          open("conversation");
+        }
+        access.open(id);
+      }
+    : undefined;
 }
 
 export function releaseAttachmentWorkspaceOwner(state: ChatPageHost, slot: SidebarSlotId): void {

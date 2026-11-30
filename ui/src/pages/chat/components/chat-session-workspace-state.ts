@@ -561,9 +561,3 @@ export function clearSessionWorkspacePreviews(state: SessionWorkspaceHost) {
     sessionWorkspaceForHost(state).publish();
   }
 }
-
-export {
-  pinSessionWorkspacePreview,
-  requestCloseSessionWorkspacePreview,
-  setSessionWorkspacePreviewDraft,
-} from "./chat-session-workspace-reader.ts";
