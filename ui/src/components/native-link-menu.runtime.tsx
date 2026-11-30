@@ -7,7 +7,7 @@ import { nativeListener } from "../lib/solid-native-listener.ts";
 import { showToast } from "../lib/toast.ts";
 import { activateMenuShortcut } from "./menu-shortcut-activation.ts";
 import { Icon } from "./solid/icon.tsx";
-import { Kbd } from "./solid/kbd.tsx";
+import { MenuShortcut } from "./solid/kbd.tsx";
 import { pointMenuTriggerAttributes } from "./solid/menu-trigger.tsx";
 import { Menu, type MenuEntry, type MenuHandle } from "./solid/menu.tsx";
 import { resolveTransientContainer } from "./transient-container.ts";
@@ -57,11 +57,7 @@ export const NativeLinkMenu = defineSolidBridge<Props>(
             </span>
           ),
           content: <span class="session-menu__text">{t(`nativeLinkMenu.${label}`)}</span>,
-          details: (
-            <span class="session-menu__shortcut" aria-hidden="true">
-              <Kbd keys={key.toUpperCase()} inline />
-            </span>
-          ),
+          details: <MenuShortcut shortcut={key} />,
         };
         return action === "copy"
           ? [
