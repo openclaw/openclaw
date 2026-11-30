@@ -5,7 +5,7 @@ import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 // same config draft, so both stay in sync without narrowing the schema.
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type { JSX } from "@solidjs/web";
-import { createMemo, Errored, Loading, Show } from "solid-js";
+import { createMemo, createSignal, Errored, Loading, Show } from "solid-js";
 import type {
   NativeDeviceSettingsSnapshot,
   NativeDeviceSettingsCapability,
@@ -362,13 +362,37 @@ function ModelFamilyRow(props: TalkViewProps) {
 }
 
 function TalkCatalogRows(props: TalkViewProps) {
+  const [settingUp, setSettingUp] = createSignal(false);
+  const noProvider = () =>
+    props.catalog.kind === "ready" && !props.catalog.activeProvider && !props.selection.provider;
   return (
     <>
       <StatusRow {...props} />
-      <ProviderRow {...props} />
-      <ModelRow {...props} />
-      <VoiceRow {...props} />
-      <ModelFamilyRow {...props} />
+      <Show
+        when={!noProvider() || settingUp()}
+        fallback={
+          <SettingsRow
+            info
+            title={t("talkPage.provider.title")}
+            control={
+              <button
+                type="button"
+                class="btn btn--sm talk-provider-setup"
+                onClick={() => setSettingUp(true)}
+              >
+                {t("talkPage.transcription.setUp")}
+              </button>
+            }
+          />
+        }
+      >
+        <ProviderRow {...props} />
+      </Show>
+      <Show when={!noProvider()}>
+        <ModelRow {...props} />
+        <VoiceRow {...props} />
+        <ModelFamilyRow {...props} />
+      </Show>
     </>
   );
 }

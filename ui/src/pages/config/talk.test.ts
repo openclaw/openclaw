@@ -112,6 +112,40 @@ async function readyTalk(options: TalkMutationHarnessOptions = {}) {
   return harness;
 }
 
+it("shows setup before a realtime provider is configured", async () => {
+  const { page, runtimeConfig } = createTalkMutationHarness({
+    provider: null,
+    model: null,
+    speakerVoice: null,
+    catalogRequest: (_index, catalog) => ({
+      ...catalog,
+      realtime: {
+        ...catalog.realtime,
+        ready: false,
+        activeProvider: null,
+        providers: [catalog.realtime.providers[1]!],
+      },
+    }),
+  });
+  await waitForSolid(() =>
+    expect(page.textContent).toContain("No realtime voice provider is configured yet."),
+  );
+  expect(page.querySelector(".talk-provider-options")).toBeNull();
+  expect(page.textContent).not.toContain("Provider default");
+  expect(page.textContent).not.toContain("GPT-Live locks the voice");
+
+  page.querySelector<HTMLButtonElement>(".talk-provider-setup")!.click();
+  flush();
+  expect(page.textContent).toContain("xAI");
+  expect(page.textContent).not.toContain("Provider default");
+  page.changeProvider("xai");
+  expect(runtimeConfig.patchForm).toHaveBeenCalledWith(realtimePath("provider"), "xai");
+  setTalkRealtimeConfig(page, { provider: "xai" });
+  flush();
+  expect(modelPicker(page)).not.toBeNull();
+  expect(readVoiceOptions(page)).toContain("xai-active");
+});
+
 it("locks every curated picker while config is saving", async () => {
   const { page } = await readyTalk({ configSaving: true, speakerVoice: "marin" });
   expect(page.querySelector(".settings-segmented__input")?.hasAttribute("disabled")).toBe(true);
