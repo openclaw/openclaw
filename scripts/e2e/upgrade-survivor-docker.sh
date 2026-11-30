@@ -427,10 +427,15 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     CANDIDATE_SPEC="$(git -C "$ROOT_DIR" rev-parse HEAD)"
     source_git="$(git -C "$ROOT_DIR" rev-parse --path-format=absolute --git-common-dir)"
     # A tag (v2026.11.5), a commit (7db69bedeab6, the default), or main (origin/main).
-    git_baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-7db69bedeab6}"
+    git_baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-7db69bedeab658dd83749dd3c45fe0239701632a}"
     git_baseline_ref="$git_baseline_label"
     [ "$git_baseline_ref" != main ] || git_baseline_ref=origin/main
-    baseline_sha="$(git -C "$ROOT_DIR" rev-parse "$git_baseline_ref^{commit}")"
+    if ! baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify --quiet "$git_baseline_ref^{commit}")"; then
+      # CI checks out only the candidate. Fetch the exact baseline, not a depth
+      # that happens to include it; a missing commit must use its full object ID.
+      git -C "$ROOT_DIR" fetch --no-tags --depth=1 --recurse-submodules=no origin "$git_baseline_label"
+      baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify 'FETCH_HEAD^{commit}')"
+    fi
     # The container shares this repository's objects read-only. A partial clone lacks
     # blobs it never checked out, which the container cannot fetch; fetch them here.
     for git_tree in "$baseline_sha" "$CANDIDATE_SPEC"; do
