@@ -98,7 +98,7 @@ describe("CommandPalette search", () => {
   it("lazily searches compact automation names once per connection", async () => {
     const request = catalogRequest({
       "models.list": { models: [] },
-      "cron.list": automationPage("nightly-invoices", "Nightly invoices"),
+      "cron.list": automationPage("nightly/invoices & receipts", "Nightly invoices"),
     });
     const empty = { ...createSessionResult("agent:main:none", "None"), sessions: [] };
     const { palette, emit, setConnected } = await mountSearch(
@@ -109,8 +109,10 @@ describe("CommandPalette search", () => {
     await searchPalette(palette, "nightly");
     await vi.waitFor(() => expect(palette.textContent).toContain("Nightly invoices"));
     const item = findPaletteOption(palette, "Nightly invoices");
+    const search = "?job=nightly%2Finvoices%20%26%20receipts";
+    expect(item?.getAttribute("href")).toBe(`/automations${search}`);
     item?.click();
-    expect(palette.onNavigate).toHaveBeenCalledWith("cron");
+    expect(palette.onNavigate).toHaveBeenCalledWith("cron", { search });
 
     await vi.advanceTimersByTimeAsync(60_000);
     await searchPalette(palette, "invoices");
