@@ -7,6 +7,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readPackageReleaseSlotSync } from "../../../../src/infra/package-release-slot-path.ts";
 import {
   evaluateInstalledPackageBudget,
   measureInstalledPackageTree,
@@ -630,11 +631,12 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     assert.equal(result.after?.version, build.version);
     assert.deepEqual(readJson(path.join(packageRoot, "dist/build-info.json")), build);
     // This driver degrades past the walk cap that 2026.9.x updaters enforce, so check the tree
-    // it installed against the release budget those updaters still need. The budget refuses a
-    // link, so the linked mode measures the link's target.
-    const installedTree = await measureInstalledPackageTree(
-      linkedRoot ? fs.realpathSync(packageRoot) : packageRoot,
-    );
+    // it installed against the release budget those updaters still need. Resolve a product-owned
+    // release slot even when this cell began with a directory; reject unrecognized links as before.
+    const servingPackageRoot =
+      readPackageReleaseSlotSync(packageRoot)?.releaseRoot ??
+      (linkedRoot ? fs.realpathSync(packageRoot) : packageRoot);
+    const installedTree = await measureInstalledPackageTree(servingPackageRoot);
     writeJson("installed-tree", {
       entries: installedTree.entries,
       bytes: installedTree.bytes,
@@ -762,6 +764,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         );
       const firstBefore = firstBytes();
       const firstReleaseRoot = fs.realpathSync(packageRoot);
+      const configBeforeFollowUp = readJson(env.OPENCLAW_CONFIG_PATH);
       const temporaryLinks = () =>
         fs
           .readdirSync(path.dirname(packageRoot))
@@ -979,13 +982,54 @@ process.exitCode = await runCancelableCommand(async (signal) => {
           const stepExit = (name) => steps.find((entry) => entry.name === name)?.exitCode;
           assert.equal(stepExit("package-swap"), 0, "The release switch did not run");
           assert.equal(stepExit("openclaw doctor"), 1, "The post-switch Doctor did not fail");
+          assert.match(
+            steps.find((entry) => entry.name === "openclaw doctor")?.stderrTail ?? "",
+            /fixture: post-activation Doctor fails/u,
+            "The injected candidate failure was not reached",
+          );
           assert.equal(stepExit("package-rollback"), 0, "The link was not pointed back");
           assert(releaseOf(fixture.targetVersion), "The rolled-back candidate is not retained");
           assert.notEqual(switched.exitCode, 0, "The faulted update reported success");
           assert.equal(selectedRelease(), firstRelease, "Rollback did not restore the link");
+          const receipt = status.lastRun;
+          assert(receipt, "Rollback omitted its durable receipt");
+          assert.equal(receipt.runId, output("follow-up-update").run?.runId);
+          assert.notEqual(receipt.runId, recorded.runId, "Status still reports the initial update");
+          assert.equal(receipt.phase, "finished", "Rollback receipt is not terminal");
+          assert(
+            ["failed", "rolled-back"].includes(receipt.status),
+            "Rollback receipt reports success",
+          );
+          assert.equal(
+            receipt.reason,
+            "doctor-failed",
+            "Rollback lost the injected failure reason",
+          );
+          assert.equal(status.activeRun ?? null, null, "Rollback left an active update");
+          assert(
+            !["pending", "trial", "restoring"].includes(status.releaseStatus?.trial?.phase),
+            "Rollback left an unsettled release trial",
+          );
+          assert.deepEqual(
+            readJson(env.OPENCLAW_CONFIG_PATH),
+            configBeforeFollowUp,
+            "Rollback left configuration half-migrated",
+          );
+          writeJson("rollback-receipt", receipt);
           await ready("follow-up-ready", port);
           await probe("follow-up-running-version", build.version);
-          followUps.push({ mode: followUp, selected: firstRelease, exitCode: switched.exitCode });
+          followUps.push({
+            mode: followUp,
+            selected: firstRelease,
+            exitCode: switched.exitCode,
+            runId: receipt.runId,
+            phase: receipt.phase,
+            status: receipt.status,
+            reason: receipt.reason,
+            readyz: 200,
+            runningVersion: build.version,
+            configRestored: true,
+          });
         } else {
           assert.equal(switched.exitCode, 0, "The candidate's own update failed");
           assert.equal(output("follow-up-update").status, "ok");
@@ -1018,6 +1062,11 @@ process.exitCode = await runCancelableCommand(async (signal) => {
             ...session.params,
             limit: 20,
           });
+          assert.equal(
+            history.sessionId,
+            session.sessionId,
+            "Rollback changed the durable session",
+          );
           assert(JSON.stringify(history.messages).includes(session.marker), "Durable content lost");
         }
       }
