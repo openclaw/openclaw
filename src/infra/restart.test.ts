@@ -12,7 +12,7 @@ const spawnSyncMock = vi.hoisted(() => vi.fn());
 const spawnMock = vi.hoisted(() => vi.fn());
 
 const launchdArgs = ["/usr/bin/node", "/state/git-install/openclaw-launcher.mjs", "gateway"];
-function launchdPrint(args = launchdArgs, port?: string) {
+function launchdPrint(args = launchdArgs, ...environment: string[]) {
   const uid = typeof process.getuid === "function" ? process.getuid() : 501;
   return {
     status: 0,
@@ -25,7 +25,7 @@ function launchdPrint(args = launchdArgs, port?: string) {
       "\tenvironment = {",
       "\t\tXPC_SERVICE_NAME => ai.openclaw.gateway",
       "\t\tOSLogRateLimit => 64",
-      ...(port ? [`\t\tOPENCLAW_GATEWAY_PORT => ${port}`] : []),
+      ...environment,
       "\t}",
       "}",
     ].join("\n"),
@@ -114,7 +114,7 @@ it.each([0, 37])("handles launchctl bootstrap status %s", (bootstrapStatus) => {
   );
 });
 
-it.each(["matching", "staged arguments", "staged inline environment"] as const)(
+it.each(["matching", "staged arguments", "staged inline environment", "duplicate key"] as const)(
   "uses the %s launchd definition for a Gateway's own restart",
   (definition) => {
     mockProcessPlatform("darwin");
@@ -128,6 +128,7 @@ it.each(["matching", "staged arguments", "staged inline environment"] as const)(
               stdout: JSON.stringify({
                 ProgramArguments: launchdArgs,
                 EnvironmentVariables: {
+                  NOTES: "first\n\n second\n",
                   OPENCLAW_GATEWAY_PORT:
                     definition === "staged inline environment" ? "18882" : "18881",
                 },
@@ -139,7 +140,9 @@ it.each(["matching", "staged arguments", "staged inline environment"] as const)(
               definition === "staged arguments"
                 ? ["/usr/bin/node", "/checkout/dist/index.js", "gateway"]
                 : launchdArgs,
-              "18881",
+              "\t\tNOTES => first\n\n second\n",
+              "\t\tOPENCLAW_GATEWAY_PORT => 18881",
+              ...(definition === "duplicate key" ? ["\t\tOPENCLAW_GATEWAY_PORT => 18881"] : []),
             );
           }
           return { status: 0, stdout: "" };

@@ -69,8 +69,9 @@ export type LoadedLaunchAgentState = GatewayServiceState & {
 
 function parseLoadedLaunchAgentEnvironment(block: string): Record<string, string> {
   const environment = new Map<string, string>();
-  for (const line of block.split("\n").filter(Boolean)) {
-    const match = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)$/.exec(line);
+  // launchctl prints values verbatim, then writes one newline before the next entry or brace.
+  for (const entry of block.split(/(?=^\t\t\S+ => )/m).filter(Boolean)) {
+    const match = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)\n$/s.exec(entry);
     if (!match || environment.has(match[1]!)) {
       throw new Error("Loaded LaunchAgent environment is unavailable.");
     }
@@ -120,29 +121,28 @@ export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2
   if (!plist || plist.error || plist.status !== 0) {
     return false;
   }
+  const definition = safeParseJsonRecord(plist.stdout);
+  const args = definition?.ProgramArguments;
+  const environment = definition?.EnvironmentVariables ?? {};
+  // Kickstart can still use the registered job if the plist cannot supply its replacement.
+  if (!isStringArray(args) || !args.length || !isStringRecord(environment)) {
+    return false;
+  }
   try {
     const job = parseLaunchctlJob(loaded.stdout, target);
-    const definition = safeParseJsonRecord(plist.stdout);
-    const args = definition?.ProgramArguments;
-    // Only a known difference reloads; otherwise kickstart, which needs no readable plist.
-    if (!isStringArray(args) || !args.length || !job.arguments?.length) {
-      return false;
-    }
-    if (!isDeepStrictEqual(args, job.arguments)) {
-      return true;
-    }
-    const environment = definition?.EnvironmentVariables ?? {};
     return (
-      job.environment !== undefined &&
-      isStringRecord(environment) &&
+      !isDeepStrictEqual(args, job.arguments) ||
+      // The section is optional. A printed header without a readable block is malformed.
+      (job.environment === undefined && job.fields.has("environment")) ||
       !launchAgentEnvironmentMatches(
         environment,
-        parseLoadedLaunchAgentEnvironment(job.environment),
+        parseLoadedLaunchAgentEnvironment(job.environment ?? ""),
         label,
       )
     );
   } catch {
-    return false;
+    // An unparseable print cannot establish that kickstart would use the staged definition.
+    return true;
   }
 }
 
