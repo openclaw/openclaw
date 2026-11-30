@@ -4,6 +4,10 @@ import { renderStorageFailureSummary } from "../agents/failover/assistant-reques
 import { ConfigReadOnlyError } from "../config/config-write-guard.js";
 import { copyErrorDiagnostic } from "../infra/error-diagnostics.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
+import {
+  StateDatabaseAdmissionPendingError,
+  isStateDatabaseAdmissionRefusal,
+} from "../infra/gateway-state-owner-errors.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
@@ -29,6 +33,7 @@ export function errorShapeFromError(
     (candidate) => candidate instanceof GatewayOperatorAccessUnavailableError,
   );
   const ended = candidates.find((candidate) => candidate instanceof IncognitoSessionEndedError);
+  const held = candidates.find(isStateDatabaseAdmissionRefusal);
   const storageFailure = classifyGatewayStorageFailure(error);
   const storageMessage =
     storageFailure === "unavailable" ||
@@ -63,7 +68,13 @@ export function errorShapeFromError(
                   }),
               details: { code: storageFailure },
             })
-          : errorShape(code, message ?? formatErrorMessageWithCode(error), metadata);
+          : errorShape(
+              code,
+              held?.holderPid !== undefined
+                ? `StateDatabaseAccessError: ${held instanceof StateDatabaseAdmissionPendingError ? "Schema lock" : "Offline maintenance"} (holder PID ${held.holderPid}).`
+                : (message ?? formatErrorMessageWithCode(error)),
+              metadata,
+            );
   if (outcomeUnknown) {
     shape.retryable = false;
   }

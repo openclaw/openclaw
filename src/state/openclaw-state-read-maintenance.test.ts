@@ -2,7 +2,8 @@ import { once } from "node:events";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { formatForLog } from "../gateway/ws-log.js";
+import { errorShapeFromError } from "../gateway/error-shape.js";
+import { formatForLog, formatRequestHandlerErrorForLog } from "../gateway/ws-log.js";
 import {
   StateDatabaseAdmissionPendingError,
   StateDatabaseOfflineMaintenanceError,
@@ -59,7 +60,7 @@ it.each([
       }
       expect(outcome.error).toBeInstanceOf(ErrorType);
       expect(outcome.error).toMatchObject({ databasePath });
-      const diagnostic = formatForLog(outcome.error);
+      const diagnostic = formatRequestHandlerErrorForLog(outcome.error);
       expect(diagnostic).toContain(
         kind === "schema"
           ? "StateDatabaseAdmissionPendingError:"
@@ -67,6 +68,14 @@ it.each([
       );
       expect(diagnostic).toContain(kind === "schema" ? "schema lock" : "offline maintenance");
       expect(diagnostic).toContain(`sqlite-maintenance process ${pid}`);
+      expect(diagnostic).toContain(databasePath);
+      expect(diagnostic).toContain("last renewed");
+      expect(
+        errorShapeFromError("UNAVAILABLE", outcome.error, { message: formatForLog(outcome.error) }),
+      ).toMatchObject({
+        code: "UNAVAILABLE",
+        message: `StateDatabaseAccessError: ${kind === "schema" ? "Schema lock" : "Offline maintenance"} (holder PID ${pid}).`,
+      });
       expect(isStateDatabaseMaintenanceContention(outcome.error)).toBe(true);
     } finally {
       await owner.close();

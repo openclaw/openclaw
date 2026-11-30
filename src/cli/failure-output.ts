@@ -306,8 +306,6 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
       (error): error is Error =>
         error instanceof Error &&
         (error.name === "StateDatabaseAccessError" ||
-          error.name === "StateDatabaseAdmissionPendingError" ||
-          error.name === "StateDatabaseOfflineMaintenanceError" ||
           error.name === "StateDatabaseMaintenanceScopeError"),
     );
   const reason = (error: unknown) =>

@@ -32,6 +32,7 @@ import {
 } from "./gateway-state-owner-directory.js";
 import {
   GatewayStateOwnerContentionError,
+  isStateDatabaseAdmissionRefusal,
   isTransientStateSchemaOwner,
   StateDatabaseAccessError,
   StateDatabaseAdmissionPendingError,
@@ -82,8 +83,7 @@ export {
 export const isStateDatabaseMaintenanceContention = (error: unknown): boolean =>
   error instanceof AggregateError
     ? error.errors.length > 0 && error.errors.every(isStateDatabaseMaintenanceContention)
-    : error instanceof StateDatabaseAdmissionPendingError ||
-      error instanceof StateDatabaseOfflineMaintenanceError;
+    : isStateDatabaseAdmissionRefusal(error);
 
 /** Persisted ownership can identify a holder but cannot lend this process maintenance authority. */
 export function assertPersistedStateDatabaseAccessAllowed(params: {
@@ -150,6 +150,7 @@ export function assertPersistedStateDatabaseAccessAllowed(params: {
   throw new Refusal(
     databasePath,
     `OpenClaw state ${activity} by ${role} process ${owner.pid}, started ${owner.createdAt}; retry when it finishes. For update progress, run \`openclaw update status --json\`. Database: ${databasePath}. ${describeGatewayLockHolder(owner, ownerPath, namespace === "same" ? "live" : "unknown")}`,
+    owner.pid,
   );
 }
 

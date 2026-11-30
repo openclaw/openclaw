@@ -206,7 +206,7 @@ it("refuses a single-statement write before its effect when shared-state admissi
   const write = vi.fn(({ db }: { db: EngineConnection }) => insertEvent(db, "refused"));
   expect(() =>
     writeTransaction(write, { ...options, database }, { singleStatement: true }),
-  ).toThrow(expect.objectContaining({ name: "StateDatabaseAdmissionPendingError" }));
+  ).toThrow(expect.objectContaining({ name: "StateDatabaseAccessError" }));
   expectNotWritten(database.db, write);
 });
 

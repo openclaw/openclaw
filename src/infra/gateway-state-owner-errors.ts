@@ -78,11 +78,10 @@ export const StateDatabaseAdmissionPendingError = resolveGlobalSingleton(
   Symbol.for("openclaw.stateDatabaseAdmissionPendingError"),
   () =>
     class extends StateDatabaseAccessError {
-      override name = "StateDatabaseAdmissionPendingError";
-
       constructor(
         readonly databasePath: string,
         message: string,
+        readonly holderPid?: number,
       ) {
         super(message);
       }
@@ -94,13 +93,19 @@ export const StateDatabaseOfflineMaintenanceError = resolveGlobalSingleton(
   Symbol.for("openclaw.stateDatabaseOfflineMaintenanceError"),
   () =>
     class extends StateDatabaseAccessError {
-      override name = "StateDatabaseOfflineMaintenanceError";
-
       constructor(
         readonly databasePath: string,
         message: string,
+        readonly holderPid?: number,
       ) {
         super(message);
       }
     },
 );
+
+export function isStateDatabaseAdmissionRefusal(error: unknown) {
+  return (
+    error instanceof StateDatabaseAdmissionPendingError ||
+    error instanceof StateDatabaseOfflineMaintenanceError
+  );
+}
