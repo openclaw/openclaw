@@ -114,10 +114,7 @@ function readBoundaryEvents(
     // does an oversized message. Selecting its payload at all would hand the reader the
     // bytes the ceiling refused, so build the stand-in from the identity already in hand.
     if (boundary.serializedBytes > standInAboveBytes) {
-      events.set(
-        boundary.eventSeq,
-        oversizedTranscriptStandIn({ id: boundary.eventId }) as TranscriptEvent,
-      );
+      events.set(boundary.eventSeq, oversizedTranscriptStandIn({ id: boundary.eventId }));
     } else {
       whole.push(boundary.eventSeq);
     }

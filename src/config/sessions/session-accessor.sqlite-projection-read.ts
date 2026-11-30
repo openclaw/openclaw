@@ -189,11 +189,33 @@ export function selectActiveTranscriptMetadataRows(database: Pick<TranscriptRead
 export function readSnapshotEventRows(
   projection: CurrentTranscriptProjection,
   eventSeqs: readonly number[],
+  identitiesOnly = false,
 ) {
   const sessionId = projection.resolved.sessionId;
   const query = getActiveTranscriptKysely(projection.database)
     .selectFrom("transcript_events as event")
-    .select(["event.seq", "event.event_json", "event.event_zstd", "event.event_utf8_bytes"])
+    .$if(identitiesOnly, (query) =>
+      query
+        .leftJoin("transcript_event_identities as identity", (join) =>
+          join
+            .onRef("identity.session_id", "=", "event.session_id")
+            .onRef("identity.seq", "=", "event.seq"),
+        )
+        .select([
+          "identity.event_id",
+          "identity.parent_id",
+          "identity.event_type",
+          transcriptPredicateSql(projection.database.db, "message_role", "event").as(
+            "message_role",
+          ),
+        ]),
+    )
+    .select((eb) => [
+      "event.seq",
+      (identitiesOnly ? eb.val(null) : eb.ref("event.event_json")).as("event_json"),
+      (identitiesOnly ? eb.val(null) : eb.ref("event.event_zstd")).as("event_zstd"),
+      "event.event_utf8_bytes",
+    ])
     .where("event.session_id", "=", sessionId);
   const rows = executeSqliteQuerySync(
     projection.database.db,
@@ -204,7 +226,8 @@ export function readSnapshotEventRows(
       sql<number>`(SELECT CAST(value AS BIGINT) FROM ${jsonArrayElements(projection.database.db, sql.val(JSON.stringify(eventSeqs)))})`,
     ),
   ).rows;
-  if (projection.readColdPayload) {
+  // Identity-only rows intentionally omit payloads; never refill them from cold storage.
+  if (!identitiesOnly && projection.readColdPayload) {
     for (const row of rows) {
       if (row.event_json === null && row.event_zstd === null) {
         row.event_json = projection.readColdPayload(row.seq);
@@ -229,29 +252,8 @@ export function readSnapshotEventStandIns(
   if (eventSeqs.length === 0) {
     return new Map();
   }
-  const query = getActiveTranscriptKysely(projection.database)
-    .selectFrom("transcript_events as event")
-    .leftJoin("transcript_event_identities as identity", (join) =>
-      join
-        .onRef("identity.session_id", "=", "event.session_id")
-        .onRef("identity.seq", "=", "event.seq"),
-    )
-    .select([
-      "event.seq",
-      "identity.event_id",
-      "identity.parent_id",
-      "identity.event_type",
-      transcriptPredicateSql(projection.database.db, "message_role", "event").as("message_role"),
-    ])
-    .where("event.session_id", "=", projection.resolved.sessionId)
-    .where(
-      "event.seq",
-      "in",
-      /* kysely-allow-raw: bind physical sequences already selected in this snapshot. */
-      sql<number>`(SELECT CAST(value AS BIGINT) FROM ${jsonArrayElements(projection.database.db, sql.val(JSON.stringify(eventSeqs)))})`,
-    );
   return new Map(
-    executeSqliteQuerySync(projection.database.db, query).rows.map((row) => [
+    readSnapshotEventRows(projection, eventSeqs, true).map((row) => [
       row.seq,
       oversizedRowStandIn(row),
     ]),
@@ -265,7 +267,7 @@ function oversizedRowStandIn(row: OversizedRowIdentity): TranscriptEvent {
     parentId: row.parent_id,
     type: row.event_type === "message" ? "message" : undefined,
     role: row.message_role,
-  }) as TranscriptEvent;
+  });
 }
 
 export function readProjectionTranscriptPayload(
@@ -291,12 +293,9 @@ export function parseActiveTranscriptMessageRow(
     throw new Error("Active transcript message row is missing its message position");
   }
   return {
-    // SAFETY: The active projection indexes serialized TranscriptEvent rows.
     event: row.oversized
       ? oversizedRowStandIn({ ...row, event_type: "message" })
-      : (JSON.parse(
-          readProjectionTranscriptPayload(projection, row, row.event_seq),
-        ) as TranscriptEvent),
+      : JSON.parse(readProjectionTranscriptPayload(projection, row, row.event_seq)),
     eventSeq: row.event_seq,
     // Gateway cursors use the visible-message ordinal, matching the JSONL index.
     // Raw event seq includes headers/control rows and would make pages overlap.
