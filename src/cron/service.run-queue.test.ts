@@ -59,7 +59,7 @@ const { logger, makeStorePath } = setupCronServiceSuite({
   fakeTimers: false,
 });
 
-function serviceDeps(storePath: string, overrides: Partial<CronServiceDeps> = {}): CronServiceDeps {
+function serviceDeps(storePath: string, overrides: Partial<CronServiceDeps>): CronServiceDeps {
   return cronTestDeps({
     nowMs: () => NOW,
     storePath,
@@ -71,7 +71,7 @@ function serviceDeps(storePath: string, overrides: Partial<CronServiceDeps> = {}
   });
 }
 
-const service = (storePath: string, overrides: Partial<CronServiceDeps> = {}) =>
+const service = (storePath: string, overrides: Partial<CronServiceDeps>) =>
   createCronServiceWithStateForTest(serviceDeps(storePath, overrides));
 const successfulCommand = () => vi.fn(async () => ({ status: "ok" as const }));
 const ready = { incompatible: [], indeterminate: [] };

@@ -72,6 +72,13 @@ export const operations = {
     a: Access,
     input: { value: In<Storage["createRelationship"]>; actor: string },
   ) => s.createRelationship(input.value, a, input.actor),
+  planConversations: (s: Storage, a: Access, input: In<Storage["planConversations"]>) =>
+    s.planConversations(input, a),
+  finishConversation: (
+    s: Storage,
+    a: Access,
+    window: { input: In<Storage["finishConversation"]>; listedAt?: number; recoverOnly: boolean },
+  ) => budgeted(s.finishConversation(window.input, a, window.listedAt, window.recoverOnly)),
   remember: (s: Storage, a: Access, input: In<Storage["remember"]>) =>
     s.remember(input, a, "agent"),
   relink: (s: Storage, a: Access, input: In<Storage["relink"]>) => s.relink(input, a, "agent"),

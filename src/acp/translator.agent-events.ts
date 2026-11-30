@@ -192,6 +192,9 @@ export class AcpTranslatorAgentEvents {
       }
       pending.preambleNeedsSeparator = false;
     }
+    if (runId) {
+      void pending.recordUserPrompt?.();
+    }
     await this.sessionUpdates.emit({
       sessionId: pending.sessionId,
       sessionKey: pending.sessionKey,

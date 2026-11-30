@@ -328,6 +328,7 @@ function SystemsWorkspace(props: {
   const controller = () => props.controller;
   const row = () => controller().selected();
   const inventoryKnown = () => controller().state.inventory !== null;
+  const initialInventoryPending = () => !inventoryKnown() && props.inventoryRead.pending();
   const readStatus = () => {
     latest(props.inventoryRead.read);
     return null;
@@ -344,7 +345,7 @@ function SystemsWorkspace(props: {
   const emptyTitle = () =>
     !controller().connected()
       ? t("systems.offlineGateway")
-      : props.inventoryRead.pending() && !controller().state.inventory
+      : initialInventoryPending()
         ? t("systems.loading")
         : controller().state.selectedId && !row()
           ? t("systems.missingTitle")
@@ -497,7 +498,7 @@ function SystemsWorkspace(props: {
             <Show
               when={row()}
               fallback={
-                <Show when={props.inventoryRead.pending()}>
+                <Show when={initialInventoryPending()}>
                   <div class="systems-metrics" aria-hidden="true">
                     <div class="systems-vitals">
                       <Repeat count={3}>{() => <div class="systems-vital skeleton" />}</Repeat>

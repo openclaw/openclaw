@@ -117,7 +117,9 @@ export function fixture(world: {
   const host = { request, connection, sessions: { create, open }, basePath };
   const load = vi.fn(async () => true);
   const scribesTab = document.createElement("button");
+  const invoke = vi.fn();
   const ui = {
+    feature: { invoke },
     s: { context: { host }, scribe: "", storesSnapshot: undefined, tab: "scribes" },
     live: () => true,
     viewedAgent: () => "main",
@@ -136,7 +138,7 @@ export function fixture(world: {
     page.replaceChildren(target);
     return target;
   };
-  return { ui, calls, request, create, open, load, render, page, scribesTab };
+  return { ui, calls, request, create, open, load, render, page, scribesTab, invoke };
 }
 export const reviewSession = {
   "Scribe · Knowledge Consolidation": {
