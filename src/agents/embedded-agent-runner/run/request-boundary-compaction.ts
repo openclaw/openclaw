@@ -112,7 +112,10 @@ export function createRequestBoundaryCompaction(params: {
   >;
   postCompaction?: Omit<Parameters<typeof runPostCompactionSideEffects>[0], "assertActive">;
 }): (
-  streamFn: StreamFn,
+  /** Receives the request's measured anchor only for a request that appends to it. */
+  streamFn: (
+    ...args: [...Parameters<StreamFn>, extendsRequest?: MeasuredRequestContext]
+  ) => ReturnType<StreamFn>,
   model: Model,
   context: Context,
   options: Parameters<StreamFn>[2],
@@ -261,7 +264,8 @@ export function createRequestBoundaryCompaction(params: {
             const response = await compactWithSafetyTimeout(
               (timeoutSignal) =>
                 // The unchanged request plus one instruction reads the warm prompt cache;
-                // the instruction is never replayed, so it takes no cache checkpoint.
+                // the instruction is never replayed, so it takes no cache checkpoint. It
+                // appends to this request, so this request's measured anchor prices it.
                 consumeAgentCoreStream(
                   streamFn(
                     model,
@@ -278,6 +282,7 @@ export function createRequestBoundaryCompaction(params: {
                       ],
                     },
                     { ...requestOptions, signal: timeoutSignal },
+                    requestAnchor,
                   ),
                 ),
               params.timeoutMs,
