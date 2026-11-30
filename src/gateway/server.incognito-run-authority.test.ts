@@ -58,7 +58,7 @@ async function scriptExecThenFallback(fixture: Fixture, runId: string) {
     "agents/main/agent/settings.json",
     JSON.stringify({ retry: { provider: { maxRetries: 0 } } }),
   );
-  const release = createDeferred<void>();
+  const release = createDeferred();
   const calls: ProviderCall[] = [];
   const closed: string[] = [];
   fixture.providerReplies.reply = (body: string, response: ServerResponse) => {
