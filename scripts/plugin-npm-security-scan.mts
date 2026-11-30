@@ -45,6 +45,7 @@ const REVIEWED_CRITICAL_FINDING_LIMITS = new Map<string, number>([
   ["dist:@openclaw/diffs-language-pack:env-harvesting:dist/assets/viewer-runtime.js", 1],
   ["dist:@openclaw/facetime:dangerous-exec:dist/runtime-api.js", 1],
   ["source:@openclaw/facetime:dangerous-exec:src/audio-pump.ts", 1],
+  ["source:@openclaw/foundry-local:dangerous-exec:src/worker-client.ts", 1],
   ["dist:@openclaw/google-meet:dangerous-exec:dist/index.js", 1],
   ["source:@openclaw/google-meet:dangerous-exec:src/node-host.ts", 3],
   ["source:@openclaw/google-meet:dangerous-exec:src/realtime.ts", 2],

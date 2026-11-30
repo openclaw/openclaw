@@ -72,6 +72,7 @@ const packageManifestContractTests: PackageManifestContractParams[] = [
     pluginLocalRuntimeDeps: ["nostr-tools"],
     minHostVersionBaseline: "2026.3.22",
   },
+  { pluginId: "foundry-local", pluginLocalRuntimeDeps: ["foundry-local-sdk"] },
   { pluginId: "onnx", minHostVersionBaseline: "2026.9.6" },
   { pluginId: "synology-chat", minHostVersionBaseline: "2026.3.22" },
   { pluginId: "tlon", minHostVersionBaseline: "2026.3.22" },

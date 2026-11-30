@@ -342,6 +342,7 @@
     "!dist/extensions/firecrawl/**",
     "!dist/extensions/fireworks/**",
     "!dist/extensions/fish-audio-speech/**",
+    "!dist/extensions/foundry-local/**",
     "!dist/extensions/gbrain/**",
     "!dist/extensions/google-meet/**",
     "!dist/extensions/googlechat/**",

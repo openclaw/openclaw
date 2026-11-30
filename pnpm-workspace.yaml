@@ -94,6 +94,7 @@ overrides:
   uuid: 14.0.3
 
 allowBuilds:
+  foundry-local-sdk: false
   onnxruntime-node: false
   "@google/genai": true
   "@lydell/node-pty": true

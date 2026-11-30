@@ -1,0 +1,41 @@
+{
+  "name": "@openclaw/foundry-local",
+  "version": "2026.11.5",
+  "description": "On-device Microsoft Foundry Local models for OpenClaw on Windows",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/openclaw/openclaw"
+  },
+  "type": "module",
+  "optionalDependencies": {
+    "foundry-local-sdk": "2.5.0"
+  },
+  "devDependencies": {
+    "@openclaw/plugin-sdk": "workspace:*"
+  },
+  "openclaw": {
+    "extensions": [
+      "./index.ts"
+    ],
+    "install": {
+      "clawhubSpec": "clawhub:@openclaw/foundry-local",
+      "npmSpec": "@openclaw/foundry-local",
+      "defaultChoice": "npm"
+    },
+    "compat": {
+      "pluginApi": ">=2026.11.5"
+    },
+    "build": {
+      "bundledDist": false,
+      "openclawVersion": "2026.11.5",
+      "workerEntries": [
+        "./src/runtime.worker.ts"
+      ]
+    },
+    "release": {
+      "bundleRuntimeDependencies": false,
+      "publishToClawHub": true,
+      "publishToNpm": true
+    }
+  }
+}

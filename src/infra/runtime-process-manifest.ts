@@ -470,6 +470,7 @@ export const pluginRuntimeProcessManifest = {
     sourceWorkerName: "widget-check.worker",
   },
   onnxInference: pluginRuntimeProcess("onnx", "index", "src/inference.worker"),
+  foundryLocalInference: pluginRuntimeProcess("foundry-local", "index", "src/runtime.worker"),
   teamReportsStore: pluginRuntimeProcess("team-reports", "index", "src/store.worker"),
   teamReportsRun: pluginRuntimeProcess("team-reports", "index", "src/run.worker"),
   logbookStore: pluginRuntimeProcess("logbook", "index", "src/store.worker"),

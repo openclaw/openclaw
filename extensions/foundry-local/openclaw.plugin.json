@@ -1,0 +1,37 @@
+{
+  "id": "foundry-local",
+  "name": "Foundry Local",
+  "description": "On-device Microsoft Foundry Local models for Utility work on Windows.",
+  "categories": ["models"],
+  "activation": { "onStartup": false },
+  "enabledByDefault": false,
+  "autoEnableWhenConfiguredProviders": ["foundry-local"],
+  "providers": ["foundry-local"],
+  "syntheticAuthRefs": ["foundry-local"],
+  "nonSecretAuthMarkers": ["foundry-local-local"],
+  "modelPricing": { "providers": { "foundry-local": { "external": false } } },
+  "setup": { "providers": [{ "id": "foundry-local", "authMethods": ["local"] }] },
+  "providerAuthChoices": [
+    {
+      "provider": "foundry-local",
+      "method": "local",
+      "choiceId": "foundry-local",
+      "platforms": ["win32"],
+      "modelTarget": "utility",
+      "choiceLabel": "Foundry Local (on-device)",
+      "choiceHint": "Free on-device Utility tasks; choose a separate model for your agent",
+      "groupId": "foundry-local",
+      "groupLabel": "Foundry Local",
+      "groupHint": "On-device, no API key"
+    }
+  ],
+  "cliCommands": [
+    {
+      "name": "foundry-local",
+      "description": "Install the Foundry Local runtime and manage on-device models",
+      "hasSubcommands": true
+    }
+  ],
+  "contracts": { "tools": ["foundry_local_complete"] },
+  "configSchema": { "type": "object", "additionalProperties": false, "properties": {} }
+}

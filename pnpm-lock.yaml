@@ -1379,6 +1379,16 @@ importers:
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
 
+  extensions/foundry-local:
+    devDependencies:
+      '@openclaw/plugin-sdk':
+        specifier: workspace:*
+        version: link:../../packages/plugin-sdk
+    optionalDependencies:
+      foundry-local-sdk:
+        specifier: 2.5.0
+        version: 2.5.0
+
   extensions/gbrain:
     devDependencies:
       '@openclaw/plugin-sdk':
@@ -8255,6 +8265,10 @@ packages:
   forwarded@0.2.0:
     resolution: {integrity: sha512-buRG0fpBtRHSTCOASe6hD258tEubFoRLb4ZNA6NxMVHNw2gOcwHo9wyablzMzOA5z9xA9L1KNjk/Nt6MT9aYow==}
     engines: {node: '>= 0.6'}
+
+  foundry-local-sdk@2.5.0:
+    resolution: {integrity: sha512-SPGscA5zk1usQZYOD5/662he/v7bZvYsHdg0oXjdPd+h+IwaD696C0Stry1SZUOb1tZVa1UFIvZJRivFbioiOw==}
+    engines: {node: '>=20'}
 
   fresh@2.0.0:
     resolution: {integrity: sha512-Rx/WycZ60HOaqLKAi6cHRKKI7zxWbJ31MhntmtwMoaTeF7XFH9hhBp8vITaMidfljRQ6eYWCKkaTK+ykVJHP2A==}
@@ -16256,6 +16270,12 @@ snapshots:
       fetch-blob: 3.2.0
 
   forwarded@0.2.0: {}
+
+  foundry-local-sdk@2.5.0:
+    dependencies:
+      adm-zip: 0.6.1
+      node-addon-api: 8.9.2
+    optional: true
 
   fresh@2.0.0: {}
 
