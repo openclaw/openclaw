@@ -1414,6 +1414,7 @@ span.new-session-page__select {
 
 .new-session-page__cloud-choice-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
 }
 

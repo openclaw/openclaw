@@ -18,7 +18,12 @@ suite.define(() => {
     "dispatches the displayed %s machine instead of delegating a different size",
     async (choice) => {
       await suite.withPage(
-        { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+        {
+          locale: "en-US",
+          serviceWorkers: "block",
+          viewport:
+            choice === "configured" ? { width: 390, height: 844 } : { width: 1280, height: 900 },
+        },
         async ({ page }) => {
           const sessionKey = "agent:main:cloud-size";
           const gateway = await installMockGateway(page, {
@@ -37,7 +42,7 @@ suite.define(() => {
                     machines: [
                       {
                         id: "standard",
-                        label: "Standard",
+                        label: "Standard production-validation runner",
                         os: "linux",
                         cpu: 32,
                         memoryGb: 64,
@@ -68,6 +73,11 @@ suite.define(() => {
             content: [selected],
           });
           await expect.poll(() => selected.getAttribute("aria-pressed")).toBe("true");
+          // A long machine name must not push the hardware summary or checkmark out of view.
+          const configuration = picker.locator(".new-session-page__cloud-configuration");
+          expect(
+            await configuration.evaluate((panel) => panel.scrollWidth - panel.clientWidth),
+          ).toBe(0);
           await page.keyboard.press("Escape");
           await page.locator(".new-session-page__message").fill("Use the size shown in the picker");
           await page.getByRole("button", { name: "Start session" }).click();
