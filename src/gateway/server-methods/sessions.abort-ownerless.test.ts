@@ -5,9 +5,11 @@ import { useChatAbortRegistryFixture } from "./chat.abort-registry.test-support.
 import { expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import * as sessions from "../../config/sessions/session-accessor.js";
 import { registerInternalHook, unregisterInternalHook } from "../../hooks/internal-hooks.js";
-import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
+import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import type * as RunStopped from "../../sessions/session-run-stopped.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -34,6 +36,7 @@ const sessionId = "ownerless-work-session";
 
 /** alice creates a shared session; carol has write access to it but did not create it. */
 async function sharedSession() {
+  announced.length = 0;
   const alice = roleClient("write", "ownerless-alice");
   const carol = roleClient("write", "ownerless-carol");
   const cfg = { ...getRuntimeConfig(), ...rolePolicyConfig() };
@@ -103,13 +106,13 @@ it("lets the starter stop their own reserved run by runId", async () => {
     agentId: "main",
     runId: "carol-reserved-run",
   });
-  // A remote Control UI run registers its source with an empty requester and records its starter.
+  // A remote Control UI run reserves its input with no connection and records its starter. The
+  // input is not yet a registered source, so Stop takes the reserved exact-run path.
   reserved.adapter.initiatingPersonalOperator = createTestOperatorAuthority({
     canonicalIdentity: null,
     profileId: carol.authenticatedUserProfile!.profileId,
     scopes: ["operator.read", "operator.write"],
   });
-  rpcSourceTesting.set("carol-reserved-run", reserved);
   const respond = await stop(carol, context, { runId: "carol-reserved-run" });
   expect(respond.mock.calls[0]?.[2]).toBeUndefined();
   expect(respond.mock.calls[0]?.slice(0, 2)).toEqual([
@@ -117,4 +120,46 @@ it("lets the starter stop their own reserved run by runId", async () => {
     expect.objectContaining({ aborted: true, runIds: ["carol-reserved-run"] }),
   ]);
   expect(reserved.input.abortSignal.aborted).toBe(true);
+});
+
+it("refuses a member's Stop on a bare reply operation, visibly and without side effects", async () => {
+  const { alice, carol, context } = await sharedSession();
+  const operation = createReplyOperation({
+    sessionKey,
+    sessionId,
+    resetTriggered: false,
+    target: captureSessionTarget({
+      storeScope: resolveSessionStorePathCore(getRuntimeConfig().session?.store, {
+        agentId: "main",
+      }),
+      sessionKey,
+      incarnation: sessionId,
+      agentId: "main",
+    }),
+  });
+  operation.abortSignal.addEventListener(
+    "abort",
+    () => queueMicrotask(() => operation.complete()),
+    {
+      once: true,
+    },
+  );
+  const commandStop = vi.fn();
+  registerInternalHook("command:stop", commandStop);
+  try {
+    expectAbortFailure(await stop(carol, context), "unauthorized", "INVALID_REQUEST");
+    expect(operation.abortSignal.aborted).toBe(false);
+    expect(announced).toEqual([]);
+    expect(commandStop).not.toHaveBeenCalled();
+
+    expect((await stop(alice, context)).mock.calls[0]?.[0]).toBe(true);
+    expect(operation.abortSignal.aborted).toBe(true);
+    expect(announced).toHaveLength(1);
+    expect(commandStop).toHaveBeenCalledOnce();
+  } finally {
+    unregisterInternalHook("command:stop", commandStop);
+    if (!operation.abortSignal.aborted) {
+      operation.complete();
+    }
+  }
 });
