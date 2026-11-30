@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import { expect, it, vi } from "vitest";
@@ -7,6 +8,7 @@ import { CliPluginInvocationResources } from "../cli/plugin-invocation-resources
 import * as pluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
 import * as configPreparation from "../cli/update-cli/update-command-config.js";
 import * as watcherModule from "../gateway/update-run-watcher.js";
+import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import * as installStatus from "../infra/update-install-status.js";
 import * as pluginRecords from "../plugins/installed-plugin-index-records.js";
@@ -46,23 +48,25 @@ it.each(["DELETE", "WAL"])(
           WHERE state_key = 'state.schema.contentVersion';`);
       // Keep WAL/SHM live too: inspection must not checkpoint or remove serving artifacts.
       const snapshot = async () => {
-        const files = await fs.readdir(state.stateDir, { recursive: true, withFileTypes: true });
-        return Promise.all(
+        const files = await listDirectoryTreeStrict(state.stateDir);
+        const contents = await Promise.all(
           files
-            .filter((entry) => entry.isFile())
-            .map(async (entry) => {
-              const name = `${entry.parentPath}/${entry.name}`;
-              return [name, await fs.readFile(name)] as const;
+            .filter((entry) => entry.dirent.isFile())
+            .map(async ({ relativePath }) => {
+              const bytes = await fs.readFile(state.statePath(relativePath));
+              return [relativePath, createHash("sha256").update(bytes).digest("hex")] as const;
             }),
         );
+        return Object.fromEntries(contents);
       };
       const prepare = vi.spyOn(configPreparation, "preparePostCorePluginConfig");
       const index = vi.spyOn(pluginRecords, "loadInstalledPluginIndexInstallRecords");
       const lease = vi.spyOn(pluginLease, "withPluginLifecycleLease");
       try {
         const before = await snapshot();
-        const result = JSON.parse(JSON.stringify(await maintainPlugins(maintenanceOptions)));
-        expect(result).toEqual({
+        // Exercise the JSON boundary consumed by the older updater.
+        const json = JSON.stringify(await maintainPlugins(maintenanceOptions));
+        expect(JSON.parse(json)).toEqual({
           status: "warning",
           changed: false,
           warnings: [
