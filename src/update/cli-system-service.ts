@@ -1,15 +1,19 @@
 import path from "node:path";
 import { satisfies } from "semver";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import {
   assertGlobalUpdateOwner,
+  normalizeTag,
   parseUpdateChannel,
   parseUpdateTimeoutMs,
   requestUpdateDowngradeConfirmation,
   runUpdateStep,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
+import { formatSystemServiceAccountRefusal } from "../cli/update-cli/update-command-admit-service-account.js";
 import { isBunRuntime, isNodeRuntime } from "../daemon/runtime-binary.js";
 import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
+import { gatewayServiceCommandMatchesRoot } from "../daemon/service-layout.js";
 import { execSystemctl } from "../daemon/systemd-exec.js";
 import {
   findRootOwnedRunuser,
@@ -55,6 +59,32 @@ export async function updateSystemServicePackage(
     throw new Error(
       "The system service's package manager could not be identified. Nothing changed.",
     );
+  }
+  if ((await gatewayServiceCommandMatchesRoot(root, unit)) !== true) {
+    const requested = normalizeTag(opts.tag) ?? "";
+    const refusal = formatSystemServiceAccountRefusal(
+      {
+        root,
+        installation: { packageManager: manager },
+        target: {
+          spec: requested,
+          source: path.isAbsolute(requested) ? "artifact" : "registry",
+          channel: resolveEffectiveUpdateChannel({
+            configChannel: channel,
+            currentVersion: VERSION,
+            installKind: "package",
+          }).channel,
+        },
+      },
+      unit,
+    );
+    process.stderr.write(`${refusal.message}\n`);
+    throw new ExpectedCliError({
+      message: refusal.message,
+      humanOutput: refusal.message,
+      humanOutputWritten: true,
+      machineOutput: refusal.message,
+    });
   }
   const installTarget = await resolveGlobalInstallTarget({
     manager,
