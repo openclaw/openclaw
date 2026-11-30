@@ -1,14 +1,9 @@
-import { resolveCanonicalMainSessionKey } from "../../config/sessions/main-session-key.js";
 import type { SessionRowReadView } from "../../gateway/session-row-prepared-read.js";
 import {
   createSessionVisibilityDecisionChecker,
   resolveSessionChannelScope,
 } from "../../plugin-sdk/session-visibility-internal.js";
-import {
-  createAgentToAgentPolicy,
-  resolveEffectiveSessionToolsVisibility,
-  type AgentToAgentPolicy,
-} from "../../plugin-sdk/session-visibility.js";
+import type { AgentToAgentPolicy } from "../../plugin-sdk/session-visibility.js";
 import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
@@ -25,14 +20,15 @@ export type SessionChannelReadTarget = {
 type ChannelReadParams = {
   requesterAgentId: string;
   requesterSessionKey: string;
-  sandboxed: boolean;
   a2aPolicy: AgentToAgentPolicy;
   targets: readonly SessionChannelReadTarget[];
+  /** Preserve a channel decision made before the read while rechecking owner identity. */
+  channelAccess?: "current" | "admitted";
   /** Explicit archive inventory may disclose metadata, never transcript enrichment. */
   allowArchivedMetadata?: boolean;
 };
 
-/** Check every buffered disclosure in the same synchronous owner read as its publication. */
+/** Recheck buffered disclosure owners while preserving an explicitly admitted channel decision. */
 export function currentSessionChannelReadAccess(
   params: ChannelReadParams,
   read?: SessionRowReadView,
@@ -66,31 +62,17 @@ export function currentSessionChannelReadAccess(
     agentId: params.requesterAgentId,
     key: params.requesterSessionKey,
   });
-  const channelChecker = createSessionVisibilityDecisionChecker({
-    action: "history",
-    requesterAgentId: params.requesterAgentId,
-    requesterSessionKey: params.requesterSessionKey,
-    requesterChannelScope: requester?.channelScope,
-    visibility: "channel",
-    a2aPolicy: params.a2aPolicy,
-  });
-  const policyConfig = read.state.policyConfig;
-  const currentChecker = createSessionVisibilityDecisionChecker({
-    action: "history",
-    requesterAgentId: params.requesterAgentId,
-    requesterSessionKey: params.requesterSessionKey,
-    requesterChannelScope: requester?.channelScope,
-    mainSessionKey: resolveCanonicalMainSessionKey({
-      agentId: params.requesterAgentId,
-      mainKey: policyConfig.session?.mainKey,
-      sessionScope: policyConfig.session?.scope,
-    }),
-    visibility: resolveEffectiveSessionToolsVisibility({
-      cfg: policyConfig,
-      sandboxed: params.sandboxed,
-    }),
-    a2aPolicy: createAgentToAgentPolicy(policyConfig, { sandboxed: params.sandboxed }),
-  });
+  const channelChecker =
+    params.channelAccess === "admitted"
+      ? undefined
+      : createSessionVisibilityDecisionChecker({
+          action: "history",
+          requesterAgentId: params.requesterAgentId,
+          requesterSessionKey: params.requesterSessionKey,
+          requesterChannelScope: requester?.channelScope,
+          visibility: "channel",
+          a2aPolicy: params.a2aPolicy,
+        });
   return params.targets.map((target) => {
     if (isSelf(target)) {
       return Boolean(
@@ -108,13 +90,15 @@ export function currentSessionChannelReadAccess(
     ) {
       return false;
     }
-    const row = {
+    if (!channelChecker) {
+      return true;
+    }
+    return channelChecker.check({
       ...target,
       channelScope: current.channelScope,
       spawnedBy: current.row.entry.spawnedBy,
       parentSessionKey: current.row.entry.parentSessionKey,
-    };
-    return channelChecker.check(row).allowed && currentChecker.check(row).allowed;
+    }).allowed;
   });
 }
 

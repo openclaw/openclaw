@@ -82,7 +82,6 @@ export async function prepareSessionTranscriptChannelRead(params: {
           requesterAgentId: params.requesterAgentId,
           requesterSessionKey: params.requesterSessionKey,
           a2aPolicy: standalonePolicy,
-          sandboxed: params.sandboxed,
           targets: params.groups.flat(),
         });
         let offset = 0;
@@ -194,7 +193,7 @@ export async function prepareSessionTranscriptChannelRead(params: {
                   requesterAgentId: params.requesterAgentId,
                   requesterSessionKey: params.requesterSessionKey,
                   a2aPolicy,
-                  sandboxed: params.sandboxed,
+                  channelAccess: "admitted",
                   targets: captured.map((entry) => entry.target),
                 },
                 currentRead,

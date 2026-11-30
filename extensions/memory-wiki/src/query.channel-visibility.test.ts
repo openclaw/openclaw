@@ -133,7 +133,7 @@ it("finalizes direct Wiki snippets and citations with the real Gateway owner", a
 });
 
 it.each(["route", "policy"] as const)(
-  "applies a %s change at its owning boundary for direct Wiki transcript disclosure",
+  "preserves an admitted Wiki read and applies a %s change to the next request",
   async (withdrawal) => {
     await withDirectWikiGateway(async ({ config, search, storePath }) => {
       const prepared = createDeferred<void>();
@@ -164,7 +164,14 @@ it.each(["route", "policy"] as const)(
       release.resolve();
       const results = await execution;
       const disclosed = results.map(({ snippet, citation }) => ({ snippet, citation }));
-      expect(disclosed).toEqual([{ snippet: "durable-snippet", citation: "MEMORY.md#L5-L6" }]);
+      expect(disclosed).toEqual([
+        { snippet: "retained-snippet", citation: "sessions/main/retained.jsonl#L3-L4" },
+        { snippet: "durable-snippet", citation: "MEMORY.md#L5-L6" },
+      ]);
+      const next = await search();
+      expect(next.map(({ snippet, citation }) => ({ snippet, citation }))).toEqual([
+        { snippet: "durable-snippet", citation: "MEMORY.md#L5-L6" },
+      ]);
     });
   },
 );
