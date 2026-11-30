@@ -618,7 +618,7 @@ ${snapshot.raw}`;
     armed = false;
     await recover();
 
-    await expectRaw(configPath, backupRaw);
+    await expectRaw(configPath, route === "prefix" ? good.raw : backupRaw);
     await expectRaw(`${configPath}.bak`, backupRaw);
     await expectArchive(configPath, originalRaw);
     if (route === "last-good") {
