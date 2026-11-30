@@ -13,15 +13,15 @@ import {
   type SidebarAttentionItem,
   type SidebarInboxEntry,
 } from "./sidebar-attention-entries.ts";
-import { readOpenClawIdAttention } from "./sidebar-attention-health.ts";
-import "../test-helpers/load-styles.ts";
-import "../styles/hub-tabs.css";
-import "../styles/sidebar-attention-floating.css";
-import "../styles/sidebar-issues.css";
 import {
   SidebarAttentionPanel,
   type SidebarAttentionPanelParams,
 } from "./sidebar-attention-panel.runtime.tsx";
+import "../test-helpers/load-styles.ts";
+import "../styles/hub-tabs.css";
+import "../styles/sidebar-attention-floating.css";
+import "../styles/sidebar-issues.css";
+import { readSidebarOpenClawIdAttention } from "./sidebar-attention-store.test-support.ts";
 // Upgrade the real element: the floating layout once regressed because a base
 // class stamped inline `display: contents`, which only a live upgrade reveals.
 import "./sidebar-attention.tsx";
@@ -496,7 +496,7 @@ it.each([
           : { link: { browserRequests: [request] } },
       ),
     );
-    const attention = await readOpenClawIdAttention(gateway, () => true);
+    const attention = await readSidebarOpenClawIdAttention(gateway);
     const params = panelParams(attention!.items(Date.now()));
     const opened = vi.fn();
     params.onOpen = opened;

@@ -55,6 +55,21 @@ const workspacePreviewText = {
 const sessionMutationMode = process.argv.includes("--session-mutations");
 // Root search UI tests: --search-order, with OPENCLAW_IOS_SEARCH_FIXTURE_URL via TEST_RUNNER_.
 const searchOrderMode = process.argv.includes("--search-order");
+const settingsAccountMode = process.argv.includes("--settings-account");
+const settingsProfile = {
+  id: "avery",
+  displayName: "Avery Quinn",
+  avatarMime: "image/png",
+  mergedInto: null,
+  createdAt: 1,
+  updatedAt: 1,
+  emails: [],
+  githubIdentity: null,
+  hasAvatar: true,
+};
+let holdSelf = false;
+let avatarReads = 0;
+const pendingSelf = [];
 let sessionListRejected = false;
 let pinRejected = true;
 let railShortcuts = [];
@@ -262,6 +277,7 @@ const methods = [
     : []),
   ...(sessionMutationMode ? ["users.prefs.get", "users.prefs.set"] : []),
   ...(searchOrderMode ? ["sessions.search", "skills.status"] : []),
+  ...(settingsAccountMode ? ["users.self"] : []),
   ...(attachmentMode || chatInfoMode ? ["artifacts.download"] : []),
   ...(chatInfoMode ? ["artifacts.list"] : []),
 ];
@@ -401,6 +417,42 @@ const server = createServer((req, res) => {
     }
     const historyReads = requests.filter(({ method }) => method === "chat.history").length;
     res.end(JSON.stringify({ held, thumbnailReads, historyReads }));
+    return;
+  }
+  if (settingsAccountMode && url.pathname === "/api/users/avery/avatar") {
+    avatarReads++;
+    res.setHeader("content-type", "image/png");
+    res.end(
+      Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP438AAAAQBAYDFKhhdAAAAAElFTkSuQmCC",
+        "base64",
+      ),
+    );
+    return;
+  }
+  if (
+    settingsAccountMode &&
+    req.method === "POST" &&
+    ["/settings-account/hold", "/settings-account/release", "/settings-account/reconnect"].includes(
+      url.pathname,
+    )
+  ) {
+    holdSelf = !url.pathname.endsWith("release");
+    const pending = pendingSelf.length;
+    if (!holdSelf) {
+      pendingSelf.splice(0).forEach((send) => send());
+    }
+    if (url.pathname.endsWith("reconnect")) {
+      for (const socket of wss.clients) {
+        if (socket.proofRole === "operator") {
+          socket.close(1012, "Synthetic reconnect");
+        }
+      }
+    }
+    const operatorConnections = requests.filter(
+      (request) => request.method === "connect" && request.role === "operator",
+    ).length;
+    res.end(JSON.stringify({ pending, avatarReads, operatorConnections }));
     return;
   }
   if (workspacePreviewMode && url.pathname === "/workspace-preview") {
@@ -567,6 +619,23 @@ wss.on("connection", (ws) => {
       return;
     }
     switch (req.method) {
+      case "users.self": {
+        if (!settingsAccountMode) {
+          fail("Unsupported synthetic method");
+          break;
+        }
+        const send = () => {
+          if (ws.readyState === WebSocket.OPEN) {
+            reply({ profile: settingsProfile });
+          }
+        };
+        if (holdSelf) {
+          pendingSelf.push(send);
+        } else {
+          send();
+        }
+        break;
+      }
       case "agents.workspace.list": {
         if (workspacePreviewMode) {
           if (!workspacePreviewMode) {
@@ -701,7 +770,18 @@ wss.on("connection", (ws) => {
                   ...(connectionStateMode ? { capabilities: ["chat-send-routing-contract"] } : {}),
                 },
             snapshot: {
-              presence: [],
+              presence: settingsAccountMode
+                ? [
+                    {
+                      connectionId: "synthetic",
+                      ts: 1,
+                      user: {
+                        id: settingsProfile.id,
+                        identity: { type: "profile", id: settingsProfile.id },
+                      },
+                    },
+                  ]
+                : [],
               health: { ok: true },
               stateVersion: { presence: 1, health: 1 },
               uptimeMs: 1000,

@@ -326,6 +326,7 @@ struct ChatMediaImageAttachment: View {
                                 label: self.label),
                             artifactId: self.artifactId,
                             thumbnail: image,
+                            usesReducedThumbnails: self.viewerLoad != nil,
                             load: self.viewerLoad ?? self.load)
                     } label: {
                         // The UIKit thumbnail is the zoom transition's source. A known size or a
