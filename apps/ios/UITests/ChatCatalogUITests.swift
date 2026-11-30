@@ -24,6 +24,14 @@ final class ChatCatalogUITests: XCTestCase {
         XCTAssertTrue(self.waitUntilEnabled(modelPicker), app.debugDescription)
         modelPicker.tap()
         self.capture(app, named: "opened-model-menu")
+        // System menus expose the Model submenu and its items by their titles.
+        let modelsSubmenu = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND identifier != %@", "Model", "chat-composer-inline-model")).firstMatch
+        XCTAssertTrue(modelsSubmenu.waitForExistence(timeout: 5), app.debugDescription)
+        modelsSubmenu.tap()
+        let allModels = app.buttons["All models…"]
+        XCTAssertTrue(allModels.waitForExistence(timeout: 5), app.debugDescription)
+        allModels.tap()
         // Search reaches every provider's models without opening each provider.
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
@@ -43,21 +51,22 @@ final class ChatCatalogUITests: XCTestCase {
         XCTAssertTrue(modelRow.waitForExistence(timeout: 10), app.debugDescription)
         self.capture(app, named: "published-model-picker")
         modelRow.tap()
-        let effort = app.buttons["chat-composer-inline-effort"]
-        XCTAssertTrue(effort.waitForExistence(timeout: 10))
-        XCTAssertTrue(self.waitUntilEnabled(effort))
-        effort.tap()
-        let bar = app.descendants(matching: .any)["chat-effort-bar"]
-        XCTAssertTrue(bar.waitForExistence(timeout: 5), app.debugDescription)
+        // The model control's menu carries the levels and speed this model publishes.
+        XCTAssertTrue(self.waitUntilEnabled(modelPicker))
+        modelPicker.tap()
+        XCTAssertTrue(modelsSubmenu.waitForExistence(timeout: 5), app.debugDescription)
         self.capture(app, named: "published-fast-unavailable")
         XCTAssertFalse(app.buttons["Fast"].exists, "Fast must follow this model's published supportsFastMode=false")
         if model.thinkingLevels.count > 1 {
-            XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar-slider"].exists, app.debugDescription)
+            XCTAssertTrue(app.staticTexts["Effort"].exists, app.debugDescription)
         }
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "(override)")).firstMatch.exists)
         self.capture(app, named: "published-thinking-choices")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
         modelPicker.tap()
+        modelsSubmenu.tap()
+        XCTAssertTrue(allModels.waitForExistence(timeout: 5))
+        allModels.tap()
         let modelSignIn = app.buttons["chat-model-sign-in"]
         XCTAssertTrue(modelSignIn.waitForExistence(timeout: 5))
         modelSignIn.tap()
@@ -244,6 +253,13 @@ final class ChatCatalogUITests: XCTestCase {
         // Browsing sign-in does not grant model mutation; every visible choice stays disabled.
         XCTAssertTrue(element.isEnabled)
         element.tap()
+        let modelsSubmenu = app.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND identifier != %@", "Model", "chat-composer-inline-model")).firstMatch
+        XCTAssertTrue(modelsSubmenu.waitForExistence(timeout: 3), failureID)
+        modelsSubmenu.tap()
+        let allModels = app.buttons["All models…"]
+        XCTAssertTrue(allModels.waitForExistence(timeout: 3), failureID)
+        allModels.tap()
         XCTAssertTrue(app.buttons["chat-model-sign-in"].waitForExistence(timeout: 3))
         let choices = app.buttons.matching(NSPredicate(
             format: "label BEGINSWITH %@ OR label == %@ OR label BEGINSWITH %@",

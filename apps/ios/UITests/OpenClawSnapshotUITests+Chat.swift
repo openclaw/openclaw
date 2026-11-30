@@ -277,7 +277,7 @@ extension OpenClawSnapshotUITests {
         let app = try XCTUnwrap(self.app)
         let input = self.chatMessageInput(in: app)
         XCTAssertTrue(input.waitForExistence(timeout: 8))
-        // The model and effort chips show while the draft is focused.
+        // The model control shows while the draft is focused.
         let model = self.inlineModelChip(in: app)
         XCTAssertTrue(model.waitForExistence(timeout: 3))
         XCTAssertEqual(model.value as? String, "GPT-5.6")
@@ -302,7 +302,6 @@ extension OpenClawSnapshotUITests {
             app.buttons["chat-attachment-picker"],
             app.buttons["chat-composer-inline-permissions"],
             model,
-            app.buttons["chat-composer-inline-effort"],
             app.buttons["chat-dictation-control"],
             send,
         ]
@@ -334,7 +333,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(defaultMode.wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
 
-    func testColdCatalogRevealsModelAndGaugeWithoutMovingControls() {
+    func testColdCatalogRevealsModelWithoutMovingControls() {
         let app = self.configuredApp(
             for: Self.chatScreenshotTarget,
             appearance: "dark",
@@ -346,17 +345,15 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(input.waitForExistence(timeout: 8))
         input.tap()
         let model = app.buttons["chat-composer-inline-model"]
-        let gauge = app.buttons["chat-composer-inline-effort"]
         let fixed = [
             self.chatMessageInput(in: app), app.buttons["chat-attachment-picker"],
             app.buttons["chat-composer-inline-permissions"], app.buttons["chat-dictation-control"],
             app.buttons["chat-realtime-control"],
         ]
         XCTAssertFalse(model.exists, "The cold fixture must reach the unresolved catalog state")
-        XCTAssertFalse(gauge.exists, "Don't present provisional options ahead of their model")
         let frames = fixed.map(\.frame)
         self.waitForValue("GPT-5.6", of: model, timeout: 12)
-        XCTAssertTrue(gauge.isHittable)
+        XCTAssertTrue(model.isHittable)
         XCTAssertEqual(fixed.map(\.frame), frames)
     }
 
@@ -416,15 +413,90 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "picker-\(appearance)-clawrouter")
     }
 
+    func testComposerModelMenuLight() throws {
+        try self.captureComposerModelMenu(appearance: "light", size: "default")
+    }
+
+    func testComposerModelMenuDark() throws {
+        try self.captureComposerModelMenu(appearance: "dark", size: "default")
+    }
+
+    func testComposerModelMenuDarkAccessibilityText() throws {
+        try self.captureComposerModelMenu(
+            appearance: "dark",
+            size: "ax-large",
+            arguments: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+    }
+
+    /// One control for the model and its effort: three models, Opus at each level, and the open menu.
+    private func captureComposerModelMenu(appearance: String, size: String, arguments: [String] = []) throws {
+        let models = [
+            ("clawrouter/google/gemini-4-neon", "clawrouter", "Gemini 4 Neon", "gemini"),
+            ("openai/gpt-6.2-astra", "openai", "GPT-6.2 Astra", "astra"),
+            ("anthropic/claude-opus-5-5", "anthropic", "Claude Opus 5.5", "opus"),
+        ]
+        self.launchApp(
+            for: Self.chatScreenshotTarget,
+            appearance: appearance,
+            initialSidebarVisible: true,
+            additionalArguments: ["--openclaw-empty-chat-fixture", "--openclaw-provider-marks-fixture"] + arguments)
+        let app = try XCTUnwrap(self.app)
+        try self.startNewChatFromSidebar()
+        // A new chat opens with the draft focused; tapping it again would raise the edit menu over the controls.
+        let model = app.buttons["chat-composer-inline-model"]
+        XCTAssertTrue(model.waitForExistence(timeout: 8))
+        self.waitForValue("GPT-5.6", of: model)
+        XCTAssertFalse(app.buttons["chat-composer-inline-effort"].exists)
+        let menu = self.modelSubmenu(in: app)
+        let input = self.chatMessageInput(in: app)
+        // Closing the menu by tapping beside it also ends editing; the draft takes focus back so the control stays.
+        let outside = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.4))
+        func closeMenu() {
+            outside.tap()
+            XCTAssertTrue(menu.waitForNonExistence(timeout: 3))
+            input.tap()
+        }
+        for (selectionID, provider, name, slug) in models {
+            model.tap()
+            self.pickerModelRow(selectionID, provider: provider, in: app).tap()
+            self.waitForValue(name, of: model)
+            // Every fixture model starts at High, the level its catalog row names as default.
+            model.tap()
+            XCTAssertTrue(menu.waitForExistence(timeout: 3))
+            let high = app.buttons["High"]
+            if high.exists {
+                high.tap()
+                XCTAssertTrue(menu.waitForNonExistence(timeout: 3))
+            } else {
+                closeMenu()
+            }
+            self.attachScreenshot(named: "combined-\(appearance)-\(size)-\(slug)-high")
+            model.tap()
+            XCTAssertTrue(menu.waitForExistence(timeout: 3))
+            self.attachScreenshot(named: "combined-\(appearance)-\(size)-\(slug)-menu")
+            closeMenu()
+        }
+        // Opus offers Low, Medium, High, Extra high, Maximum and Ultra; the control shows the one picked.
+        for level in ["Low", "Medium", "Maximum", "Extra high", "High"] {
+            model.tap()
+            let item = app.buttons[level]
+            XCTAssertTrue(item.waitForExistence(timeout: 3), app.debugDescription)
+            item.tap()
+            XCTAssertTrue(menu.waitForNonExistence(timeout: 3))
+            self.waitForValue("Claude Opus 5.5", of: model)
+            let slug = level.lowercased().replacingOccurrences(of: " ", with: "-")
+            self.attachScreenshot(named: "combined-\(appearance)-\(size)-opus-\(slug)")
+        }
+    }
+
     func testLongModelPreservesComposerControlsAcrossFirstSend() throws {
-        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+        self.launchApp(for: Self.chatScreenshotTarget, initialSidebarVisible: true, additionalArguments: [
             "--openclaw-empty-chat-fixture", "--openclaw-composer-model-layout-fixture",
         ])
         let app = try XCTUnwrap(self.app)
         try self.startNewChatFromSidebar()
         let model = self.inlineModelChip(in: app)
         self.waitForValue("GPT-5.6", of: model)
-        let gauge = app.buttons["chat-composer-inline-effort"]
         let mic = app.buttons["chat-dictation-control"]
         let primary = app.buttons["chat-realtime-control"]
         let fixed = [
@@ -437,17 +509,13 @@ extension OpenClawSnapshotUITests {
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
         let fixedFrames = fixed.map(\.frame)
-        let gaugeFrame = gauge.frame
         let inputFrame = input.frame
-        func checkRow(gaugeExpected: Bool) {
+        func checkRow() {
             XCTAssertEqual(input.frame, inputFrame)
             XCTAssertEqual(fixed.map(\.frame), fixedFrames)
-            XCTAssertEqual(gauge.exists, gaugeExpected)
-            if gaugeExpected {
-                XCTAssertTrue(gauge.isHittable)
-                XCTAssertEqual(gauge.frame, gaugeFrame)
-                self.assertMinimumTouchTarget(gauge)
-            }
+            XCTAssertFalse(app.buttons["chat-composer-inline-effort"].exists)
+            XCTAssertTrue(model.isHittable)
+            self.assertMinimumTouchTarget(model)
         }
         func pick(_ id: String, name: String) {
             model.tap()
@@ -455,8 +523,8 @@ extension OpenClawSnapshotUITests {
             self.waitForValue(name, of: model)
         }
         pick("atlas-extended", name: "Atlas Extended Context Research Preview")
-        self.assertNoHorizontalOverlap([fixed[0], fixed[1], model, gauge, mic, primary])
-        checkRow(gaugeExpected: true)
+        self.assertNoHorizontalOverlap([fixed[0], fixed[1], model, mic, primary])
+        checkRow()
         self.attachScreenshot(named: "composer-long-speed")
         // Type on the visible software keyboard; XCTest typeText can replace it with hardware input.
         XCTAssertTrue(keyboard.exists)
@@ -468,13 +536,15 @@ extension OpenClawSnapshotUITests {
         send.tap()
         XCTAssertTrue(primary.waitForExistence(timeout: 8))
         self.waitForValue("Atlas Extended Context Research Preview", of: model)
-        checkRow(gaugeExpected: true)
-        // The far edge of the advertised 44 pt hit target must open Speed, not dictation.
-        gauge.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
-        XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar-speed"].waitForExistence(timeout: 3))
-        gauge.tap()
+        checkRow()
+        // The trailing edge of the control, next to dictation, still opens its menu with Speed.
+        model.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["Fast"].waitForExistence(timeout: 3), app.debugDescription)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.4)).tap()
+        XCTAssertTrue(app.buttons["Fast"].waitForNonExistence(timeout: 3))
+        input.tap()
         pick("nova-extended", name: "Nova Extended Context Research Preview")
-        checkRow(gaugeExpected: false)
+        checkRow()
         self.attachScreenshot(named: "composer-long-no-options")
     }
 

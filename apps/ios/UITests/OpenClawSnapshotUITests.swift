@@ -794,26 +794,22 @@ final class OpenClawSnapshotUITests: XCTestCase {
         textField.tap()
         let inlinePermissions = app.buttons["chat-composer-inline-permissions"]
         let inlineModel = app.buttons["chat-composer-inline-model"]
-        let inlineEffort = app.buttons["chat-composer-inline-effort"]
         XCTAssertTrue(inlinePermissions.waitForExistence(timeout: 5))
         XCTAssertTrue(inlineModel.waitForExistence(timeout: 5))
-        XCTAssertTrue(inlineEffort.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["chat-composer-inline-effort"].exists)
         self.assertMinimumTouchTarget(inlinePermissions)
         self.assertMinimumTouchTarget(inlineModel)
-        self.assertMinimumTouchTarget(inlineEffort)
-        for inlineControl in [inlinePermissions, inlineModel, inlineEffort] {
+        for inlineControl in [inlinePermissions, inlineModel] {
             XCTAssertGreaterThanOrEqual(inlineControl.frame.minX, composerSurface.frame.minX)
             XCTAssertLessThanOrEqual(inlineControl.frame.maxX, composerSurface.frame.maxX)
             XCTAssertLessThanOrEqual(abs(inlineControl.frame.midY - dictationButton.frame.midY), 1)
         }
         XCTAssertEqual(inlinePermissions.value as? String, "Ask me")
         XCTAssertFalse((inlineModel.value as? String ?? "").isEmpty)
-        XCTAssertFalse((inlineEffort.value as? String ?? "").isEmpty)
         self.assertNoHorizontalOverlap([
             attachmentButton,
             inlinePermissions,
             inlineModel,
-            inlineEffort,
             dictationButton,
             talkButton,
         ])
@@ -896,6 +892,7 @@ final class OpenClawSnapshotUITests: XCTestCase {
         let model = self.inlineModelChip(in: app)
         XCTAssertTrue(model.waitForExistence(timeout: 8))
         model.tap()
+        self.openModelSheetFromMenu(in: app)
         XCTAssertTrue(app.navigationBars["Model"].waitForExistence(timeout: 3))
         self.attachScreenshot(named: "model-menu-default-accessible")
         // The picker is SwiftUI content; this app's accessibility hit test answers with the hosting view for
@@ -1027,7 +1024,7 @@ extension OpenClawSnapshotUITests {
         app.buttons["Stop response"].tap()
     }
 
-    func testEffortChipOpensTheBarDuringActiveResponse() throws {
+    func testModelMenuOffersEffortDuringActiveResponse() throws {
         self.launchApp(
             for: Self.chatScreenshotTarget,
             additionalArguments: [
@@ -1041,20 +1038,16 @@ extension OpenClawSnapshotUITests {
         input.typeText("Check the project.")
         app.buttons["chat-send-message"].tap()
         XCTAssertTrue(app.buttons["Stop response"].waitForExistence(timeout: 8))
-        let effort = app.buttons["chat-composer-inline-effort"]
-        XCTAssertTrue(effort.waitForExistence(timeout: 5))
-        effort.tap()
-        self.attachScreenshot(named: "chat-effort-tap-active-response")
+        let model = app.buttons["chat-composer-inline-model"]
+        XCTAssertTrue(model.waitForExistence(timeout: 5))
+        model.tap()
         // A reply in progress does not lock the levels; a change applies from the next message.
-        let bar = app.descendants(matching: .any)["chat-effort-bar"]
-        XCTAssertTrue(bar.waitForExistence(timeout: 3))
-        let composer = app.otherElements["chat-composer-surface"].frame
-        XCTAssertEqual(bar.frame.minX, composer.minX, accuracy: 1)
-        XCTAssertEqual(bar.frame.maxX, composer.maxX, accuracy: 1)
-        XCTAssertEqual(bar.frame.maxY, composer.minY - 8, accuracy: 1)
-        XCTAssertTrue(app.descendants(matching: .any)["chat-effort-bar-slider"].isEnabled)
-        XCTAssertFalse(app.descendants(matching: .any)["chat-effort-bar-locked"].exists)
-        self.attachScreenshot(named: "chat-effort-bar-active-response")
+        let high = app.buttons["High"]
+        XCTAssertTrue(high.waitForExistence(timeout: 3), app.debugDescription)
+        XCTAssertTrue(high.isEnabled)
+        XCTAssertFalse(app.staticTexts["You don’t have permission to change this."].exists)
+        self.attachScreenshot(named: "chat-effort-menu-active-response")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.4)).tap()
         app.buttons["Stop response"].tap()
     }
 
@@ -1118,6 +1111,7 @@ extension OpenClawSnapshotUITests {
             XCTAssertTrue(inlineModel.waitForExistence(timeout: 8))
             let note = app.descendants(matching: .any)["chat-composer-model-selection-target"]
             inlineModel.tap()
+            self.openModelSheetFromMenu(in: app)
             XCTAssertTrue(app.navigationBars["Model"].waitForExistence(timeout: 3))
             XCTAssertFalse(note.exists, "No scope note for a \(target) pick")
 
@@ -1126,6 +1120,7 @@ extension OpenClawSnapshotUITests {
             self.waitForValue("Claude Opus 4.1", of: inlineModel)
 
             inlineModel.tap()
+            self.openModelSheetFromMenu(in: app)
             XCTAssertTrue(app.navigationBars["Model"].waitForExistence(timeout: 3))
             XCTAssertFalse(note.exists, "No scope note for a \(target) pick")
             let picked = self.pickerModelRow("anthropic/claude-opus-4-1", provider: "anthropic", in: app)
@@ -1143,7 +1138,6 @@ extension OpenClawSnapshotUITests {
         let input = self.chatMessageInput(in: app)
         input.tap()
         XCTAssertTrue(app.buttons["chat-composer-inline-model"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["chat-composer-inline-effort"].exists)
         actions.tap()
 
         XCTAssertTrue(app.buttons["Rename…"].waitForExistence(timeout: 5))
