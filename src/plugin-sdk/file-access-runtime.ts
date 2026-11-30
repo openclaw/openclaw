@@ -35,6 +35,8 @@ export { writeFileWindowFully } from "../infra/file-descriptor.js";
 export { openRootFile } from "../infra/boundary-file-read.js";
 export {
   ensureDurableDirectory,
+  isHardlinkFallbackError,
+  publishFileExclusive,
   sha256File,
   syncDirectory,
   type DirectorySyncOutcome,

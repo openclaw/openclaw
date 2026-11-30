@@ -5,7 +5,7 @@ import {
   isHardlinkFallbackError,
   publishFileExclusive,
   sha256File,
-} from "@openclaw/fs-safe/durability";
+} from "openclaw/plugin-sdk/file-access-runtime";
 import { hasNodeErrorCode, lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import pLimit from "p-limit";
