@@ -241,6 +241,37 @@ describe("authenticated WebSocket request trace dispatch", () => {
     },
   );
 
+  it("returns an admitted send receipt after its delegated run ends", async () => {
+    let authorityActive = true;
+    const gate = createRequestGate();
+    const send = vi.fn(async ({ respond }: Parameters<Handler>[0]) => {
+      await gate.wait();
+      respond(true, { messageId: "settled-message" });
+    });
+    const harness = createDispatchTestHarness({
+      extraHandlers: { send },
+      buildRequestContext: () => ({
+        getRuntimeConfig: () => ({}),
+        validateAgentRuntimeApprovalAuthority: () => authorityActive,
+      }),
+    });
+    const client = createClient();
+    client.internal = { agentRuntimeIdentity: createTestAgentRuntimeIdentity("admitted-send") };
+    const dispatch = harness.dispatcher.dispatch(
+      { ...requestFrame("admitted-send", "send"), params: { idempotencyKey: "admitted-send" } },
+      client,
+    );
+    await gate.during(dispatch, () => {
+      authorityActive = false;
+    });
+    expect(send).toHaveBeenCalledOnce();
+    expect(await harness.awaitResponseFrame("admitted-send")).toMatchObject({
+      ok: true,
+      payload: { messageId: "settled-message" },
+    });
+    expect(harness.close).not.toHaveBeenCalled();
+  });
+
   it.each([
     { change: "shared-auth", closeReason: "gateway auth changed" },
     { change: "invalidated", closeReason: "client invalidated: device-token-revoked" },

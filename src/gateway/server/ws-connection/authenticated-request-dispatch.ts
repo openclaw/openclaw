@@ -17,6 +17,7 @@ import {
   formatValidationErrors,
   validateRequestFrame,
 } from "../../../../packages/gateway-protocol/src/index.js";
+import { resolveChannelMessageActionFacts } from "../../../channels/plugins/message-action-names.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import {
   createChildDiagnosticTraceContext,
@@ -479,9 +480,17 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         }
         return true;
       };
+      const messageAction =
+        req.method === "message.action"
+          ? resolveChannelMessageActionFacts(asOptionalRecord(req.params)?.action)
+          : undefined;
+      const ownsWriteOutcome =
+        req.method === "agent" || req.method === "send" || (messageAction && !messageAction.readOnly);
       const respondWithAuthority: typeof respond = (ok, payload, error, meta) => {
         try {
-          if (hasCurrentRuntimeAuthority()) {
+          // The handler owns accepted writes. The router still fences starts and
+          // the method layer checks admission and guards successful live reads.
+          if ((handlerStarted && ownsWriteOutcome) || hasCurrentRuntimeAuthority()) {
             respond(ok, payload, error, meta);
           }
         } catch (cause) {
