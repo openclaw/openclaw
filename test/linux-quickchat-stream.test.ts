@@ -680,6 +680,25 @@ test("a cached terminal retry presents the recovered reply and unlocks without a
   expectState(harness, { readOnly: false, sendDisabled: false, draft: "A prepared follow-up" });
 });
 
+test("/stop can interrupt the reply streaming in Quick Chat", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "first");
+  harness.event("first", "delta", { message: { content: "Partial" } });
+  await harness.advanceTime(450);
+  harness.setMessage("/stop");
+  assert.equal(harness.sendDisabled(), false);
+  const stopping = harness.send(false);
+  harness.event("first", "aborted");
+  harness.resolveSend({ sessionKey: "global", ok: true, aborted: true, runIds: ["first"] });
+  await stopping;
+  expectState(harness, {
+    activeRunId: "first",
+    replyState: "Stopped",
+    replyText: "Partial\n\n(stopped)",
+    draft: "",
+  });
+});
+
 test("a reconnected reply accepts only its own complete final, once", async () => {
   const harness = readyHarness("answer");
   await acknowledge(harness, "reply");

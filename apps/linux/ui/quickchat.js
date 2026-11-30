@@ -357,12 +357,14 @@ function setGatewayState(payload) {
   }
 }
 
+function isSendBlocked(message) {
+  return gatewayState !== "up" || !message || selectingAgent || sending || accepted ||
+    (activeReply !== null && !activeReply.terminalState && message.toLowerCase() !== "/stop");
+}
+
 function updateSendButton() {
-  const empty = !elements.input.value.trim();
   const streaming = activeReply !== null && !activeReply.terminalState;
-  elements.send.disabled =
-    gatewayState !== "up" || activeIdentity === null || empty ||
-    selectingAgent || sending || accepted || streaming;
+  elements.send.disabled = activeIdentity === null || isSendBlocked(elements.input.value.trim());
   elements.send.classList.toggle("sending", sending);
   elements.send.classList.toggle("accepted", accepted);
   elements.sendIcon.textContent = sending ? "" : accepted ? "✓" : "↑";
@@ -1242,8 +1244,7 @@ function reveal() {
 
 async function send(openDashboard) {
   const message = elements.input.value.trim();
-  if (gatewayState !== "up" || !message || selectingAgent || sending || accepted ||
-      (activeReply && !activeReply.terminalState)) {
+  if (isSendBlocked(message)) {
     return;
   }
   if (activeIdentity === null) {
