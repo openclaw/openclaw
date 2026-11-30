@@ -1,12 +1,13 @@
 import type { ModelAuthStatusResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
-import { clampText, formatRelativeTimestamp, formatTimeAgo } from "../lib/format.ts";
+import { clampText, formatTimeAgo } from "../lib/format.ts";
 import {
   hasRoutineOAuthExpiry,
   isMonitoredAuthProvider,
   listEffectiveModelAuthProviders,
 } from "../lib/model-auth.ts";
+import { items } from "./sidebar-attention-auth-deadline.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
 registerSidebarAttentionEnglish();
@@ -18,48 +19,10 @@ export function buildSidebarAttentionEntries(params: {
   modelAuthAgentId?: string | null;
   now: number;
 }): SidebarAttentionItem[] {
-  const entries: SidebarAttentionItem[] = [];
+  const entries = items(params.modelAuthStatus, params.modelAuthAgentId ?? null, params.now);
   const monitored = listEffectiveModelAuthProviders(params.modelAuthStatus?.providers ?? []).filter(
     isMonitoredAuthProvider,
   );
-  for (const provider of monitored) {
-    for (const profile of provider.profiles) {
-      const deadline = profile.refreshExpiresAt;
-      if (
-        deadline === undefined ||
-        deadline <= params.now ||
-        deadline - params.now > 24 * 60 * 60_000
-      ) {
-        continue;
-      }
-      const signature = `agent:${params.modelAuthAgentId ?? ""}\n${provider.provider}\n${profile.profileId}\n${deadline}`;
-      const account = profile.email || profile.displayName || profile.profileId;
-      const label = profile.planLabel || provider.displayName;
-      entries.push({
-        type: "attention",
-        category: "system",
-        kind: "modelAuthExpired",
-        dismissal: { kind: "modelAuthExpired", signature },
-        requiresAction: false,
-        severity: "warning",
-        icon: "plug",
-        label,
-        detail: t("attention.signInEnds", {
-          provider: label,
-          account,
-          time: formatRelativeTimestamp(deadline),
-        }),
-        arrivedAtMs: deadline - 24 * 60 * 60_000,
-        inlineAction: {
-          label: t("attention.signIn"),
-          routeId: "model-providers",
-          agentId: params.modelAuthAgentId ?? null,
-        },
-        signature,
-        action: { kind: "navigate", routeId: "model-providers" },
-      });
-    }
-  }
   const expired = monitored.filter(
     (provider) =>
       provider.status === "missing" ||

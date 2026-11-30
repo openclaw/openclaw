@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildSidebarInboxEntries, sidebarInboxTabCounts } from "./sidebar-attention-entries.ts";
-import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
 import { inboxMention } from "./sidebar-inbox.test-support.ts";
+import { buildSidebarAttentionEntries } from "./sidebar-model-auth-attention.ts";
 
 function accountWarning(arrivedAtMs: number) {
   return buildSidebarAttentionEntries({

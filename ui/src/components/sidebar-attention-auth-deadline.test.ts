@@ -64,6 +64,7 @@ async function setup(expiresInMs?: number, refreshGrant = false) {
   store = createStore(harness.gateway);
   store.activate(SidebarAttentionStoreOwner);
   await vi.advanceTimersByTimeAsync(0);
+  await vi.dynamicImportSettled();
   return {
     authRequest,
     client,

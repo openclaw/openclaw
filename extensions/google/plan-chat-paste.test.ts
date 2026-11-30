@@ -56,7 +56,10 @@ describe("Google sign-in address in chat", () => {
         { sessionKey },
       );
       expect(await code).toBe("secret-code");
-      expect(stored?.message?.content).toBe(
+      if (stored?.message?.role !== "user") {
+        throw new Error("Expected a redacted user message");
+      }
+      expect(stored.message.content).toBe(
         `Here: [Google sign-in address hidden · ${state}]\nhttp://127.0.0.1:4321/oauth2callback?code=stale-secret&state=old_google_state_123`,
       );
       expect(
@@ -88,7 +91,10 @@ describe("Google sign-in address in chat", () => {
         { message: { role: "user", content: callback, timestamp: 0 } },
         { sessionKey: "agent:main:telegram:group:123" },
       );
-      expect(stored?.message?.content).not.toContain("group-code");
+      if (stored?.message?.role !== "user") {
+        throw new Error("Expected a redacted user message");
+      }
+      expect(stored.message.content).not.toContain("group-code");
       expect(
         await dispatch(
           { content: `[Google sign-in address hidden · ${state}]`, isGroup: true },

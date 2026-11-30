@@ -68,7 +68,12 @@ export function waitForGooglePlanChatPaste(params: {
   signal: AbortSignal;
   timeoutMs: number;
 }): Promise<string> {
-  const { promise, resolve, reject } = Promise.withResolvers<string>();
+  let resolve!: (code: string) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<string>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
   const cleanup = () => {
     clearTimeout(timer);
     params.signal.removeEventListener("abort", abort);

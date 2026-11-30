@@ -29,13 +29,13 @@ import {
   type SidebarAttentionDismissal,
 } from "./sidebar-attention-dismissals.ts";
 import { buildSidebarInboxEntries, type SidebarInboxEntry } from "./sidebar-attention-entries.ts";
-import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
 import type { OpenClawIdAttention } from "./sidebar-attention-openclaw-id.ts";
 import {
   resolveSidebarHistoricalUpdateAttention,
   resolveSidebarUpdateAttention,
   retainedDismissals,
 } from "./sidebar-attention-update.ts";
+import type * as AuthDeadline from "./sidebar-model-auth-attention.ts";
 
 type SidebarAttentionOwner = {
   connectionRevision: number;
@@ -90,6 +90,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
   #modelAuthStatus: ModelAuthStatusResult | null = null;
+  #authDeadline: typeof AuthDeadline | null = null;
   #modelAuthAgentId: string | null = null;
   #modelAuthRefreshAt?: number;
   #healthRefreshTimer?: ReturnType<typeof globalThis.setTimeout>;
@@ -282,11 +283,12 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const overlay = this.sources.overlays.snapshot;
     const update = resolveSidebarUpdateAttention(this.sources);
     const historicalUpdate = resolveSidebarHistoricalUpdateAttention(this.sources);
-    const attention = buildSidebarAttentionEntries({
-      modelAuthStatus: this.#modelAuthStatus,
-      modelAuthAgentId: this.#modelAuthAgentId,
-      now,
-    });
+    const attention =
+      this.#authDeadline?.buildSidebarAttentionEntries({
+        modelAuthStatus: this.#modelAuthStatus,
+        modelAuthAgentId: this.#modelAuthAgentId,
+        now,
+      }) ?? [];
     return buildSidebarInboxEntries({
       approvals: overlay.approvalQueue,
       attention: [
@@ -452,6 +454,17 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
             while (refresh.requested && currentAuth()) {
               refresh.requested = false;
               const status = await loadModelAuthStatus(client, { agentId }).catch(() => null);
+              if (
+                status?.providers.some(
+                  (provider) =>
+                    provider.status === "missing" ||
+                    provider.status === "expired" ||
+                    provider.profiles.some((profile) => profile.refreshExpiresAt !== undefined),
+                )
+              ) {
+                // Load auth attention only for accounts that have something to report.
+                this.#authDeadline ??= await import("./sidebar-model-auth-attention.ts");
+              }
               // An unavailable catalog cannot establish that a dismissed warning has cleared.
               if (currentAuth() && status && !status.unavailable) {
                 this.#modelAuthStatus = status;
