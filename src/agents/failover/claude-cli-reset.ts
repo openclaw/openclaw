@@ -12,7 +12,16 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 /** Longer than any subscription window (weekly) with slack; anything beyond is not a reset. */
 const MAX_RESET_SECONDS = 40 * 24 * 60 * 60;
 
-function zoneParts(timestampMs: number, timeZone: string): Record<string, number> {
+type ZoneParts = {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+  second: number;
+};
+
+function zoneParts(timestampMs: number, timeZone: string): ZoneParts {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone,
     hourCycle: "h23",
@@ -23,13 +32,16 @@ function zoneParts(timestampMs: number, timeZone: string): Record<string, number
     minute: "2-digit",
     second: "2-digit",
   }).formatToParts(new Date(timestampMs));
-  const out: Record<string, number> = {};
-  for (const part of parts) {
-    if (part.type !== "literal") {
-      out[part.type] = Number(part.value);
-    }
-  }
-  return out;
+  const read = (type: keyof ZoneParts) =>
+    Number(parts.find((part) => part.type === type)?.value ?? Number.NaN);
+  return {
+    year: read("year"),
+    month: read("month"),
+    day: read("day"),
+    hour: read("hour"),
+    minute: read("minute"),
+    second: read("second"),
+  };
 }
 
 function zoneOffsetMs(timestampMs: number, timeZone: string): number {
@@ -65,6 +77,9 @@ export function claudeCliResetSeconds(
     return undefined;
   }
   const [, monthName, dayText, yearText, hourText, minuteText, meridiem, timeZone] = match;
+  if (!hourText || !meridiem || !timeZone) {
+    return undefined;
+  }
   const hour12 = Number(hourText);
   const minute = minuteText ? Number(minuteText) : 0;
   if (hour12 < 1 || hour12 > 12 || minute > 59) {
