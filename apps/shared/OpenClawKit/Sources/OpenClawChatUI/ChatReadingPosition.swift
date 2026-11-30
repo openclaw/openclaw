@@ -54,6 +54,11 @@ struct ChatReadingGeometry: Equatable {
         max(self.topOffset, self.contentHeight - self.viewportHeight + self.insetBottom)
     }
 
+    /// Use the same half-point tolerance as offset writes, including the composer's adjusted inset.
+    var isAtBottom: Bool {
+        self.offsetY >= self.bottomOffset - 0.5
+    }
+
     /// The bottom offset without the reply's room.
     var naturalBottomOffset: CGFloat {
         max(self.topOffset, self.contentHeight - self.viewportHeight + self.baseInsetBottom)
@@ -313,11 +318,15 @@ struct ChatReadingPolicy {
         return self.layout(geometry, interacting: interacting, row: row, topRow: { nil })
     }
 
-    /// The reader's scroll ended away from the live edge: hold the row now at the top.
-    mutating func readerSettled(_ geometry: ChatReadingGeometry, topRow: ChatReadingRow?) {
-        self.mode = nil
-        self.disclosure = nil
-        self.anchor = topRow.map { Anchor($0, offsetY: geometry.offsetY) }
+    /// Only reaching the actual bottom resumes following. A short drag away is still a reading position.
+    mutating func readerSettled(_ geometry: ChatReadingGeometry, topRow: @autoclosure () -> ChatReadingRow?) {
+        if geometry.isAtBottom {
+            self.setMode(.latest)
+        } else {
+            self.mode = nil
+            self.disclosure = nil
+            self.anchor = topRow().map { Anchor($0, offsetY: geometry.offsetY) }
+        }
     }
 
     /// A disclosure is a user content edit: the rows above the tapped header, and so the header,
@@ -334,7 +343,7 @@ struct ChatReadingPolicy {
     mutating func disclosureDidSettle(_ geometry: ChatReadingGeometry) {
         guard let disclosure, self.mode == nil else { return }
         self.disclosure = nil
-        if disclosure.resumesFollowing, geometry.offsetY >= geometry.bottomOffset - 0.5 {
+        if disclosure.resumesFollowing, geometry.isAtBottom {
             self.mode = .latest
             self.anchor = nil
         }
