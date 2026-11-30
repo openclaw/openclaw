@@ -144,6 +144,22 @@ it.each([true, false])(
   },
 );
 
+it("delivers the rest of a confirmed reply after a lost send acknowledgement", async () => {
+  const h = timedHarness({ send: throwClose, wait: () => timeout });
+  const prompt = await start(h);
+  reconnect(h.agent);
+  await h.chat(prompt.runId, {
+    state: "delta",
+    message: { content: [{ type: "text", text: "First" }] },
+  });
+  await vi.advanceTimersByTimeAsync(5_000);
+  await h.chat(prompt.runId, {
+    message: { content: [{ type: "text", text: "First, then last." }] },
+  });
+  await expect(prompt.result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual(["First", ", then last."]);
+});
+
 it("keeps accepted prompts pending when the deadline recheck times out", async () => {
   const h = timedHarness({ send: () => ({}), wait: () => timeout });
   const prompt = await start(h);
