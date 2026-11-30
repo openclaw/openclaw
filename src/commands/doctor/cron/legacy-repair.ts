@@ -163,6 +163,7 @@ export async function loadLegacyCronRepairState(params: {
     invalidConfigRows,
     persistedQuarantine,
     projectedOwnersByJobId,
+    loadedJobs: loaded.store.jobs,
     rawJobs: currentJobs,
     jobsFingerprint: loaded.jobsFingerprint,
     ownerRows,
@@ -266,6 +267,16 @@ export async function applyLegacyCronStoreRepair(
   }
 
   changes.push(...retirementChanges);
+  if (normalized.issues.backfilledHumanOwner) {
+    changes.push(
+      `Saved the recorded creator profile as the owner for ${pluralize(normalized.issues.backfilledHumanOwner, "automation")}; existing tool permissions were preserved.`,
+    );
+  }
+  for (const jobId of normalized.pausedUnprovenHumanOwnerJobs) {
+    warnings.push(
+      `Paused automation ${jobId}: the recorded creator profile has no ID. Ask an administrator to claim this automation by selecting its owner on the Automations page, then review and re-enable it.`,
+    );
+  }
   if (normalized.issues.reconciledOwnerAccount) {
     changes.push(
       `Reconciled ${pluralize(normalized.issues.reconciledOwnerAccount, "cron job owner account")} from persisted creator identity; existing tool permissions were preserved.`,
@@ -514,7 +525,10 @@ export async function repairCronCodexModelRefsAfterConfigWrite(
     normalizeOptionalString(readLegacyCronStorePath(params.cfg)),
   );
   try {
-    if (!params.migrateCodexModelRefs && !params.repairRetiredModelRefs) {
+    const migratingGemini = [...(params.authProfileIdMap?.keys() ?? [])].some((id) =>
+      id.startsWith("gemini:"),
+    );
+    if (!params.migrateCodexModelRefs && !params.repairRetiredModelRefs && !migratingGemini) {
       const loaded = await loadCronJobsStoreWithConfigJobsReadOnly(storePath);
       const { store } = loaded;
       const repaired = { ...store, jobs: [...store.jobs] };

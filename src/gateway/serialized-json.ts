@@ -54,6 +54,18 @@ export class SerializedJsonPayload {
   }
 }
 
+/** A response field measured from the same JSON the transport will send. */
+export class SerializedJsonField {
+  constructor(
+    readonly json: string,
+    readonly value: unknown,
+  ) {}
+
+  toJSON(): unknown {
+    return this.value;
+  }
+}
+
 /** Retain immutable row encodings; conditional replies may never send the full array. */
 export function registerSerializedJsonArray<T>(
   values: readonly T[],
@@ -72,9 +84,12 @@ export function serializedJsonArrayBytes(values: readonly unknown[]): number {
   return serializedArrays.get(values)?.retainedBytes ?? 0;
 }
 
-function arrayBytes(value: unknown): Uint8Array | readonly Uint8Array[] | undefined {
+function serializedField(value: unknown): string | Uint8Array | readonly Uint8Array[] | undefined {
   if (value instanceof SerializedJsonArray) {
     return value.segments;
+  }
+  if (value instanceof SerializedJsonField) {
+    return value.json;
   }
   const encoded = Array.isArray(value) ? serializedArrays.get(value) : undefined;
   if (encoded?.rows) {
@@ -215,12 +230,12 @@ export function serializeGatewayFrame(value: unknown): string | SerializedGatewa
   const list = payload && asOptionalRecord(Object.getOwnPropertyDescriptor(payload, "list")?.value);
   const initialHistory = payload && asOptionalRecord(payload.initialHistory);
   const history = initialHistory && asOptionalRecord(initialHistory.payload);
-  const arrayOwner = [payload, list, history].find(
+  const fieldOwner = [payload, list, history].find(
     (record) =>
       record &&
       typeof record.toJSON !== "function" &&
       Object.keys(record).some((key) =>
-        arrayBytes(Object.getOwnPropertyDescriptor(record, key)?.value),
+        serializedField(Object.getOwnPropertyDescriptor(record, key)?.value),
       ),
   );
   if (
@@ -228,7 +243,7 @@ export function serializeGatewayFrame(value: unknown): string | SerializedGatewa
     !payload ||
     typeof frame.toJSON === "function" ||
     typeof payload.toJSON === "function" ||
-    !arrayOwner
+    !fieldOwner
   ) {
     return JSON.stringify(value);
   }
@@ -239,27 +254,29 @@ export function serializeGatewayFrame(value: unknown): string | SerializedGatewa
     let separator = "";
     for (const key of Object.keys(record)) {
       const field = record[key];
-      const rawArray = record === arrayOwner ? arrayBytes(field) : undefined;
+      const raw = record === fieldOwner ? serializedField(field) : undefined;
       const nestedPayload =
         field === payload
           ? payload
           : field === initialHistory
             ? initialHistory
-            : field === arrayOwner
-              ? arrayOwner
+            : field === fieldOwner
+              ? fieldOwner
               : undefined;
-      const encoded = rawArray || nestedPayload ? `${JSON.stringify(key)}:` : fieldJson(key, field);
+      const encoded = raw || nestedPayload ? `${JSON.stringify(key)}:` : fieldJson(key, field);
       if (!encoded) {
         continue;
       }
       json += `${separator}${encoded}`;
       separator = ",";
-      if (rawArray) {
+      if (typeof raw === "string") {
+        json += raw;
+      } else if (raw) {
         chunks.push(Buffer.from(json));
-        if (rawArray instanceof Uint8Array) {
-          chunks.push(rawArray);
+        if (raw instanceof Uint8Array) {
+          chunks.push(raw);
         } else {
-          chunks.push(...rawArray);
+          chunks.push(...raw);
         }
         json = "";
       } else if (nestedPayload) {

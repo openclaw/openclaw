@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.11.10",
+  "version": "2026.11.12",
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
@@ -344,7 +344,6 @@
     "!dist/extensions/firecrawl/**",
     "!dist/extensions/fireworks/**",
     "!dist/extensions/fish-audio-speech/**",
-    "!dist/extensions/gbrain/**",
     "!dist/extensions/google-meet/**",
     "!dist/extensions/googlechat/**",
     "!dist/extensions/gmi/**",
@@ -513,7 +512,8 @@
     "!dist/plugin-sdk/skill-authoring-runtime.d.ts",
     "!dist/plugin-sdk/skill-workshop-host-runtime.d.ts",
     "!dist/plugin-sdk/skill-workshop-host-cli.d.ts",
-    "!dist/plugin-sdk/meeting-plugin-entry.d.ts"
+    "!dist/plugin-sdk/meeting-plugin-entry.d.ts",
+    "!dist/plugin-sdk/agent-control-runtime.d.ts"
   ],
   "type": "module",
   "main": "dist/index.js",
@@ -751,6 +751,9 @@
     "./plugin-sdk/interactive-runtime": {
       "types": "./dist/plugin-sdk/interactive-runtime.d.ts",
       "default": "./dist/plugin-sdk/interactive-runtime.js"
+    },
+    "./plugin-sdk/agent-control-runtime": {
+      "default": "./dist/plugin-sdk/agent-control-runtime.js"
     },
     "./plugin-sdk/outbound-media": {
       "default": "./dist/plugin-sdk/outbound-media.js"
@@ -1863,6 +1866,7 @@
     "check:changelog-attributions": "node --import ./scripts/tsx.mjs scripts/check-changelog-attributions.mts",
     "check:coercion-helpers": "node --import ./scripts/tsx.mjs scripts/check-coercion-helper-declarations.mts",
     "check:control-ui-controllers": "node --import ./scripts/tsx.mjs scripts/check-control-ui-controllers.mts",
+    "check:control-ui-setting-ids": "node --import ./scripts/tsx.mjs scripts/check-control-ui-setting-ids.mts",
     "check:database-first-legacy-stores": "node --import ./scripts/tsx.mjs scripts/check-database-first-legacy-stores.mts",
     "check:database-dialect-ratchet": "node --import ./scripts/tsx.mjs scripts/check-database-dialect-ratchet.mts",
     "check:database-worker-ratchet": "node --max-old-space-size=4096 --import ./scripts/tsx.mjs scripts/check-database-worker-ratchet.mts",
@@ -1909,7 +1913,7 @@
     "ci:git-owner:gen": "node scripts/generate-ci-git-owner.mts",
     "frv": "node scripts/frv.mjs",
     "ci:timings": "node scripts/ci-run-timings.mjs --latest-main",
-    "ci:timings:refit": "node --import ./scripts/tsx.mjs scripts/ci-refit-test-timings.mts",
+    "ci:timings:refit": "node scripts/ci-refit-test-timings.mjs",
     "ci:timings:recent": "node scripts/ci-run-timings.mjs --recent 10",
     "ci:timings:trend": "node scripts/ci-run-timings.mjs --trend-hours 72 --compare-hours 12",
     "clean:dist": "node -e \"require('fs').rmSync('dist', {recursive: true, force: true})\"",
@@ -2194,7 +2198,6 @@
     "test:docker:container-image-upgrade": "bash scripts/e2e/container-image-upgrade-docker.sh",
     "test:docker:e2e-build": "bash scripts/e2e/build-image.sh",
     "test:docker:gateway-network": "bash scripts/e2e/gateway-network-docker.sh",
-    "test:docker:gbrain": "bash scripts/e2e/gbrain-docker.sh",
     "test:docker:kitchen-sink-plugin": "bash scripts/e2e/kitchen-sink-plugin-docker.sh",
     "test:docker:kitchen-sink-rpc": "bash scripts/e2e/kitchen-sink-rpc-docker.sh",
     "test:docker:live-acp-bind": "bash scripts/test-live-acp-bind-docker.sh",
@@ -2291,6 +2294,7 @@
     "test:e2e:gateway": "node scripts/run-vitest.mjs run --config test/vitest/vitest.e2e.config.ts",
     "test:e2e:node-auto-update": "node scripts/e2e/lib/node-auto-update/scenario.mjs",
     "test:e2e:openshell": "node --import ./scripts/tsx.mjs scripts/run-with-env.mts OPENCLAW_E2E_OPENSHELL=1 -- node scripts/run-vitest.mjs run --config test/vitest/vitest.e2e.config.ts extensions/openshell/src/backend.e2e.test.ts",
+    "test:e2e:system-event-account": "node scripts/e2e/lib/upgrade-survivor/system-event-account.mjs",
     "test:extension": "node --import ./scripts/tsx.mjs scripts/test-extension.mts",
     "test:extensions": "node scripts/test-projects.mts extensions",
     "test:extensions:batch": "node scripts/test-extension-batch.mts",
@@ -2516,7 +2520,6 @@
     "qrcode": "1.5.4",
     "rastermill": "0.4.1",
     "semver": "7.8.5",
-    "tar": "7.5.22",
     "tslog": "5.4.0",
     "typebox": "1.4.3",
     "undici": "8.12.4",
@@ -2578,6 +2581,7 @@
     "string-width": "8.3.0",
     "stylelint": "17.16.0",
     "stylelint-config-recommended": "18.0.0",
+    "tar": "7.5.22",
     "tinyglobby": "0.2.17",
     "tree-sitter-bash": "0.25.1",
     "tsdown": "0.23.4",

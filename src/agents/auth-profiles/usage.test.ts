@@ -177,7 +177,11 @@ describe("failure retry windows (#23516)", () => {
         lastRateLimitAt: testNow,
         ...(expected === undefined
           ? {}
-          : { cooldownUntil: testNow + expected, cooldownReason: "rate_limit" }),
+          : {
+              cooldownUntil: testNow + expected,
+              cooldownReason: "rate_limit",
+              rateLimitReset: { at: testNow + expected },
+            }),
       });
     },
   );
