@@ -7,6 +7,23 @@ import { catalogToolOperation } from "./chat-tool-operation-copy.ts";
 
 const search = { id: "search", name: "web_search" };
 
+it.each([
+  ["create", { reused: true }, "Reused Crabbox"],
+  ["stop", { stopped: true }, "No Crabbox to stop"],
+  ["create", undefined, "Create Crabbox"],
+  ["stop", undefined, "Stop Crabbox"],
+] as const)("reports the recorded Crabbox %s outcome (%j)", (action, details, expected) => {
+  expect(
+    catalogToolOperation({ id: "crabbox", name: "crabbox", args: { action }, details }, "succeeded")
+      ?.label,
+  ).toBe(expected);
+});
+
+it("does not label a model override as a status check", () => {
+  const card = { id: "status", name: "session_status", args: { model: "example/model" } };
+  expect(catalogToolOperation(card, "running")).toBeUndefined();
+});
+
 it("describes the recorded automation without guessing when arguments are missing", () => {
   const card = { id: "automation", name: "automations" };
   expect(catalogToolOperation(card, "succeeded")?.label).toBe("Automation action completed");

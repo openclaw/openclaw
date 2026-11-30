@@ -361,6 +361,10 @@ export function catalogToolOperation(
       ),
     };
   }
+  // With a model argument this tool can set an override as well as reading status.
+  if (name === "session_status" && normalizeOptionalString(args?.model)) {
+    return undefined;
+  }
   // A completed tool call is not a delivery receipt. A turn can also finish without a reply.
   if (outcome === "succeeded" && (name === "conversations_send" || name === "conversations_turn")) {
     const status =
@@ -450,6 +454,17 @@ export function catalogToolOperation(
         : "action";
   if (mediaGenerator && operation === "generate" && phase === "done") {
     phase = completedMediaGenerationPhase(card, name.slice(0, -"_generate".length));
+  }
+  if (name === "crabbox" && phase === "done" && (operation === "create" || operation === "stop")) {
+    const details = asNullableRecord(card.details);
+    const receipt = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+    if (operation === "create") {
+      phase = receipt?.reused === true ? "reused" : receipt?.reused === false ? "done" : "action";
+    } else if (receipt?.stopped !== true) {
+      phase = "action";
+    } else if (!asNullableRecord(receipt.environment)) {
+      phase = "nothingToStop";
+    }
   }
   if (name === "message" && operation === "reply" && phase === "done") {
     const receipt = readMessageReceipt(card);

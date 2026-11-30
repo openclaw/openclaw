@@ -233,17 +233,16 @@ export function resolveToolOperationLabel(
       : name === "sessions_search"
         ? byOutcome(outcome, "searchingChats", "searchedChats", "chatSearch")
         : undefined;
-  if (!sessionLabel) {
-    const operation = catalogToolOperation(card, outcome, addressed);
-    if (operation) {
-      return operation.label;
-    }
+  const context = name === "sessions_history" || addressed ? addressed?.name : detail;
+  const action = !sessionLabel && !context ? catalogToolOperation(card, outcome)?.label : undefined;
+  if (action) {
+    return action;
   }
   return [
     sessionLabel
       ? t(`chat.toolCards.${sessionLabel}`)
       : resolveToolDisplayIdentity(call.name).label,
-    name === "sessions_history" ? addressed?.name : addressed ? addressed.name : detail,
+    context,
   ]
     .filter(Boolean)
     .join(" ");
