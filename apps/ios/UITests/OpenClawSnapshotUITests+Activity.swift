@@ -574,8 +574,33 @@ extension OpenClawSnapshotUITests {
             app.navigationBars.staticTexts["Task progress"].firstMatch.tap()
         }
         XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
+        // The checklist counts the steps; the summary bar carries no count of its own.
+        XCTAssertFalse(app.staticTexts["2 of 5 completed"].exists)
+        // An idle plan shows no spinner; a refresh in progress does.
+        let working = app.descendants(matching: .any)["chat-activity-progress-working"]
+        XCTAssertFalse(working.exists)
+        refresh.tap()
+        XCTAssertTrue(working.waitForExistence(timeout: 5))
         dismiss.tap()
         XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
+    }
+
+    func testTaskProgressMenuTurnsTheFeatureOff() throws {
+        launchApp(for: Self.activityTarget, additionalArguments: ["--openclaw-activity-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let pill = self.activityPill("progress", in: app)
+        XCTAssertTrue(pill.waitForExistence(timeout: 8))
+        pill.tap()
+        let menu = app.buttons["chat-activity-progress-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        // Top right, as on the web chat's task progress.
+        XCTAssertGreaterThan(menu.frame.minX, app.frame.midX)
+        menu.tap()
+        let turnOff = app.buttons["Don’t show task progress again"]
+        XCTAssertTrue(turnOff.waitForExistence(timeout: 5))
+        turnOff.tap()
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(self.activityPill("goal", in: app).exists)
     }
 
     func testGoalControlsReflectConfirmedChanges() throws {

@@ -79,10 +79,13 @@ struct ChatActivitySheetView: View {
         case .goal:
             EmptyView() // The Goal owns its content-fitted presentation.
         case .progress:
-            ChatActivityProgressPage(viewModel: self.viewModel, onHide: {
-                self.onHideProgress()
-                self.dismiss()
-            })
+            ChatActivityProgressPage(
+                viewModel: self.viewModel,
+                onHide: {
+                    self.onHideProgress()
+                    self.dismiss()
+                },
+                onTurnOff: { self.dismiss() })
         case .subagents:
             ChatActivitySubagentsPage(onOpen: self.onOpenChild, viewModel: self.viewModel)
         case let .pullRequest(id):
@@ -629,7 +632,9 @@ private struct ChatActivityElapsed: View {
 private struct ChatActivityProgressPage: View {
     let viewModel: OpenClawChatViewModel
     let onHide: () -> Void
+    let onTurnOff: () -> Void
     @State private var confirmsClear = false
+    @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
 
     var body: some View {
         let card = self.viewModel.progressCard
@@ -690,6 +695,19 @@ private struct ChatActivityProgressPage: View {
             if let plan { self.actions(plan) }
         })
         .modifier(ChatActivitySoftBottomEdge())
+        .toolbar {
+            // The web chat's task progress menu: turning it off is this device's choice, undone in Settings › Chat.
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        self.showsTaskProgress = false
+                        self.onTurnOff()
+                    } label: { Label("Don’t show task progress again", systemImage: "eye.slash") }
+                } label: { Label("More actions", systemImage: "ellipsis").labelStyle(.iconOnly) }
+                    .tint(.primary)
+                    .accessibilityIdentifier("chat-activity-progress-menu")
+            }
+        }
     }
 
     private func actions(_ plan: ChatActivityPlan) -> some View {
@@ -723,7 +741,9 @@ private struct ChatActivityProgressPage: View {
                         // Busy keeps the button's size: a spinner takes the label's place.
                         self.actionLabel("Refresh", symbol: "arrow.clockwise")
                             .opacity(plan.refreshPending ? 0 : 1)
-                            .overlay { if plan.refreshPending { ProgressView().controlSize(.small) } }
+                            .overlay { if plan.refreshPending {
+                                OpenClawRingSpinner(lineWidth: 1.75).frame(width: 16, height: 16)
+                            } }
                     }
                     .modifier(ChatActivityButtonStyle())
                     .disabled(plan.refreshPending)
@@ -737,13 +757,6 @@ private struct ChatActivityProgressPage: View {
                 .accessibilityLabel(Text("Hide plan"))
                 .accessibilityIdentifier("chat-activity-progress-dismiss")
             }
-            Text("Hides the plan here until it changes.")
-                .font(OpenClawChatTypography.settingsFootnote)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .multilineTextAlignment(.trailing)
-                .padding(.horizontal, 18)
-                .padding(.top, 10)
         }
         .padding(.horizontal, 16)
         .padding(.top, 4)
@@ -757,34 +770,37 @@ private struct ChatActivityProgressPage: View {
         }
     }
 
+    /// The checklist already counts the steps, so the bar carries no count. A spinner shows only while the agent
+    /// works on the plan; an idle or finished plan shows no mark, and a reply that ended badly keeps its words.
     private func summary(_ plan: ChatActivityPlan) -> some View {
         let total = plan.steps.count
         let completed = plan.completed
         let outcome = ChatActivityRules.progress(plan).badge
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(verbatim: String(format: String(localized: "%lld of %lld completed"), completed, total))
-                    .font(OpenClawChatTypography.settingsBody)
-                    .fontWeight(.semibold)
-                    .monospacedDigit()
-                Spacer(minLength: 12)
-                if let outcome {
-                    HStack(spacing: 6) {
-                        if outcome.mark == .spinner {
-                            ProgressView().controlSize(.small)
-                        }
-                        Text(verbatim: outcome.label)
-                    }
-                    .font(OpenClawChatTypography.settingsFootnote)
-                    .foregroundStyle(outcome.tone == .problem ? Color(uiColor: .systemRed) : .secondary)
+        let working = plan.outcome == .running || plan.outcome == .updating
+        let ended = [.timedOut, .failed, .stopped].contains(plan.outcome) ? outcome : nil
+        var spoken = String(format: String(localized: "%lld of %lld completed"), completed, total)
+        if let outcome, plan.outcome != .waiting { spoken += ", " + outcome.label }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                ProgressView(value: Double(completed), total: Double(max(total, 1)))
+                    .tint(OpenClawChatTheme.assistantText)
+                if working, let outcome {
+                    ChatActivityStatusMark(badge: outcome, size: 16)
+                        .accessibilityIdentifier("chat-activity-progress-working")
                 }
             }
-            ProgressView(value: Double(completed), total: Double(max(total, 1)))
-                .tint(OpenClawChatTheme.assistantText)
-                .accessibilityHidden(true)
+            if let ended {
+                HStack(spacing: 6) {
+                    ChatActivityStatusMark(badge: ended, size: 14)
+                    Text(verbatim: ended.label)
+                }
+                .font(OpenClawChatTypography.settingsFootnote)
+                .foregroundStyle(ChatActivityStatusMark.ink(ended.tone))
+            }
         }
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: spoken))
         .accessibilityIdentifier("chat-activity-progress-summary")
     }
 }
@@ -814,7 +830,10 @@ private struct ChatActivityStepRow: View {
         case .completed:
             Image(systemName: "checkmark.circle.fill").foregroundStyle(.secondary)
         case .inProgress where self.isRunning:
-            ProgressView().controlSize(.small)
+            OpenClawRingSpinner(lineWidth: 1.75)
+                .foregroundStyle(OpenClawChatTheme.assistantText)
+                .frame(width: 16, height: 16)
+                .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
         case .inProgress:
             Image(systemName: "circle.circle").foregroundStyle(.primary)
         default:
