@@ -202,6 +202,7 @@ export function restoreFinalizedStartupRun(params: {
       job,
       {
         status: entry.status,
+        completionStatus,
         endedAt,
         triggerEval: params.triggerEval,
       },
@@ -211,11 +212,7 @@ export function restoreFinalizedStartupRun(params: {
   if (params.scriptResult) {
     // The payload script is the final writer when a trigger and payload both
     // update their shared state during the same successful run.
-    applyScriptRunResult(
-      job,
-      { status: entry.status, ...params.scriptResult },
-      { triggerOwnership },
-    );
+    applyScriptRunResult(job, { completionStatus, ...params.scriptResult }, { triggerOwnership });
   }
   state.deps.log.info(
     { jobId: job.id, runningAtMs, status: entry.status },

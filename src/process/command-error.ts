@@ -56,7 +56,10 @@ export function createCommandError(
   options: { timeoutMs: number },
 ): Error {
   const stderr = formatCommandOutput(result.stderr, 2_000);
-  const stdout = formatCommandOutput(result.stdout, 2_000);
+  const stdout =
+    "outputLimitStream" in result && result.outputLimitStream === "stdout"
+      ? ""
+      : formatCommandOutput(result.stdout, 2_000);
   let detail = stderr || stdout;
   if (stderr && stdout) {
     const budget = 2_000 - "stderr: \nstdout: ".length;

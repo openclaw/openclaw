@@ -33,6 +33,7 @@ import {
   finishUpdateRunAsync,
   recordUpdateRunStepAsync,
 } from "../infra/update-run-write.async.js";
+import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
 import type * as ProcessExec from "../process/exec.js";
 import type { SpawnResult } from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -251,7 +252,7 @@ it.each(["timestamps", "gitCommit"] as const)(
     expect(maintenanceWarning).not.toHaveBeenCalled();
     if (change === "gitCommit") {
       expect(reload).toHaveBeenCalledExactlyOnceWith([
-        { pluginId: "example", installHash: expect.any(String) },
+        { pluginId: "example", installHash: hashStableJson(current) },
       ]);
     } else {
       expect(reload).not.toHaveBeenCalled();

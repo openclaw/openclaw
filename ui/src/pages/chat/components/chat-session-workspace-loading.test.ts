@@ -495,7 +495,7 @@ it("keeps flat catalog request identities, metadata and artifact search scope", 
       },
     },
   );
-  const flat = projectWorkspaceCatalog(listing, {}, "session");
+  const flat = projectWorkspaceCatalog(listing, [], "session");
   expect(flat.session[0]).toMatchObject({
     key: "file:nested/report.md",
     path: "nested/report.md",

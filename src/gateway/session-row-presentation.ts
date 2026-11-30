@@ -42,6 +42,7 @@ import {
   projectPreparedSessionRunState,
   toProjectedSessionSharingTarget,
   prepareLinkedSessionEntryFilter,
+  prepareSessionRowSharing,
   type SessionRowReadView,
 } from "./session-row-prepared-read.js";
 import type * as records from "./session-row-projection-record.js";
@@ -61,7 +62,6 @@ import {
   resolveSessionVisibility,
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
-import { prepareProjectedSessionSharing } from "./session-sharing.js";
 import { isTitlePending } from "./session-title-state.js";
 import { matchesSessionArchiveFilter, resolveSessionChildOwners } from "./session-utils-core.js";
 import {
@@ -194,15 +194,8 @@ function prepareSessionRowRecipient(
   publication?: PublicationView,
   legacyPins = usesLegacySessionPins,
 ) {
-  const { cfg, policyConfig, rowContext } = projection.state;
-  const sharing = prepareProjectedSessionSharing({
-    cfg: policyConfig,
-    client: client ?? null,
-    memberAccess: (value, id) => projection.memberAccess(value.storePath, value.storeKey, id),
-    isMember: ({ agentId, storePath, storeKey }, identityId) =>
-      projection.describe({ agentId, storePath, key: storeKey })?.membership.has(identityId) ??
-      false,
-  });
+  const { state, sharing } = prepareSessionRowSharing(projection, client);
+  const { cfg, policyConfig, rowContext } = state;
   return {
     cfg,
     policyConfig,

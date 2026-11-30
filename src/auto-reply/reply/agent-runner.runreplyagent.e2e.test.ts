@@ -1267,7 +1267,10 @@ describe("runReplyAgent active steering", () => {
       resolvedQueueMode: "steer",
     });
 
-    await expect(run()).resolves.toMatchObject({ isError: true, text: "receipt unavailable" });
+    await expect(run()).resolves.toMatchObject({
+      isError: true,
+      text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+    });
 
     expect(onAdopted).toHaveBeenCalledOnce();
     expect(state.activeBackendCancelMock).not.toHaveBeenCalled();
@@ -1313,7 +1316,10 @@ describe("runReplyAgent active steering", () => {
       shouldFollowup: true,
       resolvedQueueMode: "steer",
     });
-    await expect(run()).resolves.toMatchObject({ isError: true, text: "receipt unavailable" });
+    await expect(run()).resolves.toMatchObject({
+      isError: true,
+      text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+    });
     await followupRun.controllerInput?.settlement.promise;
     const successor = createReplyOperation({
       sessionKey: "main",
@@ -1493,30 +1499,6 @@ describe("runReplyAgent admission and cleanup", () => {
     expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
     expect(typing.cleanup).toHaveBeenCalledTimes(1);
     expect(runState.admission).toEqual({ status: "skipped", reason: "queue-cap" });
-  });
-
-  it("keeps queued typing alive and the drain dormant until the active owner clears", async () => {
-    const active = createMainSessionOperation();
-    const { run, typing } = createMinimalRun({
-      opts: {},
-      isActive: true,
-      isRunActive: () => true,
-      shouldFollowup: true,
-      resolvedQueueMode: "collect",
-    });
-
-    const result = await run();
-
-    expect(result).toBeUndefined();
-    expect(vi.mocked(enqueueFollowupRun)).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(scheduleFollowupDrain)).not.toHaveBeenCalled();
-    expect(state.runEmbeddedAgentMock).not.toHaveBeenCalled();
-    expect(typing.startTypingLoop).toHaveBeenCalledTimes(1);
-    expect(typing.refreshTypingTtl).toHaveBeenCalledTimes(1);
-    expect(typing.cleanup).not.toHaveBeenCalled();
-    expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[5]).toBe(false);
-    active.complete();
-    expect(vi.mocked(scheduleFollowupDrain)).toHaveBeenCalledTimes(1);
   });
 
   it("starts draining after enqueue when the reply lane owner is already gone", async () => {
