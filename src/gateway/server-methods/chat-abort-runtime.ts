@@ -287,7 +287,13 @@ export async function abortChatRunsForSessionKeyWithPartials(
     : undefined;
   let descendants: Awaited<ReturnType<typeof abortControlledSubagents>>;
   let failure: { error: unknown } | undefined;
+  // Authority over work with no recorded owner (the session's creator) needs the loaded
+  // session: load it before choosing how much of the session this Stop cancels.
+  const preparedEarly = Boolean(params.cascadeDescendants && !plan.canCascade && prepare);
   try {
+    if (preparedEarly) {
+      await prepare?.();
+    }
     if (params.cascadeDescendants && plan.canCascade) {
       descendants = await abortControlledSubagents({
         cfg: params.session?.ok ? params.session.value.cfg : params.context.getRuntimeConfig(),
@@ -300,7 +306,8 @@ export async function abortChatRunsForSessionKeyWithPartials(
           : undefined,
         execCancellation: plan.commands,
         sessionOrigin: plan.sessionOrigin,
-        prepareSelection: prepare ? { acceptsRequest: plan.acceptsRequest, prepare } : undefined,
+        prepareSelection:
+          prepare && !preparedEarly ? { acceptsRequest: plan.acceptsRequest, prepare } : undefined,
         assertCurrent: params.assertCurrent,
         beforeKill: async () => {
           plan.abort();
@@ -309,7 +316,7 @@ export async function abortChatRunsForSessionKeyWithPartials(
         stopSource: isExplicitRunStopSource(params.stopSource) ? params.stopSource : undefined,
       });
     } else {
-      if (prepare) {
+      if (prepare && !preparedEarly) {
         await prepare();
       }
       // A user's run-less Stop also stops what the stopped turns started: each stopped run

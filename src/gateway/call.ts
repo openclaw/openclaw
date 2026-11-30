@@ -3,6 +3,7 @@ import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensit
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
 import { resolvePreauthHandshakeTimeoutMs } from "../../packages/gateway-client/src/timeouts.js";
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
@@ -728,7 +729,11 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       clientName: opts.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
       clientDisplayName: resolveGatewayClientDisplayName(opts),
       clientVersion: opts.clientVersion ?? VERSION,
-      caps: ["ultrafast", ...(opts.caps ?? [])],
+      caps: [
+        GATEWAY_CLIENT_CAPS.ULTRAFAST,
+        GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
+        ...(opts.caps ?? []),
+      ],
       onEvent: opts.onEvent,
       platform: opts.platform,
       mode: opts.mode ?? GATEWAY_CLIENT_MODES.CLI,

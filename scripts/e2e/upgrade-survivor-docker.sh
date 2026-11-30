@@ -187,8 +187,8 @@ SURVIVOR_RUNTIME_ROOT="${OPENCLAW_UPGRADE_SURVIVOR_RUNTIME_ROOT:-/tmp/openclaw-u
 UPDATE_RESTART_MODE="${OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE:-manual}"
 if [ "$SCENARIO" = "git-release" ]; then
   export OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1
-  # The lane's package label; the Git baseline is OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA.
-  BASELINE_SPEC="${BASELINE_SPEC:-openclaw@2026.11.5}"
+  # Each published package label selects its corresponding published Git tag.
+  BASELINE_SPEC="${BASELINE_SPEC:-openclaw@2026.11.12}"
   # Every candidate update builds a release, and the kill points rerun their updates.
   DOCKER_RUN_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT:-14400s}"
   COMMAND_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT:-1800s}"
@@ -420,16 +420,15 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
   CANDIDATE_SPEC=""
 
   if [ "$SCENARIO" = "git-release" ]; then
-    if [ "$BASELINE_SPEC" != "openclaw@2026.11.5" ] || [ "$CANDIDATE_RAW" != current ] ||
+    if [ "$CANDIDATE_RAW" != current ] ||
       [ "$UPDATE_RESTART_MODE" != manual ] || [ "$LIVE_ENABLED" != 0 ]; then
-      echo "git-release requires the 2026.11.5 lane label, candidate current, manual restart, and no live models" >&2
+      echo "git-release requires candidate current, manual restart, and no live models" >&2
       exit 2
     fi
     CANDIDATE_KIND="git"
     CANDIDATE_SPEC="$(git -C "$ROOT_DIR" rev-parse HEAD)"
     source_git="$(git -C "$ROOT_DIR" rev-parse --path-format=absolute --git-common-dir)"
-    # A tag (v2026.11.5), a commit (7db69bedeab6, the default), or main (origin/main).
-    git_baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-7db69bedeab658dd83749dd3c45fe0239701632a}"
+    git_baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-v${BASELINE_SPEC#openclaw@}}"
     git_baseline_ref="$git_baseline_label"
     [ "$git_baseline_ref" != main ] || git_baseline_ref=origin/main
     git_baseline_fetch_args=()
@@ -452,7 +451,15 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     fi
     # The container shares this repository's objects read-only. A partial clone lacks
     # blobs it never checked out, which the container cannot fetch; fetch them here.
-    for git_tree in "$baseline_sha" "$CANDIDATE_SPEC"; do
+    # src/infra/update-runner-git-preflight.ts:49 bounds legacy preflight to 10 commits.
+    git_preflight_max_commits=10
+    git_hydration_commits="$(
+      {
+        printf '%s\n' "$baseline_sha" "$(git -C "$ROOT_DIR" merge-base "$baseline_sha" "$CANDIDATE_SPEC")"
+        git -C "$ROOT_DIR" rev-list --max-count="$git_preflight_max_commits" "$CANDIDATE_SPEC"
+      } | sort -u
+    )"
+    while IFS= read -r git_tree; do
       git_missing="$(git -C "$ROOT_DIR" ls-tree -r "$git_tree" | awk '$2 == "blob" { print $3 }' |
         GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" cat-file --batch-check | awk '$2 == "missing" { print $1 }')"
       if [ -n "$git_missing" ]; then
@@ -460,7 +467,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
         git -C "$ROOT_DIR" -c fetch.negotiationAlgorithm=noop fetch --no-tags --no-write-fetch-head \
           --recurse-submodules=no --filter=blob:none origin $git_missing
       fi
-    done
+    done <<<"$git_hydration_commits"
     git_package_spec="${OPENCLAW_UPGRADE_SURVIVOR_GIT_PACKAGE_SPEC:-openclaw@latest}"
     # `current` installs this checkout's packed package, so its own updater runs the switch.
     if [ "$git_package_spec" = current ]; then
@@ -569,6 +576,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     -e OPENCLAW_TEST_STATE_FUNCTION_B64="$OPENCLAW_TEST_STATE_FUNCTION_B64" \
     -e OPENCLAW_UPGRADE_SURVIVOR_BASELINE="$BASELINE_SPEC" \
+    -e OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE=1 \
     -e OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_KIND="$CANDIDATE_KIND" \
     -e OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_SPEC="$CANDIDATE_SPEC" \
     -e OPENCLAW_DOCKER_E2E_SELECTED_SHA="${OPENCLAW_DOCKER_E2E_SELECTED_SHA:-}" \

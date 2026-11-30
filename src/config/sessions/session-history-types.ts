@@ -101,6 +101,7 @@ export type ChatHistoryPageParams = {
   encodeResponse?: boolean;
   deflateResponse?: boolean;
   includePluginSteering?: boolean;
+  includeCommentaryLineRanges?: boolean;
   compactionMetrics?: LegacyCompactionMetrics;
   entry: InternalSessionEntry | undefined;
   provider: string | undefined;
