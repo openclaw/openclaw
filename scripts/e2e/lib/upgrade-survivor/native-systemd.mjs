@@ -588,6 +588,9 @@ try {
           stdout: refusal.stdout,
           stderr: fs.readFileSync(path.join(cellDir, "wrapper-root-update.stderr"), "utf8"),
           rootStateCreated: fs.existsSync("/root/.openclaw"),
+          rootStateFiles: fs.existsSync("/root/.openclaw")
+            ? fs.readdirSync("/root/.openclaw", { recursive: true })
+            : [],
         };
         assert.notEqual(refusal.status, 0, "Unidentified wrapper was updated");
         const refusalText = record.wrapperUpdate.stdout + record.wrapperUpdate.stderr;
