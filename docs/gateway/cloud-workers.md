@@ -39,7 +39,7 @@ For private dependencies, configure [setup secrets](/gateway/config-cloud-worker
 
 ## Configuration
 
-**Settings → Connections → Cloud environments** groups snapshots, setup results, and prepared workers by repository. Select a repository to inspect it or use **Cloud device → Change** to choose its default profile. The page updates after the worker plugin activates, including after saving the first suggested profile.
+**Settings → Connections → Cloud environments** groups snapshots, setup results, and prepared workers by repository. Select a repository to inspect it or use **Cloud device → Change** to choose its default profile. If the selected repository disappears from the list, its actions are hidden. Select another repository to inspect it, or keep the page open to see the original repository again if it returns. The page updates after the worker plugin activates, including after saving the first suggested profile.
 
 Expand **Advanced** to manage **Cloud devices**, inspect the **Pool**, change **Snapshot retention**, or inspect **Machine images** without a repository. For a non-Crabbox profile or a Crabbox profile without a device class, **Edit** opens that profile in Advanced settings. See [the page's actions](/gateway/cloud-workers/warm-images#inspect-snapshots-in-the-control-ui), [per-repository defaults](/gateway/cloud-workers/per-project-default-profiles), and the [cloud worker configuration reference](/gateway/config-cloud-workers) for profile fields and examples.
 
