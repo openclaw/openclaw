@@ -360,6 +360,23 @@ it.each([
   },
 );
 
+it.each(["chat-latest", "gpt-5.3-codex-spark"])(
+  "explains a saved identity-only account on %s without requiring that account",
+  (modelId) => {
+    const profileId = "openai:identity";
+    expectAuthError({
+      modelId,
+      ...userPin(profileId),
+      profiles: oneProfile(profileId, oauth({ authFlow: "chatgpt-identity" })),
+    }).toThrow(
+      expect.objectContaining({
+        reason: "auth",
+        userMessage: "This account can't run models. Choose another account.",
+      }),
+    );
+  },
+);
+
 it("still forwards the selected OAuth profile on an observed subscription route", () => {
   expect(
     preparePlan({

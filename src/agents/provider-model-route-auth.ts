@@ -228,6 +228,8 @@ export function selectProviderModelAuthSources(params: {
   };
 }
 
+const IDENTITY_ONLY_ACCOUNT_MESSAGE = "This account can't run models. Choose another account.";
+
 function reject(
   reason: Exclude<
     Extract<ProviderModelRouteAuthDecision, { kind: "rejected" }>["reason"],
@@ -238,6 +240,7 @@ function reject(
     source?: ProviderModelAuthProfileSource;
     route?: ProviderModelRouteCandidate;
     authModeIncompatible?: boolean;
+    userMessage?: string;
   } = {},
 ): ProviderModelRouteAuthDecision {
   return {
@@ -246,7 +249,9 @@ function reject(
     message,
     ...(facts.source ? { source: facts.source } : {}),
     ...(facts.route ? { route: facts.route } : {}),
-    ...(facts.authModeIncompatible ? { authModeIncompatible: true, userMessage: message } : {}),
+    ...(facts.authModeIncompatible
+      ? { authModeIncompatible: true, userMessage: facts.userMessage ?? message }
+      : {}),
   };
 }
 
@@ -370,6 +375,15 @@ export function selectProviderModelRouteAuth(params: {
           (configuredRequirement !== undefined && requirement !== configuredRequirement))
       );
     });
+  const profileMismatch = {
+    authModeIncompatible: onlyIncompatibleProfiles,
+    userMessage:
+      params.sourcePlan.kind === "automatic" &&
+      params.sourcePlan.orderedProfiles.length === 1 &&
+      params.sourcePlan.orderedProfiles[0]?.authRequirement === null
+        ? IDENTITY_ONLY_ACCOUNT_MESSAGE
+        : undefined,
+  };
   const explainProfileMismatch = (message: string): string => {
     if (!onlyIncompatibleProfiles || params.sourcePlan.kind !== "automatic") {
       return message;
@@ -391,7 +405,7 @@ export function selectProviderModelRouteAuth(params: {
     return reject(sourceDecision.reason, explainProfileMismatch(sourceDecision.message), {
       source: sourceDecision.source,
       route: configuredRoute,
-      authModeIncompatible: onlyIncompatibleProfiles,
+      ...profileMismatch,
     });
   }
 
@@ -434,7 +448,7 @@ export function selectProviderModelRouteAuth(params: {
     const userMessage = offered
       ? `This model route requires ${accepted.map((mode) => account[mode]).join(" or ")}, but this run requires ${account[offered]}. Choose a compatible model route or change the account for this run.`
       : requiredProfile.authRequirement === null
-        ? "This account can't run models. Choose another account."
+        ? IDENTITY_ONLY_ACCOUNT_MESSAGE
         : undefined;
     return {
       kind: "rejected",
@@ -455,7 +469,7 @@ export function selectProviderModelRouteAuth(params: {
       explainProfileMismatch(
         `Explicit auth order has no route-compatible profiles for ${params.provider}.`,
       ),
-      { authModeIncompatible: onlyIncompatibleProfiles },
+      profileMismatch,
     );
   }
 
@@ -526,7 +540,7 @@ export function selectProviderModelRouteAuth(params: {
       {
         source: rejectedProfile,
         route: configuredRoute,
-        authModeIncompatible: onlyIncompatibleProfiles,
+        ...profileMismatch,
       },
     );
   }

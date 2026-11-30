@@ -70,6 +70,24 @@ export function formatProviderCyberPolicyText(errorCode: unknown): string | unde
   return errorCode === "cyber_policy" ? PROVIDER_CYBER_POLICY_NOTICE : undefined;
 }
 
+/** Public lifecycle projections must not replace a sender-facing title with its private diagnostic. */
+export function resolvePublicLifecycleErrorNotice(
+  data:
+    | {
+        errorNotice?: unknown;
+        errorObservation?: unknown;
+        summaryAsTitle?: unknown;
+      }
+    | undefined,
+): string | undefined {
+  return (
+    formatProviderCyberPolicyText(asOptionalRecord(data?.errorObservation)?.providerErrorCode) ??
+    (data?.summaryAsTitle === true && typeof data.errorNotice === "string"
+      ? data.errorNotice
+      : undefined)
+  );
+}
+
 export function formatProviderRefusalText(message: {
   diagnostics?: unknown;
   errorCode?: unknown;

@@ -17,6 +17,23 @@ import { createAgentEventTestHarness } from "./server-chat.agent-events.test-har
 
 afterEach(() => vi.useRealTimers());
 
+it("publishes the sender notice instead of a private account diagnostic", async () => {
+  const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+  onTestFinished(() => h.handler.dispose());
+  const runId = "required-account";
+  h.register(runId, "agent:main:main", runId);
+  const errorNotice = "This model route requires an API key.";
+  await h.emit(runId, "lifecycle", {
+    phase: "error",
+    executionSettled: true,
+    error: 'Auth profile "openai:private" cannot serve this route.',
+    errorNotice,
+    summaryAsTitle: true,
+  });
+  expect(h.chat().at(-1)?.[1]).toMatchObject({ state: "error", errorMessage: errorNotice });
+  expect(h.agent().at(-1)?.[1]).toMatchObject({ data: { error: errorNotice } });
+});
+
 it("preserves opaque provider codes through deferred terminal chat publication", async () => {
   const code = "subscription_sharing_workplace_individual_usage_limit_exceeded";
   vi.useFakeTimers();
