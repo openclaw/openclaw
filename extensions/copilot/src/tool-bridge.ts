@@ -303,7 +303,6 @@ async function buildOpenClawCodingToolsOptions(
   return {
     agentId: input.agentId,
     policyAgentId: a.sandboxAgentId ?? input.agentId,
-    spillOwner: resolveCopilotSpillOwner(input),
     ...buildEmbeddedAttemptToolRunContext(a),
     exec: {
       ...a.execOverrides,
@@ -375,14 +374,7 @@ function resolveCopilotSpill(input: CopilotToolBridgeInput) {
   const sandbox = input.sandbox;
   return sandbox?.enabled && sandbox.fsBridge
     ? { sandbox: { root: sandbox.workspaceDir, bridge: sandbox.fsBridge } }
-    : { owner: resolveCopilotSpillOwner(input) };
-}
-
-function resolveCopilotSpillOwner(input: CopilotToolBridgeInput) {
-  return {
-    agentId: input.agentId,
-    sessionKey: input.attemptParams.sessionKey?.trim() || input.sessionId,
-  };
+    : undefined;
 }
 
 function convertOpenClawToolToSdkTool(
