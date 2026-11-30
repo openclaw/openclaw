@@ -127,7 +127,7 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
         senderName: "QA User",
         text,
       });
-      return await waitFor(
+      await waitFor(
         () =>
           state
             .getSnapshot()
@@ -146,6 +146,7 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
           gatewayLogs: gateway.logs().slice(-12_000),
         }),
       );
+      return cursor;
     };
 
     const waitForReadTrace = (failed: boolean) =>
@@ -179,14 +180,25 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     const success = await waitForReadTrace(false);
     expectTraceParents(success.spans, success.tool);
     const requestCursor = await readDebug<{ cursor: number }>("request-cursor");
-    const recovered = await send(
+    const failedReplyCursor = await send(
       "Failed tool terminal recovery QA check: read the missing workspace file, then respond with exact marker: `QA-FAILED-TOOL-FINALIZED-OK`.",
       "QA-FAILED-TOOL-FINALIZED-OK",
     );
-    expect(recovered.text).toContain("The requested file could not be read: ENOENT.");
-
     const failure = await waitForReadTrace(true);
+    expect(failure.tool.traceId).not.toBe(success.tool.traceId);
     expectTraceParents(failure.spans, failure.tool, [1, 1, 3]);
+
+    const survivingReply = state
+      .getSnapshot()
+      .messages.slice(failedReplyCursor)
+      .findLast(
+        (message) =>
+          message.direction === "outbound" &&
+          message.conversation.id === conversation.id &&
+          !message.deleted,
+      );
+    expect(survivingReply?.text).toContain("QA-FAILED-TOOL-FINALIZED-OK");
+    expect(survivingReply?.text).toContain("The requested file could not be read: ENOENT.");
 
     type ProviderRequest = {
       allInputText?: string;
