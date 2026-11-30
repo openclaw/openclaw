@@ -145,6 +145,14 @@ export interface AiTransportHost {
   unwrapModelTransportSentinels?<T extends Model>(model: T, boundary: string): T;
   /** Redacts transport diagnostic text before logging. */
   redactToolPayloadText(text: string): string;
+  /**
+   * Derives a digest for bounded diagnostic content. A content-derived digest confirms
+   * guessed content once published, so hosts derive it with a secret instead of a
+   * public hash. Implementations must always return a digest: falling back to a
+   * content-derived value would restore the confirmation oracle this hook exists
+   * to remove.
+   */
+  hashDiagnosticValue?(value: string): string;
   /** Normalizes Anthropic inline image blocks before provider payload construction. */
   normalizeAnthropicInlineContentBlocks?: AnthropicInlineContentNormalizer;
   /** Provider-plugin operations required by the generic package transports. */
