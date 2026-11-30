@@ -98,6 +98,12 @@ run on the internal channel, yet their system prompt still describes the
 session's own conversation, and the turn's routing arrives in its runtime context.
 Scheduled turns inside an existing conversation retain its full automations
 definition; job-scoped execution still rejects actions outside the current job.
+After an owner turn lists automation management fields, a relay in the same
+conversation keeps those fields without inheriting the owner's grant. Caller-only
+conversations keep their narrower schema. The Gateway remembers this presentation
+for the 512 most recently used full management listings; after eviction or restart,
+the next full management turn restores it. Delegated setup lists both approval routes;
+the requesting turn still decides where the approval goes.
 
 Restart and scheduled-turn orphan recovery use the same bounded model-history
 selection as session startup. Transcript-only metadata does not replace that

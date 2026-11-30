@@ -8,7 +8,12 @@ import {
 import { CyberAccessProgramSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { parseCronPacingBounds } from "../../cron/pacing.js";
 import type { CronPacing } from "../../cron/types.js";
-import { CRON_MANAGEMENT_METHODS } from "../../gateway/cron-creator-authority-grant.js";
+import {
+  CRON_MANAGEMENT_METHODS,
+  isCronModelManagementAllowed,
+} from "../../gateway/cron-creator-authority-grant.js";
+import { LruCache } from "../../infra/lru-cache.js";
+import { isCronSessionKey } from "../../sessions/session-key-utils.js";
 import { isRecord } from "../../utils.js";
 import { createCachedToolSchema } from "../schema/cached-schema.js";
 import {
@@ -17,7 +22,32 @@ import {
   optionalStringEnum,
   stringEnum,
 } from "../schema/typebox.js";
+import type { CronToolOptions } from "./cron-tool.types.js";
 import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
+
+// Retain only the full declaration, never the grant. Caller-only sessions start narrow.
+const fullManagementListings = new LruCache<true>(512);
+
+export function resolveCronToolListing(
+  opts: CronToolOptions | undefined,
+  config: CronToolOptions["config"],
+  grant: { managementOnly: boolean } | undefined,
+) {
+  const callerScoped = !isCronModelManagementAllowed(config);
+  const selfRemoveOnly =
+    Boolean(opts?.selfRemoveOnlyJobId?.trim()) &&
+    (!opts?.agentSessionKey?.trim() || isCronSessionKey(opts.agentSessionKey));
+  let management: "only" | "also" | undefined = grant && (grant.managementOnly ? "only" : "also");
+  if (!callerScoped && !selfRemoveOnly && opts?.agentSessionKey && opts.sessionId) {
+    const key = JSON.stringify([opts.agentSessionKey, opts.sessionId]);
+    if (management === "also") {
+      fullManagementListings.set(key, true);
+    } else if (fullManagementListings.get(key)) {
+      management = "also";
+    }
+  }
+  return { callerScoped, selfRemoveOnly, management };
+}
 
 export const CRON_CREATION_PLAN_MAX_SLOTS = 24;
 export const CronCreationSlotsSchema = Type.Array(

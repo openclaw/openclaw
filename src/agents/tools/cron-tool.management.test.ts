@@ -88,6 +88,30 @@ it.each([
   });
 });
 
+it("retains the owner's declaration on a relay, not the owner's management grant", async () => {
+  const session = { agentSessionKey: "agent:main:main", sessionId: "owner-relay" };
+  const runId = "schema-owner";
+  const owner = await withCronManagementCaller(
+    runId,
+    async () => createCronTool({ ...session, runId }),
+    "channel-owner",
+  );
+  const relay = createCronTool(session);
+  expect(relay.parameters).toEqual(owner.parameters);
+  await expect(
+    relay.execute("relay", { action: "update", jobId, job: { payload: command } }),
+  ).rejects.toThrow("command payloads cannot be created or edited");
+  const fresh = createCronTool({ ...session, sessionId: "caller-only" });
+  expect(fresh.parameters).not.toEqual(owner.parameters);
+  const restricted = createCronTool({
+    ...session,
+    config: {
+      tools: { gatewayPolicy: { allow: ["automations"], automations: { scope: "caller" } } },
+    },
+  });
+  expect(restricted.parameters).toEqual(fresh.parameters);
+});
+
 it("permits explicit on-exit edits through admitted management", async () => {
   await withAdminTool("unknown", undefined, async (tool, calls) => {
     const patch = { schedule: { kind: "on-exit", command: "make", cwd: "/repo" } };
