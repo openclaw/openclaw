@@ -406,25 +406,23 @@ function buildUnknownModelError(params: {
     return suppressed;
   }
   const base = `Unknown model: ${params.provider}/${params.modelId}`;
-  const registrationHint = buildMissingProviderModelRegistrationHint(params);
-  if (registrationHint) {
-    return `${base}. ${registrationHint}`;
-  }
+  // The provider knows why its own model is missing; registration advice is the generic fallback.
   const runtimeHooks = params.runtimeHooks ?? resolveRuntimeHooks();
-  const hint = runtimeHooks.buildProviderUnknownModelHintWithPlugin({
-    provider: params.provider,
-    config: params.cfg,
-    workspaceDir: params.workspaceDir,
-    env: process.env,
-    context: {
+  const hint =
+    runtimeHooks.buildProviderUnknownModelHintWithPlugin({
+      provider: params.provider,
       config: params.cfg,
-      agentDir: params.agentDir,
       workspaceDir: params.workspaceDir,
       env: process.env,
-      provider: params.provider,
-      modelId: params.modelId,
-    },
-  });
+      context: {
+        config: params.cfg,
+        agentDir: params.agentDir,
+        workspaceDir: params.workspaceDir,
+        env: process.env,
+        provider: params.provider,
+        modelId: params.modelId,
+      },
+    }) ?? buildMissingProviderModelRegistrationHint(params);
   return hint
     ? `${base}. ${hint}`
     : `${base}. Run \`openclaw models list --refresh --provider ${params.provider}\` to inspect this provider's model choices, then retry with a model supported by your account.`;

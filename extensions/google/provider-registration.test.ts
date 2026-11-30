@@ -250,3 +250,12 @@ describe("Google catalog transport defaults", () => {
     expect(resolved?.api).toBe(api);
   });
 });
+
+it("names the base model and thinking setting for a thinking-level model id", () => {
+  const hint = (modelId: string) =>
+    provider.buildUnknownModelHint?.({ provider: "google", modelId, env: {} });
+  expect(hint("gemini-4-neon-medium")).toBe(
+    "Thinking level is a separate setting, not part of the model id. Use google/gemini-4-neon and set thinking to medium (for example `/think medium`).",
+  );
+  expect(hint("gemini-4-neon")).toBeUndefined();
+});
