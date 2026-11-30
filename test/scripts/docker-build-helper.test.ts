@@ -2254,6 +2254,7 @@ if [[ "$3" == info ]]; then
   if [[ "$PROBE" != invalid && ! -e "$TMPDIR/timed-out" ]]; then
     : >"$TMPDIR/timed-out"
     echo 32
+    echo private-fixture-timeout-stderr >&2
     exit 124
   fi
 fi
@@ -2262,7 +2263,10 @@ exec "$@"
 `,
           docker: `#!/bin/bash
 if [[ "$1" == info ]]; then
-  if [[ "$PROBE" == unavailable || ( "$PROBE" == invalid && ! -e "$TMPDIR/invalid" ) ]]; then
+  if [[ "$PROBE" == unavailable ]]; then
+    echo private-fixture-docker-stdout
+    echo private-fixture-docker-stderr >&2
+  elif [[ "$PROBE" == invalid && ! -e "$TMPDIR/invalid" ]]; then
     : >"$TMPDIR/invalid"
     echo 0
   else
@@ -2294,9 +2298,14 @@ ${launch}
           expect(result.stderr).toContain(
             "Cannot determine CPU capacity for the selected Docker daemon",
           );
+          expect(result.stderr).toContain(
+            "Docker CPU probe results: attempt 1: exit 124; attempt 2: invalid CPU count",
+          );
+          expect(result.stderr).not.toMatch(/private-fixture-|ssh:\/\/docker-fixture/u);
           expect(existsSync(runPath)).toBe(false);
         } else {
           expect(result.status, result.stderr).toBe(0);
+          expect(result.stderr).toBe("");
           expect(readFileSync(runPath, "utf8")).toContain(
             "--memory 8g --cpus 4 --pids-limit 2048 demo",
           );

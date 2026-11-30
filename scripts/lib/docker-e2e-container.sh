@@ -140,14 +140,21 @@ docker_e2e_detect_available_cpus() {
     return 0
   fi
   local attempt
+  local probe_failures=()
   for ((attempt = 0; attempt < 2; attempt++)); do
-    if available="$(docker_e2e_timeout_cmd 5s docker info --format '{{.NCPU}}' </dev/null 2>/dev/null)" &&
-      [[ "$available" =~ ^[1-9][0-9]*$ ]]; then
-      printf '%s\n' "$available"
-      return 0
+    if available="$(docker_e2e_timeout_cmd 5s docker info --format '{{.NCPU}}' </dev/null 2>/dev/null)"; then
+      if [[ "$available" =~ ^[1-9][0-9]*$ ]]; then
+        printf '%s\n' "$available"
+        return 0
+      fi
+      probe_failures+=("invalid CPU count")
+    else
+      probe_failures+=("exit $?")
     fi
   done
   echo "Cannot determine CPU capacity for the selected Docker daemon after two attempts. Check that docker info --format '{{.NCPU}}' reports a positive CPU count before retrying." >&2
+  # Do not log Docker output; it can contain connection details.
+  printf 'Docker CPU probe results: attempt 1: %s; attempt 2: %s\n' "${probe_failures[@]}" >&2
   return 1
 }
 
