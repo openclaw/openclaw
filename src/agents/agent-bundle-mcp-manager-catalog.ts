@@ -6,7 +6,10 @@ import type {
 } from "./agent-bundle-mcp-catalog.types.js";
 import { compareMcpCatalogTools, mcpCatalogToolsSignature } from "./agent-bundle-mcp-names.js";
 import { sessionMcpRuntimeOwners } from "./agent-bundle-mcp-runtime-owner.js";
-import { SESSION_MCP_MAX_LIVE_RUNTIMES } from "./agent-bundle-mcp-runtime-shared.js";
+import {
+  SESSION_MCP_MAX_LIVE_RUNTIMES,
+  type ServerMcpCatalogs,
+} from "./agent-bundle-mcp-runtime-shared.js";
 import type {
   RequesterScopedMcpRuntimeHandle,
   SessionMcpRuntime,
@@ -30,23 +33,6 @@ export type SessionMcpCatalogStore = {
   serverCatalogs: ServerMcpCatalogs;
   catalogByRuntimeKey: Map<string, RuntimeCatalogEntry>;
   advertisedScopedCatalogBySessionId: Map<string, AdvertisedScopedCatalogEntry>;
-};
-
-/**
- * Last complete tool catalog per server identity, shared by every session of that
- * identity. Sessions advertise it without starting their own server, so a server
- * process exists only for sessions that use it.
- */
-export type ServerMcpCatalogs = {
-  get(identity: string): McpToolCatalog | undefined;
-  remember(identity: string, catalog: McpToolCatalog): void;
-  forget(identity: string): void;
-  /**
-   * Returns the identity's catalog. A cold identity runs `list` once; concurrent
-   * callers join it, and list for themselves only when that listing failed.
-   */
-  discover(identity: string, list: () => Promise<McpToolCatalog>): Promise<McpToolCatalog>;
-  clear(): void;
 };
 
 function createServerMcpCatalogs(): ServerMcpCatalogs {

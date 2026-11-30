@@ -48,6 +48,7 @@ import {
   toLegacyMcpListToolsResult,
 } from "./mcp-sdk-compatibility.js";
 import { createMcpStartupBackoff, McpStartupBackoffError } from "./mcp-startup-backoff.js";
+import { resolveStdioMcpServerLaunchConfig } from "./mcp-stdio.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import {
   acquireNativeMcpServer,
@@ -101,6 +102,22 @@ function createServerMcpRuntime(
   // or retirement of this configuration owner replaces them.
   // Native capability-bound views retain their own discovery contract.
   const listedCatalogs = nativeContext ? undefined : params.serverCatalogs;
+  // Only a process needs a first-use start; remote catalogs keep background refresh.
+  const startsOnFirstUse =
+    !params.connectionOverrides?.has(serverName) &&
+    resolveStdioMcpServerLaunchConfig(loaded.mcpServers[serverName]).ok;
+  const safeServerName = params.safeServerNamesByServer?.get(serverName) ?? serverName;
+  const projectFailure = (
+    previous: McpToolCatalog | undefined,
+    launchSummary: string,
+    message: string,
+    error?: unknown,
+  ) =>
+    projectBundleMcpCatalogFailure(
+      previous,
+      { serverName, safeServerName, launchSummary, message },
+      error,
+    );
   const catalogIdentity = stableStringify([
     params.agentDir,
     params.requesterScope,
@@ -110,8 +127,6 @@ function createServerMcpRuntime(
   let lastListedCatalog = listedCatalogs?.get(catalogIdentity);
   let awaitSessionRecovery = Boolean(lastListedCatalog);
   let catalogRetryAfterMs: number | undefined;
-  // Discovery alone never keeps this session's server running; a call does.
-  let calledBySession = false;
   let catalogInFlight: Promise<McpToolCatalog> | undefined;
   const invalidateCatalog = () => {
     catalog = null;
@@ -349,7 +364,6 @@ function createServerMcpRuntime(
       if (!resolved) {
         return { version: 1, generatedAt: Date.now(), servers: {}, tools: [] };
       }
-      const safeServerName = params.safeServerNamesByServer?.get(serverName) ?? serverName;
       // Resolved requester URLs are credentials and never enter catalog text.
       const launchDescription = override
         ? `${serverName}: requester-scoped connection`
@@ -615,16 +629,7 @@ function createServerMcpRuntime(
           await retireSessionIfCurrent(session);
         }
         failIfDisposed();
-        return projectBundleMcpCatalogFailure(
-          lastListedCatalog,
-          {
-            serverName,
-            safeServerName,
-            launchSummary: launchDescription,
-            message,
-          },
-          error,
-        );
+        return projectFailure(lastListedCatalog, launchDescription, message, error);
       }
     })();
     catalogInFlight = inFlight;
@@ -662,16 +667,7 @@ function createServerMcpRuntime(
           lastListedCatalog = undefined;
           listedCatalogs?.forget(catalogIdentity);
         }
-        catalog = projectBundleMcpCatalogFailure(
-          lastListedCatalog,
-          {
-            serverName,
-            safeServerName: params.safeServerNamesByServer?.get(serverName) ?? serverName,
-            launchSummary: serverName,
-            message: backoff.message,
-          },
-          backoff,
-        );
+        catalog = projectFailure(lastListedCatalog, serverName, backoff.message, backoff);
         startupRetryAfterMs = backoff.retryAfterMs;
         catalogRetryAfterMs = backoff.retryAfterMs;
       }
@@ -679,17 +675,10 @@ function createServerMcpRuntime(
     if (catalog && (catalogRetryAfterMs === undefined || monotonicNow() < catalogRetryAfterMs)) {
       return catalog;
     }
-    if (!catalog && !currentSession && listedCatalogs) {
-      // A session starts its own server on first use. Until then it advertises the
-      // server identity's catalog, which one short-lived process lists when cold.
-      return listedCatalogs.discover(catalogIdentity, async () => {
-        const listed = await loadCatalog(discoveryContext);
-        if (!calledBySession && currentSession) {
-          // Disposal stays joined through pendingDisposals; discovery does not wait for exit.
-          void retireSessionIfCurrent(currentSession).catch(() => undefined);
-        }
-        return listed;
-      });
+    if (!catalog && !currentSession && listedCatalogs && startsOnFirstUse) {
+      // Another session's listing serves this one; it starts its own process on first
+      // use. A cold identity is listed by one session, which keeps that process.
+      return listedCatalogs.discover(catalogIdentity, () => loadCatalog(discoveryContext));
     }
     if (!catalog && !lastListedCatalog) {
       return loadCatalog(discoveryContext);
@@ -721,10 +710,12 @@ function createServerMcpRuntime(
     }
     const signal = getSessionMcpRequestSignal();
     signal?.throwIfAborted();
-    calledBySession = true;
-    // A session's first call starts its own connection; discovery never kept one.
-    const connects = !currentSession || (awaitSessionRecovery && catalogInFlight !== undefined);
-    await racePromiseWithAbortSignal(connects ? loadCatalog() : getCatalog(), signal);
+    // A session that only advertised a shared catalog starts its process on first use.
+    const starts = startsOnFirstUse && !currentSession;
+    await racePromiseWithAbortSignal(starts ? loadCatalog() : getCatalog(), signal);
+    if (awaitSessionRecovery && catalogInFlight) {
+      await racePromiseWithAbortSignal(catalogInFlight, signal);
+    }
     return requireConnectedSession();
   };
 
@@ -919,12 +910,11 @@ function createServerMcpRuntime(
     },
     dispose() {
       if (!disposal) {
-        retiredCatalog = projectBundleMcpCatalogFailure(undefined, {
+        retiredCatalog = projectFailure(
+          undefined,
           serverName,
-          safeServerName: params.safeServerNamesByServer?.get(serverName) ?? serverName,
-          launchSummary: serverName,
-          message: "MCP server runtime retired; retry discovery on the next turn.",
-        });
+          "MCP server runtime retired; retry discovery on the next turn.",
+        );
         currentSession?.nativeBridge?.emit({ kind: "closed" });
         startup.dispose();
         lifecycleAbortController.abort(

@@ -4,7 +4,6 @@ import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import type { McpToolCatalog, McpToolCatalogDiagnostic } from "./agent-bundle-mcp-catalog.types.js";
-import type { ServerMcpCatalogs } from "./agent-bundle-mcp-manager-catalog.js";
 import type {
   RequesterMcpConnect,
   SessionMcpRequesterScope,
@@ -100,6 +99,23 @@ export function shouldLoadRequesterScopedMcpHarnessRuntime(params: {
     | undefined;
   return (manager?.getAdvertisedScopedCatalog(params.sessionId)?.tools.length ?? 0) > 0;
 }
+
+/**
+ * Last complete tool catalog per server identity, shared by every session of that
+ * identity. Sessions advertise it without starting their own server, so a server
+ * process exists only for sessions that use it.
+ */
+export type ServerMcpCatalogs = {
+  get(identity: string): McpToolCatalog | undefined;
+  remember(identity: string, catalog: McpToolCatalog): void;
+  forget(identity: string): void;
+  /**
+   * Returns the identity's catalog. A cold identity runs `list` once; concurrent
+   * callers join it, and list for themselves only when that listing failed.
+   */
+  discover(identity: string, list: () => Promise<McpToolCatalog>): Promise<McpToolCatalog>;
+  clear(): void;
+};
 
 export type CreateSessionMcpRuntime = (params: {
   serverCatalogs?: ServerMcpCatalogs;

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   createGatewaySchedulerClock,
@@ -76,7 +76,10 @@ it("starts a session's stdio server only when that session uses it", async () =>
       .split("\n")
       .filter(Boolean)
       .map((line) => line.split(" ").map(Number));
-  const livePids = () => starts().flatMap((pids) => pids.filter(isAlive));
+  const liveServers = () =>
+    starts()
+      .map(([server]) => server)
+      .filter(isAlive);
 
   const manager = createSessionMcpRuntimeManager({ scheduler });
   const cfg = {
@@ -93,21 +96,26 @@ it("starts a session's stdio server only when that session uses it", async () =>
     for (const catalog of catalogs) {
       expect(catalog.tools.map((tool) => tool.toolName)).toEqual(["whoami"]);
     }
-    // One cold listing serves every session; it does not stay running.
-    expect(starts().length).toBeLessThanOrEqual(1);
-    await vi.waitFor(() => expect(livePids()).toEqual([]), { timeout: 15_000 });
+    // One cold listing serves every session; only the listing session keeps a process.
+    expect(starts()).toHaveLength(1);
+    const [[listerPid, listerHelperPid]] = starts();
+    expect(liveServers()).toEqual([listerPid]);
 
     const results = await Promise.all(
-      runtimes.slice(0, 3).map((runtime) => runtime.callTool("probe", "whoami", {})),
+      runtimes.slice(5).map((runtime) => runtime.callTool("probe", "whoami", {})),
     );
     const calledPids = results.map((result) =>
       Number(JSON.stringify(result.content).match(/\d+/)?.[0]),
     );
-    expect(new Set(calledPids).size).toBe(3);
-    expect(livePids().length).toBe(6);
-    expect(calledPids.every(isAlive)).toBe(true);
+    expect(new Set(calledPids).size).toBe(5);
+    // Callers start their own process; sessions that never call start none.
+    const expected = new Set([listerPid, ...calledPids]);
+    expect(starts()).toHaveLength(expected.size);
+    expect(new Set(liveServers())).toEqual(expected);
+    expect(isAlive(listerHelperPid)).toBe(true);
   } finally {
     await manager.disposeAll();
   }
-  expect(livePids()).toEqual([]);
+  // Stop reaps every tree, including grandchildren under the non-exec shell chain.
+  expect(starts().flat().filter(isAlive)).toEqual([]);
 }, 60_000);
