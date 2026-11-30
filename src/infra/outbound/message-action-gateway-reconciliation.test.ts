@@ -120,7 +120,9 @@ describe("runMessageAction plugin dispatch", () => {
     });
 
     it("reattaches a timed-out hosted send once with the original idempotency key", async () => {
-      const request = vi.fn<NonNullable<OutboundMessageGatewayOptionsInput["request"]>>();
+      const request = vi.mocked<NonNullable<OutboundMessageGatewayOptionsInput["request"]>>(
+        vi.fn(),
+      );
       const handleActionResult = vi.fn(async () => jsonResult({ ok: true, local: true }));
       setupGatewayPlugin("Gateway Chat timeout reconciliation test plugin.", handleActionResult);
       const timeout = new GatewayProtocolRequestTimeoutError({
