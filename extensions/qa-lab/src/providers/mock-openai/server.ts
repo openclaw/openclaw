@@ -94,7 +94,6 @@ import {
   QA_SUBAGENT_TERMINAL_METADATA_SENTINEL,
   QA_NATIVE_STOP_DELAY_PROMPT_RE,
   QA_NATIVE_STOP_DELAY_MS,
-  QA_IMAGE_GENERATION_PROMPT_RE,
   QA_REASONING_ONLY_RETRY_NEEDLE,
   QA_EMPTY_RESPONSE_RETRY_NEEDLE,
   QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
@@ -152,6 +151,7 @@ import {
 import { planGroupMessageToolTurn } from "./mock-openai-group-message-tool.js";
 import {
   extractLatestScenarioFamilyPrompt,
+  isImageGenerationRequest,
   extractLastUserText,
   extractLastMatchingUserTurn,
   extractMockSubagentContext,
@@ -1602,8 +1602,8 @@ async function buildResponsesPayload(
     return buildAssistantEvents(imageCompletionReply);
   }
   if (
-    QA_IMAGE_GENERATION_PROMPT_RE.test(currentPrompt) &&
     !hasCompletedToolOutput &&
+    isImageGenerationRequest(currentPrompt, allInputText) &&
     canCallScenarioTool(toolDeclarationBody, "image_generate")
   ) {
     return buildToolCallEventsWithArgs("image_generate", {

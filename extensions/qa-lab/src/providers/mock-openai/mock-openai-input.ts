@@ -6,6 +6,7 @@ import {
   type ResponsesInputItem,
   type QaMockProviderDispatchRequest,
   type MockOpenAiRequestKind,
+  QA_IMAGE_GENERATION_PROMPT_RE,
   QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
   QA_SUBAGENT_TERMINAL_MATRIX_PROMPT_RE,
   QA_SUBAGENT_TERMINAL_MATRIX_WORKER_RE,
@@ -29,12 +30,17 @@ const QA_STREAMING_TOOL_PROGRESS_FAMILY_PROMPT_RE =
 const QA_STREAMING_TOOL_PROGRESS_CONTINUATION_RE =
   /^Continue with (?:the current Matrix QA scenario|the QA scenario plan and report worked, failed, and blocked items)\.$/i;
 
-function isStreamingToolProgressContinuationText(text: string) {
+function isScenarioFamilyContinuationText(text: string) {
   const trimmed = text.trim();
   return (
     QA_STREAMING_TOOL_PROGRESS_CONTINUATION_RE.test(trimmed) ||
     trimmed.includes(QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE)
   );
+}
+
+export function isImageGenerationRequest(currentPrompt: string, allInputText: string) {
+  const directive = isScenarioFamilyContinuationText(currentPrompt) ? allInputText : currentPrompt;
+  return QA_IMAGE_GENERATION_PROMPT_RE.test(directive);
 }
 
 function isSystemPromptUpdateText(text: string) {
@@ -53,7 +59,7 @@ export function extractLatestScenarioFamilyPrompt(
       envelope = text;
       break;
     }
-    if (!isStreamingToolProgressContinuationText(text)) {
+    if (!isScenarioFamilyContinuationText(text)) {
       return "";
     }
   }

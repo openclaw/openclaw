@@ -80,7 +80,10 @@ it("keeps the failed request's marker and records its tool continuation only onc
     },
     { type: "function_call_output", call_id: "missing-read", output: "ENOENT: missing.txt" },
   );
+  const expected = "The requested file could not be read: ENOENT. CURRENT-MARKER";
   const answer = await respondOpenAi(server, failedTurn);
+  expect(outputText(answer)).toBe(expected);
+  expect((await readDebugRequest(server)).toolOutputCallId).toBe("missing-read");
   const check = await respondOpenAi(
     server,
     userInputs(
@@ -89,6 +92,6 @@ it("keeps the failed request's marker and records its tool continuation only onc
       "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
     ),
   );
-  expect(outputText(check)).toBe("The requested file could not be read: ENOENT. CURRENT-MARKER");
+  expect(outputText(check)).toBe(expected);
   expect(await readDebugRequest(server)).not.toHaveProperty("toolOutputCallId");
 });
