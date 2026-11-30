@@ -64,15 +64,16 @@ it("answers only for the exact Goal its starter started", () => {
   expect(readGoalStarter({ sessionKey: "agent:main:other", goalId: "goal-1" })).toBeUndefined();
 });
 
-it("replaces the starter when a new Goal starts, with none when no person started it", () => {
+it("gives each new Goal its own starter and keeps the earlier Goal's for its running turn", () => {
+  const carol = person("carol");
   const alice = person("alice");
-  recordGoalStarter(goal("goal-1"), person("carol"));
-  recordGoalStarter(goal("goal-2"), alice);
-  expect(readGoalStarter(goal("goal-1"))).toBeUndefined();
-  expect(readGoalStarter(goal("goal-2"))).toBe(alice);
-  recordGoalStarter(goal("goal-3"), undefined);
+  recordGoalStarter(goal("goal-1"), carol);
+  // A successor created while goal-1's turn still runs, by a turn with no person, then by alice.
+  recordGoalStarter(goal("goal-2"), undefined);
   expect(readGoalStarter(goal("goal-2"))).toBeUndefined();
-  expect(readGoalStarter(goal("goal-3"))).toBeUndefined();
+  recordGoalStarter(goal("goal-3"), alice);
+  expect(readGoalStarter(goal("goal-1"))).toBe(carol);
+  expect(readGoalStarter(goal("goal-3"))).toBe(alice);
 });
 
 it("keeps the starter while the completing turn runs, and forgets it on restart", () => {

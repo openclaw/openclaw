@@ -67,31 +67,30 @@ const { goalReturns, goalSettlements, cohortReturns, retainedReturns, goalStarte
     goalSettlements: new AsyncLocalStorage<GoalSettlement>(),
     cohortReturns: new WeakMap<object, GoalReturn>(),
     retainedReturns: new Set<GoalReturn>(),
-    // Who started each session's current Goal, by canonical session key: the identity admitted
-    // for the turn that started it. Goal ids are fresh per Goal, so a reset or replaced Goal never
-    // matches. In memory only; a restart forgets it, and on a miss only an administrator or the
-    // session creator can stop that Goal's turns.
-    goalStarters: new Map<string, { goalId: string; starter: AdmittedRunOperatorAuthority }>(),
+    // Who started each Goal, by canonical session key and Goal id: the identity admitted for the
+    // turn that started it. Goal ids are fresh per Goal, so a reset or new Goal never matches an
+    // older one, and a successor created in the same turn leaves the running Goal's starter. In
+    // memory only; a restart forgets it, and on a miss only an administrator or the session
+    // creator can stop that Goal's turns.
+    goalStarters: new Map<string, AdmittedRunOperatorAuthority>(),
   }));
 
 type GoalIdentity = { sessionKey: string; goalId: string };
+const goalStarterKey = (goal: GoalIdentity) => JSON.stringify([goal.sessionKey, goal.goalId]);
 
-/** Records who started a Goal; a Goal started with no person leaves none. */
+/** Records who started a Goal; a Goal started with no person has none. */
 export function recordGoalStarter(
   goal: GoalIdentity,
   starter: AdmittedRunOperatorAuthority | undefined,
 ): void {
   if (starter) {
-    goalStarters.set(goal.sessionKey, { goalId: goal.goalId, starter });
-  } else {
-    goalStarters.delete(goal.sessionKey);
+    goalStarters.set(goalStarterKey(goal), starter);
   }
 }
 
 /** The person who started exactly this Goal, if any; every later turn of the Goal carries it. */
 export function readGoalStarter(goal: GoalIdentity): AdmittedRunOperatorAuthority | undefined {
-  const recorded = goalStarters.get(goal.sessionKey);
-  return recorded?.goalId === goal.goalId ? recorded.starter : undefined;
+  return goalStarters.get(goalStarterKey(goal));
 }
 
 function closeGoalReturn(owner: GoalReturn): void {
