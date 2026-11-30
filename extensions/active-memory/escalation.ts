@@ -139,7 +139,7 @@ function chineseRecallRequest(message: string) {
     const literal =
       following ||
       sentence ||
-      (transform ? /^[這这那]/u.test(object) : /(?:意思|含[義义])$/u.test(object));
+      (transform ? colon && /^[這这那]/u.test(object) : /(?:意思|含[義义])$/u.test(object));
     if (!literal && !(transform && (!object || colon) && !source)) {
       continue;
     }
