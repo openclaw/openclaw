@@ -10,7 +10,7 @@ import { TOOL_CALL_RAW_TOOL_NAME } from "../agents/tool-search-protocol.js";
 import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
-import { formatProviderCyberPolicyText } from "../shared/assistant-error-format.js";
+import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
 import {
@@ -198,17 +198,23 @@ export function prepareAgentWirePayload(
     (phase === "error" || phase === "end" || phase === "finishing")
   ) {
     const observation = readRecord(event.data.errorObservation);
-    const notice = formatProviderCyberPolicyText(observation?.providerErrorCode);
+    const notice = resolvePublicLifecycleErrorNotice(event.data);
     if (notice) {
       // The runtime event still carries the private diagnostic for the failure receipt.
-      const { providerErrorMessagePreview: _preview, ...facts } =
-        projectChatErrorDetail(observation) ?? {};
-      const { error: _diagnostic, ...data } = payload.data;
+      const facts = projectChatErrorDetail(observation) ?? {};
+      if (notice.source !== "provider") {
+        delete facts.providerErrorMessagePreview;
+      }
+      const {
+        error: _diagnostic,
+        providerAuthoredErrorNotice: _noticeSource,
+        ...data
+      } = payload.data;
       return {
         ...payload,
         data: {
           ...data,
-          ...(phase === "finishing" ? {} : { error: notice }),
+          ...(phase === "finishing" ? {} : { error: notice.text }),
           errorObservation: facts,
         },
       };

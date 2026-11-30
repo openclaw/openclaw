@@ -8,7 +8,8 @@
       "create": "创建",
       "na": "不适用",
       "save": "保存",
-      "close": "关闭"
+      "close": "关闭",
+      "back": "返回"
     },
     "sessionsView": {
       "statusQueued": "已排队",
@@ -387,7 +388,15 @@
           "pickSessions": "选择会话"
         },
         "sessionActions": "会话操作",
-        "hide": "从此看板隐藏"
+        "hide": "从此看板隐藏",
+        "moving": "正在移动…",
+        "editColumn": "编辑列",
+        "position": "位置",
+        "requiredLabel": "请输入列标签。",
+        "requiredDescription": "请输入描述。",
+        "unmatched": "未匹配的会话",
+        "unmatchedHint": "当没有匹配的列规则时，将会话移至此处。",
+        "changeFallbackFirst": "移除此列前，请先选择另一个列来接收未匹配的会话。"
       },
       "boardName": "名称",
       "boardAppearance": "看板外观",
@@ -521,7 +530,10 @@
       "alreadyStarted": "此卡片已有关联会话。要启动其他会话，请在“编辑卡片”中清除关联。",
       "sessionCreateFailed": "无法确认是否已为此卡片创建会话。",
       "stopSessionUnresolved": "找不到要停止的会话。请打开“编辑卡片”以检查会话关联。",
-      "staleSessionReason": "关联会话近期未报告活动。"
+      "staleSessionReason": "关联会话近期未报告活动。",
+      "emptyBoardsTitle": "暂无看板",
+      "boardUnavailable": "看板不可用",
+      "viewAllBoards": "查看所有看板"
     }
   },
   "zh-TW": {
@@ -533,7 +545,8 @@
       "create": "建立",
       "na": "不適用",
       "save": "儲存",
-      "close": "關閉"
+      "close": "關閉",
+      "back": "返回"
     },
     "sessionsView": {
       "statusQueued": "已排入佇列",
@@ -912,7 +925,15 @@
           "pickSessions": "選取工作階段"
         },
         "sessionActions": "工作階段操作",
-        "hide": "從此看板隱藏"
+        "hide": "從此看板隱藏",
+        "moving": "移動中…",
+        "editColumn": "編輯欄位",
+        "position": "位置",
+        "requiredLabel": "請輸入欄位標籤。",
+        "requiredDescription": "請輸入說明。",
+        "unmatched": "未符合規則的工作階段",
+        "unmatchedHint": "將不符合任何欄位規則的工作階段移至此處。",
+        "changeFallbackFirst": "移除此欄位前，請先選擇另一個欄位來存放未符合規則的工作階段。"
       },
       "boardName": "名稱",
       "boardAppearance": "看板外觀",
@@ -1046,7 +1067,10 @@
       "alreadyStarted": "此卡片已有連結的工作階段。若要啟動其他工作階段，請在「編輯卡片」中清除連結。",
       "sessionCreateFailed": "無法確認是否已為此卡片建立工作階段。",
       "stopSessionUnresolved": "找不到要停止的工作階段。請開啟「編輯卡片」以檢查工作階段連結。",
-      "staleSessionReason": "連結的工作階段尚未回報近期活動。"
+      "staleSessionReason": "連結的工作階段尚未回報近期活動。",
+      "emptyBoardsTitle": "尚無看板",
+      "boardUnavailable": "看板無法使用",
+      "viewAllBoards": "查看所有看板"
     }
   },
   "pt-BR": {
@@ -1058,7 +1082,8 @@
       "create": "Criar",
       "na": "n/d",
       "save": "Salvar",
-      "close": "Fechar"
+      "close": "Fechar",
+      "back": "Voltar"
     },
     "sessionsView": {
       "statusQueued": "Na fila",
@@ -1437,7 +1462,15 @@
           "pickSessions": "Selecionar sessões"
         },
         "sessionActions": "Ações da sessão",
-        "hide": "Ocultar deste quadro"
+        "hide": "Ocultar deste quadro",
+        "moving": "Movendo…",
+        "editColumn": "Editar coluna",
+        "position": "Posição",
+        "requiredLabel": "Insira um nome para a coluna.",
+        "requiredDescription": "Insira uma descrição.",
+        "unmatched": "Sessões sem correspondência",
+        "unmatchedHint": "Envie sessões para cá quando nenhuma regra de coluna corresponder.",
+        "changeFallbackFirst": "Escolha outra coluna para sessões sem correspondência antes de remover esta."
       },
       "boardName": "Nome",
       "boardAppearance": "Aparência do quadro",
@@ -1571,7 +1604,10 @@
       "alreadyStarted": "Este cartão já tem uma sessão vinculada. Para iniciar outra sessão, remova o vínculo em Editar cartão.",
       "sessionCreateFailed": "Não foi possível confirmar a criação de uma sessão para este cartão.",
       "stopSessionUnresolved": "Não foi possível encontrar a sessão a ser interrompida. Abra Editar cartão para verificar o vínculo da sessão.",
-      "staleSessionReason": "A sessão vinculada não registrou atividade recente."
+      "staleSessionReason": "A sessão vinculada não registrou atividade recente.",
+      "emptyBoardsTitle": "Ainda não há quadros",
+      "boardUnavailable": "Quadro indisponível",
+      "viewAllBoards": "Ver todos os quadros"
     }
   },
   "de": {
@@ -1583,7 +1619,8 @@
       "create": "Erstellen",
       "na": "k. A.",
       "save": "Speichern",
-      "close": "Schließen"
+      "close": "Schließen",
+      "back": "Zurück"
     },
     "sessionsView": {
       "statusQueued": "In Warteschlange",
@@ -1962,7 +1999,15 @@
           "pickSessions": "Sitzungen auswählen"
         },
         "sessionActions": "Sitzungsaktionen",
-        "hide": "Auf diesem Board ausblenden"
+        "hide": "Auf diesem Board ausblenden",
+        "moving": "Wird verschoben…",
+        "editColumn": "Spalte bearbeiten",
+        "position": "Position",
+        "requiredLabel": "Geben Sie eine Spaltenbezeichnung ein.",
+        "requiredDescription": "Geben Sie eine Beschreibung ein.",
+        "unmatched": "Nicht zugeordnete Sitzungen",
+        "unmatchedHint": "Sitzungen hierher verschieben, wenn keine Spaltenregel zutrifft.",
+        "changeFallbackFirst": "Wählen Sie eine andere Spalte für nicht zugeordnete Sitzungen aus, bevor Sie diese entfernen."
       },
       "boardName": "Name",
       "boardAppearance": "Board-Darstellung",
@@ -2096,7 +2141,10 @@
       "alreadyStarted": "Diese Karte hat bereits eine verknüpfte Sitzung. Um eine andere Sitzung zu starten, entfernen Sie die Verknüpfung unter „Karte bearbeiten“.",
       "sessionCreateFailed": "Es konnte nicht bestätigt werden, dass eine Sitzung für diese Karte erstellt wurde.",
       "stopSessionUnresolved": "Die zu stoppende Sitzung wurde nicht gefunden. Öffnen Sie „Karte bearbeiten“, um die Sitzungsverknüpfung zu prüfen.",
-      "staleSessionReason": "Die verknüpfte Sitzung hat in letzter Zeit keine Aktivität gemeldet."
+      "staleSessionReason": "Die verknüpfte Sitzung hat in letzter Zeit keine Aktivität gemeldet.",
+      "emptyBoardsTitle": "Noch keine Boards",
+      "boardUnavailable": "Board nicht verfügbar",
+      "viewAllBoards": "Alle Boards anzeigen"
     }
   },
   "es": {
@@ -2108,7 +2156,8 @@
       "create": "Crear",
       "na": "n/d",
       "save": "Guardar",
-      "close": "Cerrar"
+      "close": "Cerrar",
+      "back": "Atrás"
     },
     "sessionsView": {
       "statusQueued": "En cola",
@@ -2487,7 +2536,15 @@
           "pickSessions": "Seleccionar sesiones"
         },
         "sessionActions": "Acciones de la sesión",
-        "hide": "Ocultar de este tablero"
+        "hide": "Ocultar de este tablero",
+        "moving": "Moviendo…",
+        "editColumn": "Editar columna",
+        "position": "Posición",
+        "requiredLabel": "Introduce una etiqueta para la columna.",
+        "requiredDescription": "Introduce una descripción.",
+        "unmatched": "Sesiones sin coincidencias",
+        "unmatchedHint": "Envía las sesiones aquí cuando no coincidan con ninguna regla de columna.",
+        "changeFallbackFirst": "Elige otra columna para las sesiones sin coincidencias antes de eliminar esta."
       },
       "boardName": "Nombre",
       "boardAppearance": "Apariencia del tablero",
@@ -2621,7 +2678,10 @@
       "alreadyStarted": "Esta tarjeta ya tiene una sesión vinculada. Para iniciar otra sesión, elimina el vínculo en Editar tarjeta.",
       "sessionCreateFailed": "No se pudo confirmar que se haya creado una sesión para esta tarjeta.",
       "stopSessionUnresolved": "No se pudo encontrar la sesión que se debe detener. Abre Editar tarjeta para comprobar el vínculo de la sesión.",
-      "staleSessionReason": "La sesión vinculada no ha registrado actividad reciente."
+      "staleSessionReason": "La sesión vinculada no ha registrado actividad reciente.",
+      "emptyBoardsTitle": "Aún no hay tableros",
+      "boardUnavailable": "Tablero no disponible",
+      "viewAllBoards": "Ver todos los tableros"
     }
   },
   "ja-JP": {
@@ -2633,7 +2693,8 @@
       "create": "作成",
       "na": "n/a",
       "save": "保存",
-      "close": "閉じる"
+      "close": "閉じる",
+      "back": "戻る"
     },
     "sessionsView": {
       "statusQueued": "キュー内",
@@ -3012,7 +3073,15 @@
           "pickSessions": "セッションを選択"
         },
         "sessionActions": "セッションの操作",
-        "hide": "このボードから非表示にする"
+        "hide": "このボードから非表示にする",
+        "moving": "移動中…",
+        "editColumn": "列を編集",
+        "position": "位置",
+        "requiredLabel": "列のラベルを入力してください。",
+        "requiredDescription": "説明を入力してください。",
+        "unmatched": "一致しないセッション",
+        "unmatchedHint": "どの列のルールにも一致しないセッションをこの列に振り分けます。",
+        "changeFallbackFirst": "この列を削除する前に、一致しないセッションの振り分け先として別の列を選択してください。"
       },
       "boardName": "名前",
       "boardAppearance": "ボードの外観",
@@ -3146,7 +3215,10 @@
       "alreadyStarted": "このカードにはすでにセッションがリンクされています。別のセッションを開始するには、「カードを編集」でリンクを解除してください。",
       "sessionCreateFailed": "このカードのセッションが作成されたことを確認できませんでした。",
       "stopSessionUnresolved": "停止するセッションが見つかりませんでした。「カードを編集」を開いてセッションのリンクを確認してください。",
-      "staleSessionReason": "リンクされたセッションから最近のアクティビティが報告されていません。"
+      "staleSessionReason": "リンクされたセッションから最近のアクティビティが報告されていません。",
+      "emptyBoardsTitle": "ボードはまだありません",
+      "boardUnavailable": "ボードを利用できません",
+      "viewAllBoards": "すべてのボードを表示"
     }
   },
   "ko": {
@@ -3158,7 +3230,8 @@
       "create": "만들기",
       "na": "해당 없음",
       "save": "저장",
-      "close": "닫기"
+      "close": "닫기",
+      "back": "뒤로"
     },
     "sessionsView": {
       "statusQueued": "대기 중",
@@ -3537,7 +3610,15 @@
           "pickSessions": "세션 선택"
         },
         "sessionActions": "세션 작업",
-        "hide": "이 보드에서 숨기기"
+        "hide": "이 보드에서 숨기기",
+        "moving": "이동 중…",
+        "editColumn": "열 편집",
+        "position": "위치",
+        "requiredLabel": "열 이름을 입력하세요.",
+        "requiredDescription": "설명을 입력하세요.",
+        "unmatched": "일치하는 규칙이 없는 세션",
+        "unmatchedHint": "어떤 열 규칙에도 일치하지 않는 세션을 여기로 보냅니다.",
+        "changeFallbackFirst": "이 열을 삭제하기 전에 일치하는 규칙이 없는 세션을 보낼 다른 열을 선택하세요."
       },
       "boardName": "이름",
       "boardAppearance": "보드 모양",
@@ -3671,7 +3752,10 @@
       "alreadyStarted": "이 카드에는 이미 연결된 세션이 있습니다. 다른 세션을 시작하려면 카드 편집에서 연결을 해제하세요.",
       "sessionCreateFailed": "이 카드의 세션이 생성되었는지 확인할 수 없습니다.",
       "stopSessionUnresolved": "중지할 세션을 찾을 수 없습니다. 카드 편집을 열어 세션 연결을 확인하세요.",
-      "staleSessionReason": "연결된 세션에서 최근 활동이 보고되지 않았습니다."
+      "staleSessionReason": "연결된 세션에서 최근 활동이 보고되지 않았습니다.",
+      "emptyBoardsTitle": "아직 보드가 없습니다",
+      "boardUnavailable": "보드를 사용할 수 없습니다",
+      "viewAllBoards": "모든 보드 보기"
     }
   },
   "fr": {
@@ -3683,7 +3767,8 @@
       "create": "Créer",
       "na": "n/d",
       "save": "Enregistrer",
-      "close": "Fermer"
+      "close": "Fermer",
+      "back": "Retour"
     },
     "sessionsView": {
       "statusQueued": "En file d’attente",
@@ -4062,7 +4147,15 @@
           "pickSessions": "Sélectionner des sessions"
         },
         "sessionActions": "Actions de la session",
-        "hide": "Masquer sur ce tableau"
+        "hide": "Masquer sur ce tableau",
+        "moving": "Déplacement…",
+        "editColumn": "Modifier la colonne",
+        "position": "Position",
+        "requiredLabel": "Saisissez un libellé de colonne.",
+        "requiredDescription": "Saisissez une description.",
+        "unmatched": "Sessions sans correspondance",
+        "unmatchedHint": "Envoyer les sessions ici lorsqu’aucune règle de colonne ne correspond.",
+        "changeFallbackFirst": "Choisissez une autre colonne pour les sessions sans correspondance avant de supprimer celle-ci."
       },
       "boardName": "Nom",
       "boardAppearance": "Apparence du tableau",
@@ -4196,7 +4289,10 @@
       "alreadyStarted": "Cette carte possède déjà une session associée. Pour démarrer une autre session, supprimez le lien dans Modifier la carte.",
       "sessionCreateFailed": "Impossible de confirmer qu’une session a été créée pour cette carte.",
       "stopSessionUnresolved": "Impossible de trouver la session à arrêter. Ouvrez Modifier la carte pour vérifier le lien vers la session.",
-      "staleSessionReason": "La session associée n’a signalé aucune activité récente."
+      "staleSessionReason": "La session associée n’a signalé aucune activité récente.",
+      "emptyBoardsTitle": "Aucun tableau pour le moment",
+      "boardUnavailable": "Tableau indisponible",
+      "viewAllBoards": "Voir tous les tableaux"
     }
   },
   "hi": {
@@ -4208,7 +4304,8 @@
       "create": "बनाएँ",
       "na": "लागू नहीं",
       "save": "सहेजें",
-      "close": "बंद करें"
+      "close": "बंद करें",
+      "back": "वापस"
     },
     "sessionsView": {
       "statusQueued": "कतारबद्ध",
@@ -4587,7 +4684,15 @@
           "pickSessions": "सत्र चुनें"
         },
         "sessionActions": "सत्र की कार्रवाइयाँ",
-        "hide": "इस बोर्ड से छिपाएँ"
+        "hide": "इस बोर्ड से छिपाएँ",
+        "moving": "स्थानांतरित किया जा रहा है…",
+        "editColumn": "कॉलम संपादित करें",
+        "position": "स्थिति",
+        "requiredLabel": "कॉलम का लेबल दर्ज करें।",
+        "requiredDescription": "विवरण दर्ज करें।",
+        "unmatched": "बेमेल सत्र",
+        "unmatchedHint": "जब किसी भी कॉलम का नियम मेल न खाए, तो सत्र यहाँ भेजें।",
+        "changeFallbackFirst": "इस कॉलम को हटाने से पहले बेमेल सत्रों के लिए कोई दूसरा कॉलम चुनें।"
       },
       "boardName": "नाम",
       "boardAppearance": "बोर्ड का स्वरूप",
@@ -4721,7 +4826,10 @@
       "alreadyStarted": "इस कार्ड से पहले से एक सत्र जुड़ा हुआ है। कोई दूसरा सत्र शुरू करने के लिए, कार्ड संपादित करें में जाकर लिंक हटाएँ।",
       "sessionCreateFailed": "इस कार्ड के लिए सत्र बनाए जाने की पुष्टि नहीं हो सकी।",
       "stopSessionUnresolved": "रोकने के लिए सत्र नहीं मिला। सत्र का लिंक जाँचने के लिए कार्ड संपादित करें खोलें।",
-      "staleSessionReason": "जुड़े हुए सत्र ने हाल की किसी गतिविधि की सूचना नहीं दी है।"
+      "staleSessionReason": "जुड़े हुए सत्र ने हाल की किसी गतिविधि की सूचना नहीं दी है।",
+      "emptyBoardsTitle": "अभी तक कोई बोर्ड नहीं है",
+      "boardUnavailable": "बोर्ड उपलब्ध नहीं है",
+      "viewAllBoards": "सभी बोर्ड देखें"
     }
   },
   "ar": {
@@ -4733,7 +4841,8 @@
       "create": "إنشاء",
       "na": "غير متوفر",
       "save": "حفظ",
-      "close": "إغلاق"
+      "close": "إغلاق",
+      "back": "رجوع"
     },
     "sessionsView": {
       "statusQueued": "في قائمة الانتظار",
@@ -5112,7 +5221,15 @@
           "pickSessions": "تحديد جلسات"
         },
         "sessionActions": "إجراءات الجلسة",
-        "hide": "إخفاء من هذه اللوحة"
+        "hide": "إخفاء من هذه اللوحة",
+        "moving": "جارٍ النقل…",
+        "editColumn": "تعديل العمود",
+        "position": "الموضع",
+        "requiredLabel": "أدخل اسمًا للعمود.",
+        "requiredDescription": "أدخل وصفًا.",
+        "unmatched": "الجلسات غير المطابقة",
+        "unmatchedHint": "أرسل الجلسات إلى هنا عندما لا تطابق أي قاعدة من قواعد الأعمدة.",
+        "changeFallbackFirst": "اختر عمودًا آخر للجلسات غير المطابقة قبل إزالة هذا العمود."
       },
       "boardName": "الاسم",
       "boardAppearance": "مظهر اللوحة",
@@ -5246,7 +5363,10 @@
       "alreadyStarted": "توجد جلسة مرتبطة بهذه البطاقة بالفعل. لبدء جلسة أخرى، أزل الارتباط من «تحرير البطاقة».",
       "sessionCreateFailed": "تعذّر التأكد من إنشاء جلسة لهذه البطاقة.",
       "stopSessionUnresolved": "تعذّر العثور على الجلسة المطلوب إيقافها. افتح «تحرير البطاقة» للتحقق من ارتباط الجلسة.",
-      "staleSessionReason": "لم تُبلّغ الجلسة المرتبطة عن أي نشاط حديث."
+      "staleSessionReason": "لم تُبلّغ الجلسة المرتبطة عن أي نشاط حديث.",
+      "emptyBoardsTitle": "لا توجد لوحات بعد",
+      "boardUnavailable": "اللوحة غير متاحة",
+      "viewAllBoards": "عرض جميع اللوحات"
     }
   },
   "it": {
@@ -5258,7 +5378,8 @@
       "create": "Crea",
       "na": "n/d",
       "save": "Salva",
-      "close": "Chiudi"
+      "close": "Chiudi",
+      "back": "Indietro"
     },
     "sessionsView": {
       "statusQueued": "In coda",
@@ -5637,7 +5758,15 @@
           "pickSessions": "Seleziona sessioni"
         },
         "sessionActions": "Azioni della sessione",
-        "hide": "Nascondi da questa bacheca"
+        "hide": "Nascondi da questa bacheca",
+        "moving": "Spostamento…",
+        "editColumn": "Modifica colonna",
+        "position": "Posizione",
+        "requiredLabel": "Inserisci un'etichetta per la colonna.",
+        "requiredDescription": "Inserisci una descrizione.",
+        "unmatched": "Sessioni senza corrispondenza",
+        "unmatchedHint": "Invia qui le sessioni che non corrispondono ad alcuna regola delle colonne.",
+        "changeFallbackFirst": "Scegli un'altra colonna per le sessioni senza corrispondenza prima di rimuovere questa."
       },
       "boardName": "Nome",
       "boardAppearance": "Aspetto della bacheca",
@@ -5771,7 +5900,10 @@
       "alreadyStarted": "Questa scheda ha già una sessione collegata. Per avviare una sessione diversa, rimuovi il collegamento in Modifica scheda.",
       "sessionCreateFailed": "Impossibile confermare la creazione di una sessione per questa scheda.",
       "stopSessionUnresolved": "Impossibile trovare la sessione da interrompere. Apri Modifica scheda per controllare il collegamento alla sessione.",
-      "staleSessionReason": "La sessione collegata non ha segnalato attività recenti."
+      "staleSessionReason": "La sessione collegata non ha segnalato attività recenti.",
+      "emptyBoardsTitle": "Ancora nessuna bacheca",
+      "boardUnavailable": "Bacheca non disponibile",
+      "viewAllBoards": "Visualizza tutte le bacheche"
     }
   },
   "tr": {
@@ -5783,7 +5915,8 @@
       "create": "Oluştur",
       "na": "yok",
       "save": "Kaydet",
-      "close": "Kapat"
+      "close": "Kapat",
+      "back": "Geri"
     },
     "sessionsView": {
       "statusQueued": "Kuyrukta",
@@ -6162,7 +6295,15 @@
           "pickSessions": "Oturum seç"
         },
         "sessionActions": "Oturum işlemleri",
-        "hide": "Bu panoda gizle"
+        "hide": "Bu panoda gizle",
+        "moving": "Taşınıyor…",
+        "editColumn": "Sütunu düzenle",
+        "position": "Konum",
+        "requiredLabel": "Bir sütun etiketi girin.",
+        "requiredDescription": "Bir açıklama girin.",
+        "unmatched": "Eşleşmeyen oturumlar",
+        "unmatchedHint": "Hiçbir sütun kuralıyla eşleşmeyen oturumları buraya gönderin.",
+        "changeFallbackFirst": "Bu sütunu kaldırmadan önce eşleşmeyen oturumlar için başka bir sütun seçin."
       },
       "boardName": "Ad",
       "boardAppearance": "Pano görünümü",
@@ -6296,7 +6437,10 @@
       "alreadyStarted": "Bu karta zaten bir oturum bağlı. Farklı bir oturum başlatmak için Kartı düzenle bölümünde bağlantıyı kaldırın.",
       "sessionCreateFailed": "Bu kart için bir oturum oluşturulduğu doğrulanamadı.",
       "stopSessionUnresolved": "Durdurulacak oturum bulunamadı. Oturum bağlantısını kontrol etmek için Kartı düzenle bölümünü açın.",
-      "staleSessionReason": "Bağlı oturum son zamanlarda etkinlik bildirmedi."
+      "staleSessionReason": "Bağlı oturum son zamanlarda etkinlik bildirmedi.",
+      "emptyBoardsTitle": "Henüz pano yok",
+      "boardUnavailable": "Panoya erişilemiyor",
+      "viewAllBoards": "Tüm panoları görüntüle"
     }
   },
   "uk": {
@@ -6308,7 +6452,8 @@
       "create": "Створити",
       "na": "н/д",
       "save": "Зберегти",
-      "close": "Закрити"
+      "close": "Закрити",
+      "back": "Назад"
     },
     "sessionsView": {
       "statusQueued": "У черзі",
@@ -6687,7 +6832,15 @@
           "pickSessions": "Вибрати сеанси"
         },
         "sessionActions": "Дії із сеансом",
-        "hide": "Приховати на цій дошці"
+        "hide": "Приховати на цій дошці",
+        "moving": "Переміщення…",
+        "editColumn": "Редагувати стовпець",
+        "position": "Позиція",
+        "requiredLabel": "Введіть назву стовпця.",
+        "requiredDescription": "Введіть опис.",
+        "unmatched": "Сеанси без відповідності",
+        "unmatchedHint": "Переміщуйте сюди сеанси, які не відповідають правилам жодного стовпця.",
+        "changeFallbackFirst": "Перш ніж видалити цей стовпець, виберіть інший для сеансів без відповідності."
       },
       "boardName": "Назва",
       "boardAppearance": "Вигляд дошки",
@@ -6821,7 +6974,10 @@
       "alreadyStarted": "Ця картка вже має пов’язаний сеанс. Щоб розпочати інший сеанс, видаліть зв’язок у вікні «Редагування картки».",
       "sessionCreateFailed": "Не вдалося підтвердити створення сеансу для цієї картки.",
       "stopSessionUnresolved": "Не вдалося знайти сеанс для зупинення. Відкрийте вікно «Редагування картки», щоб перевірити зв’язок із сеансом.",
-      "staleSessionReason": "Пов’язаний сеанс останнім часом не повідомляв про активність."
+      "staleSessionReason": "Пов’язаний сеанс останнім часом не повідомляв про активність.",
+      "emptyBoardsTitle": "Дощок поки немає",
+      "boardUnavailable": "Дошка недоступна",
+      "viewAllBoards": "Переглянути всі дошки"
     }
   },
   "id": {
@@ -6833,7 +6989,8 @@
       "create": "Buat",
       "na": "t/a",
       "save": "Simpan",
-      "close": "Tutup"
+      "close": "Tutup",
+      "back": "Kembali"
     },
     "sessionsView": {
       "statusQueued": "Dalam antrean",
@@ -7212,7 +7369,15 @@
           "pickSessions": "Pilih sesi"
         },
         "sessionActions": "Tindakan sesi",
-        "hide": "Sembunyikan dari papan ini"
+        "hide": "Sembunyikan dari papan ini",
+        "moving": "Memindahkan…",
+        "editColumn": "Edit kolom",
+        "position": "Posisi",
+        "requiredLabel": "Masukkan label kolom.",
+        "requiredDescription": "Masukkan deskripsi.",
+        "unmatched": "Sesi tanpa kecocokan",
+        "unmatchedHint": "Kirim sesi ke sini jika tidak ada aturan kolom yang cocok.",
+        "changeFallbackFirst": "Pilih kolom lain untuk sesi tanpa kecocokan sebelum menghapus kolom ini."
       },
       "boardName": "Nama",
       "boardAppearance": "Tampilan papan",
@@ -7346,7 +7511,10 @@
       "alreadyStarted": "Kartu ini sudah memiliki sesi tertaut. Untuk memulai sesi lain, hapus tautan di Edit kartu.",
       "sessionCreateFailed": "Tidak dapat mengonfirmasi bahwa sesi telah dibuat untuk kartu ini.",
       "stopSessionUnresolved": "Tidak dapat menemukan sesi yang akan dihentikan. Buka Edit kartu untuk memeriksa tautan sesi.",
-      "staleSessionReason": "Sesi tertaut belum melaporkan aktivitas terbaru."
+      "staleSessionReason": "Sesi tertaut belum melaporkan aktivitas terbaru.",
+      "emptyBoardsTitle": "Belum ada papan",
+      "boardUnavailable": "Papan tidak tersedia",
+      "viewAllBoards": "Lihat semua papan"
     }
   },
   "pl": {
@@ -7358,7 +7526,8 @@
       "create": "Utwórz",
       "na": "n/d",
       "save": "Zapisz",
-      "close": "Zamknij"
+      "close": "Zamknij",
+      "back": "Wstecz"
     },
     "sessionsView": {
       "statusQueued": "W kolejce",
@@ -7737,7 +7906,15 @@
           "pickSessions": "Wybierz sesje"
         },
         "sessionActions": "Działania dotyczące sesji",
-        "hide": "Ukryj na tej tablicy"
+        "hide": "Ukryj na tej tablicy",
+        "moving": "Przenoszenie…",
+        "editColumn": "Edytuj kolumnę",
+        "position": "Pozycja",
+        "requiredLabel": "Wprowadź etykietę kolumny.",
+        "requiredDescription": "Wprowadź opis.",
+        "unmatched": "Niedopasowane sesje",
+        "unmatchedHint": "Kieruj sesje tutaj, gdy nie pasują do żadnej reguły kolumny.",
+        "changeFallbackFirst": "Wybierz inną kolumnę dla niedopasowanych sesji, zanim usuniesz tę kolumnę."
       },
       "boardName": "Nazwa",
       "boardAppearance": "Wygląd tablicy",
@@ -7871,7 +8048,10 @@
       "alreadyStarted": "Ta karta ma już powiązaną sesję. Aby rozpocząć inną sesję, usuń powiązanie w oknie edycji karty.",
       "sessionCreateFailed": "Nie udało się potwierdzić utworzenia sesji dla tej karty.",
       "stopSessionUnresolved": "Nie udało się znaleźć sesji do zatrzymania. Otwórz okno edycji karty, aby sprawdzić powiązanie z sesją.",
-      "staleSessionReason": "Powiązana sesja nie zgłosiła ostatnio żadnej aktywności."
+      "staleSessionReason": "Powiązana sesja nie zgłosiła ostatnio żadnej aktywności.",
+      "emptyBoardsTitle": "Nie ma jeszcze żadnych tablic",
+      "boardUnavailable": "Tablica niedostępna",
+      "viewAllBoards": "Wyświetl wszystkie tablice"
     }
   },
   "th": {
@@ -7883,7 +8063,8 @@
       "create": "สร้าง",
       "na": "n/a",
       "save": "บันทึก",
-      "close": "ปิด"
+      "close": "ปิด",
+      "back": "ย้อนกลับ"
     },
     "sessionsView": {
       "statusQueued": "อยู่ในคิว",
@@ -8262,7 +8443,15 @@
           "pickSessions": "เลือกเซสชัน"
         },
         "sessionActions": "การดำเนินการสำหรับเซสชัน",
-        "hide": "ซ่อนจากบอร์ดนี้"
+        "hide": "ซ่อนจากบอร์ดนี้",
+        "moving": "กำลังย้าย…",
+        "editColumn": "แก้ไขคอลัมน์",
+        "position": "ตำแหน่ง",
+        "requiredLabel": "ป้อนชื่อคอลัมน์",
+        "requiredDescription": "ป้อนคำอธิบาย",
+        "unmatched": "เซสชันที่ไม่ตรงกับกฎ",
+        "unmatchedHint": "ส่งเซสชันมาที่นี่เมื่อไม่ตรงกับกฎของคอลัมน์ใดเลย",
+        "changeFallbackFirst": "เลือกคอลัมน์อื่นสำหรับเซสชันที่ไม่ตรงกับกฎก่อนลบคอลัมน์นี้"
       },
       "boardName": "ชื่อ",
       "boardAppearance": "รูปลักษณ์ของบอร์ด",
@@ -8396,7 +8585,10 @@
       "alreadyStarted": "การ์ดนี้มีเซสชันที่เชื่อมโยงอยู่แล้ว หากต้องการเริ่มเซสชันอื่น ให้ล้างการเชื่อมโยงในหน้าแก้ไขการ์ด",
       "sessionCreateFailed": "ไม่สามารถยืนยันได้ว่ามีการสร้างเซสชันสำหรับการ์ดนี้แล้ว",
       "stopSessionUnresolved": "ไม่พบเซสชันที่จะหยุด โปรดเปิดหน้าแก้ไขการ์ดเพื่อตรวจสอบการเชื่อมโยงเซสชัน",
-      "staleSessionReason": "เซสชันที่เชื่อมโยงไม่ได้รายงานกิจกรรมล่าสุด"
+      "staleSessionReason": "เซสชันที่เชื่อมโยงไม่ได้รายงานกิจกรรมล่าสุด",
+      "emptyBoardsTitle": "ยังไม่มีบอร์ด",
+      "boardUnavailable": "บอร์ดไม่พร้อมใช้งาน",
+      "viewAllBoards": "ดูบอร์ดทั้งหมด"
     }
   },
   "vi": {
@@ -8408,7 +8600,8 @@
       "create": "Tạo",
       "na": "n/a",
       "save": "Lưu",
-      "close": "Đóng"
+      "close": "Đóng",
+      "back": "Quay lại"
     },
     "sessionsView": {
       "statusQueued": "Đã xếp hàng",
@@ -8787,7 +8980,15 @@
           "pickSessions": "Chọn phiên"
         },
         "sessionActions": "Thao tác với phiên",
-        "hide": "Ẩn khỏi bảng này"
+        "hide": "Ẩn khỏi bảng này",
+        "moving": "Đang di chuyển…",
+        "editColumn": "Chỉnh sửa cột",
+        "position": "Vị trí",
+        "requiredLabel": "Nhập nhãn cột.",
+        "requiredDescription": "Nhập mô tả.",
+        "unmatched": "Phiên không khớp",
+        "unmatchedHint": "Chuyển các phiên đến đây khi không khớp với quy tắc của cột nào.",
+        "changeFallbackFirst": "Chọn một cột khác cho các phiên không khớp trước khi xóa cột này."
       },
       "boardName": "Tên",
       "boardAppearance": "Giao diện bảng",
@@ -8921,7 +9122,10 @@
       "alreadyStarted": "Thẻ này đã có một phiên được liên kết. Để bắt đầu một phiên khác, hãy xóa liên kết trong phần Chỉnh sửa thẻ.",
       "sessionCreateFailed": "Không thể xác nhận rằng một phiên đã được tạo cho thẻ này.",
       "stopSessionUnresolved": "Không tìm thấy phiên cần dừng. Hãy mở phần Chỉnh sửa thẻ để kiểm tra liên kết phiên.",
-      "staleSessionReason": "Phiên được liên kết chưa báo cáo hoạt động gần đây."
+      "staleSessionReason": "Phiên được liên kết chưa báo cáo hoạt động gần đây.",
+      "emptyBoardsTitle": "Chưa có bảng nào",
+      "boardUnavailable": "Bảng không khả dụng",
+      "viewAllBoards": "Xem tất cả bảng"
     }
   },
   "nl": {
@@ -8933,7 +9137,8 @@
       "create": "Maken",
       "na": "n.v.t.",
       "save": "Opslaan",
-      "close": "Sluiten"
+      "close": "Sluiten",
+      "back": "Terug"
     },
     "sessionsView": {
       "statusQueued": "In wachtrij",
@@ -9312,7 +9517,15 @@
           "pickSessions": "Sessies selecteren"
         },
         "sessionActions": "Sessieacties",
-        "hide": "Verbergen op dit bord"
+        "hide": "Verbergen op dit bord",
+        "moving": "Verplaatsen…",
+        "editColumn": "Kolom bewerken",
+        "position": "Positie",
+        "requiredLabel": "Voer een kolomlabel in.",
+        "requiredDescription": "Voer een beschrijving in.",
+        "unmatched": "Sessies zonder overeenkomst",
+        "unmatchedHint": "Plaats sessies hier als ze aan geen enkele kolomregel voldoen.",
+        "changeFallbackFirst": "Kies een andere kolom voor sessies zonder overeenkomst voordat je deze verwijdert."
       },
       "boardName": "Naam",
       "boardAppearance": "Bordweergave",
@@ -9446,7 +9659,10 @@
       "alreadyStarted": "Deze kaart heeft al een gekoppelde sessie. Verwijder de koppeling via Kaart bewerken om een andere sessie te starten.",
       "sessionCreateFailed": "Er kon niet worden bevestigd dat er een sessie voor deze kaart is aangemaakt.",
       "stopSessionUnresolved": "De te stoppen sessie kon niet worden gevonden. Open Kaart bewerken om de sessiekoppeling te controleren.",
-      "staleSessionReason": "De gekoppelde sessie heeft geen recente activiteit gemeld."
+      "staleSessionReason": "De gekoppelde sessie heeft geen recente activiteit gemeld.",
+      "emptyBoardsTitle": "Nog geen borden",
+      "boardUnavailable": "Bord niet beschikbaar",
+      "viewAllBoards": "Alle borden bekijken"
     }
   },
   "fa": {
@@ -9458,7 +9674,8 @@
       "create": "ایجاد",
       "na": "n/a",
       "save": "ذخیره",
-      "close": "بستن"
+      "close": "بستن",
+      "back": "بازگشت"
     },
     "sessionsView": {
       "statusQueued": "در صف",
@@ -9837,7 +10054,15 @@
           "pickSessions": "انتخاب نشست‌ها"
         },
         "sessionActions": "اقدامات جلسه",
-        "hide": "پنهان کردن از این تابلو"
+        "hide": "پنهان کردن از این تابلو",
+        "moving": "در حال جابه‌جایی…",
+        "editColumn": "ویرایش ستون",
+        "position": "موقعیت",
+        "requiredLabel": "یک برچسب برای ستون وارد کنید.",
+        "requiredDescription": "توضیحی وارد کنید.",
+        "unmatched": "جلسه‌های بدون تطابق",
+        "unmatchedHint": "جلسه‌هایی را که با قانون هیچ ستونی مطابقت ندارند، به اینجا بفرستید.",
+        "changeFallbackFirst": "پیش از حذف این ستون، ستون دیگری را برای جلسه‌های بدون تطابق انتخاب کنید."
       },
       "boardName": "نام",
       "boardAppearance": "ظاهر تابلو",
@@ -9971,7 +10196,10 @@
       "alreadyStarted": "این کارت از قبل یک نشست پیوندشده دارد. برای شروع نشستی دیگر، پیوند را در بخش «ویرایش کارت» پاک کنید.",
       "sessionCreateFailed": "تأیید ایجاد نشست برای این کارت ممکن نشد.",
       "stopSessionUnresolved": "نشست موردنظر برای توقف پیدا نشد. برای بررسی پیوند نشست، بخش «ویرایش کارت» را باز کنید.",
-      "staleSessionReason": "نشست پیوندشده اخیراً فعالیتی گزارش نکرده است."
+      "staleSessionReason": "نشست پیوندشده اخیراً فعالیتی گزارش نکرده است.",
+      "emptyBoardsTitle": "هنوز هیچ تابلویی وجود ندارد",
+      "boardUnavailable": "برد در دسترس نیست",
+      "viewAllBoards": "مشاهدهٔ همهٔ بردها"
     }
   },
   "ru": {
@@ -9983,7 +10211,8 @@
       "create": "Создать",
       "na": "н/д",
       "save": "Сохранить",
-      "close": "Закрыть"
+      "close": "Закрыть",
+      "back": "Назад"
     },
     "sessionsView": {
       "statusQueued": "В очереди",
@@ -10362,7 +10591,15 @@
           "pickSessions": "Выбрать сессии"
         },
         "sessionActions": "Действия с сеансом",
-        "hide": "Скрыть с этой доски"
+        "hide": "Скрыть с этой доски",
+        "moving": "Перемещение…",
+        "editColumn": "Изменить столбец",
+        "position": "Позиция",
+        "requiredLabel": "Введите название столбца.",
+        "requiredDescription": "Введите описание.",
+        "unmatched": "Сеансы без соответствия",
+        "unmatchedHint": "Направлять сеансы сюда, если они не соответствуют ни одному правилу столбцов.",
+        "changeFallbackFirst": "Прежде чем удалить этот столбец, выберите другой для сеансов без соответствия."
       },
       "boardName": "Название",
       "boardAppearance": "Оформление доски",
@@ -10496,7 +10733,10 @@
       "alreadyStarted": "У этой карточки уже есть связанный сеанс. Чтобы запустить другой сеанс, удалите связь в окне редактирования карточки.",
       "sessionCreateFailed": "Не удалось подтвердить создание сеанса для этой карточки.",
       "stopSessionUnresolved": "Не удалось найти сеанс для остановки. Откройте окно редактирования карточки, чтобы проверить связь с сеансом.",
-      "staleSessionReason": "От связанного сеанса давно не поступали сведения об активности."
+      "staleSessionReason": "От связанного сеанса давно не поступали сведения об активности.",
+      "emptyBoardsTitle": "Пока нет досок",
+      "boardUnavailable": "Доска недоступна",
+      "viewAllBoards": "Посмотреть все доски"
     }
   },
   "sv": {
@@ -10508,7 +10748,8 @@
       "close": "Stäng",
       "create": "Skapa",
       "na": "ej tillämpligt",
-      "save": "Spara"
+      "save": "Spara",
+      "back": "Tillbaka"
     },
     "sessionsView": {
       "statusQueued": "I kö"
@@ -10695,7 +10936,15 @@
           "pickSessions": "Välj sessioner"
         },
         "sessionActions": "Sessionsåtgärder",
-        "hide": "Dölj från den här tavlan"
+        "hide": "Dölj från den här tavlan",
+        "moving": "Flyttar…",
+        "editColumn": "Redigera kolumn",
+        "position": "Position",
+        "requiredLabel": "Ange en kolumnetikett.",
+        "requiredDescription": "Ange en beskrivning.",
+        "unmatched": "Omatchade sessioner",
+        "unmatchedHint": "Skicka sessioner hit när ingen kolumnregel matchar.",
+        "changeFallbackFirst": "Välj en annan kolumn för omatchade sessioner innan du tar bort den här."
       },
       "boardName": "Namn",
       "boardAppearance": "Tavlans utseende",
@@ -10962,7 +11211,10 @@
       "alreadyStarted": "Det här kortet har redan en länkad session. Ta bort länken i Redigera kort för att starta en annan session.",
       "sessionCreateFailed": "Det gick inte att bekräfta att en session skapades för det här kortet.",
       "stopSessionUnresolved": "Det gick inte att hitta sessionen som ska stoppas. Öppna Redigera kort för att kontrollera sessionslänken.",
-      "staleSessionReason": "Den länkade sessionen har inte rapporterat någon aktivitet på sistone."
+      "staleSessionReason": "Den länkade sessionen har inte rapporterat någon aktivitet på sistone.",
+      "emptyBoardsTitle": "Inga tavlor ännu",
+      "boardUnavailable": "Tavlan är inte tillgänglig",
+      "viewAllBoards": "Visa alla tavlor"
     }
   },
   "ca": {
@@ -10974,7 +11226,8 @@
       "close": "Tanca",
       "create": "Crea",
       "na": "n/d",
-      "save": "Desa"
+      "save": "Desa",
+      "back": "Enrere"
     },
     "sessionsView": {
       "statusQueued": "En cua"
@@ -11161,7 +11414,15 @@
           "pickSessions": "Selecciona sessions"
         },
         "sessionActions": "Accions de la sessió",
-        "hide": "Amaga en aquest tauler"
+        "hide": "Amaga en aquest tauler",
+        "moving": "S'està movent…",
+        "editColumn": "Edita la columna",
+        "position": "Posició",
+        "requiredLabel": "Introduïu una etiqueta per a la columna.",
+        "requiredDescription": "Introduïu una descripció.",
+        "unmatched": "Sessions sense coincidència",
+        "unmatchedHint": "Envieu les sessions aquí quan no coincideixin amb cap regla de columna.",
+        "changeFallbackFirst": "Trieu una altra columna per a les sessions sense coincidència abans d'eliminar aquesta."
       },
       "boardName": "Nom",
       "boardAppearance": "Aparença del tauler",
@@ -11428,7 +11689,10 @@
       "alreadyStarted": "Aquesta targeta ja té una sessió enllaçada. Per iniciar una altra sessió, elimineu l'enllaç a Edita la targeta.",
       "sessionCreateFailed": "No s'ha pogut confirmar que s'hagi creat una sessió per a aquesta targeta.",
       "stopSessionUnresolved": "No s'ha trobat la sessió que cal aturar. Obriu Edita la targeta per comprovar l'enllaç de la sessió.",
-      "staleSessionReason": "La sessió enllaçada no ha notificat activitat recent."
+      "staleSessionReason": "La sessió enllaçada no ha notificat activitat recent.",
+      "emptyBoardsTitle": "Encara no hi ha cap tauler",
+      "boardUnavailable": "Tauler no disponible",
+      "viewAllBoards": "Mostra tots els taulers"
     }
   }
 }

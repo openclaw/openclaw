@@ -98,7 +98,7 @@ describe("CommandPalette search", () => {
   it("lazily searches compact automation names once per connection", async () => {
     const request = catalogRequest({
       "models.list": { models: [] },
-      "cron.list": automationPage("nightly-invoices", "Nightly invoices"),
+      "cron.list": automationPage("nightly/invoices & receipts", "Nightly invoices"),
     });
     const empty = { ...createSessionResult("agent:main:none", "None"), sessions: [] };
     const { palette, emit, setConnected } = await mountSearch(
@@ -109,8 +109,10 @@ describe("CommandPalette search", () => {
     await searchPalette(palette, "nightly");
     await vi.waitFor(() => expect(palette.textContent).toContain("Nightly invoices"));
     const item = findPaletteOption(palette, "Nightly invoices");
+    const search = "?job=nightly%2Finvoices%20%26%20receipts";
+    expect(item?.getAttribute("href")).toBe(`/automations${search}`);
     item?.click();
-    expect(palette.onNavigate).toHaveBeenCalledWith("cron");
+    expect(palette.onNavigate).toHaveBeenCalledWith("cron", { search });
 
     await vi.advanceTimersByTimeAsync(60_000);
     await searchPalette(palette, "invoices");
@@ -356,6 +358,28 @@ describe("CommandPalette search", () => {
     },
   );
 
+  it("links and navigates to the installed skill in the agent whose catalog was searched", async () => {
+    const request = catalogRequest({
+      "skills.status": { skills: [{ skillKey: "field.notes", name: "Field Notes" }] },
+    });
+    const { gateway } = createGateway(true, { methods: ["skills.status"], request });
+    const context = createContext(gateway);
+    context.agentSelection.set("research");
+    const { palette } = await mountPalette({ ...context, basePath: "/operator" });
+
+    await searchPalette(palette, "Field Notes");
+    const item = findPaletteOption(palette, "Field Notes");
+    expect(request).toHaveBeenCalledWith("skills.status", { agentId: "research" });
+    expect(item?.getAttribute("href")).toBe(
+      "/operator/skills/installed/field%2Enotes?agent=research",
+    );
+    pressKey(paletteInput(palette), "Enter");
+    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("skills", {
+      pathname: "/operator/skills/installed/field%2Enotes",
+      search: "?agent=research",
+    });
+  });
+
   it("scrolls the current session result across search groups and stops after closing", async () => {
     const listed = createSessionResult("agent:main:scroll-target", "Needle topic");
     const transcript = transcriptResult(listed, "The payload appears in this conversation.");
@@ -552,7 +576,10 @@ describe("CommandPalette search", () => {
       expect(palette.textContent).not.toContain("Couldn’t search sessions");
       expect(Boolean(findPaletteOption(palette, "Archived needle"))).toBe(outcome === "success");
       pressKey(paletteInput(palette), "Enter");
-      expect(palette.onSelectSession).toHaveBeenCalledWith("agent:main:message");
+      expect(palette.onNavigate).toHaveBeenCalledWith("chat", {
+        pathname: "/chat/main/message",
+        search: "?message=message&transcript=message",
+      });
     },
   );
 

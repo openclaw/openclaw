@@ -36,6 +36,11 @@ suite.define(() => {
         await page.getByRole("option", { name: /Agent Transcript/u }).click();
         const rich = composer.locator("[data-composer-editor]");
         await rich.locator(".chat-composer-skill").waitFor();
+        await rich.press("ControlOrMeta+f");
+        const search = page.getByRole("textbox", { name: "Search loaded messages" });
+        await search.fill("transcript");
+        await search.press("Escape");
+        await expect.poll(() => rich.evaluate((el) => el === document.activeElement)).toBe(true);
         const rest =
           "to explain this PR. Leave `$agent_transcript`, \\$agent_transcript and $HOME literal.";
         await page.keyboard.insertText(rest);

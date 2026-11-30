@@ -107,16 +107,16 @@ export function createSessionObserverCompletion(params: {
   // The persisted digest is shown to every viewer, so the session owner's role
   // decides, once when this run's observation starts.
   const resolveOwnerAuthority = async (state: SessionObserverState) => {
-    const entry = (await params.readEntry(state)) ?? {};
+    const entry = await params.readEntry(state);
     const owner = createActivitySummaryAuthority({
       agentId: state.agentId,
-      getEntry: () => entry,
+      getEntry: () => entry ?? {},
       getConfig: params.getConfig,
       // A one-time decision on a read snapshot; the digest's own currency check guards its use.
       assertCurrent: () => undefined,
     });
     try {
-      const prepared = await owner.prepare();
+      const prepared = await owner.prepare(entry);
       // A deleted owner profile observed before this change; only role decisions stop it.
       const reason = prepared.refused?.reason;
       if (reason === "agent-denied" || reason === "role-policy") {
@@ -136,6 +136,7 @@ export function createSessionObserverCompletion(params: {
       cfg: params.getConfig(),
       agentId: state.agentId,
       modelRef,
+      sessionPrimary: state.sessionPrimary,
       useUtilityModel: true,
     }));
     let reusable = false;

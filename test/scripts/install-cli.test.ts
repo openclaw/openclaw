@@ -8,6 +8,7 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -979,35 +980,126 @@ esac
     expect(result.stderr).not.toContain("unexpected mutation");
     expect(readFileSync(openclaw, "utf8")).toBe("existing-managed-cli\n");
   });
-
-  it("reports runtime replacement without leaking paths or restarting again", () => {
+  it.each([
+    ["prefix", "npm"],
+    ["prefix", "release"],
+    ["prefix", "resident"],
+    ["prefix-other", "resident"],
+    ["prefix", "resident-custom"],
+    ["prefix", "resident-pinned-elsewhere"],
+    ["prefix", "resident-foreign-release"],
+    ["prefix", "resident-to-resident"],
+    ["prefix-other", "npm"],
+    ["prefix", "unknown"],
+    ["prefix", "git"],
+    ["prefix-other", "git"],
+    ["prefix", "git-missing-node"],
+    ["prefix-other", "git-missing-node"],
+  ])("refreshes only its own loaded package (%s, %s)", (servicePrefix, layout) => {
     const f = makeFixture("refresh");
+    f.runtime("prefix/tools/node/bin");
+    const home = realpathSync(f.root);
+    const repo = join(home, "repo");
+    mkdirSync(repo);
+    const resident = layout.startsWith("resident");
+    const runtimePrefix =
+      layout === "resident-pinned-elsewhere" ? "prefix-other" : resident ? "prefix" : servicePrefix;
+    const runtime = join(runtimePrefix, "tools/node-v22.23.1");
+    const gitCheckout = layout.startsWith("git");
+    const runner =
+      layout === "git-missing-node"
+        ? join(home, runtime, "bin/node")
+        : f.write(join(runtime, "bin/node"), "");
+    let pkg = gitCheckout
+      ? repo
+      : join(
+          home,
+          runtime,
+          layout === "release" ? "releases/previous" : "",
+          "lib/node_modules/openclaw",
+        );
+    let serviceEntry = join(pkg, "dist/index.js");
+    let entrypoint = serviceEntry;
+    if (resident) {
+      const stateDir = layout === "resident-custom" ? "separate-state" : "prefix";
+      const state = join(home, stateDir, "git-install");
+      const slot = join(state, "openclaw");
+      const target = "releases/selected/openclaw";
+      pkg =
+        layout === "resident-foreign-release"
+          ? join(home, "prefix-other/git-install", target)
+          : join(state, target);
+      mkdirSync(dirname(slot), { recursive: true });
+      mkdirSync(pkg, { recursive: true });
+      symlinkSync(pkg, slot);
+      serviceEntry = join(state, "openclaw-launcher.mjs");
+      entrypoint = join(slot, "dist/index.js");
+      const previous =
+        layout === "resident-to-resident"
+          ? join(state, "releases/previous/openclaw")
+          : join(home, servicePrefix, "tools/node-v22.23.1/lib/node_modules/openclaw");
+      mkdirSync(previous, { recursive: true });
+      f.write(
+        join(stateDir, "git-install/releases/.trial"),
+        JSON.stringify({ v: 2, phase: "committed", target, previous }),
+      );
+    }
+    f.write(
+      "status.json",
+      JSON.stringify({
+        service: {
+          loaded: true,
+          layout:
+            layout === "unknown"
+              ? undefined
+              : { entrypoint, packageRootReal: pkg, entrypointSourceCheckout: gitCheckout },
+          command: {
+            programArguments: [
+              runner,
+              "--max-old-space-size=2048",
+              serviceEntry,
+              "--profile",
+              "dev",
+              "gateway",
+            ],
+          },
+        },
+      }),
+    );
     f.shell(
       "prefix/bin/openclaw",
       `
-      printf '%s\\n' "$*" >> "$ROOT/commands"
-      if [[ "$*" == "gateway install --force" ]]; then
-        printf '%s\\n' incidental-output-canary
-        printf '%s\\n' 'Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install.'
-      fi
-    `,
+        printf '%s\\n' "$*" >> "$ROOT/commands"
+        if [[ "$*" == "gateway status --json" ]]; then cat "$ROOT/status.json"; fi
+        if [[ "$*" == "gateway install --force" ]]; then
+          printf '%s\\n' incidental-output-canary
+          printf '%s\\n' 'Replacing unsupported Gateway service Node 22.23.1 (/old/node) with /new/node; refreshing the install.'
+        fi
+      `,
     );
     const result = f.run(
-      `
-      PREFIX="$ROOT/prefix"
-      is_gateway_daemon_loaded() { return 0; }
-      refresh_gateway_service_if_loaded
-    `,
+      'PREFIX="$ROOT/prefix"; GIT_DIR="$ROOT/repo"; refresh_gateway_service_if_loaded',
     );
     expect(result.status).toBe(0);
+    const calls = readFileSync(join(f.root, "commands"), "utf8").trim().split("\n");
+    if (
+      servicePrefix !== "prefix" ||
+      layout === "unknown" ||
+      layout === "resident-foreign-release" ||
+      layout === "resident-to-resident"
+    ) {
+      expect(calls).toEqual(["gateway status --json"]);
+      return;
+    }
+    expect(calls).toEqual([
+      "gateway status --json",
+      "gateway install --force",
+      "gateway status --json",
+    ]);
     expect(result.stderr).toContain("Gateway service Node runtime replaced.");
     for (const privateValue of ["incidental-output-canary", "/old/node", "/new/node"]) {
       expect(result.stdout + result.stderr).not.toContain(privateValue);
     }
-    expect(readFileSync(join(f.root, "commands"), "utf8").trim().split("\n")).toEqual([
-      "gateway install --force",
-      "gateway status --probe --json",
-    ]);
   });
 
   it.each([
@@ -1032,7 +1124,7 @@ esac
     const result = f.run(
       [
         "install_node() { :; }; ensure_git() { :; }; install_openclaw() { :; }",
-        "is_gateway_daemon_loaded() { return 0; }",
+        "gateway_service_refresh_scope() { echo owned; }",
         "set -x",
         `main ${args} --prefix "$ROOT/prefix"`,
       ].join("\n"),

@@ -189,7 +189,6 @@ export function createGatewayBroadcaster(params: {
   ) => boolean;
   onBroadcast?: (event: string, payload: unknown, opts?: GatewayBroadcastOpts) => void;
 }) {
-  const clientSeq = new WeakMap<GatewayWsClient, number>();
   const reportedSlowPayloadClients = new WeakSet<GatewayWsClient>();
   const deliveryLost = (client: GatewayWsClient) => {
     client.presenceSnapshot = undefined;
@@ -433,7 +432,7 @@ export function createGatewayBroadcaster(params: {
       if (state.retired) {
         continue;
       }
-      const nextSeq = (clientSeq.get(c) ?? 0) + 1;
+      const nextSeq = (state.lastEventSeq ?? 0) + 1;
       const bufferedAmount = delivery.bufferedBytes(state);
       const slow = bufferedAmount > MAX_BUFFERED_BYTES;
       if (!slow) {
@@ -450,7 +449,7 @@ export function createGatewayBroadcaster(params: {
       if (slow && opts?.dropIfSlow) {
         // Consume the seq for the dropped frame so the client's gap detector
         // sees the loss instead of a silently thinner stream.
-        clientSeq.set(c, nextSeq);
+        state.lastEventSeq = nextSeq;
         deliveryLost(c);
         continue;
       }
@@ -680,7 +679,7 @@ export function createGatewayBroadcaster(params: {
       if (approvalRecipient && !isCurrent(() => approvalRecipient(c))) {
         continue;
       }
-      clientSeq.set(c, nextSeq);
+      state.lastEventSeq = nextSeq;
       delivery.recordReceipt(state, sessionKeys, live, publication);
       state.inFlight += 1;
       let finished = false;
@@ -754,5 +753,11 @@ export function createGatewayBroadcaster(params: {
     broadcastInternal(event, payload, undefined, undefined, scope);
   };
 
-  return { broadcast, broadcastToConnIds, broadcastPluginEvent, getBufferedAmount };
+  return {
+    broadcast,
+    broadcastToConnIds,
+    broadcastPluginEvent,
+    getBufferedAmount,
+    captureChatHistoryEventSeq: delivery.captureHistoryEventSeq,
+  };
 }
