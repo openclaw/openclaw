@@ -9,7 +9,7 @@ import { moveArrayEntry } from "../../lib/array-order.ts";
 import { formatDurationHuman } from "../../lib/format-duration.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { isAccessTokenExpiry, isOAuthRefreshPending } from "../../lib/model-auth.ts";
-import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
 import { showToast } from "../../lib/toast.ts";
 import { AccountUsageBars } from "./account-usage-bars.tsx";
@@ -113,7 +113,14 @@ function profileMeta(profile: ProviderProfile): string {
   if (profile.email && profile.displayName && profile.displayName !== source) {
     parts.push(profile.displayName);
   }
-  if (profile.expiry) {
+  if (profile.refreshExpiresAt !== undefined && profile.refreshExpiresAt > Date.now()) {
+    const day = new Intl.DateTimeFormat(getLocale(), {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+    }).format(profile.refreshExpiresAt);
+    parts.push(t("modelProviders.signInAgainBy", { day }));
+  } else if (profile.expiry && profile.refreshExpiresAt === undefined) {
     parts.push(
       t(
         profile.type === "oauth"

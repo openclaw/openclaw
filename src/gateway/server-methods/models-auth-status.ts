@@ -495,6 +495,11 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
                 prof.expiresAt,
               ),
             };
+            if (includeProfileIdentity) {
+              const credential = store.profiles[prof.profileId];
+              profile.refreshExpiresAt =
+                credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;
+            }
             if (includeProfileIdentity && metadata.displayName) {
               profile.displayName = metadata.displayName;
             }

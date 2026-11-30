@@ -14,7 +14,9 @@ registerEnglishCatalog(registerSettingsEnglish);
 export function needsOAuthSignIn(profile: ModelAuthStatusProfile): boolean {
   return (
     profile.type === "oauth" &&
-    (profile.reasonCode === "refresh_failed" || profile.reasonCode === "missing_credential")
+    (profile.reasonCode === "refresh_failed" ||
+      profile.reasonCode === "missing_credential" ||
+      (profile.refreshExpiresAt !== undefined && profile.refreshExpiresAt <= Date.now()))
   );
 }
 
@@ -22,7 +24,7 @@ export function profileAuthProblem(profile: ModelAuthStatusProfile): string | un
   if (!needsOAuthSignIn(profile)) {
     return undefined;
   }
-  return profile.reasonCode === "refresh_failed"
+  return profile.reasonCode !== "missing_credential"
     ? "modelProviders.status.signInExpired"
     : "modelProviders.status.missing";
 }

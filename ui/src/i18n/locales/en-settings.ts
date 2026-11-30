@@ -1160,6 +1160,7 @@ const enSettings = {
       modelsUnavailable: "Models unavailable",
     },
     expiresIn: "Account access expires in {time}",
+    signInAgainBy: "Sign in again by {day}",
     accessTokenExpiresIn: "Access token expires in {time}",
     accessTokenExpired: "Access token expired",
     accessTokenExpiryHelp: "Access-token expiry alone does not mean you need to sign in again.",
