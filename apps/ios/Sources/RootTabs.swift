@@ -357,6 +357,7 @@ struct RootTabs: View {
         case .chat:
             // Agent identity pill owns the chat header (prototype parity).
             ChatProTab(
+                selectLinkedSession: self.selectSidebarSession,
                 headerSidebarAction: self.sidebarHeaderAction,
                 startFirstGatewaySetup: self.hasNeverHadGateway
                     ? { self.evaluateOnboardingPresentation(force: true) }
@@ -373,6 +374,7 @@ struct RootTabs: View {
                     }
                     .navigationDestination(item: self.$subagentChat) { child in
                         ChatProTab(
+                            selectLinkedSession: self.selectSidebarSession,
                             childKey: child.key,
                             childName: child.name,
                             headerSidebarAction: nil,
