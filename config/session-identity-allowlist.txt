@@ -1167,7 +1167,7 @@ src/gateway/talk/relay/state.ts	1
 src/gateway/talk/run-ownership.ts	9
 src/gateway/talk/session-start.ts	3
 src/gateway/talk/transcription-relay.ts	1
-src/gateway/talk/voice-selection.ts	11
+src/gateway/talk/voice-selection.ts	9
 src/gateway/terminal/agent-session-drain.ts	2
 src/gateway/tool-resolution-authority.ts	1
 src/gateway/tool-resolution-completion.ts	1

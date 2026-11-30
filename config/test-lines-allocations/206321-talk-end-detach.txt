@@ -1,0 +1,7 @@
+# The browser proof needs a real Gateway, fake microphone, and scripted model and realtime
+# endpoints to show End Talk leaves an accepted run alive while Stop response cancels it,
+# without provider credentials. The model fixture sends headers on arrival so a held turn
+# looks like a model still working. The stable fixture waits for real catalog readiness;
+# the direct #209588 companion drives neighboring cases through the production page adapter.
+# Transport and relay close paths are covered by unit tests.
+275
