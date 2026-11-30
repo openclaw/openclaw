@@ -1,6 +1,6 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import { redactToolPayloadText } from "../logging/redact.js";
+import { redactPublicDiagnosticText } from "../logging/redact.js";
 import { createCommandError } from "../process/command-error.js";
 import type { BufferedCommandResult } from "../process/exec.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
@@ -8,7 +8,7 @@ import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 /** Redact complete URLs and credentials before truncation can split them. */
 export function sanitizeGitHubPublicationGitDiagnostic(diagnostic: string): string {
   return truncateUtf8Prefix(
-    redactToolPayloadText(
+    redactPublicDiagnosticText(
       sanitizeForLog(diagnostic.replace(/[\r\n\t]+/gu, " ")).replace(
         /\b[a-z][a-z\d+.-]*:\/\/\S+/giu,
         "[redacted URL]",

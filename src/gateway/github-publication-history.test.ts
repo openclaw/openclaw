@@ -424,10 +424,10 @@ describe("GitHub publication branch history", () => {
 
   it("fails a push the remote rejected instead of leaving it unconfirmed", async () => {
     const hook = path.join(f.remote, "hooks", "pre-receive");
-    const token = `ghp_${"x".repeat(36)}`;
+    const token = `ghp_${"Ab12".repeat(8)}Z9x7`;
     await fs.writeFile(
       hook,
-      `#!/bin/sh\necho 'missing release note; https://user:fixture-pass@example.invalid/ GH_TOKEN=${token}' >&2\nexit 1\n`,
+      `#!/bin/sh\nprintf '%s\\n' 'missing release note' '${token}' 'GH_TOKEN=${token}' 'url=https://user:${token}@example.invalid/' 'Authorization: Bearer ${token}' >&2\nexit 1\n`,
       { mode: 0o755 },
     );
     const receipt = await f.publish("rejected-push");
@@ -436,7 +436,12 @@ describe("GitHub publication branch history", () => {
       code: "push_rejected",
       nextAction: expect.stringMatching(/pre-receive hook declined.*missing release note.*hook/isu),
     });
-    expect(JSON.stringify(receipt)).not.toMatch(new RegExp(`fixture-pass|${token}`, "u"));
+    expect(receipt).toMatchObject({ nextAction: expect.stringContaining("GH_TOKEN=***") });
+    expect(receipt).toMatchObject({ nextAction: expect.stringContaining("url=[redacted URL]") });
+    expect(receipt).toMatchObject({
+      nextAction: expect.stringContaining("Authorization: Bearer ***"),
+    });
+    expect(JSON.stringify(receipt)).not.toMatch(/ghp_|Ab12|Z9x7|example\.invalid/u);
     expect(await f.remoteHead()).toBe("");
     expect(f.calls.some((args) => args.includes("POST"))).toBe(false);
   });

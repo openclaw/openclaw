@@ -59,3 +59,32 @@ export function maskSecretValue(token: string): string {
   const { maskable, suffix } = splitSecretValueForMask(token);
   return `${maskToken(maskable)}${suffix}`;
 }
+
+export function isShellReferenceToKey(key: string, value: string): boolean {
+  if (!/^[A-Z_][A-Z0-9_]*$/.test(key)) {
+    return false;
+  }
+  const bare = value.match(/^\$([A-Z_][A-Z0-9_]*)$/);
+  if (bare) {
+    return bare[1] === key;
+  }
+  const braced = value.match(/^\$\{([A-Z_][A-Z0-9_]*)(?::[-=?+])?\}$/);
+  return braced?.[1] === key;
+}
+
+export function maskSecretFieldValue(key: string, value: string): string {
+  const expansion = value.match(/^\$\{([A-Z_][A-Z0-9_]*):[-=?+][^{}]+\}(?![\s\S])/);
+  if (expansion && expansion[1] === key) {
+    return `${value.slice(0, value.indexOf(":") + 2)}***}`;
+  }
+  return "***";
+}
+
+export function shouldPreserveShellReferenceMatch(match: string, token: string): boolean {
+  const key = match.match(/\b([A-Z_][A-Z0-9_]*)\b\s*[=:]/)?.[1];
+  return key ? isShellReferenceToKey(key, token) : false;
+}
+
+export function isEmptyShellParameterExpansionTail(token: string): boolean {
+  return /^[-=?+]\}$/.test(token);
+}
