@@ -178,7 +178,7 @@ struct ChatProTab: View {
                     .accessibilityLabel("Back")
                     .disabled(self.isAttachmentOwnerPinned)
                 } else if let headerSidebarAction {
-                    OpenClawSidebarControlButton(action: headerSidebarAction, glass: .regular.interactive())
+                    OpenClawSidebarControlButton(action: headerSidebarAction)
                 } else if self.isMainChat {
                     Color.clear
                         .frame(
@@ -199,10 +199,7 @@ struct ChatProTab: View {
     @ToolbarContentBuilder
     private var chatToolbar: some ToolbarContent {
         if let headerSidebarAction {
-            OpenClawSidebarToolbarItem(
-                action: headerSidebarAction,
-                placement: .topBarLeading,
-                glass: .regular.interactive())
+            OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
         }
         ToolbarItem(placement: .principal) {
             self.headerAgentIdentity
