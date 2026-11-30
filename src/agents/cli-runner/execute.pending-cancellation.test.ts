@@ -10,6 +10,7 @@ import { createProcessSupervisor } from "../../process/supervisor/supervisor.js"
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
 import * as failoverErrors from "../failover-error.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
+import { createAgentRunDirectAbortError } from "../run-termination.js";
 import { buildContext } from "./execute-events.tool-result-args.test-support.js";
 import { executePreparedCliRun as executePreparedCliRunImpl } from "./execute.js";
 import { wrapPreparedCliRunWithTestAdmission } from "./execute.test-support.js";
@@ -286,12 +287,17 @@ describe("CLI execution cancellation", () => {
     const run = executePreparedCliRun(context);
     await vi.waitFor(() => expect(createChildAdapterMock).toHaveBeenCalledOnce());
 
-    controller.abort();
+    const stop = createAgentRunDirectAbortError(true);
+    controller.abort(stop);
     expect(cancel).toHaveBeenCalledWith("cli-run", "manual-cancel");
     expect(adapter.kill).not.toHaveBeenCalled();
 
     startup.resolve(adapter);
-    await expect(run).rejects.toMatchObject({ name: "AbortError" });
+    await expect(run).rejects.toMatchObject({
+      name: "AbortError",
+      message: "CLI run aborted",
+      cause: stop,
+    });
     expect(adapter.kill).toHaveBeenCalledWith("SIGKILL");
     const managed = await spawn.mock.results[0]!.value;
     await expect(managed.wait()).resolves.toMatchObject({ reason: "manual-cancel" });

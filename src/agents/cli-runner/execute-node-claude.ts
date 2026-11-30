@@ -119,8 +119,11 @@ function parseNodeClaudeApprovalRequired(
   };
 }
 
-export function createCliAbortError(): Error {
-  return createAbortError("CLI run aborted");
+export function createCliAbortError(signal?: AbortSignal): Error {
+  return createAbortError(
+    "CLI run aborted",
+    signal?.aborted ? { cause: signal.reason } : undefined,
+  );
 }
 
 export async function executeNodeClaudeRun(params: {
