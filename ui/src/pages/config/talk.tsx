@@ -364,6 +364,11 @@ function ProviderRow(props: TalkViewProps) {
 
 function ModelRow(props: TalkViewProps) {
   const provider = () => selectedTalkProviderOption(props.catalog, props.selection);
+  // Nothing configured yet: no explicit provider and no active catalog provider.
+  const unconfigured = () =>
+    props.catalog.kind === "ready" &&
+    props.catalog.activeProvider === null &&
+    !props.selection.provider;
   const model = () => effectiveTalkValues(props.selection, provider()).model;
   const options = createMemo(() => {
     const selected = provider();
@@ -411,7 +416,9 @@ function ModelRow(props: TalkViewProps) {
         <TalkTextRow
           field="model"
           value={model()}
-          placeholder={t("talkPage.model.default")}
+          placeholder={
+            unconfigured() ? t("talkPage.status.notReady") : t("talkPage.model.default")
+          }
           disabled={props.configBusy}
           onChange={props.onModelChange}
         />
@@ -421,6 +428,11 @@ function ModelRow(props: TalkViewProps) {
 }
 
 function VoiceRow(props: TalkViewProps) {
+  // Nothing configured yet: no explicit provider and no active catalog provider.
+  const unconfigured = () =>
+    props.catalog.kind === "ready" &&
+    props.catalog.activeProvider === null &&
+    !props.selection.provider;
   const state = createMemo(() => {
     const provider = selectedTalkProviderOption(props.catalog, props.selection);
     const { model, speakerVoice: voice } = effectiveTalkValues(props.selection, provider);
@@ -463,7 +475,9 @@ function VoiceRow(props: TalkViewProps) {
         <TalkTextRow
           field="voice"
           value={state().voice}
-          placeholder={t("talkPage.voice.default")}
+          placeholder={
+            unconfigured() ? t("talkPage.status.notReady") : t("talkPage.voice.default")
+          }
           disabled={props.configBusy}
           onChange={props.onVoiceChange}
         />
