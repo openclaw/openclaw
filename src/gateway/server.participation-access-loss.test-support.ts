@@ -34,6 +34,7 @@ export function holdReplies(fixture: Fixture) {
     ]) {
       response.write(`data: ${JSON.stringify(event)}\n\n`);
     }
+    response.once("close", () => open.delete(id));
     open.set(id, () => {
       const message = {
         ...item,

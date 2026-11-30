@@ -64,6 +64,44 @@ export function resolveSessionVisibility(
   return entry.visibility ?? "shared";
 }
 
+const runVisibility = Symbol.for("openclaw.gateway.admittedSessionVisibility");
+type RunVisibilityBinding = object & {
+  [runVisibility]?: Readonly<{
+    agentId: string;
+    sessionKey: string;
+    sessionId: string;
+    visibility: SessionVisibility;
+  }>;
+};
+
+/** Private facts on the retained invocation travel with both the send and its command owners. */
+export function captureSessionRunVisibility(
+  target: SessionSharingTarget | null | undefined,
+): RunVisibilityBinding {
+  return target
+    ? {
+        [runVisibility]: Object.freeze({
+          agentId: target.agentId,
+          sessionKey: target.canonicalKey,
+          sessionId: target.entry.sessionId,
+          visibility: resolveSessionVisibility(target.entry),
+        }),
+      }
+    : {};
+}
+
+export function readSessionRunVisibility(
+  invocation: RunVisibilityBinding | undefined,
+  target: SessionSharingTarget,
+) {
+  const admitted = invocation?.[runVisibility];
+  return admitted?.agentId === target.agentId &&
+    admitted.sessionKey === target.canonicalKey &&
+    admitted.sessionId === target.entry.sessionId
+    ? admitted.visibility
+    : undefined;
+}
+
 /** Compare access facts only after the caller has preserved the canonical target. */
 export function hasSessionReadAccessChanged(
   previous: SessionEntry | undefined,

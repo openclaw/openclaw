@@ -51,6 +51,7 @@ import {
   sessionMutationTargetChanged,
   type SessionMutationAuthorizationParams,
 } from "./session-sharing-authorization.js";
+import { captureSessionRunVisibility } from "./session-sharing-policy.js";
 import {
   prepareSessionMutationFacts,
   SessionMutationFactsUnavailableError,
@@ -565,6 +566,10 @@ export async function resolveSessionMutationAuthorizationAsync(
       return result;
     }
     const authorization = result.authorization;
+    const runVisibility =
+      startsSessionRun && authorization.admittedTarget
+        ? captureSessionRunVisibility(preparedTargets[0]?.read().target)
+        : undefined;
     if (childParticipation) {
       authorization.participationCeiling = childParticipation.authority.participationCeiling;
     }
@@ -600,6 +605,7 @@ export async function resolveSessionMutationAuthorizationAsync(
         },
         retain,
         retainForRun: () => ({
+          ...runVisibility,
           participationCeiling: bindSessionParticipationSource(
             authorization.participationCeiling,
             () => preparedTargets[0]?.read().target,

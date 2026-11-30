@@ -31,6 +31,7 @@ import {
 import {
   authorizeOwnSessionMutation,
   authorizeSessionAgentRun,
+  readSessionRunVisibility,
   resolveSessionVisibility,
   type SessionSharingTarget,
 } from "../session-sharing-policy.js";
@@ -55,23 +56,25 @@ export function stopWorkLosingSessionWrite(
 ) {
   const cfg = context.getCommittedRuntimeConfig?.() ?? context.getRuntimeConfig();
   const current = currentMemberRole(identityId, cfg);
+  const currentVisibility = resolveSessionVisibility(target.entry);
   const facts = {
     creator: isSessionCreatorProfile(target.entry.createdActor, identityId),
-    visibility: resolveSessionVisibility(target.entry),
     incognito: target.entry.incognito === true || isIncognitoSessionKey(target.canonicalKey),
   };
   return stopWorkStartedBy(context, {
     profileId: identityId,
     sessionKey: target.canonicalKey,
     stopReason: remainingAccess === undefined ? "access-removed" : "access-reduced",
-    lostWriteAccess({ scopes, readCurrentRoleFacts, openclawIdPrincipal }) {
+    lostWriteAccess({ scopes, readCurrentRoleFacts, openclawIdPrincipal, invocation }) {
       const canSend = (
         member: SessionMemberAccessFacts["member"],
         policy: SessionMemberAccessFacts["policy"],
         effectiveScopes: readonly string[],
+        visibility: SessionMemberAccessFacts["visibility"],
       ) => {
         const access = resolveSessionMemberAccess({
           ...facts,
+          visibility,
           policy,
           scopes: effectiveScopes,
           admin: effectiveScopes.includes("operator.admin"),
@@ -80,7 +83,12 @@ export function stopWorkLosingSessionWrite(
         return access.canRead && (access.level === "send" || access.access === "send");
       };
       if (
-        !canSend({ present: true, access: previousAccess }, readCurrentRoleFacts?.().policy, scopes)
+        !canSend(
+          { present: true, access: previousAccess },
+          readCurrentRoleFacts?.().policy,
+          scopes,
+          readSessionRunVisibility(invocation, target) ?? currentVisibility,
+        )
       ) {
         return false;
       }
@@ -94,6 +102,7 @@ export function stopWorkLosingSessionWrite(
           { present: remainingAccess !== undefined, access: remainingAccess },
           policy,
           policy ? intersectOperatorScopes(scopes, policy.scopes) : scopes,
+          currentVisibility,
         ) || authorizeSessionAgentRun({ cfg, client: null, target }, { policy }) !== null
       );
     },
