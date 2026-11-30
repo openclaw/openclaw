@@ -1,8 +1,12 @@
+import fs from "node:fs/promises";
 import { createServer } from "node:http";
+import path from "node:path";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it } from "vitest";
 import { readQaScenarioById } from "../../scenario-catalog.js";
 import { requireFlowScenario } from "../../scenario-catalog.test-utils.js";
 import { runLoadedScenarioFlow } from "../../scenario-flow-runner.test-support.js";
+import { captureQaMockProviderRequests } from "../../suite-provider-artifacts.js";
 import { fetchJson } from "../../suite-runtime-gateway.js";
 import {
   MOCK_OPENAI_DEBUG_REQUEST_LIMIT,
@@ -12,6 +16,7 @@ import { createMockOpenAiRequestLog } from "./mock-openai-request-log.js";
 
 const marker = "Repo contract followthrough check";
 const cleanups: Array<() => Promise<void>> = [];
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) {
     await cleanup();
@@ -61,6 +66,29 @@ async function startRequestLogServer() {
   cleanups.push(stop);
   return { log, baseUrl: `http://127.0.0.1:${address.port}`, stop };
 }
+
+it("captures Matrix request facts when full snapshots exceed the artifact reader's body limit", async () => {
+  const provider = await startRequestLogServer();
+  const outputDir = tempDirs.make("qa-matrix-mock-requests-");
+  const large = snapshot("private prompt " + "x".repeat(300_000));
+  const rejected = snapshot("rejected private prompt");
+  provider.log.record(large);
+  provider.log.record({ ...rejected, outcome: "error" });
+
+  await captureQaMockProviderRequests(outputDir, provider.baseUrl);
+
+  const artifact = await fs.readFile(
+    path.join(outputDir, "artifacts/mock-openai-requests.json"),
+    "utf8",
+  );
+  expect(JSON.parse(artifact)).toEqual({
+    status: "diagnostic-only",
+    requests: [
+      { cursor: 1, outcome: "success", rawByteLength: large.rawByteLength },
+      { cursor: 2, outcome: "error", rawByteLength: rejected.rawByteLength },
+    ],
+  });
+});
 
 function runPlanAssertions(baseUrl: string, after: number) {
   const scenario = requireFlowScenario(

@@ -10,7 +10,7 @@ export async function captureQaMockProviderRequests(outputDir: string, baseUrl: 
   let payload: unknown;
   try {
     // The suite owns this loopback mock. Do not follow redirects or read unbounded bodies.
-    payload = await fetchQaFixtureJson(new URL("/debug/requests", baseUrl).href, {
+    payload = await fetchQaFixtureJson(new URL("/debug/request-metadata", baseUrl).href, {
       redirect: "error",
     });
   } catch {

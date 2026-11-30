@@ -640,7 +640,7 @@ describe("QA runtime parity scenario retry isolation", () => {
       ).rejects.toThrow("Matrix Gateway shutdown failed");
       expect(stop).toHaveBeenCalledOnce();
       expect(fetchRequests).toHaveBeenCalledWith(
-        "http://127.0.0.1:1234/debug/requests",
+        "http://127.0.0.1:1234/debug/request-metadata",
         expect.objectContaining({ redirect: "error", signal: expect.any(AbortSignal) }),
       );
       expect(JSON.parse(await fs.readFile(diagnostic, "utf8"))).toMatchObject({
