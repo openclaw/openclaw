@@ -194,6 +194,8 @@ if [ "$SCENARIO" = "git-release" ]; then
   COMMAND_TIMEOUT="${OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT:-1800s}"
   # The outer `docker run` bound (3600s by default) must outlast the in-container one.
   export OPENCLAW_DOCKER_E2E_RUN_TIMEOUT="${OPENCLAW_DOCKER_E2E_RUN_TIMEOUT:-14700s}"
+  # A serving Gateway shares the container with each full preflight build.
+  export OPENCLAW_DOCKER_E2E_MEMORY="${OPENCLAW_DOCKER_E2E_MEMORY:-12g}"
 elif [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = 1 ] &&
   { [ "$SCENARIO" = legacy-operator-state ] || [ "$SCENARIO" = plugin-deps-cleanup ]; }; then
   # Direct replays need the measured update-migration budgets too (#188684).

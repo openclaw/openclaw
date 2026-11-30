@@ -126,3 +126,39 @@ git_release_checkout "$baseline_sha"`,
     expect(git(path.join(root, "consumer"), "rev-parse", "HEAD")).toBe(baseline);
   },
 );
+
+it.skipIf(process.platform === "win32").each([
+  { scenario: "git-release", memory: "12g" },
+  { scenario: "base", memory: "8g" },
+])("allocates the $scenario container memory budget", ({ scenario, memory }) => {
+  const source = readFileSync("scripts/e2e/upgrade-survivor-docker.sh", "utf8");
+  const start = source.indexOf('if [ "$SCENARIO" = "git-release" ]; then');
+  const end = source.indexOf('if [ "$SCENARIO" = "abandoned-update" ]', start);
+  if (start < 0 || end < start) {
+    throw new Error("Git survivor scenario budget boundaries are unavailable");
+  }
+  const result = spawnSync(
+    "/bin/bash",
+    [
+      "-euc",
+      `${source.slice(start, end)}
+source scripts/lib/docker-e2e-container.sh
+docker_e2e_docker_run_resource_args --init
+printf '%s\\n' "\${DOCKER_E2E_RUN_RESOURCE_ARGS[@]}"`,
+    ],
+    {
+      env: {
+        PATH: process.env.PATH,
+        SCENARIO: scenario,
+        BASELINE_SPEC: "",
+        OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS: "4",
+      },
+      encoding: "utf8",
+      timeout: 5_000,
+    },
+  );
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr).toBe(0);
+  const args = result.stdout.trim().split("\n");
+  expect(args[args.indexOf("--memory") + 1]).toBe(memory);
+});
