@@ -276,12 +276,12 @@ export function resolveLoginFailureFeedback(
       // exact approve command; without a request id the steps say to run that too.
       primaryCommand: `openclaw ${approve}`,
       stepKeys: [
-        { key: "stepProfile", commands: [`openclaw --profile NAME ${approve}`] },
         ...(pairing.requestId ? [] : ["stepLatest"]),
+        "stepProfile",
         { key: "stepDashboard", commands: ["openclaw dashboard"] },
         ...(params.reconnectPending ? [] : ["stepReconnect"]),
       ],
-      stepParams: { host, ...copy.params },
+      stepParams: { host, approve, ...copy.params },
     });
   }
 
@@ -356,10 +356,6 @@ export function resolveLoginFailureFeedback(
   }
   if (authHintKind === "required" || authHintKind === "failed") {
     const required = authHintKind === "required";
-    const namedProfileToken = {
-      key: "failure.authRequired.stepProfile",
-      commands: ["openclaw --profile NAME gateway auth-token --show"],
-    };
     return buildFeedback(rawError, "login", {
       kind: required ? "auth-required" : "auth-failed",
       placement: "form",
@@ -385,7 +381,7 @@ export function resolveLoginFailureFeedback(
                 key: "failure.authRequired.stepPaste",
                 commands: ["openclaw gateway auth-token --show"],
               },
-              namedProfileToken,
+              "failure.authRequired.stepProfile",
               {
                 key: "failure.authRequired.stepGenerate",
                 commands: ["openclaw doctor --generate-gateway-token"],
@@ -397,7 +393,7 @@ export function resolveLoginFailureFeedback(
                 key: "failure.authFailed.stepDashboard",
                 commands: ["openclaw dashboard --no-open", "openclaw gateway auth-token --show"],
               },
-              namedProfileToken,
+              "failure.authRequired.stepProfile",
               "failure.authFailed.stepReplace",
             ],
       stepParams: { host },

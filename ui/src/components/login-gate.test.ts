@@ -224,6 +224,7 @@ describe("login gate failure recovery", () => {
 
   it("edits and reveals one Gateway secret without choosing a credential type", async () => {
     const element = await mountFailure("", null, "old-secret");
+    expectText(element, "lede").toContain("on the computer running OpenClaw");
     const input = element.querySelector<HTMLInputElement>("#login-gate-credential")!;
     expect(element.querySelector('label[for="login-gate-credential"]')?.textContent).toBe(
       "Gateway secret",
@@ -390,6 +391,17 @@ describe("login gate failure recovery", () => {
     expect(element.textContent).toContain(pairing.summary);
   });
 
+  function expectProfileExample(element: HTMLElement, command: string) {
+    const steps = part(element, "failure-steps");
+    const example = Array.from(steps.querySelectorAll("li")).find((step) =>
+      step.textContent?.includes("--profile"),
+    );
+    expect(example?.textContent).toContain(
+      `Example for the work profile: openclaw --profile work ${command}`,
+    );
+    expect(example?.querySelector('button, [role="button"]')).toBeNull();
+  }
+
   it.each([Codes.AUTH_TOKEN_MISSING, Codes.AUTH_TOKEN_MISMATCH])(
     "shows both default and named-profile token recovery for %s",
     async (code) => {
@@ -399,7 +411,7 @@ describe("login gate failure recovery", () => {
         (node) => node.textContent,
       );
       expect(commands).toContain("openclaw gateway auth-token --show");
-      expect(commands).toContain("openclaw --profile NAME gateway auth-token --show");
+      expectProfileExample(element, "gateway auth-token --show");
     },
   );
 
@@ -411,9 +423,7 @@ describe("login gate failure recovery", () => {
 
     expectText(safe, "failure-title").toBe("Approve the new access level");
     expectText(safe, "command--hero code", true).toBe("openclaw devices approve req-123");
-    expectText(safe, "failure-steps code", true).toBe(
-      "openclaw --profile NAME devices approve req-123",
-    );
+    expectProfileExample(safe, "devices approve req-123");
     expect(safe.querySelectorAll(".login-gate__failure-steps li")).toHaveLength(3);
     safe.remove();
 
@@ -423,9 +433,8 @@ describe("login gate failure recovery", () => {
     );
 
     expectText(unsafe, "command--hero code", true).toBe("openclaw devices approve --latest");
-    expectText(unsafe, "failure-steps code", true).toBe(
-      "openclaw --profile NAME devices approve --latest",
-    );
+    expectProfileExample(unsafe, "devices approve --latest");
+    expectText(unsafe, "failure-steps").toContain("if the device matches this browser");
     // Only the redacted raw-error disclosure may echo the rejected id.
     expectText(unsafe, "hero").not.toContain("touch-owned");
     expectText(unsafe, "failure-steps").not.toContain("touch-owned");
