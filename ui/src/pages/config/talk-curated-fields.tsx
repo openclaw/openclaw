@@ -39,7 +39,10 @@ function useField(props: FieldProps) {
 }
 
 function TalkInput(
-  props: FieldProps & { number?: { min: number; max?: number; step: number | "any" } },
+  props: FieldProps & {
+    number?: { min: number; max?: number; step: number | "any" };
+    multiline?: boolean;
+  },
 ) {
   const field = useField(props);
   const displayValue = createMemo(() => text(field.value()));
@@ -48,24 +51,37 @@ function TalkInput(
       setting={configSettingId(props.path)}
       title={props.title}
       control={
-        <input
-          aria-label={props.title}
-          disabled={props.disabled}
-          type={props.number ? "number" : "text"}
-          min={props.number?.min}
-          max={props.number?.max}
-          step={props.number?.step}
-          ref={liveValue(displayValue)}
-          placeholder={t("talkPage.revamp.defaultValue")}
-          onChange={(event) => {
-            const input = event.currentTarget;
-            if (input.validity.valid) {
-              field.write(
-                props.number && input.value !== "" ? input.valueAsNumber : input.value.trim(),
-              );
-            }
-          }}
-        />
+        props.multiline ? (
+          // A text input strips line breaks; multiline prompts keep them.
+          <textarea
+            class="settings-input"
+            aria-label={props.title}
+            disabled={props.disabled}
+            rows={3}
+            ref={liveValue(displayValue)}
+            placeholder={t("talkPage.revamp.defaultValue")}
+            onChange={(event) => field.write(event.currentTarget.value.trim())}
+          />
+        ) : (
+          <input
+            aria-label={props.title}
+            disabled={props.disabled}
+            type={props.number ? "number" : "text"}
+            min={props.number?.min}
+            max={props.number?.max}
+            step={props.number?.step}
+            ref={liveValue(displayValue)}
+            placeholder={t("talkPage.revamp.defaultValue")}
+            onChange={(event) => {
+              const input = event.currentTarget;
+              if (input.validity.valid) {
+                field.write(
+                  props.number && input.value !== "" ? input.valueAsNumber : input.value.trim(),
+                );
+              }
+            }}
+          />
+        )
       }
     />
   );
@@ -201,6 +217,7 @@ export function TalkLiveTuning(props: FieldsProps) {
         {...props}
         title={t("talkPage.revamp.instructions")}
         path={["talk", "realtime", "instructions"]}
+        multiline
       />
       <TalkChoice
         {...props}

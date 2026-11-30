@@ -1006,6 +1006,25 @@ describe("Talk settings page revamp", () => {
     await waitForSolid(() => expect(interrupt()?.value).toBe("false"));
   });
 
+  it("keeps line breaks in realtime instructions", async () => {
+    const { page, runtimeConfig } = await readyTalk();
+    page.configObject = {
+      talk: { realtime: { mode: "realtime", instructions: "Answer briefly.\nUse Spanish." } },
+    };
+    const instructions = () =>
+      page.querySelector<HTMLTextAreaElement>(
+        `textarea[aria-label="${t("talkPage.revamp.instructions")}"]`,
+      );
+    await waitForSolid(() => expect(instructions()?.value).toBe("Answer briefly.\nUse Spanish."));
+    const editor = instructions()!;
+    editor.value = "Answer briefly.\nUse French.";
+    editor.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(runtimeConfig.patchForm).toHaveBeenCalledWith(
+      realtimePath("instructions"),
+      "Answer briefly.\nUse French.",
+    );
+  });
+
   it("can edit and clear the speech provider when the catalog fails", async () => {
     const { page, runtimeConfig } = createTalkMutationHarness({
       catalogRequest: () => Promise.reject(new Error("catalog unavailable")),
