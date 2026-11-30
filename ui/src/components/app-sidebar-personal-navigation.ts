@@ -26,6 +26,7 @@ import type { SidebarSessionNavigationState } from "./app-sidebar-session-naviga
 import {
   applySidebarSessionOwnerFilter,
   filterPinnedSessionChildrenByOwner,
+  matchesSidebarSessionOwner,
 } from "./app-sidebar-session-ownership.ts";
 import type { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
 import type { projectSessionTree } from "./app-sidebar-session-tree.ts";
@@ -539,10 +540,19 @@ export function personalSidebarZone(
         ? host.sidebarPluginSnapshot
         : null,
   });
-  // Scope sidebar pins without removing saved references or global rail shortcuts.
+  const ownerId = host.sessionOwnerFilterId;
+  const context = host.sessionDataContext;
+  const self = ownerId && context ? gatewayPresentationScope(context.gateway).displayUser : null;
+  const profileId = ownerId === self?.id ? self.id : undefined;
+  // The saved pin itself must match; its children cannot qualify it for Pinned.
+  // Keep saved references and global rail shortcuts independent of this projection.
   zone.entries = zone.entries.filter(
     (entry) =>
-      entry.type !== "session" || entry.rail || personalSessionMatchesAgent(host, entry.key),
+      entry.type !== "session" ||
+      entry.rail ||
+      (personalSessionMatchesAgent(host, entry.key) &&
+        (!ownerId ||
+          matchesSidebarSessionOwner(zone.sessionRows.get(entry.key), ownerId, profileId))),
   );
   return zone;
 }
