@@ -1,3 +1,4 @@
+import { findCodeRegions } from "openclaw/plugin-sdk/text-chunking";
 import type { ActiveMemoryMode } from "./types.js";
 
 const RECALL_INTENT_PATTERNS = [
@@ -90,14 +91,37 @@ function chineseComparisonTopic(clause: string): string | undefined {
   return /^[\p{L}\p{N} ]{1,30}$/u.test(topic) ? topic : undefined;
 }
 
+// Match the boundary of the supplied original, not the wording of the next instruction.
+function originalTextEnd(text: string): number {
+  const opener = /^[\s\p{P}]*?(「」|`{3,}|~{3,})/u.exec(text);
+  if (opener?.[1]) {
+    if (opener[1] === "「」") {
+      return opener[0].length;
+    }
+    const start = opener[0].length - opener[1].length;
+    const [fence] = findCodeRegions(text.slice(start));
+    if (fence?.block && fence.start === 0) {
+      return start + fence.end;
+    }
+  }
+  const end = /[（(]\s*(?:原文|正文|[內内]文)[結结]束\s*[)）]/u.exec(text);
+  return end ? end.index + end[0].length : text.length;
+}
+
 // A text command can name its source (evidence) and introduce a sentence to
 // work on (not evidence). Only the supplied sentence belongs to that command.
 function chineseRecallRequest(message: string) {
-  const unquoted = message
-    .replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/gu, "「」")
-    // An explicit original-text block is supplied, not a later instruction.
-    // A quoted block has its own end; an unquoted block runs to the end of the turn.
-    .replace(/((?:原文|正文|[內内]文)如下)(?:[\s\p{P}]*?「」|[\s\S]+)/gu, "$1「」");
+  const maskedQuotes = message.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/gu, "「」");
+  const originalHeader = /(?:原文|正文|[內内]文)如下/gu;
+  let unquoted = "";
+  let cursor = 0;
+  while (originalHeader.test(maskedQuotes)) {
+    const start = originalHeader.lastIndex;
+    unquoted += maskedQuotes.slice(cursor, start) + "「」";
+    cursor = start + originalTextEnd(maskedQuotes.slice(start));
+    originalHeader.lastIndex = cursor;
+  }
+  unquoted += maskedQuotes.slice(cursor);
   const clauses = Array.from(
     unquoted.matchAll(/([^，,:：。.!！?？;；\n]+)([，,:：。.!！?？;；\n]*)/gu),
     ([, words = "", end = ""]) => ({
