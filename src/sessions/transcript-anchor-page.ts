@@ -1,4 +1,4 @@
-import { MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES } from "../gateway/session-transcript-source-pages.js";
+import { MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES } from "./transcript-display-row.js";
 import type { TranscriptReadWindow } from "./transcript-read-window.js";
 
 export type TranscriptRecentReadLimits = {

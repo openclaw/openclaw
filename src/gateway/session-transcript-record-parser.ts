@@ -2,7 +2,7 @@ import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
-import { TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER } from "./session-transcript-source-pages.js";
+import { TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER } from "../sessions/transcript-display-row.js";
 
 export type TranscriptRecord = {
   byteLength: number;

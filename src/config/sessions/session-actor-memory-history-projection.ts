@@ -7,8 +7,6 @@ import type {
   SessionTranscriptSourceCursor,
 } from "../../gateway/session-transcript-read.types.js";
 import {
-  MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
-  oversizedTranscriptStandIn,
   SessionTranscriptSourceMessageTooLargeError,
   resolveTranscriptStandInThresholdBytes,
   SOURCE_PAGE_MAX_BYTES,
@@ -25,6 +23,10 @@ import {
   createTranscriptDisplayPositionFromActivity,
   createTranscriptDisplaySource,
 } from "../../sessions/transcript-display-position.js";
+import {
+  MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
+  oversizedTranscriptStandIn,
+} from "../../sessions/transcript-display-row.js";
 import type {
   TranscriptReadWindow,
   TranscriptReadWindowOptions,

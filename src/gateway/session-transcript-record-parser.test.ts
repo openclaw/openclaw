@@ -1,12 +1,12 @@
 import { expect, test } from "vitest";
 import {
+  MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
+  oversizedTranscriptStandIn,
+} from "../sessions/transcript-display-row.js";
+import {
   MAX_TRANSCRIPT_PARSE_LINE_BYTES,
   parseTranscriptRecord,
 } from "./session-transcript-record-parser.js";
-import {
-  MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
-  oversizedTranscriptStandIn,
-} from "./session-transcript-source-pages.js";
 
 test.each(["id", "parentId", "type", "role"] as const)(
   "bounds oversized %s metadata in history placeholders",

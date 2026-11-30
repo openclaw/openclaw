@@ -5,8 +5,6 @@ import type {
   SessionTranscriptMessageByIdOptions,
 } from "../../gateway/session-transcript-read.types.js";
 import {
-  MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
-  oversizedTranscriptStandIn,
   resolveTranscriptStandInThresholdBytes,
   SOURCE_PAGE_MAX_BYTES,
 } from "../../gateway/session-transcript-source-pages.js";
@@ -22,6 +20,10 @@ import {
   type TranscriptAnchorPageOptions,
   type TranscriptRecentReadLimits,
 } from "../../sessions/transcript-anchor-page.js";
+import {
+  MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
+  oversizedTranscriptStandIn,
+} from "../../sessions/transcript-display-row.js";
 import type { TranscriptReadWindowOptions } from "../../sessions/transcript-read-window.js";
 import { isVisibleTranscriptRecord } from "../../sessions/transcript-record-visibility.js";
 import type {

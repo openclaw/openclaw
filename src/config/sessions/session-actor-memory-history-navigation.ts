@@ -1,10 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
-  MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
   resolveTranscriptStandInThresholdBytes,
   SOURCE_PAGE_MAX_BYTES,
 } from "../../gateway/session-transcript-source-pages.js";
+import { MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES } from "../../sessions/transcript-display-row.js";
 import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { isVisibleHistoryNonMessageEvent } from "./session-history-visibility.js";

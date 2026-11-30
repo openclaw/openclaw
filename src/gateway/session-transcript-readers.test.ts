@@ -7,6 +7,7 @@ import { resolveSessionArchiveReadPath } from "../config/sessions/archive-compre
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
+import { MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES } from "../sessions/transcript-display-row.js";
 import { readChatHistoryPageKernel } from "./chat-history-page-kernel.js";
 import { readChatHistoryMessageId } from "./session-history-tail.js";
 import { ArchivedTranscriptReader } from "./session-transcript-archive-reader.js";
@@ -26,7 +27,6 @@ import {
   readSessionMessagesWithSourceAsync as readSource,
 } from "./session-transcript-readers.js";
 import * as readers from "./session-transcript-readers.js";
-import { MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES } from "./session-transcript-source-pages.js";
 import { readLatestSessionUsageFromTranscriptAsync as readUsage } from "./session-transcript-usage.js";
 
 describe("session transcript reader facade", () => {
