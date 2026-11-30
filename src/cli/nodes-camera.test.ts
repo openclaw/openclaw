@@ -192,7 +192,7 @@ describe("nodes camera helpers", () => {
           Array.from({ length: length + 5 }, (_, index) => (length + index * 13 + 97) % 256),
         );
         const encodedPayload = payload.toString("base64");
-        const encoded = length % 2 ? encodedPayload : ` ${encodedPayload.replace(/=+$/u, "")}\n`;
+        const encoded = length % 2 ? encodedPayload : ` ${encodedPayload.replace(/[=]+$/u, "")}\n`;
         for (const written of new Set([0, Math.floor(length / 2), length])) {
           for (const mode of modes) {
             const context = `length=${length}, written=${written}, mode=${mode.toString(8)}`;
