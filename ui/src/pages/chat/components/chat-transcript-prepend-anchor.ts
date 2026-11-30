@@ -204,9 +204,9 @@ export class TranscriptPrependAnchor {
     return true;
   }
 
-  readerMoved(nativeInput: boolean): void {
-    if (nativeInput && this.searchProjection && !this.searchProjection.empty) {
-      this.searchReturn = null;
+  readerNavigated(target: "scroll" | "message" | "end"): void {
+    if (this.searchProjection && (target !== "scroll" || !this.searchProjection.empty)) {
+      this.searchReturn = target === "end" ? "end" : null;
     }
   }
 

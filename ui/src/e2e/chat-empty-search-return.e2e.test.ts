@@ -1,4 +1,5 @@
 import type { Locator } from "playwright";
+import { expect as browserExpect } from "playwright/test";
 import { expect, it } from "vitest";
 import { chatDelta, sendChat } from "./chat-flow-fixtures.test-support.ts";
 import {
@@ -83,6 +84,32 @@ suite.define(() => {
       await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
       await search.fill("Folio 1 · meadow");
       await pane.locator('.chat-bubble[data-entry-id="folio-1"]').waitFor();
+    });
+  });
+
+  it("keeps the selected rail message visible after dismissing search", async () => {
+    await suite.withPage({ viewport: { width: 1600, height: 900 } }, async ({ page }) => {
+      await installMockGateway(page, { historyMessages });
+      await page.goto(suite.server.baseUrl + "chat");
+      const pane = page.locator(".chat-pane-cache__pane--active");
+      const thread = pane.locator(".chat-thread");
+      await thread.locator('[data-entry-id="folio-78"]').waitFor();
+      await thread.hover();
+      await page.mouse.wheel(0, -2300);
+      await waitForTranscriptScrollIdle(thread);
+      const selected = thread.locator('.chat-bubble[data-entry-id="folio-24"]');
+      await browserExpect(selected).not.toBeInViewport();
+      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+      const search = pane.getByRole("textbox", { name: "Search loaded messages" });
+      await search.fill("Folio");
+      await waitForTranscriptScrollIdle(thread);
+      await thread.locator('[data-position-marker-id="folio-24"]').click();
+      await browserExpect(selected).toBeInViewport();
+      await waitForTranscriptScrollIdle(thread);
+      await search.press("Escape");
+      await search.waitFor({ state: "hidden" });
+      await waitForTranscriptScrollIdle(thread);
+      await browserExpect(selected).toBeInViewport();
     });
   });
 

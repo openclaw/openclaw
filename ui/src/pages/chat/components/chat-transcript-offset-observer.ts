@@ -394,6 +394,9 @@ export function observeTranscriptOffset(
     });
     // Range selection uses this movement to budget offscreen preparation.
     owner.onOffset(readerDelta);
+    if (readerDelta && owner.state.nativeInputActive) {
+      owner.prependAnchor.readerNavigated("scroll");
+    }
     callback(offset, scrolling);
     // Range/isScrolling and pane follow policy already invalidate themselves.
     // The rail observes offsets directly; only touch-held history needs a geometry commit.
