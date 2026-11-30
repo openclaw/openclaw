@@ -156,11 +156,14 @@ describe("OpenClaw state snapshot sanitizer", () => {
         expect(row.raw_json).not.toContain("snapshot-test-token");
 
         sanitizeOpenClawGlobalStateSnapshot(database);
-        expect(
-          database
-            .prepare("SELECT * FROM exec_approvals_config WHERE config_key = 'current'")
-            .get(),
-        ).toEqual(row);
+        const { raw_json: repeatedJson, ...repeatedFields } = database
+          .prepare("SELECT * FROM exec_approvals_config WHERE config_key = 'current'")
+          .get() as ApprovalRow;
+        const { raw_json: _originalJson, ...originalFields } = row;
+        // Canonical parsing can reorder keys after legacy normalization appends IDs.
+        // Policy values, generated IDs and every projected field must stay unchanged.
+        expect(JSON.parse(repeatedJson)).toEqual(restored);
+        expect(repeatedFields).toEqual(originalFields);
       });
     },
   );
