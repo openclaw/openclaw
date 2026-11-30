@@ -100,6 +100,13 @@ export async function handleAgentExecutionError(params: {
     isGenericRunnerFailure?: boolean;
     summaryAsTitle?: true;
   }): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
+    // Narration a failed CLI attempt streamed is the only record of work it did.
+    // An empty failure text is a deliberate silent outcome; keep it silent.
+    const failedTurnProgress = takeCliRunFailedTurnProgress(params.runId);
+    const withProgress = (text: string) =>
+      failedTurnProgress && text.trim()
+        ? prependCliFailedTurnProgress(failedTurnProgress, text)
+        : text;
     // History can persist this terminal before the rendered reply is delivered.
     takePendingLifecycleTerminal().emit(
       "error",
@@ -107,7 +114,7 @@ export async function handleAgentExecutionError(params: {
       isGenericRunnerFailure
         ? undefined
         : {
-            errorNotice: payload.text,
+            errorNotice: withProgress(payload.text),
             ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
           },
     );
@@ -126,12 +133,7 @@ export async function handleAgentExecutionError(params: {
           ? await params.resolveVisibleReplyDelivery()
           : false,
     });
-    // Narration a failed CLI attempt streamed is the only record of work it did.
-    // An empty failure text is a deliberate silent outcome; keep it silent.
-    const failedTurnProgress = takeCliRunFailedTurnProgress(params.runId);
-    if (failedTurnProgress && payload.text.trim()) {
-      payload.text = prependCliFailedTurnProgress(failedTurnProgress, payload.text);
-    }
+    payload.text = withProgress(payload.text);
     return {
       kind: "final",
       payload: markAgentRunFailureReplyPayload(payload),

@@ -81,3 +81,16 @@ export function resolveCliStreamOutput(state: {
   }
   return null;
 }
+
+/**
+ * An error result replaces the reply, but narration streamed before it already
+ * reached the user as progress (commentary before tool calls, then any assistant
+ * or still-unclassified text). Keep it on the output for the failure path.
+ */
+export function withFailedTurnProgress(result: CliOutput, ...parts: string[]): CliOutput {
+  const progressText = parts
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join("\n\n");
+  return progressText ? { ...result, failedTurnProgressText: progressText } : result;
+}

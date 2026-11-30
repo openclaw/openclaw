@@ -80,6 +80,30 @@ describe("Claude CLI assistant snapshots", () => {
     expect(parser.getOutput()?.text).toBe("Done.");
   });
 
+  it("keeps commentary and pending narration as progress of a failed turn", () => {
+    const commentary: string[] = [];
+    const parser = createClaudeParser({ onCommentaryText: (text) => commentary.push(text) });
+    const limit = "You've hit your weekly limit · resets Dec 4 at 2am (Europe/Warsaw)";
+
+    parser.push(
+      joinJsonlFrames(
+        claudePartialSnapshot("msg-before-tool", [
+          { type: "text", text: "Server bought." },
+          { type: "tool_use", id: "tool-1", name: "Bash", input: {} },
+        ]),
+        claudePartialSnapshot("msg-after-tool", [{ type: "text", text: "Forgejo is up." }]),
+        { type: "result", subtype: "success", is_error: true, result: limit },
+      ),
+    );
+    parser.finish();
+
+    expect(commentary).toEqual(["Server bought."]);
+    expect(parser.getOutput()).toMatchObject({
+      errorText: limit,
+      failedTurnProgressText: "Server bought.\n\nForgejo is up.",
+    });
+  });
+
   it("preserves tool-split snapshots when commentary is disabled", () => {
     const boundaries: Array<true | undefined> = [];
     const deltas: Array<{ text: string; delta: string }> = [];

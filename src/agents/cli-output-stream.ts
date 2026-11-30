@@ -47,7 +47,7 @@ import {
   frameBoundedCliJsonlChunk,
   streamJsonOutputLimitErrorText,
 } from "./cli-output-stream-limits.js";
-import { resolveCliStreamOutput } from "./cli-output-stream-output.js";
+import { resolveCliStreamOutput, withFailedTurnProgress } from "./cli-output-stream-output.js";
 export { CLI_STREAM_JSON_MISSING_RESULT_ERROR } from "./cli-output-stream-output.js";
 const CLAUDE_SYNTHETIC_NO_RESPONSE_ERROR = "Claude CLI returned a synthetic no-response result.";
 
@@ -56,6 +56,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let assistantText = "";
   let customThinkingText = "";
   let pendingClaudeText = "";
+  // Commentary (narration before a tool call) never reaches assistantText; a failed turn keeps it.
+  const commentary: string[] = [];
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
   let pendingMessageSeparator = false;
@@ -124,7 +126,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingMessageSeparator = false;
       sawToolUseSinceText = false;
       appendAssistantText(text);
-    } else if (text) {
+    } else if (text && commentary.push(text)) {
       params.onCommentaryText?.(text);
     }
   };
@@ -431,10 +433,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         delete result.errorText;
         delete result.terminalFailure;
       } else if (result.errorText) {
-        // The error result replaces the reply, but narration streamed before it
-        // already reached the user as progress; keep it for the failure path.
-        const progressText = assistantText.trim();
-        output = progressText ? { ...result, failedTurnProgressText: progressText } : result;
+        output = withFailedTurnProgress(result, ...commentary, assistantText, pendingClaudeText);
         return;
       }
       if (claudeStreamJson && result.text) {
