@@ -208,15 +208,22 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       (!requestedParamAgentId || sessionKeyBelongsToAgent(requestedKey, requestedParamAgentId, cfg))
         ? [requestedKey]
         : undefined;
+    // The chat is addressed by its keys only: a transcript id as an alias would also select
+    // another chat that shares it.
+    const inferredTarget = inferredActiveRun?.input.target;
     const activeRunTarget = loadedSession
       ? captureSessionTarget({
           storeScope: loadedSession.storePath,
           sessionKey: canonicalKey,
           aliases: [key, ...(requestedKeyAliases ?? [])],
           agentId: targetAgentId,
-          incarnation: sessionEntry?.sessionId,
         })
-      : inferredActiveRun?.input.target;
+      : inferredTarget &&
+        captureSessionTarget({
+          storeScope: inferredTarget.storeScope,
+          sessionKey: inferredTarget.sessionKey,
+          agentId: inferredTarget.agentId,
+        });
     const targetSources = activeRunTarget
       ? listRpcSourceEntriesForTarget(activeRunTarget).filter(([, ref]) =>
           matchesGateway(ref.input),

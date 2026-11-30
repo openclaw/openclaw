@@ -137,6 +137,26 @@ it.each([
   expect(cancel).toHaveBeenCalledOnce();
 });
 
+it("session Stop does not select another chat that shares its transcript id", async () => {
+  await writeSubagentSessionEntry({
+    stateDir: fixture.stateDir,
+    ...target,
+    defaultSessionId: sessionId,
+    lifecycleRevision,
+  });
+  const context = abortContext();
+  const other = createActiveRun("agent:main:sharing-chat", {
+    runId: "sharing-run",
+    sessionId,
+    agentId: "main",
+  });
+  rpcSourceTesting.set("sharing-run", other);
+  const respond = vi.fn<RespondFn>();
+  await stopSession(sessionKey, respond, context, {}, { connect: { scopes: ["operator.admin"] } });
+  expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0]?.[2])).toBe(true);
+  expect(other.input.abortSignal.aborted).toBe(false);
+});
+
 it.each(["reserved", "indexed"] as const)(
   "exact %s Stop rejects foreign requesters before native cancellation",
   async (route) => {
