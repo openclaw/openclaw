@@ -136,7 +136,7 @@ describe("google manifest model catalog", () => {
       api: "google-generative-ai",
       baseUrl: "https://generativelanguage.googleapis.com/v1beta",
     });
-    expect(modelIds).toHaveLength(14);
+    expect(modelIds).toHaveLength(17);
     expect(modelIds.slice(0, 2)).toEqual(["gemini-4-argon", "gemini-4-hydrogen"]);
     expect(
       modelIds.slice(
@@ -159,19 +159,25 @@ describe("google manifest model catalog", () => {
     expect(manifest.modelCatalog?.providers?.["google-vertex"]).toBeUndefined();
   });
 
-  it("offers Gemini API keys without consumer CLI OAuth", () => {
+  it("offers the Google AI Ultra plan before a Gemini API key, without consumer CLI OAuth", () => {
     const choices = loadManifest().providerAuthChoices ?? [];
 
+    // Google branding: one combined row, plan sign-in above the Gemini API key.
     expect(choices).toEqual([
+      expect.objectContaining({
+        provider: "google",
+        method: "oauth",
+        choiceLabel: "Sign in with Google (AI Ultra)",
+        groupLabel: "Google (Google AI Ultra plan or Gemini API key)",
+      }),
       expect.objectContaining({
         provider: "google",
         method: "api-key",
         choiceLabel: "Gemini API key",
-        groupLabel: "Gemini API key",
-        choiceHint: "Supported API-key access from aistudio.google.com/apikey",
-        groupHint: "Supported API-key setup",
+        groupLabel: "Google (Google AI Ultra plan or Gemini API key)",
       }),
     ]);
+    expect(choices[0]?.assistantPriority).toBeLessThan(choices[1]?.assistantPriority ?? 0);
     expect(choices.some((choice) => choice.provider === "google-gemini-cli")).toBe(false);
   });
 

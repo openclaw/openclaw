@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   normalizeConfig,
   resolveFastModeSupport,
+  resolveModelRoutes,
   resolveThinkingProfile,
 } from "./provider-policy-api.js";
 
@@ -181,5 +182,35 @@ describe("google provider policy public artifact", () => {
     expect(resolveFastModeSupport({ provider: "google", requestCapabilities, ...ctx })).toBe(
       expected,
     );
+  });
+});
+
+describe("Google AI Ultra plan routes", () => {
+  const authRequirements = (modelId: string) => {
+    const resolution = resolveModelRoutes({ provider: "google", modelId });
+    return resolution?.kind === "routes"
+      ? { ...resolution, routes: resolution.routes.map((route) => route.authRequirement) }
+      : resolution;
+  };
+
+  it("keeps plan turns on the plan and serves plan-only models only there", () => {
+    expect(authRequirements("gemini-4-hydrogen")).toEqual({
+      kind: "routes",
+      routes: ["subscription", "api-key"],
+      preferredAuthRequirement: "subscription",
+      keepAuthRequirement: true,
+    });
+    expect(authRequirements("gemini-4-neon")).toEqual({ kind: "routes", routes: ["subscription"] });
+    expect(authRequirements("gemini-4-argon")).toBeNull();
+  });
+
+  it("leaves authored endpoints on their single configured route", () => {
+    expect(
+      resolveModelRoutes({
+        provider: "google",
+        modelId: "gemini-4-hydrogen",
+        configuredProvider: { baseUrl: "https://proxy.example.com/v1beta" },
+      }),
+    ).toBeNull();
   });
 });
