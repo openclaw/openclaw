@@ -14,8 +14,9 @@ final class BootstrapSetupFailureUITests: XCTestCase {
         self.continueAfterFailure = false
         XCUIDevice.shared.orientation = .portrait
         self.addUIInterruptionMonitor(withDescription: "Local network access") { alert in
-            guard alert.buttons["Allow"].exists else { return false }
-            alert.buttons["Allow"].tap()
+            let allow = alert.buttons["Allow"].firstMatch
+            guard allow.exists else { return false }
+            allow.tap()
             return true
         }
         let app = XCUIApplication()
@@ -43,7 +44,6 @@ final class BootstrapSetupFailureUITests: XCTestCase {
             let continueButton = app.buttons["Continue"]
             XCTAssertTrue(continueButton.waitForExistence(timeout: 8))
             continueButton.tap()
-            app.tap()
             let manual = app.buttons["Connect Manually"]
             XCTAssertTrue(manual.waitForExistence(timeout: 8))
             manual.tap()
@@ -61,14 +61,16 @@ final class BootstrapSetupFailureUITests: XCTestCase {
             home.tap()
             self.continueOnboarding(in: app)
         }
+        let initialSettingsFrame = inSettings ? setup.frame : nil
         let originalManualEndpoint = try self.manualEndpoint(in: app)
-        if inSettings {
+        if let initialSettingsFrame {
             // Recycled List cells can retain pre-scroll accessibility frames. Return
             // to the top with the status-bar gesture before targeting the setup field.
             let statusBarHeight = app.navigationBars["Gateway"].frame.minY - app.frame.minY
             XCTAssertGreaterThan(statusBarHeight, 0)
             app.coordinate(withNormalizedOffset: .zero)
                 .withOffset(CGVector(dx: 20, dy: statusBarHeight / 2)).tap()
+            XCTAssertTrue(setup.wait(for: \.frame, toEqual: initialSettingsFrame, timeout: 5))
         } else {
             // The system back button: its label is the previous step's title.
             let back = app.buttons["BackButton"]
