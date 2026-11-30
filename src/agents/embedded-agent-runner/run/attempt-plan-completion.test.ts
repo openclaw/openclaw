@@ -201,37 +201,6 @@ it.each([
   },
 );
 
-it("advances tool work without requiring a plan or Goal", async () => {
-  const repair = vi.fn(async (_id: string) => ({
-    content: [{ type: "text" as const, text: "ok" }],
-    details: {},
-  }));
-  const { session } = await createTestSession({
-    customTools: [{ ...createStubTool("repair"), execute: repair }],
-  });
-  const prepared = prepare({
-    activeSession: session,
-    attempt: {
-      completionCheck: { unfinishedPlan: false, checked: false },
-      inputProvenance: { kind: "external_user" },
-    },
-  });
-  mockTurns(
-    [toolCall("first", "repair")],
-    "The deployment needs operator approval. I reported that blocker; the independent repair remains.",
-    (model, context) => {
-      const reminder = JSON.stringify(context.messages.at(-1)?.content);
-      expect(reminder).toContain("If nothing can advance");
-      return respond(model, [toolCall("independent-repair", "repair")], "toolUse");
-    },
-    "Verified.",
-  );
-  await session.prompt("Check deployment approval and fix the independent failure.");
-  await prepared.subscription.waitForPendingEvents();
-  expect(repair.mock.calls.map(([id]) => id)).toEqual(["first", "independent-repair"]);
-  expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Verified."]);
-});
-
 it("checks the original assignment after a child settles", async () => {
   const repair = vi.fn(async (_id: string) => ({
     content: [{ type: "text" as const, text: "ok" }],

@@ -96,11 +96,12 @@ function prepareStream(
       !input.runAbortController.signal.aborted
     );
   };
-  const canRevise = attempt.operation !== "settled-tool-finalization";
-  const shouldRunBeforeAgentFinalize = canRevise && hookRunner?.hasHooks("before_agent_finalize");
+  const shouldRunBeforeAgentFinalize =
+    attempt.operation !== "settled-tool-finalization" &&
+    hookRunner?.hasHooks("before_agent_finalize");
   const settlingChildren = isSubagentSettleInput(attempt.inputProvenance);
   const completionCheck =
-    canRevise &&
+    attempt.operation !== "settled-tool-finalization" &&
     (settlingChildren ||
       (!attempt.silentExpected && resolveReplyExpectation(attempt) !== "optional"))
       ? attempt.completionCheck
@@ -271,13 +272,9 @@ function prepareStream(
               }
             }
             const currentState = input.getRunState();
-            const userToolWork =
-              (attempt.currentInboundEventKind === "user_request" ||
-                attempt.inputProvenance?.kind === "external_user") &&
-              event.messages.some((message) => message.role === "toolResult");
             if (
               !completionCheck ||
-              (!completionCheck.unfinishedPlan && !settlingChildren && !userToolWork) ||
+              (!completionCheck.unfinishedPlan && !settlingChildren) ||
               completionCheck.checked ||
               lastAssistant?.stopReason !== "stop" ||
               resolveProviderRefusal(lastAssistant) ||
