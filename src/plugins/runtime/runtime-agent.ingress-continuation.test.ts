@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
 import {
   getActiveGatewayRootWorkCount,
@@ -52,5 +57,62 @@ describe("plugin runtime ingress admission", () => {
     await expect(consult).resolves.toEqual({ payloads: [{ text: "391" }] });
     await nextTurn();
     expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  it("returns each completed answer's spoken text only to Discord batch voice", async (ctx) => {
+    const payloads = [
+      setReplyPayloadMetadata(
+        { text: "Visible opening.", mediaUrl: null },
+        { tts: { tagged: true, text: "Use the east trail." } },
+      ),
+      { text: "The visitor center closes at five.", mediaUrl: null },
+      setReplyPayloadMetadata(
+        { text: "", mediaUrl: null },
+        { tts: { tagged: true, text: "Bring water." } },
+      ),
+    ];
+    agentCommandFromGatewayIngress.mockResolvedValue({ payloads });
+    ctx.onTestFinished(() => {
+      agentCommandFromGatewayIngress.mockReset();
+    });
+    setRuntimeConfigSnapshot({
+      channels: {
+        discord: {
+          voice: { mode: "stt-tts" },
+          accounts: {
+            plain: { voice: { mode: "stt-tts", tts: { modelOverrides: { allowText: false } } } },
+            realtime: { voice: { mode: "agent-proxy" } },
+          },
+        },
+      },
+    });
+    ctx.onTestFinished(clearRuntimeConfigSnapshot);
+    const agent = createRuntimeAgent();
+    const read = async (accountId: string, provider = "discord-voice") =>
+      (
+        await withPluginRuntimePluginScope({ pluginId: "discord" }, () =>
+          agent.runCommandFromIngress(
+            {
+              message: "Which trail?",
+              messageChannel: "discord",
+              messageProvider: provider,
+              accountId,
+              deliver: false,
+              allowModelOverride: false,
+            },
+            createRuntimeEnv(),
+          ),
+        )
+      ).payloads.map((payload) => payload.text);
+    expect(await read("default")).toEqual([
+      "Use the east trail.",
+      "The visitor center closes at five.",
+      "Bring water.",
+    ]);
+    const visible = ["Visible opening.", "The visitor center closes at five.", ""];
+    expect(await read("plain")).toEqual(visible);
+    expect(await read("realtime")).toEqual(visible);
+    expect(await read("default", "discord")).toEqual(visible);
+    expect(payloads.map((payload) => payload.text)).toEqual(visible);
   });
 });
