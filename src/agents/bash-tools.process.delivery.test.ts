@@ -295,6 +295,27 @@ test("a terminal retry delivers both the unattached poll and the final output", 
   expect(resultText(await h.poll("observed"))).toContain("(no new output)");
 });
 
+test("a terminal retry retains stderr when stdout fills its own window", async () => {
+  const h = pollFixture();
+  h.session.maxOutputChars = 200_000;
+  h.guard();
+  appendOutput(h.session, "stderr", "WARN-KEEP\n");
+  appendOutput(h.session, "stdout", "A".repeat(30_000));
+  await h.poll("interrupted");
+  const final = "B".repeat(30_000);
+  appendOutput(h.session, "stdout", final);
+  markExited(h.session, 0, null, "completed");
+
+  const retry = await h.poll("retry");
+  const text = resultText(retry);
+  expect(text).toContain("earlier output is omitted");
+  expect(text.endsWith(`WARN-KEEP\n${final}\n\nProcess exited with code 0.`)).toBe(true);
+  expect(text.includes("AA")).toBe(false);
+  h.appendTurn("retry");
+  h.persist("retry", retry);
+  expect(resultText(await h.poll("observed"))).toContain("(no new output)");
+});
+
 test("a retained old snapshot cannot consume a successor poll delivery", async () => {
   const h = pollFixture("old-output\n");
   h.guard();
