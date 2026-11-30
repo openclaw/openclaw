@@ -596,7 +596,7 @@ describe("CI observation export", () => {
       graph.projects.unit.modules.push(
         `.artifacts/vitest-workers/${generation}/dist/infra/runtime-process-entrypoints.js`,
       );
-      graph.projects.unit.files[file.file].push(1);
+      graph.projects.unit.files[file.file] = [0, 1];
       const report = collectTestObservations(receipts().join("\n"), context, graph);
       expect(report.invocations[0]?.files[0]).toMatchObject({
         complete: true,
