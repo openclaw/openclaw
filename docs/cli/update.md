@@ -859,7 +859,7 @@ Prepared-release updates (Git and npm, pnpm or Bun installs) refuse
 Run `openclaw doctor --fix --full-integrity-check` separately for full checks
 during Doctor migrations, then update without the flag. This does not scan an
 already-current database as a separate verification job. See
-[migration integrity checks](/install/updating#migration-integrity-checks).
+[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
 
 Legacy in-place updates also preserve each store's physical engine. Before
 database mutation, their installed updater keeps exact SQLite captures and

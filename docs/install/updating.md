@@ -249,8 +249,9 @@ keep these invariants. Implementation details and rationale are
 
 - **One update owner.** `src/update/` owns Git and global npm, pnpm, and Bun
   release updates; Gateway `update.run` and `openclaw update` use that owner.
-  Do not add statuses, phases, records, leases, notices, retries, triggers,
-  flags, or timers without approval. Owners: `src/update/AGENTS.md`,
+  Keep one owner per responsibility, and ask before new config options or
+  intentional schema, durability, retention, or permission changes, as required
+  by `AGENTS.md`. Owners: `AGENTS.md`, `src/update/AGENTS.md`,
   `src/update/run.ts`, `src/update/store.ts`.
 - **Prepare while the old Gateway serves.** Prepare the candidate separately
   and check it at its serving path with its own loader; candidate checks must
@@ -264,8 +265,8 @@ keep these invariants. Implementation details and rationale are
   Owners: `src/update/convert-service.ts`, `src/update/convert-service.test.ts`,
   `src/update/cli.system-service.test.ts`.
 - **Preserve the launcher boundary.** The launcher's frozen fields and trial IPC
-  are pinned by `src/update/frozen-contract.test.ts`; changing the launcher
-  format or IPC needs Ayaan's approval.
+  are pinned by `src/update/frozen-contract.test.ts`; launcher format or IPC
+  changes are protocol/version bumps and need explicit approval under `AGENTS.md`.
   The IPC listener must not keep a stopped Gateway alive.
   Owners: `src/update/launcher.ts`, `src/update/gateway-trial.ts`.
 - **Let the launcher settle trials.** Commit only when the selected target
@@ -341,6 +342,11 @@ keep these invariants. Implementation details and rationale are
   Owners: `scripts/e2e/lib/upgrade-survivor/release-update.mjs`,
   `scripts/e2e/lib/upgrade-survivor/schema-downgrade-run.mjs`,
   `.github/workflows/ci.yml`.
+
+## Migration integrity checks
+
+For migration integrity coverage and the installed-updater boundary, see
+[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
 
 ## Retired tenant-container management
 
