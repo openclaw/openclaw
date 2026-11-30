@@ -609,9 +609,11 @@ Migration admission still checks physical identity and committed content, so an
 outside write remains refused. The candidate must contain this repair; shipped
 first-hop updaters need no change.
 
-At Gateway start, a preparation lock whose owner is dead or has the new Gateway's
-PID is released after its run is recorded as failed with reason `interrupted`.
-A live preparation owner in another process is left untouched.
+At Gateway start, a dead preparation owner's run is recorded as failed with reason `interrupted`.
+Readiness retires only the observed dead lock and leaves a successor untouched.
+New locks record process birth identity; a preparation deadline alone does not retire
+a live owner or one whose identity cannot be read. Older locks without this field
+retain their existing deadline expiry.
 
 Shipped in-place updaters leave their running code in an `openclaw-update-runtime-*`
 directory and promise that the next update removes it. On the release path, `openclaw update`

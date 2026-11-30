@@ -11,8 +11,11 @@ import type * as InspectionOwner from "../cli/update-cli/update-command-post-act
 import { runPostActivationInspections } from "../cli/update-cli/update-command-post-activation-inspections.js";
 import type * as DoctorContributions from "../flows/doctor-health-contributions.js";
 import { createGatewayReadyAnnouncer } from "../gateway/server-startup-readiness.js";
-import { announceGatewayInstallationReady, registerGatewayInstallationReplacementHandler } from "../gateway/stale-install.js";
 import { createPreparedReadinessFixture } from "../gateway/server/readiness.test-support.js";
+import {
+  announceGatewayInstallationReady,
+  registerGatewayInstallationReplacementHandler,
+} from "../gateway/stale-install.js";
 import * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
 import * as watcherModule from "../gateway/update-run-watcher.js";
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
@@ -22,10 +25,12 @@ import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
+import * as updateWrites from "../infra/update-run-write.async.js";
 import type * as ProcessExec from "../process/exec.js";
 import type { SpawnResult } from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { AsyncWorkScope, getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
+import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -37,7 +42,7 @@ import { announceReady, settleRunFromTrial } from "./gateway-trial.js";
 import * as trialModule from "./gateway-trial.js";
 import * as trialStore from "./store.js";
 import {
-  acquireUpdateLock,
+  type UpdateLock,
   createTrialPending,
   readTrial,
   readUpdateLock,
@@ -121,6 +126,27 @@ afterEach(async () => {
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+async function useState(prefix: string) {
+  const state = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  directories.push(state);
+  vi.stubEnv("OPENCLAW_STATE_DIR", state);
+  return state;
+}
+
+// These records model another process's custody, not a native handle held by this test.
+async function seedPreparationLock(input: Omit<UpdateLock, "startedAt"> & { startedAt?: number }) {
+  const file = path.join(resolvePrefix(), "releases", ".update.lock");
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, JSON.stringify({ startedAt: Date.now(), ...input }));
+}
+
+async function seedDeadPreparationLock(runId: string) {
+  const owner = spawn(process.execPath, ["-e", "process.exit(0)"], { stdio: "ignore" });
+  await once(owner, "exit");
+  expect(owner.pid).toBeTypeOf("number");
+  await seedPreparationLock({ runId, pid: owner.pid!, deadlineMs: 60_000 });
+}
 
 async function bootReady(waitForMaintenance = true): Promise<void> {
   const dispose = registerGatewayInstallationReplacementHandler(() => {});
@@ -349,7 +375,7 @@ it.each(["succeeded", "rolled-back"] as const)(
       },
     };
     await writeTrial(trial);
-    await acquireUpdateLock({ runId: run.runId, pid: process.pid, deadlineMs: 0 });
+    await seedDeadPreparationLock(run.runId);
     const work = new AsyncWorkScope();
     await work.run(() => announceReady(null));
     await Promise.all(backgroundWork);
@@ -505,7 +531,7 @@ it.each(["pending", "trial", "restoring"] as const)(
       attempts: 1,
       createdAt: Date.now(),
     });
-    await acquireUpdateLock({ runId: run.runId, pid: process.pid, deadlineMs: 0 });
+    await seedDeadPreparationLock(run.runId);
     await announceReady(null);
     expect(await getUpdateRunAsync(run.runId)).toMatchObject({ status: "running" });
     expect(await readTrial()).toMatchObject({ runId: run.runId, phase });
@@ -549,12 +575,10 @@ it.each([true, false])(
   },
 );
 
-it.each(["dead", "same-pid", "own-live", "live"] as const)(
+it.each(["dead", "reused-pid", "same-pid", "own-live", "live"] as const)(
   "settles interrupted preparation at Gateway start without taking a live lock (%s)",
   async (ownerState) => {
-    const state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-trial-"));
-    directories.push(state);
-    vi.stubEnv("OPENCLAW_STATE_DIR", state);
+    await useState("openclaw-trial-");
     vi.stubEnv("OPENCLAW_LAUNCHER_IPC", "");
     const options = { env: process.env };
     openOpenClawStateDatabase(options);
@@ -577,24 +601,19 @@ it.each(["dead", "same-pid", "own-live", "live"] as const)(
         owner.kill("SIGKILL");
         await exited;
       }
-      await acquireUpdateLock({
+      await seedPreparationLock({
         runId: run.runId,
-        pid: ownerState === "same-pid" || ownerState === "own-live" ? process.pid : owner.pid!,
+        pid: ["reused-pid", "same-pid", "own-live"].includes(ownerState) ? process.pid : owner.pid!,
         deadlineMs: ownerState === "same-pid" ? Number.MAX_SAFE_INTEGER : 60_000,
+        starttime:
+          ownerState === "reused-pid" ? getFileLockProcessStartTime(process.pid)! + 1 : undefined,
+        startedAt:
+          ownerState === "same-pid" ? Date.now() - process.uptime() * 1000 - 1000 : Date.now(),
       });
-      if (ownerState === "same-pid") {
-        // A previous Gateway with this PID took the lock before this process started.
-        const file = path.join(resolvePrefix(), "releases", ".update.lock");
-        const lock = JSON.parse(await fs.readFile(file, "utf8"));
-        await fs.writeFile(
-          file,
-          JSON.stringify({ ...lock, startedAt: Date.now() - process.uptime() * 1000 - 1000 }),
-        );
-      }
 
       await announceReady(null);
 
-      if (ownerState !== "dead") {
+      if (ownerState !== "dead" && ownerState !== "reused-pid") {
         // This Gateway's own update in progress (or a live CLI) keeps running and keeps its lock.
         expect(await getUpdateRunAsync(run.runId, options)).toMatchObject({ status: "running" });
         expect(await readUpdateLock()).toMatchObject({
@@ -618,6 +637,34 @@ it.each(["dead", "same-pid", "own-live", "live"] as const)(
     }
   },
 );
+
+it("preserves a new preparer while settling a previously observed dead run", async () => {
+  await useState("openclaw-trial-");
+  openOpenClawStateDatabase({ env: process.env });
+  const stale = await createUpdateRunAsync({ trigger: "cli" });
+  const successor = await createUpdateRunAsync({ trigger: "cli" });
+  await seedDeadPreparationLock(stale.runId);
+  const finish = updateWrites.finishUpdateRunAsync;
+  vi.spyOn(updateWrites, "finishUpdateRunAsync").mockImplementation(async (runId, ...args) => {
+    const result = await finish(runId, ...args);
+    if (runId === stale.runId) {
+      // Another process publishes custody while the Gateway joins the old row's settlement.
+      await seedPreparationLock({ runId: successor.runId, pid: process.pid, deadlineMs: 60_000 });
+    }
+    return result;
+  });
+  await announceReady(null);
+  expect(await getUpdateRunAsync(stale.runId)).toMatchObject({
+    status: "failed",
+    reason: "interrupted",
+  });
+  expect(await getUpdateRunAsync(successor.runId)).toMatchObject({ status: "running" });
+  expect(await readUpdateLock()).toMatchObject({
+    runId: successor.runId,
+    pid: process.pid,
+    dead: false,
+  });
+});
 
 it.each(["warning", "error"] as const)(
   "keeps a committed update successful while background inspections report %s",

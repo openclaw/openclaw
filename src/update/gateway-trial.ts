@@ -19,7 +19,7 @@ import type { LegacyTrial } from "./legacy-trial-record.js";
 import {
   readTrial,
   readUpdateLock,
-  releaseUpdateLock,
+  retireDeadUpdateLock,
   resolvePrefix,
   writeTrial,
   type Trial,
@@ -180,7 +180,9 @@ export async function schedulePluginMaintenance(
 ): Promise<void> {
   const trial = legacyRunId
     ? { runId: legacyRunId }
-    : readiness?.trial.outcome?.status === "succeeded" ? readiness.trial : undefined;
+    : readiness?.trial.outcome?.status === "succeeded"
+      ? readiness.trial
+      : undefined;
   const accepted = wakeUpdateRunWatcher(trial?.runId, () =>
     withCommandProcessScope(async () => {
       const phase = (await readTrial())?.phase;
@@ -261,7 +263,7 @@ export async function settleRunFromTrial(
     // The terminal trial handed ownership to this Gateway, not its expired preparer.
     const preparationLock = await readUpdateLock(prefix);
     if (preparationLock?.dead) {
-      await releaseUpdateLock(prefix);
+      await retireDeadUpdateLock(preparationLock, prefix);
     }
     await recordUpdateRunVerificationAsync(trial.runId, {
       runningVersion: VERSION,
@@ -315,7 +317,7 @@ export async function settleRunFromTrial(
     if ((await getUpdateRunAsync(lock.runId))?.status === "running") {
       await finishUpdateRunAsync(lock.runId, { status: "failed", reason: "interrupted" });
     }
-    await releaseUpdateLock(prefix);
+    await retireDeadUpdateLock(lock, prefix);
   }
   return undefined;
 }
@@ -330,7 +332,8 @@ export async function observeLegacyTrialReadiness(
   const receipt = await disarmLegacyTrial(runningRoot, buildId, captured);
   return (
     receipt &&
-    (() => recoverLegacyTrialRun(receipt, (runId) => void schedulePluginMaintenance(undefined, runId)))
+    (() =>
+      recoverLegacyTrialRun(receipt, (runId) => void schedulePluginMaintenance(undefined, runId)))
   );
 }
 
