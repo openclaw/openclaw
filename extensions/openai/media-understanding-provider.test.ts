@@ -255,6 +255,24 @@ describe("provider-owned audio transcription", () => {
     });
   });
 
+  it("reports the pinned API key's rate limit without uploading with an ambient key", async () => {
+    await withEnvAsync({ OPENAI_API_KEY: "fixture-ambient" }, async () => {
+      useAuth("fixture-pinned", "api-key");
+      const bearers: Array<string | null> = [];
+      const fetchFn: typeof fetch = async (_url, init) => {
+        const bearer = new Headers(init?.headers).get("authorization");
+        bearers.push(bearer);
+        return bearer === "Bearer fixture-pinned"
+          ? Response.json({ error: { message: "Pinned quota exhausted" } }, { status: 429 })
+          : Response.json({ text: "unexpected transcript" });
+      };
+      await expect(transcribeWithContext({ profile: "openai:audio", fetchFn })).rejects.toThrow(
+        /HTTP 429.*Pinned quota exhausted/,
+      );
+      expect(bearers).toEqual(["Bearer fixture-pinned"]);
+    });
+  });
+
   it("does not switch billing routes after an authored credential failure", async () => {
     const failure = new Error("selected profile could not refresh");
     authMocks.resolve.mockRejectedValue(failure);
