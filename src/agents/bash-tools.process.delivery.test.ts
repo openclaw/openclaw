@@ -281,6 +281,20 @@ test.each([
   }
 });
 
+test("a terminal retry delivers both the unattached poll and the final output", async () => {
+  const h = pollFixture("first-output\n");
+  h.guard();
+  await h.poll("interrupted");
+  appendOutput(h.session, "stderr", "final-output\n");
+  markExited(h.session, 0, null, "completed");
+
+  const retry = await h.poll("retry");
+  expect(resultText(retry)).toContain("first-output\nfinal-output\n\nProcess exited with code 0.");
+  h.appendTurn("retry");
+  h.persist("retry", retry);
+  expect(resultText(await h.poll("observed"))).toContain("(no new output)");
+});
+
 test("a retained old snapshot cannot consume a successor poll delivery", async () => {
   const h = pollFixture("old-output\n");
   h.guard();

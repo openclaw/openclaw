@@ -9,6 +9,7 @@ import { getDiagnosticSessionState } from "../logging/diagnostic-session-state.j
 import type { ManagedRunStdin } from "../process/supervisor/types.js";
 import { cancelBackgroundExecSession, isConfirmedRequestedStop } from "./bash-process-control.js";
 import { missingProcessMessage } from "./bash-process-id.js";
+import { waitForSessionPoll } from "./bash-process-poll-wait.js";
 import {
   acknowledgeNotifyOnExit,
   type ProcessSession,
@@ -19,7 +20,6 @@ import {
   listFinishedSessions,
   listRunningSessions,
   prepareSessionPoll,
-  waitForSessionPoll,
 } from "./bash-process-registry.js";
 import { createProcessToolScope } from "./bash-process-scope.js";
 import { describeProcessTool } from "./bash-tools.descriptions.js";

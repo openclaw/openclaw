@@ -19,6 +19,7 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { notifyListeners } from "../shared/listeners.js";
 import { encodeOwnedBuffer } from "../shared/owned-buffer.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
+import { wakeSessionPolls } from "./bash-process-poll-wait.js";
 import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import type { PrivateTempFileStream } from "./sessions/tools/private-temp-file.js";
 
@@ -258,7 +259,6 @@ export function createProcessSession(
   };
 }
 
-const pollWaiters = new WeakMap<ProcessSession, Set<() => void>>();
 const runningSessions = new Map<string, ProcessSession>();
 const finishedSessions = new Map<string, ProcessSession & { endedAt: number; expiresAt: number }>();
 // Display uses start chronology; retained records are evicted in completion order.
@@ -429,16 +429,19 @@ export function clearFinishedSessionsForScopes(scopeKeys: Iterable<string>): voi
   scheduleSweeper();
 }
 
+function pendingStreamCap(session: ProcessSession) {
+  return Math.min(
+    session.pendingMaxOutputChars ?? DEFAULT_PENDING_OUTPUT_CHARS,
+    session.maxOutputChars,
+  );
+}
+
 /** Appends process output while enforcing aggregate and pending-output caps. */
 export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr", chunk: string) {
   if (!chunk || typeof session.pendingOutput === "string") {
     return;
   }
   const streamChars = stream === "stdout" ? session.pendingStdoutChars : session.pendingStderrChars;
-  const pendingCap = Math.min(
-    session.pendingMaxOutputChars ?? DEFAULT_PENDING_OUTPUT_CHARS,
-    session.maxOutputChars,
-  );
   // Own only the retained suffix; producer strings may borrow a large callback.
   const ownedChunk = {
     order: session.totalOutputChars,
@@ -448,7 +451,7 @@ export function appendOutput(session: ProcessSession, stream: "stdout" | "stderr
     ),
   };
   const pending = session.pendingOutput[stream];
-  pending.append(ownedChunk, pendingCap, chunk.length);
+  pending.append(ownedChunk, pendingStreamCap(session), chunk.length);
   const pendingChars = pending.length;
   if (pendingChars < streamChars + chunk.length) {
     session.truncated = true;
@@ -504,6 +507,23 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
       return { output: "", outputDropped: false, acknowledge() {} };
     }
     delivery.scope = scope;
+    if (
+      typeof session.pendingOutput === "string" &&
+      (session.pendingOutput.length > 0 || session.pendingOutputDropped)
+    ) {
+      // Only a terminal retry joins the frozen tail to the staged result. The
+      // running poll's receipt must not consume bytes it never delivered.
+      const final = drainSession(session);
+      const unread = delivery.output + final.output;
+      const output = tail(unread, 2 * pendingStreamCap(session));
+      delivery = {
+        scope,
+        output,
+        outputDropped:
+          delivery.outputDropped || final.outputDropped || output.length < unread.length,
+      };
+      session.pendingPollDelivery = delivery;
+    }
   } else {
     const drained = drainSession(session);
     if (drained.output.length === 0 && !drained.outputDropped) {
@@ -521,49 +541,6 @@ export function prepareSessionPoll(session: ProcessSession, scope: object | unde
       }
     },
   };
-}
-
-function wakeSessionPolls(session: ProcessSession) {
-  const waiters = pollWaiters.get(session);
-  if (waiters) {
-    for (const wake of waiters) {
-      wake();
-    }
-  }
-}
-
-/** Waits for this exact process's output, exit, timeout, or caller cancellation. */
-export function waitForSessionPoll(
-  session: ProcessSession,
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (
-    session.exited ||
-    session.pendingPollDelivery ||
-    session.pendingStdoutChars + session.pendingStderrChars > 0 ||
-    session.pendingOutputDropped ||
-    signal?.aborted
-  ) {
-    return Promise.resolve();
-  }
-  return new Promise((resolve) => {
-    const waiters = pollWaiters.get(session) ?? new Set<() => void>();
-    const wake = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", wake);
-      waiters.delete(wake);
-      if (waiters.size === 0) {
-        pollWaiters.delete(session);
-      }
-      resolve();
-    };
-    // Retain one timer so a one-shot caller stays alive until the result arrives.
-    const timer = setTimeout(wake, timeoutMs);
-    waiters.add(wake);
-    pollWaiters.set(session, waiters);
-    signal?.addEventListener("abort", wake, { once: true });
-  });
 }
 
 /** Moves a session to finished state and records exit metadata. */
