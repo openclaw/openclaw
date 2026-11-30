@@ -412,7 +412,7 @@ async function buildTalkCatalog(
                 agentId: realtimeAgentId,
               })
               .catch(() => undefined);
-            if (authRoute === "api-key" || authRoute === "chatgpt-sign-in") {
+            if (authRoute) {
               entry.authRoute = authRoute;
             }
           }
