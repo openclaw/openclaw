@@ -5,7 +5,7 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import type { WorkspaceFileSearchTarget } from "./components/chat-message-media-actions.ts";
 import { clearSessionWorkspacePreviews } from "./components/chat-session-workspace-state.ts";
-import { createSessionWorkspaceProps } from "./components/chat-session-workspace.ts";
+import { prepareSessionWorkspace } from "./components/chat-session-workspace.ts";
 import {
   closeSlot,
   isSidebarSlotVisible,
@@ -80,7 +80,7 @@ export function createChatPaneRails(params: {
   };
   const togglePanelSlot = (slot: SidebarSlotId) =>
     isPanelVisible(slot) ? closePanelSlot(slot) : openPanelSlot(slot);
-  const sessionWorkspace = createSessionWorkspaceProps(state, {
+  const sessionWorkspace = prepareSessionWorkspace(state, {
     draftScope: params.presentationId,
     presentation: params.presentation,
     openIntent: "navigate",

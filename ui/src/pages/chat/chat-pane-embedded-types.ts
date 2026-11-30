@@ -23,15 +23,13 @@ import type { ChatProps } from "./chat-view-frame.ts";
 import type { ChatContextPanelProps } from "./components/chat-context-panel.tsx";
 import type { ChatProcessShowRequest } from "./components/chat-details-types.ts";
 import type { SessionWorkspaceState } from "./components/chat-session-workspace-types.ts";
+import type { prepareSessionWorkspace } from "./components/chat-session-workspace.ts";
 import type {
   SessionDiffProps,
   SidebarSelection,
 } from "./components/chat-sidebar-content-types.ts";
 import type { SidebarPanelHostRegistration } from "./components/chat-sidebar-panel-host.ts";
-import type {
-  ChatDetailPanelProps,
-  SessionWorkspaceProps,
-} from "./components/chat-sidebar-view-types.ts";
+import type { ChatDetailPanelProps } from "./components/chat-sidebar-view-types.ts";
 import type { SidebarSlotId } from "./sidebar-layout-types.ts";
 
 export type ChatDetailSlotProps = {
@@ -98,7 +96,7 @@ export type SidebarPanelDefinitionParams = {
     target: Extract<ControlUiFocusBuildTarget, { kind: "desktop" }>,
   ) => void;
   dashboard: ChatBoardPanelSource | null;
-  workspace: SessionWorkspaceProps | undefined;
+  workspace: ReturnType<typeof prepareSessionWorkspace> | undefined;
   workspacePresented?: PresentationValue;
   detail: Omit<ChatDetailSlotProps, "content">;
   digest: SessionObserverDigest | null;
