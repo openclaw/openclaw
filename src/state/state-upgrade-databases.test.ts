@@ -1,3 +1,4 @@
+import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -337,4 +338,56 @@ it("probes database headers out-of-process so live POSIX locks are not dropped",
   );
   expect(probeSpy).toHaveBeenCalledWith([shared]);
   expect(openSpy.mock.calls.map((call) => String(call[0]))).not.toContain(shared);
+});
+
+it("preserves a live connection's POSIX lock on the main database file during discovery", async () => {
+  const root = dirs.make("state-boundary-live-lock-");
+  const shared = path.join(root, "state", "openclaw.sqlite");
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  using live = new DatabaseSync(shared);
+  live.exec("PRAGMA journal_mode = WAL");
+  live.exec("PRAGMA locking_mode = EXCLUSIVE");
+  live.exec(OPENCLAW_STATE_SCHEMA_SQL);
+  live.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+
+  const { targets } = await withArtifactPreservingStateReads(() =>
+    discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root }),
+  );
+  expect(targets).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: "state",
+        path: shared,
+        version: OPENCLAW_STATE_SCHEMA_VERSION,
+      }),
+    ]),
+  );
+
+  // Verify from an independent child process that the parent's POSIX lock on
+  // the main database inode is still intact (not dropped by an in-process close).
+  const probe = childProcess.spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      [
+        'import { DatabaseSync } from "node:sqlite";',
+        "const db = new DatabaseSync(process.env.TARGET_DB, { timeout: 0 });",
+        "try {",
+        '  db.exec("BEGIN IMMEDIATE");',
+        '  process.stdout.write("acquired");',
+        "} catch (err) {",
+        "  process.stdout.write(String(err?.message ?? err));",
+        "} finally {",
+        "  db.close();",
+        "}",
+      ].join("\n"),
+    ],
+    {
+      env: { ...process.env, TARGET_DB: shared },
+      encoding: "utf8",
+    },
+  );
+  expect(probe.status).toBe(0);
+  expect(probe.stdout).toMatch(/database is locked/i);
 });
