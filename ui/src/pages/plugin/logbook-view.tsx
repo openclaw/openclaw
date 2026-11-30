@@ -420,7 +420,7 @@ export function Logbook(props: LogbookProps) {
             {(status) => (
               <ActionButton
                 disabled={
-                  actions.actionPending() || state().actionPending || !status().captureEnabled
+                  actions.capturePending() || state().capturePending || !status().captureEnabled
                 }
                 title={t("logbook.actions.captureHint")}
                 onClick={() => void actions.setCapturePaused(!actions.status()?.capturePaused)}
@@ -429,10 +429,7 @@ export function Logbook(props: LogbookProps) {
               </ActionButton>
             )}
           </Show>
-          <ActionButton
-            onClick={() => void actions.analyze()}
-            disabled={actions.actionPending() || state().actionPending}
-          >
+          <ActionButton onClick={() => void model.analyze()} disabled={state().analysisPending}>
             {t("logbook.actions.analyzeNow")}
           </ActionButton>
           <RefreshButton
