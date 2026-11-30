@@ -75,6 +75,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
+  "launchAgentOperatorDisable": {
+    "storeAccess": {
+      "owner": "src/daemon/launchd-operator-disable.ts",
+      "start": "lazy",
+      "retire": "Close the pool after each read, record, or clear operation, including on failure.",
+      "memory": { "scope": "worker-heap", "expectedMiB": 96 }
+    }
+  },
   "pluginGenerationPreparation": {
     "retainedCapture": {
       "owner": "src/plugins/plugin-generation-preparation-pool.ts",

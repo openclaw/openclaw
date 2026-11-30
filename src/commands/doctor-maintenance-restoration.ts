@@ -24,7 +24,10 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { traceDoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { createDoctorMaintenanceState } from "./doctor-maintenance-state.js";
 import type { DoctorOptions } from "./doctor-prompter.js";
-import { assertDoctorServiceSelection } from "./doctor-service-repair-policy.js";
+import {
+  assertDoctorServiceSelection,
+  hasOperatorDisabledGateway,
+} from "./doctor-service-repair-policy.js";
 
 type StoppedGatewayInspection =
   | { kind: "owned-offline" }
@@ -333,7 +336,7 @@ export async function restoreDoctorGatewayService(params: {
         installation = verdict;
       }
     }
-    if (!(await mayRestore())) {
+    if (!(await mayRestore()) || (await hasOperatorDisabledGateway(serviceEnv))) {
       return undefined;
     }
     if (
