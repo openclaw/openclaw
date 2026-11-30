@@ -47,7 +47,10 @@ function unresolvedRecall(message: ToolResultMessage): boolean {
         (details?.status === "running" &&
           typeof details.sessionId === "string" &&
           details.sessionId.trim() !== "" &&
-          typeof details.startedAt === "number"))
+          typeof details.startedAt === "number") ||
+        ((details?.host === "gateway" || details?.host === "node") &&
+          ((details.status === "approval-pending" && typeof details.approvalId === "string") ||
+            (details.status === "approval-unavailable" && typeof details.reason === "string"))))
     ) {
       return false;
     }

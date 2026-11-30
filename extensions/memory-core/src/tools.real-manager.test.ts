@@ -126,6 +126,9 @@ describe("memory_search real manager", () => {
     const options = { config, agentId: "main", oneShotCliRun: true };
     const wrap = (tool: ReturnType<typeof searchTool>) =>
       wrapToolWithBeforeToolCallHook(tool, { onToolOutcome: outcomes });
+    const excerpt = (text: string) => [
+      expect.objectContaining({ text: expect.stringContaining(text) }),
+    ];
     const search = wrap(searchTool(config, options));
     const get = wrap(createMemoryGetTool(options)!);
     for (const tool of [search, get]) {
@@ -134,9 +137,7 @@ describe("memory_search real manager", () => {
         "trusted",
         searching ? { query: "Tealwombat" } : { path: "MEMORY.md" },
       );
-      expect(clean.content).toEqual([
-        expect.objectContaining({ text: expect.stringContaining("Tealwombat") }),
-      ]);
+      expect(clean.content).toEqual(excerpt("Tealwombat"));
       expect(outcomes.mock.lastCall?.[0].resultContentSource).toBeUndefined();
 
       expect(getInternalToolResultContentSource(outcomes.mock.lastCall?.[0])).toBeUndefined();
@@ -146,13 +147,9 @@ describe("memory_search real manager", () => {
           ? { query: "mixedspecimen" }
           : { path: "memory/alias/specimen.md", corpus: "all" },
       );
-      expect(recalled.content).toEqual([
-        expect.objectContaining({ text: expect.stringContaining("Amberwombat") }),
-      ]);
+      expect(recalled.content).toEqual(excerpt("Amberwombat"));
       if (searching) {
-        expect(recalled.content).toEqual([
-          expect.objectContaining({ text: expect.stringContaining("Tealwombat") }),
-        ]);
+        expect(recalled.content).toEqual(excerpt("Tealwombat"));
       }
       expect(outcomes.mock.lastCall?.[0].resultContentSource).toBeUndefined();
       expect(getInternalToolResultContentSource(outcomes.mock.lastCall?.[0])).toBe(

@@ -24,7 +24,7 @@ import {
   addClientToolsToToolCatalog,
   compactToolSearchCatalogEntry,
 } from "./tool-search-catalog.js";
-import { formatToolSearchControlResult } from "./tool-search-control-result.js";
+import { formatToolSearchControlResult } from "./tool-search-control-format.js";
 import {
   singleToolCallStreamFn as createSingleToolCallStreamFn,
   toolSearchTestModel as model,

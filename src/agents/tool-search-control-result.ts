@@ -1,69 +1,13 @@
 import {
-  attachInternalToolResultContentSource,
-  copyInternalToolResultState,
-} from "../../packages/agent-core/src/internal-hooks.js";
-import {
   truncateSanitizedExternalContent,
   wrapExternalContent,
 } from "../security/external-content.js";
-import { TOOL_IMAGE_CHARS } from "./embedded-agent-runner/tool-result-char-estimator.js";
-import type { AgentToolResult } from "./runtime/index.js";
 import {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
   toolResultFitsBudget,
   type ToolResultBudget,
 } from "./tool-result-limits.js";
-import type { ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { ToolSearchCatalogEntry } from "./tool-search-types.js";
-import { textResult } from "./tools/tool-results.js";
-
-/** Preserve programmatic values while protecting the model-facing control output. */
-export function formatToolSearchControlResult<T>(
-  payload: T,
-  runtime: ToolSearchRuntime | undefined,
-  options: {
-    parentToolCallId?: string;
-    terminalBatchStatus?: "waiting" | "completed" | "failed";
-    /** Model-facing projection of payload; details keep the full payload. */
-    modelPayload?: unknown;
-    /** Discovery metadata may retain a schema prefix; execution results must stay whole. */
-    allowPartial?: boolean;
-    images?: Extract<AgentToolResult<unknown>["content"][number], { type: "image" }>[];
-  } = {},
-): AgentToolResult<T> {
-  const serialized = serializeToolSearchControlResult(
-    "modelPayload" in options ? options.modelPayload : payload,
-  );
-  const source = runtime?.observedContentSource(options.parentToolCallId);
-  const budget = runtime?.resultBudget;
-  const textBudget =
-    budget && options.images?.length
-      ? {
-          ...budget,
-          maxContextChars: Math.max(
-            0,
-            budget.maxContextChars - options.images.length * TOOL_IMAGE_CHARS,
-          ),
-        }
-      : budget;
-  const { text } = renderToolSearchControlText(serialized, source === "network", {
-    budget: textBudget,
-    allowPartial: options.allowPartial,
-  });
-  const result = textResult(text, payload);
-  if (source) {
-    // The control tool has no static source; finalization reads this per-call fact.
-    attachInternalToolResultContentSource(result, source);
-  }
-  if (options.images?.length) {
-    result.content.push(...options.images);
-  }
-  const terminal =
-    options.terminalBatchStatus !== "waiting" &&
-    runtime?.takeTerminalTargetBatch(options.parentToolCallId) === true;
-  // A failed guest cannot revoke an already completed tool's explicit terminal outcome.
-  return terminal ? copyInternalToolResultState(result, { ...result, terminate: true }) : result;
-}
 
 export function toolSearchCallPayload<T>(
   { id, name, source }: Pick<ToolSearchCatalogEntry, "id" | "name" | "source">,

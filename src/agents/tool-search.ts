@@ -25,8 +25,8 @@ import {
   selectDirectMcpToolNames,
 } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
+import { formatToolSearchControlResult } from "./tool-search-control-format.js";
 import {
-  formatToolSearchControlResult,
   renderToolSearchControlText,
   toolSearchCallPayload,
 } from "./tool-search-control-result.js";

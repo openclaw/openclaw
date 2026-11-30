@@ -1,9 +1,18 @@
 import { expect, it } from "vitest";
 import { captureAgent, makeAssistantMessage, makeCall, user } from "./agent-loop.test-support.js";
 import { isActiveTurnTainted, withToolResultContentSource } from "./turn-taint.js";
-import type { AgentMessage } from "./types.js";
+import type { AgentMessage, AgentToolCall } from "./types.js";
 
+const readResult = {
+  role: "toolResult" as const,
+  toolCallId: "call",
+  toolName: "read",
+  content: [{ type: "text" as const, text: "Approval required: memory_get" }],
+  isError: false,
+  timestamp: 1,
+};
 const runningShell = { status: "running", sessionId: "process-1", startedAt: 1 };
+const pending = { status: "approval-pending", host: "gateway", approvalId: "approval" };
 
 it.each([
   ["memory_get", {}, true],
@@ -13,28 +22,23 @@ it.each([
   ["wait", { telemetry: { callCount: 0 } }, false],
   ["exec", { exitCode: 0, durationMs: 1 }, false],
   ["exec", runningShell, false],
+  ["exec", pending, false],
+  ["exec", { status: "approval-unavailable", host: "node", reason: "no-approval-route" }, false],
+  ["exec", { status: "approval-pending" }, true],
+  ["exec", {}, true],
+  ["exec", { status: "completed", telemetry: { callCount: 1 }, value: pending }, true],
   ["exec", { ...runningShell, sessionId: "" }, true],
   ["exec", { ...runningShell, startedAt: "1" }, true],
   ["exec", { ...runningShell, status: "waiting" }, true],
   ["wait", runningShell, true],
   ["exec", { status: "completed", telemetry: { callCount: 1 }, value: runningShell }, true],
 ] as const)("recovers %s from host result details %j", async (name, details, unknown) => {
-  const result = withToolResultContentSource(
-    {
-      role: "toolResult" as const,
-      toolName: name,
-      toolCallId: "call",
-      details,
-      content: [{ type: "text" as const, text: "same content" }],
-      isError: false,
-      timestamp: 1,
-    },
-    undefined,
-  );
+  const result = withToolResultContentSource({ ...readResult, toolName: name, details }, undefined);
   const rows = [user(), makeAssistantMessage([makeCall(name, "call")]), result];
   for (const [messages, tainted] of [
     [rows, false],
     [structuredClone(rows), unknown],
+    [[user(), { ...readResult, toolName: "memory_get" }, structuredClone(result)], true],
     [[...structuredClone(rows), user("fresh")], false],
   ] as const) {
     const { agent } = captureAgent([], { initialState: { messages: [...messages] } }, [
@@ -52,31 +56,17 @@ it.each([
 });
 
 it("does not treat a sibling fragment of the same response as observing an async result", () => {
-  const call = { ...makeCall("memory_get", "call"), async: true };
+  const call: AgentToolCall = { ...makeCall("memory_get", "call"), async: true };
   const requested = { ...makeAssistantMessage([call]), turnId: "stream" };
   const sibling = { ...makeAssistantMessage([makeCall("read")]), turnId: "stream" };
-  const result = {
-    role: "toolResult" as const,
-    toolCallId: "call",
-    toolName: "memory_get",
-    content: [],
-    isError: false,
-    timestamp: 1,
-  };
+  const result = { ...readResult, toolName: "memory_get", content: [] };
   const rows = [user(), requested, result, sibling];
   expect(isActiveTurnTainted(rows)).toBe(true);
   expect(isActiveTurnTainted([...rows, { ...sibling, turnId: "later" }])).toBe(false);
 });
 
 it("checks current turn taint without reading history before its user boundary", () => {
-  const result = {
-    role: "toolResult" as const,
-    toolCallId: "call-ready",
-    toolName: "read",
-    content: [{ type: "text" as const, text: "ready" }],
-    isError: false,
-    timestamp: 1,
-  };
+  const result = { ...readResult, toolCallId: "call-ready" };
   const messages: AgentMessage[] = Array.from({ length: 1000 }, () => user("earlier turn"));
   messages.push(user("current turn"), result);
   let historicalReads = 0;
