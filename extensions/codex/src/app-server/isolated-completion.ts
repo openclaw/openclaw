@@ -104,7 +104,13 @@ export async function runCodexIsolatedCompletion(
         }
       : {}),
     authRequirement,
-    requireInferenceRoute: authRequirement === "api-key" || hasStreamParams,
+    // Only the relay applies sampling limits; a subscription turn may run without advisory ones.
+    inferenceRoute:
+      authRequirement === "api-key" || (hasStreamParams && params.streamParamsMode !== "preferred")
+        ? "required"
+        : hasStreamParams
+          ? "preferred"
+          : undefined,
     timeoutMs: params.timeoutMs,
     thinkLevel: params.thinkLevel,
     supportedReasoningEfforts,

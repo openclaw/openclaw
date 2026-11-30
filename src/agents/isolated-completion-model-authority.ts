@@ -53,6 +53,20 @@ export function resolveIsolatedStreamParams(
   };
 }
 
+/** Harness sampling; limits that come only from the internal answer budget are advisory. */
+export function resolveIsolatedHarnessSampling(
+  request: Parameters<typeof resolveIsolatedStreamParams>[0],
+  model?: Model,
+): Pick<AgentHarnessIsolatedCompletionParamsV2, "streamParams" | "streamParamsMode"> {
+  const streamParams = resolveIsolatedStreamParams(request, model);
+  const explicit = resolveIsolatedStreamParams({ streamParams: request.streamParams }, model);
+  const advisory =
+    request.answerTokenBudget !== undefined &&
+    explicit?.maxTokens === undefined &&
+    explicit?.temperature === undefined;
+  return { streamParams, ...(advisory ? { streamParamsMode: "preferred" } : {}) };
+}
+
 export function prepareIsolatedHostAuthorization<
   T extends Pick<AgentHarnessIsolatedCompletionParams, "model" | "auth">,
 >(harness: AgentHarness, authorization: T): T {

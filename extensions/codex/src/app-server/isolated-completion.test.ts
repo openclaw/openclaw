@@ -151,6 +151,21 @@ describe("runCodexIsolatedCompletion", () => {
     );
   });
 
+  it.each([
+    ["preferred", "preferred"],
+    [undefined, "required"],
+  ] as const)("lets %s subscription limits use a %s inference relay", async (mode, route) => {
+    const params = { ...createParams(), streamParams: { maxTokens: 300 }, streamParamsMode: mode };
+
+    await run(params);
+
+    expectCall(mocks.runBoundedTurn, {
+      authRequirement: "subscription",
+      inferenceRoute: route,
+      streamParams: { maxTokens: 300 },
+    });
+  });
+
   it("rejects incomplete host authorization before native dispatch", async () => {
     const params = createParams();
     params.authorization = {
@@ -179,6 +194,9 @@ describe("runCodexIsolatedCompletion", () => {
         profileId: "openai:selected",
       },
     } as IsolatedParams["authorization"];
+    // The API relay applies even an advisory budget.
+    params.streamParams = { maxTokens: 300 };
+    params.streamParamsMode = "preferred";
     await expect(run(params)).resolves.toMatchObject({
       assistant: { api: "openai-responses", provider: "openai" },
     });
@@ -188,7 +206,7 @@ describe("runCodexIsolatedCompletion", () => {
       modelProvider: "openai",
       preparedAuth: { kind: "api-key", apiKey: "synthetic-selected-key" },
       threadConfig: { openai_base_url: "https://api.openai.com/v1" },
-      requireInferenceRoute: true,
+      inferenceRoute: "required",
       requireNoExternalCapabilities: true,
       isolation: "private-stdio",
     });
@@ -218,7 +236,7 @@ describe("runCodexIsolatedCompletion", () => {
     await expect(run(params)).resolves.toMatchObject({ assistant: { api: "openai-responses" } });
     expectCall(mocks.runBoundedTurn, {
       preparedAuth,
-      requireInferenceRoute: true,
+      inferenceRoute: "required",
       threadConfig: { openai_base_url: "https://api.openai.com/v1" },
     });
   });

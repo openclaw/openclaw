@@ -135,6 +135,9 @@ agent capabilities.
 Host-authorized calls must use the supplied model and credential without substitution.
 Harnesses using the shared host-prepared completion helper
 preserve the exact route, deadline, sampling options, and empty tool surface.
+`streamParamsMode: "preferred"` marks sampling options that hold only the caller's
+internal answer budget; a harness may omit them when the selected route cannot apply
+them. Without it, honor the options or reject the call before inference.
 Harness-authorized calls may resolve only the supplied prepared
 route and scoped profiles, or the harness's native account when the plan leaves
 auth to the harness. The harness must not switch routes, reuse a native thread,

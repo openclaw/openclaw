@@ -40,6 +40,7 @@ import {
 import {
   createIsolatedCompletionModelAuthority,
   prepareIsolatedHostAuthorization,
+  resolveIsolatedHarnessSampling,
   resolveIsolatedStreamParams,
   type AgentHarnessIsolatedCompletionParams,
 } from "./isolated-completion-model-authority.js";
@@ -642,7 +643,7 @@ async function runIsolatedCompletionOwned(
                         ? prepareIsolatedHostAuthorization(harness, authorization)
                         : authorization,
                     ...(request.outputSchema ? { outputSchema: request.outputSchema } : {}),
-                    streamParams: resolveIsolatedStreamParams(request, completionModel),
+                    ...resolveIsolatedHarnessSampling(request, completionModel),
                   }),
                 (completion) => completion.assistant,
               );
@@ -673,7 +674,7 @@ async function runIsolatedCompletionOwned(
         const authorization = await prepareHostAuthorization(request.authProfileId);
         const harnessParams: Omit<AgentHarnessIsolatedCompletionParams, "timeoutMs"> = {
           ...commonParams,
-          streamParams: resolveIsolatedStreamParams(request, authorization.model),
+          ...resolveIsolatedHarnessSampling(request, authorization.model),
           model: authorization.model,
           auth: authorization.auth,
           sourceAuthFingerprint: authorization.sourceAuthFingerprint,

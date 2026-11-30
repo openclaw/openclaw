@@ -223,6 +223,11 @@ type AgentHarnessIsolatedCompletionParams = {
     maxTokens?: number;
     temperature?: number;
   };
+  /**
+   * `preferred`: `streamParams` holds only the caller's internal answer budget, which a harness may
+   * omit when its selected route cannot apply it. Otherwise honor the limits or reject the call.
+   */
+  streamParamsMode?: "preferred";
 };
 export type AgentHarnessIsolatedCompletionAuthorization =
   | {

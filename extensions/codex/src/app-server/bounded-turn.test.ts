@@ -215,6 +215,26 @@ it.each([
   },
 );
 
+it.each(["preferred", "required"] as const)(
+  "handles a %s inference route on a client without an owned relay",
+  async (inferenceRoute) => {
+    const fake = createClientFactory();
+    const turn = runRestricted(fake, {
+      authRequirement: "subscription",
+      inferenceRoute,
+      streamParams: { maxTokens: 300 },
+    });
+
+    if (inferenceRoute === "required") {
+      await expect(turn).rejects.toThrow("requires an owned inference relay");
+      expect(fake.methods).not.toContain("thread/start");
+    } else {
+      await expect(turn).resolves.toMatchObject({ model: "gpt-5.4" });
+      expect(fake.methods).toContain("turn/start");
+    }
+  },
+);
+
 it("keeps a terminal start response when the transport closes", async () => {
   const results: Record<string, unknown> = wireResults();
   const harness = createClientHarness({

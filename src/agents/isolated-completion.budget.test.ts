@@ -61,7 +61,11 @@ describe("isolated completion token budgets", () => {
       );
       expect(completion).toHaveBeenNthCalledWith(
         5,
-        expect.objectContaining({ thinkLevel: "off", streamParams: { maxTokens: 300 } }),
+        expect.objectContaining({
+          thinkLevel: "off",
+          streamParams: { maxTokens: 300 },
+          ...(route === "cli" ? {} : { streamParamsMode: "preferred" }),
+        }),
       );
     },
   );
@@ -69,7 +73,14 @@ describe("isolated completion token budgets", () => {
   it.each([
     { reasoning: true, modelMaxTokens: 1_024, expected: { maxTokens: 1_024, temperature: 0.2 } },
     { reasoning: false, modelMaxTokens: 16_384, expected: { maxTokens: 300, temperature: 0.2 } },
-    { reasoning: false, modelMaxTokens: 128, id: "gpt-6-luna", expected: { maxTokens: 128 } },
+    // Without its unsupported temperature, only the internal budget remains: advisory.
+    {
+      reasoning: false,
+      modelMaxTokens: 128,
+      id: "gpt-6-luna",
+      expected: { maxTokens: 128 },
+      mode: "preferred",
+    },
   ])("fits the answer budget to model capabilities: %j", async (row) => {
     mocks.prepareSimpleCompletionModel.mockResolvedValue({
       model: {
@@ -88,5 +99,9 @@ describe("isolated completion token budgets", () => {
     const streamParams = { temperature: 0.2 };
     await runIsolatedCompletion({ ...isolatedRequest(), answerTokenBudget: 300, streamParams });
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ streamParams: row.expected }));
+    const advisory = { streamParamsMode: "preferred" };
+    expect(dispatch).toHaveBeenCalledWith(
+      row.mode ? expect.objectContaining(advisory) : expect.not.objectContaining(advisory),
+    );
   });
 });
