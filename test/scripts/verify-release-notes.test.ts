@@ -408,10 +408,31 @@ syncBuiltinESMExports();
     writeFileSync(join(cwd, "off-branch.txt"), "wrong worktree\n");
     git(cwd, ["add", "off-branch.txt"]);
     git(cwd, ["commit", "-qm", "docs: prepare notes elsewhere"]);
+    const target = git(cwd, ["rev-parse", "HEAD"]);
+    // The synthetic commit has no GitHub PR or linked author. Serve only its discovery queries.
+    writeFileSync(
+      join(cwd, "gh"),
+      [
+        `#!${process.execPath}`,
+        'const assert = require("node:assert/strict");',
+        'const { appendFileSync } = require("node:fs");',
+        'appendFileSync("gh-calls", "called\\n");',
+        "const [api, endpoint, flag, query] = process.argv.slice(2);",
+        'assert.deepEqual([api, endpoint, flag], ["api", "graphql", "-f"]);',
+        `assert(query.includes(${JSON.stringify(`object(expression: "${target}")`)}));`,
+        'const association = query.includes("associatedPullRequests(");',
+        'assert(association || query.includes("author {"));',
+        "const object = association",
+        "  ? { associatedPullRequests: { nodes: [], pageInfo: { hasNextPage: false } } }",
+        "  : { author: { user: null } };",
+        "console.log(JSON.stringify({ data: { c0: { object } } }));",
+      ].join("\n") + "\n",
+      { mode: 0o755 },
+    );
+    const options = { base, env: { PATH: `${cwd}:${process.env.PATH}` } };
 
     const result = runVerifier(cwd, {
-      base,
-      target: "HEAD",
+      ...options,
       extraArgs: ["--release-branch", "release/2026.7.1"],
     });
 
@@ -420,21 +441,24 @@ syncBuiltinESMExports();
       "is not reachable from canonical release branch release/2026.7.1",
     );
     expect(readdirSync(join(cwd, ".git"))).not.toContain("openclaw-release-cache");
+    expect(readdirSync(cwd)).not.toContain("gh-calls");
 
     git(cwd, ["update-ref", "refs/remotes/origin/release/2026.7.1", "HEAD"]);
     const pushed = runVerifier(cwd, {
-      base,
-      target: "HEAD",
+      ...options,
       extraArgs: ["--release-branch", "release/2026.7.1"],
     });
     expect(pushed.status, pushed.stderr).toBe(0);
+    expect(JSON.parse(pushed.stdout)).toMatchObject({ target, errors: [] });
+    const calls = readFileSync(join(cwd, "gh-calls"), "utf8");
 
     const explicitLocal = runVerifier(cwd, {
-      base,
-      target: "HEAD",
+      ...options,
       extraArgs: ["--release-branch", "refs/heads/release/2026.7.1"],
     });
+    expect(explicitLocal.status).not.toBe(0);
     expect(explicitLocal.stderr).toContain("is not reachable from canonical release branch");
+    expect(readFileSync(join(cwd, "gh-calls"), "utf8")).toBe(calls);
   });
 
   it("initializes a missing target section before writing its contribution record", () => {
