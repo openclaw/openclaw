@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   createGatewaySchedulerClock,
@@ -58,64 +58,71 @@ function isAlive(pid: number): boolean {
   }
 }
 
-it("starts a session's stdio server only when that session uses it", async () => {
-  const dir = tempDirs.make("openclaw-mcp-lazy-stdio-");
-  const logPath = path.join(dir, "starts.log");
-  const serverPath = path.join(dir, "server.mjs");
-  const wrapperPath = path.join(dir, "runner.sh");
-  fs.writeFileSync(logPath, "");
-  fs.writeFileSync(serverPath, serverSource(logPath));
-  // Non-exec shell chain, like `npm exec` -> sh -> server.
-  fs.writeFileSync(wrapperPath, `#!/bin/sh\nsh -c '"${process.execPath}" "${serverPath}"'\n`, {
-    mode: 0o755,
-  });
-  const starts = () =>
-    fs
-      .readFileSync(logPath, "utf8")
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => line.split(" ").map(Number));
-  const liveServers = () =>
-    starts()
-      .map(([server]) => server)
-      .filter(isAlive);
+// The fixture launches through a non-exec POSIX shell chain.
+it.skipIf(process.platform === "win32")(
+  "starts a session's stdio server only when that session calls it",
+  async () => {
+    const dir = tempDirs.make("openclaw-mcp-lazy-stdio-");
+    const logPath = path.join(dir, "starts.log");
+    const serverPath = path.join(dir, "server.mjs");
+    const wrapperPath = path.join(dir, "runner.sh");
+    fs.writeFileSync(logPath, "");
+    fs.writeFileSync(serverPath, serverSource(logPath));
+    // Non-exec shell chain, like `npm exec` -> sh -> server.
+    fs.writeFileSync(wrapperPath, `#!/bin/sh\nsh -c '"${process.execPath}" "${serverPath}"'\n`, {
+      mode: 0o755,
+    });
+    const starts = () =>
+      fs
+        .readFileSync(logPath, "utf8")
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => line.split(" ").map(Number));
+    // Each start line is "<server pid> <helper pid>".
+    const liveServers = () =>
+      starts().flatMap(([server]) => (server !== undefined && isAlive(server) ? [server] : []));
 
-  const manager = createSessionMcpRuntimeManager({ scheduler });
-  const cfg = {
-    plugins: { enabled: false },
-    mcp: { servers: { probe: { command: wrapperPath } } },
-  };
-  try {
-    const runtimes = await Promise.all(
-      Array.from({ length: 10 }, (_, index) =>
-        manager.getOrCreate({ sessionId: `session-${index}`, workspaceDir: dir, cfg }),
-      ),
-    );
-    const catalogs = await Promise.all(runtimes.map((runtime) => runtime.getCatalog()));
-    for (const catalog of catalogs) {
-      expect(catalog.tools.map((tool) => tool.toolName)).toEqual(["whoami"]);
+    const manager = createSessionMcpRuntimeManager({ scheduler });
+    const cfg = {
+      plugins: { enabled: false },
+      mcp: { servers: { probe: { command: wrapperPath } } },
+    };
+    try {
+      const runtimes = await Promise.all(
+        Array.from({ length: 10 }, (_, index) =>
+          manager.getOrCreate({ sessionId: `session-${index}`, workspaceDir: dir, cfg }),
+        ),
+      );
+      const catalogs = await Promise.all(runtimes.map((runtime) => runtime.getCatalog()));
+      for (const catalog of catalogs) {
+        expect(catalog.tools.map((tool) => tool.toolName)).toEqual(["whoami"]);
+      }
+      // One cold listing serves every session, and its process does not stay running.
+      expect(starts()).toHaveLength(1);
+      await vi.waitFor(() => expect(starts().flat().filter(isAlive)).toEqual([]), {
+        timeout: 15_000,
+      });
+      // A session that only listed still reports the shared tools.
+      for (const runtime of runtimes) {
+        expect(runtime.peekCatalog()?.tools.map((tool) => tool.toolName)).toEqual(["whoami"]);
+      }
+
+      const results = await Promise.all(
+        runtimes.slice(0, 3).map((runtime) => runtime.callTool("probe", "whoami", {})),
+      );
+      const calledPids = results.map((result) =>
+        Number(JSON.stringify(result.content).match(/\d+/)?.[0]),
+      );
+      // Each caller starts its own process; the 7 sessions that never call start none.
+      expect(new Set(calledPids).size).toBe(3);
+      expect(starts()).toHaveLength(4);
+      expect(new Set(liveServers())).toEqual(new Set(calledPids));
+    } finally {
+      await manager.disposeAll();
     }
-    // One cold listing serves every session; only the listing session keeps a process.
-    expect(starts()).toHaveLength(1);
-    const [[listerPid, listerHelperPid]] = starts();
-    expect(liveServers()).toEqual([listerPid]);
-
-    const results = await Promise.all(
-      runtimes.slice(5).map((runtime) => runtime.callTool("probe", "whoami", {})),
-    );
-    const calledPids = results.map((result) =>
-      Number(JSON.stringify(result.content).match(/\d+/)?.[0]),
-    );
-    expect(new Set(calledPids).size).toBe(5);
-    // Callers start their own process; sessions that never call start none.
-    const expected = new Set([listerPid, ...calledPids]);
-    expect(starts()).toHaveLength(expected.size);
-    expect(new Set(liveServers())).toEqual(expected);
-    expect(isAlive(listerHelperPid)).toBe(true);
-  } finally {
-    await manager.disposeAll();
-  }
-  // Stop reaps every tree, including grandchildren under the non-exec shell chain.
-  expect(starts().flat().filter(isAlive)).toEqual([]);
-}, 60_000);
+    // Stop reaps every tree, including grandchildren under the non-exec shell chain.
+    expect(starts().flat().filter(isAlive)).toEqual([]);
+  },
+  60_000,
+);

@@ -22,6 +22,7 @@ import {
   type McpServerBackoffState,
   type ServerMcpRuntime,
 } from "./agent-bundle-mcp-runtime-shared.js";
+import { createMcpSessionDisposals } from "./agent-bundle-mcp-session-disposals.js";
 import type { McpRequestOptions, SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import {
   getCatalogListTimeoutMs,
@@ -127,6 +128,8 @@ function createServerMcpRuntime(
   let lastListedCatalog = listedCatalogs?.get(catalogIdentity);
   let awaitSessionRecovery = Boolean(lastListedCatalog);
   let catalogRetryAfterMs: number | undefined;
+  // Listing alone never keeps this session's stdio process; a call does.
+  let calledBySession = false;
   let catalogInFlight: Promise<McpToolCatalog> | undefined;
   const invalidateCatalog = () => {
     catalog = null;
@@ -144,30 +147,7 @@ function createServerMcpRuntime(
   let nativeViewCount = 0;
   const nativeChildren = new Set<ServerMcpRuntime>();
   let disposal: Promise<void> | undefined;
-  let cleanupFailed = false;
-  const pendingDisposals = new Set<Promise<void>>();
-  const disposeSession = (session: BundleMcpSession): Promise<void> => {
-    if (session.disposePromise) {
-      return session.disposePromise;
-    }
-    const closing = loadBundleMcpRuntimeModules()
-      .then(({ lifecycle }) => lifecycle.disposeMcpClient(session))
-      .then((outcome) => {
-        if (outcome === "uncertain") {
-          cleanupFailed = true;
-          recordAgentCleanupFailure();
-        }
-      })
-      .catch((error: unknown) => {
-        cleanupFailed = true;
-        recordAgentCleanupFailure();
-        throw error;
-      })
-      .finally(() => pendingDisposals.delete(closing));
-    session.disposePromise = closing;
-    pendingDisposals.add(closing);
-    return closing;
-  };
+  const disposals = createMcpSessionDisposals();
 
   let serverBackoff: McpServerBackoffState | undefined;
   const recordServerToolFailure = (session: BundleMcpSession, nowMs: number) => {
@@ -207,7 +187,7 @@ function createServerMcpRuntime(
     session.retiring = true;
     currentSession = undefined;
     session.nativeBridge?.emit({ kind: "closed" });
-    await disposeSession(session);
+    await disposals.dispose(session);
     return true;
   };
   const requests = createMcpRequestLifecycle(MCP_ELICITATION_TIMEOUT_MS);
@@ -520,7 +500,7 @@ function createServerMcpRuntime(
                 }
                 probe.detach();
                 await retireSessionIfCurrent(session!);
-                if (cleanupFailed) {
+                if (disposals.failed) {
                   throw new Error("MCP probe cleanup could not confirm closure", {
                     cause: error,
                   });
@@ -676,9 +656,20 @@ function createServerMcpRuntime(
       return catalog;
     }
     if (!catalog && !currentSession && listedCatalogs && startsOnFirstUse) {
-      // Another session's listing serves this one; it starts its own process on first
-      // use. A cold identity is listed by one session, which keeps that process.
-      return listedCatalogs.discover(catalogIdentity, () => loadCatalog(discoveryContext));
+      // Sessions share one identity catalog and start their own process on first use.
+      // A cold identity is listed once by a short-lived process that closes afterwards.
+      const shared = await listedCatalogs.discover(catalogIdentity, async () => {
+        const listed = await loadCatalog(discoveryContext);
+        if (!calledBySession && currentSession) {
+          // Disposal stays joined through disposals.pending; discovery does not wait for exit.
+          void retireSessionIfCurrent(currentSession).catch(() => undefined);
+        }
+        return listed;
+      });
+      failIfDisposed();
+      // Adopt the shared result: peeks see it, and a failed first start keeps its schemas.
+      lastListedCatalog = shared.diagnostics?.length ? lastListedCatalog : shared;
+      return (catalog ??= shared);
     }
     if (!catalog && !lastListedCatalog) {
       return loadCatalog(discoveryContext);
@@ -710,6 +701,7 @@ function createServerMcpRuntime(
     }
     const signal = getSessionMcpRequestSignal();
     signal?.throwIfAborted();
+    calledBySession = true;
     // A session that only advertised a shared catalog starts its process on first use.
     const starts = startsOnFirstUse && !currentSession;
     await racePromiseWithAbortSignal(starts ? loadCatalog() : getCatalog(), signal);
@@ -874,10 +866,7 @@ function createServerMcpRuntime(
           session.client.request(
             { method: "resources/templates/list", params: requestParams },
             mcpListResourceTemplatesResultSchema,
-            {
-              timeout: session.requestTimeoutMs,
-              signal,
-            },
+            { timeout: session.requestTimeoutMs, signal },
           ),
         ),
       );
@@ -900,8 +889,8 @@ function createServerMcpRuntime(
     },
     async joinCleanup() {
       await disposal;
-      await Promise.allSettled(pendingDisposals);
-      if (cleanupFailed) {
+      await Promise.allSettled(disposals.pending);
+      if (disposals.failed) {
         recordAgentCleanupFailure();
         const error = new Error("MCP runtime cleanup could not confirm closure");
         recordModelFallbackStop(error);
@@ -937,18 +926,18 @@ function createServerMcpRuntime(
             }),
           );
           if (session) {
-            await disposeSession(session).catch(() => undefined);
+            await disposals.dispose(session).catch(() => undefined);
           }
           await pendingCatalog?.catch(() => undefined);
-          await Promise.allSettled(pendingDisposals);
+          await Promise.allSettled(disposals.pending);
           if ((await childOutcomes).some((outcome) => outcome.status === "rejected")) {
-            cleanupFailed = true;
+            disposals.failed = true;
           }
         })();
       }
       // Physical cleanup is single-flight; uncertainty belongs to every caller.
       void disposal.then(() => {
-        if (cleanupFailed) {
+        if (disposals.failed) {
           recordAgentCleanupFailure();
         }
       });
@@ -997,7 +986,7 @@ function createServerMcpRuntime(
               await selected.joinCleanup?.();
               nativeChildren.delete(selected);
             } catch (error) {
-              cleanupFailed = true;
+              disposals.failed = true;
               recordAgentCleanupFailure();
               throw error;
             }
