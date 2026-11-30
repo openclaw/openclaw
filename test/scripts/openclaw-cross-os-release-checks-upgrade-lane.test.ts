@@ -134,13 +134,16 @@ function gatewayFixture(logPath = "/tmp/upgrade-gateway.log") {
   return { child: {}, closeLog: vi.fn(), launchLogOffset: 0, logPath, waitForClose: vi.fn() };
 }
 
+// Use the host's environment semantics even when a test mocks process.platform.
+const tempKeys = ["TEMP", "TMP", "TMPDIR", ...(process.platform === "win32" ? [] : ["Temp"])];
+
 function tempEnv(path: string) {
-  return { TEMP: path, TMP: path, TMPDIR: path, Temp: path };
+  return Object.fromEntries(tempKeys.map((key) => [key, path]));
 }
 
 function stubTemp(path: string) {
-  for (const [key, value] of Object.entries(tempEnv(path))) {
-    vi.stubEnv(key, value);
+  for (const key of tempKeys) {
+    vi.stubEnv(key, path);
   }
 }
 
@@ -256,16 +259,13 @@ describe("cross-OS manual gateway lane evidence", () => {
   });
 
   it("passes inherited Windows temp directories to the published updater", async () => {
-    const shortTemp = String.raw`C:\Users\RUNNER~1\AppData\Local\Temp`;
-    const longTemp = String.raw`C:\Users\runneradmin\AppData\Local\Temp`;
+    const shortTemp = join(logsDir, "TEMP~1");
+    const longTemp = join(realpathSync.native(logsDir), "long temp directory");
+    mkdirSync(longTemp);
+    symlinkSync(longTemp, shortTemp, "junction");
     vi.mocked(tmpdir).mockReturnValue(logsDir);
     windows();
-    const nativeRealpath = realpathSync.native;
-    const realpath = vi
-      .spyOn(realpathSync, "native")
-      .mockImplementation((path, options) =>
-        path === shortTemp ? longTemp : nativeRealpath(path, options),
-      );
+    const realpath = vi.spyOn(realpathSync, "native");
     stubTemp(shortTemp);
 
     const result = await runUpgradeLane(upgradeParams());
