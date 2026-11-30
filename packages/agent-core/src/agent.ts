@@ -634,7 +634,9 @@ export class Agent {
 
     const signal = this.activeRun?.abortController.signal;
     if (!signal) {
-      throw new Error("Agent listener invoked outside active run");
+      // A late event from a run that already ended has no listener to serve.
+      // Discard it; throwing here escapes the listener path and can take down the host.
+      return;
     }
     for (const listener of this.listeners) {
       try {
