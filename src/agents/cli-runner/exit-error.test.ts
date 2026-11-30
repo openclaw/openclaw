@@ -97,3 +97,15 @@ it("does not classify a UUID mention without the checkpoint diagnostic", () => {
     }).reason,
   ).toBe("unknown");
 });
+
+it("classifies a Claude Code login that reached its time limit as an auth failure", () => {
+  const error = createCliExitFailoverError({
+    context: { ...context, provider: "claude-cli" },
+    candidates: [
+      "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs",
+    ],
+    fallbackMessage: "CLI failed.",
+    retryEmptyFailure: false,
+  });
+  expect(error.reason).toBe("auth");
+});

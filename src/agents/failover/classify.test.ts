@@ -226,6 +226,13 @@ describe("Claude CLI logged-out failures", () => {
     expect(classifyFailoverReason(loggedOutMessage, { provider: "openai" })).toBeNull();
     expect(classifyFailoverReason(loggedOutMessage)).toBeNull();
   });
+
+  it("classifies a login that reached its time limit only for claude-cli", () => {
+    const message =
+      "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs";
+    expect(classifyFailoverReason(message, { provider: "claude-cli" })).toBe("auth");
+    expect(classifyFailoverReason(message, { provider: "openai" })).toBeNull();
+  });
 });
 
 describe("HTTP 5xx status classification", () => {
