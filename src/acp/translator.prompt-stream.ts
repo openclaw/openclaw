@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import os from "node:os";
 import type {
   AgentContext,
   CancelNotification,
@@ -17,11 +16,9 @@ import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { normalizeTerminalChatSendAckStatus } from "../shared/chat-send-ack-status.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
-import { shortenHomePath } from "../utils.js";
-import { extractAttachmentsFromPrompt, extractTextFromPrompt } from "./event-mapper.js";
-import { parseSessionMeta } from "./session-mapper.js";
 import { AcpTranslatorAgentEvents } from "./translator.agent-events.js";
 import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disconnects.js";
+import { prepareAcpPromptInput } from "./translator.prompt-input.js";
 import type {
   AcpAgentWaitResult,
   AcpPendingApprovalRelay,
@@ -31,8 +28,6 @@ import type { GatewayChatContentBlock } from "./translator.replay.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
-// Maximum allowed prompt size (2MB) to prevent DoS via memory exhaustion (CWE-400, GHSA-cxpw-2g23-2vgw)
-const MAX_PROMPT_BYTES = 2 * 1024 * 1024;
 // Shutdown owns only a brief best-effort abort window so EOF and signals cannot
 // inherit the Gateway client's normal request timeout before process teardown.
 const ACP_SHUTDOWN_ABORT_TIMEOUT_MS = 1_000;
@@ -277,41 +272,15 @@ export class AcpTranslatorPromptStream {
         // Closure traversal no longer needs a settled predecessor or its retained ancestors.
         admission.previous = undefined;
       }
-      const meta = parseSessionMeta(params["_meta"]);
-      const userText = extractTextFromPrompt(params.prompt, MAX_PROMPT_BYTES);
-      const attachments = extractAttachmentsFromPrompt(params.prompt);
-      const prefixCwd = meta.prefixCwd ?? this.opts.prefixCwd ?? true;
-      const displayCwd = shortenHomePath(session.cwd);
-      const message = prefixCwd ? `[Working directory: ${displayCwd}]\n\n${userText}` : userText;
-      const provenanceMode = this.opts.provenanceMode ?? "off";
-      const systemInputProvenance =
-        provenanceMode === "off"
-          ? undefined
-          : {
-              kind: "external_user" as const,
-              originSessionId: params.sessionId,
-              sourceChannel: "acp",
-              sourceTool: "openclaw_acp",
-            };
-      const systemProvenanceReceipt =
-        provenanceMode === "meta+receipt"
-          ? [
-              "[Source Receipt]",
-              "bridge=openclaw-acp",
-              `originHost=${os.hostname()}`,
-              `originCwd=${displayCwd}`,
-              `acpSessionId=${params.sessionId}`,
-              `originSessionId=${params.sessionId}`,
-              `targetSession=${session.sessionKey}`,
-              "[/Source Receipt]",
-            ].join("\n")
-          : undefined;
-
-      // The cwd prefix also counts against the prompt budget.
-      if (Buffer.byteLength(message, "utf-8") > MAX_PROMPT_BYTES) {
-        throw new Error(`Prompt exceeds maximum allowed size of ${MAX_PROMPT_BYTES} bytes`);
+      const prepared = prepareAcpPromptInput(params, session, this.opts, this.gateway);
+      const input =
+        prepared instanceof Promise
+          ? await Promise.race([prepared, admission.closure.promise])
+          : prepared;
+      if (!input || !this.ownsPromptAdmission(admission)) {
+        return { stopReason: "cancelled" };
       }
-
+      const { message, attachments, systemInputProvenance, systemProvenanceReceipt } = input;
       const deliver = readBool(params["_meta"], ["deliver"]);
       const restoreSubscription = () =>
         this.subscribeSessionMessages(session.sessionId, session.sessionKey);
