@@ -23,6 +23,7 @@ it("keeps interleaved catalog groups and keyboard selection in displayed order",
     mainKey: "main",
     scope: "per-sender",
     agents: [
+      { id: "other", name: "Nonmatching fixture" },
       { id: "alpha", name: "zzgroup Alpha" },
       { id: "shared-first", name: "zzgroup Shared" },
       { id: "shared-second", name: "zzgroup Shared" },
@@ -38,6 +39,8 @@ it("keeps interleaved catalog groups and keyboard selection in displayed order",
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const input = palette.querySelector<HTMLTextAreaElement>("textarea")!;
   input.focus();
+  const normalization = vi.spyOn(String.prototype, "normalize");
+  onTestFinished(() => normalization.mockRestore());
   await userEvent.keyboard("zzgroup");
   await vi.advanceTimersByTimeAsync(200);
   await expect.poll(() => palette.querySelectorAll('[role="option"]').length).toBe(4);
@@ -57,6 +60,10 @@ it("keeps interleaved catalog groups and keyboard selection in displayed order",
     "/settings/agents/shared-second",
     "/skills/installed/bravo?agent=main",
   ]);
+  // The changed query examines even nonmatching candidates. Moving or committing
+  // the highlight must not examine that hidden catalog again.
+  expect(normalization.mock.contexts).toContain("nonmatching fixture");
+  normalization.mockClear();
   for (const [key, index] of [
     ["{ArrowUp}", 3],
     ["{ArrowDown}", 0],
@@ -73,6 +80,7 @@ it("keeps interleaved catalog groups and keyboard selection in displayed order",
     pathname: "/settings/agents/shared-second",
   });
   expect(palette.isOpen).toBe(false);
+  expect(normalization.mock.contexts).not.toContain("nonmatching fixture");
 });
 
 it("keeps an idle search settled across usage updates and still accepts command changes", async () => {
