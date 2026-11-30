@@ -234,9 +234,18 @@ export async function persistCliCompactionCheckpoint(
       ) {
         return false;
       }
+      const summaryId = params.binding.resumeCheckpointId;
+      const receipt = current.reseedReceipt;
+      // Only a summary of the fresh seed reply is maintenance. Subsequent compactions
+      // keep this UUID even as the resume checkpoint advances to ordinary history.
+      const compactedSeed =
+        summaryId &&
+        receipt?.omittedAssistantId &&
+        receipt.omittedAssistantId === current.resumeCheckpointId;
       setCliSessionBinding(entry, params.provider, {
         ...current,
-        resumeCheckpointId: params.binding.resumeCheckpointId,
+        resumeCheckpointId: summaryId,
+        reseedReceipt: compactedSeed ? { ...receipt, omittedSummaryId: summaryId } : receipt,
       });
       return true;
     },

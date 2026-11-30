@@ -31,6 +31,7 @@ import type { PluginJsonValue as SessionPluginJsonValue } from "../../plugins/ho
 import type { SessionBoardFace } from "../../shared/session-types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { TtsAutoMode } from "../types.tts.js";
+import type { CliSessionReseedReceipt } from "./cli-session-binding.js";
 import type {
   PendingDeliveryNoticeState,
   PendingFinalDeliveryState,
@@ -49,6 +50,7 @@ import type { SessionSystemPromptReport } from "./session-system-prompt-report.j
 import type { SessionToolOverrides } from "./session-tool-overrides.js";
 import type { PendingSessionWorktree } from "./session-worktree-intent.js";
 
+export type { CliSessionReseedReceipt } from "./cli-session-binding.js";
 export type { SessionToolOverrides } from "./session-tool-overrides.js";
 export type { SessionSystemPromptReport } from "./session-system-prompt-report.js";
 
@@ -134,15 +136,6 @@ type MemoryFlushState =
 
 export type { AcpSessionRuntimeOptions, SessionAcpIdentity, SessionAcpMeta };
 
-export type CliSessionReseedReceipt = {
-  version: 1;
-  promptHash: string;
-  localSessionId: string;
-  userTurnDisposition: "persisted" | "omitted";
-  /** Native assistant row produced only to initialize a fork for manual compaction. */
-  omittedAssistantId?: string;
-};
-
 export type SessionDiffBaseline = {
   version: 1;
   sessionId: string;
@@ -172,7 +165,11 @@ export type CliSessionBinding = {
   /** Identifies one synthetic history prompt and the trusted local handling of its user turn. */
   reseedReceipt?: CliSessionReseedReceipt;
   /** Exact maintenance rows in a forked native transcript, not the parent's local reseed receipt. */
-  forkedCompactionSeed?: { promptHash: string; omittedAssistantId: string };
+  forkedCompactionSeed?: {
+    promptHash: string;
+    omittedAssistantId: string;
+    omittedSummaryId?: string;
+  };
   /** Last input snapshot supplied to this native session, independent of recovery authority. */
   transcriptCursor?: {
     localSessionId: string;

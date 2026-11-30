@@ -89,13 +89,19 @@ export function claudeUser(content: unknown, fields: Record<string, unknown> = {
 }
 
 export function createClaudeTextHistoryLines(
-  entries: Array<{ content: string; role: "assistant" | "user"; uuid: string }>,
+  entries: Array<{
+    content: string;
+    role: "assistant" | "user";
+    uuid: string;
+    isCompactSummary?: true;
+  }>,
 ): string {
   return entries
     .map((entry, index) =>
       JSON.stringify({
         type: entry.role,
         uuid: entry.uuid,
+        isCompactSummary: entry.isCompactSummary,
         timestamp: new Date(Date.parse("2026-03-26T16:29:54.800Z") + index).toISOString(),
         message: { role: entry.role, content: entry.content },
       }),

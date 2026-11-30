@@ -217,7 +217,7 @@ it("recovers manual compaction from a fork checkpoint lost to parent compaction"
   expect(saved).toMatchObject({
     sessionId: child,
     resumeCheckpointId: "child-summary",
-    reseedReceipt: { omittedAssistantId: "seed-row" },
+    reseedReceipt: { omittedAssistantId: "seed-row", omittedSummaryId: "child-summary" },
   });
   expect(saved?.forkNextResume).toBeUndefined();
   await compact();

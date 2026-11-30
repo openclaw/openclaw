@@ -101,9 +101,9 @@ export function setCliSessionBinding(
       ? { authEpochVersion: binding.authEpochVersion }
       : {}),
   };
+  const sameSessionBinding = previousBinding?.sessionId === trimmed ? previousBinding : undefined;
   const transcriptCursor = normalizeCliTranscriptCursor(
-    binding.transcriptCursor ??
-      (previousBinding?.sessionId === trimmed ? previousBinding.transcriptCursor : undefined),
+    binding.transcriptCursor ?? sameSessionBinding?.transcriptCursor,
   );
   if (transcriptCursor) {
     nextBinding.transcriptCursor = transcriptCursor;
@@ -125,8 +125,7 @@ export function setCliSessionBinding(
     nextBinding.reseedReceipt = reseedReceipt;
   }
   const forkedCompactionSeed =
-    binding.forkedCompactionSeed ??
-    (previousBinding?.sessionId === trimmed ? previousBinding.forkedCompactionSeed : undefined);
+    binding.forkedCompactionSeed ?? sameSessionBinding?.forkedCompactionSeed;
   if (forkedCompactionSeed && !reseedReceipt) {
     nextBinding.forkedCompactionSeed = forkedCompactionSeed;
   }

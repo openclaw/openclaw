@@ -1,7 +1,18 @@
 // CLI session binding lookup shared by session lifecycle and agent runtime code.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { CliSessionBinding, CliSessionReseedReceipt, SessionEntry } from "./types.js";
+import type { CliSessionBinding, SessionEntry } from "./types.js";
+
+export type CliSessionReseedReceipt = {
+  version: 1;
+  promptHash: string;
+  localSessionId: string;
+  userTurnDisposition: "persisted" | "omitted";
+  /** Native assistant row produced only to initialize a fork for manual compaction. */
+  omittedAssistantId?: string;
+  /** Native compact summary of the recovery turn; later summaries are ordinary history. */
+  omittedSummaryId?: string;
+};
 
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
 type CliSessionBindingEntry = Pick<SessionEntry, "cliSessionBindings" | "cliSessionIds">;
@@ -22,6 +33,7 @@ export function normalizeCliSessionReseedReceipt(
   const localSessionId = normalizeOptionalString(value?.localSessionId);
   const userTurnDisposition = value?.userTurnDisposition;
   const omittedAssistantId = normalizeOptionalString(value?.omittedAssistantId);
+  const omittedSummaryId = normalizeOptionalString(value?.omittedSummaryId);
   if (
     value?.version !== 1 ||
     !promptHash ||
@@ -37,6 +49,7 @@ export function normalizeCliSessionReseedReceipt(
     localSessionId,
     userTurnDisposition,
     ...(omittedAssistantId ? { omittedAssistantId } : {}),
+    ...(omittedSummaryId ? { omittedSummaryId } : {}),
   };
 }
 
@@ -133,7 +146,7 @@ export function forkCliSessionBindings(
         forceReuse: _forceReuse,
         ...inherited
       } = binding;
-      // Only the two maintenance rows are intrinsic to the native history. An ordinary
+      // Only the maintenance rows are intrinsic to the native history. An ordinary
       // reseed receipt describes a user turn in the parent's local transcript (#155591).
       if (
         reseedReceipt?.omittedAssistantId &&
@@ -143,6 +156,9 @@ export function forkCliSessionBindings(
         inherited.forkedCompactionSeed = {
           promptHash: reseedReceipt.promptHash,
           omittedAssistantId: reseedReceipt.omittedAssistantId,
+          ...(reseedReceipt.omittedSummaryId
+            ? { omittedSummaryId: reseedReceipt.omittedSummaryId }
+            : {}),
         };
       }
       forked[normalizeProviderId(provider)] = { ...inherited, forkNextResume: true };

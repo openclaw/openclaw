@@ -62,7 +62,7 @@ type ClaudeCliUsage = ClaudeCliMessage["usage"];
 type TranscriptLikeMessage = Record<string, unknown>;
 type ToolNameRegistry = Map<string, string>;
 type ReseedImportState = {
-  receipt?: Pick<CliSessionReseedReceipt, "promptHash" | "omittedAssistantId">;
+  receipt?: Pick<CliSessionReseedReceipt, "promptHash" | "omittedAssistantId" | "omittedSummaryId">;
   inspectedFirstUser: boolean;
 };
 
@@ -348,9 +348,11 @@ export function parseClaudeCliHistoryEntry(
   const timestamp = parseDateStringTimestampMs(entry.timestamp);
   const externalId = normalizeOptionalString(entry.uuid);
   if (
-    type === "assistant" &&
     externalId &&
-    externalId === options.reseedState?.receipt?.omittedAssistantId
+    externalId ===
+      (type === "assistant"
+        ? options.reseedState?.receipt?.omittedAssistantId
+        : options.reseedState?.receipt?.omittedSummaryId)
   ) {
     return null;
   }

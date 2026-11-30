@@ -128,6 +128,7 @@ test("chat.history hides native maintenance in a nested fork before its first tu
                 ...receipt(prompt, sessionId),
                 userTurnDisposition: "omitted",
                 omittedAssistantId: "seed-ack",
+                omittedSummaryId: "recovery-summary",
               },
             },
           },
@@ -147,16 +148,18 @@ test("chat.history hides native maintenance in a nested fork before its first tu
         },
       ],
     });
-    await fs.writeFile(
-      filePath,
-      createClaudeTextHistoryLines([
-        { role: "user", uuid: "seed", content: prompt },
-        { role: "assistant", uuid: "seed-ack", content: "OK" },
-        { role: "user", uuid: "ordinary", content: "Ready?" },
-        { role: "assistant", uuid: "ordinary-ack", content: "OK" },
-      ]),
-    );
-    const checkHistory = async (key: string) => {
+    const recoveryRows = createClaudeTextHistoryLines([
+      { role: "user", uuid: "seed", content: prompt },
+      { role: "assistant", uuid: "seed-ack", content: "OK" },
+      {
+        role: "user",
+        uuid: "recovery-summary",
+        isCompactSummary: true,
+        content: "Summary: " + directive,
+      },
+    ]);
+    await fs.writeFile(filePath, recoveryRows);
+    const checkHistory = async (key: string, hasOrdinaryTurn: boolean) => {
       const result = await readHistory(ws, { sessionKey: key });
       expect(result.ok, JSON.stringify(result.error)).toBe(true);
       const rows = result.payload?.messages ?? [];
@@ -165,10 +168,27 @@ test("chat.history hides native maintenance in a nested fork before its first tu
         rows
           .filter((row) => row.role === "assistant" && row.content === "OK")
           .map((row) => requireGatewayRecord(row["__openclaw"], "native row").externalId),
-      ).toEqual(["ordinary-ack"]);
+      ).toEqual(hasOrdinaryTurn ? ["ordinary-ack"] : []);
       expect(JSON.stringify(rows)).not.toContain(directive);
+      expect(rows.some((row) => row.content === "Ready?")).toBe(hasOrdinaryTurn);
+      expect(rows.some((row) => row.content === "An ordinary summary")).toBe(hasOrdinaryTurn);
     };
-    await checkHistory("main");
+    await checkHistory("main", false);
+    await fs.appendFile(
+      filePath,
+      "\n" +
+        createClaudeTextHistoryLines([
+          {
+            role: "user",
+            uuid: "ordinary-summary",
+            isCompactSummary: true,
+            content: "An ordinary summary",
+          },
+          { role: "user", uuid: "ordinary", content: "Ready?" },
+          { role: "assistant", uuid: "ordinary-ack", content: "OK" },
+        ]),
+    );
+    await checkHistory("main", true);
     const child = await rpcReq<{ key: string }>(ws, "sessions.create", {
       parentSessionKey: "main",
       fork: true,
@@ -181,7 +201,7 @@ test("chat.history hides native maintenance in a nested fork before its first tu
     })?.cliSessionBindings?.["claude-cli"];
     expect(binding).toMatchObject({ sessionId: cliSessionId, forkNextResume: true });
     expect(binding?.reseedReceipt).toBeUndefined();
-    await checkHistory(key);
+    await checkHistory(key, true);
   });
 });
 
