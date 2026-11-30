@@ -1,4 +1,6 @@
+import type { Compilable } from "kysely";
 import type { SessionMessageEntry } from "../../agents/sessions/session-manager-types.js";
+import { jsonObjectTextEntries } from "../../infra/database-engine/json-values.js";
 import {
   getPostgresPhysicalFacts,
   type PostgresPhysicalFacts,
@@ -32,38 +34,39 @@ type PendingInputScope = SessionAccessScope & { agentId: string; sessionId: stri
 const receiptSchemas = new WeakMap<SqliteSchemaFacts | PostgresPhysicalFacts, boolean>();
 
 /** The transcript transaction promotes or moves every source; a partial update rolls back. */
+function updateCollectedInputReceipts(
+  db: EngineConnection,
+  update: Compilable,
+  expectedCount: number | undefined,
+  operation: "promotion" | "relocation",
+): void {
+  const result = executeSqliteQuerySync(db, update);
+  if (expectedCount !== undefined && result.numAffectedRows !== BigInt(expectedCount)) {
+    throw new SessionPendingInputCustodyError(
+      `Collected input custody changed during transcript ${operation}`,
+    );
+  }
+}
+
 export function pointCollectedInputReceiptsAtEntry(
   db: EngineConnection,
-  source:
-    | { inputIds: readonly string[]; from: string | null }
-    | { scope: ResolvedTranscriptScope; from: string; count?: number },
+  source: { inputIds: readonly string[]; from: string | null },
   to: string,
 ): void {
-  const table = getSessionKysely(db).updateTable("session_pending_inputs");
-  const update =
-    "inputIds" in source
-      ? table.where("input_id", "in", source.inputIds)
-      : table
-          .where("session_key", "=", source.scope.sessionKey)
-          .where("session_id", "=", source.scope.sessionId);
-  const { from } = source;
-  const result = executeSqliteQuerySync(
+  const update = getSessionKysely(db)
+    .updateTable("session_pending_inputs")
+    .where("input_id", "in", source.inputIds);
+  updateCollectedInputReceipts(
     db,
-    from === null
+    source.from === null
       ? update
           .set({ consumed_event_id: to, origin_source_json: null })
           .where("state", "=", "queued")
           .where("consumed_event_id", "is", null)
-      : update.set({ consumed_event_id: to }).where("consumed_event_id", "=", from),
+      : update.set({ consumed_event_id: to }).where("consumed_event_id", "=", source.from),
+    source.inputIds.length,
+    source.from === null ? "promotion" : "relocation",
   );
-  const count = "inputIds" in source ? source.inputIds.length : source.count;
-  if (count !== undefined && result.numAffectedRows !== BigInt(count)) {
-    throw new SessionPendingInputCustodyError(
-      from === null
-        ? "Collected input custody changed during transcript promotion"
-        : "Collected input custody changed during transcript relocation",
-    );
-  }
 }
 
 export type ReadCopiedReceiptCounts = (
@@ -91,19 +94,44 @@ export function moveCopiedCollectionReceipts(
   const active = new Set(
     readActiveTranscriptPathInTransaction(database, scope.sessionId).map(({ id }) => id),
   );
+  const moves = new Map<string, string>();
+  let count = 0;
   for (const [from, copy] of copies) {
     if ((counts && !counts.has(from)) || active.has(from) || !active.has(copy.id)) {
       continue;
     }
     const stored = readTranscriptMessageByEventId(database, scope, from);
     if (JSON.stringify(stored?.message) === JSON.stringify(copy.message)) {
-      pointCollectedInputReceiptsAtEntry(
-        database.db,
-        { scope, from, count: counts?.get(from) },
-        copy.id,
-      );
+      moves.set(from, copy.id);
+      count += counts?.get(from) ?? 0;
     }
   }
+  if (!moves.size) {
+    return;
+  }
+  // Materialize the old-to-new map once. The IN predicate scans the session's
+  // receipts once, and only matching rows need a destination lookup.
+  const update = getSessionKysely(database.db)
+    .with(
+      (cte) => cte("moves").materialized(),
+      (qb) =>
+        qb
+          .selectFrom(
+            jsonObjectTextEntries(database.db, JSON.stringify(Object.fromEntries(moves))).as("m"),
+          )
+          .select(["m.key", "m.value"]),
+    )
+    .updateTable("session_pending_inputs")
+    .where("session_key", "=", scope.sessionKey)
+    .where("session_id", "=", scope.sessionId)
+    .where("consumed_event_id", "in", (eb) => eb.selectFrom("moves").select("key"))
+    .set((eb) => ({
+      consumed_event_id: eb
+        .selectFrom("moves")
+        .select("value")
+        .whereRef("moves.key", "=", "session_pending_inputs.consumed_event_id"),
+    }));
+  updateCollectedInputReceipts(database.db, update, counts ? count : undefined, "relocation");
 }
 
 /** History-worker display reconciliation; these durable correlations never authorize replay. */

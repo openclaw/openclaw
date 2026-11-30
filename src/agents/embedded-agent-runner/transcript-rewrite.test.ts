@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   appendTranscriptMessage,
@@ -26,6 +26,7 @@ import { waitForSessionTranscriptProjection } from "../../config/sessions/sessio
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
+import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { sessionManagerReadInitialContext } from "../sessions/session-manager-current-turn.js";
 import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
@@ -171,19 +172,27 @@ it("moves released receipts atomically without a reverse lookup in the synchrono
   group.release();
   await group.settled?.();
   const manager = SessionManager.open(target, directory);
+  const ordinary = { ...makeUserMessage("ordinary", 3), idempotencyKey: "ordinary" };
+  const ordinaryId = expectDefined(await manager.appendMessageAsync(ordinary), "ordinary entry");
   function copy() {
     const prepared = manager.prepareTranscriptRewrite();
     prepared.sessionManager.resetLeaf();
     const copied = prepared.sessionManager.appendMessage(group.message);
-    prepared.commit(new Map([[original.messageId, copied]]));
-    return copied;
+    const tail = prepared.sessionManager.appendMessage(ordinary);
+    prepared.commit(
+      new Map([
+        [original.messageId, copied],
+        [ordinaryId, tail],
+      ]),
+    );
+    return [copied, tail] as const;
   }
-  const expectReceipts = async (id: string) => {
+  const expectReceipts = async ([id, tail]: readonly [string, string]) => {
     expect(
       SessionManager.open(target, directory)
         .getBranch()
         .map((entry) => entry.id),
-    ).toEqual([id]);
+    ).toEqual([id, tail]);
     await expect(readSessionPendingInputReceiptsInWorker(target, { runIds })).resolves.toEqual(
       runIds.map((runId) => ({ runId, state: "consumed", consumedByEventId: id })),
     );
@@ -192,17 +201,29 @@ it("moves released receipts atomically without a reverse lookup in the synchrono
   connection.exec(
     "CREATE TRIGGER refuse_receipt BEFORE UPDATE OF consumed_event_id ON session_pending_inputs WHEN OLD.run_id = 'sync-b' BEGIN SELECT RAISE(ABORT, 'refused receipt'); END",
   );
-  using prepares = vi.spyOn(DatabaseSync.prototype, "prepare");
   expect(copy).toThrow(/refused receipt/);
-  await expectReceipts(original.messageId);
+  await expectReceipts([original.messageId, ordinaryId]);
   connection.exec("DROP TRIGGER refuse_receipt");
-  await expectReceipts(copy());
+  const receiptSql: string[] = [];
+  const observation = observeMainThreadSql({
+    onStatement(sql) {
+      if (sql.includes('"session_pending_inputs"')) {
+        receiptSql.push(sql);
+      }
+    },
+  });
+  try {
+    await expectReceipts(copy());
+  } finally {
+    observation.restore();
+  }
+  expect(receiptSql.filter((sql) => sql.includes('update "session_pending_inputs"'))).toHaveLength(
+    1,
+  );
   expect(
-    prepares.mock.calls
-      .map(([sql]) => sql)
-      .filter((sql) =>
-        /^select .*from "session_pending_inputs" where .*"consumed_event_id" (in|=)/i.test(sql),
-      ),
+    receiptSql.filter((sql) =>
+      /^select .*from "session_pending_inputs" where .*"consumed_event_id" (in|=)/i.test(sql),
+    ),
   ).toEqual([]);
 });
 

@@ -102,9 +102,7 @@ export function executeSessionMaintenance(
         ).rows;
         return new Map(
           rows.flatMap((row) =>
-            row.consumed_event_id === null
-              ? []
-              : [[row.consumed_event_id, Number(row.count)] as const],
+            row.consumed_event_id === null ? [] : [[row.consumed_event_id, row.count] as const],
           ),
         );
       },
