@@ -178,7 +178,11 @@ with its existing selectors (see [Before updating](#before-updating-create-a-ver
 ### Older installed updaters
 
 If an older updater refuses this layout before installing the new package, do
-not repeat the same update command. Replace the package manually:
+not repeat the same update command.
+Older installed updaters (2026.11.11 and earlier) can leave an empty `/root/.openclaw`
+folder that is safe to delete.
+
+Replace the package manually:
 
 1. If that run explicitly selected the service's state, its log or report may
    now belong to root. Give those files back to the service account before
@@ -196,18 +200,35 @@ not repeat the same update command. Replace the package manually:
      openclaw backup create --verify --output /var/lib/openclaw
    ```
 
-3. Replace the package with its owning package manager, then restart and inspect
-   the existing unit. For npm (omit `--allow-scripts=openclaw` on npm 11.15 and earlier):
+3. Stop the service, replace the package with its owning package manager, then
+   start and inspect the existing unit. For npm (omit `--allow-scripts=openclaw`
+   on npm 11.15 and earlier):
 
    ```bash
-   sudo npm install -g openclaw@latest --allow-scripts=openclaw
-   sudo systemctl restart openclaw-gateway.service
+   sudo systemctl stop openclaw-gateway.service &&
+     sudo npm install -g --prefix /usr/local openclaw@latest --allow-scripts=openclaw &&
+     (sudo systemctl reset-failed openclaw-gateway.service || true) &&
+     sudo systemctl start openclaw-gateway.service
    sudo systemctl status openclaw-gateway.service
    sudo journalctl -u openclaw-gateway.service
    ```
 
-Substitute the actual account, paths, package manager, and unit name. Retain the
-verified backup until the updated service is healthy.
+   Under npm 12's default script policy, `--allow-scripts=openclaw` is required:
+   without it, npm exits 0 but leaves the install incomplete. Stop the service
+   before replacing its package so the running Gateway cannot lose its shutdown
+   code or restart into a partly written package. An earlier failed update can
+   leave the unit in systemd's `start-limit-hit` state, which refuses `start`;
+   `reset-failed` clears that state before starting the service. The service
+   starts only after the install succeeds, and start runs even if `reset-failed`
+   reports an error. Expect downtime for the install and startup migration;
+   the duration depends on the package installation and the service's state.
+   If the install is interrupted, run the same commands again.
+
+Substitute the actual account, paths, package manager, global prefix or project,
+requested target, and unit name. Retain the verified backup until the updated
+service is healthy.
+For pnpm and Bun, preserve both the global project and the configured launcher/bin
+directory; do not rely on `sudo`'s defaults.
 
 Gateway startup migrates configuration and database schemas in the selected state
 directory, so no separate state copy, Doctor run, or account adoption is needed.
