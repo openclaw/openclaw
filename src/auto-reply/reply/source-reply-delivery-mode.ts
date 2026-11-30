@@ -174,18 +174,18 @@ export function resolveFollowupReplyPolicy(
   recordedExpectation: ReplyExpectation | undefined,
 ) {
   const recorded = isAutomaticTranscriptFollowup(queued) ? recordedExpectation : undefined;
-  const terminalReplyExpectation = recorded ?? resolveFollowupReplyExpectation(queued, cfg);
+  const queuedExpectation = resolveFollowupReplyExpectation(queued, cfg);
   const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice(
     {
       ...queued.run,
       scheduledAutomation: queued.run.scheduledAutomation !== undefined,
-      terminalReplyExpectation,
+      terminalReplyExpectation: queuedExpectation,
       trigger: queued.run.internalEventExecution ? "event" : "user",
       currentInboundEventKind: queued.currentInboundEventKind,
     },
     recorded,
   );
-  return { terminalReplyExpectation, missingReplyNoticeAllowed };
+  return { terminalReplyExpectation: recorded ?? queuedExpectation, missingReplyNoticeAllowed };
 }
 
 export function resolveSourceReplyVisibilityPolicy(params: {

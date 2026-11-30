@@ -230,11 +230,13 @@ export function shouldDeliverMissingReplyNotice(
   },
   recordedExpectation?: ReplyExpectation,
 ): boolean {
-  // Internal runs can accept a person's reply obligation after admission. The
-  // recorded terminal fact survives the live reply owner's cleanup.
+  // A person can join an internal run after admission (steering). The run's recorded
+  // result-required expectation then outlives the live reply owner's cleanup. A run admitted
+  // result-required on its own is not such a join and keeps the background policy below.
   if (
     (params.inputProvenance?.kind === "internal_system" &&
-      recordedExpectation === "result-required") ||
+      recordedExpectation === "result-required" &&
+      resolveReplyExpectation(params) !== "result-required") ||
     readAcceptedUserReplyExpectation(params)
   ) {
     return true;

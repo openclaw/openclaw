@@ -161,27 +161,39 @@ it.each(["missing-answer", "provider-refusal", "blocked-tool"])(
   },
 );
 
-it("retains the missing-answer card after a person steers an automatic run", async () => {
-  const followupRun = createFollowupRun({
-    inputProvenance: { kind: "internal_system", sourceTool: "session_goal_continue" },
-    terminalReplyExpectation: "optional",
-  });
-  state.runEmbeddedAgentMock.mockResolvedValueOnce({
-    payloads: [],
-    meta: {
-      terminalReplyExpectation: "result-required",
-      error: { kind: "incomplete_turn", message: MISSING_REPLY_NOTICE_TEXT },
-    },
-  });
-  const execute = await getRawExecuteAgentTurnForTest();
-  const execution = await execute(createMinimalRunAgentTurnParams({ followupRun }));
-  assert(execution.outcome.kind === "settled");
-  expect(execution.outcome.terminalFailurePayload).toMatchObject({
-    text: MISSING_REPLY_NOTICE_TEXT,
-    isError: true,
-    isStatusNotice: true,
-  });
-});
+// A person who steered into an automatic run gets the card; an internal run admitted
+// result-required on its own keeps the background policy (no card).
+it.each([
+  { queued: "optional", card: true },
+  { queued: "result-required", card: false },
+] as const)(
+  "shows the missing-answer card only after a person joins an automatic run (queued=$queued)",
+  async ({ queued, card }) => {
+    const followupRun = createFollowupRun({
+      inputProvenance: { kind: "internal_system", sourceTool: "session_goal_continue" },
+      terminalReplyExpectation: queued,
+    });
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [],
+      meta: {
+        terminalReplyExpectation: "result-required",
+        error: { kind: "incomplete_turn", message: MISSING_REPLY_NOTICE_TEXT },
+      },
+    });
+    const execute = await getRawExecuteAgentTurnForTest();
+    const execution = await execute(createMinimalRunAgentTurnParams({ followupRun }));
+    assert(execution.outcome.kind === "settled");
+    if (card) {
+      expect(execution.outcome.terminalFailurePayload).toMatchObject({
+        text: MISSING_REPLY_NOTICE_TEXT,
+        isError: true,
+        isStatusNotice: true,
+      });
+    } else {
+      expect(execution.outcome.terminalFailurePayload?.text).not.toBe(MISSING_REPLY_NOTICE_TEXT);
+    }
+  },
+);
 
 it.each([{ mediaUrls: ["/tmp/generated.png"] }, { text: "NO_REPLYThe user is saying hello" }])(
   "forwards tool results without losing literal text or media: %j",
