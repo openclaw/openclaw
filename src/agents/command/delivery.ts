@@ -18,6 +18,7 @@ import { createReplyMediaPathNormalizer } from "../../auto-reply/reply/reply-med
 import {
   filterMessagingToolMediaDuplicates,
   hasEnabledDeliveryOperation,
+  matchesSentTextDigest,
   resolveMessagingToolPayloadDedupe,
 } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import { resolveResponsePrefixTemplate } from "../../auto-reply/reply/response-prefix-template.js";
@@ -467,7 +468,11 @@ export async function deliverAgentCommandResult(
       }
       const effectiveCandidateText =
         formatBtwTextForExternalDelivery(candidate) ?? candidate.text ?? "";
-      if (!effectiveCandidateText.trim() || !exactRouteSentTexts.has(effectiveCandidateText)) {
+      if (
+        !effectiveCandidateText.trim() ||
+        (!exactRouteSentTexts.has(effectiveCandidateText) &&
+          !matchesSentTextDigest(effectiveCandidateText, decision.routeSentTextDigests))
+      ) {
         return [candidate];
       }
       const withoutDuplicateText = copyReplyPayloadMetadata(candidate, {

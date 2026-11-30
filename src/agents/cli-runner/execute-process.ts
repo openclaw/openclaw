@@ -5,6 +5,7 @@ import {
   enqueueSessionEventForHost,
 } from "../../auto-reply/reply/session-event-handoff.js";
 import { shouldLogVerbose } from "../../globals.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
@@ -282,7 +283,9 @@ export async function executeCliProcess(params: {
       appendCapturedOutput(stdoutCapture, chunk, CLI_RUNNER_OUTPUT_PARSE_BYTES, "head");
     }
     streamingParser?.push(chunk);
-    if (streamingParser?.getErrorText()) {
+    // A spent turn budget keeps the CLI running: the parser still watches for
+    // the terminal result, so only a refusal it cannot recover from stops it.
+    if (streamingParser?.getUnrecoverableErrorText()) {
       stopForParserRefusal?.();
     }
   };
@@ -356,7 +359,7 @@ export async function executeCliProcess(params: {
         noOutputTimeoutMs: params.noOutputTimeoutMs,
         consumeStdout: (chunk) => {
           consumeStdout(chunk);
-          const errorText = streamingParser?.getErrorText();
+          const errorText = streamingParser?.getUnrecoverableErrorText();
           if (errorText) {
             throw refuseStream(errorText, streamingParser?.getOutput());
           }
@@ -406,6 +409,21 @@ export async function executeCliProcess(params: {
             }
           : {}),
       }).catch((error: unknown) => {
+        // A spent cumulative budget stays recoverable until the transport ends.
+        // If it ends without a result, retain the refusal's session/tool facts:
+        // the caller needs them to prevent replay and preserve first-turn custody.
+        const budgetError = streamingParser?.getErrorText();
+        if (
+          budgetError &&
+          !streamingParser?.getUnrecoverableErrorText() &&
+          !runParams.abortSignal?.aborted &&
+          !isAbortError(error) &&
+          !terminalInterruption
+        ) {
+          const refusal = refuseStream(budgetError, streamingParser?.getOutput());
+          refusal.cause = error;
+          throw refusal;
+        }
         if (runParams.abortSignal?.aborted || params.events.hasObservedCliActivity()) {
           throw error;
         }
@@ -470,7 +488,7 @@ export async function executeCliProcess(params: {
           managedRun.cancel("manual-cancel");
         };
         // Output can arrive before the managed run handle is available.
-        if (streamingParser?.getErrorText()) {
+        if (streamingParser?.getUnrecoverableErrorText()) {
           stopForParserRefusal();
         }
         const detachReplyBackend = attachCliReplyBackend(runParams, stopForParserRefusal);
@@ -499,6 +517,13 @@ export async function executeCliProcess(params: {
   const streamingParserErrorText = streamingParser?.getErrorText();
   if (streamingParserErrorText) {
     throw refuseStream(streamingParserErrorText, streamingParser?.getOutput());
+  }
+  const streamingParserTruncationText =
+    params.outputMode === "jsonl" ? (streamingParser?.getOutputTruncationText() ?? null) : null;
+  if (streamingParserTruncationText) {
+    cliBackendLog.warn(
+      `cli stream truncated: provider=${context.backendResolved.id} ${streamingParserTruncationText}`,
+    );
   }
   // The node re-injects the terminal result after truncation. If even that is
   // missing, the turn outcome is unknowable and cannot pass as a clean exit.
