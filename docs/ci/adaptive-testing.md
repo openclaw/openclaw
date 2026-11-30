@@ -223,10 +223,12 @@ The first readout compares usable-data coverage, native-Bun gaps, observed
 failures, fallback causes, and paired total job costs. Learned selection and
 automatic omission require a separate evaluation and rollout decision.
 
-A passed or failed file is complete only after a terminal run receipt and all
-its cases complete without skips or pending cases. Interrupted, filtered,
-unhandled-error, and missing-result runs remain unknown. Failure-tail replays
-are ignored; conflicting receipts are rejected.
+A passed or failed file is complete only after a valid terminal run receipt and
+all its cases complete without skips or pending cases. Skipped, filtered, or
+missing file results remain unknown without discarding complete sibling files
+from graph proposals or model inputs. Interrupted runs, missing terminal receipts,
+unhandled errors, or terminal inventory-count mismatches make every file unknown.
+Failure-tail replays are ignored; conflicting receipts are rejected.
 
 ## Current coverage
 
