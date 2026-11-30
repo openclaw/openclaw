@@ -28,6 +28,11 @@ import { serializeJsonlLines } from "../config/sessions/transcript-jsonl.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  sqliteStringSet,
+} from "../infra/kysely-sync.js";
+import {
   projectExistingAgentDatabaseTargets,
   resolveTargetSqliteOptions,
 } from "../infra/session-sqlite-migration-readers.js";
@@ -42,8 +47,13 @@ import {
   createOpenClawAgentDatabasePathMatcher,
   isSameOpenClawAgentDatabasePath,
 } from "../state/openclaw-agent-db.paths.js";
+import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
+import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
+import type { DB as StateDatabase } from "../state/openclaw-state-db.generated.js";
+import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import {
-  collectCanonicalSessionRepairGroups,
+  collectCanonicalSessionRepairPlan,
+  type CanonicalPlacementKey,
   resolveCanonicalSessionDestination,
   type CanonicalSessionCandidate,
   type CanonicalSessionCandidateFact,
@@ -75,6 +85,7 @@ function createCanonicalRepairRemoval(
 
 export type CanonicalSessionKeyRepairReport = {
   archivedTranscriptDirectories: string[];
+  localPlacementKeys: number;
   foundGroups: number;
   repairBatches: number;
   removedRows: number;
@@ -508,6 +519,62 @@ async function repairCanonicalSessionGroup(
   return [...archivedDirectories];
 }
 
+async function repairCanonicalLocalPlacementKeys(
+  keys: ReadonlyMap<string, CanonicalPlacementKey | null>,
+  params: { apply: boolean; env: NodeJS.ProcessEnv },
+): Promise<number> {
+  if (keys.size === 0) {
+    return 0;
+  }
+  const repairs = await withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(
+    ({ db }) => {
+      if (!tableExists(db, "worker_session_placements")) {
+        return [];
+      }
+      return executeSqliteQuerySync(
+        db,
+        getNodeSqliteKysely<StateDatabase>(db)
+          .selectFrom("worker_session_placements")
+          .select(["agent_id", "session_id", "session_key"])
+          .where("session_id", "in", sqliteStringSet([...keys.keys()]))
+          .where("state", "=", "local")
+          .where("turn_claim_owner", "is", null),
+      ).rows.flatMap((row) => {
+        const key = keys.get(row.session_id);
+        return key && key.agentId === row.agent_id && key.foldedKey === row.session_key
+          ? [{ sessionId: row.session_id, ...key }]
+          : [];
+      });
+    },
+    { env: params.env },
+  );
+  if (!params.apply || !repairs?.length) {
+    return repairs?.length ?? 0;
+  }
+  return runOpenClawStateWriteTransaction(
+    ({ db }) => {
+      let updated = 0;
+      for (const repair of repairs) {
+        const result = executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely<StateDatabase>(db)
+            .updateTable("worker_session_placements")
+            .set({ session_key: repair.canonicalKey })
+            .where("session_id", "=", repair.sessionId)
+            .where("agent_id", "=", repair.agentId)
+            .where("session_key", "=", repair.foldedKey)
+            .where("state", "=", "local")
+            .where("turn_claim_owner", "is", null),
+        );
+        updated += Number(result.numAffectedRows);
+      }
+      return updated;
+    },
+    { env: params.env },
+    { operationLabel: "doctor.repair-canonical-local-placement-keys" },
+  );
+}
+
 /** Doctor-owned durable repair; process-held incognito databases are intentionally excluded. */
 export async function repairCanonicalSessionKeys(params: {
   apply: boolean;
@@ -535,12 +602,12 @@ export async function repairCanonicalSessionKeys(params: {
       }
     }
   }
-  let repairGroups = collectCanonicalSessionRepairGroups({ cfg: params.cfg, env }, stores);
-  const foundGroups = repairGroups.length;
-  const removedRows = repairGroups.reduce((total, group) => total + group.removedRows, 0);
+  let plan = collectCanonicalSessionRepairPlan({ cfg: params.cfg, env }, stores);
+  const foundGroups = plan.groups.length;
+  const removedRows = plan.groups.reduce((total, group) => total + group.removedRows, 0);
   if (params.apply) {
-    while (repairGroups.length > 0) {
-      const candidateGroups = repairGroups.slice(0, CANONICAL_SESSION_REPAIR_BATCH_GROUP_LIMIT);
+    while (plan.groups.length > 0) {
+      const candidateGroups = plan.groups.slice(0, CANONICAL_SESSION_REPAIR_BATCH_GROUP_LIMIT);
       const hydrated = hydrateCanonicalSessionCandidates(
         candidateGroups.flatMap((candidateGroup) => candidateGroup.candidates),
       );
@@ -590,11 +657,15 @@ export async function repairCanonicalSessionKeys(params: {
       }
       repairBatches += 1;
       repairedGroups += singleDatabaseGroup ? batch.length : 1;
-      repairGroups = collectCanonicalSessionRepairGroups({ cfg: params.cfg, env }, stores);
+      plan = collectCanonicalSessionRepairPlan({ cfg: params.cfg, env }, stores);
     }
   }
   return {
     archivedTranscriptDirectories: [...archivedTranscriptDirectories].toSorted(),
+    localPlacementKeys: await repairCanonicalLocalPlacementKeys(plan.placementKeys, {
+      apply: params.apply,
+      env,
+    }),
     foundGroups,
     repairBatches,
     removedRows,

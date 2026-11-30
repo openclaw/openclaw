@@ -1,14 +1,12 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Show } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 import { registerSessionMenuEnglish } from "../i18n/locales/en-session-menu.ts";
 import { EDITOR_IDS, EDITOR_LABELS } from "../lib/editor-links.ts";
-import {
-  KEYBOARD_SHORTCUT_COMBOS,
-  type KeyboardShortcutCombo,
-} from "../lib/keyboard-shortcut-contract.ts";
+import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { formatSessionSnoozeWakeTime, isSessionSnoozed } from "../lib/sessions/session-snooze.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
+import { MenuShortcut } from "./menu-shortcut.tsx";
 import { useSessionMenuAppearance } from "./session-icon-picker-solid.tsx";
 import type {
   SessionMenuActions,
@@ -20,26 +18,9 @@ import { useSessionMenuDetails } from "./session-menu-details-solid.tsx";
 import { useSessionSnoozeEntries } from "./session-menu-snooze.tsx";
 import { HeaderSearch } from "./solid/header-search.tsx";
 import { Icon, type IconName } from "./solid/icon.tsx";
-import { Kbd, KeyboardShortcut } from "./solid/kbd.tsx";
 import type { MenuControls, MenuEntry, MenuItem } from "./solid/menu.tsx";
 
 registerSessionMenuEnglish();
-
-export function SessionMenuShortcut(props: { shortcut: string; alias?: KeyboardShortcutCombo }) {
-  return (
-    <span class="session-menu__shortcut" aria-hidden="true">
-      <Kbd keys={props.shortcut.toUpperCase()} inline />
-      <Show when={props.alias} keyed>
-        {(alias) => (
-          <>
-            {" "}
-            / <KeyboardShortcut combo={alias} inline />
-          </>
-        )}
-      </Show>
-    </span>
-  );
-}
 
 type ItemOptions = {
   kind: SessionManagementActionKind;
@@ -127,7 +108,7 @@ export function useSessionMenuEntries(
     icon: icon(entry.icon),
     content: <span class="session-menu__text">{entry.label}</span>,
     details: entry.shortcut ? (
-      <SessionMenuShortcut
+      <MenuShortcut
         shortcut={entry.shortcut}
         alias={entry.kind === "toggle-archived" ? archiveShortcut() : undefined}
       />
@@ -155,7 +136,7 @@ export function useSessionMenuEntries(
       icon: icon(entry.icon),
       details: (
         <>
-          {shortcut ? <SessionMenuShortcut shortcut={shortcut} /> : undefined}
+          {shortcut ? <MenuShortcut shortcut={shortcut} /> : undefined}
           {state.compact ? (
             <span class="session-menu__icon session-menu__chevron" aria-hidden="true">
               <Icon name="chevronRight" />

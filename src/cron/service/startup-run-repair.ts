@@ -36,8 +36,15 @@ export function markInterruptedStartupRun(params: {
   nowMs: number;
 }): InterruptedStartupRun {
   const { job, runningAtMs, nowMs } = params;
+  // A committed interval edit owns its next slot, not the run being interrupted.
+  const editedIntervalAtMs =
+    job.enabled && job.schedule.kind === "every" && job.state.runningScheduleChangeId
+      ? asDateTimestampMs(job.state.nextRunAtMs)
+      : undefined;
+  // A paused one-shot keeps its borrowed occurrence private until resume.
   const replacementAtMs =
-    params.preservedOccurrenceAtMs ??
+    editedIntervalAtMs ??
+    (job.enabled ? params.preservedOccurrenceAtMs : undefined) ??
     resolveOneShotReplacementAtMs(job, runningAtMs) ??
     params.restartRetryAtMs;
   // An interrupted run remains visible, but is not a failure of the job itself.
@@ -48,7 +55,9 @@ export function markInterruptedStartupRun(params: {
 
   job.state.runningAtMs = undefined;
   job.state.runningReceiptId = undefined;
-  delete job.state.runningScheduleChangeId;
+  if (editedIntervalAtMs === undefined) {
+    delete job.state.runningScheduleChangeId;
+  }
   job.state.lastRunAtMs = runningAtMs;
   job.state.lastRunStatus = "error";
   job.state.lastStatus = "error";

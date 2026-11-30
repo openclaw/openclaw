@@ -86,8 +86,10 @@ timezone. The window uses local wall-clock time across daylight saving changes,
 independently of the cron expression's schedule timezone.
 
 A one-shot `at` job due outside its active hours stays pending until the window
-opens. Recurring `every` and `cron` schedules skip that occurrence and advance
-to the next scheduled time.
+opens. If you edit its active hours, or change `agents.defaults.userTimezone`
+while the job is waiting on a `user` window, the scheduler checks the new window
+without waiting for the old retry time. Recurring `every` and `cron`
+schedules skip an out-of-window occurrence and advance to the next scheduled time.
 
 ```bash
 openclaw automations add \
@@ -106,7 +108,9 @@ openclaw automations add \
 The same flags work with `automations edit`. Supply both window endpoints when
 adding a window; edits can change one field of an existing window. Use
 `--clear-active-hours` to remove the window, `--no-idle-only` to turn off the
-idle-only policy, or `--clear-idle-only` to remove that stored policy.
+idle-only policy, or `--clear-idle-only` to remove that stored policy. Turning
+off idle-only on a waiting one-shot makes the scheduler check it again without
+waiting for the busy retry. Its active hours still apply.
 
 Keep instructions explicit: name the sources or checklist, do not infer old
 tasks from past chats, and report changes that need attention. A human check-in

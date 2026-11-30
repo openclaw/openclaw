@@ -356,6 +356,7 @@ public final class OpenClawChatViewModel {
     nonisolated static let maxOutboxSendAttempts = 3
     @ObservationIgnored
     var pendingCacheWriteTask: Task<Void, Never>?
+    let loadCachedSessions: (@MainActor (String?) async -> [OpenClawChatSessionEntry])?
     private(set) var activeAgentId: String?
     private(set) var sessionRoutingContract: String?
     var sessionDefaults: OpenClawChatSessionsDefaults? {
@@ -616,6 +617,7 @@ public final class OpenClawChatViewModel {
         attachmentOwnerIsActive: @escaping @MainActor () -> Bool = { false },
         haptics: OpenClawChatHaptics = OpenClawChatHaptics(),
         transcriptCache: (any OpenClawChatTranscriptCache)? = nil,
+        loadCachedSessions: (@MainActor (String?) async -> [OpenClawChatSessionEntry])? = nil,
         outbox: (any OpenClawChatCommandOutbox)? = nil,
         modelPickerStore: ChatModelPickerStore = ChatModelPickerStore(),
         initialThinkingLevel: String? = nil,
@@ -633,6 +635,7 @@ public final class OpenClawChatViewModel {
         self.defaultTransport = transport
         self.haptics = haptics
         self.transcriptCache = transcriptCache
+        self.loadCachedSessions = loadCachedSessions
         self.modelPickerStore = modelPickerStore
         self.modelPickerFavorites = modelPickerStore.favorites
         self.modelPickerRecents = modelPickerStore.recents
@@ -1065,12 +1068,12 @@ extension OpenClawChatViewModel {
     }
 
     private func performAbort() async {
-        guard !self.pendingRuns.isEmpty else { return }
+        let runIds = self.abortableRunIDs
+        guard !runIds.isEmpty else { return }
         guard !self.isAborting else { return }
         self.isAborting = true
         defer { self.isAborting = false }
 
-        let runIds = Array(pendingRuns)
         let sessionKey = self.sessionKey
         let transport = self.transport
         for runId in runIds {

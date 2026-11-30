@@ -62,6 +62,8 @@ const enSettings = {
     setDefault: "Set default",
     accessRestricted:
       "You do not have access to this agent setting. Ask a Gateway operator for access.",
+    unavailableTarget: "You can’t open settings for “{id}”.",
+    openSettings: "Open Agents settings",
     selectTitle: "Select an agent",
     selectSubtitle: "Pick an agent to inspect its workspace and tools.",
     tabs: {
@@ -860,6 +862,8 @@ const enSettings = {
       },
       machines: "Cloud devices",
       repositories: "Repositories",
+      repositoryUnavailable:
+        "{repository} is no longer listed. Select another repository to view its details.",
       ready: "Ready",
       building: "Building",
       coldOnly: "Cold only",
@@ -1130,6 +1134,7 @@ const enSettings = {
       modelsUnavailable: "Models unavailable",
     },
     expiresIn: "Account access expires in {time}",
+    signInAgainBy: "Sign in again by {day}",
     accessTokenExpiresIn: "Access token expires in {time}",
     accessTokenExpired: "Access token expired",
     accessTokenExpiryHelp: "Access-token expiry alone does not mean you need to sign in again.",
@@ -1723,6 +1728,11 @@ const enSettings = {
       wakeTriggersTalkMode: "Wake triggers Talk mode",
       pushToTalkEnabled: "Hold Right Option to talk",
       talkShiftToStopEnabled: "Shift to stop",
+      statusChimes: "Status chimes",
+      talkStartChimeEnabled: "Listening",
+      talkEndChimeEnabled: "Call end",
+      talkReplyChimeEnabled: "Ready for reply",
+      talkReplyChimeLiveHint: "Live is always listening",
       talkPhaseSoundsEnabled: "Phase sounds",
       realtimeRelayEnabled: "Use realtime Gateway relay",
       realtimeRelayHint:

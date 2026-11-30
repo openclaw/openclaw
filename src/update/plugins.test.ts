@@ -1,13 +1,227 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { writeCliPluginFixture } from "../cli/cli-fixtures.test-support.js";
 import { CliPluginInvocationResources } from "../cli/plugin-invocation-resources.js";
+import * as pluginLifecycleClient from "../cli/plugins-lifecycle-client.js";
+import * as configPreparation from "../cli/update-cli/update-command-config.js";
+import * as watcherModule from "../gateway/update-run-watcher.js";
+import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import * as installStatus from "../infra/update-install-status.js";
+import * as pluginRecords from "../plugins/installed-plugin-index-records.js";
+import * as pluginLease from "../plugins/plugin-lifecycle-lease.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { seedInstalledPluginIndex } from "../plugins/test-helpers/installed-plugin-index.js";
+import * as processExec from "../process/exec.js";
+import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
+import {
+  closeOpenClawStateDatabaseAsync,
+  openOpenClawStateDatabase,
+} from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { schedulePluginMaintenance } from "./gateway-trial.js";
 import { maintainPlugins } from "./plugins.js";
+import { writeTrial } from "./store.js";
+
+const maintenanceOptions = {
+  channel: "stable",
+  timeoutMs: 5_000,
+  acceptCapabilities: false,
+} as const;
+
+it.each(["DELETE", "WAL"])(
+  "defers candidate maintenance without touching older serving state (%s)",
+  async (journalMode) => {
+    await withOpenClawTestState({ label: "candidate-plugin-schema" }, async (state) => {
+      await state.writeConfig({ plugins: { allow: [] } });
+      const database = openOpenClawStateDatabase();
+      const file = database.path;
+      await closeOpenClawStateDatabaseAsync();
+      const old = openNodeSqliteDatabase(file);
+      old.exec(`PRAGMA journal_mode = ${journalMode};
+        PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1};
+        UPDATE config_machine_state SET value_json = '${OPENCLAW_STATE_SCHEMA_VERSION - 1}'
+          WHERE state_key = 'state.schema.contentVersion';`);
+      // Keep WAL/SHM live too: inspection must not checkpoint or remove serving artifacts.
+      const snapshot = async () => {
+        const files = await listDirectoryTreeStrict(state.stateDir);
+        const contents = await Promise.all(
+          files
+            .filter((entry) => entry.dirent.isFile())
+            .map(async ({ relativePath }) => {
+              const bytes = await fs.readFile(state.statePath(relativePath));
+              return [relativePath, createHash("sha256").update(bytes).digest("hex")] as const;
+            }),
+        );
+        return Object.fromEntries(contents);
+      };
+      const prepare = vi.spyOn(configPreparation, "preparePostCorePluginConfig");
+      const index = vi.spyOn(pluginRecords, "loadInstalledPluginIndexInstallRecords");
+      const lease = vi.spyOn(pluginLease, "withPluginLifecycleLease");
+      try {
+        const before = await snapshot();
+        // Exercise the JSON boundary consumed by the older updater.
+        const json = JSON.stringify(await maintainPlugins(maintenanceOptions));
+        expect(JSON.parse(json)).toEqual({
+          status: "warning",
+          changed: false,
+          warnings: [
+            {
+              reason: "state-schema-older",
+              message:
+                "Plugin maintenance deferred: the serving state schema is older. The activated build will converge plugins after readiness.",
+              guidance: [],
+            },
+          ],
+          sync: {
+            changed: false,
+            switchedToBundled: [],
+            switchedToNpm: [],
+            warnings: [],
+            errors: [],
+          },
+          npm: { changed: false, outcomes: [] },
+          integrityDrifts: [],
+        });
+        expect(await snapshot()).toEqual(before);
+        expect(prepare).not.toHaveBeenCalled();
+        expect(index).not.toHaveBeenCalled();
+        expect(lease).not.toHaveBeenCalled();
+      } finally {
+        prepare.mockRestore();
+        index.mockRestore();
+        lease.mockRestore();
+        old.close();
+      }
+    });
+  },
+);
+
+it.each(["missing", "current", "trial"] as const)(
+  "runs ordinary plugin maintenance with %s state",
+  async (kind) => {
+    await withOpenClawTestState(
+      { label: "plugin-maintenance-schema", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+      async (state) => {
+        await state.writeConfig({ plugins: { allow: [] } });
+        if (kind !== "missing") {
+          const database = openOpenClawStateDatabase();
+          const file = database.path;
+          await closeOpenClawStateDatabaseAsync();
+          if (kind === "trial") {
+            const old = openNodeSqliteDatabase(file);
+            old.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1};
+              UPDATE config_machine_state SET value_json = '${OPENCLAW_STATE_SCHEMA_VERSION - 1}'
+                WHERE state_key = 'state.schema.contentVersion';`);
+            old.close();
+            await writeTrial({
+              v: 2,
+              runId: "candidate-trial",
+              phase: "trial",
+              target: "releases/new/openclaw",
+              previous: "releases/old/openclaw",
+              version: "2026.11.12",
+              attempts: 0,
+              createdAt: 0,
+            });
+          }
+        }
+        expect(await maintainPlugins(maintenanceOptions)).toMatchObject({
+          status: "ok",
+          changed: false,
+        });
+        const inspected = openNodeSqliteDatabase(state.statePath("state", "openclaw.sqlite"), {
+          readOnly: true,
+        });
+        try {
+          expect(inspected.prepare("PRAGMA user_version").get()).toEqual({
+            user_version: OPENCLAW_STATE_SCHEMA_VERSION,
+          });
+        } finally {
+          inspected.close();
+        }
+      },
+    );
+  },
+);
+
+it("fails explicitly on unreadable serving state instead of deferring", async () => {
+  await withOpenClawTestState({ label: "unreadable-plugin-schema" }, async (state) => {
+    await state.writeConfig({ plugins: { allow: [] } });
+    await fs.mkdir(state.statePath("state"), { recursive: true });
+    await fs.writeFile(state.statePath("state", "openclaw.sqlite"), "not a SQLite database");
+    await expect(maintainPlugins(maintenanceOptions)).rejects.toThrow(/database/i);
+  });
+});
+
+it("converges plugins after a ready Gateway has migrated the deferred serving state", async () => {
+  await withOpenClawTestState(
+    { label: "ready-plugin-schema", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+    async (state) => {
+      await state.writeConfig({ plugins: { allow: [] } });
+      const file = openOpenClawStateDatabase().path;
+      await closeOpenClawStateDatabaseAsync();
+      const old = openNodeSqliteDatabase(file);
+      old.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION - 1};
+        UPDATE config_machine_state SET value_json = '${OPENCLAW_STATE_SCHEMA_VERSION - 1}'
+          WHERE state_key = 'state.schema.contentVersion';`);
+      old.close();
+      expect(await maintainPlugins(maintenanceOptions)).toMatchObject({
+        status: "warning",
+        changed: false,
+      });
+
+      // Ordinary Gateway startup owns convergence before it can announce readiness.
+      openOpenClawStateDatabase();
+      const backgroundWork: Promise<void>[] = [];
+      const wake = vi
+        .spyOn(watcherModule, "wakeUpdateRunWatcher")
+        .mockImplementation((_id, work) => {
+          if (work) {
+            backgroundWork.push(work());
+          }
+          return true;
+        });
+      const reload = vi
+        .spyOn(pluginLifecycleClient, "resolvePluginBatchReload")
+        .mockResolvedValue(undefined);
+      const installation = vi
+        .spyOn(installStatus, "resolveStartupInstallStatus")
+        .mockResolvedValue({
+          root: null,
+          status: { root: null, installKind: "package", packageManager: "npm" },
+          installReceipt: null,
+        });
+      const run = vi
+        .spyOn(processExec, "runCommandWithTimeout")
+        .mockImplementationOnce(async () => ({
+          stdout: JSON.stringify(await maintainPlugins(maintenanceOptions)),
+          stderr: "",
+          code: 0,
+          signal: null,
+          killed: false,
+          termination: "exit",
+        }));
+      try {
+        schedulePluginMaintenance();
+        await Promise.all(backgroundWork);
+        expect(run).toHaveBeenCalledOnce();
+        const result = await run.mock.results[0]?.value;
+        expect(result && JSON.parse(result.stdout)).toMatchObject({ status: "ok", changed: false });
+      } finally {
+        await Promise.all(backgroundWork);
+        run.mockRestore();
+        installation.mockRestore();
+        reload.mockRestore();
+        wake.mockRestore();
+      }
+    },
+  );
+});
 
 it("closes the ClawHub request and releases the lease on CLI interruption", async ({ signal }) => {
   await withOpenClawTestState(

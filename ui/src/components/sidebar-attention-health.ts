@@ -1,4 +1,5 @@
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import type { ModelAuthStatusResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { registerOpenClawIdEnglish } from "../i18n/locales/en-openclaw-id.ts";
 import { formatDurationHuman } from "../lib/format-duration.ts";
@@ -8,6 +9,7 @@ import type {
   OpenClawIdPublication,
   OpenClawIdStatusResult,
 } from "../lib/openclaw-id/types.ts";
+import { planDeadlineItems, nextChangeAt } from "./sidebar-attention-auth-deadline.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
 registerOpenClawIdEnglish();
@@ -103,7 +105,11 @@ function joinRequestAttention(
       }),
     },
     arrivedAtMs: request.requestedAt * 1000,
-    action: { kind: "navigate", routeId: "plugin", search: PEOPLE_PAGE_SEARCH },
+    action: {
+      kind: "navigate",
+      routeId: "plugin",
+      search: `${PEOPLE_PAGE_SEARCH}&${new URLSearchParams({ "p.request": `${request.kind}:${request.inviteId}` })}`,
+    },
   };
 }
 
@@ -237,4 +243,45 @@ export async function readOpenClawIdAttention(
         : undefined;
     },
   };
+}
+
+export type SidebarHealthAttention = OpenClawIdAttention & {
+  openClawId: OpenClawIdAttention | null;
+};
+
+/** Publish ready account notices before the independent OpenClaw ID read settles. */
+export function readSidebarHealthAttention(
+  client: GatewayBrowserClient,
+  current: () => boolean,
+  enabled: boolean,
+  status: () => ModelAuthStatusResult | null,
+  agentId: () => string | null,
+  previous: SidebarHealthAttention | null,
+  publish: (attention: SidebarHealthAttention) => void,
+): void {
+  if (!current()) {
+    return;
+  }
+  const attention: SidebarHealthAttention = {
+    openClawId: enabled ? (previous?.openClawId ?? null) : null,
+    items: (now) => [
+      ...(attention.openClawId?.items(now) ?? []),
+      ...planDeadlineItems(status(), agentId(), now),
+    ],
+    nextChangeAt: (now) =>
+      Math.min(attention.openClawId?.nextChangeAt(now) ?? Infinity, nextChangeAt(status(), now)),
+  };
+  publish(attention);
+  if (enabled) {
+    void readOpenClawIdAttention(client, current)
+      .then((openClawId) => {
+        if (openClawId && current()) {
+          attention.openClawId = openClawId;
+          publish(attention);
+        }
+      })
+      .catch(() => {
+        // A failed read cannot clear the previously known account notices.
+      });
+  }
 }

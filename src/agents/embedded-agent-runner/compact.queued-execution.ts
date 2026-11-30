@@ -31,6 +31,7 @@ import { resolveSessionAgentIds } from "../agent-scope.js";
 import { readCompactionTranscriptBytes } from "../compaction-transcript-bytes.js";
 import { maybeCompactAgentHarnessSession } from "../harness/compaction.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
+import { isAgentRunDirectAbortReason } from "../run-termination.js";
 import { buildCompactionFailureResult } from "./compact-reasons.js";
 import { enqueueCompactionInLanes } from "./compact.foreground-work.js";
 import type {
@@ -59,19 +60,35 @@ export function createQueuedCompactionAbortedResult(): EmbeddedAgentCompactResul
   return { ok: false, compacted: false, reason: "compaction aborted" };
 }
 
+/**
+ * Owns the result of an aborted compaction. The compactor reports an abort either by throwing or
+ * as its own failed result, and a Stop while the turn is queued or preparing surfaces as its typed
+ * reason. A session Stop of a manual compaction is the user's choice and reads as not compacted;
+ * every other abort, and any compaction inside a run, stays a failure.
+ */
 export async function withQueuedCompactionCancellationResult(
-  params: Pick<CompactEmbeddedAgentSessionParams, "abortSignal">,
+  params: Pick<CompactEmbeddedAgentSessionParams, "abortSignal" | "trigger">,
   run: () => Promise<EmbeddedAgentCompactResult>,
 ): Promise<EmbeddedAgentCompactResult> {
+  const signal = params.abortSignal;
+  const stopped = { ok: true, compacted: false, reason: "Stopped before compaction finished." };
+  let result: EmbeddedAgentCompactResult;
   try {
-    return await run();
+    result = await run();
   } catch (error) {
-    const signal = params.abortSignal;
+    if (params.trigger === "manual" && isAgentRunDirectAbortReason(error)) {
+      return stopped;
+    }
     if (!signal?.aborted || (!isAbortError(error) && error !== signal.reason)) {
       throw error;
     }
-    return createQueuedCompactionAbortedResult();
+    result = createQueuedCompactionAbortedResult();
   }
+  return params.trigger === "manual" &&
+    !result.compacted &&
+    isAgentRunDirectAbortReason(signal?.reason)
+    ? stopped
+    : result;
 }
 
 export function projectQueuedCompactionSessionTarget(
@@ -330,6 +347,7 @@ export async function executeQueuedContextEngineCompaction(input: {
                 recordCompaction: (receipt) => {
                   declarePromptHistoryRewrite({ ...runtimeTarget, reason: "compaction" });
                   committedCompaction = receipt;
+                  host.onTranscriptCommitted?.();
                 },
               });
             }

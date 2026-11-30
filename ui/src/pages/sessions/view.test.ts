@@ -224,6 +224,39 @@ describe("sessions view", () => {
     expect(queryAll(".session-data-row")).toHaveLength(1);
   });
 
+  it("names agent groups before identity hydration and distinguishes matches across pages", async () => {
+    const rows = ["design-ops", "editor-east", "editor-west", "intake-bot"].map((id) =>
+      createRow(`agent:${id}:main`),
+    );
+    const options = {
+      agents: [
+        { id: "design-ops", name: "Design desk" },
+        { id: "editor-east", identity: { name: "Editorial" } },
+        { id: "editor-west", name: "Editorial" },
+      ],
+      groupBy: "agent" as const,
+      pageSize: 2,
+    };
+    await renderSettled(rows, options);
+    expectTexts(".session-group-row__label", ["Design desk", "Editorial (editor-east)"]);
+    await renderSettled(rows, { ...options, page: 1 });
+    expectTexts(".session-group-row__label", ["Editorial (editor-west)", "intake-bot"]);
+    await renderSettled(rows, {
+      ...options,
+      pageSize: 4,
+      agentIdentityById: {
+        "design-ops": { agentId: "design-ops", name: "Workspace alias", emoji: "🎨" },
+        "intake-bot": { agentId: "intake-bot", name: "Assistant", nameSource: "default" },
+      },
+    });
+    expectTexts(".session-group-row__label", [
+      "🎨 Design desk",
+      "Editorial (editor-east)",
+      "Editorial (editor-west)",
+      "intake-bot",
+    ]);
+  });
+
   it("offers person grouping and labels the durable profile", async () => {
     await renderSettled(
       [
@@ -562,7 +595,7 @@ describe("session category controls", () => {
         { key: "agent:main:discord:channel:1", kind: "group", updatedAt: 2 },
         createRow("agent:main:main", { updatedAt: 1, category }),
       ],
-      { groupBy: "category", knownCategories: [category], onAssignCategory, onRequestNewCategory },
+      { groupBy: "category", categoryCatalog: [category], onAssignCategory, onRequestNewCategory },
     );
 
     expectTexts(".session-group-row__label", [category, "Ungrouped"]);
@@ -594,7 +627,7 @@ describe("session category controls", () => {
     const reason = "Operator write access is required.";
     await renderSettled([createRow("agent:main:main", { updatedAt: 1, category: "Research" })], {
       groupBy: "category",
-      knownCategories: ["Research"],
+      categoryCatalog: ["Research"],
       groupWriteDisabledReason: reason,
       onAssignCategory,
     });

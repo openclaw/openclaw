@@ -548,7 +548,7 @@ async function runPreparedCliAgentOwned(
         ...resultContext,
         output,
         preparedReply,
-        ...(!isolatedCompletion ? { effectiveCliSessionId: reusableCliSessionId } : {}),
+        effectiveCliSessionId: reusableCliSessionId && (output.sessionId ?? reusableCliSessionId),
         bindingFlushOk: true,
         assistantTranscriptOwned: false,
         usedHistoryPrompt,
@@ -588,9 +588,9 @@ async function runPreparedCliAgentOwned(
           !output.terminalInterruption &&
           output.resumeCheckpointId &&
           effectiveCliSessionId &&
-          preparedReply.finalMessageText
+          preparedReply.nativeFinalText
             ? {
-                text: preparedReply.finalMessageText,
+                text: preparedReply.nativeFinalText,
                 identity: {
                   cliSessionId: effectiveCliSessionId,
                   externalId: output.resumeCheckpointId,

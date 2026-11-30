@@ -482,6 +482,15 @@ that duration in the fallback warning without exposing raw error text. Return
 available; the warning includes their count. These diagnostics do not turn an
 incomplete operation into a successful call.
 
+### Network-sourced results
+
+If your tool can return content from a network service, set
+`resultContentSource: "network"` on the tool object you pass to `api.registerTool`.
+With `defineToolPlugin`, set it on the object returned by `factory`. The static
+`tool({ execute })` declaration does not forward this field. Without the marker,
+OpenClaw does not classify the result as network-sourced for
+[curated memory writes](/concepts/memory-provenance#freeform-edits-and-quarantine).
+
 ## Deliver the reply directly
 
 By default the model reads every tool result and writes the user-visible reply

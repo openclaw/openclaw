@@ -29,10 +29,10 @@ import type { ChatCommandDispatchResult } from "./chat-commands.ts";
 import { EXPECTED_CHAT_REFUSAL } from "./chat-error-state.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import { ChatPaneContext } from "./chat-pane-context.ts";
+import type { ReadContinueInTerminalCommand } from "./chat-pane-session-menu-contract.ts";
 import { chatSessionPresentationTitle } from "./chat-pane-session-presentation.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import type { ChatPaneHeaderAction } from "./components/chat-pane-header.types.ts";
-import { buildContinueInTerminalCommand } from "./continue-in-terminal-command.ts";
 
 registerChatSessionEnglish();
 
@@ -156,25 +156,20 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     }
   }
 
-  private resolveContinueInTerminalCommand(row: GatewaySessionRow, client: GatewayBrowserClient) {
-    return buildContinueInTerminalCommand({
-      gatewayUrl: client.gatewayUrl,
-      sessionKey: row.key,
-      rowAgentId: row.agentId,
-      selectedAgentId: this.context.agentSelection.state.selectedId ?? undefined,
-    });
-  }
-
-  openContinueInTerminalDialog(row: GatewaySessionRow): void {
+  openContinueInTerminalDialog(
+    row: GatewaySessionRow,
+    readCommand: ReadContinueInTerminalCommand,
+  ): void {
     const scope = this.captureConnectionScope();
     if (!scope) {
       return;
     }
-    const result = this.resolveContinueInTerminalCommand(row, scope.client);
+    const result = readCommand(row, scope.client);
     if (!result.ok) {
       return;
     }
     this.headerPresentation.continueInTerminalDialog = {
+      readCommand,
       qualifiedSessionKey: result.qualifiedSessionKey,
       selectedGatewayUrl: this.context.gateway.connection.gatewayUrl,
       clientGatewayUrl: scope.client.gatewayUrl,
@@ -193,7 +188,7 @@ export abstract class ChatPaneSessionMenu extends ChatPaneContext {
     if (!dialog) {
       return null;
     }
-    const result = row && client ? this.resolveContinueInTerminalCommand(row, client) : null;
+    const result = row && client ? dialog.readCommand(row, client) : null;
     if (
       !this.isConnectionScopeCurrent(dialog.scope) ||
       !result?.ok ||
