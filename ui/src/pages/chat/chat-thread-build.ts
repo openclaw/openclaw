@@ -19,6 +19,7 @@ import {
 } from "../../lib/chat/message-normalizer.ts";
 import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
+import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
 import { hasAutomationActivity } from "./chat-automation-projection-loader.ts";
 import {
   buildCompactionActivityItem,
@@ -366,7 +367,7 @@ export function buildChatItems(
   // History probes must not adopt inputs, resolve timing, or retire live progress.
   if (mode === "history") {
     const hidden = hiddenKeys.size > 0 ? hiddenKeys : undefined;
-    return groupChatDisplayItems(props, items, hidden, facts);
+    return groupChatDisplayItems(props, placeAutomationCardsAtTurnEnd(items), hidden, facts);
   }
   const currentRunId =
     props.runId ??
@@ -732,6 +733,6 @@ export function buildChatItems(
   // Pending/local inputs contribute people and turn boundaries just like history;
   // queued future inputs must remain after the live output they do not own.
   const hidden = hiddenKeys.size > 0 ? hiddenKeys : undefined;
-  items = reconcileLiveCanvasPreviews(items, hiddenKeys);
+  items = placeAutomationCardsAtTurnEnd(reconcileLiveCanvasPreviews(items, hiddenKeys));
   return groupChatDisplayItems(props, items, hidden, facts, streamOnset);
 }

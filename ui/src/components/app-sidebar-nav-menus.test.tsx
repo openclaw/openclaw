@@ -297,7 +297,7 @@ it("keeps personal pinning and navigation usable in an offline session menu", as
   expect(action("copy-session-link").disabled).toBe(false);
   expect(action("toggle-pin").disabled).toBe(false);
   action("toggle-pin").click();
-  await waitForSolid(() => expect(pin).toHaveBeenCalledExactlyOnceWith(session.key, true));
+  await waitForSolid(() => expect(pin).toHaveBeenCalledExactlyOnceWith(session.key));
 });
 
 it("retires sidebar hover callbacks with the mounted menu", async () => {

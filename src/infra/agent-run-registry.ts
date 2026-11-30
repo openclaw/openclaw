@@ -258,6 +258,11 @@ export function getAgentRunContext(runId: string): AgentRunContext | undefined {
   return getAgentRunRegistryState().contexts.get(runId);
 }
 
+/** Cron retries its own occurrence unless the run accepted a user's reply obligation. */
+export function isCronOwnedRestartRun(context: AgentRunContext | undefined): boolean {
+  return Boolean(context?.cronRunsByJobId?.size && !context.acceptedUserReply);
+}
+
 /** Holds an existing run context only while its current execution awaits lane admission. */
 export function retainQueuedAgentRunContext(
   runId: string,
