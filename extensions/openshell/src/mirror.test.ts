@@ -258,21 +258,25 @@ describe("replaceDirectoryContents", () => {
   });
 
   it.each(["replace", "stage"] as const)(
-    "%s excludes nested repository metadata and mirror stages, not ordinary files",
+    "%s excludes nested repository metadata without reserving stage-shaped user names",
     async (mode) => {
-      await writeFiles(source, {
-        "repo/.git/config": "sandbox",
-        "repo/.openclaw-mirror-aB12cD/previous": "sandbox",
+      const ordinary = {
+        ".openclaw-mirror-backup": "backup",
+        "project/.openclaw-mirror-config/.gitignore": "*\n",
+        "project/.openclaw-mirror-config/previous": "user data",
+        "project/.OPENCLAW-MIRROR-report": "report",
+        "project/.openclaw-mirror-output": "sandbox output",
         "src/.openclaw-mirror-notes.txt": "ordinary",
+      };
+      await writeFiles(source, {
+        ...ordinary,
+        "repo/.git/config": "sandbox",
         "fresh/.git": "gitdir: ../repo/.git\n",
         "src/hooks/use.ts": "ordinary source",
         "src/ .git /note.txt": "ordinary spaced name",
       });
       if (mode === "replace") {
-        const protectedFiles = {
-          "repo/.git/config": "host",
-          "repo/.openclaw-mirror-aB12cD/previous": "only host copy",
-        };
+        const protectedFiles = { "repo/.git/config": "host" };
         await writeFiles(target, protectedFiles);
         await replace(DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS);
         await expectFiles(target, protectedFiles);
@@ -283,16 +287,71 @@ describe("replaceDirectoryContents", () => {
           excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
         });
         await expectPathMissing(path.join(target, "repo/.git"));
-        await expectPathMissing(path.join(target, "repo/.openclaw-mirror-aB12cD"));
       }
       await expectPathMissing(path.join(target, "fresh/.git"));
       await expectFiles(target, {
-        "src/.openclaw-mirror-notes.txt": "ordinary",
+        ...ordinary,
         "src/hooks/use.ts": "ordinary source",
         "src/ .git /note.txt": "ordinary spaced name",
       });
     },
   );
+
+  it("keeps a host recovery directory off the mirror without trusting downloaded markers", async () => {
+    await writeFiles(target, { "nested/file": "host preimage" });
+    await writeFiles(source, { "nested/file": "sandbox edit" });
+    const initial = new Map<string, string>();
+    await captureMirrorBaseline(target, { entries: initial });
+    const rm = fs.rm.bind(fs);
+    const cleanup = vi.spyOn(fs, "rm").mockImplementation(async (file, options) => {
+      if (path.basename(String(file)) === "previous") {
+        throw Object.assign(new Error("busy preimage"), { code: "EBUSY" });
+      }
+      await rm(file, options);
+    });
+    try {
+      await expect(
+        replaceDirectoryContents({
+          sourceDir: source,
+          targetDir: target,
+          merge: { baseline: initial, recoveryRoot: outside },
+        }),
+      ).rejects.toThrow("busy preimage");
+    } finally {
+      cleanup.mockRestore();
+    }
+    const name = (await fs.readdir(path.join(target, "nested"))).find((entry) =>
+      entry.startsWith(".openclaw-mirror-"),
+    );
+    expect(name).toBeDefined();
+    const stage = "nested/" + name;
+    const marker = ".openclaw-mirror-owner/.git";
+    await stageDirectoryContents({
+      sourceDir: target,
+      targetDir: source,
+      excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+    });
+    await expectPathMissing(path.join(source, stage));
+    const baseline = new Map<string, string>();
+    await captureMirrorBaseline(source, { entries: baseline });
+    const lookalike = "nested/.openclaw-mirror-config";
+    await writeFiles(source, {
+      [lookalike + "/" + marker]: "",
+      [lookalike + "/data"]: "sandbox output",
+      [stage + "/previous"]: "replacement",
+    });
+    await replaceDirectoryContents({
+      sourceDir: source,
+      targetDir: target,
+      excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+      merge: { baseline, recoveryRoot: outside },
+    });
+    await expectFiles(target, {
+      [stage + "/previous"]: "host preimage",
+      [lookalike + "/data"]: "sandbox output",
+    });
+    await expectPathMissing(path.join(target, lookalike, marker));
+  });
 
   it("preserves nested host metadata when its remote parent is deleted", async () => {
     await writeFiles(target, { "repo/.git/config": "host", "repo/old.txt": "old" });
