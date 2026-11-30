@@ -36,8 +36,9 @@ export function markInterruptedStartupRun(params: {
   nowMs: number;
 }): InterruptedStartupRun {
   const { job, runningAtMs, nowMs } = params;
+  // A paused one-shot keeps its borrowed occurrence private until resume.
   const replacementAtMs =
-    params.preservedOccurrenceAtMs ??
+    (job.enabled ? params.preservedOccurrenceAtMs : undefined) ??
     resolveOneShotReplacementAtMs(job, runningAtMs) ??
     params.restartRetryAtMs;
   // An interrupted run remains visible, but is not a failure of the job itself.
