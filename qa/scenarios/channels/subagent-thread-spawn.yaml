@@ -131,11 +131,18 @@ flow:
                 expr: text.includes(config.boundMarker)
             - expr: liveTurnTimeoutMs(env, 180000)
         - call: env.gateway.call
-          saveAs: sessionsBeforeUnbind
+          saveAs: boundSessions
           args:
             - sessions.list
             - agentId: qa
+              label: qa-thread-subagent
             - timeoutMs: 30000
+        - set: nativeThreadId
+          value:
+            expr: boundSessions.sessions.find((session) => session.key === childSession.key)?.lastThreadId
+        - assert:
+            expr: typeof nativeThreadId === 'string' && nativeThreadId.startsWith('$')
+            message: expected the bound follow-up to record the native Matrix thread root
         - sendInbound:
             conversation: { id: { ref: config.conversationId }, kind: channel }
             senderId: "@driver:matrix.test"
@@ -172,7 +179,12 @@ flow:
             - lambda:
                 async: true
                 params: []
-                expr: "env.gateway.call('sessions.list', { agentId: 'qa' }, { timeoutMs: 30000 }).then((result) => result.sessions?.find((session) => session.hasActiveRun === false && !sessionsBeforeUnbind.sessions.some((previous) => previous.key === session.key)))"
+                # Child completion can already have recorded delivery in the ordinary
+                # thread session. Identify that session by route, not when its row appeared.
+                expr: >-
+                  env.gateway.call('sessions.list', { agentId: 'qa' }, { timeoutMs: 30000 }).then((result) =>
+                    result.sessions?.find((session) => session.hasActiveRun === false && session.key !== childSession.key &&
+                      session.key.includes(':matrix:channel:') && session.key.endsWith(':thread:' + nativeThreadId)))
             - expr: liveTurnTimeoutMs(env, 180000)
         - call: waitForAgentHistoryReply
           args:
