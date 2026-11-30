@@ -1,10 +1,9 @@
 import { once } from "node:events";
 import fs from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
-import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -38,6 +37,54 @@ type RealtimeConnection = {
   emitConsult: (callId: string, question: string) => void;
 };
 
+// Headers go out when the request arrives, so a held turn looks like a model still working.
+function writeStreamedOpenAiText(
+  response: ServerResponse,
+  params: { text: string; messageId: string; responseId: string },
+) {
+  const message = {
+    type: "message",
+    id: params.messageId,
+    role: "assistant",
+    status: "completed",
+    content: [{ type: "output_text", text: params.text, annotations: [] }],
+  };
+  const events = [
+    {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { ...message, status: "in_progress", content: [] },
+    },
+    {
+      type: "response.output_text.delta",
+      item_id: message.id,
+      output_index: 0,
+      content_index: 0,
+      delta: params.text,
+    },
+    {
+      type: "response.output_text.done",
+      item_id: message.id,
+      output_index: 0,
+      content_index: 0,
+      text: params.text,
+    },
+    { type: "response.output_item.done", output_index: 0, item: message },
+    {
+      type: "response.completed",
+      response: {
+        id: params.responseId,
+        status: "completed",
+        output: [message],
+        usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+      },
+    },
+  ];
+  response.end(
+    `${events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")}data: [DONE]\n\n`,
+  );
+}
+
 /** Only the model and voice provider endpoints are scripted; Gateway, Talk relay, chat persistence, and Control UI are real. */
 async function startTalkFixtureServer() {
   const turns: ModelTurn[] = [];
@@ -57,8 +104,15 @@ async function startTalkFixtureServer() {
             response.writeHead(404).end();
             return;
           }
-          request.resume();
+          const chunks: Buffer[] = [];
+          request.on("data", (chunk: Buffer) => chunks.push(chunk));
           await once(request, "end");
+          response.writeHead(200, {
+            "content-type": "text/event-stream",
+            "cache-control": "no-store",
+            connection: "keep-alive",
+          });
+          response.flushHeaders();
           const index = ++turnIndex;
           const releaseDeferred = createDeferred<string>();
           const abortedDeferred = createDeferred();
@@ -86,7 +140,7 @@ async function startTalkFixtureServer() {
             abortedDeferred.promise.then(() => null),
           ]);
           if (text !== null && !aborted && !response.writableEnded) {
-            writeOpenAiResponsesText(response, {
+            writeStreamedOpenAiText(response, {
               text,
               messageId: `talk_msg_${index}`,
               responseId: `talk_resp_${index}`,
@@ -304,6 +358,7 @@ suite.define(() => {
 
               firstRelay.emitConsult("call_detach_1", "Check the detached report.");
               const firstTurn = await fixture.waitForTurn(0, signal);
+              await expect.poll(() => stop.isVisible()).toBe(true);
               await expect.poll(() => stopVoice.isVisible()).toBe(true);
 
               await stopVoice.click();
@@ -334,8 +389,14 @@ suite.define(() => {
               await startVoice.first().click();
               const secondRelay = await fixture.waitForConnection(1, signal);
               await withinTest(secondRelay.ready, signal);
+              await expect
+                .poll(() =>
+                  pane.locator('.agent-chat__voice-activity[data-status="listening"]').count(),
+                )
+                .toBe(1);
               secondRelay.emitConsult("call_abort_2", "Start a run that I will cancel.");
               const secondTurn = await fixture.waitForTurn(1, signal);
+              await expect.poll(() => stop.isVisible()).toBe(true);
               await expect.poll(() => stopVoice.isVisible()).toBe(true);
               await stopVoice.click();
               await withinTest(secondRelay.closed, signal);
