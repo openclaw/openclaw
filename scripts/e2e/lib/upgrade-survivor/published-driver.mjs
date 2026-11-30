@@ -313,9 +313,8 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     }
     assert.equal(readJson(path.join(packageRoot, "package.json")).version, driverVersion);
     if (linkedRoot) {
-      // Proposed layout, not shipped: each release in its own directory behind a linked
-      // package path. A downgrade from such a release would leave a published updater on that
-      // layout, and it must still update.
+      // Start the published updater behind a release-directory link, as a downgrade or an
+      // existing managed installation can leave it. It must still update from that layout.
       const releaseRoot = path.join(prefix, "releases", driverVersion, "lib/node_modules/openclaw");
       fs.mkdirSync(path.dirname(releaseRoot), { recursive: true });
       fs.renameSync(packageRoot, releaseRoot);
@@ -630,11 +629,9 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     assert.equal(result.after?.version, build.version);
     assert.deepEqual(readJson(path.join(packageRoot, "dist/build-info.json")), build);
     // This driver degrades past the walk cap that 2026.9.x updaters enforce, so check the tree
-    // it installed against the release budget those updaters still need. The budget refuses a
-    // link, so the linked mode measures the link's target.
-    const installedTree = await measureInstalledPackageTree(
-      linkedRoot ? fs.realpathSync(packageRoot) : packageRoot,
-    );
+    // it installed against the release budget those updaters still need. The updater can
+    // leave a release link even when the fixture started with a plain package directory.
+    const installedTree = await measureInstalledPackageTree(fs.realpathSync(packageRoot));
     writeJson("installed-tree", {
       entries: installedTree.entries,
       bytes: installedTree.bytes,
@@ -740,10 +737,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       };
       const before = describeLinkedRoot();
       writeJson("release-layout-before-follow-up", before);
-      if (ownedPrefix && !linkedRoot) {
-        // A published updater does not know release directories: its swap leaves a directory.
-        assert.equal(before.packageRoot.type, "directory", "Published updater changed the layout");
-      }
       if (followUp === "rebind" || followUp === "in-place") {
         // The state under test: the published updater bound the service to a release path.
         const unitBefore = fs.readFileSync(
