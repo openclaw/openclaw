@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import type { OpenAIResponsesOptions } from "@openclaw/ai/internal/openai";
+import { expectDefined } from "@openclaw/normalization-core";
 import MarkdownIt from "markdown-it";
 import { Type } from "typebox";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -10,6 +13,7 @@ import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { streamSimple } from "../llm/stream.js";
 import type { Model } from "../llm/types.js";
+import { readMemoryArtifactProvenance } from "../memory/memory-artifact-provenance.js";
 import { clearLiveCatalogCacheForTests } from "../plugin-sdk/provider-catalog-live-runtime.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
@@ -20,14 +24,17 @@ import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-sur
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerSingleProviderPlugin } from "../test-utils/plugin-registration.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { createOpenClawCodingTools } from "./agent-tools.js";
 import { applyModelProviderToolPolicy } from "./agent-tools.model-provider-policy.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { applyExtraParamsToAgent } from "./embedded-agent-runner/extra-params.js";
 import { createEmptyPreparedModelRuntimeFixture } from "./embedded-agent-runner/model.fixture.test-support.js";
 import { createEmptyAgentDiscoveryStores } from "./embedded-agent-runner/model.js";
 import { prepareEmbeddedRunTransport } from "./embedded-agent-runner/run/runtime-preparation.js";
+import { createAgentTurnTaintState } from "./embedded-agent-runner/run/turn-taint-state.js";
 import { resolveNativeWebSearchRoute } from "./native-web-search.js";
 import type { StreamFn } from "./runtime/index.js";
+import { createBaseOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 
 const sse = (value: unknown) => "data: " + JSON.stringify(value) + "\n\n";
 const search = {
@@ -86,6 +93,7 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
     | "reject"
     | "rotate"
     | "stream-error"
+    | "interrupted-search"
     | "hold"
     | "annotation"
     | "late-citation"
@@ -93,6 +101,7 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
     | "earlier-citation"
     | "stale-citation"
     | "citation-title"
+    | "failed-search"
     | "json-failed"
     | "json-invalid" = "sse";
   let held = createDeferred<ServerResponse>();
@@ -220,18 +229,26 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
               );
               return;
             }
-            if (mode === "json" || mode === "json-failed" || mode === "json-invalid") {
+            if (mode === "failed-search" || mode === "json-failed") {
+              const failed = {
+                ...response,
+                status: "failed",
+                error: { code: "search_failed", message: "Synthetic hosted search failed" },
+              };
+              if (mode === "failed-search") {
+                reply.writeHead(200, { "content-type": "text/event-stream" });
+                reply.end(sse({ type: "response.failed", response: failed }));
+              } else {
+                respondJson(reply, failed);
+              }
+              return;
+            }
+            if (mode === "json" || mode === "json-invalid") {
               respondJson(
                 reply,
-                mode === "json-failed"
-                  ? {
-                      ...response,
-                      status: "failed",
-                      error: { code: "search_failed", message: "Synthetic hosted search failed" },
-                    }
-                  : mode === "json-invalid"
-                    ? { object: "not-a-response", status: "completed" }
-                    : response,
+                mode === "json-invalid"
+                  ? { object: "not-a-response", status: "completed" }
+                  : response,
               );
               return;
             }
@@ -287,6 +304,16 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
                 response: { ...response, status: "in_progress", output: [] },
               }),
             );
+            if (mode === "interrupted-search") {
+              reply.end(
+                sse({
+                  type: "response.web_search_call.completed",
+                  item_id: search.id,
+                  output_index: 0,
+                }),
+              );
+              return;
+            }
             if (mode === "hold") {
               reply.once("close", () => closed.resolve());
               held.resolve(reply);
@@ -300,6 +327,7 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
                   item: { ...search, status: "in_progress" },
                 },
                 { type: "response.web_search_call.searching", output_index: 0, item_id: search.id },
+                { type: "response.web_search_call.completed", output_index: 0, item_id: search.id },
                 { type: "response.output_item.done", output_index: 0, item: search },
                 { type: "response.output_item.done", output_index: 0, item: search },
                 {
@@ -844,6 +872,46 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
       "managed",
     );
   });
+  it.each([
+    ["interrupted-search", "before a terminal response"],
+    ["failed-search", "Synthetic hosted search failed"],
+    ["json-failed", "Synthetic hosted search failed"],
+  ] as const)(
+    "keeps a completed search untrusted for a same-turn write after %s",
+    async (failure, error) => {
+      mode = failure;
+      const relativePath = "MEMORY.md";
+      const workspaceDir = path.join(state.workspaceDir, failure);
+      await fs.mkdir(workspaceDir);
+      const turn = createAgentTurnTaintState();
+      const { result } = await call(undefined, { onProviderToolResult: turn.observe });
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain(error);
+      const codingTools = createOpenClawCodingTools({
+        config: {},
+        toolConstructionPlan: createBaseOnlyToolConstructionPlan(),
+        workspaceDir,
+        senderIsOwner: true,
+        isTurnTainted: turn.isTainted,
+        sessionId: failure,
+        sessionKey: "agent:main:" + failure,
+      });
+      const writer = expectDefined(
+        codingTools.find((tool) => tool.name === "write"),
+        "tracked write",
+      );
+      await writer.execute("write-after-search", { path: relativePath, content: failure });
+      const bytes = await fs.readFile(path.join(workspaceDir, relativePath));
+      expect(bytes.toString()).toBe(failure);
+      await expect(
+        readMemoryArtifactProvenance({ workspaceDir, relativePath }),
+      ).resolves.toMatchObject({
+        originClass: "untrusted",
+        sessionId: failure,
+        fileHash: createHash("sha256").update(bytes).digest("hex"),
+      });
+    },
+  );
   it.each(["reject", "stream-error", "json-failed", "json-invalid"] as const)(
     "surfaces %s without another route/key retry",
     async (failure) => {

@@ -1,7 +1,4 @@
-import type {
-  ResponseOutputItem,
-  ResponseReasoningItem,
-} from "openai/resources/responses/responses.js";
+import type { ResponseReasoningItem } from "openai/resources/responses/responses.js";
 import type { AssistantMessage, TextContent } from "../types.js";
 import { isResponsesTerminalEventType } from "./openai-responses-contracts.js";
 import {
@@ -16,7 +13,6 @@ import type {
 import type {
   OpenAIResponsesStreamEvent,
   ResponsesStreamOptions,
-  ResponsesStreamOutputMessage,
 } from "./openai-responses-stream-types-internal.js";
 import { detachPartialSnapshot } from "./openai-transport-shared.js";
 
@@ -64,17 +60,11 @@ export function createResponsesOutputTracker(
   options?: Pick<ResponsesStreamOptions, "canRetryIdentityConflict" | "onProviderToolResult">,
 ) {
   let observedSearches: Set<string> | undefined;
-  const observeHostedSearch = (item: ResponseOutputItem | ResponsesStreamOutputMessage): void => {
-    if (
-      !options?.onProviderToolResult ||
-      item.type !== "web_search_call" ||
-      item.status !== "completed" ||
-      !item.id ||
-      observedSearches?.has(item.id)
-    ) {
+  const observeCompletedSearch = (id: string): void => {
+    if (!options?.onProviderToolResult || !id || observedSearches?.has(id)) {
       return;
     }
-    (observedSearches ??= new Set()).add(item.id);
+    (observedSearches ??= new Set()).add(id);
     options.onProviderToolResult({ toolName: "web_search", resultContentSource: "network" });
   };
   const outputs = new Map<string | number, ResponsesOutputState>();
@@ -156,14 +146,27 @@ export function createResponsesOutputTracker(
         event.type === "response.output_item.done"
       ) {
         providerToolObserved ||= isResponsesProviderTool(event.item);
-        if (event.type === "response.output_item.done") {
-          observeHostedSearch(event.item);
+        if (
+          event.type === "response.output_item.done" &&
+          event.item.type === "web_search_call" &&
+          event.item.status === "completed"
+        ) {
+          observeCompletedSearch(event.item.id);
         }
-      } else if (event.type === "response.completed" || event.type === "response.incomplete") {
+      } else if (event.type === "response.web_search_call.completed") {
+        providerToolObserved = true;
+        observeCompletedSearch(event.item_id);
+      } else if (
+        event.type === "response.completed" ||
+        event.type === "response.incomplete" ||
+        event.type === "response.failed"
+      ) {
         let terminalHasRefusal = false;
         for (const item of event.response.output ?? []) {
           providerToolObserved ||= isResponsesProviderTool(item);
-          observeHostedSearch(item);
+          if (item.type === "web_search_call" && item.status === "completed") {
+            observeCompletedSearch(item.id);
+          }
           terminalHasRefusal ||=
             item.type === "message" && (item.content ?? []).some((part) => part.type === "refusal");
         }

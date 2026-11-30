@@ -3,6 +3,7 @@ import {
   emitModelTransportError,
   formatModelTransportDebugUrl,
 } from "@openclaw/ai/diagnostics";
+import { isOpenAIResponsesApi } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { parseRetryAfterHeadersSeconds as parseRetryAfterSeconds } from "@openclaw/ai/internal/retry-after";
 import {
   asFiniteNumberInRange,
@@ -472,6 +473,7 @@ export function buildGuardedModelFetch(
     return prepareOpenAISdkSseResponse(response, {
       sanitize: options?.sanitizeSse !== false && shouldSanitizeOpenAISdkSseResponse(model),
       synthesizeJsonAsSse,
+      responsesApi: isOpenAIResponsesApi(model.api),
       onSseComment: options?.onSseComment,
     });
   };

@@ -420,7 +420,8 @@ export function installEmbeddedAttemptContextGuards(input: {
       ? { sandbox: { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge } }
       : { owner: input.spillOwner };
   const previousProviderToolResult = activeSession.agent.onProviderToolResult;
-  activeSession.agent.onProviderToolResult = attempt.onToolOutcome;
+  activeSession.agent.onProviderToolResult = (result) =>
+    attempt.onToolOutcome?.({ ...result, toolCallOrdinal: attempt.allocateToolOutcomeOrdinal?.() });
   const previousAfterToolCall = activeSession.agent.afterToolCall;
   activeSession.agent.afterToolCall = async (context, signal) => {
     const update = await previousAfterToolCall?.call(activeSession.agent, context, signal);
