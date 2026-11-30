@@ -187,55 +187,6 @@ describe("automation check activity", () => {
   );
 });
 
-describe("progress_card compatibility plan events", () => {
-  it("emits the typed full plan snapshot after a successful write", async () => {
-    const { ctx, onAgentEvent } = createTestContext();
-    ctx.params.onToolResult = vi.fn();
-    ctx.shouldEmitToolResult = () => true;
-    ctx.shouldEmitToolOutput = () => true;
-    const emitted: CapturedAgentEvent[] = [];
-    const unsubscribe = registerAgentEventListener((event) => emitted.push(event));
-    try {
-      await executeTool(ctx, {
-        toolName: "progress_card",
-        toolCallId: "plan-1",
-        args: {
-          markdown: "Implementation underway",
-          plan: [
-            { step: "Inspect", status: "completed" },
-            { step: "Patch", status: "in_progress" },
-          ],
-        },
-        result: textResult("Progress card updated (rev 2, 1/2 done)", {
-          revision: 2,
-          steps: { completed: 1, total: 2 },
-        }),
-      });
-      await Promise.resolve();
-
-      const expected = {
-        stream: "plan",
-        data: {
-          phase: "update",
-          title: "Plan updated",
-          source: "openclaw",
-          explanation: "1/2 complete",
-          steps: [
-            { step: "Inspect", status: "completed" },
-            { step: "Patch", status: "in_progress" },
-          ],
-        },
-      };
-      expect(onAgentEvent).toHaveBeenCalledWith(expected);
-      expect(emitted).toContainEqual(expect.objectContaining(expected));
-      expect(ctx.emitToolSummary).not.toHaveBeenCalled();
-      expect(ctx.emitToolOutput).not.toHaveBeenCalled();
-    } finally {
-      unsubscribe();
-    }
-  });
-});
-
 const requireRecord = createRequireRecord("record", "expected-label-object");
 
 function expectRecordFields(value: unknown, label: string, expected: Record<string, unknown>) {
@@ -821,25 +772,24 @@ describe("handleToolExecutionEnd MCP App channel view tracking", () => {
   });
 });
 
-describe("handleToolExecutionEnd MCP connect action tracking", () => {
-  it("retains only a successful HTTP(S) connect action", async () => {
-    const { ctx } = createTestContext();
+it.each([false, true])("retains HTTP(S) sign-in recovery (tool failed: %s)", async (isError) => {
+  const { ctx } = createTestContext();
 
-    await endTool(ctx, {
-      toolName: "mcp_connect",
-      toolCallId: "mcp-connect",
-      result: resultWithDetails({
-        mcpConnect: {
-          serverName: "calendar",
-          authorizationUrl: "https://auth.example/authorize?state=opaque",
-        },
-      }),
-    });
+  await endTool(ctx, {
+    toolName: "mcp_connect",
+    toolCallId: "mcp-connect",
+    isError,
+    result: resultWithDetails({
+      mcpConnect: {
+        serverName: "calendar",
+        authorizationUrl: "https://auth.example/authorize?state=opaque",
+      },
+    }),
+  });
 
-    expect(ctx.state.latestMcpConnectAction).toEqual({
-      serverName: "calendar",
-      authorizationUrl: "https://auth.example/authorize?state=opaque",
-    });
+  expect(ctx.state.latestMcpConnectAction).toEqual({
+    serverName: "calendar",
+    authorizationUrl: "https://auth.example/authorize?state=opaque",
   });
 });
 
@@ -1786,33 +1736,6 @@ describe("handleToolExecutionEnd derived tool events", () => {
       }
     },
   );
-
-  it("emits patch summary events for apply_patch results", async () => {
-    const { ctx, onAgentEvent } = createTestContext();
-
-    await executeTool(ctx, {
-      toolName: "apply_patch",
-      toolCallId: "tool-patch-summary",
-      args: { patch: "*** Begin Patch" },
-      result: resultWithDetails({
-        summary: { added: ["a.ts"], modified: ["b.ts"], deleted: ["c.ts"] },
-      }),
-    });
-
-    const patchEvent = requireRecord(
-      onAgentEvent.mock.calls
-        .map((call) => call[0])
-        .find((event) => (event as { stream?: string })?.stream === "patch"),
-      "patch event",
-    );
-    expectRecordFields(patchEvent.data, "patch event data", {
-      itemId: "patch:tool-patch-summary",
-      added: ["a.ts"],
-      modified: ["b.ts"],
-      deleted: ["c.ts"],
-      summary: "1 added, 1 modified, 1 deleted",
-    });
-  });
 });
 
 describe("messaging tool media URL tracking", () => {

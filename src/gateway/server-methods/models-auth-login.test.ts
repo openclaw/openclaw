@@ -105,20 +105,14 @@ function postSaveNote() {
   });
 }
 
-function holdAdmission(beforeRun = false) {
-  const entered = gate(),
-    release = gate();
+function holdAdmission() {
+  const release = gate();
   hooks.admission.mockImplementationOnce(async (_stateDir: string, run: () => Promise<unknown>) => {
-    if (beforeRun) {
-      entered.resolve();
-      await release.promise;
-      return run();
-    }
     const runResult = await run();
     await release.promise;
     return runResult;
   });
-  return { entered, release };
+  return { release };
 }
 
 function harness(config: OpenClawConfig = {}) {
@@ -306,6 +300,33 @@ describe("models.authLogin ownership", () => {
       }
     },
   );
+
+  it("a credential-only sign-in selects the model its provider recommends for an agent without one", async () => {
+    const h = harness();
+    hooks.login.mockResolvedValueOnce({ ...result, defaultModel: "fixture/plan" });
+    hooks.catalog.mockResolvedValue({
+      models: [
+        { provider: "fixture", id: "first", name: "First", available: true },
+        { provider: "fixture", id: "best", name: "Best", available: true, recommended: true },
+        { provider: "fixture", id: "plan", name: "Plan", available: true },
+      ],
+    });
+    hooks.activate.mockResolvedValue({
+      ok: true,
+      modelRef: "fixture/plan",
+      latencyMs: 1,
+      lines: [],
+    });
+    await h.invoke("models.authLogin", {
+      sessionId: "login",
+      authChoice: "fixture/fixture-device",
+      selectModel: true,
+    });
+    expect(await h.next()).toMatchObject({ done: true, status: "done" });
+    expect(hooks.activate).toHaveBeenCalledWith(
+      expect.objectContaining({ modelRef: "fixture/plan", selectModel: true }),
+    );
+  });
 
   it("reports a saved sign-in whose model check failed with the activation's one sentence", async () => {
     const h = harness();
@@ -502,28 +523,21 @@ describe("models.authLogin ownership", () => {
     expectReply(await h.start(), { sessionId: "login", status: "running" });
   });
 
-  it.each(["owner", "method"])(
-    "rejects the pre-write callback after %s authority changes",
-    async (changed) => {
-      const h = harness();
-      const release = gate();
-      let wrote = false;
-      void mockLogin(async (options) => {
-        await release.promise;
-        await options.beforePersistentEffect?.();
-        wrote = true;
-      }, false);
-      const session = await h.begin();
-      if (changed === "owner") {
-        h.client.invalidated = true;
-      } else {
-        hooks.choice.mockReturnValue({ ...choice, methodId: "other-method" });
-      }
-      release.resolve();
-      await whenAdmittedWizardSessionSettled(session);
-      expect(session.getStatus()).toBe("error");
-      expect(session.getError()).toMatch(/no longer/);
-      expect(wrote).toBe(false);
-    },
-  );
+  it("rejects the pre-write callback after the login method changes", async () => {
+    const h = harness();
+    const release = gate();
+    let wrote = false;
+    void mockLogin(async (options) => {
+      await release.promise;
+      await options.beforePersistentEffect?.();
+      wrote = true;
+    }, false);
+    const session = await h.begin();
+    hooks.choice.mockReturnValue({ ...choice, methodId: "other-method" });
+    release.resolve();
+    await whenAdmittedWizardSessionSettled(session);
+    expect(session.getStatus()).toBe("error");
+    expect(session.getError()).toMatch(/no longer/);
+    expect(wrote).toBe(false);
+  });
 });

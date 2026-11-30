@@ -566,7 +566,7 @@ describe("renderUpdates", () => {
     expect(row("Status").querySelector(".settings-status__dot")).toBeNull();
   });
 
-  const recordedSuccess = "✅ OpenClaw updated to 2026.9.5 (from 2026.9.4).";
+  const recordedSuccess = "✅ OpenClaw updated to 2026.9.5.";
 
   it.each([
     {

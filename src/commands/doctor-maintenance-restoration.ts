@@ -21,6 +21,7 @@ import { createUpdateFailureFact, type UpdateFailureFact } from "../infra/update
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { traceDoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { createDoctorMaintenanceState } from "./doctor-maintenance-state.js";
 import type { DoctorOptions } from "./doctor-prompter.js";
 import { assertDoctorServiceSelection } from "./doctor-service-repair-policy.js";
@@ -173,11 +174,15 @@ export async function restoreDoctorGatewayService(params: {
     import("../cli/update-cli/update-command-service-maintenance.js"),
   ]);
   const service = resolveGatewayService();
-  const restoredState = await withGatewayServiceOperationLock(serviceEnv, async (assertCurrent) => {
+  const restored = await withGatewayServiceOperationLock(serviceEnv, async (assertCurrent) => {
     const assertInspectionCurrent = () => {
       assertCustody?.();
       assertCurrent();
     };
+    // Update admission reads the update ledger (a full state-database observation).
+    // Native writers call their live `assertCurrent` at every command boundary, so
+    // they get custody plus the held service lock; the ledger is rechecked at each
+    // checkpoint below and in `beforeMutation`, before every native side effect.
     const assertMaintenanceCurrent = () => {
       assertInspectionCurrent();
       assertRestoreAdmission?.();
@@ -255,7 +260,6 @@ export async function restoreDoctorGatewayService(params: {
         }
         inspectionFailure = error;
       }
-      assertMaintenanceCurrent();
       return current;
     };
     await readInspection();
@@ -336,11 +340,18 @@ export async function restoreDoctorGatewayService(params: {
       (installation.requiresInstallRootRefresh || writeConfig)
     ) {
       const originalInstallation = installation;
+      await traceDoctorMaintenancePending("service-definition");
       if (!inspectionFailure) {
         // Reversing our stop cannot authorize an installation rewrite during another update.
+        const assertInstallationAdmission = () => {
+          assertRestoreAdmission?.();
+          if (params.assertInstallationAdmission !== assertRestoreAdmission) {
+            params.assertInstallationAdmission?.();
+          }
+        };
         const assertInstallationCurrent = () => {
-          assertMaintenanceCurrent();
-          params.assertInstallationAdmission?.();
+          assertInspectionCurrent();
+          assertInstallationAdmission();
         };
         assertInstallationCurrent();
         await assertAutoStartCurrent();
@@ -382,9 +393,12 @@ export async function restoreDoctorGatewayService(params: {
                     },
                     serviceMaintenance: {
                       managerUid: before.serviceManagerUid,
-                      assertCurrent: assertInstallationCurrent,
+                      assertCurrent: assertInspectionCurrent,
                       assertReadCurrent: assertInspectionCurrent,
-                      beforeMutation: assertAutoStartCurrent,
+                      beforeMutation: async () => {
+                        await assertAutoStartCurrent();
+                        params.assertInstallationAdmission?.();
+                      },
                     },
                   },
                 ),
@@ -409,23 +423,29 @@ export async function restoreDoctorGatewayService(params: {
           warnings.push(warning);
           params.runtime.log(warning);
         }
-        assertInstallationCurrent();
+        // Installation can start the Gateway. Inspect its native identity under the
+        // service lock while startup owns SQLite, then verify readiness before reading the ledger.
+        assertInspectionCurrent();
         const repairedState = before.stopped ? await readCurrent() : await readInspection();
-        assertInstallationCurrent();
+        assertInspectionCurrent();
         if (!repairedState) {
+          assertInstallationAdmission();
           await mayRestore();
           return undefined;
         }
         assertDoctorServiceSelection(env, repairedState.env);
         const repaired = await revalidate(repairedState);
-        assertInstallationCurrent();
-        if (repaired.kind === "owned" && !repaired.requiresInstallRootRefresh) {
-          if (
-            originalInstallation.requiresInstallRootRefresh ||
-            repairedState.runtime?.status === "running"
-          ) {
-            return repairedState;
-          }
+        assertInspectionCurrent();
+        const owned = repaired.kind === "owned" && !repaired.requiresInstallRootRefresh;
+        if (
+          owned &&
+          (originalInstallation.requiresInstallRootRefresh ||
+            repairedState.runtime?.status === "running")
+        ) {
+          return { state: repairedState, assertAdmission: assertInstallationAdmission };
+        }
+        assertInstallationAdmission();
+        if (owned) {
           current = repairedState;
         } else if (before.stopped && !originalInstallation.requiresInstallRootRefresh) {
           throw new Error(
@@ -474,16 +494,21 @@ export async function restoreDoctorGatewayService(params: {
         preserveDefinition: true,
         preserveAutoStart: true,
         beforeMutation: assertAutoStartCurrent,
-        assertCurrent: assertMaintenanceCurrent,
+        // systemd also rechecks admission right before each native start/restart dispatch.
+        beforeEffect: assertMaintenanceCurrent,
+        assertCurrent: assertInspectionCurrent,
         ...(before.serviceSystemdIdentity
           ? { systemdIdentity: before.serviceSystemdIdentity }
           : {}),
       });
     });
-    assertMaintenanceCurrent();
-    return current ?? { env: serviceEnv, command: null };
+    assertInspectionCurrent();
+    return {
+      state: current ?? { env: serviceEnv, command: null },
+      assertAdmission: assertRestoreAdmission,
+    };
   });
-  return { service, state: restoredState, cfg };
+  return { service, ...restored, cfg };
 }
 
 export async function recordDoctorGatewayRestorationRefusal({

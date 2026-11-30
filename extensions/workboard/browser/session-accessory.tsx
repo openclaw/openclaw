@@ -118,13 +118,14 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
             : null;
         return current && isActiveWorkboardCard(current) ? current : null;
       });
-      const target = () => workboardPageTarget(workboardCardBoardId(card()!));
+      const target = (linked: WorkboardCard) =>
+        workboardPageTarget(workboardCardBoardId(linked), linked.id);
       return (
         <Show when={card()}>
           {(current) => (
             <a
               class="workboard-session-chip"
-              href={host.navigation.pageHref(target())}
+              href={host.navigation.pageHref(target(current()))}
               aria-label={`${current().title} — ${t(`workboard.status.${current().status}`)}`}
               onClick={(event: MouseEvent) => {
                 if (
@@ -158,7 +159,7 @@ export function createWorkboardSessionAccessory(): ControlUiAccessory["mount"] {
                 ) {
                   host.agents.setScope(null);
                 }
-                host.navigation.openPage(workboardPageTarget(workboardCardBoardId(activeCard)));
+                host.navigation.openPage(target(activeCard));
               }}
             >
               {icons.kanban}

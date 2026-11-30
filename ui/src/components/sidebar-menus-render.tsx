@@ -10,7 +10,6 @@ import { openEditor } from "../lib/editor-links.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod, isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
 import type { IdentityAvatars } from "../lib/identity-avatar-loader.ts";
-import { openExternalUrlSafe } from "../lib/open-external-url.ts";
 import {
   projectApplicationConfig,
   projectGateway,
@@ -420,6 +419,7 @@ function renderSidebarMenus(
         const assignmentAccess = createMemo(() =>
           view.readSessionMutationAccess({
             method: "sessions.assignOwner",
+            missingScopeReasonKey: "sessionsView.assignPermissionDenied",
             params: {
               key: session().key,
               owner: { type: "human", id: selfUser()?.id ?? "profile" },
@@ -462,6 +462,7 @@ function renderSidebarMenus(
               effectiveCommunication: session().effectiveCommunication,
               archived: allArchived(),
               snoozedUntil: session().snoozedUntil ?? null,
+              snoozeTime: view.gatewayTimeForSavedPin(session()),
               archiving: rows().some(
                 (row) => context()?.sessions.archiveVisibility(row.key) === "pending",
               ),
@@ -527,9 +528,6 @@ function renderSidebarMenus(
                 return;
               }
               switch (action.kind) {
-                case "open-pr":
-                  openExternalUrlSafe(action.url);
-                  break;
                 case "open-in":
                   openEditor(action.editor, action.path);
                   break;
