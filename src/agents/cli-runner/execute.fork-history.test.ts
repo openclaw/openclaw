@@ -25,7 +25,7 @@ import { executePreparedCliRun } from "./execute.js";
 import { buildCliCurrentPrompt } from "./prompt-context.js";
 import { loadCliSessionPromptContext } from "./session-history.js";
 
-const forkAt = it.for(["reply", "compaction summary"] as const);
+const forkAt = it.for(["reply", "compaction summary", "summary at reset"] as const);
 
 forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTestFinished }) => {
   const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-fork-history-").make();
@@ -60,7 +60,7 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
     nativeIdentity: { cliSessionId: native.sessionId, externalId: native.resumeCheckpointId },
   });
   assert(seed.owned);
-  if (checkpoint === "compaction summary") {
+  if (checkpoint !== "reply") {
     await appendUser("before compaction", "old-stop:user");
     const before = await appendInjectedAssistantMessageToTranscript({
       ...parent,
@@ -68,6 +68,10 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
       abortMeta: { aborted: true, origin: "rpc", runId: "old-stop" },
     });
     assert(before.ok);
+    if (checkpoint === "summary at reset") {
+      const manager = await SessionManager.openAsync(parent);
+      await manager.appendResetBoundaryAsync("reset");
+    }
     await persistCliCompactionCheckpoint({
       ...parent,
       provider: "claude-cli",
@@ -180,16 +184,18 @@ forkAt("replays the stopped turn after a pinned %s", async (checkpoint, { onTest
   expect.soft(partialText).toContain("…[truncated]");
   expect.soft(partialText.endsWith(STOPPED_PARTIAL_MODEL_TAG)).toBe(true);
   expect.soft(partialText.length).toBeLessThanOrEqual(2_000);
-  expect
-    .soft(quoted)
-    .toContain(
-      checkpoint === "reply"
-        ? 'using "other-cli/other-model"'
-        : 'using "openclaw/gateway-injected", "other-cli/other-model"',
-    );
-  expect
-    .soft(quoted)
-    .toContain(`mcp__openclaw__sessions_history(${JSON.stringify({ sessionKey, limit: 100 })})`);
+  if (checkpoint !== "summary at reset") {
+    expect
+      .soft(quoted)
+      .toContain(
+        checkpoint === "reply"
+          ? 'using "other-cli/other-model"'
+          : 'using "openclaw/gateway-injected", "other-cli/other-model"',
+      );
+    expect
+      .soft(quoted)
+      .toContain(`mcp__openclaw__sessions_history(${JSON.stringify({ sessionKey, limit: 100 })})`);
+  }
   expect(quoted).not.toMatch(/other model (question|answer)/u);
   expect(request.promptContext?.prependContext).not.toMatch(
     /already at checkpoint|saved anchor|parent only after fork|unrelated queued input|before compaction|old stopped reply/,

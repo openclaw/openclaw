@@ -52,7 +52,16 @@ export function resolveCliTranscriptResumeStart(params: {
         meta.externalId === checkpointId
       );
     });
-    return checkpoint >= windowStart ? checkpoint + 1 : undefined;
+    if (checkpoint >= windowStart) {
+      return checkpoint + 1;
+    }
+    // A summary pinned to the closing reset resumes at the first post-reset entry.
+    const marker = entries[checkpoint];
+    return marker?.type === "reset" &&
+      checkpoint + 1 === windowStart &&
+      marker === entries.findLast((entry) => entry.type === "reset")
+      ? windowStart
+      : undefined;
   }
 
   const cursor = binding?.transcriptCursor;

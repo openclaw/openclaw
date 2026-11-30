@@ -243,17 +243,14 @@ export async function persistCliCompactionCheckpoint(
     skipMaintenance: true,
     update: (entry) => {
       const current = getResumedCliSessionBinding(entry, params.provider, params.binding);
-      if (
-        !current ||
-        current.forkNextResume ||
-        current.resumeCheckpointId === params.binding.resumeCheckpointId
-      ) {
+      if (current && !current.forkNextResume && current.resumeCheckpointId !== checkpointId) {
+        current.compactionAnchor = compactionAnchor;
+      } else {
         return false;
       }
       setCliSessionBinding(entry, params.provider, {
         ...current,
         resumeCheckpointId: params.binding.resumeCheckpointId,
-        compactionAnchor,
       });
       return true;
     },
