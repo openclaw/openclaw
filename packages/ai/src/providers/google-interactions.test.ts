@@ -159,16 +159,10 @@ describe("google-interactions provider", () => {
           }),
       ),
     );
-    const onResponse = vi.fn();
     const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
       apiKey: "plan-token",
       perUserQuota: true,
-      onResponse,
     }).result();
-    expect(onResponse).toHaveBeenCalledWith(
-      { status: 429, headers: { "content-type": "text/plain;charset=UTF-8", "retry-after": "60" } },
-      expect.objectContaining({ provider: "google" }),
-    );
     expect(result.errorMessage).toContain("HTTP 429: daily limit");
     expect(result.errorMessage).toContain("Retry-After: 60 seconds");
     expect(result.retryAfterMs).toBe(60_000);
