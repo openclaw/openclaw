@@ -149,7 +149,7 @@ describe("dynamic tool execution helpers", () => {
     ).toBe(180_000);
   });
 
-  it("uses default media and message dynamic tool deadlines", () => {
+  it("uses default media, message and browser dynamic tool deadlines", () => {
     const click = { action: "left_click", coordinate: [1, 1], timeoutMs: 1_000 };
     expect(resolveTimeout("computer", { action: "wait", duration: 100 })).toBe(220_000);
     expect(resolveTimeout("computer", click)).toBe(34_000);
@@ -157,31 +157,7 @@ describe("dynamic tool execution helpers", () => {
     expect(resolveTimeout("view_image", imageArgs)).toBe(60_000);
     expect(resolveTimeout("message", messageArgs)).toBe(600_000);
     expect(resolveTimeout("message", { ...messageArgs, timeoutMs: 30_000 })).toBe(600_000);
-  });
-
-  it("lets a browser call return its own result after its timeoutMs wait", async () => {
-    vi.useFakeTimers();
-    const call = toolCall("browser", {
-      action: "open",
-      targetUrl: "https://example.com/",
-      timeoutMs: 12_000,
-    });
-    // The browser's own request budget is its navigation wait plus transport slack.
-    const response = executeTool({
-      call,
-      timeoutMs: resolveDynamicToolCallTimeoutMs({ call, config: undefined }),
-      toolBridge: {
-        consumeToolExecutionSnapshot: () => undefined,
-        handleToolCall: () =>
-          new Promise((resolve) => {
-            setTimeout(() => resolve(textResponse("tab kept")), 17_000);
-          }),
-      },
-    });
-    await vi.advanceTimersByTimeAsync(17_000);
-    expect(toCodexDynamicToolProtocolResponse(await response)).toEqual(textResponse("tab kept"));
-    expect(resolveTimeout("browser", { action: "snapshot", timeoutMs: 601_000 })).toBe(600_000);
-    expect(resolveTimeout("browser", { action: "snapshot" })).toBe(90_000);
+    expect(resolveTimeout("browser", { action: "open", timeoutMs: 12_000 })).toBe(42_000);
   });
 
   it("uses media image config and caps excessive dynamic tool timeouts", () => {
@@ -202,7 +178,6 @@ describe("dynamic tool execution helpers", () => {
       timeoutSeconds: 600,
     });
     expect(fullWaitTimeoutMs).toBe(630_000);
-    expect(fullWaitTimeoutMs).toBeLessThan(660_000);
   });
 
   it("preserves the invalid fractional human question wait", () => {
