@@ -31,6 +31,24 @@ function createPolicy(cfg: OpenClawConfig, agentId?: string) {
 }
 
 describe("explicit model visibility policy", () => {
+  it("rejects a disallowed configured primary when fallbacks are disabled", () => {
+    const policy = createPolicy({
+      agents: {
+        defaults: {
+          model: { primary: "external/sensitive", fallbacks: [] },
+          modelPolicy: { allow: ["openai/*"] },
+        },
+      },
+    });
+    expect(() => policy.resolveSelection({ provider: "external", model: "sensitive" })).toThrow(
+      "and model fallback is disabled",
+    );
+    expect(policy.resolveSelection({ provider: "openai", model: "gpt-5.5" })).toEqual({
+      provider: "openai",
+      model: "gpt-5.5",
+    });
+  });
+
   it("tracks every exact configured picker ref independently of the allow policy", () => {
     const cfg = {
       agents: {
@@ -185,7 +203,11 @@ describe("explicit model visibility policy", () => {
     ["custom/team", "Reader", "custom/*"],
     ["custom", "custom/team/Reader", "custom/team/*"],
   ])("keeps %s/%s outside the literal wildcard %s", (provider, model, allow) => {
-    const cfg = { agents: { defaults: { modelPolicy: { allow: [allow] } } } };
+    const cfg = {
+      agents: {
+        defaults: { model: { fallbacks: ["custom/team/Reader"] }, modelPolicy: { allow: [allow] } },
+      },
+    };
     const allowed = { provider: "custom", model: "team/Reader" };
     const candidate = { provider, model };
     const policy = createModelVisibilityPolicy({

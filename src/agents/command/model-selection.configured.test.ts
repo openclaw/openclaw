@@ -388,6 +388,7 @@ describe("command selection with configured model facts", () => {
     };
     fixture.store[sessionKey] = { sessionId: "configured-child", updatedAt: 1 };
     if (mode === "wildcard") {
+      fixture.defaults.model = { primary: "custom/base", fallbacks: ["remote/z-first"] };
       fixture.defaults.modelPolicy = { allow: ["remote/*"] };
       fixture.inventory.mockReturnValue([
         catalogEntry("remote", "z-first"),

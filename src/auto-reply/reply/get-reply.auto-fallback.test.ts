@@ -320,6 +320,7 @@ describe("getReplyFromConfig auto-fallback primary probes", () => {
       defaults: {
         ...cfg.agents?.defaults,
         models: { "openai/gpt-5.5": { params: { thinking: "high" } } },
+        model: { primary: "openai/gpt-5.5", fallbacks: ["anthropic/nonthinking-fallback"] },
         modelPolicy: { allow: ["anthropic/*"] },
       },
     };

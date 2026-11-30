@@ -153,6 +153,7 @@ describe("installed Arcee catalog identity", () => {
           cfg: {
             agents: {
               defaults: {
+                model: { fallbacks: ["arcee/safe-model"] },
                 modelPolicy: {
                   allow: laterRow
                     ? ["arcee/trinity-large-thinking", "arcee/safe-model"]
