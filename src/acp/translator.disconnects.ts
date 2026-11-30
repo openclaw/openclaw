@@ -80,7 +80,7 @@ export class AcpTranslatorDisconnects {
     if (!disconnectContext) {
       return;
     }
-    void this.reconcilePendingPrompts(disconnectContext.generation, false);
+    void this.reconcilePendingPrompts(disconnectContext, false);
   }
 
   handleGatewayDisconnect(reason: string): void {
@@ -124,7 +124,7 @@ export class AcpTranslatorDisconnects {
     this.clearDisconnectTimer();
     this.disconnectTimer = setTimeout(() => {
       this.disconnectTimer = null;
-      void this.reconcilePendingPrompts(disconnectContext.generation, true);
+      void this.reconcilePendingPrompts(disconnectContext, true);
     }, ACP_GATEWAY_DISCONNECT_GRACE_MS);
     this.disconnectTimer.unref?.();
   }
@@ -151,25 +151,32 @@ export class AcpTranslatorDisconnects {
   }
 
   private async reconcilePendingPrompts(
-    observedDisconnectGeneration: number,
+    disconnectContext: AcpDisconnectContext,
     deadlineExpired: boolean,
   ): Promise<void> {
-    if (this.pendingPrompts.size === 0) {
-      if (this.disconnectGeneration === observedDisconnectGeneration) {
-        this.clearDisconnectTimer();
-      }
-      return;
-    }
-
-    const pendingEntries = [...this.pendingPrompts.entries()];
+    const observedDisconnectGeneration = disconnectContext.generation;
+    const pendingEntries = [...this.pendingPrompts].filter(
+      ([, pending]) => pending.disconnectContext === disconnectContext,
+    );
     let keepDisconnectTimer = false;
     for (const [sessionId, pending] of pendingEntries) {
-      if (this.pendingPrompts.get(sessionId) !== pending) {
+      if (
+        this.disconnectGeneration !== observedDisconnectGeneration ||
+        this.pendingPrompts.get(sessionId) !== pending
+      ) {
         continue;
       }
-      const disconnectContext = pending.disconnectContext;
-      if (disconnectContext?.generation !== observedDisconnectGeneration) {
-        continue;
+      if (!deadlineExpired && pending.restoreSubscription) {
+        try {
+          // Subscribe first: the snapshot then covers any final missed during setup.
+          await pending.restoreSubscription();
+        } catch (err) {
+          if (this.disconnectGeneration === observedDisconnectGeneration) {
+            const error = err instanceof Error ? err : new Error(String(err));
+            await this.rejectPendingPrompt(pending, error, { recordDisconnectNotice: true });
+          }
+          continue;
+        }
       }
       let result: AcpAgentWaitResult | undefined;
       try {
