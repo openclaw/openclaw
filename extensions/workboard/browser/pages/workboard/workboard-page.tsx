@@ -208,10 +208,13 @@ export function createWorkboardPage(
       ) {
         if (redirectedBoard !== boardId) {
           redirectedBoard = boardId;
-          host.navigation.openPage(workboardPageTarget(), {
-            replace: true,
-            preserveSearch: true,
-          });
+          host.navigation.openPage(
+            workboardPageTarget(state.boards.find((board) => !board.archivedAt)?.id),
+            {
+              replace: true,
+              preserveSearch: true,
+            },
+          );
         }
       } else {
         redirectedBoard = "";
@@ -400,7 +403,7 @@ export function createWorkboardPage(
           }}
         >
           <div class="page-title workboard-page-title">
-            <Show when={board()}>
+            <Show when={board()?.icon ? board() : undefined}>
               {(selected) => (
                 <WorkboardBoardGlyph board={selected()} class="workboard-board-glyph--header" />
               )}

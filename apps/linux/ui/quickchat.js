@@ -247,7 +247,7 @@ const elements = {
 
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 let agents = [];
-let activeIdentity = { id: "", name: "Agent", isDefault: true };
+let activeIdentity;
 let selectingAgent = false;
 let identityRequestSequence = 0;
 let sending = false;
@@ -359,9 +359,10 @@ function setGatewayState(payload) {
 
 function updateSendButton() {
   const empty = !elements.input.value.trim();
-  const streaming = activeReply !== null && !activeReply.terminal;
+  const streaming = activeReply !== null && !activeReply.terminalState;
   elements.send.disabled =
-    gatewayState !== "up" || empty || selectingAgent || sending || accepted || streaming;
+    gatewayState !== "up" || activeIdentity === null || empty ||
+    selectingAgent || sending || accepted || streaming;
   elements.send.classList.toggle("sending", sending);
   elements.send.classList.toggle("accepted", accepted);
   elements.sendIcon.textContent = sending ? "" : accepted ? "✓" : "↑";
@@ -734,12 +735,12 @@ function updateReplyWidgets(message) {
 }
 
 function terminalizeDisconnectedReply() {
-  if (!activeReply || activeReply.terminal) {
+  if (!activeReply || activeReply.terminalState) {
     return;
   }
   // Chat events are not replayed after a socket gap. Unlock the composer instead of leaving a
   // reply waiting forever for a terminal frame that may have been lost while disconnected.
-  activeReply.terminal = true;
+  activeReply.terminalState = "disconnected";
   elements.replyThinking.hidden = true;
   elements.reply.classList.add("has-error", "is-terminal");
   elements.replyState.textContent = "Interrupted";
@@ -754,13 +755,13 @@ function chatRunMatches(target, payload) {
     (target.agentId == null || payload?.agentId === target.agentId);
 }
 
-function startReply(target, identity, runId, prompt, expanded) {
+function startReply(target, prompt, expanded) {
   activeReply = {
-    runId,
+    runId: target.runId,
     gatewayGeneration: target.gatewayGeneration,
     sessionKey: target.sessionKey,
     agentId: typeof target.agentId === "string" ? target.agentId : null,
-    terminal: false,
+    terminalState: null,
     text: null,
     textIncomplete: false,
     widgets: [],
@@ -771,7 +772,7 @@ function startReply(target, identity, runId, prompt, expanded) {
   resetReplyPresentation(prompt);
   elements.replyThinking.textContent = reducedMotion.matches ? "…" : "Thinking…";
   elements.replyThinking.hidden = false;
-  elements.replyAgentName.textContent = identity?.name?.trim() || "Agent";
+  elements.replyAgentName.textContent = target.agentName;
   void invoke("quickchat_set_expanded", { expanded });
   scheduleWidgetSync();
 }
@@ -785,8 +786,14 @@ function applyChatEvent(payload) {
   if (activeReply.gatewayGeneration !== gatewayGeneration || !chatRunMatches(activeReply, payload)) {
     return;
   }
-  if (activeReply.terminal) {
-    return;
+  if (activeReply.terminalState) {
+    // Only a self-contained final can repair a stream with a gap.
+    if (activeReply.terminalState !== "disconnected" || payload.state !== "final" ||
+        assembleChatDelta(null, payload) === null) {
+      return;
+    }
+    elements.reply.classList.remove("has-error");
+    elements.replyError.textContent = "";
   }
 
   activeReply.textIncomplete ||= payload.missingTextBaseline === true;
@@ -812,8 +819,7 @@ function applyChatEvent(payload) {
     return;
   }
 
-  activeReply.terminal = true;
-  pendingChatEvents = [];
+  activeReply.terminalState = payload.state;
   elements.replyThinking.hidden = true;
   elements.reply.classList.add("is-terminal");
   if (payload.state === "final") {
@@ -841,7 +847,7 @@ function applyChatEvent(payload) {
 }
 
 function applyRecoveredReply(result) {
-  if ((activeReply?.terminal && !activeReply.textIncomplete) || result.status !== "ok") return;
+  if ((activeReply?.terminalState && !activeReply.textIncomplete) || result.status !== "ok") return;
   if (!Array.isArray(result.recoveredMessages) || result.recoveredMessages.length === 0) {
     throw new Error("The completed reply could not be recovered.");
   }
@@ -854,7 +860,7 @@ function applyRecoveredReply(result) {
     }
   }
   if (activeReply?.textIncomplete) {
-    activeReply.terminal = false;
+    activeReply.terminalState = null;
     elements.reply.classList.remove("has-error");
     elements.replyError.textContent = "";
   }
@@ -879,7 +885,7 @@ function prepareChatSend(payload) {
 }
 
 function handleChatEvent(payload) {
-  if (sending) {
+  if (sending && !chatRunMatches(activeReply, payload)) {
     // The Gateway may stream before the chat.send ack reaches invoke; replay only after the native
     // command returns the accepted routing target, then apply the same session/run filters.
     if (pendingChatTarget && !chatRunMatches(pendingChatTarget, payload)) {
@@ -919,17 +925,16 @@ function handleChatEvent(payload) {
     pendingChatEvents.push(buffered);
     return;
   }
-  if (activeReply) {
-    applyChatEvent(payload);
-  }
+  applyChatEvent(payload);
 }
 
 function renderIdentity(identity) {
   const name = identity?.name?.trim() || "Agent";
-  activeIdentity = { ...identity, name };
-  renderAvatar(elements.agentAvatar, activeIdentity);
-  elements.agentChip.title = name;
-  elements.input.placeholder = `Message ${name}`;
+  activeIdentity = identity;
+  renderAvatar(elements.agentAvatar, identity === null ? { name: "?" } : identity);
+  elements.agentChip.title = identity === null ? "Choose agent" : name;
+  elements.input.placeholder = identity === null ? "Choose an agent to send" : `Message ${name}`;
+  updateSendButton();
   renderAgentList();
 }
 
@@ -941,7 +946,7 @@ function renderAgentList() {
     option.type = "button";
     option.dataset.agentId = agent.id;
     option.setAttribute("role", "menuitemradio");
-    const active = agent.id === activeIdentity.id;
+    const active = agent.id === activeIdentity?.id;
     option.setAttribute("aria-checked", String(active));
     option.tabIndex = index === menuIndex ? 0 : -1;
 
@@ -971,7 +976,7 @@ async function refreshIdentity(owner = gatewayGeneration) {
     if (gatewayGeneration === owner && sequence === identityRequestSequence) renderIdentity(identity);
   } catch {
     if (gatewayGeneration === owner && sequence === identityRequestSequence) {
-      renderIdentity({ id: "", name: "Agent", isDefault: true });
+      renderIdentity(undefined);
     }
   }
 }
@@ -990,7 +995,7 @@ async function refreshAgents() {
 }
 
 async function selectAgent(agentId) {
-  if (selectingAgent || sending || accepted || (activeReply && !activeReply.terminal)) {
+  if (selectingAgent || sending || accepted || (activeReply && !activeReply.terminalState)) {
     return;
   }
   selectingAgent = true;
@@ -1001,7 +1006,7 @@ async function selectAgent(agentId) {
     const identity = await invoke("quickchat_select_agent", { agentId });
     if (gatewayGeneration !== owner) return;
     identityRequestSequence += 1;
-    if (activeIdentity.id !== identity.id) clearReply();
+    if (activeIdentity?.id !== identity.id) clearReply();
     renderIdentity(identity);
     closePopover();
   } catch (error) {
@@ -1053,7 +1058,7 @@ async function openNamedPopover(kind) {
   setPopoverVisibility(kind);
   positionPopover(kind);
   if (kind === "agents") {
-    const selectedIndex = agents.findIndex((agent) => agent.id === activeIdentity.id);
+    const selectedIndex = agents.findIndex((agent) => agent.id === activeIdentity?.id);
     menuIndex = Math.max(selectedIndex, 0);
     renderAgentList();
     elements.agentList.querySelectorAll(".agent-option")[menuIndex]?.focus();
@@ -1238,7 +1243,11 @@ function reveal() {
 async function send(openDashboard) {
   const message = elements.input.value.trim();
   if (gatewayState !== "up" || !message || selectingAgent || sending || accepted ||
-      (activeReply && !activeReply.terminal)) {
+      (activeReply && !activeReply.terminalState)) {
+    return;
+  }
+  if (activeIdentity === null) {
+    await openNamedPopover("agents");
     return;
   }
   sending = true;
@@ -1251,8 +1260,7 @@ async function send(openDashboard) {
   renderStatus();
   updateSendButton();
   try {
-    const sentIdentity = { ...activeIdentity };
-    const result = await invoke("quickchat_send", { message });
+    const result = await invoke("quickchat_send", { message, displayedAgentId: activeIdentity?.id });
     if (!result || typeof result.sessionKey !== "string") {
       throw new Error("Gateway accepted the message without a routing target.");
     }
@@ -1274,7 +1282,7 @@ async function send(openDashboard) {
       return;
     }
     accepted = true;
-    startReply(result, sentIdentity, result.runId, message,
+    startReply(result, message,
       sendDisclosureRevision === disclosureRevision ? true : replyExpanded);
     activeReply.textIncomplete = pendingChatOverflow;
     const bufferedEvents = pendingChatEvents;

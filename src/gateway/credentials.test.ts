@@ -44,12 +44,13 @@ function authoredConfig(authored: string, env: NodeJS.ProcessEnv, mode?: "local"
 const ENV_AUTH = { token: "env-token", password: "env-password" }; // pragma: allowlist secret
 const NO_AUTH = { token: undefined, password: undefined };
 const TRUSTED_PROXY_PASSWORD = "local-trusted-proxy-password"; // pragma: allowlist secret
-const local = (
-  auth: GatewayConfig["auth"] = {},
-  remote?: GatewayConfig["remote"],
-): GatewayConfig => ({ mode: "local", auth, ...(remote && { remote }) });
+const local = (auth: GatewayConfig["auth"], remote?: GatewayConfig["remote"]): GatewayConfig => ({
+  mode: "local",
+  auth,
+  ...(remote && { remote }),
+});
 const remote = (
-  credentials: GatewayConfig["remote"] = {},
+  credentials: GatewayConfig["remote"],
   auth: GatewayConfig["auth"] = {},
 ): GatewayConfig => ({
   mode: "remote",
