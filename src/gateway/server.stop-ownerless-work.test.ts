@@ -334,13 +334,14 @@ it("keeps the goal's starter able to stop it after other turns in between", asyn
       ["Steer note", "steer"],
       ["/goal set A different objective", undefined],
     ] as const) {
-      await dave.request("chat.send", {
+      const send = dave.request("chat.send", {
         agentId: "main",
         sessionKey: other,
         message,
         idempotencyKey: `dave-${message}`,
         ...(queueMode ? { queueMode } : {}),
       });
+      await expect(send, `dave's ${message}`).resolves.toBeDefined();
     }
     expect(stream.heldGoalTurn("hold-other-goal")).toBe(true);
     await fixture.invited.request("chat.abort", { sessionKey: other });
@@ -361,13 +362,16 @@ it("keeps the goal's starter able to stop it after a scheduled turn in between",
       await holdGoalContinuation(stream, fixture.invited, sessionKey, id);
       // alice's scheduled turn queues behind the goal turn and runs next; the scheduler owns
       // its own next occurrence, so carol's next message continues the goal.
-      await holdScheduledTurn(fixture, sessionKey, "scheduled-note");
+      await holdScheduledTurn(fixture, sessionKey, "hold-sched-cron");
       stream.release(id);
+      // The scheduled turn holds under its own id, or under the goal's id when it carries history.
+      const cron = () =>
+        stream.held("hold-sched-cron") ? "hold-sched-cron" : stream.heldGoalTurn(id) ? "" : id;
       await until(
-        () => stream.turns(id) === 3 && stream.held(id) && !stream.heldGoalTurn(id),
+        () => stream.turns(id) + stream.turns("hold-sched-cron") >= 3 && stream.held(cron()),
         "scheduled turn",
       );
-      stream.release(id);
+      stream.release(cron());
       await fixture.invited.request("chat.send", {
         agentId: "main",
         sessionKey,
