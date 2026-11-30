@@ -58,6 +58,7 @@ export function createBrowserPanelPresentation(
   scheduleAfterRender: (callback: () => void) => void,
 ) {
   let activeSessionKey = "";
+  let pendingShow: string | undefined;
   let activeDashboardKey: string | undefined;
   let activeSessionTabsKey: string | undefined;
   let consumedPreferredRevision: string | undefined;
@@ -148,6 +149,9 @@ export function createBrowserPanelPresentation(
     const presentationChanged =
       element.embedded && (changed.has("embedded") || changed.has("presented"));
     const contextChanged = synchronizeBrowserContext();
+    if (contextChanged || !browserPanelIsOpen()) {
+      pendingShow = undefined;
+    }
     const sessionTabsKey =
       !element.dashboardTarget && element.sessionKey.trim()
         ? JSON.stringify(browserRequestReferencedTabs(element.sessionTabs).map(browserTabKey))
@@ -268,6 +272,57 @@ export function createBrowserPanelPresentation(
     }
   }
 
+  async function reportBrowserShow(requestId: string): Promise<void> {
+    const { client, sessionKey } = element;
+    if (!client) {
+      return;
+    }
+    pendingShow = requestId;
+    const deadline = performance.now() + 7_500;
+    await browser.refreshAll();
+    // A successful tab query is not presentation. Wait for mounted empty-state
+    // content or a decoded, visible preview for the current target.
+    while (performance.now() < deadline) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 50);
+      });
+      if (
+        pendingShow !== requestId ||
+        !element.isConnected ||
+        element.client !== client ||
+        element.sessionKey !== sessionKey ||
+        !browserPanelIsOpen()
+      ) {
+        return;
+      }
+      if (document.visibilityState !== "visible" || browser.loading) {
+        continue;
+      }
+      const { empty, preview } = browser.input.elements;
+      const tab = browser.tabs.find((entry) => entry.id === browser.activeTargetId);
+      const visible = (node: HTMLElement) =>
+        node.isConnected &&
+        node.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+      const presentation =
+        tab &&
+        browser.view?.targetId === tab.id &&
+        preview?.complete &&
+        preview.naturalWidth > 0 &&
+        preview.getAttribute("src") === browser.view?.dataUrl &&
+        visible(preview)
+          ? ({ panel: "browser", status: "tab-displayed", targetId: tab.targetId } as const)
+          : !browser.errorText && browser.tabs.length === 0 && empty && visible(empty)
+            ? ({ panel: "browser", status: "opened-empty" } as const)
+            : undefined;
+      if (presentation) {
+        await client.request("ui.command.result", { requestId, presentation }).catch(() => {
+          // The Gateway owns the timeout and never accepts a replacement socket.
+        });
+        return;
+      }
+    }
+  }
+
   const handleToggleRequest = (event: Event): void => {
     if (element.fixedTab) {
       return;
@@ -309,12 +364,15 @@ export function createBrowserPanelPresentation(
       });
     } else if (detail?.newTab === true) {
       browser.beginNewTab();
+    } else if (detail?.requestId) {
+      void reportBrowserShow(detail.requestId);
     } else if (shouldRefresh && !followPreferredTab()) {
       void browser.refreshAll();
     }
   };
 
   function closePanel(): void {
+    pendingShow = undefined;
     browser.suspendView();
     dockLayout.setOpen(false);
   }

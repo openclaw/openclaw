@@ -9,7 +9,7 @@ import {
   errorShape,
   type UiCommandParams,
   type UiCommandResult,
-  type UiPortalPresentation,
+  type UiPresentation,
   validateUiCommandParams,
   validateUiCommandReportParams,
 } from "../../../packages/gateway-protocol/src/index.js";
@@ -30,8 +30,9 @@ import { defineValidatedGatewayMethod } from "./validation.js";
 const PRESENTATION_TIMEOUT_MS = 8_000;
 type PendingPresentation = {
   recipient: GatewayClient;
+  panel: "browser" | "portal";
   portalId?: string;
-  finish: (presentation: UiPortalPresentation) => void;
+  finish: (presentation: UiPresentation) => void;
 };
 // Only in-flight observations are retained; never reuse another browser’s result.
 const presentations = new Map<string, PendingPresentation>();
@@ -39,10 +40,11 @@ const presentations = new Map<string, PendingPresentation>();
 function waitForPresentation(
   requestId: string,
   recipient: GatewayClient,
+  panel: PendingPresentation["panel"],
   portalId?: string,
-): Promise<UiPortalPresentation> {
+): Promise<UiPresentation> {
   return new Promise((resolve) => {
-    const finish = (presentation: UiPortalPresentation) => {
+    const finish = (presentation: UiPresentation) => {
       clearTimeout(timer);
       recipient.connectionSignal?.removeEventListener("abort", disconnected);
       presentations.delete(requestId);
@@ -50,13 +52,13 @@ function waitForPresentation(
     };
     const unverified = (reason: "client-timeout" | "client-disconnected") =>
       finish({
-        ...(portalId ? { portalId } : {}),
+        ...(panel === "browser" ? { panel } : portalId ? { portalId } : {}),
         status: "unverified",
         reason,
       });
     const disconnected = () => unverified("client-disconnected");
     const timer = setTimeout(() => unverified("client-timeout"), PRESENTATION_TIMEOUT_MS);
-    presentations.set(requestId, { recipient, portalId, finish });
+    presentations.set(requestId, { recipient, panel, portalId, finish });
     recipient.connectionSignal?.addEventListener("abort", disconnected, { once: true });
   });
 }
@@ -167,7 +169,10 @@ export const uiCommandHandlers: GatewayRequestHandlers = {
         pending.recipient.connectionSignal?.aborted ||
         client.invalidated ||
         client.connectionSignal?.aborted ||
-        (pending.portalId && params.presentation.portalId !== pending.portalId)
+        pending.panel !== ("panel" in params.presentation ? params.presentation.panel : "portal") ||
+        (pending.portalId &&
+          (!("portalId" in params.presentation) ||
+            params.presentation.portalId !== pending.portalId))
       ) {
         respond(true, { ok: false });
         return;
@@ -181,11 +186,14 @@ export const uiCommandHandlers: GatewayRequestHandlers = {
     validateUiCommandParams,
     async (options) => {
       const command = options.params.command;
-      const requestId =
-        command.kind === "panel" && command.panel === "portal" && command.open
-          ? randomUUID()
+      const observedPanel =
+        command.kind === "panel" &&
+        command.open &&
+        (command.panel === "portal" || command.panel === "browser")
+          ? command.panel
           : undefined;
-      let observation: Promise<UiPortalPresentation> | undefined;
+      const requestId = observedPanel ? randomUUID() : undefined;
+      let observation: Promise<UiPresentation> | undefined;
       const result = dispatchUiCommandToRequester({
         ...options,
         // Correlation is assigned here, never accepted from a caller.
@@ -195,22 +203,24 @@ export const uiCommandHandlers: GatewayRequestHandlers = {
           ...(options.params.agentId ? { agentId: options.params.agentId } : {}),
           ...(requestId ? { requestId } : {}),
         },
-        beforeDispatch: requestId
-          ? (recipient) => {
-              observation = waitForPresentation(
-                requestId,
-                recipient,
-                "portalId" in command ? command.portalId : undefined,
-              );
-            }
-          : undefined,
+        beforeDispatch:
+          requestId && observedPanel
+            ? (recipient) => {
+                observation = waitForPresentation(
+                  requestId,
+                  recipient,
+                  observedPanel,
+                  "portalId" in command ? command.portalId : undefined,
+                );
+              }
+            : undefined,
       });
       if (result.ok) {
         const presentation = observation ? await observation : undefined;
         resolveGatewayPersonalToolParticipant(
           options.client?.internal?.agentRuntimeIdentity,
         )?.assertCurrent();
-        // Portal feedback is additive; unrelated UI commands retain their response contract.
+        // Presentation feedback is additive; unrelated UI commands retain their response contract.
         const reply: UiCommandResult = {
           ok: true,
           ...(presentation ? { delivery: "dispatched", presentation } : {}),

@@ -225,12 +225,14 @@ function ViewportContent(
           icon={<Icon name="globe" />}
           heading={t("chat.sidePanel.browser")}
           description={t("chat.sidePanel.browserEmpty")}
+          statusRef={(element) => (props.controller.input.elements.empty = element)}
         />
       </Match>
       <Match when={Boolean(props.controller.view)}>
         <div class="bp-stage" ref={(element) => (props.controller.input.elements.stage = element)}>
           <img
             class="bp-shot"
+            ref={(element) => (props.controller.input.elements.preview = element)}
             src={props.controller.view!.dataUrl}
             alt={props.controller.view?.metrics?.title || ""}
           />
