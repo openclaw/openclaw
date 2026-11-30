@@ -8,6 +8,7 @@ import {
   setDeferredPluginMigrationConfigFacts,
 } from "../../config/deferred-plugin-migration-config.js";
 import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
+import { serializePluginInstallRecordMap } from "../../config/plugin-install-record-map.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import type { DeferredPluginMigration } from "../../infra/deferred-plugin-migrations.js";
@@ -24,8 +25,11 @@ export function collectPluginReloadTargets(
   const targets: PluginInstallBatchTarget[] = [];
   for (const [pluginId, record] of Object.entries(current)) {
     if (artifactKey(previous[pluginId]) !== artifactKey(record)) {
-      // Reload checks the JSON-published record, which omits optional undefined fields.
-      targets.push({ pluginId, installHash: hashStableJson(JSON.parse(JSON.stringify(record))) });
+      // Match the installed-index writer's published record, not its in-memory shape.
+      const published = JSON.parse(
+        serializePluginInstallRecordMap({ [pluginId]: record }),
+      ) as Record<string, PluginInstallRecord>;
+      targets.push({ pluginId, installHash: hashStableJson(published[pluginId]) });
     }
   }
   return targets;
