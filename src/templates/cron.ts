@@ -179,7 +179,7 @@ async function templateSchedulesNeedSetup(
     if (typeof url !== "string") {
       throw new Error("Template OAuth requirement has no declared MCP server URL.");
     }
-    return [operatorMcpOAuthIdentity(requirement.mcpServer, url).storeKey];
+    return [{ storeKey: operatorMcpOAuthIdentity(requirement.mcpServer, url).storeKey }];
   });
   if (identities.length === 0) {
     return false;

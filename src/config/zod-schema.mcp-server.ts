@@ -4,6 +4,23 @@ import { sensitive } from "./zod-schema.sensitive.js";
 
 const HttpUrlSchema = z.string().url().refine(isHttpUrl, "Expected http:// or https:// URL");
 
+function isSecureOAuthUrl(value: string): boolean {
+  const url = URL.parse(value);
+  return (
+    url !== null &&
+    !url.username &&
+    !url.password &&
+    !value.includes("#") &&
+    (isHttpsUrl(url) ||
+      (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
+  );
+}
+
+const McpOAuthIssuerSchema = HttpUrlSchema.refine(
+  (value) => isSecureOAuthUrl(value) && !value.includes("?"),
+  "Expected an HTTPS issuer URL (HTTP is allowed on loopback) without credentials, query or fragment",
+);
+
 const McpOAuthClientMetadataUrlSchema = z
   .string()
   .url()
@@ -43,6 +60,9 @@ export const McpServerSchema = z
         authProfileId: z.string().trim().min(1).optional(),
         scope: z.string().trim().min(1).optional(),
         redirectUrl: HttpUrlSchema.optional(),
+        clientId: z.string().trim().min(1).optional(),
+        issuer: McpOAuthIssuerSchema.optional(),
+        allowUnadvertisedPkce: z.boolean().optional(),
         clientMetadataUrl: McpOAuthClientMetadataUrlSchema.optional(),
       })
       .optional(),
@@ -109,6 +129,46 @@ export const McpServerSchema = z
         message: `unsupported key "disabled"; use ${replacement}`,
         path: ["disabled"],
       });
+    }
+    const oauth = data.oauth;
+    if (oauth?.allowUnadvertisedPkce !== undefined && !oauth.clientId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["oauth", "allowUnadvertisedPkce"],
+        message: "oauth.allowUnadvertisedPkce requires a pre-registered public client",
+      });
+    }
+    if (oauth?.clientId || oauth?.issuer) {
+      const issue = (field: "clientId" | "issuer" | "redirectUrl", message: string) =>
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["oauth", field], message });
+      if (!oauth.clientId) {
+        issue("clientId", "oauth.issuer requires oauth.clientId");
+      }
+      if (!oauth.issuer) {
+        issue("issuer", "oauth.clientId requires oauth.issuer");
+      }
+      if (!oauth.redirectUrl) {
+        issue("redirectUrl", "oauth.clientId requires the exact registered oauth.redirectUrl");
+      } else if (!isSecureOAuthUrl(oauth.redirectUrl)) {
+        issue(
+          "redirectUrl",
+          "Expected an HTTPS redirect URL (HTTP is allowed on loopback) without credentials or fragment",
+        );
+      }
+      if (
+        data.auth !== "oauth" ||
+        !data.url ||
+        data.command !== undefined ||
+        data.transport === "stdio"
+      ) {
+        issue("clientId", 'oauth.clientId requires an HTTP server with auth: "oauth"');
+      }
+      if (oauth.authProfileId || oauth.clientMetadataUrl) {
+        issue(
+          "clientId",
+          "oauth.clientId cannot be combined with oauth.authProfileId or oauth.clientMetadataUrl",
+        );
+      }
     }
     if (data.oauth?.identity === "per-requester") {
       if (data.auth !== "oauth") {

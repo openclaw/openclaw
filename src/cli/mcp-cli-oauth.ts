@@ -8,6 +8,7 @@ import type { McpOAuthLoginLifecycle } from "../agents/mcp-oauth-provider.js";
 import {
   clearMcpOAuthCredentials,
   completeMcpOAuthAuthorization,
+  countMcpOAuthPrincipals,
   startMcpOAuthAuthorization,
 } from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
@@ -29,6 +30,21 @@ type McpOAuthCommandDeps = {
   loadServer: (name: string) => Promise<Record<string, unknown>>;
   fail: (message: string) => never;
 };
+
+export async function countConnectedMcpPrincipals(
+  name: string,
+  server: Record<string, unknown>,
+): Promise<number | undefined> {
+  const resolved = resolveMcpTransportConfig(name, server);
+  if (
+    server.auth !== "oauth" ||
+    resolved?.kind !== "http" ||
+    asRecord(server.oauth)?.identity !== "per-requester"
+  ) {
+    return undefined;
+  }
+  return countMcpOAuthPrincipals(operatorMcpOAuthIdentity(name, resolved.url), resolved.oauth);
+}
 
 /** A running Gateway owns shared sign-in; the local flows serve only a stopped Gateway. */
 export function registerMcpOAuthCommands(mcp: Command, { loadServer, fail }: McpOAuthCommandDeps) {

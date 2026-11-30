@@ -9,7 +9,6 @@ import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import { readMcpOAuthStoreReadOnly } from "../agents/mcp-oauth-store.js";
 import {
-  countMcpOAuthPrincipals,
   readMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
 } from "../agents/mcp-oauth.js";
@@ -26,7 +25,7 @@ import { createLazyRuntimeMethod } from "../shared/lazy-runtime.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { formatCliCommand } from "./command-format.js";
 import { formatCliJsonFailure } from "./failure-output.js";
-import { registerMcpOAuthCommands } from "./mcp-cli-oauth.js";
+import { countConnectedMcpPrincipals, registerMcpOAuthCommands } from "./mcp-cli-oauth.js";
 import {
   formatMcpProbeIssues,
   probeMcpServers,
@@ -260,6 +259,8 @@ async function collectMcpDoctorIssues(params: {
         if (asRecord(server.oauth)?.identity !== "per-requester") {
           const authStatus = await readMcpOAuthCredentialsStatus(
             operatorMcpOAuthIdentity(name, resolved.url),
+            undefined,
+            resolved.oauth,
           );
           if (authStatus.state !== "authorized") {
             const state =
@@ -348,21 +349,6 @@ async function collectMcpDoctorIssues(params: {
   return issues;
 }
 
-async function countConnectedMcpPrincipals(
-  name: string,
-  server: Record<string, unknown>,
-): Promise<number | undefined> {
-  const resolved = resolveMcpTransportConfig(name, server);
-  if (
-    server.auth !== "oauth" ||
-    resolved?.kind !== "http" ||
-    asRecord(server.oauth)?.identity !== "per-requester"
-  ) {
-    return undefined;
-  }
-  return countMcpOAuthPrincipals(operatorMcpOAuthIdentity(name, resolved.url));
-}
-
 async function buildMcpStatusEntries(
   servers: Record<string, Record<string, unknown>>,
 ): Promise<McpStatusEntry[]> {
@@ -404,7 +390,7 @@ async function buildMcpStatusEntries(
           hasCodeVerifier: Boolean(store.codeVerifier),
           hasDiscoveryState: Boolean(store.discoveryState),
           hasLastAuthorizationUrl: Boolean(store.lastAuthorizationUrl),
-          ...(await readMcpOAuthCredentialsStatus(identity, store)),
+          ...(await readMcpOAuthCredentialsStatus(identity, store, resolved.oauth)),
         };
       } else {
         entry.connectedPrincipals = await countConnectedMcpPrincipals(name, server);

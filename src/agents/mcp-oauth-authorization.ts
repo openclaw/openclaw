@@ -6,6 +6,7 @@ import {
   hasMcpOAuthAuthorization,
   projectMcpOAuthAuthorization,
 } from "./mcp-oauth-authorization-facts.js";
+import { resolveMcpOAuthPublicClient, type McpOAuthConfig } from "./mcp-oauth-client-binding.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { retainMcpOAuthAuthorizationState } from "./mcp-oauth-store.authorization.js";
 import { mutateMcpOAuthStore, readMcpOAuthStoreReadOnly } from "./mcp-oauth-store.js";
@@ -13,9 +14,11 @@ import { mutateMcpOAuthStore, readMcpOAuthStoreReadOnly } from "./mcp-oauth-stor
 /** Capture native credential custody without refreshing or holding a flow lease over a source. */
 export async function captureMcpOAuthAuthorization(params: {
   identity: McpOAuthIdentity;
+  config?: McpOAuthConfig;
   assertCurrent: () => void;
 }): Promise<McpConnectionAuthority> {
   const storeKey = params.identity.storeKey;
+  const publicClientBinding = resolveMcpOAuthPublicClient(params.config)?.binding;
   const assertCaller = params.assertCurrent;
   const context = captureOpenClawStateWorkerContext();
   const assertSource = () => {
@@ -44,6 +47,7 @@ export async function captureMcpOAuthAuthorization(params: {
     let store = await readCanonical();
     if (
       !hasMcpOAuthAuthorization(store) ||
+      store.tokenPublicClientBinding !== publicClientBinding ||
       (!store.tokens?.refresh_token &&
         store.tokenExpiresAt !== undefined &&
         store.tokenExpiresAt <= Date.now())

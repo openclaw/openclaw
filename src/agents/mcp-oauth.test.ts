@@ -22,8 +22,10 @@ import {
   readMcpOAuthStore as readStoreFor,
 } from "./mcp-oauth-store.js";
 import {
+  clearMcpOAuthCredentials,
   completeMcpOAuthAuthorization,
   countMcpOAuthPrincipals,
+  readMcpOAuthCredentialsStatuses,
   readMcpOAuthCredentialsStatus,
   resolveMcpOAuthAccessToken as resolveToken,
   startMcpOAuthAuthorization,
@@ -62,15 +64,22 @@ async function runGatewayOAuthCallback(params: {
   server: McpServerConfig;
   code: string;
   state: string;
+  iss?: string;
+  publicOrigin?: string;
 }) {
   const response = createResponse();
+  const query = new URLSearchParams({ code: params.code, state: params.state });
+  if (params.iss !== undefined) {
+    query.set("iss", params.iss);
+  }
   await handleMcpOAuthCallback(
-    createRequest({
-      path: `/oauth/mcp/callback?code=${params.code}&state=${params.state}`,
-    }),
+    createRequest({ path: `/oauth/mcp/callback?${query}` }),
     response.res,
     {
-      config: { mcp: { servers: { fixture: params.server } } },
+      config: {
+        gateway: { publicOrigin: params.publicOrigin },
+        mcp: { servers: { fixture: params.server } },
+      },
       log: { warn: vi.fn() },
     },
   );
@@ -91,7 +100,16 @@ function sendOAuthJson(response: ServerResponse, body: unknown, status = 200): v
   response.end(JSON.stringify(body));
 }
 
-async function startAuthorizationServer() {
+async function startAuthorizationServer(
+  options: {
+    publicClientId?: string;
+    clientMetadataDocument?: boolean;
+    pkceMethods?: string[] | null;
+  } = {},
+) {
+  const { publicClientId, clientMetadataDocument } = options;
+  const receivedGrants: string[] = [];
+  let registrationRequests = 0;
   const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? "/", issuer);
     if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
@@ -105,19 +123,45 @@ async function startAuthorizationServer() {
         issuer,
         authorization_endpoint: `${issuer}/authorize`,
         token_endpoint: `${issuer}/token`,
-        registration_endpoint: `${issuer}/register`,
+        ...(publicClientId
+          ? { authorization_response_iss_parameter_supported: true }
+          : { registration_endpoint: `${issuer}/register` }),
+        ...(clientMetadataDocument ? { client_id_metadata_document_supported: true } : {}),
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code", "refresh_token"],
         token_endpoint_auth_methods_supported: ["none"],
-        code_challenge_methods_supported: ["S256"],
+        ...(options.pkceMethods === null
+          ? {}
+          : { code_challenge_methods_supported: options.pkceMethods ?? ["S256"] }),
       });
     }
     if (url.pathname === "/register" && request.method === "POST") {
+      registrationRequests++;
       const metadata = JSON.parse(await readOAuthBody(request)) as Record<string, unknown>;
       return sendOAuthJson(response, { ...metadata, client_id: "fixture-client" }, 201);
     }
     if (url.pathname === "/token" && request.method === "POST") {
       const form = new URLSearchParams(await readOAuthBody(request));
+      const grant = form.get("grant_type");
+      receivedGrants.push(grant ?? "");
+      if (publicClientId) {
+        if (
+          form.get("client_id") !== publicClientId ||
+          form.has("client_secret") ||
+          request.headers.authorization ||
+          form.get("resource") !== `${issuer}/mcp`
+        ) {
+          return sendOAuthJson(response, { error: "invalid_client" }, 400);
+        }
+        if (grant === "refresh_token") {
+          return form.get("refresh_token") === "fixture-refresh"
+            ? sendOAuthJson(response, makeTokens("refreshed-token", "rotated-refresh"))
+            : sendOAuthJson(response, { error: "invalid_grant" }, 400);
+        }
+        if (form.get("redirect_uri") !== "https://gateway.example.com/oauth/mcp/callback") {
+          return sendOAuthJson(response, { error: "invalid_grant" }, 400);
+        }
+      }
       const challenge = createHash("sha256")
         .update(form.get("code_verifier") ?? "")
         .digest("base64url");
@@ -128,7 +172,7 @@ async function startAuthorizationServer() {
         access_token: `access-${challenge.slice(0, 8)}`,
         refresh_token: "fixture-refresh",
         token_type: "Bearer",
-        expires_in: 3600,
+        expires_in: publicClientId ? 1 : 3600,
       });
     }
     response.writeHead(404).end();
@@ -147,6 +191,10 @@ async function startAuthorizationServer() {
   const issuer = `http://127.0.0.1:${address.port}`;
   return {
     issuer,
+    receivedGrants,
+    get registrationRequests() {
+      return registrationRequests;
+    },
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
@@ -630,4 +678,239 @@ describe("MCP OAuth provider", () => {
       await fixture.close();
     }
   });
+
+  itWithHome(
+    "uses an issuer-bound public client for separate requester consent and refresh",
+    async () => {
+      const { auth: realAuth } = await vi.importActual<
+        typeof import("@modelcontextprotocol/client")
+      >("@modelcontextprotocol/client");
+      authMock.mockImplementation(realAuth);
+      const clientId = "calendar-public-client";
+      const fixture = await startAuthorizationServer({ publicClientId: clientId });
+      const publicOrigin = "https://gateway.example.com";
+      const redirectUrl = `${publicOrigin}/oauth/mcp/callback`;
+      const rawServer = {
+        url: `${fixture.issuer}/mcp`,
+        transport: "streamable-http" as const,
+        auth: "oauth" as const,
+        oauth: {
+          identity: "per-requester" as const,
+          issuer: fixture.issuer,
+          clientId,
+          redirectUrl,
+        },
+      };
+      const config = resolveMcpTransportConfig("fixture", rawServer);
+      assert(config?.kind === "http");
+      const identity = requesterIdentity("fixture", config.url, "first-requester");
+      const other = requesterIdentity("fixture", config.url, "second-requester");
+      const start = async () => {
+        const pending = await startMcpOAuthAuthorization(identity, config, { redirectUrl });
+        assert(pending.status === "redirect");
+        return pending;
+      };
+      const finish = (
+        pending: Awaited<ReturnType<typeof start>>,
+        overrides: Partial<Parameters<typeof runGatewayOAuthCallback>[0]> = {},
+      ) =>
+        runGatewayOAuthCallback({
+          server: rawServer,
+          code: authorizationCode(pending.authorizationUrl),
+          state: pending.state,
+          iss: fixture.issuer,
+          publicOrigin,
+          ...overrides,
+        });
+      try {
+        await expect(
+          startMcpOAuthAuthorization(identity, config, { redirectUrl: `${redirectUrl}/` }),
+        ).rejects.toThrow("callback does not match");
+        await expect(
+          startMcpOAuthAuthorization(
+            identity,
+            { ...config, oauth: { ...config.oauth, issuer: `${fixture.issuer}/` } },
+            {},
+          ),
+        ).rejects.toThrow("issuer does not match");
+
+        const mismatchedIssuer = await start();
+        expect((await finish(mismatchedIssuer, { iss: `${fixture.issuer}/` })).res.statusCode).toBe(
+          400,
+        );
+        const missingIssuer = await start();
+        expect((await finish(missingIssuer, { iss: undefined })).res.statusCode).toBe(400);
+        const mismatchedCallback = await start();
+        expect(
+          (await finish(mismatchedCallback, { publicOrigin: "https://changed.example.com" })).res
+            .statusCode,
+        ).toBe(404);
+        expect(
+          (
+            await finish(mismatchedCallback, {
+              server: { ...rawServer, oauth: { ...rawServer.oauth, clientId: "replacement" } },
+            })
+          ).res.statusCode,
+        ).toBe(400);
+        expect(fixture.receivedGrants).toEqual([]);
+
+        const pending = await start();
+        const authorization = new URL(pending.authorizationUrl);
+        expect(Object.fromEntries(authorization.searchParams)).toMatchObject({
+          client_id: clientId,
+          redirect_uri: redirectUrl,
+          resource: config.url,
+          code_challenge_method: "S256",
+        });
+        const callbacks = await Promise.all([finish(pending), finish(pending)]);
+        expect(callbacks.map(({ res }) => res.statusCode).toSorted((a, b) => a - b)).toEqual([
+          200, 404,
+        ]);
+
+        const selected = { identity, config: config.oauth };
+        const unrelated = {
+          identity: other,
+          config: config.oauth,
+          allowMissingToken: true as const,
+        };
+        await expect(resolveToken(unrelated)).resolves.toBeUndefined();
+        await expect(
+          Promise.all([resolveToken(selected), resolveToken(selected)]),
+        ).resolves.toEqual(["refreshed-token", "refreshed-token"]);
+        expect(fixture.receivedGrants).toEqual(["authorization_code", "refresh_token"]);
+        expect(fixture.registrationRequests).toBe(0);
+
+        const alternatives = [
+          undefined,
+          { ...rawServer.oauth, clientId: "replacement-client" },
+          { ...rawServer.oauth, issuer: `${fixture.issuer}/replacement` },
+          { ...rawServer.oauth, redirectUrl: `${redirectUrl}/` },
+        ].map((oauth) => ({ identity, config: oauth }));
+        await expect(
+          readMcpOAuthCredentialsStatuses([selected, unrelated, ...alternatives]),
+        ).resolves.toEqual([
+          { state: "authorized", expiresAt: expect.any(Number) },
+          { state: "unauthenticated" },
+          ...alternatives.map(() => ({ state: "requires-authorization" })),
+        ]);
+        for (const alternative of alternatives) {
+          await expect(
+            resolveToken({ ...alternative, allowMissingToken: true }),
+          ).resolves.toBeUndefined();
+        }
+        await clearMcpOAuthCredentials(identity);
+        await expect(
+          resolveToken({ ...selected, allowMissingToken: true }),
+        ).resolves.toBeUndefined();
+
+        // Pre-existing registration and consent cannot be adopted by the public client.
+        seedMcpOAuthStoreForTest(identity.storeKey, {
+          clientInformation: { client_id: "legacy-client" },
+          tokens: makeTokens("legacy-token", "legacy-refresh"),
+          tokenExpiresAt: Date.now() + 3_600_000,
+        });
+        await expect(
+          resolveToken({ ...selected, allowMissingToken: true }),
+        ).resolves.toBeUndefined();
+        expect(new URL((await start()).authorizationUrl).searchParams.get("client_id")).toBe(
+          clientId,
+        );
+        expect(fixture.receivedGrants).toEqual(["authorization_code", "refresh_token"]);
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  itWithHome(
+    "requires S256 metadata unless this public client explicitly allows an omission",
+    async () => {
+      const { auth: realAuth } = await vi.importActual<
+        typeof import("@modelcontextprotocol/client")
+      >("@modelcontextprotocol/client");
+      authMock.mockImplementation(realAuth);
+      const publicOrigin = "https://gateway.example.com";
+      const options: { publicClientId: string; pkceMethods: string[] | null } = {
+        publicClientId: "calendar-public-client",
+        pkceMethods: null,
+      };
+      const fixture = await startAuthorizationServer(options);
+      try {
+        const rawServer = {
+          url: `${fixture.issuer}/mcp`,
+          transport: "streamable-http" as const,
+          auth: "oauth" as const,
+          oauth: {
+            identity: "per-requester" as const,
+            clientId: options.publicClientId,
+            issuer: fixture.issuer,
+            redirectUrl: `${publicOrigin}/oauth/mcp/callback`,
+          },
+        };
+        const config = resolveMcpTransportConfig("fixture", rawServer);
+        assert(config?.kind === "http");
+        const identity = requesterIdentity("fixture", config.url, "requester");
+        const oauth = { ...rawServer.oauth, allowUnadvertisedPkce: true };
+        const compatible = { ...config, oauth };
+        await expect(startMcpOAuthAuthorization(identity, config, {})).rejects.toThrow(
+          "omits code_challenge_methods_supported",
+        );
+
+        options.pkceMethods = ["plain"];
+        await expect(startMcpOAuthAuthorization(identity, compatible, {})).rejects.toThrow(
+          "does not advertise support for S256",
+        );
+        options.pkceMethods = null;
+
+        const finish = async (server: McpServerConfig) => {
+          const pending = await startMcpOAuthAuthorization(identity, compatible, {});
+          assert(pending.status === "redirect");
+          expect(new URL(pending.authorizationUrl).searchParams.get("code_challenge_method")).toBe(
+            "S256",
+          );
+          return runGatewayOAuthCallback({
+            server,
+            code: authorizationCode(pending.authorizationUrl),
+            state: pending.state,
+            iss: fixture.issuer,
+            publicOrigin,
+          });
+        };
+        expect((await finish(rawServer)).res.statusCode).toBe(400);
+        expect(fixture.receivedGrants).toEqual([]);
+        expect((await finish({ ...rawServer, oauth })).res.statusCode).toBe(200);
+        await expect(resolveToken({ identity, config: config.oauth })).rejects.toThrow(
+          "omits code_challenge_methods_supported",
+        );
+        await expect(resolveToken({ identity, config: oauth })).resolves.toBe("refreshed-token");
+        expect(fixture.receivedGrants).toEqual(["authorization_code", "refresh_token"]);
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  itWithHome(
+    "still selects a client metadata document when no public client is configured",
+    async () => {
+      const { auth: realAuth } = await vi.importActual<
+        typeof import("@modelcontextprotocol/client")
+      >("@modelcontextprotocol/client");
+      authMock.mockImplementation(realAuth);
+      const fixture = await startAuthorizationServer({ clientMetadataDocument: true });
+      try {
+        const identity = operatorMcpOAuthIdentity("fixture", `${fixture.issuer}/mcp`);
+        const clientMetadataUrl = "https://gateway.example.com/openclaw-client.json";
+        const config = { ...resolvedOAuthConfig(identity), oauth: { clientMetadataUrl } };
+        const started = await startMcpOAuthAuthorization(identity, config, {});
+        assert(started.status === "redirect");
+        expect(new URL(started.authorizationUrl).searchParams.get("client_id")).toBe(
+          clientMetadataUrl,
+        );
+        expect(fixture.registrationRequests).toBe(0);
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
 });

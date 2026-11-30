@@ -15,6 +15,8 @@ export type McpOAuthStore = {
   refreshClaim?: string;
   tokenExpiresAt?: number;
   tokensAuthorizationServerUrl?: string;
+  tokenPublicClientBinding?: string;
+  pendingPublicClientBinding?: string;
   codeVerifier?: string;
   discoveryState?: OAuthDiscoveryState;
   lastAuthorizationUrl?: string;
@@ -32,6 +34,7 @@ export type McpOAuthMutation =
       kind: "tokens";
       tokens: OAuthTokens;
       tokenExpiresAt: number | undefined;
+      publicClientBinding?: string;
       replaceAuthorization?: boolean;
       refreshClaim?: string;
     }
@@ -43,6 +46,7 @@ export type McpOAuthMutation =
       authorizationUrl: string;
       redirectUrl?: string;
       codeVerifier?: string;
+      publicClientBinding?: string;
     }
   | { kind: "discoveryState"; discoveryState: OAuthDiscoveryState }
   | {

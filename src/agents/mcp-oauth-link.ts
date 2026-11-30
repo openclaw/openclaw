@@ -5,6 +5,7 @@ import { resolveGatewayPort } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { resolveMcpOAuthPublicClient } from "./mcp-oauth-client-binding.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { hasRegisteredOAuthRedirect } from "./mcp-oauth-provider.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
@@ -17,7 +18,7 @@ import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 
 export const MCP_OAUTH_LINK_CALLBACK_PATH = "/oauth/mcp/callback";
 
-function resolveMcpOAuthLinkRedirectUrl(cfg: OpenClawConfig): string {
+export function resolveMcpOAuthLinkRedirectUrl(cfg: OpenClawConfig): string {
   return `${resolveGatewayPublicOrigin(cfg) ?? `http://127.0.0.1:${resolveGatewayPort(cfg)}`}${MCP_OAUTH_LINK_CALLBACK_PATH}`;
 }
 
@@ -69,6 +70,10 @@ export async function startOperatorMcpOAuthLink(
 ): Promise<McpOAuthLinkStart> {
   const { identity, config } = resolveConnection(params, connection);
   const redirectUrl = resolveMcpOAuthLinkRedirectUrl(params.cfg);
+  const publicClient = resolveMcpOAuthPublicClient(config.oauth);
+  if (publicClient && redirectUrl !== publicClient.redirectUrl) {
+    throw new Error("The Gateway callback does not match the registered oauth.redirectUrl.");
+  }
   let started: McpOAuthLinkStart | "pinned";
   try {
     params.assertCurrent?.();
@@ -78,6 +83,7 @@ export async function startOperatorMcpOAuthLink(
     const pending =
       state &&
       stored.redirectUrl === redirectUrl &&
+      stored.pendingPublicClientBinding === publicClient?.binding &&
       stored.codeVerifier &&
       (await readMcpOAuthPendingAuthorization(state)) === identity.storeKey;
     params.assertCurrent?.();
@@ -86,8 +92,10 @@ export async function startOperatorMcpOAuthLink(
     const client = stored.clientInformation;
     const pinnedToOtherCallback =
       !pending &&
+      !publicClient &&
       stored.tokens !== undefined &&
-      (await readMcpOAuthCredentialsStatus(identity, stored)).state !== "authorized" &&
+      (await readMcpOAuthCredentialsStatus(identity, stored, config.oauth)).state !==
+        "authorized" &&
       client !== undefined &&
       "redirect_uris" in client &&
       Array.isArray(client.redirect_uris) &&

@@ -4,7 +4,10 @@ import {
   operatorMcpOAuthIdentity,
   requesterMcpOAuthStoreKeyPrefix,
 } from "../agents/mcp-oauth-identity.js";
-import { MCP_OAUTH_LINK_CALLBACK_PATH } from "../agents/mcp-oauth-link.js";
+import {
+  MCP_OAUTH_LINK_CALLBACK_PATH,
+  resolveMcpOAuthLinkRedirectUrl,
+} from "../agents/mcp-oauth-link.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
 import { completeOAuthCallback } from "../agents/mcp-oauth.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
@@ -128,7 +131,11 @@ export async function handleMcpOAuthCallback(
         )
       : undefined;
   const configuredServer = requesterServer ?? sharedServer;
-  if (!configuredServer) {
+  if (
+    !configuredServer ||
+    (pending?.pendingPublicClientBinding !== undefined &&
+      pending.redirectUrl !== resolveMcpOAuthLinkRedirectUrl(params.config))
+  ) {
     respondHtml(res, 404, EXPIRED_HTML);
     return true;
   }

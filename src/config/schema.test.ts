@@ -162,6 +162,34 @@ describe("config schema", () => {
     }
   });
 
+  it("requires a complete, exclusive registration for MCP OAuth public clients", () => {
+    const oauth = {
+      clientId: "calendar-public",
+      issuer: "https://issuer.example.com/tenant",
+      redirectUrl: "https://gateway.example.com/oauth/mcp/callback",
+    };
+    const configWithOAuth = (fields: Record<string, unknown>) =>
+      mcpConfig({ url: mcpUrl, auth: "oauth", oauth: { identity: "per-requester", ...fields } });
+    expect(accepts(configWithOAuth(oauth))).toBe(true);
+    expect(accepts(configWithOAuth({ ...oauth, allowUnadvertisedPkce: true }))).toBe(true);
+    for (const fields of [
+      { allowUnadvertisedPkce: true },
+      { ...oauth, allowUnadvertisedPkce: "true" },
+      { ...oauth, issuer: undefined },
+      { ...oauth, clientId: undefined },
+      { ...oauth, redirectUrl: undefined },
+      { ...oauth, redirectUrl: "http://gateway.example.com/oauth/mcp/callback" },
+      { ...oauth, redirectUrl: "https://gateway.example.com/oauth/mcp/callback#fragment" },
+      { ...oauth, issuer: "not a URL" },
+      { ...oauth, issuer: "http://issuer.example.com/tenant" },
+      { ...oauth, issuer: "https://issuer.example.com/tenant?#" },
+      { ...oauth, authProfileId: "other:profile" },
+      { ...oauth, clientMetadataUrl: "https://gateway.example.com/client.json" },
+    ]) {
+      expect(accepts(configWithOAuth(fields))).toBe(false);
+    }
+  });
+
   it("validates MCP OAuth credential identity", () => {
     for (const identity of ["shared", "per-requester"] as const) {
       expect(accepts(mcpConfig({ url: mcpUrl, auth: "oauth", oauth: { identity } }))).toBe(true);

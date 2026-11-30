@@ -100,10 +100,16 @@ export function applyMcpOAuthMutation(
       }
       return { store: next, applied: true };
     }
-    case "authorizationRedirect":
+    case "authorizationRedirect": {
+      const next = beginMcpOAuthAuthorization(store);
+      if (mutation.publicClientBinding === undefined) {
+        delete next.pendingPublicClientBinding;
+      } else {
+        next.pendingPublicClientBinding = mutation.publicClientBinding;
+      }
       return {
         store: {
-          ...beginMcpOAuthAuthorization(store),
+          ...next,
           ...(mutation.codeVerifier ? { codeVerifier: mutation.codeVerifier } : {}),
           lastAuthorizationUrl: mutation.authorizationUrl,
           redirectUrl:
@@ -113,6 +119,7 @@ export function applyMcpOAuthMutation(
         },
         applied: true,
       };
+    }
     case "bindTokensIssuer":
       return { store: bindMcpOAuthTokensIssuer(store), applied: true };
     case "authorizationChallenge":
@@ -125,6 +132,7 @@ export function applyMcpOAuthMutation(
       delete next.codeVerifier;
       delete next.lastAuthorizationUrl;
       delete next.redirectUrl;
+      delete next.pendingPublicClientBinding;
       return { store: next, applied: true };
     }
     case "tokens": {
@@ -142,6 +150,11 @@ export function applyMcpOAuthMutation(
       }
       delete next.credentialState;
       delete next.pendingAuthorizationChallenge;
+      if (mutation.publicClientBinding === undefined) {
+        delete next.tokenPublicClientBinding;
+      } else {
+        next.tokenPublicClientBinding = mutation.publicClientBinding;
+      }
       const issuedBy = store.discoveryState?.authorizationServerUrl;
       if (issuedBy === undefined) {
         delete next.tokensAuthorizationServerUrl;
@@ -168,10 +181,12 @@ export function applyMcpOAuthMutation(
         delete next.authorizationId;
         delete next.tokenExpiresAt;
         delete next.tokensAuthorizationServerUrl;
+        delete next.tokenPublicClientBinding;
         next.credentialState = "cleared";
       }
       if (scope === "all" || scope === "verifier") {
         delete next.codeVerifier;
+        delete next.pendingPublicClientBinding;
       }
       if (scope === "all" || scope === "discovery") {
         delete next.discoveryState;
