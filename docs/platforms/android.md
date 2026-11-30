@@ -113,6 +113,8 @@ any failure. Offline messages still use the durable queue.
 
 The Wear OS companion uses the paired Android phone's authenticated Gateway connection; the watch never receives or stores Gateway credentials. It can select agents and sessions, read bounded transcripts, send text or dictated replies, abort an active run, start realtime Talk inside the selected session, and connect or disconnect the paired phone's Gateway. It also offers local reply notifications, dark or light appearance, and optional automatic speech for replies. Agent and Gateway controls are capability-negotiated for staggered phone/watch updates. Realtime Talk streams microphone and playback audio over a temporary Wear OS Data Layer channel and stops when the selected phone, Gateway connection, or audio channel is lost.
 
+Button remappers and automation apps can open the watch app on a specific page by launching its main activity (`ai.openclaw.app/ai.openclaw.wear.MainActivity`) with the string extra `openclaw.wear.launchTarget`: `chat`, `voice`, or `dictate`. `dictate` opens Voice and starts speech dictation into the selected session as soon as the watch is connected, the same as holding the Voice orb; if the watch is not ready within 10 seconds, or Live Talk is active, it stays on Voice without listening.
+
 ## Install outside Google Play
 
 Current Android releases are independent of Gateway releases. Historical

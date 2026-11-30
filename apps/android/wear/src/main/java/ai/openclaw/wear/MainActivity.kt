@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
@@ -40,6 +41,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.input.RemoteInputIntentHelper
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
 internal const val extraWearLaunchTarget = "openclaw.wear.launchTarget"
@@ -50,6 +53,7 @@ internal enum class WearLaunchTarget(
 ) {
   Chat("chat", WearHomePage.Chat),
   Voice("voice", WearHomePage.Voice),
+  Dictate("dictate", WearHomePage.Voice),
   ;
 
   companion object {
@@ -79,23 +83,48 @@ internal data class WearLaunchState(
   val initialTarget: WearLaunchTarget = WearLaunchTarget.Chat,
   val navigationRequest: WearNavigationRequest? = null,
   val nextRequestId: Int = 0,
+  val dictationRequestId: Int? = null,
 ) {
   fun next(intent: Intent?): WearLaunchState = navigate(consumeWearLaunchTarget(intent))
 
+  // Any later navigation replaces a dictation launch that has not started yet.
   fun navigate(target: WearLaunchTarget): WearLaunchState {
     val requestId = nextRequestId + 1
     return copy(
       navigationRequest = WearNavigationRequest(id = requestId, target = target),
       nextRequestId = requestId,
+      dictationRequestId = requestId.takeIf { target == WearLaunchTarget.Dictate },
     )
   }
 
   fun handled(requestId: Int): WearLaunchState = if (navigationRequest?.id == requestId) copy(navigationRequest = null) else this
 
+  fun dictationHandled(requestId: Int): WearLaunchState = if (dictationRequestId == requestId) copy(dictationRequestId = null) else this
+
   companion object {
-    fun initial(intent: Intent?): WearLaunchState = WearLaunchState(initialTarget = consumeWearLaunchTarget(intent))
+    // A restored activity keeps its launch page but never replays a one-shot dictation.
+    fun initial(
+      intent: Intent?,
+      restored: Boolean = false,
+    ): WearLaunchState {
+      val target = consumeWearLaunchTarget(intent)
+      if (target != WearLaunchTarget.Dictate || restored) return WearLaunchState(initialTarget = target)
+      return WearLaunchState(initialTarget = target, nextRequestId = 1, dictationRequestId = 1)
+    }
   }
 }
+
+// Mirrors the Voice page's Hold gesture: null while the phone, session, or run is not ready yet.
+// Live Talk already owns the microphone, so a dictation launch yields to it instead of waiting.
+internal fun launchDictationReadiness(
+  state: WearUiState,
+  resumed: Boolean,
+): Boolean? =
+  when {
+    state.realtimeTalk.active || state.realtimeCapturing -> false
+    resumed && state.connected && state.selectedSession != null && state.canSubmitReply && !state.loading && !state.contextChangeBusy -> true
+    else -> null
+  }
 
 internal fun shouldRecreateForScreenshotMode(
   currentScene: WearScreenshotScene?,
@@ -119,7 +148,7 @@ class MainActivity : ComponentActivity() {
     if (screenshotModeEnabled) {
       screenshotScene = parseWearScreenshotModeIntent(intent)
     }
-    launchState = WearLaunchState.initial(intent)
+    launchState = WearLaunchState.initial(intent, restored = savedInstanceState != null)
     setContent {
       val scene = screenshotScene
       if (scene == null) {
@@ -129,9 +158,13 @@ class MainActivity : ComponentActivity() {
           speaker = remember { WearReplySpeaker(applicationContext) },
           initialPage = launchState.initialTarget.initialPage,
           navigationRequest = launchState.navigationRequest,
+          dictationRequestId = launchState.dictationRequestId,
           onMessageSubmitted = { launchState = launchState.navigate(WearLaunchTarget.Chat) },
           onNavigationRequestHandled = { requestId ->
             launchState = launchState.handled(requestId)
+          },
+          onDictationRequestHandled = { requestId ->
+            launchState = launchState.dictationHandled(requestId)
           },
         )
       } else {
@@ -172,7 +205,9 @@ internal fun OpenClawWearApp(
   speaker: WearReplySpeaker,
   initialPage: WearHomePage = WearHomePage.Chat,
   navigationRequest: WearNavigationRequest? = null,
+  dictationRequestId: Int? = null,
   onNavigationRequestHandled: (Int) -> Unit = {},
+  onDictationRequestHandled: (Int) -> Unit = {},
   onMessageSubmitted: () -> Unit = {},
 ) {
   val state by viewModel.state.collectAsState()
@@ -246,6 +281,23 @@ internal fun OpenClawWearApp(
       onText = ::submitMessage,
       onCanceled = { interaction = WearInteractionState.READY },
     )
+  fun startDictation() {
+    // A launch request starts this after waiting, so read current state rather than the composed snapshot.
+    val currentState = viewModel.state.value
+    if (!currentState.connected || currentState.toConversationSnapshot()?.activeSessionId == null) return
+    interaction = WearInteractionState.LISTENING
+    val intent =
+      Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+        .putExtra(RecognizerIntent.EXTRA_PROMPT, speakPrompt)
+    try {
+      speechLauncher.launch(intent)
+    } catch (_: ActivityNotFoundException) {
+      interaction = WearInteractionState.ERROR
+      view.performHapticFeedback(HapticFeedbackConstants.REJECT)
+    }
+  }
   val sessionSearchLauncher = rememberTextInputLauncher(onText = viewModel::searchSessions)
   val modelSearchLauncher = rememberTextInputLauncher(onText = viewModel::searchModels)
 
@@ -333,6 +385,23 @@ internal fun OpenClawWearApp(
 
   LaunchedEffect(state.phoneNodeId, state.activeAgentId, state.selectedSession?.key, state.connected) {
     speaker.stop()
+  }
+
+  val lifecycleState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
+  LaunchedEffect(dictationRequestId) {
+    val requestId = dictationRequestId ?: return@LaunchedEffect
+    // Button and automation launches can arrive before the phone proxy reconnects or the session loads.
+    val ready =
+      withTimeoutOrNull(LAUNCH_DICTATION_TIMEOUT_MILLIS) {
+        snapshotFlow { launchDictationReadiness(state, lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) }.first { it != null }
+      }
+    if (ready == true) {
+      speaker.stop()
+      startDictation()
+    } else {
+      view.performHapticFeedback(HapticFeedbackConstants.REJECT)
+    }
+    onDictationRequestHandled(requestId)
   }
 
   WearReplyCompletionEffect(
@@ -424,21 +493,7 @@ internal fun OpenClawWearApp(
         initialPage = initialPage,
         navigationRequest = navigationRequest,
         onNavigationRequestHandled = onNavigationRequestHandled,
-        onTalk = {
-          if (!state.connected || snapshot?.activeSessionId == null) return@OpenClawWearScreens
-          interaction = WearInteractionState.LISTENING
-          val intent =
-            Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-              .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-              .putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-              .putExtra(RecognizerIntent.EXTRA_PROMPT, speakPrompt)
-          try {
-            speechLauncher.launch(intent)
-          } catch (_: ActivityNotFoundException) {
-            interaction = WearInteractionState.ERROR
-            view.performHapticFeedback(HapticFeedbackConstants.REJECT)
-          }
-        },
+        onTalk = ::startDictation,
         onType = {
           if (!state.connected || snapshot?.activeSessionId == null) return@OpenClawWearScreens
           interaction = WearInteractionState.TYPING
@@ -668,3 +723,4 @@ internal fun nextRealtimeThinkingTurnId(
 
 internal const val REPLY_RESULT_KEY = "openclaw_watch_message"
 private const val MINIMUM_REALTIME_THINKING_VISIBLE_MILLIS = 900L
+private const val LAUNCH_DICTATION_TIMEOUT_MILLIS = 10_000L

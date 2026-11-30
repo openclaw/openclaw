@@ -98,6 +98,57 @@ class WearLaunchIntentTest {
   }
 
   @Test
+  fun coldDictateLaunchOpensVoiceAndRequestsDictationOnce() {
+    val intent = Intent().putExtra(extraWearLaunchTarget, "dictate")
+
+    val initial = WearLaunchState.initial(intent)
+
+    assertEquals(WearLaunchTarget.Dictate, initial.initialTarget)
+    assertEquals(WearHomePage.Voice, initial.initialTarget.initialPage)
+    assertEquals(1, initial.dictationRequestId)
+    assertNull(initial.dictationHandled(requestId = 1).dictationRequestId)
+    // The extra is consumed, so recreating from the same intent cannot dictate again.
+    assertNull(WearLaunchState.initial(intent).dictationRequestId)
+  }
+
+  @Test
+  fun restoredDictateLaunchKeepsVoiceWithoutDictating() {
+    val restored = WearLaunchState.initial(Intent().putExtra(extraWearLaunchTarget, "dictate"), restored = true)
+
+    assertEquals(WearHomePage.Voice, restored.initialTarget.initialPage)
+    assertNull(restored.dictationRequestId)
+  }
+
+  @Test
+  fun warmDictateLaunchRequestsDictationUntilHandledOrReplaced() {
+    val initial = WearLaunchState.initial(Intent(Intent.ACTION_MAIN))
+    val dictate = initial.next(Intent().putExtra(extraWearLaunchTarget, "dictate"))
+
+    assertNull(initial.dictationRequestId)
+    assertEquals(WearNavigationRequest(1, WearLaunchTarget.Dictate), dictate.navigationRequest)
+    assertEquals(1, dictate.dictationRequestId)
+    // Pager navigation and dictation settle independently.
+    assertEquals(1, dictate.handled(requestId = 1).dictationRequestId)
+    assertSame(dictate, dictate.dictationHandled(requestId = 0))
+    assertNull(dictate.navigate(WearLaunchTarget.Chat).dictationRequestId)
+    assertEquals(2, dictate.next(Intent().putExtra(extraWearLaunchTarget, "dictate")).dictationRequestId)
+  }
+
+  @Test
+  fun launchDictationWaitsForAReadySessionAndYieldsToLiveTalk() {
+    val session = WearSession("agent:main:main", "Main", null, false, "phone-a")
+    val ready = WearUiState(loading = false, connected = true, phoneNodeId = "phone-a", selectedSession = session)
+
+    assertEquals(true, launchDictationReadiness(ready, resumed = true))
+    assertNull(launchDictationReadiness(ready, resumed = false))
+    assertNull(launchDictationReadiness(WearUiState(), resumed = true))
+    assertNull(launchDictationReadiness(ready.copy(connected = false), resumed = true))
+    assertNull(launchDictationReadiness(ready.copy(selectedSession = null), resumed = true))
+    assertNull(launchDictationReadiness(ready.copy(activeRunId = "run-1"), resumed = true))
+    assertEquals(false, launchDictationReadiness(ready.copy(realtimeCapturing = true), resumed = true))
+  }
+
+  @Test
   fun activeRealtimeTalkKeepsWarmRoutesOnVoice() {
     assertEquals(
       WearHomePage.Voice,
