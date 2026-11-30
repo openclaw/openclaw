@@ -60,7 +60,8 @@ public enum OpenClawChatTheme {
     /// lightest/darkest extremes retain reading contrast for label-coloured text.
     static func userBubbleSurface(in colorScheme: ColorScheme, accent: Color?) -> Color {
         #if os(iOS)
-        Color(uiColor: colorScheme == .dark ? IOSPalette.darkCanvas : IOSPalette.lightCanvas)
+        let traits = UITraitCollection(userInterfaceStyle: colorScheme == .dark ? .dark : .light)
+        return Color(uiColor: OpenClawIOSBrand.canvas.resolvedColor(with: traits))
             .mix(with: accent ?? Color(uiColor: OpenClawIOSBrand.accent), by: 0.15, in: .device)
         #else
         self.desktopCanvas(in: colorScheme)
@@ -71,20 +72,10 @@ public enum OpenClawChatTheme {
     #if !os(macOS)
     private enum IOSPalette {
         #if os(iOS)
-        // Mirrors the app palette; the shared chat package cannot import the iOS app.
-        static let lightCanvas = UIColor(red: 247 / 255.0, green: 246 / 255.0, blue: 245 / 255.0, alpha: 1)
-        static let darkCanvas = UIColor(red: 27 / 255.0, green: 27 / 255.0, blue: 26 / 255.0, alpha: 1)
         static let lightMutedSurface = UIColor(red: 239 / 255.0, green: 238 / 255.0, blue: 237 / 255.0, alpha: 1)
-        static let lightRaisedSurface = UIColor(red: 251 / 255.0, green: 250 / 255.0, blue: 250 / 255.0, alpha: 1)
-        static let darkRaisedSurface = UIColor(red: 43 / 255.0, green: 43 / 255.0, blue: 41 / 255.0, alpha: 1)
-        static let lightBorder = UIColor(red: 233 / 255.0, green: 232 / 255.0, blue: 231 / 255.0, alpha: 1)
-        static let darkBorder = UIColor(red: 50 / 255.0, green: 50 / 255.0, blue: 49 / 255.0, alpha: 1)
-        static let lightText = UIColor(red: 53 / 255.0, green: 53 / 255.0, blue: 49 / 255.0, alpha: 1)
-        static let darkText = UIColor(red: 221 / 255.0, green: 221 / 255.0, blue: 215 / 255.0, alpha: 1)
-        static let lightSecondaryText = UIColor(red: 94 / 255.0, green: 94 / 255.0, blue: 88 / 255.0, alpha: 1)
-        static let darkSecondaryText = UIColor(red: 160 / 255.0, green: 159 / 255.0, blue: 152 / 255.0, alpha: 1)
-        static let lightTertiaryText = UIColor(red: 139 / 255.0, green: 138 / 255.0, blue: 132 / 255.0, alpha: 1)
-        static let darkTertiaryText = UIColor(red: 133 / 255.0, green: 132 / 255.0, blue: 126 / 255.0, alpha: 1)
+        /// Assistant cards share the app's dark raised tone, but have a different light surface.
+        static let darkRaisedSurface = OpenClawIOSBrand.raisedSurface.resolvedColor(
+            with: UITraitCollection(userInterfaceStyle: .dark))
         #else
         static let lightCanvasTop = UIColor(red: 246 / 255.0, green: 247 / 255.0, blue: 249 / 255.0, alpha: 1)
         static let lightCanvasMiddle = UIColor(red: 250 / 255.0, green: 251 / 255.0, blue: 252 / 255.0, alpha: 1)
@@ -132,7 +123,7 @@ public enum OpenClawChatTheme {
         Rectangle()
             .fill(.ultraThinMaterial)
         #elseif os(iOS)
-        self.adaptiveColor(light: IOSPalette.lightCanvas, dark: IOSPalette.darkCanvas)
+        Color(uiColor: OpenClawIOSBrand.canvas)
         #else
         ZStack {
             LinearGradient(
@@ -191,7 +182,7 @@ public enum OpenClawChatTheme {
 
     static var muted: Color {
         #if os(iOS)
-        self.adaptiveColor(light: IOSPalette.lightSecondaryText, dark: IOSPalette.darkSecondaryText)
+        Color(uiColor: OpenClawIOSBrand.secondaryText)
         #else
         .secondary
         #endif
@@ -206,7 +197,7 @@ public enum OpenClawChatTheme {
     }
 
     static var placeholder: Color {
-        self.adaptiveColor(light: IOSPalette.lightTertiaryText, dark: IOSPalette.darkTertiaryText)
+        Color(uiColor: OpenClawIOSBrand.tertiaryText)
     }
 
     /// The app's switch green, so a switch in a chat sheet matches the ones in Settings.
@@ -279,7 +270,7 @@ public enum OpenClawChatTheme {
         #if os(macOS)
         Color(nsColor: .labelColor)
         #elseif os(iOS)
-        self.adaptiveColor(light: IOSPalette.lightText, dark: IOSPalette.darkText)
+        Color(uiColor: OpenClawIOSBrand.text)
         #else
         Color(uiColor: .label)
         #endif
@@ -288,7 +279,7 @@ public enum OpenClawChatTheme {
     #if os(iOS)
     /// The chat canvas for UIKit surfaces that sit on it (the image viewer).
     static var canvasUIColor: UIColor {
-        UIColor { $0.userInterfaceStyle == .dark ? IOSPalette.darkCanvas : IOSPalette.lightCanvas }
+        OpenClawIOSBrand.canvas
     }
     #endif
 
@@ -296,7 +287,7 @@ public enum OpenClawChatTheme {
         #if os(macOS)
         AnyShapeStyle(.ultraThinMaterial)
         #elseif os(iOS)
-        AnyShapeStyle(self.adaptiveColor(light: IOSPalette.lightCanvas, dark: IOSPalette.darkCanvas))
+        AnyShapeStyle(Color(uiColor: OpenClawIOSBrand.canvas))
         #else
         AnyShapeStyle(self.adaptiveColor(light: .secondarySystemGroupedBackground, dark: IOSPalette.darkPanel))
         #endif
@@ -306,7 +297,7 @@ public enum OpenClawChatTheme {
         #if os(macOS)
         AnyShapeStyle(.thinMaterial)
         #elseif os(iOS)
-        AnyShapeStyle(self.adaptiveColor(light: IOSPalette.lightRaisedSurface, dark: IOSPalette.darkRaisedSurface))
+        AnyShapeStyle(Color(uiColor: OpenClawIOSBrand.raisedSurface))
         #else
         AnyShapeStyle(self.adaptiveColor(light: .secondarySystemBackground, dark: IOSPalette.darkComposer))
         #endif
@@ -316,7 +307,7 @@ public enum OpenClawChatTheme {
         #if os(macOS)
         Color(nsColor: .separatorColor).opacity(0.6)
         #elseif os(iOS)
-        self.adaptiveColor(light: IOSPalette.lightBorder, dark: IOSPalette.darkBorder)
+        Color(uiColor: OpenClawIOSBrand.border)
         #else
         self.adaptiveColor(light: .separator, dark: UIColor.white.withAlphaComponent(0.14))
         #endif
@@ -324,7 +315,7 @@ public enum OpenClawChatTheme {
 
     static var divider: Color {
         #if os(iOS)
-        self.adaptiveColor(light: IOSPalette.lightBorder, dark: IOSPalette.darkBorder)
+        Color(uiColor: OpenClawIOSBrand.border)
         #else
         Color.secondary.opacity(0.2)
         #endif
