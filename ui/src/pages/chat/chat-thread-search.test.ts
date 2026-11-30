@@ -92,9 +92,11 @@ it("finds a sent skill by its current display name without labeling literal refe
       skillDisplayName: "Agent Transcript",
     },
   ] as const;
-  expect(messageGroups(props)).toEqual([]);
-  expect(messagesOf(messageGroups({ ...props, skillCommands }))).toEqual([sent]);
-  expect(messageGroups(props)).toEqual([]);
+  expect(messageGroups(props.searchQuery, props.messages)).toEqual([]);
+  expect(messagesOf(messageGroups(props.searchQuery, props.messages, { skillCommands }))).toEqual([
+    sent,
+  ]);
+  expect(messageGroups(props.searchQuery, props.messages)).toEqual([]);
 });
 
 it("keeps selected mention labels literal while searching surrounding formatting", () => {

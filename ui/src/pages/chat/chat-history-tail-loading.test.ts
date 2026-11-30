@@ -80,7 +80,6 @@ async function compactOpeningTail() {
   const source: { weak?: WeakRef<object> } = {};
   const host = makeChatHost({
     sessionKey: "agent:main:compact",
-    settings: { compactSessionOpening: true },
     requestHandlers: {},
   });
   const response =

@@ -139,6 +139,7 @@ describe("transcript layout lifetime", () => {
       content.textContent = "obsolete content row";
       host.syncMessageRows(index.messageRowKeysById, index.transcriptMessageKeys, {
         messages,
+        showToolCalls: props.showToolCalls,
         search: null,
       });
       host.render([...rows, { kind: "content", key: "content", content }], () => null, null, false);

@@ -217,7 +217,6 @@ type TranscriptLayoutRestoreHost = {
   initialRange: TranscriptInitialRange;
   virtualizer: Virtualizer<HTMLDivElement, HTMLElement>;
   messageReveal: ChatMessageReveal;
-  messageRowKeysById: ReadonlyMap<string, string>;
   presentation: ReturnType<typeof createTranscriptPresentation>;
   messageElements: TranscriptMessageElements;
   renderer: ChatTranscriptRenderer;
@@ -250,7 +249,7 @@ export function completeTranscriptLayout(owner: TranscriptLayoutRestoreHost): vo
       owner.bookmarkState.bookmark = undefined;
       owner.offsetState.pendingScrollOffset = null;
     } else {
-      const rowKey = owner.prependAnchor.committedMessageRows.get(bookmark.messageKey);
+      const rowKey = owner.messageReveal.committed.byKey.get(bookmark.messageKey);
       const index = rowKey ? rowIndexes.get(rowKey) : undefined;
       if (index !== undefined && owner.scrollElement) {
         // Reuse the measured prepend owner after a remount; cached pixels
@@ -291,7 +290,6 @@ export function completeTranscriptLayout(owner: TranscriptLayoutRestoreHost): vo
     owner.threadInnerElement,
     owner.offsetState,
     owner.virtualizer,
-    owner.messageRowKeysById,
     rowIndexes,
   );
   if (!owner.initialRange.pending || !hasRows || !owner.scrollElement?.clientHeight) {

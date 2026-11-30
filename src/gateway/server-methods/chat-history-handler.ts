@@ -467,7 +467,7 @@ export async function handleChatHistoryRequest({
           return withReadySessionRows(rowProjection, queries, (publicationRead) => {
             const publicationSharing = readCurrentSharing(publicationRead);
             if (!publicationSharing) {
-              return;
+              return undefined;
             }
             // Delta envelopes already contain budgeted session metadata from before restoration.
             if (
@@ -475,11 +475,11 @@ export async function handleChatHistoryRequest({
               publicationSharing.sharingRole !== currentSharing.sharingRole
             ) {
               respondChangedSession();
-              return;
+              return undefined;
             }
             if (delta.kind === "reset") {
               respond(true, delta);
-              return;
+              return undefined;
             }
             const inFlightRun = readInFlightRun(publicationRead.physicalPaths);
             if (inFlightRun === "run-changed") {
@@ -523,6 +523,7 @@ export async function handleChatHistoryRequest({
               ...(startupMetadata ? { metadata: startupMetadata } : {}),
             };
             respond(true, presentHistory(payload));
+            return undefined;
           });
         };
       }

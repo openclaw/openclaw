@@ -1,5 +1,6 @@
 import type { QuestionPrompt } from "../../app/question-prompt.ts";
 import type { ChatGuardianNotice, ChatItem, ChatStreamSegment } from "../../lib/chat/chat-types.ts";
+import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import type { AutomationProjection } from "./chat-automation-projection-loader.ts";
 import type { ChatMessageRecovery } from "./chat-message-recovery.ts";
 import type { ChatInputPlacementProps } from "./chat-thread-inputs.ts";
@@ -14,6 +15,7 @@ export type ChatThreadDisplayProps = {
   showToolCalls: boolean;
   searchOpen?: boolean;
   searchQuery?: string;
+  skillCommands?: readonly SlashCommandDef[];
   /** True while the agent is visibly working (isChatRunWorking). */
   runWorking?: boolean;
   /** People the session row lists, loaded or not, keyed by `sessionParticipantIdentityKey`. */
@@ -37,6 +39,7 @@ export type BuildChatItemsProps = ChatInputPlacementProps &
     guardianNotices?: ChatGuardianNotice[];
     streamSegments: ChatStreamSegment[];
     persistCommentary?: boolean;
+    revealedMessageKeys?: ReadonlySet<string>;
     /** The answer is visible or the runtime only owns background settlement. */
     runFinalizing?: boolean;
     /** True while the current session has an abortable live run. */

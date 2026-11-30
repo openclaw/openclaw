@@ -1,5 +1,8 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../../i18n/index.ts";
+import { loadOlderChatHistoryPage, readChatHistoryPageRuntime } from "./chat-history-request.ts";
+import { formatChatHistoryLoadError } from "./chat-history-retry.ts";
+import { reloadChatHistoryWindow } from "./chat-history.ts";
 import type { ChatPaneReplyNavigation } from "./chat-pane-reply-navigation.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { buildMessageItems, persistedMessageEntryId } from "./chat-thread-items.ts";
@@ -54,15 +57,9 @@ export async function revealOriginalMessage(
   messageId: string,
   route: URL | undefined,
   ownsNavigation: () => boolean,
-  loadOlder: () => Promise<boolean>,
+  signal: AbortSignal,
 ) {
-  const current = () =>
-    ownsNavigation() &&
-    (!route ||
-      (pane.active &&
-        pane.presented &&
-        pane.routeMessageId === messageId &&
-        window.location.href === route.href));
+  const current = ownsNavigation;
   if (!current() || (route && route.searchParams.get("message") !== messageId)) {
     return;
   }
@@ -81,22 +78,43 @@ export async function revealOriginalMessage(
     const readParts = () =>
       state.chatMessages.filter((m) => persistedMessageEntryId(m) === messageId);
     let parts = readParts();
-    while (!parts.length) {
-      if (!state.chatHistoryPagination.hasMore) {
-        state.lastError = t("chat.messages.originalUnavailable");
+    if (!parts.length) {
+      // A reply or search hit can be beyond either resident edge. Reopen its
+      // producer-owned group directly instead of scanning every older page.
+      if (!state.currentSessionId) {
+        await reloadChatHistoryWindow(state);
+      }
+      if (!current() || !state.currentSessionId) {
         return;
       }
-      const loaded = await loadOlder();
+      const result = await loadOlderChatHistoryPage(
+        state,
+        { messageId, sessionId: state.currentSessionId, limit: 1 },
+        signal,
+        current,
+      );
       if (!current()) {
         return;
       }
-      if (!loaded) {
-        if ((route || !state.chatHistoryPagination.hasMore) && !state.lastError) {
-          state.lastError = t("chat.messages.originalUnavailable");
-        }
+      if (!result) {
+        state.lastError = t("chat.thread.earlierInterrupted");
+        return;
+      }
+      // A successful page read has loaded the shared navigation runtime.
+      const runtime = readChatHistoryPageRuntime()!;
+      if (runtime.requiresChatHistoryReload(result, state.currentSessionId)) {
+        await reloadChatHistoryWindow(state);
+      } else {
+        runtime.admitChatHistoryPages(state, [result], "around");
+      }
+      if (!current()) {
         return;
       }
       parts = readParts();
+      if (!parts.length) {
+        state.lastError = t("chat.messages.originalUnavailable");
+        return;
+      }
     }
     if (!route) {
       // Files can select a loaded message that the transcript filter has removed from its row index.
@@ -122,6 +140,12 @@ export async function revealOriginalMessage(
       !pane.transcript.revealMessage(firstKey ? { messageKey: firstKey, matchedKeys } : messageId)
     ) {
       state.lastError = t("chat.messages.originalUnavailable");
+    }
+  } catch (error) {
+    if (current()) {
+      state.lastError = route
+        ? t("chat.messages.originalUnavailable")
+        : formatChatHistoryLoadError(error);
     }
   } finally {
     if (route && current()) {

@@ -1,12 +1,12 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import type { SessionActorAuthority } from "./session-actor-contract.js";
+import { memoryOwnerFixture } from "./session-actor-memory-family.test-support.js";
 import type {
   SessionActorMemoryHistoryQuery,
   SessionActorMemoryHistoryReads,
 } from "./session-actor-memory-history-contract.js";
 import { mutateMemory, readMemory } from "./session-actor-memory-publication.test-support.js";
-import { createMemorySessionActorOwner } from "./session-actor-memory.js";
 import { transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 import type { InternalSessionEntry } from "./types.js";
 
@@ -14,12 +14,7 @@ const sessionKey = "agent:main:dashboard:incognito-history";
 const sessionId = "window-one";
 const storePath = ":memory:history";
 const authority: SessionActorAuthority = { assertCurrent() {}, authorize() {} };
-const owners: ReturnType<typeof createMemorySessionActorOwner>[] = [];
-afterEach(() => {
-  for (const owner of owners.splice(0)) {
-    owner.close();
-  }
-});
+const createActor = memoryOwnerFixture({ agentId: "main", path: storePath });
 const message = (
   id: string,
   parentId: string | null,
@@ -59,16 +54,7 @@ const bytes = (...events: unknown[]) =>
   Buffer.byteLength(events.map((event) => JSON.stringify(event)).join("\n"));
 
 async function fixture(events: unknown[], entry: Partial<InternalSessionEntry> = {}) {
-  const owner = createMemorySessionActorOwner({ agentId: "main", path: storePath });
-  owners.push(owner);
-  const acquire = () =>
-    owner.acquire(
-      { database: owner.identity, sessionKey },
-      { assertCurrent() {}, assertReadable() {} },
-    );
-  const actor = await acquire();
-  const storage = actor.storage;
-  assert(storage, "Expected memory storage capability");
+  const { owner, actor, acquire, store: storage } = await createActor(sessionKey);
   const transcriptEvents = [
     { type: "session", id: sessionId, version: 3, cwd: "/synthetic" },
     ...events,

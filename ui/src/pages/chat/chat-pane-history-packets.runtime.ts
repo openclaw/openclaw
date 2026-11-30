@@ -61,8 +61,6 @@ import {
 import { scheduleChatScroll } from "./scroll.ts";
 import type { ChatReadingBookmark } from "./scroll.ts";
 
-export { requestChatSessionSnapshot } from "./chat-history-snapshot-request.runtime.ts";
-
 export function requiresChatHistoryReload(
   result: ChatHistoryResult,
   sessionId: string,

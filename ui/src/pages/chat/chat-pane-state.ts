@@ -89,7 +89,7 @@ export function createChatPaneCollaborationState(): {
   suggestions: SessionSuggestion[];
   liveResolutions: Map<string, boolean>;
   role: SessionSharingRole | undefined;
-  busyIds: Set<string>;
+  resolutions: Map<string, { hideRow: boolean }>;
   addOperation: symbol | undefined;
   editOperation: symbol | undefined;
   typingViews: ChatTypingActorView[];
@@ -101,7 +101,7 @@ export function createChatPaneCollaborationState(): {
     suggestions: [],
     liveResolutions: new Map(),
     role: undefined,
-    busyIds: new Set(),
+    resolutions: new Map(),
     addOperation: undefined,
     editOperation: undefined,
     typingViews: [],

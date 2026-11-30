@@ -638,6 +638,7 @@ it("collects retired concrete bodies and dormant projections while the pane and 
     pane.transcript.renderSession(state.sessionKey, (transcript) => {
       transcript.syncMessageRows(index.messageRowKeysById, index.transcriptMessageKeys, {
         messages: state.chatMessages,
+        showToolCalls: input.showToolCalls,
         search: null,
       });
       transcript.preserveReaderPosition();

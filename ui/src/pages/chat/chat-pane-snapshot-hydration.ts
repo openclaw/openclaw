@@ -19,7 +19,8 @@ import { snapshotStoreGeneration } from "./session-snapshot-invalidation-events.
 
 export abstract class ChatPaneSnapshotHydration extends ChatPaneReplyNavigation {
   protected retireTranscriptMessageSources(messages: readonly unknown[]): void {
-    this.retireReplyMessages();
+    // Window eviction releases quoted bodies, not the reader's explicit reveal.
+    this.retireReplyMessages(false);
     // Rendering and disposal key caches by presentation, not physical placement;
     // using the placement id would leave retired bodies cached.
     retireChatTranscriptSources(this.presentationId, this.transcript, this.state, messages);

@@ -2,6 +2,10 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-contract.js";
 import {
+  CHAT_HISTORY_REQUEST_MAX_BYTES,
+  CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
+} from "../pages/chat/chat-history-request-params.ts";
+import {
   createControlUiMockBootstrapConfig,
   createControlUiMockGatewayInitScript,
   installMockGateway,
@@ -65,15 +69,18 @@ const scenario = {
     "chat.startup": tail,
     "chat.history": {
       cases: [
-        {
-          match: { cursor: tail.olderCursor },
-          response: {
-            messages: earlier,
-            sessionId,
-            hasMore: false,
-            totalMessages: tail.totalMessages,
-          },
-        },
+        ...earlier.map((message) => {
+          const { __openclaw: identity } = message;
+          return {
+            match: { messageId: identity.id, sessionId, limit: 1 },
+            response: {
+              messages: [message],
+              sessionId,
+              hasMore: false,
+              totalMessages: tail.totalMessages,
+            },
+          };
+        }),
         { response: tail },
       ],
     },
@@ -115,7 +122,18 @@ suite.define(() => {
     const pane = page.locator(".chat-pane-cache__pane--active");
     const older = pane.locator('[data-entry-id="budget-decision-17"]');
     await older.getByText(earlier[1]!.content, { exact: true }).waitFor();
-    expect(await gw.getRequests("chat.history", { cursor: tail.olderCursor })).toHaveLength(1);
+    const navigation = await gw.getRequests("chat.history", {
+      messageId: "budget-decision-17",
+      sessionId,
+      limit: 1,
+    });
+    expect(navigation).toHaveLength(1);
+    expect(navigation[0]?.params).toMatchObject({
+      maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES,
+      toolResultMaxChars: CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
+    });
+    expect(navigation[0]?.params).not.toHaveProperty("cursor");
+    expect(navigation[0]?.params).not.toHaveProperty("offset");
     await pane.locator('[data-entry-id="budget-decision-17"].chat-bubble--reply-target').waitFor();
     if (source === "sessions") {
       await context.grantPermissions(["clipboard-read", "clipboard-write"], {
@@ -190,7 +208,7 @@ suite.define(() => {
         await gw.setMethodResponse("chat.history", {
           cases: [
             {
-              match: { cursor: tail.olderCursor },
+              match: { messageId: matched.messageId, sessionId, limit: 1 },
               response: {
                 __mockError: { code: "FORBIDDEN", message: "Cannot read the earlier history." },
               },
@@ -207,7 +225,13 @@ suite.define(() => {
         .waitFor();
       expect(await page.locator(".chat-bubble--reply-target").count()).toBe(0);
       if (kind === "denied") {
-        expect(await gw.getRequests("chat.history", { cursor: tail.olderCursor })).toHaveLength(1);
+        expect(
+          await gw.getRequests("chat.history", {
+            messageId: matched.messageId,
+            sessionId,
+            limit: 1,
+          }),
+        ).toHaveLength(1);
       }
       expect(await gw.getRequests("chat.send")).toHaveLength(0);
     },

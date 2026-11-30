@@ -13,10 +13,7 @@ import { resolveChatAgentId } from "./chat-agent-id.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
 import { hydrateChatHistory } from "./chat-history-hydration.ts";
-import {
-  loadOlderChatHistoryPage,
-  readChatHistoryPageRuntime,
-} from "./chat-history-request.ts";
+import { loadOlderChatHistoryPage, readChatHistoryPageRuntime } from "./chat-history-request.ts";
 import { formatChatHistoryLoadError } from "./chat-history-retry.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { clearHistoryCursor, historySessionId } from "./chat-history-snapshot.ts";

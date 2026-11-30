@@ -327,7 +327,10 @@ export async function hydrateChatHistory(
     const run = runResponse.inFlightRun;
     // Race only module delivery so retirement releases this read's wire bodies.
     const progress = run
-      ? await waitForReadDependency(
+      ? await waitForReadDependency<
+          | typeof import("./chat-history-live-stream.ts")
+          | typeof import("./chat-history-progress.ts")
+        >(
           run.events?.length === 0
             ? import("./chat-history-live-stream.ts")
             : import("./chat-history-progress.ts"),

@@ -7,66 +7,90 @@ import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 
 const delivery = vi.hoisted(() => ({
-  started: Promise.withResolvers<void>(),
-  release: Promise.withResolvers<void>(),
+  progress: { started: false, release: Promise.withResolvers<void>() },
+  live: { started: false, release: Promise.withResolvers<void>() },
 }));
 vi.mock("./chat-history-progress.ts", async (original) => {
-  delivery.started.resolve();
-  await delivery.release.promise;
+  delivery.progress.started = true;
+  await delivery.progress.release.promise;
   return original<typeof import("./chat-history-progress.ts")>();
 });
+vi.mock("./chat-history-live-stream.ts", async (original) => {
+  delivery.live.started = true;
+  await delivery.live.release.promise;
+  return original<typeof import("./chat-history-live-stream.ts")>();
+});
 
-function retiredRead() {
+function retiredRead(hasEvents: boolean) {
   const references: WeakRef<object>[] = [];
+  const runId = hasEvents ? "retired-progress" : "retired-empty-events";
   const host = makeChatHost({
     requestHandlers: {
       "chat.history": () => {
-        const body = historyMessage("assistant", "Retired wire body", { id: "retired", seq: 9 });
-        const event = { ...toolEvent("retired-tool"), runId: "retired" };
-        const snapshot = activeHistory("retired");
-        const run = { ...snapshot.inFlightRun!, events: [event] };
-        references.push(...[body, run, event, event.data].map((value) => new WeakRef(value)));
+        const body = historyMessage("assistant", "Retired wire body", { id: runId, seq: 9 });
+        const snapshot = activeHistory(runId);
+        const events = hasEvents ? [{ ...toolEvent("retired-tool"), runId }] : [];
+        const run = { ...snapshot.inFlightRun!, events };
+        references.push(new WeakRef(body), new WeakRef(run));
+        for (const event of events) {
+          references.push(new WeakRef(event), new WeakRef(event.data));
+        }
         return { ...snapshot, messages: [body], inFlightRun: run };
       },
     },
   });
   const pending = loadChatHistory(host);
-  return { host, references, pending, read: chatHistoryRequests(host).historyRead! };
+  const outcome: { settled: boolean; value?: unknown; error?: unknown } = { settled: false };
+  void pending.then(
+    (value) => Object.assign(outcome, { settled: true, value }),
+    (error: unknown) => Object.assign(outcome, { settled: true, error }),
+  );
+  return { host, references, pending, outcome, read: chatHistoryRequests(host).historyRead! };
 }
 
-it("releases aborted wire progress before its cold replay module resolves", async () => {
-  const retired = retiredRead();
+it("releases aborted progress and empty-event wire bodies before their cold modules resolve", async () => {
+  const progress = retiredRead(true);
+  const live = retiredRead(false);
+  const reads = [progress, live];
   try {
-    await delivery.started.promise;
-    expect(retired.references).toHaveLength(4);
-    expect(retired.references.map((reference) => reference.deref() !== undefined)).toEqual([
-      true,
-      true,
-      true,
-      true,
-    ]);
-    retired.read.abort();
-    await expect(retired.pending).resolves.toBeUndefined();
-    expect(retired.host.chatMessages).toEqual([]);
-    expect(retired.host.chatRunId).toBeNull();
-    expect(retired.host.lastError).toBeNull();
-    // Request spies own fulfilled responses; release only those fixture records.
-    retired.host.request.mockClear();
+    await vi.waitFor(() => {
+      expect(delivery.progress.started).toBe(true);
+      expect(delivery.live.started).toBe(true);
+    });
+    expect(progress.references).toHaveLength(4);
+    expect(live.references).toHaveLength(2);
+    for (const retired of reads) {
+      expect(retired.references.every((reference) => reference.deref() !== undefined)).toBe(true);
+      retired.read.abort();
+    }
+    // Fail before cleanup releases either module if a retired read still awaits it.
+    await vi.waitFor(() => {
+      for (const retired of reads) {
+        expect(retired.outcome).toEqual({ settled: true, value: undefined });
+      }
+    });
+    for (const retired of reads) {
+      expect(retired.host.chatMessages).toEqual([]);
+      expect(retired.host.chatRunId).toBeNull();
+      expect(retired.host.lastError).toBeNull();
+      // Request spies own fulfilled responses; release only those fixture records.
+      retired.host.request.mockClear();
+    }
     const control = new WeakRef({ unowned: true });
     await collectGarbageForTest();
     expect(control.deref()).toBeUndefined();
-    expect(retired.references.map((reference) => reference.deref() !== undefined)).toEqual([
-      false,
-      false,
-      false,
-      false,
-    ]);
+    for (const retired of reads) {
+      expect(retired.references.every((reference) => reference.deref() === undefined)).toBe(true);
+    }
   } finally {
-    delivery.release.resolve();
-    await Promise.allSettled([retired.pending]);
+    delivery.progress.release.resolve();
+    delivery.live.release.resolve();
+    await Promise.allSettled(reads.map(({ pending }) => pending));
     await vi.dynamicImportSettled();
   }
-  expect(retired.host.chatMessages).toEqual([]);
-  expect(retired.host.chatRunId).toBeNull();
-  expect(retired.host.lastError).toBeNull();
+  for (const retired of reads) {
+    expect(retired.host.chatMessages).toEqual([]);
+    expect(retired.host.chatRunId).toBeNull();
+    expect(retired.host.lastError).toBeNull();
+  }
 });

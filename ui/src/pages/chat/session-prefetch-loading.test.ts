@@ -2,7 +2,6 @@
 import { expect, it, vi } from "vitest";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
 import {
-  advanceSessionPrefetch,
   createSessionPrefetchFixture,
   prefetchHistoryRequest,
   prefetchHistoryResult,
@@ -21,22 +20,28 @@ const delivery = vi.hoisted(() => ({
   loaded: Promise.withResolvers<void>(),
 }));
 
-vi.mock("./chat-pane-history-packets.runtime.ts", async (original) => {
+vi.mock("./session-prefetch-history.ts", async (original) => {
   if (++delivery.attempts === 1) {
     await delivery.fail.promise;
     throw new Error("Prefetch module delivery failed");
   }
   await delivery.release.promise;
-  const runtime = await original<typeof import("./chat-pane-history-packets.runtime.ts")>();
+  const runtime = await original<typeof import("./session-prefetch-history.ts")>();
   delivery.delivered = true;
   delivery.loaded.resolve();
   return runtime;
 });
 
-it("releases failed and retired cold prefetch reads before a fresh intent uses the module", async () => {
+async function advanceColdPrefetch() {
+  await vi.advanceTimersByTimeAsync(75);
+  await settleSessionPrefetch();
+}
+
+it("releases failed and retired cold prefetch cycles before a fresh intent uses the module", async () => {
   const fixture = createSessionPrefetchFixture();
   const key = "agent:main:intended";
   const request = prefetchHistoryRequest();
+  const index = vi.spyOn(fixture.store, "loadSavedAtIndex");
   const capture = vi.spyOn(fixture.store, "captureReadScope");
   const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
   try {
@@ -44,38 +49,29 @@ it("releases failed and retired cold prefetch reads before a fresh intent uses t
       prefetchState(request, [prefetchSessionRow(key, PREFETCH_TEST_NOW - 1)]),
     );
     fixture.intend(key);
-    await advanceSessionPrefetch(75);
+    await advanceColdPrefetch();
+    expect(delivery.attempts).toBe(1);
     expect(request).not.toHaveBeenCalled();
-    expect(capture).toHaveBeenCalledOnce();
-    const failedScope = capture.mock.results[0]!.value;
-    const failedDispose = vi.spyOn(failedScope, "dispose");
+    expect(capture).not.toHaveBeenCalled();
     delivery.fail.resolve();
     await settleSessionPrefetch();
-    expect(failedDispose).toHaveBeenCalledOnce();
-    expect(debug).toHaveBeenCalledWith(
-      expect.stringContaining("history fetch failed"),
-      expect.objectContaining({
-        cause: expect.objectContaining({ message: "Prefetch module delivery failed" }),
-      }),
-    );
-    expect(request).not.toHaveBeenCalled();
+    expect(debug).toHaveBeenCalledWith("[chat-session-prefetch] cycle failed", expect.any(Error));
 
     fixture.intend("");
     fixture.intend(key);
-    await advanceSessionPrefetch(75);
-    expect(capture).toHaveBeenCalledTimes(2);
-    const retiredScope = capture.mock.results[1]!.value;
-    const retiredDispose = vi.spyOn(retiredScope, "dispose");
+    await advanceColdPrefetch();
+    expect(index).toHaveBeenCalledTimes(2);
     fixture.intend("");
     await settleSessionPrefetch();
-    expect(retiredDispose).toHaveBeenCalledOnce();
     expect(delivery.delivered).toBe(false);
     expect(request).not.toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
 
-    // Neither a failed import nor a retired wait consumed the network cooldown.
+    // A retired cold wait must release the serial cycle before module delivery.
     fixture.intend(key);
-    await advanceSessionPrefetch(75);
-    expect(capture).toHaveBeenCalledTimes(3);
+    await advanceColdPrefetch();
+    expect(index).toHaveBeenCalledTimes(3);
+    expect(delivery.attempts).toBe(2);
     expect(request).not.toHaveBeenCalled();
     delivery.release.resolve();
     await delivery.loaded.promise;
