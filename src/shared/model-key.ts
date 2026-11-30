@@ -1,9 +1,7 @@
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-
 function hasRedundantProviderPrefix(provider: string, model: string): boolean {
-  const id = normalizeLowercaseStringOrEmpty(provider);
+  const id = provider.toLowerCase();
   // A native Ollama tag can itself start with the registry namespace "ollama/".
-  return id !== "ollama" && normalizeLowercaseStringOrEmpty(model).startsWith(`${id}/`);
+  return id !== "ollama" && model.toLowerCase().startsWith(`${id}/`);
 }
 
 export function stripRedundantProviderPrefix(provider: string, model: string): string {
@@ -14,11 +12,7 @@ export function stripRedundantProviderPrefix(provider: string, model: string): s
 export function modelKey(provider: string, model: string): string {
   const providerId = provider.trim();
   const modelId = model.trim();
-  if (!providerId) {
-    return modelId;
-  }
-  if (!modelId) {
-    return providerId;
-  }
-  return hasRedundantProviderPrefix(providerId, modelId) ? modelId : `${providerId}/${modelId}`;
+  return providerId && modelId && !hasRedundantProviderPrefix(providerId, modelId)
+    ? `${providerId}/${modelId}`
+    : modelId || providerId;
 }
