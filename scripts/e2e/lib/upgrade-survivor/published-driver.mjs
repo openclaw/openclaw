@@ -1055,7 +1055,13 @@ process.exitCode = await runCancelableCommand(async (signal) => {
             (status.packageReleases ?? [])
               .map(({ id, selected }) => ({ id, selected }))
               .toSorted((left, right) => left.id.localeCompare(right.id)),
-            [firstRelease, secondRelease]
+            [
+              ...new Set([
+                ...(output("recorded-run").packageReleases ?? []).map(({ id }) => id),
+                firstRelease,
+                secondRelease,
+              ]),
+            ]
               .map((id) => ({ id, selected: id === secondRelease }))
               .toSorted((left, right) => left.id.localeCompare(right.id)),
           );
