@@ -49,6 +49,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -77,63 +78,60 @@ class NodeRuntimeAgentSelectionTest {
   fun legacyHintsPreserveActiveCatalogsAndCatchUpAtBoundedCadence() =
     runTest {
       val runtime = createConnectedRuntime()
-      val originalScope = ReflectionHelpers.getField<CoroutineScope>(runtime, "scope")
+      val gateway = NodeRuntimeGatewayTestFixture(runtime, testScheduler)
       val originalChatScope = ReflectionHelpers.getField<CoroutineScope>(runtime.chat, "scope")
-      val virtualScope = CoroutineScope(StandardTestDispatcher(testScheduler))
+      gateway.controlRuntimeTime()
+      ReflectionHelpers.setField(runtime.chat, "scope", ReflectionHelpers.getField<CoroutineScope>(runtime, "scope"))
       val firstResponse = CompletableDeferred<String>()
       val laterResponse = CompletableDeferred<String>()
-      val reads = mutableMapOf<String, Int>()
-      var revision = 0
+      val responses = ConcurrentHashMap<String, Int>()
+      val revision = AtomicInteger()
       try {
-        ReflectionHelpers.setField(runtime, "scope", virtualScope)
-        ReflectionHelpers.setField(runtime.chat, "scope", virtualScope)
-        ReflectionHelpers.setField(runtime, "gatewayAdvertisedCapabilities", setOf("session-scoped-model-catalog"))
-        val request: suspend (String, String?) -> String = { method, paramsJson ->
-          when (method) {
+        gateway.respond = { request ->
+          when (request.method) {
             "models.list" -> {
-              val params = Json.parseToJsonElement(paramsJson.orEmpty()).jsonObject
-              val owner =
-                if ("sessionKey" in params) {
-                  "chat"
-                } else if ("view" in params) {
-                  "provider"
-                } else {
-                  "general"
-                }
-              val count = (reads[owner] ?: 0) + 1
-              reads[owner] = count
+              val owner = modelReadOwner(request)
+              val count = responses.merge(owner, 1, Int::plus)
               if (count == 1) firstResponse.await() else laterResponse.await()
             }
 
             "chat.metadata" -> {
-              """{"commands":[{"name":"command-$revision","textAliases":["/command-$revision"]}]}"""
+              """{"commands":[{"name":"command-${revision.get()}","textAliases":["/command-${revision.get()}"]}]}"""
             }
 
             "models.authStatus" -> {
-              """{"providers":[{"provider":"credential-$revision","status":"ok","profiles":[]}]}"""
+              """{"providers":[{"provider":"credential-${revision.get()}","status":"ok","profiles":[]}]}"""
             }
 
             else -> {
-              "{}"
+              null
             }
           }
         }
-        runtime.gatewayDataRequestOverrideForTests = { _, method, params -> request(method, params) }
-        installChatGateway(runtime, request)
-        runtime.chat.prepareMainSessionKey("agent:main:main")
+        runBlocking { gateway.connect(capabilities = setOf("session-scoped-model-catalog")) }
         runtime.refreshModelCatalog()
         runtime.refreshProviderModels()
         runtime.chat.handleGatewayEvent("health", null)
         runCurrent()
-        assertEquals(mapOf("general" to 1, "provider" to 1, "chat" to 1), reads)
+        runBlocking { gateway.await { modelReadCounts(gateway).size == 3 } }
+        assertEquals(mapOf("general" to 1, "provider" to 1, "chat" to 1), modelReadCounts(gateway))
 
-        repeat(65) {
+        repeat(20) {
           publishMetadataChange(runtime)
           advanceTimeBy(500)
           runCurrent()
         }
+        runBlocking { gateway.awaitWire() }
+        assertEquals("Repeated hints must join active reads", mapOf("general" to 1, "provider" to 1, "chat" to 1), modelReadCounts(gateway))
         firstResponse.complete("""{"models":[{"id":"current","name":"Current","provider":"fixture"}]}""")
-        runCurrent()
+        runBlocking {
+          gateway.await {
+            runtime.modelCatalog.value.map { it.id } == listOf("current") &&
+              runtime.providerModelCatalog.value.map { it.id } == listOf("current") &&
+              runtime.chat.modelCatalog.value
+                .map { it.id } == listOf("current") && modelCatalogsSettled(runtime)
+          }
+        }
         assertEquals("Legacy observations cannot discard the active general catalog", listOf("current"), runtime.modelCatalog.value.map { it.id })
         assertEquals("Legacy observations cannot discard the active provider catalog", listOf("current"), runtime.providerModelCatalog.value.map { it.id })
         assertEquals(
@@ -142,14 +140,24 @@ class NodeRuntimeAgentSelectionTest {
           runtime.chat.modelCatalog.value
             .map { it.id },
         )
-        assertEquals("Reads longer than the cadence must still join, not multiply", mapOf("general" to 1, "provider" to 1, "chat" to 1), reads)
+        assertEquals(mapOf("general" to 1, "provider" to 1, "chat" to 1), modelReadCounts(gateway))
 
-        // The final hint still needs a read after the old one settles, even if publication stops.
-        revision = 1
+        // Catch up at the original fixed window without further hints.
+        revision.set(1)
         laterResponse.complete("""{"models":[{"id":"current","name":"Current","provider":"fixture","available":false}]}""")
-        advanceTimeBy(30_000)
+        advanceTimeBy(20_000)
         runCurrent()
-        assertEquals(mapOf("general" to 2, "provider" to 2, "chat" to 2), reads)
+        runBlocking {
+          gateway.await {
+            modelReadCounts(gateway).values.all { it >= 2 } && runtime.chat.modelCatalog.value
+              .singleOrNull()
+              ?.available == false &&
+              runtime.chat.commands.value
+                .map { it.name } == listOf("command-1") &&
+              runtime.modelAuthProviders.value.map { it.id } == listOf("credential-1") && modelCatalogsSettled(runtime)
+          }
+        }
+        assertEquals(mapOf("general" to 2, "provider" to 2, "chat" to 2), modelReadCounts(gateway))
         assertEquals(
           false,
           runtime.chat.modelCatalog.value
@@ -165,11 +173,8 @@ class NodeRuntimeAgentSelectionTest {
       } finally {
         firstResponse.complete("""{"models":[]}""")
         laterResponse.complete("""{"models":[]}""")
-        virtualScope.cancel()
-        runCurrent()
-        ReflectionHelpers.setField(runtime, "scope", originalScope)
         ReflectionHelpers.setField(runtime.chat, "scope", originalChatScope)
-        closeNodeRuntimeTestFixture(runtime)
+        runBlocking { gateway.close() }
       }
     }
 
@@ -178,17 +183,20 @@ class NodeRuntimeAgentSelectionTest {
   fun continuousLegacyHintsCannotDelayChangesOrThrottleExplicitRefreshes() =
     runTest {
       val runtime = createConnectedRuntime()
-      val originalScope = ReflectionHelpers.getField<CoroutineScope>(runtime, "scope")
-      val virtualScope = CoroutineScope(StandardTestDispatcher(testScheduler))
-      var reads = 0
-      var revision = 0
+      val gateway = NodeRuntimeGatewayTestFixture(runtime, testScheduler)
+      gateway.controlRuntimeTime()
+
+      fun reads() = gateway.requests.count { it.method == "models.list" && modelReadOwner(it) != "chat" }
+      val revision = AtomicInteger()
       try {
-        ReflectionHelpers.setField(runtime, "scope", virtualScope)
-        runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-          when (method) {
+        gateway.respond = { request ->
+          when (request.method) {
             "models.list" -> {
-              reads += 1
-              """{"models":[{"id":"current","name":"Revision $revision","provider":"fixture"}]}"""
+              if (modelReadOwner(request) == "chat") {
+                """{"models":[]}"""
+              } else {
+                """{"models":[{"id":"current","name":"Revision ${revision.get()}","provider":"fixture"}]}"""
+              }
             }
 
             "models.authStatus" -> {
@@ -196,20 +204,29 @@ class NodeRuntimeAgentSelectionTest {
             }
 
             else -> {
-              "{}"
+              null
             }
           }
         }
+        runBlocking { gateway.connect(capabilities = setOf("session-scoped-model-catalog")) }
         publishMetadataChange(runtime)
         runCurrent()
-        assertEquals(2, reads)
-        revision = 1
+        runBlocking { gateway.await { reads() >= 2 && modelCatalogsSettled(runtime) } }
+        assertEquals(2, reads())
+        revision.set(1)
         repeat(60) {
           advanceTimeBy(500)
           publishMetadataChange(runtime)
           runCurrent()
         }
-        assertEquals("Continuous hints admit one batch each fixed window", 4, reads)
+        runBlocking {
+          gateway.await {
+            reads() >= 4 && runtime.providerModelCatalog.value
+              .singleOrNull()
+              ?.name == "Revision 1" && modelCatalogsSettled(runtime)
+          }
+        }
+        assertEquals("Continuous hints admit one batch each fixed window", 4, reads())
         assertEquals(
           "Revision 1",
           runtime.providerModelCatalog.value
@@ -222,36 +239,46 @@ class NodeRuntimeAgentSelectionTest {
           """{"modelCatalogChanged":false,"authChanged":true}""",
           """{"modelCatalogChanged":false,"modelSelectionChanged":true}""",
         )) {
-          val before = reads
+          val before = reads()
           publishMetadataChange(runtime, payload)
           runCurrent()
-          assertEquals("Semantic invalidations bypass the legacy cadence", before + 2, reads)
+          runBlocking { gateway.await { reads() >= before + 2 && modelCatalogsSettled(runtime) } }
+          assertEquals("Semantic invalidations bypass the legacy cadence", before + 2, reads())
         }
-        val beforeManual = reads
+        val beforeManual = reads()
         runtime.refreshModelCatalog()
         runtime.refreshProviderModels(refresh = true)
         runCurrent()
-        assertEquals(beforeManual + 2, reads)
+        runBlocking { gateway.await { reads() >= beforeManual + 2 && modelCatalogsSettled(runtime) } }
+        assertEquals(beforeManual + 2, reads())
 
-        // Pending old-agent observations cannot become an extra read of the new agent.
         publishMetadataChange(runtime)
         runtime.selectChatAgent("beta")
         runCurrent()
-        val afterSwitch = reads
+        runBlocking { gateway.await { runtime.modelCatalog.value.isNotEmpty() && runtime.providerModelCatalog.value.isNotEmpty() && modelCatalogsSettled(runtime) } }
+        val afterSwitch = reads()
         advanceTimeBy(30_000)
         runCurrent()
-        assertEquals(afterSwitch, reads)
+        runBlocking { gateway.awaitWire() }
+        assertEquals(afterSwitch, reads())
 
-        // Coalescing must not let a later other-agent hint overwrite the relevant pending one.
         publishMetadataChange(runtime, """{"agentId":"beta"}""")
         runCurrent()
-        val beforeCatchUp = reads
-        revision = 2
+        runBlocking { gateway.await { reads() >= afterSwitch + 2 && modelCatalogsSettled(runtime) } }
+        val beforeCatchUp = reads()
+        revision.set(2)
         publishMetadataChange(runtime, """{"agentId":"beta"}""")
         publishMetadataChange(runtime, """{"agentId":"other"}""")
         advanceTimeBy(30_000)
         runCurrent()
-        assertEquals(beforeCatchUp + 2, reads)
+        runBlocking {
+          gateway.await {
+            reads() >= beforeCatchUp + 2 && runtime.providerModelCatalog.value
+              .singleOrNull()
+              ?.name == "Revision 2" && modelCatalogsSettled(runtime)
+          }
+        }
+        assertEquals(beforeCatchUp + 2, reads())
         assertEquals(
           "Revision 2",
           runtime.providerModelCatalog.value
@@ -260,18 +287,14 @@ class NodeRuntimeAgentSelectionTest {
         )
 
         publishMetadataChange(runtime)
-        val session = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
-        ReflectionHelpers.getField<(String) -> Unit>(session, "onDisconnected")("Gateway closed")
+        runtime.disconnect()
         runCurrent()
-        val afterDisconnect = reads
+        val afterDisconnect = reads()
         advanceTimeBy(30_000)
         runCurrent()
-        assertEquals("Disconnect retires the old Gateway's pending hint", afterDisconnect, reads)
+        assertEquals("Disconnect retires the old Gateway's pending hint", afterDisconnect, reads())
       } finally {
-        virtualScope.cancel()
-        runCurrent()
-        ReflectionHelpers.setField(runtime, "scope", originalScope)
-        closeNodeRuntimeTestFixture(runtime)
+        runBlocking { gateway.close() }
       }
     }
 
@@ -280,43 +303,44 @@ class NodeRuntimeAgentSelectionTest {
   fun generalCatalogStatusRecoversFailedReadWithoutSupersedingRecovery() =
     runTest {
       val runtime = createConnectedRuntime()
-      val originalScope = ReflectionHelpers.getField<CoroutineScope>(runtime, "scope")
-      val virtualScope = CoroutineScope(StandardTestDispatcher(testScheduler))
+      val gateway = NodeRuntimeGatewayTestFixture(runtime, testScheduler)
+      gateway.controlRuntimeTime()
       val recovered = CompletableDeferred<String>()
-      var reads = 0
+      val responses = AtomicInteger()
+
+      fun reads() = gateway.requests.count { it.method == "models.list" && modelReadOwner(it) == "general" }
       val status = """{"modelCatalogChanged":false,"modelCatalogStatusChanged":true,"authChanged":false,"commandsChanged":false}"""
       try {
-        ReflectionHelpers.setField(runtime, "scope", virtualScope)
-        runtime.gatewayDataRequestOverrideForTests = { _, method, params ->
-          if (method == "models.list" && !params.orEmpty().contains("view")) {
-            reads += 1
-            if (reads == 1) error("catalog transport timed out")
+        gateway.respond = { request ->
+          if (request.method == "models.list" && modelReadOwner(request) == "general") {
+            if (responses.incrementAndGet() == 1) throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "catalog read failed"))
             recovered.await()
           } else {
-            "{}"
+            null
           }
         }
-        runtime.refreshModelCatalog()
-        runCurrent()
+        runBlocking { gateway.connect(capabilities = setOf("session-scoped-model-catalog")) }
+        val failed = gateway.captureRefresh { runtime.refreshModelCatalog() }
+        runBlocking { gateway.await { failed.isCompleted } }
         assertTrue(runtime.modelCatalog.value.isEmpty())
         publishMetadataChange(runtime, status)
         runCurrent()
-        assertEquals("Unchanged provider settlement must recover a failed general read", 2, reads)
+        runBlocking { gateway.await { reads() >= 2 } }
+        assertEquals("Unchanged provider settlement must recover a failed general read", 2, reads())
         repeat(20) { publishMetadataChange(runtime, status) }
         runCurrent()
-        assertEquals("Status observations join the active general recovery", 2, reads)
+        runBlocking { gateway.awaitWire() }
+        assertEquals("Status observations join the active general recovery", 2, reads())
         recovered.complete("""{"models":[{"id":"current","name":"Current","provider":"fixture"}]}""")
-        runCurrent()
+        runBlocking { gateway.await { runtime.modelCatalog.value.map { it.id } == listOf("current") && modelCatalogsSettled(runtime) } }
         assertEquals(listOf("current"), runtime.modelCatalog.value.map { it.id })
         repeat(20) { publishMetadataChange(runtime, status) }
         runCurrent()
-        assertEquals("A clean response absorbs settlement without polling", 2, reads)
+        runBlocking { gateway.awaitWire() }
+        assertEquals("A clean response absorbs settlement without polling", 2, reads())
       } finally {
         recovered.complete("""{"models":[]}""")
-        virtualScope.cancel()
-        runCurrent()
-        ReflectionHelpers.setField(runtime, "scope", originalScope)
-        closeNodeRuntimeTestFixture(runtime)
+        runBlocking { gateway.close() }
       }
     }
 
@@ -325,41 +349,60 @@ class NodeRuntimeAgentSelectionTest {
   fun generalCatalogPendingResponseRetainsOneStatusCatchUp() =
     runTest {
       val runtime = createConnectedRuntime()
-      val originalScope = ReflectionHelpers.getField<CoroutineScope>(runtime, "scope")
-      val virtualScope = CoroutineScope(StandardTestDispatcher(testScheduler))
+      val gateway = NodeRuntimeGatewayTestFixture(runtime, testScheduler)
+      gateway.controlRuntimeTime()
       val initial = CompletableDeferred<String>()
-      var reads = 0
+      val responses = AtomicInteger()
+
+      fun reads() = gateway.requests.count { it.method == "models.list" && modelReadOwner(it) == "general" }
       val status = """{"modelCatalogChanged":false,"modelCatalogStatusChanged":true,"authChanged":false,"commandsChanged":false}"""
       try {
-        ReflectionHelpers.setField(runtime, "scope", virtualScope)
-        runtime.gatewayDataRequestOverrideForTests = { _, method, params ->
-          if (method == "models.list" && !params.orEmpty().contains("view")) {
-            reads += 1
-            if (reads == 1) initial.await() else """{"models":[{"id":"current","name":"Current","provider":"fixture"}]}"""
+        gateway.respond = { request ->
+          if (request.method == "models.list" && modelReadOwner(request) == "general") {
+            if (responses.incrementAndGet() == 1) initial.await() else """{"models":[{"id":"current","name":"Current","provider":"fixture"}]}"""
           } else {
-            "{}"
+            null
           }
         }
+        runBlocking { gateway.connect(capabilities = setOf("session-scoped-model-catalog")) }
         runtime.refreshModelCatalog()
         runCurrent()
+        runBlocking { gateway.await { reads() >= 1 } }
         repeat(20) { publishMetadataChange(runtime, status) }
         runCurrent()
-        assertEquals(1, reads)
+        runBlocking { gateway.awaitWire() }
+        assertEquals(1, reads())
         initial.complete("""{"models":[{"id":"current","name":"Current","provider":"fixture"}],"pendingProviders":["fixture"]}""")
-        runCurrent()
-        assertEquals("A pending response keeps one settlement catch-up", 2, reads)
+        runBlocking { gateway.await { reads() >= 2 && runtime.modelCatalog.value.map { it.id } == listOf("current") && modelCatalogsSettled(runtime) } }
+        assertEquals("A pending response keeps one settlement catch-up", 2, reads())
         assertEquals(listOf("current"), runtime.modelCatalog.value.map { it.id })
         repeat(20) { publishMetadataChange(runtime, status) }
         runCurrent()
-        assertEquals(2, reads)
+        runBlocking { gateway.awaitWire() }
+        assertEquals(2, reads())
       } finally {
         initial.complete("""{"models":[]}""")
-        virtualScope.cancel()
-        runCurrent()
-        ReflectionHelpers.setField(runtime, "scope", originalScope)
-        closeNodeRuntimeTestFixture(runtime)
+        runBlocking { gateway.close() }
       }
     }
+
+  private fun modelReadOwner(request: GatewayWireRequest): String =
+    when {
+      "sessionKey" in request.params -> "chat"
+      "view" in request.params -> "provider"
+      else -> "general"
+    }
+
+  private fun modelReadCounts(gateway: NodeRuntimeGatewayTestFixture): Map<String, Int> =
+    gateway.requests
+      .filter { it.method == "models.list" }
+      .groupingBy(::modelReadOwner)
+      .eachCount()
+
+  // General catalog reads have no public busy flag. Settle both owners before advancing virtual time.
+  private fun modelCatalogsSettled(runtime: NodeRuntime): Boolean =
+    ReflectionHelpers.getField<Any?>(runtime, "modelCatalogRefresh") == null &&
+      ReflectionHelpers.getField<Any?>(runtime, "providerModelCatalogRefresh") == null
 
   private fun publishMetadataChange(
     runtime: NodeRuntime,

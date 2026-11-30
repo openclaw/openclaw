@@ -25,6 +25,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class NodeRuntimeGatewayTestFixture(
   val runtime: NodeRuntime,
+  val clock: TestCoroutineScheduler = TestCoroutineScheduler(),
 ) {
   private val originalScope = ReflectionHelpers.getField<CoroutineScope>(runtime, "scope")
   private val session = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
@@ -48,13 +49,13 @@ internal class NodeRuntimeGatewayTestFixture(
 
   val endpoint get() = wire.endpoint
   val requests = CopyOnWriteArrayList<GatewayWireRequest>()
-  val clock = TestCoroutineScheduler()
 
   @Volatile var respond: suspend (GatewayWireRequest) -> String? = { null }
 
   private data class Hello(
     val methods: Set<String>? = null,
     val scopes: List<String> = listOf("operator.read", "operator.write", "operator.admin"),
+    val capabilities: Set<String>? = null,
   )
 
   fun addGateway(): GatewayEndpoint = createServer().endpoint
@@ -63,11 +64,12 @@ internal class NodeRuntimeGatewayTestFixture(
     methods: Set<String>? = null,
     scopes: List<String> = listOf("operator.read", "operator.write", "operator.admin"),
     endpoint: GatewayEndpoint = this.endpoint,
+    capabilities: Set<String>? = null,
   ) {
     runtime.disconnect()
     session.disconnectAndJoin()
     ReflectionHelpers.getField<GatewaySession>(runtime, "nodeSession").disconnectAndJoin()
-    hellos[endpoint.stableId] = Hello(methods, scopes)
+    hellos[endpoint.stableId] = Hello(methods, scopes, capabilities)
     connectedEndpoint = endpoint
     ReflectionHelpers.setField(runtime, "connectedEndpoint", endpoint)
     val manager = ReflectionHelpers.getField<ConnectionManager>(runtime, "connectionManager")
@@ -134,8 +136,14 @@ internal class NodeRuntimeGatewayTestFixture(
       "connect" -> {
         buildJsonObject {
           put("server", buildJsonObject { put("host", JsonPrimitive("runtime-wire")) })
-          hello.methods?.let { methods ->
-            put("features", buildJsonObject { put("methods", JsonArray(methods.map(::JsonPrimitive))) })
+          if (hello.methods != null || hello.capabilities != null) {
+            put(
+              "features",
+              buildJsonObject {
+                hello.methods?.let { put("methods", JsonArray(it.map(::JsonPrimitive))) }
+                hello.capabilities?.let { put("capabilities", JsonArray(it.map(::JsonPrimitive))) }
+              },
+            )
           }
           put(
             "auth",
