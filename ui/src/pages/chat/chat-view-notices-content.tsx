@@ -302,7 +302,12 @@ function renderWorkerRuntimeInstallNotice(
   );
 }
 
+// Composer neighbors share the composer's quiet card frame instead of a
+// floating toast surface, whose shadow the scrolling context would clip.
+const COMPOSER_ERROR_CARD = "chat-composer-neighbor-card chat-composer-neighbor-card--danger";
+
 function ChatErrorNotice(props: {
+  class?: string;
   error: string;
   detail?: unknown;
   action?: JSX.Element;
@@ -339,13 +344,13 @@ function ChatErrorNotice(props: {
   // The toast reads its action for presence and rendering; retain one DOM slot.
   const actions = (
     <div class="stack chat-error__actions">
-      {props.action}
       {props.reportIssue !== false ? <ReportIssueLink /> : undefined}
+      {props.action}
     </div>
   );
   return (
     <ToastNotice
-      class="chat-error"
+      class={props.class ? `chat-error ${props.class}` : "chat-error"}
       toast={toast()}
       action={actions}
       onDismiss={props.onDismiss}
@@ -465,7 +470,7 @@ export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
   const refresh = (
     <Show when={props.onRefresh}>
       <button
-        class="app-toast__action app-toast__action--primary chat-error__refresh"
+        class="btn btn--sm chat-error__refresh"
         type="button"
         disabled={!props.connected}
         onClick={() => props.onRefresh?.()}
@@ -492,6 +497,7 @@ export function ChatComposerNoticesContent(props: ChatComposerNoticesProps) {
             when={error().kind !== "stop"}
             fallback={
               <ChatErrorNotice
+                class={COMPOSER_ERROR_CARD}
                 error={error().summary}
                 action={refresh}
                 onDismiss={props.onDismissRunError}
@@ -585,6 +591,7 @@ export function ChatPlacementStartupNotice(props: {
       </Show>
       <Show when={props.status?.phase === "failed"}>
         <ChatErrorNotice
+          class={COMPOSER_ERROR_CARD}
           error={error()}
           action={
             <Show

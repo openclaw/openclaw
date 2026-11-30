@@ -139,6 +139,7 @@ describe("native plugin browser builds", () => {
               controlUi: {
                 entry: "dist/control-ui/authored/index.js",
                 panelIcon: "assets/panel.svg",
+                navigationIcon: "assets/nav.svg",
                 ...(settingsViews
                   ? {
                       activation: "settings-only",
@@ -167,6 +168,7 @@ describe("native plugin browser builds", () => {
       expect(generated.controlUi.activation).toBe(settingsViews ? "settings-only" : undefined);
       expect(generated.controlUi.settingsViews).toEqual(settingsViews);
       expect(generated.controlUi.panelIcon).toBe(authoredUi ? "assets/panel.svg" : undefined);
+      expect(generated.controlUi.navigationIcon).toBe(authoredUi ? "assets/nav.svg" : undefined);
       expect(await buildPluginControlUi({ ...project, check: true })).toEqual(generated.controlUi);
       generated.id = "previous-name";
       generated.configSchema = { type: "object", properties: {} };
