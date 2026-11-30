@@ -98,3 +98,27 @@ it("keeps no-session runs visible by scoping coalescing to the run id", () => {
 
   expect(loggerMocks.warn).toHaveBeenCalledTimes(2);
 });
+
+it("names the auth profile in the fallback step transition", () => {
+  const step = logFailure({
+    candidate: {
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      profile: "anthropic:personal",
+      routeOrigin: "requested",
+      routeResolution: "resolved",
+    },
+    nextCandidate: {
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      profile: "anthropic:katalyst",
+      routeOrigin: "configured-fallback",
+      routeResolution: "resolved",
+    },
+  });
+
+  expect(step).toMatchObject({
+    fallbackStepFromModel: "anthropic/claude-opus-5-5@anthropic:personal",
+    fallbackStepToModel: "anthropic/claude-opus-5-5@anthropic:katalyst",
+  });
+});
