@@ -57,10 +57,16 @@ OpenClaw also recognizes the legacy `veo3` setting, which defaults to 8 seconds
 and accepts only 8. For new requests, use a model in
 [Runway's current catalog](https://docs.dev.runwayml.com/guides/models/).
 
-| Aspect ratios         | Allowed values                              |
-| --------------------- | ------------------------------------------- |
-| Text-to-video         | `16:9`, `9:16`                              |
-| Image and video edits | `1:1`, `16:9`, `9:16`, `3:4`, `4:3`, `21:9` |
+| Aspect ratios                        | Allowed values                              |
+| ------------------------------------ | ------------------------------------------- |
+| Text-to-video and Veo image-to-video | `16:9`, `9:16`                              |
+| Other image and video edits          | `1:1`, `16:9`, `9:16`, `3:4`, `4:3`, `21:9` |
+
+For a square image-to-video output, use `runway/gen4.5` or `runway/gen4_turbo`.
+With Veo, `video_generate` normalizes a square hint to a supported ratio instead.
+See [Runway's request schema](https://docs.dev.runwayml.com/openapi.json) and the
+[legacy Veo 3 schema](https://github.com/runwayml/sdk-python/blob/3ae44e965e8a82d5044deb89e9747b392e47bbe2/src/runwayml/types/image_to_video_create_params.py#L412-L425)
+(checked November 29, 2026).
 
 <Warning>
   Video-to-video currently requires `runway/gen4_aleph`. Other Runway model ids reject video reference inputs.

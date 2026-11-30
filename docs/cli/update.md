@@ -113,8 +113,10 @@ service owner. For other service managers, run `openclaw doctor --fix` first.
 On Linux, an OpenClaw-managed systemd Gateway backs up and migrates
 supported older databases during activation, including after an OS image update
 or an `ExecStart` drop-in selects a new source build. Healthy restarts skip this
-repair. The running service keeps its existing account, environment, and state
-selection; Doctor does not stop or restart the unit from inside it.
+repair and read cleanly closed agent databases in place instead of copying them;
+the shared state database, and a read that fails in place, can still use a
+private copy. The running service keeps its existing account, environment, and
+state selection; Doctor does not stop or restart the unit from inside it.
 
 Newer, unreadable, or foreign-owned databases remain protected. If activation
 refuses state, stop the service and run `openclaw doctor --fix` to inspect the
@@ -644,11 +646,33 @@ records the preparation, activation, and recovery contracts. Existing
 published updaters need explicit adoption after installing an immutable-capable
 release; candidate code cannot change the behavior of an older installed updater.
 
+## Build a local update tarball
+
+To test a source checkout with an installed copy of OpenClaw, run these commands
+from the checkout root:
+
+```sh
+pnpm install --frozen-lockfile
+node scripts/package-openclaw-for-docker.mjs --allow-unreleased-changelog \
+  --output-dir "$HOME/openclaw-local-update" --output-name openclaw.tgz
+```
+
+The helper builds OpenClaw and bundles its workspace dependency, `@openclaw/ai`.
+Don't use plain `npm pack` from the checkout: a `workspace:*` dependency in a
+source archive won't resolve when npm installs it outside the workspace.
+
+Run the installed CLI from the directory containing the finished tarball:
+
+```sh
+cd "$HOME/openclaw-local-update"
+openclaw update --tag ./openclaw.tgz
+```
+
 ## Candidate-owned admission
 
 For package-manager updates, `openclaw update` privately stages the selected
 package once, then lets that candidate decide whether the live installation can
-be updated. Registry targets and explicit artifacts such as `--tag ./openclaw.tgz`
+be updated. Registry targets and [local update tarballs](#build-a-local-update-tarball)
 use the same flow. The stage is reused for verification, the candidate check, and
 activation; a refusal or pre-mutation failure removes it and leaves the installed
 package and serving Gateway in place. After admission and package verification,
@@ -857,7 +881,7 @@ Prepared-release updates (Git and npm, pnpm or Bun installs) refuse
 Run `openclaw doctor --fix --full-integrity-check` separately for full checks
 during Doctor migrations, then update without the flag. This does not scan an
 already-current database as a separate verification job. See
-[migration integrity checks](/install/updating#migration-integrity-checks).
+[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
 
 Legacy in-place updates also preserve each store's physical engine. Before
 database mutation, their installed updater keeps exact SQLite captures and
@@ -1037,8 +1061,8 @@ source checkouts remain untouched. Failed updates and rollbacks preserve those
 historical backups, and separately retained database snapshots keep their own
 recovery lifetime.
 
-Optional Doctor inspections that have matching lint checks can run after the
-restarted Gateway is ready. The target Doctor reports the checks it actually
+For legacy in-place updates, optional Doctor inspections that have matching lint
+checks can run after the restarted Gateway is ready. The target Doctor reports the checks it actually
 deferred; the updater runs those checks against the updated installation and
 current configuration. Older update parents or targets keep these inspections
 inside Doctor. If the target does not provide a usable report, the updater records

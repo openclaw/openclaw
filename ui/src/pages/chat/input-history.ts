@@ -107,7 +107,8 @@ function ensureChatInputHistorySnapshot(state: ChatInputHistoryState): string[] 
   }
 
   candidates.sort((a, b) => b.ts - a.ts);
-  const items = [...new Set(candidates.map(({ text }) => text))];
+  // Recalled drafts use textarea line endings, so reading the field back is not an edit.
+  const items = [...new Set(candidates.map(({ text }) => text.replace(/\r\n?/g, "\n")))];
   state.chatInputHistoryItems = items;
   state.chatInputHistorySessionKey = state.sessionKey;
   state.chatInputHistoryIndex = -1;

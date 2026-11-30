@@ -573,7 +573,9 @@ describe("required Git output", () => {
   it("rejects incomplete buffered output from a real Git blob", async () => {
     const blob = Buffer.alloc(17 * 1024 * 1024, "x");
     await withGitBlob(blob, async (root, args) => {
-      await expect(requireGitBuffer(root, args)).rejects.toThrow("output limit exceeded");
+      const read = requireGitBuffer(root, args);
+      await expect(read).rejects.toThrow("output limit exceeded");
+      await expect(read).rejects.not.toThrow("xxxxxxxx");
     });
   });
 });

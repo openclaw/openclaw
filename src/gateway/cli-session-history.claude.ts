@@ -33,6 +33,7 @@ export type ClaudeCliProjectEntry = {
   summary?: unknown;
   timestamp?: unknown;
   uuid?: unknown;
+  parentUuid?: unknown;
   isSidechain?: unknown;
   isMeta?: unknown;
   isCompactSummary?: unknown;

@@ -29,6 +29,8 @@ The **Add account** search and command palette session-settings workspace
 search use the same comparison-only matching. Filtering does not start sign-in or
 change the selected provider, device, or project.
 
+Choosing **Set up a model** from a chat or a new session opens **Models** for that agent. You can switch agents in Settings before connecting an account.
+
 In **Models**, choose **Add account** to save a provider sign-in or API key for an agent.
 **Accounts** lists saved access; keys supplied by config or the environment stay
 managed at their source. **Sign out** removes a saved sign-in. When a provider
@@ -63,7 +65,7 @@ In Memory's **Settings** tab, unfinished number text such as `1e` restores the l
 
 In **Models**, **Add account** offers the credential-only sign-in methods declared by installed provider plugins. Connecting saves the credential without selecting its starter model. If model restrictions hide every model of the provider, saving its API key or sign-in adds `<provider>/*` to them so its models appear in the model picker; restrictions that already name some of its models stay unchanged. Choose **Models → Add account → On this Gateway** to find existing connections or open [setup and explicit model activation](/start/onboarding). Saving credentials does not activate a model; testing and using a model remains a separate choice for the selected agent. If saving has already started, cancellation keeps the dialog open until the saved result arrives. Leaving the page closes pending sign-in input and lets an active save finish, so a later sign-in can start without losing saved accounts.
 
-Model pickers show the authentication methods available to the selected agent. In **Models** settings, this muted information appears on the right of each open option row; the closed control shows only the model name and icon. A single subscription or an explicitly selected account includes its email when available; multiple accounts and mixed API/subscription credentials are shown without guessing which account will run. **Utility Model → Auto** also shows the recommended small model derived from the global primary model, including an explicit account selection inherited from that model. Providers without a recommended small model say so. Agent-specific overrides still take precedence when the agent runs; **Utility Model** lists the agents with their own utility settings and links to each one.
+Model pickers show the authentication methods available to the selected agent. In **Models** settings, this muted information appears on the right of each open option row; the closed control shows only the model name and icon. A single subscription or an explicitly selected account includes its email when available; multiple accounts and mixed API/subscription credentials are shown without guessing which account will run. **Utility Model → Auto** also shows the recommended small model derived from the global primary model, including an explicit account selection inherited from that model. Providers without a recommended small model say so. Agent-specific overrides still take precedence when the agent runs; **Utility Model** lists each override by model name and links to the agent that uses it. If two models share a name, the list also shows the configured reference. If no exact catalog match has a name, the reference appears instead. If a linked agent is no longer available to you, its settings link does not open another agent. Choose **Open Agents settings** to return to the current selection.
 
 **Settings → Agents → Overview → Model selection** uses the same **Model**, **Effort**, and **Speed** rows as **Models**. Each choice applies only to the selected agent, including the default agent. **Inherit default** removes an override; selecting the same value as the shared default pins that value. **Off** is an explicit speed preference, not inheritance.
 
@@ -76,6 +78,8 @@ To set one agent's utility model, open **Settings → Agents → Overview → Mo
 Inbox account alerts distinguish **Sign in** from **Update API key**. Accounts without a known recovery method show **Review account**. These actions open **Models** so you can repair the saved account.
 
 Open panels share provider sign-in status. Configuration edits keep that status until the Gateway publishes updated authentication information; credential changes, reconnects, and expiry deadlines still refresh it.
+
+A Gateway without a model opens first-run **Models** (`/settings/model-providers?firstRun=1`), the same page as **Settings → Models** for the agent the app is using. Models found on the Gateway's computer, such as an on-device model or a saved sign-in, appear above **Connect a provider**; nothing is tested or used until you choose it. **Find local models** checks local model servers such as Ollama, LM Studio and llama.cpp. A model activated from these first-run choices opens guided setup when it answers; an already configured model offers **Check model**, then **Continue setup**.
 
 During first-run **Models**, reloading the browser resumes an unfinished provider wizard on the same running Gateway without repeating your answers. Continue from its current question, or choose **Cancel** to release provider choices once the Gateway confirms cancellation. Unsubmitted input is not saved. If the Gateway restarted or no longer has the wizard, **Check again** refreshes the current setup without starting another provider attempt; the recovery guard remains until a model can be verified or the pending attempt expires.
 
@@ -343,7 +347,9 @@ If the Gateway disconnects while the catalog is open, search and filter choices
 are kept and results reload when it reconnects.
 
 Opening a plugin shows its description, publisher when available, skills, tools,
-MCP servers, and full README on one overview. Select a tool to read its full
+MCP servers, and full README on one overview. Installed tools use their display
+names when available. Tools with the same name also show their identifiers so
+you can tell them apart. Select a tool with details to see its identifier and full
 description. Expand an MCP server to see its published endpoint, transport,
 authentication method, requested permissions, and setup notes when available.
 These describe the connection; account connection status is shown separately.
@@ -514,6 +520,11 @@ creation. Keeping the app open lets creation finish when the agent is ready.
 
 Inside **Settings**, the dedicated sidebar puts the **Settings** title, agent picker, and any back arrow on one row, followed by a **Search settings** field for quickly finding settings sections. **Ask OpenClaw** sits above the **Preferences** group.
 
+To check an error in a ready **Ask OpenClaw** chat, send `explain error:` followed
+by the error text with private values removed. OpenClaw explains recognized
+errors and suggests one next step without running it or asking the configured
+model. If the panel can't start, use the [terminal command](/cli/openclaw#explain-an-error-without-a-model).
+
 Form edits save automatically. If the connection changes while edits are pending,
 autosave pauses until you choose **Save** to keep them or **Reload Config** to
 discard them and load the current configuration. A successful reload resumes
@@ -560,7 +571,8 @@ shows **Loading schema…** until a schema is available.
 In an agent's **Tools** tab, expand a tool group to browse its tools and policy
 details. Browser Find searches group summaries and tools in expanded groups.
 Selecting a tool in **Tool preview** opens its group and focuses its details.
-Collapsing a group closes its tool details.
+**Link to this tool** opens the same details in a new tab or from a saved URL,
+without changing the tool's access. Collapsing a group closes its tool details.
 
 In an agent's **Files** editor, **Add file** opens a missing optional workspace
 document. Saving creates it only if it is still missing. If another editor or
@@ -831,7 +843,7 @@ Open **Activity** from the sidebar’s **Pages** view, or visit `/activity` unde
 - Each session can show a rolling recap in one to three sentences: what was done and where the work stands. Recaps use the agent's [utility model](/gateway/config-agents/models#agents-defaults-model) and are shared across clients and Gateway restarts. Initial loading uses shimmer placeholders; an existing recap shimmers while refreshing. A failed refresh keeps the last recap and identifies the refresh failure. **Retry recap** requests another attempt after the Gateway's cooldown. Read-only viewers can read cached recaps but cannot request generation. On a page with mixed permissions, view-only sessions do not block recap generation for writable sessions.
 - Sessions with a GitHub checkout show associated branch PRs and their added/removed line counts. Hover or keyboard-focus a PR to preview its details, or select it to open GitHub. Before an open PR exists, the branch shows its diff against the default branch, including uncommitted work. These are checkout/PR statistics, not cumulative session edit counts; unavailable counts stay hidden, and retained stale data carries a warning.
 - Branch PR cache and quota-backoff windows use elapsed time, so wall-clock corrections do not shorten or extend them.
-- **Current work** shows running and queued sessions from the Gateway. Open a session to inspect its tool activity in Chat.
+- **Current work** shows running and queued sessions from the Gateway. Rows show the agent’s name when available. Agents with the same name include their IDs so you can tell them apart. Open a session to inspect its tool activity in Chat.
 - **Run inspector** is deep-link only and reads the Gateway's durable, immutable `audit.run.inspect` safe-only projection. The RPC contains required `decisionDisplays` and never a raw `decisions` field. Use **Inspect run** on an active session or open `/activity?view=run&run=<percent-encoded-run-id>` directly. Reloading or revisiting the link queries the Gateway again; it never reconstructs identity from browser-local events.
 
 The Sessions view owns its query independently of the sidebar. Its people filter uses the Gateway's full visible-session associations before pagination, not the four-avatar participant preview. `sessions.list` accepts `involvingProfileId` and `includePeople`; the response reports the resolved selected profile ID, bounded people counts, and `peopleIncomplete`. Only Gateway profiles appear as people. Remote, agent, and unresolved identities cannot acquire profile names or links through an equal raw ID. Counts and dates describe associated sessions, not a person's last input; recorded participation, verified creation, and assigned responsibility remain distinct from permission to see a session. Old profile links follow profile merges. The people popover notes incomplete participant history; a footer identifies truncated results.

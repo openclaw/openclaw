@@ -9,6 +9,7 @@ import {
   readSubagentCompletions,
   readCollectedSubagentCompletions,
   subagentCompletionMessage,
+  type SubagentCompletion,
 } from "../../../../src/shared/subagent-completion.js";
 import type { ChatItem } from "../../lib/chat/chat-types.ts";
 import { getMessageDerivations } from "../../lib/chat/message-derivations.ts";
@@ -21,7 +22,18 @@ import {
   type ChatProjection,
 } from "./chat-thread-items.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
-import { chatItemStartsUserTurn } from "./chat-turn-boundary.ts";
+import { chatItemStartsUserTurn, readProjectedContinuation } from "./chat-turn-boundary.ts";
+
+function rebuildProjectedCompletion(source: unknown, completions: readonly SubagentCompletion[]) {
+  const receipt = subagentCompletionMessage(source, completions);
+  const continuation = readProjectedContinuation(source);
+  return continuation
+    ? {
+        ...receipt,
+        __openclaw: { ...receipt["__openclaw"], continuation: { source: continuation } },
+      }
+    : receipt;
+}
 
 /** Read the result before call/result coalescing moves it to the invocation's start. */
 export function projectSubagentCompletions(
@@ -199,7 +211,15 @@ export function projectSubagentCompletions(
         cached.completionsKey === completionsKey &&
         cached.sources.every((candidate, index) => candidate === sources[index])
           ? cached.message
-          : subagentCompletionMessage(previous.message, [...earlier, ...fresh]);
+          : rebuildProjectedCompletion(previous.message, [
+              // An agent that settles again is named once, with its latest outcome.
+              ...earlier.map(
+                (entry) => fresh.find((next) => next.sessionKey === entry.sessionKey) ?? entry,
+              ),
+              ...fresh.filter(
+                (next) => !earlier.some((entry) => entry.sessionKey === next.sessionKey),
+              ),
+            ]);
       derivations.completedSubagentGroup = { sources, completionsKey, message };
       projected[projected.length - 1] = { ...previous, message };
     } else {
@@ -208,7 +228,7 @@ export function projectSubagentCompletions(
           ? item
           : {
               ...item,
-              message: subagentCompletionMessage(item.message, fresh),
+              message: rebuildProjectedCompletion(item.message, fresh),
             },
       );
     }

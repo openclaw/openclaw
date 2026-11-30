@@ -313,7 +313,6 @@ function createServerMcpRuntime(
       const launchDescription = override
         ? `${serverName}: requester-scoped connection`
         : resolved.description;
-      failIfDisposed();
 
       let session = currentSession;
       if (session && !session.connected && !session.connectPromise) {
@@ -544,6 +543,7 @@ function createServerMcpRuntime(
           launchDescription,
           rawServer,
           listedTools,
+          previousCatalog: listedCatalogs?.get(catalogIdentity) ?? lastListedCatalog,
           schemaValidator,
           denialMap: params.toolOverrides?.mcpToolsDeny,
           capabilities,

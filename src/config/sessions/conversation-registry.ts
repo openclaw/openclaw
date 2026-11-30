@@ -586,7 +586,7 @@ export async function resolveCurrentConversationSessionAsync(
     : undefined;
 }
 
-/** Finds an unambiguous live owner using recorded delivery coordinates, never inferred peer kind. */
+/** Finds the one chat session (inbound or exact route bound) for recorded delivery coordinates. */
 export async function resolveCurrentConversationByDelivery(
   scope: ConversationRegistryScope,
   address: { channel: string; accountId: string; target: string; threadId?: string },

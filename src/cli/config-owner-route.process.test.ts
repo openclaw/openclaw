@@ -38,7 +38,15 @@ vi.mock("../config/source-file.js", async (importOriginal) => {
     ...actual,
     createConfigFileAdapter: (opts: Parameters<typeof actual.createConfigFileAdapter>[0]) => {
       reloadFault.observeFile = opts.onChange;
-      return actual.createConfigFileAdapter(opts);
+      return actual.createConfigFileAdapter({
+        ...opts,
+        onChange: () => {
+          // The recovery case delivers its observation after the write fails, not before.
+          if (!reloadFault.onFailure) {
+            opts.onChange();
+          }
+        },
+      });
     },
   };
 });

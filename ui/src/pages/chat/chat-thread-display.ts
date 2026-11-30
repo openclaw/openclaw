@@ -1,5 +1,6 @@
 import { messageSubagentCompletions } from "../../../../src/shared/subagent-completion.js";
 import type { ChatItem, MessageGroup } from "../../lib/chat/chat-types.ts";
+import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import { projectRunFailureStreaks } from "./chat-run-failure-streaks.ts";
 import { projectSessionsYieldItems } from "./chat-sessions-yield.ts";
 import { projectSubagentCompletions } from "./chat-subagent-completions.ts";
@@ -18,6 +19,7 @@ export type ChatThreadDisplayProps = {
   showToolCalls: boolean;
   searchOpen?: boolean;
   searchQuery?: string;
+  skillCommands?: readonly SlashCommandDef[];
   /** True while the agent is visibly working (isChatRunWorking). */
   runWorking?: boolean;
   /** People the session row lists, loaded or not, keyed by `sessionParticipantIdentityKey`. */
