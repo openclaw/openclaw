@@ -11,8 +11,8 @@ import {
 import { t } from "../lib/reactive/i18n.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
 import {
-  isNavigationSectionChild,
   navigationItemCurrent,
+  type NavigationDestination,
   navigationSectionChildren,
   navigationSectionForPage,
 } from "../plugins/navigation-sections.ts";
@@ -53,6 +53,7 @@ function PinToggle(props: { host: AppSidebarRenderHost; entry: string }) {
  */
 export function SidebarPagesMenu(props: {
   host: AppSidebarRenderHost;
+  destinations: readonly NavigationDestination[];
   onNavigate: (entry: SidebarZoneEntry | null) => void;
 }): JSX.Element {
   const zone = createMemo(() => props.host.reconciledSidebarZone());
@@ -64,28 +65,37 @@ export function SidebarPagesMenu(props: {
       .toSorted((left, right) => titleForRoute(left, t).localeCompare(titleForRoute(right, t)))
       .map((route) => serializeSidebarEntry({ type: "route", route })),
   );
-  const plugins = createMemo(() =>
-    [
-      ...new Set([
-        ...zone().pluginTabs.keys(),
-        // A plugin's child items (Workboard's boards) live in its own sidebar, not here.
-        ...props.host
-          .pluginNavigation()
-          .filter((entry, _, all) => !isNavigationSectionChild(all, entry))
-          .map((entry) => entry.key),
-      ]),
-    ]
-      // The Users section lists its plugin pages itself.
-      .filter((key) => !USERS_SECTION_PLUGIN_PAGES.has(key))
-      .map((key) => serializeSidebarEntry({ type: "plugin", key })),
-  );
+  const openChild = createMemo(() => {
+    const items = props.destinations;
+    const pins = props.host.sidebarSnapshot?.entries ?? props.host.sidebarEntries;
+    return items.find(
+      (item) =>
+        item.parentKey &&
+        pins.includes(`plugin:${item.key}`) &&
+        navigationItemCurrent(items, item, window.location, false),
+    );
+  });
+  const plugins = createMemo(() => {
+    const items = props.destinations;
+    const keys = new Set([...zone().pluginTabs.keys(), ...items.map((item) => item.key)]);
+    const hidden = new Set(
+      items
+        .filter(
+          (item) => item.parentKey && keys.has(item.parentKey) && item.key !== openChild()?.key,
+        )
+        .map((item) => item.key),
+    );
+    return [...keys]
+      .filter((key) => !hidden.has(key) && !USERS_SECTION_PLUGIN_PAGES.has(key))
+      .map((key) => serializeSidebarEntry({ type: "plugin", key }));
+  });
   const Entry = (entry: { key: string }) => {
     // Allocate once per entry; the rendered link owns its reactive fields.
     const content = renderAppSidebarPageEntry(
       props.host,
       parseSidebarEntry(entry.key)!,
       () => zone().pluginTabs,
-      true,
+      () => entry.key !== `plugin:${openChild()?.parentKey}`,
     );
     return (
       <div class="sidebar-pages__entry">
@@ -157,7 +167,6 @@ export function SidebarPluginSection(props: { host: AppSidebarRenderHost }): JSX
               props.host,
               parseSidebarEntry(key)!,
               () => zone().pluginTabs,
-              false,
             )}
             <PinToggle host={props.host} entry={key} />
           </div>
@@ -171,8 +180,7 @@ function renderAppSidebarPageEntry(
   host: AppSidebarRenderHost,
   entry: SidebarZoneEntry,
   pluginTabs: () => ReadonlyMap<string, SidebarPluginTab>,
-  // The pages menu lists a section's parent alone, so the parent stands for its children too.
-  section: boolean,
+  representsSection: () => boolean = () => false,
 ): JSX.Element {
   if (entry.type === "person" || entry.type === "session") {
     return undefined;
@@ -193,7 +201,7 @@ function renderAppSidebarPageEntry(
             prop:kind={"navigation"}
             prop:navigationKey={entry.key}
             prop:navigationChildren={false}
-            prop:navigationSection={section}
+            prop:navigationSection={representsSection()}
             prop:navigationMenus={host.sidebarMenus}
           />
         }
@@ -202,7 +210,9 @@ function renderAppSidebarPageEntry(
           renderAppSidebarPluginTab(host, tab, () => {
             const items = sidebarNavigationDestinations(host);
             const item = items.find((candidate) => candidate.key === entry.key);
-            return Boolean(item && navigationItemCurrent(items, item, window.location, section));
+            return Boolean(
+              item && navigationItemCurrent(items, item, window.location, representsSection()),
+            );
           })
         }
       </Show>

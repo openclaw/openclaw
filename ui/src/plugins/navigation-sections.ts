@@ -100,19 +100,6 @@ export function navigationItemCurrent(
     : pageOpen(entry, location) && !childOpen();
 }
 
-/** A child shown in its parent's section; one whose parent is not registered stands alone. */
-export function isNavigationSectionChild(
-  registrations: readonly NavigationRegistration[],
-  entry: NavigationRegistration,
-): boolean {
-  return Boolean(
-    entry.value.parent &&
-    registrations.some(
-      (parent) => parent.pluginId === entry.pluginId && parent.value.id === entry.value.parent,
-    ),
-  );
-}
-
 /** A section's children in the plugin's order, then by label. */
 export function navigationSectionChildren(
   registrations: readonly NavigationRegistration[],

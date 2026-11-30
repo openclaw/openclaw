@@ -436,6 +436,7 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
     >
       <SidebarPagesMenu
         host={host}
+        destinations={destinations()}
         onNavigate={(entry) => {
           pagesMenu?.hide();
           if (entry) {

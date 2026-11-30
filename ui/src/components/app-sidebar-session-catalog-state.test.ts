@@ -7,7 +7,7 @@ import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import {
   mergeSessionCatalogPage,
   refetchExpandedSessionCatalogPages,
-} from "./app-sidebar-session-catalog-state.ts";
+} from "./app-sidebar-session-catalog-pages.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
 
 function catalog(ids: string[], details: Partial<SessionCatalogHost> = {}): SessionCatalog {

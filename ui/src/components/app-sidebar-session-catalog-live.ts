@@ -20,7 +20,6 @@ import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import { generateUUID } from "../lib/uuid.ts";
 import {
   preserveExpandedCatalogHost,
-  refetchExpandedSessionCatalogPages,
   sessionCatalogPageFailed,
 } from "./app-sidebar-session-catalog-state.ts";
 import { sessionCatalogHostKey } from "./app-sidebar-session-types.ts";
@@ -443,7 +442,15 @@ export async function refreshSessionCatalogsLive(params: {
     let catalogs = live.mergeFinal(result.catalogs, params.catalogs());
     let pageDepths = params.pageDepths;
     do {
+      if (!catalogs.length) {
+        break;
+      }
       const observed = params.catalogs();
+      const { refetchExpandedSessionCatalogPages } =
+        await import("./app-sidebar-session-catalog-pages.ts");
+      if (!requestIsCurrent()) {
+        return;
+      }
       catalogs = await refetchExpandedSessionCatalogPages({
         catalogs,
         previousCatalogs: observed,

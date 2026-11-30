@@ -2,6 +2,7 @@ import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { agentRoster } from "../../e2e/agent-roster.test-support.ts";
 import { createControlUiE2eSuite } from "../../e2e/control-ui-e2e-suite.test-support.ts";
+import { openSidebarPages } from "../../e2e/sidebar-customization.test-support.ts";
 import { waitForControlUiRoute } from "../../test-helpers/control-ui-e2e.ts";
 import { installNativePluginMockGateway } from "../../test-helpers/control-ui-plugin-e2e.ts";
 import { workboardUi } from "../../test-helpers/control-ui-workboard-fixture.ts";
@@ -103,7 +104,9 @@ suite.define(() => {
         const result = <T>(request: IDBRequest<T>) =>
           new Promise<T>((resolve, reject) => {
             request.addEventListener("success", () => resolve(request.result));
-            request.addEventListener("error", () => reject(request.error));
+            request.addEventListener("error", () =>
+              reject(request.error ?? new Error("Sidebar snapshot read failed")),
+            );
           });
         const db = await result(indexedDB.open("openclaw-chat-snapshots"));
         try {
@@ -144,6 +147,15 @@ suite.define(() => {
           (await links(next)).filter((item) => item.current === "page").map((item) => item.href),
         )
         .toEqual(["/workboard/ops"]);
+      const pages = await openSidebarPages(next);
+      const boardLinks = pages.locator('[data-sidebar-entry^="plugin:workboard/"] a');
+      expect(
+        await boardLinks.evaluateAll((items) =>
+          Object.fromEntries(
+            items.map((item) => [item.getAttribute("href"), item.getAttribute("aria-current")]),
+          ),
+        ),
+      ).toEqual({ "/workboard": null, "/workboard/ops": "page" });
       await gateway.resolveDeferred("connect");
       await next.locator(".workboard-page-title", { hasText: "Operations" }).waitFor();
     });
