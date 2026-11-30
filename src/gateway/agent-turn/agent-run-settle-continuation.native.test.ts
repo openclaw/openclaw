@@ -256,7 +256,11 @@ describe("requester-settle processing survives later user turns", () => {
         await complete(original);
       }
       if (outcome === "transient") {
-        await releaseAfterFailure(original, new Error("Synthetic pre-consumption failure"));
+        await releaseAfterFailure(
+          original,
+          new Error("Synthetic pre-consumption failure"),
+          controller.signal,
+        );
       } else {
         await release(original);
       }
