@@ -78,6 +78,14 @@ const historicalFixtureInputs = [
 export const vitestDeclaredInputs = [
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
   ["src/config/defaults.ollama-output-cap.test.ts", "extensions/ollama/openclaw.plugin.json"],
+  [
+    "test/scripts/upgrade-survivor-update-result.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/run.sh",
+  ],
+  [
+    "test/scripts/upgrade-survivor-update-result.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs",
+  ],
   ...historicalFixtureInputs.flatMap(([input, tests]) =>
     tests.map((test) => [test, input] as const),
   ),
