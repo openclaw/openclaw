@@ -129,47 +129,70 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
   ChannelMessagingAdapter["captureBoundConversationPermissions"]
 > = async ({ cfg, accountId, agentId, hasActivePluginClaimOwner }) => {
   const account = mergeTelegramAccountConfig(cfg, accountId);
-  const chats = new Map<string, Set<string>>();
+  const chats = new Map<string, { scope: string; topics: Set<string> }>();
+  const wildcardKinds = new Set<"group" | "direct">();
   const include = (target: string) => {
     const parsed = parseTelegramTarget(target);
     if (!isNumericTelegramChatId(parsed.chatId)) {
       return;
     }
-    const topics = chats.get(parsed.chatId) ?? new Set<string>();
+    const chat = chats.get(parsed.chatId) ?? { scope: parsed.chatId, topics: new Set<string>() };
     const thread = resolveTelegramTargetThread(parsed);
     if (thread.id !== undefined) {
-      topics.add(buildTelegramConversationId({ chatId: parsed.chatId, thread }));
+      chat.topics.add(buildTelegramConversationId({ chatId: parsed.chatId, thread }));
     }
-    chats.set(parsed.chatId, topics);
+    chats.set(parsed.chatId, chat);
   };
 
-  for (const { match } of cfg.bindings ?? []) {
+  for (const { match, type } of cfg.bindings ?? []) {
     if (
       match.channel.trim().toLowerCase() === "telegram" &&
       (match.accountId?.trim() === "*" || normalizeAccountId(match.accountId) === accountId) &&
       match.peer?.id
     ) {
-      include(match.peer.id);
+      if (type !== "acp" && match.peer.id.trim() === "*") {
+        wildcardKinds.add(match.peer.kind === "channel" ? "group" : match.peer.kind);
+      } else {
+        include(match.peer.id);
+      }
     }
   }
-  for (const [id, settings] of Object.entries({ ...account.groups, ...account.direct })) {
-    if (settings.topics && Object.keys(settings.topics).length) {
-      include(id);
+  for (const [kind, section] of [
+    ["group", account.groups],
+    ["direct", account.direct],
+  ] as const) {
+    const wildcardTopics = wildcardKinds.has(kind) && section?.["*"]?.topics;
+    for (const [id, settings] of Object.entries(section ?? {})) {
+      // An exact chat entry also shadows topics configured under the wildcard chat.
+      if (settings.topics || wildcardTopics) {
+        include(id);
+      }
     }
   }
   for (const binding of listBindingsForAccount(accountId)) {
     include(binding.conversationId);
   }
 
+  // Ask the same binding owner about an unnamed peer of each configured wildcard
+  // kind. An unused numeric ID lets Telegram apply its normal group and topic rules.
+  for (const kind of wildcardKinds) {
+    const step = kind === "group" ? -1 : 1;
+    let id = step;
+    while (chats.has(String(id))) {
+      id += step;
+    }
+    chats.set(String(id), { scope: `${kind}:*`, topics: new Set() });
+  }
+
   const targets: { key: string; to: string; fallback?: string }[] = [];
-  for (const [chatId, topics] of chats) {
-    targets.push({ key: chatId, to: chatId });
+  for (const [chatId, { scope, topics }] of chats) {
+    targets.push({ key: scope, to: chatId });
     const { groupConfig } = resolveTelegramScopedGroupConfig(account, chatId);
     for (const value of Object.keys(groupConfig?.topics ?? {})) {
       const id = parseStrictPositiveInteger(value);
       if (id !== undefined) {
-        for (const scope of ["forum", "direct-messages"] as const) {
-          topics.add(buildTelegramConversationId({ chatId, thread: { scope, id } }));
+        for (const threadScope of ["forum", "direct-messages"] as const) {
+          topics.add(buildTelegramConversationId({ chatId, thread: { scope: threadScope, id } }));
         }
       }
     }
@@ -179,7 +202,7 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
     while (topics.has(`${chatId}:topic:${unassigned}`)) {
       unassigned++;
     }
-    const topicDefault = topicDefaultKey(chatId);
+    const topicDefault = topicDefaultKey(scope);
     targets.push({ key: topicDefault, to: `${chatId}:topic:${unassigned}` });
     const general = `${chatId}:topic:${TELEGRAM_GENERAL_TOPIC_ID}`;
     if (groupConfig?.topics?.["*"]?.agentId && chatId.startsWith("-")) {
@@ -187,9 +210,9 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
     }
     for (const topic of topics) {
       targets.push({
-        key: topic,
+        key: scope + topic.slice(chatId.length),
         to: topic,
-        fallback: topic === general && chatId.startsWith("-") ? chatId : topicDefault,
+        fallback: topic === general && chatId.startsWith("-") ? scope : topicDefault,
       });
     }
   }
@@ -222,7 +245,14 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
         (owner?.kind === "plugin" &&
           owner.fallbackAgentId === agentId &&
           !hasActivePluginClaimOwner(owner.pluginId));
-      if (allowed !== (fallback !== undefined && permissions[fallback] === true)) {
+      // Keep a concrete chat's root and topic defaults even when they deny a
+      // broader wildcard. Exact topic exceptions still inherit these defaults.
+      const shadowsWildcard =
+        fallback === undefined && wildcardKinds.has(inputs[i]!.conversation.kind);
+      if (
+        shadowsWildcard ||
+        allowed !== (fallback !== undefined && permissions[fallback] === true)
+      ) {
         permissions[key] = allowed;
       }
     }
@@ -251,20 +281,22 @@ export const prepareTelegramOutboundConversationPermissionKeys: NonNullable<
     messageThreadId: override,
     chatType: target.chatType,
   });
+  // A bare forum post lands in General. Its specific binding precedes the chat.
+  let keys =
+    target.chatType === "group"
+      ? [`${target.chatId}:topic:${TELEGRAM_GENERAL_TOPIC_ID}`, target.chatId]
+      : [target.chatId];
   if (thread?.id !== undefined) {
     // Core durable sends and native actions read different thread aliases.
     // Pin the selected thread so the transport uses the destination checked here.
     params.threadId = String(thread.id);
     if (thread.scope !== "forum" || thread.id !== TELEGRAM_GENERAL_TOPIC_ID) {
-      return [
+      keys = [
         buildTelegramConversationId({ chatId: target.chatId, thread }),
         topicDefaultKey(target.chatId),
       ];
     }
   }
-  // A bare forum post lands in General. Its specific binding takes precedence
-  // when present, while a plain group without a General binding keeps its route.
-  return target.chatType === "group"
-    ? [`${target.chatId}:topic:${TELEGRAM_GENERAL_TOPIC_ID}`, target.chatId]
-    : [target.chatId];
+  const wildcard = `${target.chatType}:*`;
+  return [...keys, ...keys.map((key) => wildcard + key.slice(target.chatId.length))];
 };

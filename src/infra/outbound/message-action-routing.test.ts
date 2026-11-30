@@ -5,8 +5,10 @@ import type {
   ChannelMessageActionContext,
   ChannelPlugin,
 } from "../../channels/plugins/types.public.js";
+import { captureTelegramPostingRestrictions } from "../../channels/telegram-posting-restrictions.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -24,6 +26,11 @@ import {
   readLastPluginCall,
   createEnabledMessageActionConfig,
 } from "./message-action-runner.test-helpers.js";
+import {
+  registerSessionBindingAdapterV2,
+  unregisterSessionBindingAdapter,
+} from "./session-binding-service.js";
+import type { SessionBindingAdapterV2 } from "./session-binding.types.js";
 
 type ActionInput = Parameters<typeof runMessageAction>[0];
 type PluginActionInput = Omit<ActionInput, "cfg"> & { cfg?: OpenClawConfig };
@@ -75,6 +82,86 @@ describe("runMessageAction plugin dispatch", () => {
       expect(handleAction).not.toHaveBeenCalled();
     },
   );
+
+  it("posts to an unnamed Telegram group through a wildcard binding and refuses more-specific foreign destinations", async ({
+    onTestFinished,
+  }) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    const delivered: Array<[ChannelMessageActionContext["accountId"], unknown]> = [];
+    const handleAction = async ({ accountId, params }: ChannelMessageActionContext) => {
+      delivered.push([accountId, params.to]);
+      return jsonResult({ ok: true });
+    };
+    setTestPlugin(
+      {
+        ...telegramPlugin,
+        actions: { describeMessageTool: () => ({ actions: ["send"] }), handleAction },
+      },
+      "telegram",
+      "bundled",
+    );
+    onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
+    const match = { channel: "telegram", accountId: "foreign" };
+    // A running Telegram account registers an empty reader when thread bindings are disabled.
+    const adapter: SessionBindingAdapterV2 = {
+      ...match,
+      version: 2,
+      assertCurrent: () => {},
+      listBySession: () => [],
+      listBySessionAsync: async () => [],
+      resolveByConversation: () => null,
+      resolveByConversationAsync: async () => null,
+      inspectByConversationAsync: async () => null,
+      inspectByConversationsAsync: async (refs) => ({
+        bindings: refs.map(() => null),
+        assertCurrent: () => {},
+      }),
+      touchAsync: async () => {},
+    };
+    registerSessionBindingAdapterV2(adapter);
+    onTestFinished(() => unregisterSessionBindingAdapter({ ...match, adapter }));
+    const cfg: OpenClawConfig = {
+      agents: { entries: { alpha: {}, beta: {} } },
+      channels: {
+        telegram: {
+          accounts: { foreign: { botToken: "123456:fixture" } },
+          groups: { "*": { topics: { "9": { agentId: "beta" } } }, "-100402": {} },
+          threadBindings: { enabled: false },
+        },
+      },
+      bindings: [
+        { agentId: "beta", match },
+        { agentId: "alpha", match: { ...match, peer: { kind: "group", id: "*" } } },
+        { agentId: "beta", match: { ...match, peer: { kind: "group", id: "-100400:topic:42" } } },
+        { agentId: "beta", match: { ...match, peer: { kind: "group", id: "-100401" } } },
+      ],
+    };
+    const telegramPostingRestrictions = await captureTelegramPostingRestrictions(cfg, "alpha");
+    const post = (target: string) =>
+      runPluginAction("telegram", {
+        cfg,
+        agentId: "alpha",
+        action: "send",
+        params: { target, message: "scheduled" },
+        telegramPostingRestrictions,
+      });
+
+    await expect(post("-100300"), "delivery to the unnamed group -100300").resolves.toMatchObject({
+      kind: "send",
+    });
+    await post("-100402:topic:9");
+    for (const target of ["-100400:topic:42", "-100401:topic:7", "-100300:topic:9", "12345"]) {
+      await expect(post(target)).rejects.toMatchObject({ reasonCode: "message_account_mismatch" });
+    }
+    expect(delivered).toEqual([
+      ["foreign", "telegram:-100300"],
+      ["foreign", "telegram:-100402:topic:9"],
+    ]);
+  });
+
   describe("alias-based plugin action dispatch", () => {
     const { handleAction, plugin: actionHubPlugin } = useActionHubPluginFixture();
     const runHubAction = (input: PluginActionInput) =>
