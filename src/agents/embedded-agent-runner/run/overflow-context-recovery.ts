@@ -16,6 +16,7 @@ import { isLikelyContextOverflowError } from "../../failover/context-overflow.js
 import { readProviderRequestSizeCeiling } from "../../failover/message-patterns.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverClassification, FailoverReason } from "../../failover/signal.js";
+import { compactionEstimateLimit } from "../../sessions/context-token-pressure.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { classifyCompactionReason, isBenignCompactionSkipResult } from "../compact-reasons.js";
@@ -198,7 +199,8 @@ async function recoverContextPressure(
   const preflightRecovery = input.attempt.preflightRecovery;
   const requiresTranscriptContinuation =
     preflightRecovery?.source === "mid-turn" || !isCurrentAttemptReplaySafe(input.attempt);
-  if ((input.state.compactionRequestBudget?.fixedTokens ?? 0) >= contextTokenBudget) {
+  const hardLimit = compactionEstimateLimit(contextTokenBudget);
+  if ((input.state.compactionRequestBudget?.fixedTokens ?? 0) >= hardLimit) {
     return {
       action: "surface",
       kind: "context_overflow",
@@ -212,7 +214,7 @@ async function recoverContextPressure(
   // Compaction cannot shrink pending input; rewriting history cannot make this retry fit.
   if (
     !requiresTranscriptContinuation &&
-    (input.state.compactionRequestBudget?.pendingTokens ?? 0) >= contextTokenBudget
+    (input.state.compactionRequestBudget?.pendingTokens ?? 0) >= hardLimit
   ) {
     return {
       action: "surface",

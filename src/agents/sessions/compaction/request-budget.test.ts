@@ -25,8 +25,9 @@ it("reads history pressure only at the public budget's original estimation point
   ).toBe(49);
   assertCompactionRequestCanFitFromTokens(tokens, budget, false);
   expect(reads).toBe(2);
-  expect(() => assertCompactionRequestCanFitFromTokens(80, budget, false)).toThrow(
-    "retained history: 80",
+  assertCompactionRequestCanFitFromTokens(95, budget, false);
+  expect(() => assertCompactionRequestCanFitFromTokens(96, budget, false)).toThrow(
+    "retained history: 96",
   );
 });
 
