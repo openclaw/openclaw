@@ -23,6 +23,52 @@ function expectLiteral(markdown: string, ...content: string[]) {
 }
 
 describe("block HTML islands", () => {
+  it("keeps seeded HTML heading sequences and neighboring text in order", () => {
+    const seed = 0x190340;
+    let state = seed;
+    const levels = [1, 2, 3, 4, 5, 6] as const;
+    const remaining = [...levels];
+    const order = levels.map(() => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      const [level] = remaining.splice(state % remaining.length, 1);
+      assert(level !== undefined);
+      return level;
+    });
+
+    // Rotate the shuffled sequence so every size occupies every position,
+    // both next to other headings and at the boundaries of plain paragraphs.
+    for (let offset = 0; offset < order.length; offset += 1) {
+      const headings = [...order.slice(offset), ...order.slice(0, offset)].map((size, index) => ({
+        type: "heading" as const,
+        size,
+        text: `Section ${index + 1}`,
+      }));
+      const groups = [
+        [{ type: "paragraph", text: "Opening paragraph" }],
+        headings.slice(0, 3),
+        [{ type: "paragraph", text: "Middle paragraph" }],
+        headings.slice(3),
+        [{ type: "paragraph", text: "Closing paragraph" }],
+      ] as const;
+      const source = groups
+        .map((group) =>
+          group
+            .map((block) =>
+              block.type === "heading"
+                ? `<h${block.size}>${block.text}</h${block.size}>`
+                : block.text,
+            )
+            .join("\n"),
+        )
+        .join("\n\n");
+      const expected = groups.flat();
+      const context = `seed 0x${seed.toString(16)}, rotation ${offset}`;
+      const { blocks, plainText } = markdownToTelegramRichBlocks(source);
+      expect(blocks, context).toEqual(expected);
+      expect(plainText, context).toBe(expected.map((block) => block.text).join("\n"));
+    }
+  });
+
   it("keeps Markdown lists inside <details> islands", () => {
     const block = single("<details><summary>List</summary>\n\n- item A\n- item B\n\n</details>");
     assert(block.type === "details");
