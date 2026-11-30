@@ -79,6 +79,110 @@ export const vitestDeclaredInputs = [
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
   ["src/config/defaults.ollama-output-cap.test.ts", "extensions/ollama/openclaw.plugin.json"],
   [
+    "test/scripts/ci-published-driver-update-plan.test.ts",
+    "scripts/e2e/published-driver-update-docker.sh",
+  ],
+  ["test/scripts/ci-ratchet-base.test.ts", "scripts/ci-collect-checks.sh"],
+  ["test/scripts/ci-ratchet-base.test.ts", "scripts/lib/shrink-ratchet.mts"],
+  ["test/scripts/ci-security-fast-workflow.test.ts", "scripts/detect-private-keys.mts"],
+  ["test/scripts/docker-e2e-observability.test.ts", "scripts/e2e/codex-npm-plugin-live-docker.sh"],
+  ["test/scripts/docker-stats-resource-ceiling.test.ts", "scripts/e2e/kitchen-sink-rpc-docker.sh"],
+  ["test/scripts/mac-elevation-host.test.ts", "scripts/codesign-mac-app.sh"],
+  [
+    "test/scripts/openai-chat-tools-readiness.test.ts",
+    "scripts/e2e/lib/openai-chat-tools/scenario.sh",
+  ],
+  ["test/scripts/package-mac-app.test.ts", "scripts/apple-release-source-check.sh"],
+  ["test/scripts/plugin-clawhub-new-workflow.test.ts", "scripts/lib/materialize-pinned-cli.sh"],
+  ["test/scripts/pr-crabbox-gate-publisher.test.ts", "scripts/crabbox-untrusted-bootstrap.sh"],
+  ["test/scripts/release-approval-workflows.test.ts", "scripts/openclaw-npm-publish.sh"],
+  [
+    "test/scripts/release-approval-workflows.test.ts",
+    "scripts/validate-release-publish-approval.mjs",
+  ],
+  ["test/scripts/release-candidate-dispatch.test.ts", "scripts/release-candidate-checklist.mts"],
+  [
+    "test/scripts/upgrade-survivor-candidate-identity.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/run.sh",
+  ],
+  [
+    "test/scripts/upgrade-survivor-cron-owner.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/cron-owner-doctor.mjs",
+  ],
+  ["test/scripts/upgrade-survivor-cron-owner.test.ts", "scripts/e2e/lib/upgrade-survivor/run.sh"],
+  [
+    "test/scripts/upgrade-survivor-doctor-budget.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/run.sh",
+  ],
+  [
+    "test/scripts/upgrade-survivor-doctor-overlap.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/formerly-bundled-plugin-doctor.mjs",
+  ],
+  [
+    "test/scripts/upgrade-survivor-doctor-overlap.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/run.sh",
+  ],
+  [
+    "test/scripts/upgrade-survivor-extended-stable-selector.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/run.sh",
+  ],
+  [
+    "test/scripts/upgrade-survivor-frozen-recipe.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/assertions.mjs",
+  ],
+  [
+    "test/scripts/upgrade-survivor-frozen-recipe.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/config-recipe/tools-tool-search.json",
+  ],
+  ["test/scripts/upgrade-survivor-frozen-recipe.test.ts", "scripts/e2e/upgrade-survivor-docker.sh"],
+  [
+    "test/scripts/upgrade-survivor-git-baseline.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/git-release.sh",
+  ],
+  ["test/scripts/upgrade-survivor-git-baseline.test.ts", "scripts/e2e/upgrade-survivor-docker.sh"],
+  [
+    "test/scripts/upgrade-survivor-membership-compat.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/run.sh",
+  ],
+  [
+    "test/scripts/upgrade-survivor-membership-compat.test.ts",
+    "scripts/e2e/upgrade-survivor-docker.sh",
+  ],
+  [
+    "test/scripts/upgrade-survivor-project-worktree-startup.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/run.sh",
+  ],
+  [
+    "test/scripts/upgrade-survivor-recovery-phase.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/run.sh",
+  ],
+  [
+    "test/scripts/upgrade-survivor-restart-fixture.test.ts",
+    "scripts/e2e/lib/plugins/npm-registry-server.mjs",
+  ],
+  [
+    "test/scripts/upgrade-survivor-restart-fixture.test.ts",
+    "scripts/e2e/lib/update-first-hop-package-fixtures.mjs",
+  ],
+  [
+    "test/scripts/upgrade-survivor-restart-fixture.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/plugin-registry-redirect.mjs",
+  ],
+  [
+    "test/scripts/upgrade-survivor-restart-fixture.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/run.sh",
+  ],
+  [
+    "test/scripts/upgrade-survivor-schema-expectation.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/assertions.mjs",
+  ],
+  [
+    "test/scripts/upgrade-survivor-schema-expectation.test.ts",
+    "scripts/e2e/lib/upgrade-survivor/run.sh",
+  ],
+  ["test/scripts/upgrade-survivor-start-budget.test.ts", "scripts/e2e/lib/upgrade-survivor/run.sh"],
+  ["test/scripts/upgrade-survivor-update-noop.test.ts", "scripts/e2e/lib/upgrade-survivor/run.sh"],
+  [
     "test/scripts/upgrade-survivor-update-result.test.ts",
     "scripts/e2e/lib/upgrade-survivor/run.sh",
   ],
