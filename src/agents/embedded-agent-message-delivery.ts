@@ -9,6 +9,7 @@ import {
 import type { MessageReceipt } from "../channels/message/types.js";
 import type { MessageActionResult } from "../infra/outbound/message-action-contracts.js";
 import type { MessagePollResult, MessageSendResult } from "../infra/outbound/message.js";
+import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import {
   deliveredMessageTextKey,
   progressPostKey,
@@ -41,12 +42,35 @@ export type EmbeddedMessageDeliveryFact = {
 };
 
 /** Mutate the captured input's history only after the platform operation settles. */
-export function reconcileSourceProgressPost(
-  posts: ProgressPost[],
-  result: MessageActionResult,
-  progressDelivery: EmbeddedMessageDeliveryFact | undefined,
-) {
+export function recordSourceReplySettlement({
+  result,
+  delivery,
+  currentSourceReply,
+  final,
+  operation,
+  progress: posts,
+}: {
+  result: MessageActionResult;
+  delivery: EmbeddedMessageDeliveryFact | undefined;
+  currentSourceReply: boolean;
+  final: boolean | undefined;
+  operation: Pick<ReplyOperation, "markSourceReplyDelivered"> | undefined;
+  progress: ProgressPost[] | undefined;
+}) {
   if (result.dryRun) {
+    return;
+  }
+  const progressDelivery =
+    currentSourceReply && delivery?.status === "settled" && !delivery.partialDelivery
+      ? delivery
+      : undefined;
+  if (progressDelivery && final !== false) {
+    progressDelivery.sourceReplyDelivered = true;
+    // A later stall cannot erase a final answer that the transport already confirmed.
+    operation?.markSourceReplyDelivered();
+    return;
+  }
+  if (!posts) {
     return;
   }
   if (result.kind === "send" && result.deliveredText && progressDelivery) {

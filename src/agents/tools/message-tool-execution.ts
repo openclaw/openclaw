@@ -705,24 +705,14 @@ function* createMessageToolSteps(
             currentSourceReply,
           );
           groupThread.record(result, sourceReply, currentSourceReply, sourceReplyFinal);
-          const sourceDelivery =
-            currentSourceReply &&
-            !result.dryRun &&
-            messageDelivery?.status === "settled" &&
-            !messageDelivery.partialDelivery
-              ? messageDelivery
-              : undefined;
-          if (sourceDelivery && sourceReplyFinal !== false) {
-            sourceDelivery.sourceReplyDelivered = true;
-            // A later stall cannot erase this answer; recovery and its notice read it.
-            sourceReplyOperation?.markSourceReplyDelivered();
-          } else if (sourceReplyProgress) {
-            embeddedMessageDelivery.reconcileSourceProgressPost(
-              sourceReplyProgress,
-              result,
-              sourceDelivery,
-            );
-          }
+          embeddedMessageDelivery.recordSourceReplySettlement({
+            result,
+            delivery: messageDelivery,
+            currentSourceReply,
+            final: sourceReplyFinal,
+            operation: sourceReplyOperation,
+            progress: sourceReplyProgress,
+          });
           if (action === "poll-vote" && pollVoteEchoRoute && pollEchoSessionKey) {
             const details = toolResult?.details as { pollVotedOption?: unknown } | undefined;
             recordPollVote(pollEchoSessionKey, pollVoteEchoRoute, details?.pollVotedOption);

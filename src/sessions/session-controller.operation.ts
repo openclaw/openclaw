@@ -14,6 +14,7 @@ import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   initialReplyOperationState,
+  replyOperationWaitReasons,
   transitionReplyOperation,
   type ReplyOperationEvent,
   type ReplyOperationResult,
@@ -174,12 +175,6 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       if (effect === "activity") {
         recordActivity();
       } else {
-        const reasons = {
-          "maintenance-wait": "deferred_maintenance:waiting",
-          "maintenance-ready": "deferred_maintenance:wait_ended",
-          "lane-wait": "global_lane:waiting",
-          "lane-ready": "global_lane:wait_ended",
-        };
         phaseWait?.close();
         phaseWait = undefined;
         if (effect === "maintenance-wait" || effect === "lane-wait") {
@@ -189,9 +184,9 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
             isCurrent: () => owner.active === operation && !state.result && state.phase === phase,
           });
         } else {
-          watchdog.progress("semantic", reasons[effect]);
+          watchdog.progress("semantic", replyOperationWaitReasons[effect]);
         }
-        markProgress(reasons[effect]);
+        markProgress(replyOperationWaitReasons[effect]);
       }
     }
   };

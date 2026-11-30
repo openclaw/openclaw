@@ -61,6 +61,13 @@ export type ReplyOperationEffect =
   | "lane-wait"
   | "lane-ready";
 
+export const replyOperationWaitReasons = {
+  "maintenance-wait": "deferred_maintenance:waiting",
+  "maintenance-ready": "deferred_maintenance:wait_ended",
+  "lane-wait": "global_lane:waiting",
+  "lane-ready": "global_lane:wait_ended",
+} as const satisfies Record<Exclude<ReplyOperationEffect, "activity">, string>;
+
 export function initialReplyOperationState(): ReplyOperationState {
   return {
     phase: "queued",
