@@ -74,7 +74,10 @@ suite.define(() => {
         const approved = await fixture.instance.cli(["devices", "approve", pending[0].requestId]);
         expect(approved.code, approved.stderr).toBe(0);
         await waitForControlUiGatewayReady(page);
-        await page.getByText(/^Accounts for Atlas/).waitFor();
+        const selectedAgent = page.locator(
+          ".settings-sidebar openclaw-agent-select .agent-select__trigger",
+        );
+        await selectedAgent.filter({ hasText: "Atlas" }).waitFor();
 
         const cases = [
           { entry: "chat", url: "/chat/research", expected: "research" },
@@ -103,7 +106,7 @@ suite.define(() => {
                 .locator(".settings-sidebar [data-agent-option]")
                 .filter({ hasText: "Atlas" })
                 .click();
-              await page.getByText(/^Accounts for Atlas/).waitFor();
+              await selectedAgent.filter({ hasText: "Atlas" }).waitFor();
             }
           }
           await page.locator("[data-models-catalog-search]").fill(loginProvider);
@@ -118,7 +121,7 @@ suite.define(() => {
             new Set([scenario.expected]),
           );
           if (["chat", "new"].includes(scenario.entry)) {
-            expect(await page.getByText(/^Accounts for Research/).isVisible()).toBe(true);
+            expect(await selectedAgent.filter({ hasText: "Research" }).isVisible()).toBe(true);
           }
           await page
             .locator("openclaw-modal-dialog")
