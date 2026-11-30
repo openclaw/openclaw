@@ -308,6 +308,25 @@ openclaw-browser-panel {
     position: relative;
     width: 100%;
   }
+  .bp-select-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+  }
+  .bp-select-list {
+    position: absolute;
+    left: clamp(0px, var(--bp-select-x), max(0px, 100% - 16rem));
+    top: clamp(0px, var(--bp-select-y), max(0px, 100% - 12rem));
+    box-sizing: border-box;
+    width: min(16rem, 100%);
+    max-height: min(12rem, 100%);
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+  }
   .bp-stage--native {
     flex: 1 1 auto;
     min-height: 100px;

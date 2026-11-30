@@ -469,6 +469,38 @@ describe("Browser panel", () => {
       };
     }
 
+    it("selects a visible dropdown option without clicking through the preview", async () => {
+      const { panel, input, request } = await mountForm({ clickable: true });
+      request.mockResolvedValueOnce({
+        sent: 1,
+        selectMenu: {
+          id: "month",
+          options: [
+            { index: 0, label: "Choose month", selected: true },
+            { index: 1, label: "May" },
+          ],
+        },
+      });
+      input.click();
+      await waitForSolid(() =>
+        expect(
+          panel.querySelector<HTMLSelectElement>("select[size]")?.options[1]?.textContent,
+        ).toBe("May"),
+      );
+      const list = panel.querySelector<HTMLSelectElement>("select[size]")!;
+      list.value = "1";
+      list.options[1]!.click();
+      await flush();
+      expect(
+        request.mock.calls
+          .filter(([, envelope]) => envelope?.path === "/operator/input")
+          .map(([, envelope]) => envelope?.body?.inputs),
+      ).toEqual([
+        [{ kind: "clickCoords", x: 0, y: 0 }],
+        [{ kind: "selectOption", menuId: "month", index: 1 }],
+      ]);
+    });
+
     it.each([
       { outcome: "accepted", text: "  hello 🦞\n世界 <b>text</b>\t  " },
       { outcome: "failed", text: "synthetic password" },

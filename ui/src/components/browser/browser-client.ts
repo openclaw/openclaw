@@ -441,7 +441,31 @@ export async function insertBrowserText(
   }
 }
 
+function readSelectMenu(value: unknown) {
+  const menu = asRecord(value);
+  if (typeof menu?.id !== "string" || !Array.isArray(menu.options)) {
+    return;
+  }
+  const options = menu.options.flatMap((raw: unknown) => {
+    const option = asRecord(raw);
+    return typeof option?.index === "number" && typeof option.label === "string"
+      ? [
+          {
+            index: option.index,
+            label: option.label,
+            group: typeof option.group === "string" ? option.group : "",
+            disabled: option.disabled === true,
+            selected: option.selected === true,
+          },
+        ]
+      : [];
+  });
+  return { id: menu.id, options };
+}
+export type BrowserSelectMenu = NonNullable<ReturnType<typeof readSelectMenu>>;
+
 export type BrowserOperatorInput =
+  | { kind: "selectOption"; menuId: string; index: number | null }
   | { kind: "press"; key: string }
   | { kind: "insertText"; text: string }
   | { kind: "clickCoords"; x: number; y: number };
@@ -469,7 +493,12 @@ function redactOperatorInputError(
 export async function sendBrowserOperatorInput(
   client: BrowserRequestClient,
   params: { targetId: string; inputs: (BrowserOperatorInput | { kind: "dismissPasskey" })[] },
-): Promise<{ sent: number; navigated: boolean; blockedByDialog: boolean }> {
+): Promise<{
+  sent: number;
+  navigated: boolean;
+  blockedByDialog: boolean;
+  selectMenu?: BrowserSelectMenu;
+}> {
   const result = asRecord(
     await browserRequest(client, {
       method: "POST",
@@ -491,6 +520,7 @@ export async function sendBrowserOperatorInput(
     sent: typeof result?.sent === "number" ? result.sent : 0,
     navigated: result?.navigated === true,
     blockedByDialog: result?.blockedByDialog === true,
+    ...(result?.selectMenu ? { selectMenu: readSelectMenu(result.selectMenu) } : {}),
   };
 }
 
