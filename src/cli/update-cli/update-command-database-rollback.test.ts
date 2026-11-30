@@ -12,7 +12,6 @@ import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createConfigIO } from "../../config/io.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as serviceMembership from "../../daemon/service-process-membership.js";
-import { buildBackupArchivePath } from "../../infra/backup-archive-path-policy.js";
 import { capturePackageActivationRuntime } from "../../infra/package-update-activation-paths.js";
 import { swapStagedPackageInstall } from "../../infra/package-update-swap.js";
 import { createPackageSwapFixture } from "../../infra/package-update-swap.test-support.js";
@@ -240,9 +239,15 @@ it.each([
     const missing = path.join(stateDir, "agents/unused/agent/openclaw-agent.sqlite");
     const files = [shared, agent];
     const readState = () => ({ shared: readDatabase(shared), agent: readDatabase(agent) });
-    const expectSnapshot = (file: string) => {
-      const snapshot = path.join(retainedSnapshotDirectory, buildBackupArchivePath("", file));
-      expect(readDatabase(snapshot)).toEqual(file === shared ? before.shared : before.agent);
+    const expectSnapshot = async (file: string) => {
+      const sources = JSON.parse(
+        await fs.readFile(path.join(retainedSnapshotDirectory, "sources.json"), "utf8"),
+      );
+      const entry = Object.entries(sources).find(([, source]) => source === file);
+      assert(entry, "Retained snapshot must identify its source without run history");
+      expect(readDatabase(path.join(retainedSnapshotDirectory, entry[0]))).toEqual(
+        file === shared ? before.shared : before.agent,
+      );
     };
     const expectNoMigratedFile = (file: string) => expectMissing(`${file}.migrated-${run.runId}`);
     for (const directory of [stateDir, controlDir, path.dirname(shared), path.dirname(agent)]) {
@@ -676,7 +681,7 @@ it.each([
                 });
                 expect(readDatabase(file).version).toBe(migratedVersions[file === shared ? 0 : 1]);
                 await expectNoMigratedFile(file);
-                expectSnapshot(file);
+                await expectSnapshot(file);
               }
               const preserved = readState();
               if (preservesMigrated) {
@@ -731,7 +736,7 @@ it.each([
                   value: "after-capture",
                 });
                 await expectNoMigratedFile(file);
-                expectSnapshot(file);
+                await expectSnapshot(file);
               }
               expect(execution.databaseBackup).toBeUndefined();
               const captured = execution.result.steps.find(

@@ -75,7 +75,6 @@ export function registerChatAdmissionRetryTests(harness: {
         expect(
           abortChatRunById(createChatAbortOps(context), {
             runId,
-            sessionKey: scope.sessionKey,
             expectedEntry: activeRun,
             stopReason: "rpc",
           }),
