@@ -5,6 +5,7 @@ import {
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import {
   applySessionGoalOperation,
+  createSessionTurnGoalIntent,
   prepareSessionTurnGoalMessage,
 } from "./goals-operation-policy.js";
 import {
@@ -232,6 +233,7 @@ export function createSessionTranscriptTurnKernel(
             projection,
             undefined,
             initialEntry ? (invitation) => deferredInvitations.push(invitation) : undefined,
+            mutation && goal ? createSessionTurnGoalIntent(mutation.operation, goal.id) : undefined,
           );
           if (appended) {
             membershipChanged ||= appended.membershipChanged === true;
