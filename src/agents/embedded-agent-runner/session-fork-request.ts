@@ -2,9 +2,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Model } from "../../llm/types.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import type { SessionEntry } from "../sessions/session-manager-types.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
+import { parseSystemPromptRouteKey } from "./session-prompt-state.js";
 import { sameToolParameters } from "./session-tool-definition.js";
 
 const TOOL_CALL_ID_KEYS = new Set(["id", "call_id", "tool_use_id", "tool_call_id"]);
@@ -197,6 +199,50 @@ export type SessionForkPin = {
   prefix: string;
   tools: Array<Pick<AnyAgentTool, "name" | "description" | "parameters">>;
 };
+
+/**
+ * The pin a system prompt checkpoint holds, when it was written on this model and in the
+ * transcript's current history. Anything else restarts the series, so it is no pin.
+ */
+export function readSessionPinFromCheckpoint(
+  data: unknown,
+  entries: readonly SessionEntry[],
+  model: { provider: string; model: string },
+): SessionForkPin | undefined {
+  const route = isRecord(data) ? parseSystemPromptRouteKey(data.routeKey) : undefined;
+  const historyId =
+    entries.findLast((entry) => entry.type === "compaction" || entry.type === "reset")?.id ?? null;
+  if (
+    !isRecord(data) ||
+    typeof data.prefix !== "string" ||
+    !Array.isArray(data.tools) ||
+    data.historyId !== historyId ||
+    route?.provider !== model.provider ||
+    route.model !== model.model
+  ) {
+    return undefined;
+  }
+  // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
+  return { prefix: data.prefix, tools: data.tools as SessionForkPin["tools"] };
+}
+
+/** The pin of a branch that carries its checkpoint rows whole, such as a detached full view. */
+export function readSessionPinFromBranch(
+  entries: readonly SessionEntry[],
+  model: { provider: string; model: string },
+): SessionForkPin | undefined {
+  const index = entries.findLastIndex(
+    (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
+  );
+  const checkpoint = entries[index];
+  if (!checkpoint || checkpoint.type !== "custom") {
+    return undefined;
+  }
+  if (entries.slice(index + 1).some((entry) => entry.type === "model_change")) {
+    return undefined;
+  }
+  return readSessionPinFromCheckpoint(checkpoint.data, entries, model);
+}
 
 export type SessionForkRequest = {
   /** The source session's last prepared provider request, while its run is live on this route. */

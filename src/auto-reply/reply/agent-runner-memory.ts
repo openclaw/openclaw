@@ -654,7 +654,6 @@ export async function runMemoryFlushIfNeeded(
   }
   const {
     writePath: memoryFlushWritePath,
-    systemPrompt: flushSystemPrompt,
     selection,
     preparedRunAdmission,
     memorySession,
@@ -769,6 +768,7 @@ export async function runMemoryFlushIfNeeded(
           promptCacheKey: params.opts?.promptCacheKey,
           allowTransientCooldownProbe: runOptions.allowTransientCooldownProbe,
         });
+        const flushRequest = preparedAttempt.buildRequest(provider, model);
         const runtime = await embeddedAgentRuntimeLoader.load();
         const result = await runtime.runEmbeddedAgent({
           preparedRunAdmission,
@@ -791,9 +791,8 @@ export async function runMemoryFlushIfNeeded(
           memoryFlushTools,
           initialTurnTainted:
             !params.followupRun.run.senderIsOwner || sessionLogSnapshot?.turnTainted === true,
-          prompt: memoryFlushPlan.prompt,
+          ...flushRequest,
           transcriptPrompt: "",
-          extraSystemPrompt: flushSystemPrompt,
           isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
           resolvedModelSelection: runOptions.resolvedModelSelection,
           modelFallbacksOverride: runOptions.modelFallbacksOverride,

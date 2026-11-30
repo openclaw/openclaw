@@ -1,5 +1,5 @@
 import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
-import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import { resolveInternalSessionEffectsIdentity } from "../config/sessions/internal-session-key.js";
@@ -41,9 +41,9 @@ import {
 import { resolveAgentDir } from "./agent-scope-config.js";
 import {
   readLiveSessionForkRequest,
+  readSessionPinFromCheckpoint,
   type SessionForkPin,
 } from "./embedded-agent-runner/session-fork-request.js";
-import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
@@ -283,22 +283,7 @@ async function readSessionForkPin(
   });
   reader.assertCurrent();
   const data = isIndexedSessionEntry(event) && event.type === "custom" ? event.data : undefined;
-  const route = isRecord(data) ? parseSystemPromptRouteKey(data.routeKey) : undefined;
-  const historyId =
-    entries.findLast((entry) => entry.type === "compaction" || entry.type === "reset")?.id ?? null;
-  if (
-    !isRecord(data) ||
-    typeof data.prefix !== "string" ||
-    !Array.isArray(data.tools) ||
-    data.historyId !== historyId ||
-    route?.provider !== model.provider ||
-    route.model !== model.model
-  ) {
-    return undefined;
-  }
-  // SAFETY: the session prompt owner alone writes the checkpoint's tool definitions.
-  const tools = data.tools as SessionForkPin["tools"];
-  return { prefix: data.prefix, tools };
+  return readSessionPinFromCheckpoint(data, entries, model);
 }
 
 /**

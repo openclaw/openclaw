@@ -127,6 +127,18 @@ export function projectMemoryFlushTools(
   });
 }
 
+/**
+ * The tools a flush may execute: its file writer (append-only to one path), or the owning
+ * plugin's declared persistence and lookup tools. Both arms may read.
+ */
+export function listMemoryFlushExecutableToolNames(
+  context: Pick<MemoryFlushToolRunContext, "persistenceToolNames" | "lookupToolNames"> | undefined,
+): string[] {
+  return context
+    ? [...new Set(["read", ...context.persistenceToolNames, ...(context.lookupToolNames ?? [])])]
+    : ["read", "write"];
+}
+
 /** Reject a tools-arm flush before inference when policy removed every declared writer. */
 export function assertMemoryFlushPersistenceToolAvailable(
   tools: readonly AnyAgentTool[],

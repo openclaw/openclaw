@@ -133,6 +133,16 @@ export function wrapStreamFnWithModelRequestGate(
   });
 }
 
+/**
+ * A session fork asks a side question. The memory flush also runs on the session's pinned
+ * request, but it stays a `turn` so a plugin sees one kind whether or not a pin was found.
+ */
+export function resolveAttemptModelRequestKind(
+  attempt: Pick<EmbeddedRunAttemptParams, "sessionForkRequest" | "trigger">,
+) {
+  return attempt.sessionForkRequest && attempt.trigger !== "memory" ? "side_question" : "turn";
+}
+
 /** Binds the final request gate to the attempt's agent hook context. */
 export function createAttemptModelRequestTransformer(
   attempt: EmbeddedRunAttemptParams,
@@ -147,6 +157,6 @@ export function createAttemptModelRequestTransformer(
       modelProviderId: attempt.model.provider,
       modelId: attempt.model.id,
     },
-    attempt.sessionForkRequest ? "side_question" : "turn",
+    resolveAttemptModelRequestKind(attempt),
   );
 }

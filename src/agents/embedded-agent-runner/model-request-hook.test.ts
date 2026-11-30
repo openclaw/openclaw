@@ -6,7 +6,10 @@ import {
 } from "../../plugins/hook-runner-global.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-types.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
-import { wrapStreamFnWithModelRequestGate } from "./model-request-hook.js";
+import {
+  resolveAttemptModelRequestKind,
+  wrapStreamFnWithModelRequestGate,
+} from "./model-request-hook.js";
 
 afterEach(resetGlobalHookRunner);
 const model = { id: "fixture", provider: "fixture" } as Model;
@@ -51,6 +54,13 @@ it("dispatches final payload with detached provenance and the correct session", 
   const transform = sendThroughGate({ sessionKey: "fixture-session" });
   expect(await transform({ input: "outside" }, model, context)).toEqual({ input: "withheld" });
   expect(source.content).toBe("outside");
+});
+it("reports a session fork as a side question and a memory flush on a pin as a turn", () => {
+  const sessionForkRequest = { ownOutputLimit: false };
+  expect(resolveAttemptModelRequestKind({ sessionForkRequest })).toBe("side_question");
+  expect(resolveAttemptModelRequestKind({ sessionForkRequest, trigger: "memory" })).toBe("turn");
+  expect(resolveAttemptModelRequestKind({ trigger: "memory" })).toBe("turn");
+  expect(resolveAttemptModelRequestKind({})).toBe("turn");
 });
 it("leaves the request intact when the plugin is absent", async () => {
   const payload = { input: "owner" };

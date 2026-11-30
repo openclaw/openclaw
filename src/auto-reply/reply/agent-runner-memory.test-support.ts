@@ -3,6 +3,7 @@ import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-
 import { createAssistantErrorTranscript } from "../../agents/assistant-error-transcript.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import type { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
+import type { SessionForkRequest } from "../../agents/embedded-agent-runner/session-fork-request.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import type { ensureSelectedAgentHarnessPlugin } from "../../agents/harness/runtime-plugin.js";
 import type { ModelFallbackAttemptProvenance } from "../../agents/model-fallback.types.js";
@@ -228,6 +229,9 @@ export type EmbeddedAgentParams = {
   prompt?: string;
   transcriptPrompt?: string;
   memoryFlushWritePath?: string;
+  sessionForkRequest?: SessionForkRequest;
+  disableCompactionRecovery?: true;
+  toolExecutionAllow?: readonly string[];
   silentExpected?: boolean;
   allowEmptyAssistantReplyAsSilent?: boolean;
   terminalReplyExpectation?: "required" | "optional";
