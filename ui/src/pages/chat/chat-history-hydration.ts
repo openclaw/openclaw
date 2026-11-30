@@ -24,6 +24,7 @@ import {
 import {
   beginHistoryRequest,
   chatHistoryRequests,
+  getAcceptedChatHistorySession,
   ownsHistoryRequest,
   acceptsHistoryResult,
   resetChatHistoryProjection,
@@ -90,8 +91,10 @@ export async function hydrateChatHistory(
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const previousRunProjections = readRuns();
   const previousRunId = state.chatRunId;
-  // Any pending input-history snapshot becomes invalid once we start reloading transcript state.
-  state.resetChatInputHistoryNavigation?.();
+  // An append refresh keeps the current recall round. Never carry it into a new scope.
+  if (!getAcceptedChatHistorySession(state) || requests.windowReset?.isCurrent()) {
+    state.resetChatInputHistoryNavigation?.();
+  }
   state.chatLoading = true;
   const matchesOpeningReceipt = (compactOpening: boolean) => {
     const receipt = requests.initialHistory;
@@ -270,6 +273,12 @@ export async function hydrateChatHistory(
       if (!isCurrent()) {
         return undefined;
       }
+    }
+    if (
+      historySessionId(response) !== state.currentSessionId ||
+      (!isHistoryCursor(response) && response.windowReset)
+    ) {
+      state.resetChatInputHistoryNavigation?.();
     }
     // Live history wins even if a pending IndexedDB read settles in the next microtask.
     retireInitialChatSnapshot(state);
