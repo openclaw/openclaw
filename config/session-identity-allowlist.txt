@@ -355,7 +355,6 @@ src/agents/harness/context-engine-assembly-attempt.ts	2
 src/agents/harness/context-engine-turn-attempt.ts	10
 src/agents/harness/execution-environment.ts	4
 src/agents/harness/host-capability.ts	3
-src/agents/harness/host-seed.ts	5
 src/agents/harness/host-source-authority.ts	10
 src/agents/harness/host-trajectory.ts	1
 src/agents/harness/native-hook-relay-bridge.ts	2
