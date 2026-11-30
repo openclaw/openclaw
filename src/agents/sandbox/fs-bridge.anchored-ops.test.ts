@@ -17,13 +17,15 @@ import {
   mockedOpenRootFile,
 } from "./fs-bridge.test-helpers.js";
 
-function mockStat(stat: (script: string) => ReturnType<typeof dockerExecResult>) {
+// Runs the stat script like `set -e`: the first script line listed in `failures` stops it.
+function mockStat(failures: Record<string, string>) {
   mockedExecDockerRaw.mockImplementation(async (args) => {
     const script = getDockerScript(args);
     if (script.includes('readlink -n -f -- "$cursor"')) {
       return dockerExecResult(`${getDockerArg(args, 1)}\n`);
     }
-    return script.includes('stat -c "%F|%s|%y"') ? stat(script) : dockerExecResult("");
+    const [stderr] = script.split("\n").flatMap((line) => failures[line] ?? []);
+    return { stdout: Buffer.alloc(0), stderr: Buffer.from(stderr ?? ""), code: stderr ? 2 : 0 };
   });
 }
 
@@ -132,64 +134,27 @@ describe("sandbox fs bridge anchored ops", () => {
     ).rejects.toThrow("Pinned sandbox destination does not match the requested path");
   });
 
-  it("uses C-locale stat errors to recognize missing files", async () => {
-    mockStat((script) => ({
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.from(
-        script.includes('LC_ALL=C stat -c "%F|%s|%y"')
-          ? "stat: cannot stat 'note.txt': No such file or directory\n"
-          : "stat: der Aufruf von statx für 'note.txt' ist nicht möglich: Datei oder Verzeichnis nicht gefunden\n",
-      ),
-      code: 1,
-    }));
-
+  it("uses C-locale stat errors to recognize missing files and parents", async () => {
+    const missing = "stat: cannot statx 'gone': No such file or directory\n";
+    mockStat({ 'LC_ALL=C stat -c "%F|%s|%y" -- "$2"': missing });
     await expect(bridge.stat({ filePath: "note.txt" })).resolves.toBeNull();
+    mockStat({
+      'LC_ALL=C stat -c "%F" -- "$1" >/dev/null': missing,
+      'cd -- "$1"': "openclaw-sandbox-fs: 3: cd: can't cd to /workspace/gone\n",
+    });
+    await expect(bridge.stat({ filePath: "gone/note.txt" })).resolves.toBeNull();
     await expect(
       bridge.stat({ filePath: "note.txt", expectedPolicyPath: "/workspace/note.txt" }),
     ).resolves.toBeNull();
   });
 
-  it("recognizes missing parent directories in dash containers as missing files", async () => {
-    mockStat(() => ({
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.from("openclaw-sandbox-fs: 2: cd: can't cd to /workspace/missing-dir\n"),
-      code: 2,
-    }));
-
-    await expect(bridge.stat({ filePath: "missing-dir/note.txt" })).resolves.toBeNull();
-  });
-
-  it("stats the parent directory before cd-ing, so a missing parent is classified the same as a missing file", async () => {
-    // Regression for #185552: dash's own `cd` failure text ("can't cd to <dir>") has no
-    // "No such file or directory" substring, unlike bash, so a missing *parent* directory
-    // used to bypass the classification below entirely and throw instead of returning null.
-    // Stat-ing the parent first reuses the exact same GNU-stat error text this file already
-    // trusts for a missing basename, so one script change fixes both without a new heuristic.
-    mockStat(() => ({
-      stdout: Buffer.from("regular file|6|2026-11-27 19:38:12.911418915 +0530\n"),
-      stderr: Buffer.alloc(0),
-      code: 0,
-    }));
-
-    await bridge.stat({ filePath: "note.txt" });
-
-    const call = mockedExecDockerRaw.mock.calls.find(([args]) =>
-      getDockerScript(args).includes('stat -c "%F|%s|%y"'),
-    );
-    expect(call).toBeDefined();
-    const script = getDockerScript(call![0]);
-    expect(script).toContain('LC_ALL=C stat -c "%F" -- "$1"');
-    expect(script.indexOf('stat -c "%F"')).toBeLessThan(script.indexOf('cd -- "$1"'));
-  });
-
   it("keeps non-missing stat failures as errors", async () => {
-    mockStat(() => ({
-      stdout: Buffer.alloc(0),
-      stderr: Buffer.from("stat: cannot stat 'note.txt': Permission denied\n"),
-      code: 1,
-    }));
-
+    mockStat({
+      'LC_ALL=C stat -c "%F|%s|%y" -- "$2"': "stat: cannot stat 'note.txt': Permission denied\n",
+    });
     await expect(bridge.stat({ filePath: "note.txt" })).rejects.toThrow("Permission denied");
+    mockStat({ 'cd -- "$1"': "openclaw-sandbox-fs: 3: cd: can't cd to /workspace/locked\n" });
+    await expect(bridge.stat({ filePath: "locked/note.txt" })).rejects.toThrow("can't cd to");
 
     const failure = new FsSafeError("path-mismatch", "descriptor identity changed", {
       cause: Object.assign(new Error("missing during final admission"), { code: "ENOENT" }),
