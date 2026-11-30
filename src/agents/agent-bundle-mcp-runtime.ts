@@ -6,7 +6,6 @@ import { withGuardedFetchRequestAuthority } from "../infra/net/fetch-request-aut
 import { logWarn } from "../logger.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
-import { rememberListedMcpCatalog } from "./agent-bundle-mcp-manager-catalog.js";
 import {
   getSessionMcpRequestSignal,
   runWithSessionMcpRequestSignal,
@@ -101,7 +100,7 @@ function createServerMcpRuntime(
   // Transport health cannot revoke advertised schemas; only a successful list
   // or retirement of this configuration owner replaces them.
   // Native capability-bound views retain their own discovery contract.
-  const listedCatalogs = nativeContext ? undefined : params.lastListedCatalogByServerIdentity;
+  const listedCatalogs = nativeContext ? undefined : params.serverCatalogs;
   const catalogIdentity = stableStringify([
     params.agentDir,
     params.requesterScope,
@@ -111,6 +110,8 @@ function createServerMcpRuntime(
   let lastListedCatalog = listedCatalogs?.get(catalogIdentity);
   let awaitSessionRecovery = Boolean(lastListedCatalog);
   let catalogRetryAfterMs: number | undefined;
+  // Discovery alone never keeps this session's server running; a call does.
+  let calledBySession = false;
   let catalogInFlight: Promise<McpToolCatalog> | undefined;
   const invalidateCatalog = () => {
     catalog = null;
@@ -596,7 +597,7 @@ function createServerMcpRuntime(
         const message = redactMcpDiagnosticError(error);
         if (error instanceof McpStartupBackoffError && error.authorizationRequired) {
           lastListedCatalog = undefined;
-          listedCatalogs?.delete(catalogIdentity);
+          listedCatalogs?.forget(catalogIdentity);
         }
         startupRetryAfterMs =
           error instanceof McpStartupBackoffError ? error.retryAfterMs : undefined;
@@ -636,7 +637,7 @@ function createServerMcpRuntime(
       if (!nextCatalog.diagnostics?.length) {
         lastListedCatalog = nextCatalog;
         awaitSessionRecovery = false;
-        rememberListedMcpCatalog(listedCatalogs, catalogIdentity, nextCatalog);
+        listedCatalogs?.remember(catalogIdentity, nextCatalog);
       }
       catalogRetryAfterMs = nextCatalog.diagnostics?.length
         ? (startupRetryAfterMs ?? monotonicDeadlineAfter(BUNDLE_MCP_CATALOG_FAILURE_RETRY_MS))
@@ -659,7 +660,7 @@ function createServerMcpRuntime(
       if (backoff) {
         if (backoff.authorizationRequired) {
           lastListedCatalog = undefined;
-          listedCatalogs?.delete(catalogIdentity);
+          listedCatalogs?.forget(catalogIdentity);
         }
         catalog = projectBundleMcpCatalogFailure(
           lastListedCatalog,
@@ -677,6 +678,18 @@ function createServerMcpRuntime(
     }
     if (catalog && (catalogRetryAfterMs === undefined || monotonicNow() < catalogRetryAfterMs)) {
       return catalog;
+    }
+    if (!catalog && !currentSession && listedCatalogs) {
+      // A session starts its own server on first use. Until then it advertises the
+      // server identity's catalog, which one short-lived process lists when cold.
+      return listedCatalogs.discover(catalogIdentity, async () => {
+        const listed = await loadCatalog(discoveryContext);
+        if (!calledBySession && currentSession) {
+          // Disposal stays joined through pendingDisposals; discovery does not wait for exit.
+          void retireSessionIfCurrent(currentSession).catch(() => undefined);
+        }
+        return listed;
+      });
     }
     if (!catalog && !lastListedCatalog) {
       return loadCatalog(discoveryContext);
@@ -708,10 +721,10 @@ function createServerMcpRuntime(
     }
     const signal = getSessionMcpRequestSignal();
     signal?.throwIfAborted();
-    await racePromiseWithAbortSignal(getCatalog(), signal);
-    if (awaitSessionRecovery && catalogInFlight) {
-      await racePromiseWithAbortSignal(catalogInFlight, signal);
-    }
+    calledBySession = true;
+    // A session's first call starts its own connection; discovery never kept one.
+    const connects = !currentSession || (awaitSessionRecovery && catalogInFlight !== undefined);
+    await racePromiseWithAbortSignal(connects ? loadCatalog() : getCatalog(), signal);
     return requireConnectedSession();
   };
 
@@ -906,20 +919,12 @@ function createServerMcpRuntime(
     },
     dispose() {
       if (!disposal) {
-        retiredCatalog = {
-          version: 1,
-          generatedAt: Date.now(),
-          servers: {},
-          tools: [],
-          diagnostics: [
-            {
-              serverName,
-              safeServerName: params.safeServerNamesByServer?.get(serverName) ?? serverName,
-              launchSummary: serverName,
-              message: "MCP server runtime retired; retry discovery on the next turn.",
-            },
-          ],
-        };
+        retiredCatalog = projectBundleMcpCatalogFailure(undefined, {
+          serverName,
+          safeServerName: params.safeServerNamesByServer?.get(serverName) ?? serverName,
+          launchSummary: serverName,
+          message: "MCP server runtime retired; retry discovery on the next turn.",
+        });
         currentSession?.nativeBridge?.emit({ kind: "closed" });
         startup.dispose();
         lifecycleAbortController.abort(

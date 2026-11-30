@@ -4,6 +4,7 @@ import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import type { McpToolCatalog, McpToolCatalogDiagnostic } from "./agent-bundle-mcp-catalog.types.js";
+import type { ServerMcpCatalogs } from "./agent-bundle-mcp-manager-catalog.js";
 import type {
   RequesterMcpConnect,
   SessionMcpRequesterScope,
@@ -101,7 +102,7 @@ export function shouldLoadRequesterScopedMcpHarnessRuntime(params: {
 }
 
 export type CreateSessionMcpRuntime = (params: {
-  lastListedCatalogByServerIdentity?: Map<string, McpToolCatalog>;
+  serverCatalogs?: ServerMcpCatalogs;
   sessionId: string;
   sessionKey?: string;
   agentId?: string;

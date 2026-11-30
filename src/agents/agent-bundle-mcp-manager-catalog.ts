@@ -27,24 +27,66 @@ type AdvertisedScopedCatalogEntry = SessionMcpCatalogBinding & {
   signaturesByServer: Map<string, string>;
 };
 export type SessionMcpCatalogStore = {
-  lastListedCatalogByServerIdentity: Map<string, McpToolCatalog>;
+  serverCatalogs: ServerMcpCatalogs;
   catalogByRuntimeKey: Map<string, RuntimeCatalogEntry>;
   advertisedScopedCatalogBySessionId: Map<string, AdvertisedScopedCatalogEntry>;
 };
 
-export function rememberListedMcpCatalog(
-  catalogs: Map<string, McpToolCatalog> | undefined,
-  identity: string,
-  catalog: McpToolCatalog,
-) {
-  if (!catalogs) {
-    return;
-  }
-  catalogs.delete(identity);
-  catalogs.set(identity, catalog);
-  if (catalogs.size > SESSION_MCP_MAX_LIVE_RUNTIMES) {
-    catalogs.delete(catalogs.keys().next().value!);
-  }
+/**
+ * Last complete tool catalog per server identity, shared by every session of that
+ * identity. Sessions advertise it without starting their own server, so a server
+ * process exists only for sessions that use it.
+ */
+export type ServerMcpCatalogs = {
+  get(identity: string): McpToolCatalog | undefined;
+  remember(identity: string, catalog: McpToolCatalog): void;
+  forget(identity: string): void;
+  /**
+   * Returns the identity's catalog. A cold identity runs `list` once; concurrent
+   * callers join it, and list for themselves only when that listing failed.
+   */
+  discover(identity: string, list: () => Promise<McpToolCatalog>): Promise<McpToolCatalog>;
+  clear(): void;
+};
+
+function createServerMcpCatalogs(): ServerMcpCatalogs {
+  const catalogs = new Map<string, McpToolCatalog>();
+  const listings = new Map<string, Promise<McpToolCatalog>>();
+  return {
+    get: (identity) => catalogs.get(identity),
+    remember(identity, catalog) {
+      catalogs.delete(identity);
+      catalogs.set(identity, catalog);
+      if (catalogs.size > SESSION_MCP_MAX_LIVE_RUNTIMES) {
+        catalogs.delete(catalogs.keys().next().value!);
+      }
+    },
+    forget(identity) {
+      catalogs.delete(identity);
+    },
+    async discover(identity, list) {
+      const listed = catalogs.get(identity);
+      if (listed) {
+        return listed;
+      }
+      const joined = listings.get(identity);
+      if (joined) {
+        // The lister reports its own failure.
+        await joined.catch(() => undefined);
+        return catalogs.get(identity) ?? (await list());
+      }
+      const listing = list().finally(() => {
+        if (listings.get(identity) === listing) {
+          listings.delete(identity);
+        }
+      });
+      listings.set(identity, listing);
+      return listing;
+    },
+    clear() {
+      catalogs.clear();
+    },
+  };
 }
 
 function matchesBinding(current: SessionMcpCatalogBinding, binding: SessionMcpCatalogBinding) {
@@ -63,7 +105,7 @@ export function createSessionMcpCatalogStore(
   now: () => number,
 ) {
   const store: SessionMcpCatalogStore = {
-    lastListedCatalogByServerIdentity: new Map(),
+    serverCatalogs: createServerMcpCatalogs(),
     catalogByRuntimeKey: new Map(),
     advertisedScopedCatalogBySessionId: new Map(),
   };
@@ -236,7 +278,7 @@ export function createSessionMcpCatalogStore(
     prune,
     clear: (scope: "all" | "sessions" = "all") => {
       if (scope === "all") {
-        store.lastListedCatalogByServerIdentity.clear();
+        store.serverCatalogs.clear();
       }
       catalogByRuntimeKey.clear();
       advertisedScopedCatalogBySessionId.clear();
