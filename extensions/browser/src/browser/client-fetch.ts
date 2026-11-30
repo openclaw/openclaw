@@ -298,7 +298,9 @@ async function fetchHttpJson<T>(
         // Do not reflect upstream response text into the error surface (log/agent injection risk)
         discardResponseBody(res);
         throw new BrowserServiceError(
-          `${resolveBrowserRateLimitMessage(url)} ${BROWSER_TOOL_PERSISTENT_MODEL_HINT}`,
+          resolveBrowserRateLimitMessage(url, res.headers.get("retry-after")),
+          undefined,
+          res.status,
         );
       }
       // Overflow cancels the stream and releases its reader lock before the guarded fetch below.
@@ -385,7 +387,9 @@ export async function fetchBrowserJson<T>(
       if (result.status === 429) {
         // Do not reflect upstream response text into the error surface (log/agent injection risk)
         throw new BrowserServiceError(
-          `${resolveBrowserRateLimitMessage(url)} ${BROWSER_TOOL_PERSISTENT_MODEL_HINT}`,
+          resolveBrowserRateLimitMessage(url),
+          undefined,
+          result.status,
         );
       }
       throw browserServiceErrorFromPayload(result.body, `HTTP ${result.status}`, result.status);

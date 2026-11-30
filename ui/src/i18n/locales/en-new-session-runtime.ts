@@ -16,8 +16,7 @@ const enNewSessionRuntime = {
     placementCancelled:
       "Session setup was interrupted and the temporary session was cleaned up. Your prompt is kept here.",
     cloud: "Cloud",
-    runsOn: "Runs on {place}",
-    starting: "Starting…",
+    starting: "Starting",
     followUpCommandsUnavailable: "Commands are available after the session is created.",
     followUpReloadBlocked:
       "Finish starting the session or remove its follow-up messages and draft before reloading.",

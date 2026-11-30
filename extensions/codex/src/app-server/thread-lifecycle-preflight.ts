@@ -10,6 +10,7 @@ import { buildCodexUserMcpServersThreadConfigPatchForRun } from "openclaw/plugin
 import { resolveModelServiceTierContextTokens } from "openclaw/plugin-sdk/provider-model-metadata";
 import { deniesCodexNativeDelegation } from "../../native-tool-policy.js";
 import { normalizeCodexAppServerBindingModelProvider } from "./auth-profile.js";
+import { readCodexThreadToolResultMaxBytes } from "./client-fork-settings.js";
 import {
   CODEX_SESSION_OVERRIDABLE_LAYER_TYPES,
   readCodexEffectiveConfig,
@@ -255,6 +256,7 @@ export async function prepareCodexThreadRequestContext(
     model: startModelSelection.model,
     modelProvider: startModelProvider,
     preserveNativeModel: binding.preserveNativeModel === true,
+    preserveNativeCollaboration: binding.connectionScope === "supervision",
     nativeModelProvider:
       binding.connectionScope === "supervision" ? binding.modelProvider : undefined,
     hostSystemAgentActive: options.preflight.hostSystemAgentActive,
@@ -339,6 +341,10 @@ export async function publishCodexThreadInferenceBinding(
     return {
       ...binding,
       preparedServiceTier: params.appServer.serviceTier,
+      preparedToolResultMaxBytes: readCodexThreadToolResultMaxBytes(
+        params.client,
+        binding.threadId,
+      ),
       // Preflight stored its effective config here; reporting reuses it instead of re-reading.
       ...(params.nativeConfig ? { preparedEffectiveConfig: params.nativeConfig } : {}),
     };

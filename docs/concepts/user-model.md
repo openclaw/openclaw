@@ -13,6 +13,32 @@ read_when:
 
 OpenClaw loads `USER.md` beside `MEMORY.md` at session start. It has a separate small bootstrap budget, and edits are picked up on later turns in a long-lived session. If the file is absent, startup continues without it.
 
+## One USER.md for several agents
+
+Agents with separate workspaces each load their own `USER.md` by default. To
+give several agents the same file, keep one `USER.md` in a directory you own
+and opt each agent in with `sharedUserDir`:
+
+```json5
+{
+  agents: {
+    entries: {
+      work: { workspace: "~/.openclaw/workspace-work", sharedUserDir: "~/openclaw-user" },
+      home: { workspace: "~/.openclaw/workspace-home", sharedUserDir: "~/openclaw-user" },
+    },
+  },
+}
+```
+
+An opted-in agent loads `~/openclaw-user/USER.md` in place of its workspace
+`USER.md`, which it then ignores. Agents without `sharedUserDir` keep their own.
+The file is read on every turn through the same guarded reader as a workspace
+file, confined to that directory, and the `USER.md` cap and personal files below
+still apply. The directory is not part of
+any workspace, so workspace file tools and **Agents → Files** do not show or edit
+it; edit it directly. If it is missing, the agent runs without a `USER.md` and
+logs a warning.
+
 ## Personal USER files on a shared Gateway
 
 Single-user Gateways use only the agent workspace's root `USER.md`, editable in
@@ -91,7 +117,9 @@ select a personal file. Internal turns continuing the same session use that
 session's selection, including subagent completions, `sessions_send`, goal
 continuation, and cron and restart wakes in that session. Isolated cron sessions
 keep shared defaults only. Subagent sessions still load only their allowed project
-instructions, so delegated tasks never receive a personal `USER.md` file. The shared
+instructions, so delegated tasks never receive a personal `USER.md` file. A spawned session's prompt
+series keys on its session's selection on every turn, including its hidden task, so
+a later `sessions_send` turn does not rebuild the cached prompt. The shared
 local owner profile represents all connections using that identity, not separate
 people; use per-person sign-in on a team Gateway.
 
@@ -118,6 +146,16 @@ conversation history. Do not store secrets in these files.
 Your authenticated Gateway profile is separate from `USER.md`. Open **Settings → Profile → Identity** to set the display name and avatar shown to other people on the Gateway. A custom OpenClaw avatar remains authoritative when a GitHub account is verified. Without an upload, profile images use the verified GitHub photo, then the existing Gravatar fallback. The avatar route returns images, not linked email addresses, and browsers make no avatar-provider requests. Person identity displays use one rule across account cards, sidebar people, chat, mentions, sharing, and owner selectors: a saved display name, then the verified GitHub login, and otherwise a shortened “Person” label instead of a raw profile UUID. This is presentation only; editing a name still reads and writes the saved value. The Profile header follows your live user identity, including names cleared from another browser, even when several agents are configured. Unidentified connections retain the default-agent preview.
 
 Authenticated users can read their own profile with `operator.read`, `operator.sessions.read`, or their implied write/admin scopes, even when the shared People roster is unavailable. Refresh and reconnect read the current authenticated profile. Those same grants allow members to edit their own display name, avatar, and Git co-author credit preference without general write or administrator access. Session-only users can load avatar images by exact profile ID, so people shown in shared sessions and owner filters do not require broader directory access. This does not grant the People roster, emails, roles, or account metadata. The server checks the authenticated profile on every edit; selecting another profile ID does not grant access. Server-wide upload restrictions still apply.
+
+In authenticated Control UI chat, the agent receives the current requester’s
+verified primary GitHub login and profile URL in `requester_profile.github` when
+available, including the host for Enterprise accounts. This works for guests
+without access to the People directory. The per-message context contains only
+that requester’s public identity, not emails, credentials, roles, or other
+people’s profiles. It does not grant GitHub or Gateway permissions; publication
+still checks current authority separately. Unlinked or unverified requesters
+receive no GitHub identity, and names or profile IDs pasted into a message cannot
+establish one.
 
 ### Member and administrator controls
 
@@ -382,9 +420,12 @@ agent turn, the `sessions` tool exposes `assign_owner` for these senders;
 settings, reset/delete, and global group controls still require owner authority.
 Operators with `operator.write` also retain the separate archive, restore, and
 stop controls for sessions they created or are assigned to, subject to session access checks.
-New visible sessions default to the trusted requester when the parent has no
-different human owner; this includes agent-owned and channel-originated parents.
-Without a trusted requester, they remain agent-owned. The agent can assign an
+New visible sessions belong to the verified person who requested them, even in a
+conversation owned by someone else. This does not reassign the parent session.
+Without a trusted requester, visible sessions remain agent-owned. When an agent
+creates an automation for a verified requester, that person is recorded as its
+human owner. Existing jobs are not reassigned on upgrade. Scheduling, management,
+and execution still require their existing permissions. The agent can assign an
 existing session to the trusted requester profile and verify the stored owner
 with `sessions_list`.
 This changes responsibility, not creator attribution or access. Unlinked or
@@ -399,13 +440,13 @@ Unlinking takes effect on subsequent turns without a restart.
 
 ## GitHub connections
 
-Open **Settings → Profile → GitHub accounts** to connect **My GitHub** without changing the shared **System GitHub** account. Both accounts and their connection status remain visible together. Viewing these connections does not require selecting an agent or configuring a default agent. Connecting a credential does not change your verified GitHub sign-in identity, display name, avatar, Git co-author credit preference, or OpenClaw permissions.
+Open **Settings → Profile → GitHub accounts** to connect **My GitHub** without changing the **Shared agent account**, which every agent without its own account uses. An agent's account, own or shared, serves its commands, its authenticated dashboard data, and **Publish PR** unless you choose My GitHub. The page lists My GitHub, the shared agent account, and every agent with the account it uses and whether that is the shared account or its own. Viewing these connections does not require selecting an agent or configuring a default agent. Connecting a credential does not change your verified GitHub sign-in identity, display name, avatar, Git co-author credit preference, or OpenClaw permissions.
 
-My GitHub requires an authenticated, durable Gateway profile, including the local owner profile. An identified operator with `operator.read` can manage only their own connection, even without administrative or general write access. Shared-secret devices using the owner profile share that connection. Use per-person sign-in for a team. System and per-agent connection changes still require `operator.admin`.
+My GitHub requires an authenticated, durable Gateway profile, including the local owner profile. An identified operator with `operator.read` can manage only their own connection, even without administrative or general write access. Shared-secret devices using the owner profile share that connection. Use per-person sign-in for a team. Shared and per-agent connection changes still require `operator.admin`; administrators give an agent its own account, change it, or return it to the shared account from that agent's row. Changes apply to new replies; active replies keep their current account.
 
-1. Choose **For me** and connect GitHub. For identified administrators, this is the default purpose. **For the system** is an explicit alternative.
+1. Choose **Connect My GitHub** on its row. Setup opens beneath the account it changes; administrators change the shared agent account or an agent's own account from those rows instead.
 2. Open the displayed `github.com/login/device` link yourself and approve the one-time code. The Gateway verifies the account and keeps the credentials out of browser responses and agent context.
-3. Check the connected account before using it. Personal connections use device authorization. The existing PAT alternative remains available for admin-managed shared connections.
+3. Check the connected account before using it. Personal connections use device authorization. The PAT alternative remains available for admin-managed shared and per-agent connections.
 
 ### Inspect publication readiness
 
@@ -440,13 +481,15 @@ The account arrow beside **Publish PR** appears only when both shared and person
 
 An existing `gh` login in the Gateway's runtime environment is supported; connecting **My GitHub** is optional and does not replace that login. A login on your browser's computer does not automatically authenticate a remote Gateway. When no publication account is selectable, the row distinguishes missing credentials, failed or rate-limited account verification, and an unsupported session workspace. Follow the displayed recovery guidance instead of reconnecting for a verification or workspace failure. Session-scoped shared publication requires a session-owned worktree or repository workspace with a supported GitHub origin; ordinary agent `git` and `gh` commands remain separate from this publication eligibility check.
 
-A local chat can publish a committed task checkout with `github_publish` and `workspacePath`. If the conversation has no publication workspace and omits `workspacePath`, the error asks the agent to retry with the known checkout's absolute path. OpenClaw creates a linked publication task with its own managed checkout and resumes the requesting conversation at its original workspace. The source checkout stays unchanged, including when publication fails. Later work in another repository does not inherit that publication checkout. Retries use the original task and accepted snapshot; status, PR metadata actions, and completion receipts remain available from the requesting conversation, including after a Gateway restart. If that task is deleted, retry reports the missing source; use the original request ID to inspect its receipt. A deliberately prepared PR keeps its own default target.
+A local chat can publish a committed task checkout with `github_publish` and `workspacePath`. If the conversation has no publication workspace and omits `workspacePath`, the error asks the agent to retry with the known checkout's absolute path. OpenClaw creates one linked publication task per conversation and checkout, with its own managed checkout, and resumes the requesting conversation at its original workspace. Publishing the same checkout again, for example after fixing CI, updates that task's branch and PR with the checkout's newest commit; a rebased or amended checkout updates it too, including a rebase that changes ancestry without changing file contents. Publishing the task's own managed checkout, where the PR branch is checked out, updates the same branch and PR as well, also after a rebase or amend there. An existing publication task from an earlier version is reused when there is one matching task. If several tasks already use that checkout, publication identifies them for inspection instead of choosing a PR or creating another one. The source checkout stays unchanged, including when publication fails. Later work in another repository does not inherit that publication checkout. Retries use the original task and accepted snapshot without synchronizing newer source changes; status, PR metadata actions, and completion receipts remain available from the requesting conversation, including after a Gateway restart. If that task is deleted, retry reports the missing source; use the original request ID to inspect its receipt. A deliberately prepared PR keeps its own default target.
 
-The requesting turn retains its original permission ceiling and current-access checks; task creation grants no extra tool, host-path, or GitHub permissions. Selecting a new checkout uses the existing workspace-path permissions. Publishing a checkout already owned by the conversation does not require `operator.admin`, even outside the agent's default workspace. Omit `workspacePath` or use its managed checkout path for that flow. In a writable sandbox-backed conversation, explicitly select an existing PR with `prepare_pr`; this keeps deliberate PR-workspace selection separate from one publication's custody. For conversations adopted by an earlier version, see [managed workspace recovery](/concepts/managed-worktrees#session-worktrees).
+The requesting turn retains its original permission ceiling and current-access checks; task creation grants no extra tool, host-path, or GitHub permissions. Selecting a new checkout uses the existing workspace-path permissions: a folder inside an agent workspace, or, for callers with `operator.write`, a [managed worktree](/concepts/managed-worktrees) of an agent workspace or registered project that no session owns, such as one made with `openclaw worktrees create`. Other Gateway paths require `operator.admin`, and the refusal lists these choices. Publishing a checkout already owned by the conversation does not require `operator.admin`, even outside the agent's default workspace. Omit `workspacePath` or use its managed checkout path for that flow. In a writable sandbox-backed conversation, explicitly select an existing PR with `prepare_pr`; this keeps deliberate PR-workspace selection separate from one publication's custody. For conversations adopted by an earlier version, see [managed workspace recovery](/concepts/managed-worktrees#session-worktrees).
 
 The composer shows either unpublished branch changes or PR rows. New changes replace earlier PR history, including changes made after merging on the same branch. The account arrow appears only while publication is idle and the account selection is unlocked. Publication recovery stays inside an unpublished branch row. When PR rows are visible, recovery appears separately because a session publication attempt does not necessarily belong to any listed PR. Failed attempts use a collapsed **Publication attempt failed** disclosure; expand it to inspect the original account, error, and recovery actions. When OpenClaw verifies that a failed shared attempt’s accepted changes are already published in the matching PR, it stops offering that obsolete failure as recovery—even after reloading or starting later work. The historical receipt remains unchanged and can still be read explicitly. Unpublished or unverified changes retain their failure; refreshing a receipt never retries publication. Pending status and confirmation details remain expanded. Successful publication shows a compact PR link until GitHub metadata supplies the normal PR row; it does not add a separate publication card.
 
 If the Gateway rejects the selected account before accepting the first publication request, choose **Refresh publication**, review the current account, then explicitly publish again. An unknown outcome keeps the original account and request locked. For shared publication, **Refresh publication** looks up the receipt using the original invocation key; finding no receipt does not prove that the request never ran. **Retry publication** replays that same request without duplicating its effects. It does not switch accounts or start a new publication.
+
+When Git rejects a push and OpenClaw verifies that the remote branch stayed unchanged, the receipt explains recognized reasons, such as a missing release note or a protected branch. If a remote hook rejects a push for an unknown reason, the receipt directs you to the repository’s push requirements. OpenClaw does not copy Git output or hook messages into these receipts.
 
 Publication state survives navigation between chats, including when an inactive chat pane is unloaded. Split panes showing the same chat share its publication progress and retry. The page retains up to 32 publication attempts within the current authenticated Gateway connection. At capacity, existing retries remain available. Dismiss a completed PR row, or select **Choose a new publication** after a failed attempt, before starting another. Read-only operators can dismiss an observed completed result without publishing or confirming anything.
 
@@ -464,9 +507,15 @@ Pending session deletion blocks publication actions without discarding the origi
 
 Shared publication also supports `operator.sessions.write` for the session creator. When the Gateway identifies a supported GitHub target in an owned session's managed worktree or repository workspace, session-only callers can use **Publish PR** without access to the broader PR list. A plain conversation or project folder alone does not make publication available. The Gateway rechecks the workspace, unpublished work, current access, and workflow restrictions before publishing. Shared results remain visible after refresh or reconnect.
 
-Personal publication and confirmation require `operator.write` and current access to change the session. Connecting your account alone does not grant either permission.
+Ordinary personal publication and confirmation require `operator.write` and current access to change the session. Connecting your account alone does not grant either permission.
 
-Personal GitHub is a Gateway-brokered publication connection, not a session-wide shell identity. Ordinary agent `git`/`gh` commands, model-initiated publication, and repository previews and discovery keep their existing credential behavior. OpenClaw cloud workers use the shared execution identity, never your personal connection. For a repository-only session, finish the current turn and wait for its accepted Git-normalized checkpoint. Personal publication is available while the worker is idle or after Stop, without a Gateway checkout. Remote sessions sourced from a Gateway worktree still require **Stop cloud device…** before personal publication. See [`tools.github`](/gateway/config-tools#tools-github) for shared agent execution.
+An invited **Participate** turn can publish through the shared publisher when its role allows `github_publish`. It does not need a personal GitHub account and never uses a personal connection. Without a configured shared publisher, publication is unavailable. It can publish only the invited conversation or its own retained task source, without gaining `operator.sessions.write` or `operator.write`. Shared PR creation includes `Requested by <participant name> via OpenClaw`, and later metadata edits must preserve that attribution. Accepted requests retain the original participant's permission ceiling, including through child turns and recovery. Losing the invitation or publication permission stops queued publication; recording an already-observed GitHub result does not grant new authority.
+
+Participants cannot select another publishing session, inspect through the full-write action, merge, or close PRs. PR reads and edits use the participant's own verified authorship or original shared publication, not the creator's or publisher's authority. A participant's `workspacePath` must be the current conversation's exact permitted root; it cannot select another host folder.
+
+Personal GitHub is a Gateway-brokered publication connection, not a session-wide shell identity. Ordinary agent `git`/`gh` commands and repository previews and discovery keep their existing credential behavior. Model-initiated publication also keeps its shared credential behavior including invited-participant turns. OpenClaw cloud workers use the shared execution identity, never your personal connection. For a repository-only session, finish the current turn and wait for its accepted Git-normalized checkpoint. Personal publication is available while the worker is idle or after Stop, without a Gateway checkout. Remote sessions sourced from a Gateway worktree still require **Stop cloud device…** before personal publication. See [`tools.github`](/gateway/config-tools#tools-github) for shared agent execution.
+
+For repository-only publication, the normal worker GitHub execution identity must be available and able to read the session repository and the PR base repository. These are the same repository unless the session publishes from a fork to its upstream parent; this does not require two identities or tokens. The worker integrates the accepted checkpoint with the current base using that execution identity. Your selected personal account still owns the final Gateway API, branch and PR writes. If the execution identity is missing or cannot read either repository, publication stops and keeps the failed request and checkpoint; it never forwards your personal token or silently uses anonymous access. Verify the execution account and its repository access, then use **Choose a new publication** to explicitly publish again. This requirement does not change ordinary worker Git or GitHub CLI capabilities.
 
 The Gateway binds personal publication to your authenticated profile, the selected account, and the accepted worktree snapshot or repository checkpoint. Another participant's message cannot switch that account or authorize later work using your connection. If the account becomes unavailable or the workspace changes, publication stops with a recovery action instead of falling back to System or native credentials.
 

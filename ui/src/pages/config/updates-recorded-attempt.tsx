@@ -45,11 +45,20 @@ export function RecordedAttempt(
       : !props.update.recordedUpdateAttempt ||
           classifyUpdateOutcome(props.update.recordedUpdateAttempt) !== "noop";
   };
-  const canRetry = () =>
-    !props.confirming &&
-    props.canUpdate &&
-    !props.updateBusy &&
-    !props.update.updateStatusRefreshing;
+  const retryDisabledReason = () => {
+    if (!props.connected || !props.canAdmin || !props.canUpdate) {
+      return !props.canAdmin
+        ? t("updates.adminRequiredTooltip")
+        : t(props.connected ? "updates.page.statusUnavailable" : "updates.dialog.reconnecting");
+    }
+    if (props.confirming) {
+      return t("updates.reviewUpdate");
+    }
+    if (props.updateBusy) {
+      return t("updates.sidebar.updating");
+    }
+    return props.update.updateStatusRefreshing ? t("updates.page.checking") : null;
+  };
   return (
     <Show when={run() || props.update.updateStatusBanner}>
       <SettingsSection title={t("updates.page.latestAttempt")}>
@@ -64,18 +73,20 @@ export function RecordedAttempt(
               }
             >
               <SettingsRow
+                info
                 title={t("updates.page.failedStep")}
                 description={props.update.updateStatusBanner?.text}
               />
             </Show>
           }
         >
-          <div class="settings-row settings-row--stacked">
+          <div class="settings-row settings-row--stacked" data-settings-info>
             <UpdateRunView run={run()} connected={props.connected} serving={serving()} />
           </div>
         </Show>
         <Show when={failed() || props.update.updateStatusBanner?.source === "read"}>
           <SettingsRow
+            info
             title={t("updates.page.recoveryActions")}
             stackedOnNarrow
             control={
@@ -83,7 +94,7 @@ export function RecordedAttempt(
                 <button
                   class="btn btn--sm"
                   type="button"
-                  title={props.canCheckStatus ? "" : t("updates.adminRequired")}
+                  title={props.canCheckStatus ? "" : t("updates.adminRequiredTooltip")}
                   disabled={
                     !props.canCheckStatus ||
                     props.updateBusy ||
@@ -98,7 +109,7 @@ export function RecordedAttempt(
                   <button
                     class="btn btn--sm"
                     type="button"
-                    title={props.canDiagnose ? "" : t("updates.adminRequired")}
+                    title={props.canDiagnose ? "" : t("updates.adminRequiredTooltip")}
                     disabled={
                       reporting() ||
                       !props.canDiagnose ||
@@ -117,8 +128,8 @@ export function RecordedAttempt(
                   <button
                     class="btn btn--sm primary"
                     type="button"
-                    title={canRetry() ? "" : t("updates.adminRequired")}
-                    disabled={!canRetry()}
+                    title={retryDisabledReason() ?? ""}
+                    disabled={retryDisabledReason() !== null}
                     onClick={() => void props.onUpdateNow()}
                   >
                     {t("updates.page.retryUpdate")}
@@ -146,8 +157,19 @@ export function RecordedAttempt(
               </div>
             }
           />
-          <Show when={failed() && run()?.target.installationMethod !== "ocm"}>
+          <Show
+            when={
+              failed() &&
+              run()?.target.installationMethod !== "ocm" &&
+              !(
+                run()?.verification.rollbackOutcome?.status === "succeeded" &&
+                run()?.verification.serviceRunning &&
+                run()?.verification.coreReady
+              )
+            }
+          >
             <SettingsRow
+              info
               title={t("updates.page.cliFallback")}
               description={t("updates.triage.hostHint")}
               stacked
@@ -199,6 +221,7 @@ function UpdateFailureReportNoticeView(props: { notice: UpdateFailureReportNotic
   };
   return (
     <SettingsRow
+      info
       title={t("updates.page.reportResult")}
       stacked
       control={

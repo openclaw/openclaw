@@ -169,6 +169,12 @@ export type WorkerEnvironmentServiceContract = {
     environmentId: string,
     prepared?: WorkerEnvironmentPlacementFacts,
   ): SessionPlacementMachine | undefined;
+  /** Startup progress for a provisioning environment, read from facts the caller already holds. */
+  readStartStatus(
+    environment: WorkerEnvironmentPlacementFacts,
+  ):
+    | import("../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus
+    | undefined;
   machineShapeVersion(): number;
   supportsExecutionMode(profileId: string, mode: WorkerPlacementExecutionMode): boolean;
   readProviderDisplayId(profileId: string): string | undefined;
@@ -206,7 +212,10 @@ export type WorkerEnvironmentServiceContract = {
     control: boolean;
     requester?: DesktopObserveRequester;
   }): Promise<WorkerDesktopObserveResult>;
-  launchDesktopApp(request: WorkerDesktopLaunchParams): Promise<WorkerDesktopLaunchResult>;
+  launchDesktopApp(
+    request: WorkerDesktopLaunchParams,
+    authorize?: () => void,
+  ): Promise<WorkerDesktopLaunchResult>;
   ensureRetainedRunning(
     request: import("./provider-retained-lifecycle.js").WorkerRetainedRequest,
   ): Promise<void>;
@@ -243,7 +252,11 @@ export type WorkerPlacementDispatchAdmission = <T>(
 
 export type WorkerPlacementRedispatch = (
   placement: Extract<WorkerSessionPlacementRecord, { state: "reclaimed" | "failed" }>,
-  options: { assertCurrent: () => void; signal?: AbortSignal },
+  options: {
+    assertCurrent: () => void;
+    signal?: AbortSignal;
+    readNativeCredential?: GitHubCredentialReader;
+  },
 ) => Promise<Extract<WorkerSessionPlacementRecord, { state: "active" }>>;
 
 /** Canonical admission rejected the session owner, not a caller or process cancellation. */

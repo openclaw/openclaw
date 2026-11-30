@@ -7,6 +7,7 @@ import { formatUiError } from "../lib/format-error.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import { resolveSessionRenamePatch } from "../lib/session-rename.ts";
+import { sessionDeleteConfirmationMessage } from "../lib/sessions/session-delete-confirmation.ts";
 import { isSubagentSessionKey, resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import {
   formatPreservedWorktreeConfirmation,
@@ -24,7 +25,7 @@ import { showInputDialog } from "./input-dialog.tsx";
 import {
   confirmWithBoundAutomations,
   withBoundAutomationNotice,
-} from "./session-automation-confirm.ts";
+} from "./session-automation-confirm.tsx";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
 import { archiveSessionsWithUndo } from "./session-organizer-archive.runtime.ts";
 import {
@@ -58,6 +59,7 @@ export { patchSession } from "./session-organizer-patch.runtime.ts";
 
 export { setSessionInvolvement } from "./session-organizer-batch-mutations.ts";
 export {
+  archiveSessionGroupWithUndo,
   archiveSessionWithUndo,
   confirmRunningSessionsArchive,
   promoteSession,
@@ -123,7 +125,7 @@ export async function deleteSessionsBatch(
     rows,
     {
       title: t("sessionsView.deleteSessionsTitle", { count: String(rows.length) }),
-      message: t("sessionsView.deleteSessionsConfirm"),
+      message: sessionDeleteConfirmationMessage(rows),
       skipPreference: sessionDeleteSkipPreference(scope),
     },
     scope,
@@ -439,7 +441,7 @@ export async function assignSessionCategory(
   session: SessionActionRow,
   category: string | null,
   scope: SidebarSessionMutationScope,
-  options: { resolveSession?: () => SessionActionRow | null } = {},
+  options: { resolveSession?: () => SessionActionRow | null; unpinOnMove?: boolean } = {},
 ): Promise<SidebarSessionMutationResult> {
   if (!deps.sessionData.isSessionMutationScopeCurrent(scope)) {
     return "stale";
@@ -459,7 +461,12 @@ export async function assignSessionCategory(
     });
     return "failed";
   }
+  // Keep the session in Pinned until its shared placement is durable, including queued moves.
+  const unpin = options.unpinOnMove
+    ? () => deps.pruneSidebarSessionEntry(currentSession.key)
+    : undefined;
   if ((currentSession.category ?? null) === category && !needsGroupPromotion(currentSession)) {
+    unpin?.();
     return "completed";
   }
   return patchSession(
@@ -467,6 +474,7 @@ export async function assignSessionCategory(
     currentSession,
     { category, ...(needsGroupPromotion(currentSession) ? { sidebarRoot: true } : {}) },
     scope,
+    { onConfirmed: unpin },
   );
 }
 
@@ -590,7 +598,7 @@ export async function deleteSession(
     [session],
     {
       title: t("sessionsView.deleteSessionTitle", { session: session.label }),
-      message: t("sessionsView.deleteSessionConfirm"),
+      message: sessionDeleteConfirmationMessage([session]),
       ...(options.offerSkip ? { skipPreference: sessionDeleteSkipPreference(scope) } : {}),
     },
     scope,
@@ -676,9 +684,11 @@ export async function deleteSession(
           const result = await scope.client.request<WorktreesRemoveResult>("worktrees.remove", {
             id: preserved.id,
             force: true,
+            retryPreserved: true,
           });
-          if (result.snapshotError) {
-            deps.sessionData.publishSessionMutationError(scope, result.snapshotError);
+          const error = result.preserved?.reason ?? result.snapshotError;
+          if (error) {
+            deps.sessionData.publishSessionMutationError(scope, error);
           }
         }
       }

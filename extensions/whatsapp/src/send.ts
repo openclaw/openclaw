@@ -8,6 +8,7 @@ import { formatCliCommand } from "openclaw/plugin-sdk/cli-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
+import type { OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
 import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { normalizePollInput, type PollInput } from "openclaw/plugin-sdk/poll-runtime";
@@ -83,10 +84,7 @@ export async function sendMessageWhatsApp(
     mediaUrls?: readonly string[];
     fileName?: string;
     contentType?: string;
-    mediaAccess?: {
-      localRoots?: readonly string[];
-      readFile?: (filePath: string) => Promise<Buffer>;
-    };
+    mediaAccess?: OutboundMediaAccess;
     mediaLocalRoots?: readonly string[];
     mediaReadFile?: (filePath: string) => Promise<Buffer>;
     mediaPayload?: {
@@ -234,11 +232,12 @@ export async function sendMessageWhatsApp(
               accountId,
             }
           : undefined;
-      const quotedSendOptions = options.quotedMessageKey
-        ? { ...sendOptions, quotedMessageKey: options.quotedMessageKey }
+      const quotedMessageKey = account.replyToMode === "off" ? undefined : options.quotedMessageKey;
+      const quotedSendOptions = quotedMessageKey
+        ? { ...sendOptions, quotedMessageKey }
         : sendOptions;
       const nextReplyToId = createReplyToFanout({
-        replyToId: options.quotedMessageKey?.id,
+        replyToId: quotedMessageKey?.id,
         replyToIdSource: options.replyToIdSource,
         replyToMode: options.replyToMode,
       });

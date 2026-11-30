@@ -54,10 +54,12 @@ import { buildGroupIntro, buildSourceConversationContext } from "./groups.js";
 import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import { markInboundContextLabel } from "./inbound-context-marker.js";
 import { hasInboundMedia } from "./inbound-media.js";
+import { projectTelegramCurrentMessageCarrier } from "./inbound-meta.current-message.js";
 import {
   buildInboundMetaSystemPrompt,
   buildInboundUserContext,
   formatActiveGoalContext,
+  OPTIONAL_CURRENT_MESSAGE_MARKER,
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
@@ -253,11 +255,17 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     groupSystemPrompt,
     execOverridePromptHint,
   ].filter(Boolean);
-  const extraSystemPromptParts = [inboundMetaPrompt, ...staticSystemPromptParts].filter(Boolean);
-  // Metadata and conversation guidance vary per turn; configured policy and exec hints do not.
-  const turnContextText = [inboundMetaPrompt, sessionStableConversationContext, groupIntro]
+  // Metadata, conversation guidance and exec state vary per turn; configured policy does not.
+  // CLI binding facts keep the exec hint, so CLI session reuse is unchanged.
+  const turnContextText = [
+    inboundMetaPrompt,
+    sessionStableConversationContext,
+    groupIntro,
+    execOverridePromptHint,
+  ]
     .filter(Boolean)
     .join("\n\n");
+  const extraSystemPromptParts = [turnContextText, groupSystemPrompt].filter(Boolean);
   const extraSystemPromptTurnContext = turnContextText
     ? { start: 0, text: turnContextText }
     : undefined;
@@ -350,7 +358,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     cwd: sessionEntry?.spawnedCwd,
   });
   if (opts?.scheduledAutomation) {
-    opts.operatorAuthority?.assertCurrent();
     opts.abortSignal?.throwIfAborted();
     opts.queuedFollowupAbortSignal?.throwIfAborted();
     opts.replyOperation?.abortSignal.throwIfAborted();
@@ -525,19 +532,18 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     );
   }
 
-  const usesOptionalRoomParticipation =
+  const deliveryDirective =
     inboundEventKind === "room_event" ||
     (inboundEventKind === "user_request" &&
       sourceReplyDeliveryMode === "message_tool_only" &&
       promptSessionCtx.SenderIsBot === true &&
-      terminalReplyExpectation === "optional");
-  const deliveryDirective = usesOptionalRoomParticipation
-    ? sourceReplyDeliveryMode === "message_tool_only"
-      ? `${ROOM_EVENT_PARTICIPATION_RULE} To respond visibly, use message(action=send); your final text here stays private either way.`
-      : ROOM_EVENT_PARTICIPATION_RULE
-    : inboundEventKind === "user_request" && sourceReplyDeliveryMode === "message_tool_only"
-      ? MESSAGE_TOOL_ONLY_DELIVERY_HINT
-      : undefined;
+      terminalReplyExpectation === "optional")
+      ? sourceReplyDeliveryMode === "message_tool_only"
+        ? `${ROOM_EVENT_PARTICIPATION_RULE} To respond visibly, use message(action=send); your final text here stays private either way.`
+        : ROOM_EVENT_PARTICIPATION_RULE
+      : inboundEventKind === "user_request" && sourceReplyDeliveryMode === "message_tool_only"
+        ? MESSAGE_TOOL_ONLY_DELIVERY_HINT
+        : undefined;
 
   // The current event itself is the user turn body; the context block carries
   // only the marker, the room backlog, and the reply-policy directive so no
@@ -595,7 +601,12 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     const fragments: RuntimeContextFragment[] = [
       ...(isRoomEvent ? [{ kind: "runtime-instruction" as const, text: ROOM_EVENT_PROMPT }] : []),
       ...(normalizedInboundUserContext
-        ? [{ kind: "conversation-data" as const, text: normalizedInboundUserContext }]
+        ? [
+            {
+              kind: "conversation-data" as const,
+              text: projectTelegramCurrentMessageCarrier(normalizedInboundUserContext, sessionCtx),
+            },
+          ]
         : []),
       ...(deliveryDirective
         ? [{ kind: "runtime-instruction" as const, text: deliveryDirective }]
@@ -644,13 +655,18 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     ]
       .filter((text): text is string => Boolean(text?.trim()))
       .map((text) => ({ kind: "conversation-data", text }));
-    // Close rendered history/thread context without changing ambient participation policy.
     if (
+      inboundEventKind !== "room_event" &&
       (additions.threadContextNote?.trim() ||
-        (!isBareSessionReset && hasInboundHistory && inboundUserContextPromptJoiner !== " ")) &&
-      !usesOptionalRoomParticipation
+        (!isBareSessionReset && hasInboundHistory && inboundUserContextPromptJoiner !== " "))
     ) {
-      sourceContext.push({ kind: "runtime-instruction", text: CURRENT_MESSAGE_MARKER });
+      sourceContext.push({
+        kind: "runtime-instruction",
+        text:
+          terminalReplyExpectation === "optional"
+            ? OPTIONAL_CURRENT_MESSAGE_MARKER
+            : CURRENT_MESSAGE_MARKER,
+      });
     }
     const annotateBody = (body: string) =>
       annotateInterSessionPromptText(prependMediaNote(body), sessionCtx.InputProvenance);

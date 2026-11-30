@@ -1,5 +1,6 @@
 // SQLite query-plan tests pin hot OpenClaw state indexes used by perf proof.
 import type { SQLInputValue, StatementSync } from "node:sqlite";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -227,27 +228,32 @@ describe("sqlite hot query plans", () => {
         FROM history;`)
       .run(unboundedColumns);
 
+    db.exec(`UPDATE delivery_queue_entries SET recovery_state = CASE id
+      WHEN 'a' THEN 'completed_permanent' WHEN 'b' THEN 'completed_bounded'
+      WHEN 'late' THEN 'settlement_pending' END WHERE queue_name = 'a'`);
     for (const analyzed of [false, true]) {
       if (analyzed) {
         db.exec("ANALYZE");
       }
-      let countSql = "";
-      const reads = trackSqliteStatementExecutions(sqlite, ["countFailed"], (sql) => {
-        countSql = sql;
-        return "countFailed";
-      });
-      try {
+      const reads: Array<{ sql: string; params: SQLInputValue[] }> = [];
+      {
+        using _ = observeQueries(/./, (sql, params) => reads.push({ sql, params }));
         expect(countFailedDeliveryQueueEntriesInDatabase(database)).toEqual([
-          { queueName: "a", count: 4, oldestFailedAt: 10 },
+          {
+            queueName: "a",
+            count: 4,
+            oldestFailedAt: 10,
+            retainedCount: 2,
+            oldestUnresolvedAt: 30,
+          },
           { queueName: "z", count: 1 },
         ]);
-        expect(reads.counts.countFailed).toBe(1);
-      } finally {
-        reads.restore();
       }
-      const countPlan = explainQueryPlan(db, countSql, ["failed"]);
+      expect(reads).toHaveLength(1);
+      const read = expectDefined(reads[0], "failed delivery count statement");
+      const countPlan = explainQueryPlan(db, read.sql, read.params);
       expect(countPlan).toContain(
-        "SEARCH delivery_queue_entries USING COVERING INDEX idx_delivery_queue_failed (status=?)",
+        "SEARCH delivery_queue_entries USING INDEX idx_delivery_queue_failed (status=?)",
       );
       expect(countPlan).not.toContain("SCAN");
       expect(countPlan).not.toContain("USE TEMP B-TREE");

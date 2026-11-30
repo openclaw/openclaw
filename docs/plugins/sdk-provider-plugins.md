@@ -39,6 +39,15 @@ with the accepted harness IDs. Models stages those permissions on that
 agent in the same verified config commit as the runtime routing and plugin enable.
 Do not write a separate permission store or infer consent from successful login.
 
+`ProviderAuthContext.nodes` lets a sign-in method reach paired nodes, for example
+to finish a loopback redirect on the device that runs the browser. It offers
+`list` and `invoke` with the same shapes as `api.runtime.nodes`, except that
+`invoke` takes no `scopes` or `sessionKey`. It is present only when sign-in runs
+inside the Gateway (Control UI, chat `/login`, or `openclaw models auth login`
+against a running Gateway). Offline CLI sign-in leaves it undefined, so treat
+node access as optional. Each call goes through Gateway `node.invoke` command policy with the
+sign-in caller's authority.
+
 ## Checklist before you open a provider PR
 
 - **Live listing.** If the vendor has a model-list API, the provider lists the
@@ -692,6 +701,7 @@ conversations, or transfer refresh grants to a transport.
 - `modelParams` contains only per-model params, with the current agent's model
   params taking precedence over default model params. Global and agent-wide
   params are excluded; `extraParams` still contains the merged request params.
+- `fallbackActive` is true when the current attempt uses a fallback model.
 - `modelCallUrgency` is the host's `foreground`, `normal`, or `background`
   classification. Translate it into provider-native scheduling hints only when
   the selected endpoint supports them and the operator has enabled the behavior.
@@ -714,12 +724,13 @@ explicit payload tiers, provider identity, credentials, and cancellation. It doe
 not attach native OpenAI headers or unrelated Responses defaults.
 
 ClawRouter qualifies these routes from the OpenAI provider's Responses catalog
-entries and preserves exact `pricing.serviceTiers[].id` values in private route
-metadata. Its lightweight picker policy and runtime hook share those facts: Fast
-requires advertised `priority`, and explicit Ultrafast requires `ultrafast`.
-Missing tier metadata never enables Fast by model name. Pricing tiers describe
-model capability, not key entitlement; the service remains authoritative and
-returns an unallowed-tier error without silently downgrading the request.
+entries. The picker and automatic fallback use `permittedServiceTiers` from the key's
+matching unified Responses offer. If the field is absent, they use the model's
+pricing tiers. When a ClawRouter model runs as a fallback, an Ultrafast
+preference steps down to Fast or Standard if permitted. The saved preference
+does not change. A direct Fast or Ultrafast request is not silently downgraded
+when the model supports that speed but the key does not. The plugin does not
+retry a service-tier rejection.
 
 Bundled adapters share `wrapProviderPayloadHook` and `mapAssistantMessageStream`
 through the existing private `provider-stream-shared` seam. Payload composition

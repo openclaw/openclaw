@@ -208,7 +208,7 @@ private struct ControllableTLSProbe {
         GatewayConnectionController(
             appModel: appModel,
             startDiscovery: false,
-            tcpReachabilityProbe: { _, _, _, _ in true },
+            tcpReachabilityProbe: { _, _, _, _ in .reachable },
             tlsFingerprintProbe: { _ in
                 self.started.continuation.yield()
                 for await result in self.results.stream {
@@ -227,7 +227,7 @@ private func makeTLSProbeController(
     GatewayConnectionController(
         appModel: appModel,
         startDiscovery: false,
-        tcpReachabilityProbe: { _, _, _, _ in true },
+        tcpReachabilityProbe: { _, _, _, _ in .reachable },
         tlsFingerprintProbe: { _ in .fingerprint(fingerprint) }, ingress: makeOrdinaryIngress())
 }
 
@@ -818,13 +818,26 @@ private func pendingHandoffDiagnostic(
         #expect(appModel.canAutoReconnect)
     }
 
-    @Test @MainActor func `stable gateway owner preserves focused chat across route changes`() throws {
-        let appModel = NodeAppModel()
-        defer { appModel.disconnectGateway() }
-        let currentConfig = Self.makeGatewayConnectConfig()
+    @Test @MainActor func `stable gateway owner preserves focused chat across route changes`() async throws {
+        let registry = await GatewayRegistryTestIsolation()
+        defer { registry.restore() }
+        let currentConfig = Self.makeGatewayConnectConfig(stableID: "connect-chat-\(UUID().uuidString)")
+        let replacementID = "switch-chat-\(UUID().uuidString)"
+        defer {
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: currentConfig.stableID, sessionKey: nil)
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: replacementID, sessionKey: nil)
+        }
+        try #require(GatewaySettingsStore.upsertGatewayRegistryEntry(.init(
+            stableID: currentConfig.stableID, kind: .manual, name: "Launch test", host: "localhost", port: 443,
+            useTLS: true, contextPath: nil, lastConnectedAtMs: nil), activate: true))
+        GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: currentConfig.stableID, sessionKey: "old-chat")
+        let appModel = NodeAppModel(restoringSavedGatewayRoute: true)
+        defer { appModel.suspendGatewayForTargetReview() }
         let focusedSessionKey = "agent:main:ios-focused"
         appModel.applyGatewayConnectConfig(currentConfig)
-        appModel.focusChatSession(focusedSessionKey)
+        #expect(appModel.chatSessionKey == "main")
+        appModel.openChat(sessionKey: focusedSessionKey)
+        GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: currentConfig.stableID, sessionKey: "old-chat")
 
         let replacementURL = try #require(URL(string: "wss://127.0.0.1:2"))
         let refreshedRoute = Self.makeGatewayConnectConfig(
@@ -835,10 +848,11 @@ private func pendingHandoffDiagnostic(
 
         let replacementConfig = Self.makeGatewayConnectConfig(
             url: replacementURL,
-            stableID: "manual|replacement.example.com|443")
+            stableID: replacementID)
+        GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: replacementID, sessionKey: "other-chat")
         appModel.applyGatewayConnectConfig(replacementConfig, forceReconnect: true)
 
-        #expect(appModel.chatSessionKey != focusedSessionKey)
+        #expect(appModel.chatSessionKey == "other-chat")
     }
 
     @Test @MainActor func `replacement preflight does not adopt old route pairing failure`() {
@@ -1307,9 +1321,10 @@ private func pendingHandoffDiagnostic(
             role: "node",
             token: "legacy-share-token",
             profile: .shareExtension)
-        GatewaySettingsStore.saveLegacyGatewayTokenForMigrationTest(
+        #expect(GenericPasswordKeychainStore.saveString(
             "unproven-field-token",
-            instanceId: instanceID)
+            service: gatewayService,
+            account: "gateway-token.\(instanceID)"))
         saveActiveManualGateway(
             host: "gateway.example.com",
             port: 443,
@@ -1374,9 +1389,10 @@ private func pendingHandoffDiagnostic(
             deviceId: primaryIdentity.deviceId,
             role: "operator",
             token: "legacy-operator-without-shared-auth")
-        GatewaySettingsStore.saveLegacyGatewayTokenForMigrationTest(
+        #expect(GenericPasswordKeychainStore.saveString(
             "unproven-field-token",
-            instanceId: instanceID)
+            service: gatewayService,
+            account: "gateway-token.\(instanceID)"))
         saveActiveManualGateway(
             host: "pair-again.example.com",
             port: 443,
@@ -2023,7 +2039,7 @@ private func pendingHandoffDiagnostic(
         let controller = GatewayConnectionController(
             appModel: appModel,
             startDiscovery: false,
-            tcpReachabilityProbe: { _, _, _, _ in true },
+            tcpReachabilityProbe: { _, _, _, _ in .reachable },
             tlsFingerprintProbe: { _ in .fingerprint("exact-owner-fingerprint") },
             serviceEndpointResolver: { _ in (host: "127.0.0.1", port: 1) },
             persistTLSFingerprint: { _, owner in
@@ -2060,7 +2076,7 @@ private func pendingHandoffDiagnostic(
         let controller = GatewayConnectionController(
             appModel: appModel,
             startDiscovery: false,
-            tcpReachabilityProbe: { _, _, _, _ in true },
+            tcpReachabilityProbe: { _, _, _, _ in .reachable },
             tlsFingerprintProbe: { _ in .fingerprint("unpersisted-fingerprint") },
             persistTLSFingerprint: { _, _ in false }, ingress: makeOrdinaryIngress())
 
@@ -2335,7 +2351,7 @@ private func pendingHandoffDiagnostic(
                 tcpReachabilityProbe: { host, _, _, _ in
                     probes.withLock {
                         $0.append(host)
-                        return reachableRetry && $0.count > 1
+                        return (reachableRetry && $0.count > 1) ? .reachable : .unreachable
                     }
                 },
                 tlsFingerprintProbe: { _ in .fingerprint("replacement-fingerprint") }, ingress: makeOrdinaryIngress())
@@ -3344,7 +3360,7 @@ private func pendingHandoffDiagnostic(
             expectedID = "manual|127.0.0.1|3"
         case .failure:
             let failed = await controller.connectManual(host: "127.0.0.1", port: 70000, useTLS: false)
-            #expect(failed == .failed("This paired gateway has an invalid saved endpoint."))
+            #expect(failed == .failed("Couldn’t connect. Check this host’s address."))
             expectedID = currentID
         }
         #expect(controller.hasPendingConnectionHandoff)
@@ -3410,7 +3426,7 @@ private func pendingHandoffDiagnostic(
 
         let result = await controller.switchToGateway(stableID: discoveredID)
 
-        #expect(result == .failed("Kitchen Gateway is not currently discoverable on this network."))
+        #expect(result == .failed("Couldn’t find Kitchen Gateway on this network."))
         #expect(GatewaySettingsStore.activeGatewayEntry()?.stableID == activeID)
         #expect(appModel.activeGatewayConnectConfig == nil)
     }
@@ -3436,7 +3452,7 @@ private func pendingHandoffDiagnostic(
 
         let result = await controller.connectActiveGateway()
 
-        #expect(result == .failed("Kitchen Gateway is not currently discoverable on this network."))
+        #expect(result == .failed("Couldn’t find Kitchen Gateway on this network."))
         #expect(GatewaySettingsStore.activeGatewayEntry()?.stableID == discoveredID)
         #expect(appModel.activeGatewayConnectConfig == nil)
     }
@@ -3516,7 +3532,7 @@ private func pendingHandoffDiagnostic(
         #expect(SessionStatusScope.available(isConnected: appModel.isOperatorGatewayConnected).contains(.snoozed))
         let snoozed = roster.sessions.filter { SessionStatusScope.snoozed.includes($0, at: now) }
         #expect(snoozed == [session])
-        #expect(CommandCenterTab.sessionDetail(session, now: now).hasPrefix("Wakes "))
+        #expect(SessionPresentation.detail(session, now: now).hasPrefix("Wakes "))
         appModel.selectedAgentId = "work"
         #expect(await appModel.loadCachedChatSessions(gatewayID: gatewayA, agentID: "work") == [workGlobal])
     }

@@ -19,6 +19,7 @@ async function fixture(kind: "chat" | "new-session", rich: boolean) {
   const f = composerFixture(kind, draft, rich ? [mention("alex-one", 0, 5)] : []);
   vi.useRealTimers();
   if (rich) {
+    await vi.dynamicImportSettled();
     await expect.poll(() => f.query('[data-composer-editor="true"]')).not.toBeNull();
   }
   const input = f.query("textarea") as HTMLTextAreaElement;
@@ -40,6 +41,8 @@ it.each([false, true])("keeps dropped files as attachments with rich=%s", async 
       clientY: rect.top + 4,
     }),
   );
+  // The first attachment lazily loads its preview; cold Vite compilation is not file-read time.
+  await vi.dynamicImportSettled();
   await expect.poll(() => f.container.textContent).toContain("audit.txt");
   expect(f.value().draft).toBe(f.draft);
 });

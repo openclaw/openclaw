@@ -3,7 +3,7 @@ import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js"
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { escapeRegExp } from "../shared/regexp.js";
 
-const MIN_SECRET_VALUE_LENGTH = 6;
+export const MIN_SECRET_VALUE_LENGTH = 6;
 const MAX_SECRET_VALUES = 512;
 
 type SecretValueRedactor = (text: string, mask: (value: string, index: number) => string) => string;
@@ -72,6 +72,14 @@ export function hasRegisteredSecretValuesForRedaction(): boolean {
 /** Exact surface forms are already expanded; snapshots must not register them again. */
 export function captureSecretRedactionRegistrySnapshot(): SecretRedactionRegistrySnapshot {
   return { values: [...state.registeredValues.keys()] };
+}
+
+/** Install the request's already-expanded membership in an isolated redaction worker. */
+export function installSecretRedactionRegistrySnapshot(
+  snapshot: SecretRedactionRegistrySnapshot,
+): void {
+  state.registeredValues = new Map(snapshot.values.map((value) => [value, true]));
+  invalidateMatcher();
 }
 
 /** Replaces registered exact values while preserving the caller's mask convention. */

@@ -51,7 +51,7 @@ export function registerMaintenanceCommands(
     )
     .option("--non-interactive", "Run without prompts (safe migrations only)", false)
     .option(
-      "--client-credentials",
+      "--client-credentials [source]",
       "Prepare local client credentials and runtime intent (requires --repair --non-interactive)",
       false,
     )
@@ -120,7 +120,16 @@ export function registerMaintenanceCommands(
         );
       }
       if (
-        opts.clientCredentials === true &&
+        typeof opts.clientCredentials === "string" &&
+        opts.clientCredentials !== "macos-identity"
+      ) {
+        return exitDoctorError(
+          "Unknown --client-credentials source; expected macos-identity.",
+          opts.json === true,
+        );
+      }
+      if (
+        opts.clientCredentials &&
         (!(opts.repair === true || opts.fix === true) || opts.nonInteractive !== true)
       ) {
         return exitDoctorError(
@@ -129,7 +138,7 @@ export function registerMaintenanceCommands(
         );
       }
       if (
-        opts.clientCredentials === true &&
+        opts.clientCredentials &&
         listExplicitOptionFlagsExcept(command, CLIENT_CREDENTIALS_ALLOWED_OPTION_NAMES).length > 0
       ) {
         return exitDoctorError(
@@ -152,7 +161,7 @@ export function registerMaintenanceCommands(
       const jsonImpliesLint =
         opts.json === true &&
         opts.lint !== true &&
-        opts.clientCredentials !== true &&
+        !opts.clientCredentials &&
         opts.postUpgrade !== true &&
         typeof opts.stateSqlite !== "string" &&
         typeof opts.sessionSqlite !== "string";
@@ -227,14 +236,18 @@ export function registerMaintenanceCommands(
               await import("../../commands/doctor/shared/model-replacement.js")
             ).parseDoctorModelReplacements(opts.replaceModel)
           : [];
-        if (opts.clientCredentials === true) {
-          const { prepareStartupClientCredentials } =
+        if (opts.clientCredentials) {
+          const { prepareStartupClientCredentials, prepareLegacyMacIdentityCredentials } =
             await import("../../commands/startup-client-credentials.js");
-          await prepareStartupClientCredentials({
-            env: process.env,
-            runtime: defaultRuntime,
-            prepareRuntimePins: true,
-          });
+          if (opts.clientCredentials === "macos-identity") {
+            await prepareLegacyMacIdentityCredentials(process.env, defaultRuntime);
+          } else {
+            await prepareStartupClientCredentials({
+              env: process.env,
+              runtime: defaultRuntime,
+              prepareRuntimePins: true,
+            });
+          }
           if (opts.json === true) {
             defaultRuntime.writeJson({ ok: true });
           }
@@ -340,21 +353,17 @@ export function registerMaintenanceCommands(
           opts.json === true,
         );
       }
-      return await runCommandWithRuntime(
-        defaultRuntime,
-        async () => {
-          const { triageCommand } = await import("../../commands/triage.js");
-          await triageCommand(defaultRuntime, {
-            json: opts.json === true,
-            noExport: opts.export === false,
-            run: opts.run === true,
-            ...(opts.nonInteractive === true ? { nonInteractive: true } : {}),
-            ...(typeof opts.updateResult === "string" ? { updateResult: opts.updateResult } : {}),
-            ...(agent ? { agent } : {}),
-          });
-        },
-        opts.json ? (err: unknown) => exitDoctorError(formatError(err), true) : undefined,
-      );
+      return await runCommandWithRuntime(defaultRuntime, async () => {
+        const { triageCommand } = await import("../../commands/triage.js");
+        await triageCommand(defaultRuntime, {
+          json: opts.json === true,
+          noExport: opts.export === false,
+          run: opts.run === true,
+          ...(opts.nonInteractive === true ? { nonInteractive: true } : {}),
+          ...(typeof opts.updateResult === "string" ? { updateResult: opts.updateResult } : {}),
+          ...(agent ? { agent } : {}),
+        });
+      });
     });
 
   program

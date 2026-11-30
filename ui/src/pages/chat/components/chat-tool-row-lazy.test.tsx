@@ -123,7 +123,9 @@ it("keeps card chrome through import recovery and retains the current resolved r
   await vi.waitFor(() => expect(load).toHaveBeenCalled());
   const placeholder = root.container.querySelector<HTMLButtonElement>(".chat-tool-row[aria-busy]")!;
   expect(placeholder.disabled).toBe(true);
-  expect(placeholder.querySelector(".chat-tool-msg-summary__label")?.textContent).toBe("Exec");
+  expect(placeholder.querySelector(".chat-tool-msg-summary__label")?.textContent).toBe(
+    "Run echo before",
+  );
   expect(placeholder.querySelector(".chat-tool-disclosure__content")).not.toBeNull();
   expect(placeholder.querySelector(".chat-tool-row__chevron")).not.toBeNull();
   await waitForSolid(() =>
@@ -197,11 +199,12 @@ it("keeps card chrome through import recovery and retains the current resolved r
   await vi.waitFor(() => expect(load.mock.calls.length).toBeGreaterThan(failedCalls));
   readyLoad.resolve();
   await vi.dynamicImportSettled();
-  await waitForSolid(() =>
-    expect(root.container.querySelector(".chat-tool-row__cmd")?.textContent).toBe("echo after"),
-  );
-  expect(root.container.querySelectorAll('[role="alert"]')).toHaveLength(0);
-  expect(root.container.querySelector(".chat-tool-msg-summary__names")?.textContent).toBe("tool");
+  // The card and grouped message retry independently; either can render first.
+  await waitForSolid(() => {
+    expect(root.container.querySelector(".chat-tool-row__cmd")?.textContent).toBe("echo after");
+    expect(root.container.querySelector(".chat-tool-msg-summary__names")?.textContent).toBe("tool");
+    expect(root.container.querySelectorAll('[role="alert"]')).toHaveLength(0);
+  });
   const row = root.container.querySelector<HTMLButtonElement>("button.chat-tool-row")!;
   expect(root.container.querySelector(".chat-tool-row[aria-busy]")).toBeNull();
   row.click();

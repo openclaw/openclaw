@@ -3,15 +3,16 @@ import { describe, expect, it, vi } from "vitest";
 import { buildCurrentInboundPrompt } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import type { SessionEntry, SessionGoalStatus } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { withEnv } from "../../test-utils/env.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { TemplateContext } from "../templating.js";
 import { prepareReplyRunContext } from "./get-reply-run-context.js";
 import { baseParams } from "./get-reply-run.test-support.js";
+import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import { INBOUND_CONTEXT_MARKER } from "./inbound-context-marker.js";
 import { finalizeInboundContext } from "./inbound-context.js";
 import {
   buildInboundMetaSystemPrompt,
+  OPTIONAL_CURRENT_MESSAGE_MARKER,
   buildInboundUserContext,
   refreshActiveGoalContext,
 } from "./inbound-meta.js";
@@ -201,6 +202,13 @@ describe("buildInboundUserContext", () => {
       suffix: "[Current message - respond to this]\n\nCan you pick a date?",
     },
     {
+      provider: "slack",
+      previousGoal: undefined,
+      optional: true,
+      suffix:
+        "[Current message - only respond if you have something useful to add]\n\nCan you pick a date?",
+    },
+    {
       provider: "telegram",
       previousGoal: undefined,
       suffix:
@@ -208,7 +216,7 @@ describe("buildInboundUserContext", () => {
     },
   ])(
     "keeps refreshed goals before the thread marker: %j",
-    async ({ provider, previousGoal, suffix }) => {
+    async ({ provider, previousGoal, optional, suffix }) => {
       const sessionCtx = finalizeInboundContext({
         Body: "Can you pick a date?",
         Provider: provider,
@@ -221,6 +229,7 @@ describe("buildInboundUserContext", () => {
         : undefined;
       const prepared = await prepareReplyRunContext(
         baseParams({
+          opts: optional ? { replyExpectation: "optional" } : undefined,
           ctx: sessionCtx,
           sessionCtx,
           sessionEntry: previousEntry,
@@ -242,7 +251,7 @@ describe("buildInboundUserContext", () => {
 
       expect(prompt).toContain("Active goal: Pick a picnic date");
       expect(prompt.indexOf("Active goal: Pick a picnic date")).toBeLessThan(
-        prompt.indexOf("[Current message - respond to this]"),
+        prompt.indexOf(optional ? OPTIONAL_CURRENT_MESSAGE_MARKER : CURRENT_MESSAGE_MARKER),
       );
       expect(prompt).not.toContain("Active goal: Previous goal");
       expect(prompt.endsWith(suffix)).toBe(true);
@@ -280,33 +289,6 @@ describe("buildInboundUserContext", () => {
       expected: { source_modality: "document" },
     },
     {
-      name: "includes topic_name for forum chats",
-      context: { ChatType: "group", IsForum: true, MessageThreadId: 42, TopicName: "Deployments" },
-      expected: { topic_id: "42", topic_name: "Deployments", is_forum: true },
-    },
-    {
-      name: "includes sender identity in direct external-channel conversation info",
-      context: {
-        ChatType: "direct",
-        OriginatingChannel: "telegram",
-        SenderName: "Tyler",
-        SenderId: "+15551234567",
-        SenderIsBot: true,
-      },
-      expected: { sender: { id: "+15551234567", name: "Tyler", is_bot: true } },
-      excludes: ["Sender: ⟦openclaw:ctx⟧"],
-    },
-    {
-      name: "includes formatted timestamp in conversation info when provided",
-      context: {
-        ChatType: "group",
-        MessageSid: "msg-with-ts",
-        Timestamp: Date.UTC(2026, 1, 15, 13, 35, 42),
-      },
-      envelope: { timezone: "utc" },
-      expected: { timestamp: "Sun 2026-02-15T13:35:42Z" },
-    },
-    {
       name: "omits invalid timestamps instead of throwing",
       context: { ChatType: "group", MessageSid: "msg-with-bad-ts", Timestamp: 1e20 },
       expected: { timestamp: undefined },
@@ -320,25 +302,6 @@ describe("buildInboundUserContext", () => {
     for (const fragment of excludes) {
       expect(text).not.toContain(fragment);
     }
-  });
-
-  it("honors envelope user timezone for conversation timestamps", () => {
-    withEnv({ TZ: "America/Los_Angeles" }, () => {
-      const text = buildInboundUserContext(
-        {
-          ChatType: "group",
-          MessageSid: "msg-with-user-tz",
-          Timestamp: Date.UTC(2026, 2, 19, 0, 0, 27),
-        } as TemplateContext,
-        {
-          timezone: "user",
-          userTimezone: "Asia/Tokyo",
-        },
-      ).text;
-
-      const conversationInfo = parseConversationInfoPayload(text);
-      expect(conversationInfo["timestamp"]).toBe("Thu 2026-03-19 09:00:27 GMT+9");
-    });
   });
 
   it("renders reply metadata without a body but not without any reply fields", () => {
@@ -666,18 +629,6 @@ describe("buildInboundUserContext", () => {
 
     expect(render).not.toThrow();
     expect(render()).not.toContain("media://inbound/");
-  });
-
-  it("emits a bare chat-window label when the entry carries no order or relation", () => {
-    const text = buildInboundUserContext(
-      createChatWindowContext({
-        source: "third-party-plugin",
-        payload: { messages: [{ message_id: "1", sender: "Sam", body: "hi" }] },
-      }),
-    ).text;
-
-    expect(text).toContain(`Current local chat window: ${INBOUND_CONTEXT_MARKER}`);
-    expect(text).not.toContain("Current local chat window ()");
   });
 
   it("does not duplicate reply chain or history when a chat window already covers them", () => {

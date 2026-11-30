@@ -1,4 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import {
+  isAgentRunDirectAbortReason,
+  resolveAgentRunErrorLifecycleFields,
+} from "../agents/run-termination.js";
+import { isSessionWorkStartInvalidatedError } from "../config/sessions/work-start-error.js";
 import { formatErrorMessage, readErrorName, toErrorObject } from "../infra/errors.js";
 import { readOperatorAuthorityFailure } from "../infra/operator-authority-error.js";
 import {
@@ -6,6 +12,7 @@ import {
   logLaneDequeue,
   logLaneEnqueue,
 } from "../logging/diagnostic-runtime.js";
+import { readSessionWatchdogFailure } from "../sessions/session-controller.watchdog-error.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import {
   applyCommandLaneCapacity,
@@ -79,8 +86,15 @@ export function isCommandLaneTaskTimeoutError(err: unknown, lane?: string): bool
   return lane === undefined || err.message.includes(`Command lane "${lane}" task timed out`);
 }
 
-function isExpectedNonErrorLaneFailure(err: unknown): boolean {
+function isExpectedNonErrorLaneFailure(err: unknown, signal?: AbortSignal): boolean {
+  const reason = err instanceof Error && err.name === "AbortError" ? (err.cause ?? err) : err;
   return (
+    (isAgentRunDirectAbortReason(reason) &&
+      resolveAgentRunErrorLifecycleFields(reason, undefined).stopReason === "stop") ||
+    (signal?.aborted === true &&
+      reason === signal.reason &&
+      reason instanceof DOMException &&
+      reason.name === "AbortError") ||
     (err instanceof Error &&
       (err.name === "LiveSessionModelSwitchError" ||
         err.name === "MemoryFlushToolsUnavailableError")) ||
@@ -202,17 +216,22 @@ function drainLane(
           },
           (err: unknown) => {
             entry.reject(err);
+            const taskIdentity =
+              entry.taskIdentity?.modelFallbackCandidate &&
+              collectNestedErrorCandidates(err).some(isSessionWorkStartInvalidatedError)
+                ? { ...entry.taskIdentity, modelFallbackCandidate: false }
+                : entry.taskIdentity;
             const quietFailure =
               isQuietProbeLane(lane) ||
-              (entry.taskIdentity?.modelFallbackCandidate &&
-                readErrorName(err) === "FailoverError");
-            if (!quietFailure && !isExpectedNonErrorLaneFailure(err)) {
+              (taskIdentity?.modelFallbackCandidate && readErrorName(err) === "FailoverError");
+            if (!quietFailure && !isExpectedNonErrorLaneFailure(err, entry.abortSignal)) {
               diag.error(
                 `lane task error: lane=${lane} durationMs=${Date.now() - startTime} error=${JSON.stringify(formatErrorMessage(err))}`,
                 {
                   errorName: readErrorName(err) || undefined,
-                  ...entry.taskIdentity,
+                  ...taskIdentity,
                   ...readOperatorAuthorityFailure(err),
+                  ...readSessionWatchdogFailure(err),
                 },
               );
             } else if (!quietFailure) {
@@ -372,6 +391,7 @@ export function enqueueCommandInLane<T>(
       queuedAheadAtEnqueue: 0,
       activeAheadAtEnqueue: 0,
       taskIdentity: opts?.taskIdentity ? { ...opts.taskIdentity } : undefined,
+      abortSignal: opts?.abortSignal,
       sessionTarget: opts?.sessionTarget ? { ...opts.sessionTarget } : undefined,
       onWait: onWait ? (...args) => runInAsyncContext(onWait, ...args) : undefined,
     };

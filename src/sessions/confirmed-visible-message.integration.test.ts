@@ -3,13 +3,24 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
+import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
+import { createRenderedMessageBatchPlan } from "../channels/message/rendered-batch.js";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
+  commitReplySessionInitialization,
+  loadReplySessionInitializationSnapshot,
   loadSessionEntryReadOnly,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-state-context.js";
+import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
+import { commitRecoveredVisibleMessages } from "../infra/outbound/delivery-queue-transcript.js";
 import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
+import { createUnmodifiedPreparedOutboundBatch } from "../infra/outbound/prepared-batch.js";
 import {
   sendDurableMessageBatch,
   withDurableMessageSendContext,
@@ -19,10 +30,13 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
+import { resolveAgentRoute } from "../routing/resolve-route.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { commitConfirmedVisibleMessage } from "./confirmed-visible-message.js";
 import { beginSessionEffect } from "./session-controller.lifecycle.js";
 
@@ -244,50 +258,47 @@ describe("confirmed visible message ownership", () => {
     });
   });
 
-  it.each(["key", "context"] as const)(
-    "does not wait on or duplicate its active producing conversation by %s",
-    async (kind) => {
-      await withOpenClawTestState({ scenario: "minimal" }, async () => {
-        const { params, storePath } = setup();
-        const producerKey = kind === "key" ? route.sessionKey : "agent:main:main";
-        await replaceSessionEntry(
-          { sessionKey: producerKey, storePath },
-          {
-            sessionId: "producer",
-            updatedAt: 1,
-            delivery: {
-              kind: "external",
-              context: { channel: "telegram", to: route.to, threadId: 42 },
-              route: { channel: "telegram", target: { to: route.to }, thread: { id: "42" } },
-              origin: { provider: "telegram", to: route.to, threadId: 42 },
-            },
+  it("does not wait on or duplicate its active producing conversation", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { params, storePath } = setup();
+      const producerKey = route.sessionKey;
+      await replaceSessionEntry(
+        { sessionKey: producerKey, storePath },
+        {
+          sessionId: "producer",
+          updatedAt: 1,
+          delivery: {
+            kind: "external",
+            context: { channel: "telegram", to: route.to, threadId: 42 },
+            route: { channel: "telegram", target: { to: route.to }, thread: { id: "42" } },
+            origin: { provider: "telegram", to: route.to, threadId: 42 },
           },
-        );
-        const admission = await beginSessionEffect({
-          scope: storePath,
-          identities: [producerKey, "producer"],
-          assertAllowed: () => {},
-        });
-        try {
-          expect(
-            await commitConfirmedVisibleMessage({
-              ...params,
-              producer: { key: producerKey, agentId: "main" },
-            }),
-          ).toEqual({ ok: true, skipped: true });
-          expect(
-            await loadTranscriptEvents({
-              sessionKey: producerKey,
-              sessionId: "producer",
-              storePath,
-            }),
-          ).toEqual([]);
-        } finally {
-          admission.release();
-        }
+        },
+      );
+      const admission = await beginSessionEffect({
+        scope: storePath,
+        identities: [producerKey, "producer"],
+        assertAllowed: () => {},
       });
-    },
-  );
+      try {
+        expect(
+          await commitConfirmedVisibleMessage({
+            ...params,
+            producer: { key: producerKey, agentId: "main" },
+          }),
+        ).toEqual({ ok: true });
+        expect(
+          await loadTranscriptEvents({
+            sessionKey: producerKey,
+            sessionId: "producer",
+            storePath,
+          }),
+        ).toEqual([]);
+      } finally {
+        admission.release();
+      }
+    });
+  });
 
   it("does not confuse two topics of a producing chat", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
@@ -327,6 +338,271 @@ describe("confirmed visible message ownership", () => {
     });
   });
 
+  async function withRecoveryChannel(
+    plugin: ChannelPlugin,
+    run: (storePath: string) => Promise<void>,
+  ) {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const registry = captureActivePluginRegistrySnapshot();
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]),
+      );
+      try {
+        await run(path.join(state.sessionsDir(), "sessions.json"));
+      } finally {
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    });
+  }
+
+  async function recoverText(
+    cfg: OpenClawConfig,
+    target: { channel: string; to: string; threadId?: number },
+    id: string,
+  ) {
+    const payloads = [{ text: id }];
+    const warnings: string[] = [];
+    await commitRecoveredVisibleMessages(
+      {
+        cfg,
+        entry: {
+          ...target,
+          id,
+          enqueuedAt: 1,
+          attemptCount: 1,
+          retryCount: 0,
+          session: { agentId: "main", key: "agent:main:background-job" },
+          preparedBatch: {
+            ...createUnmodifiedPreparedOutboundBatch(payloads),
+            channelNormalized: true,
+          },
+          renderedBatchPlan: createRenderedMessageBatchPlan(payloads),
+        },
+        log: { warn: (message) => warnings.push(message) },
+      },
+      captureDeliveryQueueStateContext(),
+    );
+    return warnings;
+  }
+
+  async function expectHistory(
+    scope: { sessionKey: string; storePath: string },
+    ...texts: string[]
+  ) {
+    const entry = loadSessionEntryReadOnly(scope);
+    expect(entry).toBeDefined();
+    const events = await loadTranscriptEvents({ ...scope, sessionId: entry!.sessionId });
+    expect(events.map(readTranscriptEventMessage).filter(Boolean)).toEqual(
+      texts.map((text) =>
+        expect.objectContaining({ role: "assistant", content: [{ type: "text", text }] }),
+      ),
+    );
+  }
+
+  it("records confirmed recovery for an IRC nick only when all DMs share Home", async () => {
+    const { ircPlugin } = await loadBundledPluginFacade<{ ircPlugin: ChannelPlugin }>({
+      pluginId: "irc",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    await withRecoveryChannel(ircPlugin, async (storePath) => {
+      const cfg = { session: { store: storePath, dmScope: "main" as const } };
+      const home = { sessionKey: "agent:main:main", storePath };
+      const target = { channel: "irc", to: "irc:alice" };
+      const sender = "alice!ident@example.invalid";
+      const inboundRoute = resolveAgentRoute({
+        cfg,
+        channel: "irc",
+        accountId: "default",
+        peer: { kind: "direct", id: "alice" },
+      });
+      // IRC's admitted DM supplies a nick and hostmask, but no conversation.routePeer.
+      const ctx = buildChannelInboundEventContext({
+        channel: "irc",
+        accountId: inboundRoute.accountId,
+        from: `irc:${sender}`,
+        sender: { id: sender, name: "alice" },
+        conversation: { kind: "direct", id: "alice", label: sender },
+        route: {
+          agentId: inboundRoute.agentId,
+          dmScope: inboundRoute.dmScope,
+          routeSessionKey: inboundRoute.sessionKey,
+        },
+        reply: { to: target.to },
+        message: { rawBody: "Hello" },
+      });
+      expect(ctx.ConversationRouteContextObserved).toBeUndefined();
+      const { initSessionState } = await import("../auto-reply/reply/session.js");
+      await initSessionState({ cfg, ctx: finalizeInboundContext(ctx), commandAuthorized: false });
+      expect(await recoverText(cfg, target, "shared-main-dm")).toEqual([]);
+      await expectHistory(home, "shared-main-dm");
+
+      // An isolating binding anywhere on IRC rules out the best-effort alias, even if
+      // the current nick happens to route to Home (#101507).
+      const isolated: OpenClawConfig = {
+        ...cfg,
+        bindings: [
+          {
+            agentId: "main",
+            match: { channel: "irc", accountId: "other" },
+            session: { dmScope: "per-channel-peer" },
+          },
+        ],
+      };
+      expect(await recoverText(isolated, target, "unconfirmed-alias")).toEqual([
+        expect.any(String),
+      ]);
+      await expectHistory(home, "shared-main-dm");
+    });
+  });
+
+  it("appends a second confirmed recovery to newly created Telegram General, not Home", async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    await withRecoveryChannel(telegramPlugin, async (storePath) => {
+      const cfg = { session: { store: storePath } };
+      const home = { sessionKey: "agent:main:main", storePath };
+      const general = { sessionKey: "agent:main:telegram:group:-100123:topic:1", storePath };
+      const target = { channel: "telegram", to: "telegram:-100123:topic:1", threadId: 1 };
+      const delivery = normalizeSessionDeliveryState({ context: target });
+      await replaceSessionEntry(home, { ...sharedDmEntry(target.to), delivery });
+      await replaceSessionEntry(home, sharedDmEntry("telegram:67890"));
+      expect(loadSessionEntryReadOnly(general)).toBeUndefined();
+      expect(await recoverText(cfg, target, "first-general")).toEqual([]);
+      await expectHistory(general, "first-general");
+      expect(await recoverText(cfg, target, "second-general")).toEqual([]);
+      await expectHistory(general, "first-general", "second-general");
+      await expectHistory(home);
+
+      // Unlike a stale DM participant, a second primary (e.g. an earlier groupScope:
+      // main session) really does claim this group. Recovery must not pick either.
+      await replaceSessionEntry(home, { ...sharedDmEntry(target.to), chatType: "group", delivery });
+      expect(await recoverText(cfg, target, "ambiguous-group")).toEqual([
+        expect.stringMatching(/ambiguous|multiple current destinations/i),
+      ]);
+      await expectHistory(home);
+      await expectHistory(general, "first-general", "second-general");
+    });
+  });
+
+  function sharedDmEntry(to: string) {
+    return {
+      sessionId: "home",
+      updatedAt: 1,
+      chatType: "direct" as const,
+      delivery: normalizeSessionDeliveryState({ context: { channel: "telegram", to } }),
+    };
+  }
+
+  it("keeps a Telegram topic send out of a shared DM with an unobserved participant", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { params, storePath } = setup();
+      const home = { sessionKey: "agent:main:main", storePath };
+      const topics = [
+        ["telegram:-100123:topic:1", "agent:main:telegram:group:-100123:topic:1"],
+        ["telegram:12345:topic:7", "agent:main:main:thread:12345:7"],
+      ] as const;
+      const legacyDm = "telegram:54321";
+      const alias = "telegram:@unresolved";
+      const latest = "telegram:67890";
+      for (const address of [...topics.map(([to]) => to), legacyDm, alias, latest]) {
+        await replaceSessionEntry(home, sharedDmEntry(address));
+      }
+      // General already uses the chat address plus a separate thread. The DM topic is new.
+      const general = { sessionKey: topics[0][1], storePath };
+      const delivery = normalizeSessionDeliveryState({
+        context: { channel: "telegram", to: "telegram:-100123", threadId: 1 },
+      });
+      await replaceSessionEntry(general, {
+        sessionId: "general",
+        updatedAt: 1,
+        chatType: "group",
+        delivery,
+      });
+      const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+        pluginId: "telegram",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      const registry = captureActivePluginRegistrySnapshot();
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin: telegramPlugin }]),
+      );
+      const contents = async (sessionKey: string) => {
+        const entry = loadSessionEntryReadOnly({ sessionKey, storePath });
+        return entry
+          ? (await loadTranscriptEvents({ sessionKey, sessionId: entry.sessionId, storePath }))
+              .map(readTranscriptEventMessage)
+              .filter(Boolean)
+              .map((message) => message?.content)
+          : [];
+      };
+      try {
+        const send = { ...params, route: undefined, threadId: undefined };
+        for (const [to, sessionKey] of topics) {
+          await commitConfirmedVisibleMessage({ ...send, to, deliveryId: to });
+          expect(await contents(sessionKey)).toEqual([
+            [{ type: "text", text: params.payload.text }],
+          ]);
+        }
+        expect(loadSessionEntryReadOnly(general)?.delivery).toEqual(delivery);
+        // No exact route for an alias. An explicit null also rules out discovery for numeric IDs.
+        for (const target of [{ to: alias }, { to: legacyDm, route: null }]) {
+          expect(await commitConfirmedVisibleMessage({ ...send, ...target })).toMatchObject({
+            skipped: true,
+          });
+        }
+        // Legacy DM, no ingress observation: the numeric route confirms Home without rebinding it.
+        await commitConfirmedVisibleMessage({
+          ...send,
+          to: legacyDm,
+          payload: { text: "DM only" },
+        });
+        expect(await contents(home.sessionKey)).toEqual([[{ type: "text", text: "DM only" }]]);
+        expect(loadSessionEntryReadOnly(home)?.delivery).toEqual(sharedDmEntry(latest).delivery);
+      } finally {
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    });
+  });
+
+  it("records a route-less send to an older DM participant observed at ingress", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { params, storePath } = setup();
+      const home = { agentId: "main", sessionKey: "agent:main:main", storePath };
+      const to = "telegram:12345";
+      const snapshot = await loadReplySessionInitializationSnapshot(home);
+      expect(
+        await commitReplySessionInitialization({
+          ...home,
+          activeSessionKey: home.sessionKey,
+          expectedRevision: snapshot.revision,
+          sessionEntry: sharedDmEntry(to),
+          routeContext: { peerId: "12345" },
+        }),
+      ).toMatchObject({ ok: true });
+      await replaceSessionEntry(home, sharedDmEntry("telegram:67890"));
+      // Ingress still owns this participant. Today's per-peer default would choose another key.
+      for (const carriedRoute of [undefined, null]) {
+        const result = await commitConfirmedVisibleMessage({
+          ...params,
+          config: { session: { store: storePath, dmScope: "per-channel-peer" } },
+          to,
+          route: carriedRoute,
+          threadId: undefined,
+        });
+        expect(result.ok && !result.skipped).toBe(true);
+      }
+      expect(
+        (await loadTranscriptEvents({ ...home, sessionId: "home" }))
+          .map(readTranscriptEventMessage)
+          .filter(Boolean),
+      ).toEqual([
+        expect.objectContaining({ content: [{ type: "text", text: params.payload.text }] }),
+      ]);
+    });
+  });
+
   it("records a shared address in the conversation the caller pinned", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       const { params, storePath } = setup();
@@ -351,10 +627,7 @@ describe("confirmed visible message ownership", () => {
       expect(
         await commitConfirmedVisibleMessage({
           ...send,
-          expectedGeneration: {
-            sessionKey: "agent:main:telegram:direct:shared",
-            sessionId: "requester-session",
-          },
+          expectedGeneration: { sessionKey: "agent:main:telegram:direct:shared" },
         }),
       ).toMatchObject({ ok: true });
       const history = async (sessionKey: string, sessionId: string) =>
@@ -365,6 +638,65 @@ describe("confirmed visible message ownership", () => {
         expect.objectContaining({ content: [{ type: "text", text: "The visible result" }] }),
       ]);
       expect(await history("agent:main:main", "main-session")).toEqual([]);
+    });
+  });
+
+  it("records an announce in the chat inbound uses, not an isolated session hinted at it", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { params, storePath } = setup();
+      const dmKey = "agent:main:telegram:direct:123";
+      const isolatedKey = "agent:main:isolated-announce";
+      await replaceSessionEntry(
+        { sessionKey: dmKey, storePath },
+        {
+          sessionId: "dm-session",
+          updatedAt: 1,
+          chatType: "direct",
+          delivery: normalizeSessionDeliveryState({
+            context: { channel: "telegram", to: "123" },
+            origin: { provider: "telegram", from: "telegram:123", to: "123", chatType: "direct" },
+          }),
+        },
+      );
+      // The gateway `agent` request stores its channel/to hint as the isolated session's route.
+      await replaceSessionEntry(
+        { sessionKey: isolatedKey, storePath },
+        {
+          sessionId: "isolated-session",
+          updatedAt: 2,
+          delivery: normalizeSessionDeliveryState({ context: { channel: "telegram", to: "123" } }),
+        },
+      );
+      const plugin = createOutboundTestPlugin({
+        id: "telegram",
+        outbound: {
+          deliveryMode: "direct",
+          sendText: async () => ({ channel: "telegram", messageId: "announce-message" }),
+        },
+      });
+      const registry = captureActivePluginRegistrySnapshot();
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]),
+      );
+      try {
+        await deliverOutboundPayloads({
+          cfg: params.config,
+          channel: "telegram",
+          to: "123",
+          payloads: [{ text: "The announced result" }],
+          session: { key: isolatedKey, agentId: "main" },
+        });
+      } finally {
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+      const history = async (sessionKey: string, sessionId: string) =>
+        (await loadTranscriptEvents({ sessionKey, sessionId, storePath }))
+          .map(readTranscriptEventMessage)
+          .filter(Boolean);
+      expect(await history(dmKey, "dm-session")).toEqual([
+        expect.objectContaining({ content: [{ type: "text", text: "The announced result" }] }),
+      ]);
+      expect(await history(isolatedKey, "isolated-session")).toEqual([]);
     });
   });
 
@@ -400,4 +732,57 @@ describe("confirmed visible message ownership", () => {
     });
     expect(loadSessionEntryReadOnly({ sessionKey: route.sessionKey, storePath })).toBeUndefined();
   });
+  it.each([false, true])(
+    "records an isolated producer's send despite matching DM routing hints=%s",
+    async (withContext) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const { storePath } = setup();
+        const delivery = {
+          kind: "external" as const,
+          context: { channel: "telegram", to: "123" },
+          route: { channel: "telegram", target: { to: "123" } },
+          origin: { provider: "telegram", to: "123" },
+        };
+        const dm: OutboundSessionRoute = {
+          sessionKey: "agent:main:telegram:direct:123",
+          baseSessionKey: "agent:main:telegram:direct:123",
+          recipientSessionExact: true,
+          peer: { kind: "direct", id: "123" },
+          chatType: "direct",
+          from: "telegram:123",
+          to: "123",
+        };
+        await replaceSessionEntry(
+          { sessionKey: dm.sessionKey, storePath },
+          { sessionId: "dm", updatedAt: 1, chatType: "direct", delivery },
+        );
+        await replaceSessionEntry(
+          { sessionKey: "agent:main:bedtime-job", storePath },
+          { sessionId: "iso", updatedAt: 1, ...(withContext ? { delivery } : {}) },
+        );
+        const result = await commitConfirmedVisibleMessage({
+          config: { session: { store: storePath } },
+          channel: "telegram",
+          to: "123",
+          route: dm,
+          producer: { key: "agent:main:bedtime-job", agentId: "main" },
+          payload: { text: "It's 10:15pm, go to bed" },
+          deliveryId: "d1",
+          payloadIndex: 0,
+        });
+        expect(result).toMatchObject({ ok: true });
+        expect(result).not.toMatchObject({ skipped: true });
+        expect(
+          (await loadTranscriptEvents({ sessionKey: dm.sessionKey, sessionId: "dm", storePath }))
+            .map(readTranscriptEventMessage)
+            .filter(Boolean),
+        ).toEqual([
+          expect.objectContaining({
+            content: [{ type: "text", text: "It's 10:15pm, go to bed" }],
+            model: "automation-result",
+          }),
+        ]);
+      });
+    },
+  );
 });

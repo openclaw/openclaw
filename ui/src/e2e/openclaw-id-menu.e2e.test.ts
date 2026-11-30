@@ -23,7 +23,11 @@ import {
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
 
-const suite = createControlUiE2eSuite({ name: "OpenClaw ID account menu" });
+const suite = createControlUiE2eSuite({
+  name: "OpenClaw ID account menu",
+  // Native clipboard contents are shared across contexts in one Chromium process.
+  browserLaunchOptions: { headless: true },
+});
 const label = "Sign in with OpenClaw ID";
 
 suite.define(() => {
@@ -41,9 +45,11 @@ suite.define(() => {
       await suite.withPage(
         { ...createControlUiE2eContextOptions(), viewport: { width: 390, height: 360 } },
         async ({ page }) => {
+          await page.clock.install();
           const status: OpenClawIdStatusResult = {
             status: { state: "on", tunnel: { state: "running", relayOnline: published } },
             channel: "local_operator",
+            remoteAccessSetup: "local",
             accountSignIn: "popup",
             owner: true,
             ownerDeviceCount: 0,
@@ -144,6 +150,7 @@ suite.define(() => {
             .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
           expect.soft(glyphSizes.every((size) => size <= 32)).toBe(true);
           if (!published) {
+            await page.clock.fastForward(30_000);
             const warning = "Remote access is not connected yet. This claw will keep trying.";
             await dialog.getByRole("button", { name: warning, exact: true }).click();
             await dialog.getByText(warning, { exact: true }).waitFor();
@@ -196,6 +203,7 @@ suite.define(() => {
                   "openclawId.status": {
                     status: { state: "on", tunnel: { state: "running", relayOnline: true } },
                     channel: "local_operator",
+                    remoteAccessSetup: "local",
                     accountSignIn: "popup",
                     owner: true,
                     ownerDeviceCount: 2,
@@ -248,7 +256,7 @@ suite.define(() => {
                   ),
                 );
               }
-              await page.goto(`${suite.server.baseUrl}/new`);
+              await page.goto(new URL("new", suite.server.baseUrl).href);
               await page.waitForFunction(() => window.openclawControlUi?.snapshot().ready);
               if (width === 390) {
                 await navigationDrawerToggle(page).click();
@@ -339,6 +347,14 @@ suite.define(() => {
                     .getByRole("menuitem", { name: "Connect a device", exact: true })
                     .focus();
                   await page.keyboard.press("ArrowUp");
+                  const unlink = menu.getByRole("menuitem", {
+                    name: "Unlink from OpenClaw ID",
+                    exact: true,
+                  });
+                  expect(await unlink.evaluate((node) => node === document.activeElement)).toBe(
+                    true,
+                  );
+                  await page.keyboard.press("ArrowUp");
                   expect
                     .soft(await button.evaluate((node) => node === document.activeElement))
                     .toBe(true);
@@ -402,8 +418,15 @@ suite.define(() => {
                     await menu.getByRole("menuitem", { name: "Your devices", exact: true }).count(),
                   )
                   .toBe(1);
-                // Server publication events change the open menu through its real subscription.
                 await page.setViewportSize({ width, height: 900 });
+                // The 360px viewport placed the menu with a position-try fallback. Chrome keeps
+                // that fallback for layout reads until the next rendering update re-chooses it.
+                await page.evaluate(async () => {
+                  await new Promise<void>((resolve) => {
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                  });
+                });
+                // Server publication events change the open menu through its real subscription.
                 for (const reducedMotion of ["no-preference", "reduce"] as const) {
                   await page.emulateMedia({ reducedMotion });
                   const before = await menu.boundingBox();

@@ -2,13 +2,13 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { stripCompactionReplayCheckpoint } from "@openclaw/ai/transports";
 import { readBackgroundResultPlacement } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
-import { withSessionPendingInputRelocation } from "../../config/sessions/session-accessor.js";
 import type {
   TranscriptRewriteReplacement,
   TranscriptRewriteResult,
 } from "../../context-engine/types.js";
 import type { AgentMessage } from "../runtime/index.js";
 import { getRawSessionAppendMessageAsync } from "../session-raw-append-message.js";
+import { sessionManagerReadTranscriptBranch } from "../sessions/session-manager-view-types.js";
 import type { SessionManager } from "../sessions/session-manager.js";
 
 type SessionBranchEntry = ReturnType<SessionManager["getBranch"]>[number];
@@ -73,7 +73,7 @@ async function appendBranchEntry(params: {
           ? stripStalePrefixReplay(entry.message)
           : params.replacement
       ) as Parameters<typeof sessionManager.appendMessage>[0];
-      return withSessionPendingInputRelocation(entry.id, message, () => appendMessage(message));
+      return appendMessage(message);
     }
     case "compaction": {
       const { __openclaw: identity } = entry;
@@ -159,7 +159,8 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
     return unchangedRewrite("no replacements requested");
   }
 
-  const activeBranch = params.sessionManager.getBranch();
+  // Matching and replay only read entries; keep sealed payloads shared through rewrite snapshots.
+  const activeBranch = params.sessionManager[sessionManagerReadTranscriptBranch]();
   if (activeBranch.length === 0) {
     return unchangedRewrite("empty session");
   }
@@ -175,7 +176,7 @@ export async function rewriteTranscriptEntriesInSessionManager(params: {
 
   const rewrite = await params.sessionManager.prepareTranscriptRewriteAsync();
   const rewriteManager = rewrite.sessionManager;
-  const branch = rewriteManager.getBranch();
+  const branch = rewriteManager[sessionManagerReadTranscriptBranch]();
   if (
     branch.length !== activeBranch.length ||
     branch.some((entry, index) => entry.id !== activeBranch[index]?.id)

@@ -14,6 +14,7 @@ import {
 } from "./chat-composer.test-support.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import type { ChatComposerProps } from "./components/chat-composer-types.ts";
+import { placeComposerDictation } from "./composer-dictation-session.ts";
 
 afterEach(() => resetComposerFixture());
 
@@ -205,6 +206,8 @@ describe("renderChatComposer controls", () => {
     const locked = vi.spyOn(dictation, "locksComposer", "get").mockReturnValue(true);
     vi.spyOn(dictation, "finalizing", "get").mockReturnValue(finalizing);
     const finishActive = vi.spyOn(dictation, "finishActive").mockResolvedValue(true);
+    // Commits arrive only after the capture module, which places transcripts, has loaded.
+    vi.spyOn(dictation, "placeTranscript").mockImplementation(placeComposerDictation);
     const update = vi.spyOn(dictation, "update");
     renderComposerInto(container, props);
     const commit = update.mock.lastCall?.[0].onCommit;
@@ -265,6 +268,28 @@ describe("renderChatComposer controls", () => {
     expect(mobileDictation?.disabled).toBe(false);
     expect(button(container, t("chat.composer.startVoiceInput")).disabled).toBe(false);
     expect(query(container, ".chat-mobile-talk-action .chat-send-btn")?.disabled).toBe(true);
+  });
+
+  it("keeps Talk available beside Stop so a detached run can be rejoined", async () => {
+    const request = vi.fn().mockResolvedValue({
+      realtime: { ready: true },
+      transcription: { ready: true },
+    });
+    const onToggleRealtimeTalk = vi.fn();
+    const { container } = renderComposer(
+      activeRun({ gatewayClient: createTestGatewayClient(request), onToggleRealtimeTalk }),
+    );
+    await vi.waitFor(() =>
+      expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "main" }),
+    );
+
+    expect(query(container, ".chat-send-btn--stop")).not.toBeNull();
+    const talk = query(container, ".chat-mobile-talk-action .chat-send-btn");
+    expect(talk?.disabled).toBe(false);
+    await vi.waitFor(() => {
+      talk?.click();
+      expect(onToggleRealtimeTalk).toHaveBeenCalledOnce();
+    });
   });
 
   it.each([true, false])(
@@ -457,7 +482,9 @@ describe("renderChatComposer controls", () => {
       const tooltip = primaryButton(view.container).closest<HTMLElement & { content?: string }>(
         "openclaw-tooltip",
       );
-      expect(tooltip?.content).toBe(expected);
+      const text = tooltip?.querySelector('[slot="content"]')?.textContent ?? tooltip?.content;
+      expect(text).toContain(expected);
+      expect(text).not.toContain(" · ");
     }
   });
 

@@ -441,7 +441,8 @@ describe("GitHub publication index update", () => {
     await expect(fs.access(marker)).rejects.toThrow();
   });
 
-  it("rejects a filter from Git's default global attributes file", async () => {
+  it("rejects global attribute filters when system attributes are disabled", async () => {
+    vi.stubEnv("GIT_ATTR_NOSYSTEM", "1");
     const globalAttributes = path.join(testState.home, ".config", "git", "attributes");
     await fs.mkdir(path.dirname(globalAttributes), { recursive: true });
     await f.snapshot();
@@ -701,6 +702,7 @@ it.each(["replace refs", "grafts"])("rejects Git replacement metadata from %s", 
   if (kind === "replace refs") {
     await f.git("update-ref", `refs/replace/${head}`, head);
   } else {
+    await fs.mkdir(f.file(".git/info"), { recursive: true });
     await f.write(".git/info/grafts", `${head}\n`);
   }
 

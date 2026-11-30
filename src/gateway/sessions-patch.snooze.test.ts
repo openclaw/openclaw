@@ -13,7 +13,6 @@ const now = 1_800_000_000_000;
 const wakeAt = now + 3_600_000;
 const snoozed = { pinnedAt: 10, snoozedUntil: wakeAt, snoozedAt: now - 1 };
 const archivedError = "cannot snooze an archived session; restore it first";
-const childError = "cannot snooze a child session; snooze its parent session instead";
 const requiredId = "expectedSessionId required for session lifecycle patch";
 type Patch = Partial<SessionsPatchParams>;
 type Entry = Partial<SessionEntry>;
@@ -22,6 +21,7 @@ const visibility = (entry: Entry) => [
   entry.snoozedAt,
   entry.pinnedAt,
   entry.archivedAt,
+  entry.updatedAt,
 ];
 
 function fixture(entry: Entry = {}, storeKey = key) {
@@ -59,11 +59,34 @@ describe("snooze", () => {
     }
   });
 
+  test.each([key, "agent:main:subagent:work"])(
+    "snoozes and wakes %s without changing its lineage",
+    async (storeKey) => {
+      const lineage = {
+        spawnedBy: "agent:main:dashboard:parent",
+        parentSessionKey: "agent:main:dashboard:parent",
+      };
+      const value = fixture(lineage, storeKey);
+      expect(expectPatchOk(await value.patch({ snoozedUntil: wakeAt }))).toMatchObject({
+        ...lineage,
+        snoozedUntil: wakeAt,
+        snoozedAt: now,
+      });
+      expect(expectPatchOk(await value.patch({ unread: true }))).toMatchObject({
+        ...lineage,
+        snoozedUntil: wakeAt,
+        snoozedAt: now,
+      });
+      expect(expectPatchOk(await value.patch({ snoozedUntil: null }))).not.toHaveProperty(
+        "snoozedUntil",
+      );
+    },
+  );
+
   test.each<[string, Entry, Patch, string]>([
     [key, {}, { snoozedUntil: now }, "snooze wake time must be in the future"],
     [key, { archivedAt: 10 }, {}, archivedError],
     [key, {}, { archived: true }, archivedError],
-    [key, { spawnedBy: MAIN_SESSION_KEY }, {}, childError],
     ["unknown", {}, {}, "Cannot snooze the unknown session sentinel."],
     ["global", {}, {}, "Cannot snooze an agent's main session."],
     [MAIN_SESSION_KEY, {}, {}, "Cannot snooze an agent's main session."],
@@ -78,15 +101,18 @@ describe("snooze", () => {
   });
 
   test.each<[Patch, Entry, Entry, number?]>([
-    [{ snoozedUntil: null }, snoozed, { pinnedAt: 10 }, 2],
-    [{ archived: true }, snoozed, { archivedAt: now }],
-    [{ pinned: true }, snoozed, { pinnedAt: 10 }],
+    [{ snoozedUntil: null }, snoozed, { pinnedAt: 10, updatedAt: now }, 2],
+    [{ archived: true }, snoozed, { archivedAt: now, updatedAt: 1 }, 2],
+    [{ archived: false }, { archivedAt: 10 }, { updatedAt: now }],
+    [{ pinned: true }, snoozed, { pinnedAt: 10, updatedAt: 1 }],
+    [{ pinned: true }, {}, { pinnedAt: now, updatedAt: 1 }],
+    [{ pinned: false }, { pinnedAt: 10 }, { updatedAt: 1 }],
     [
       { archived: false, snoozedUntil: wakeAt },
       { archivedAt: 10 },
-      { snoozedUntil: wakeAt, snoozedAt: now },
+      { snoozedUntil: wakeAt, snoozedAt: now, updatedAt: now },
     ],
-    [{ pinned: true, snoozedUntil: wakeAt }, {}, { pinnedAt: now }],
+    [{ pinned: true, snoozedUntil: wakeAt }, {}, { pinnedAt: now, updatedAt: now }],
   ])("applies visibility patch %j consistently", async (patch, entry, expected, repeats = 1) => {
     const value = fixture(entry);
     for (let attempt = 0; attempt < repeats; attempt++) {
