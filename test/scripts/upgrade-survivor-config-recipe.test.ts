@@ -125,6 +125,7 @@ describe("upgrade survivor config recipe command resolution", () => {
 set -euo pipefail
 case "$1" in
   image) test "$2" = inspect ;;
+  info) test "$*" = 'info --format {{.NCPU}}' && echo 16 ;;
   run) printf '%s\\0' "$@" >"$TMPDIR/docker-args" ;;
   *) echo "Unexpected Docker command: $1" >&2; exit 1 ;;
 esac

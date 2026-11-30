@@ -124,7 +124,14 @@ function runConsumer(
   writeFileSync(packagePath, "package bytes are not consumed before the Docker boundary\n");
   writeFileSync(
     path.join(bin, "docker"),
-    `#!/bin/sh\nprintf '%s\\0' "$@" >> "$FIXTURE_DOCKER_LOG"\nexit ${dockerStatus}\n`,
+    `#!/bin/sh
+printf '%s\\0' "$@" >> "$FIXTURE_DOCKER_LOG"
+if [ "$*" = 'info --format {{.NCPU}}' ]; then
+  echo 16
+  exit 0
+fi
+exit ${dockerStatus}
+`,
     { mode: 0o755 },
   );
   const result = spawnSync("bash", [`scripts/e2e/${consumer}-docker.sh`], {
