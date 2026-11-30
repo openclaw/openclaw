@@ -3,7 +3,7 @@ import path from "node:path";
 import type { OpenAIResponsesOptions } from "@openclaw/ai/internal/openai";
 import MarkdownIt from "markdown-it";
 import { Type } from "typebox";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
@@ -617,8 +617,14 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
       expect(resolveNativeWebSearchRoute(prepared.policy).kind).toBe("native");
       expect(prepared.assembled.map((tool) => tool.name)).toEqual(["read"]);
       const allowed = new Set<string>();
+      const onProviderToolResult = vi.fn();
       const { result, events } = await call(prepared, {
         openclawCodeModeAllowedHostedToolTypes: allowed,
+        onProviderToolResult,
+      });
+      expect(onProviderToolResult).toHaveBeenCalledExactlyOnceWith({
+        toolName: "web_search",
+        resultContentSource: "network",
       });
       expect(result.stopReason).toBe("stop");
       expect(result.content).toMatchObject([

@@ -419,6 +419,8 @@ export function installEmbeddedAttemptContextGuards(input: {
     input.sandbox?.enabled && input.sandbox.fsBridge
       ? { sandbox: { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge } }
       : { owner: input.spillOwner };
+  const previousProviderToolResult = activeSession.agent.onProviderToolResult;
+  activeSession.agent.onProviderToolResult = attempt.onToolOutcome;
   const previousAfterToolCall = activeSession.agent.afterToolCall;
   activeSession.agent.afterToolCall = async (context, signal) => {
     const update = await previousAfterToolCall?.call(activeSession.agent, context, signal);
@@ -548,6 +550,7 @@ export function installEmbeddedAttemptContextGuards(input: {
     remove: () => {
       activeSession.agent.transformContext = previousContextTransform;
       activeSession.agent.afterToolCall = previousAfterToolCall;
+      activeSession.agent.onProviderToolResult = previousProviderToolResult;
       removeToolResultGuard();
       removeContextEngineLoopHook?.();
       activeSession.agent.transformContext = previousCacheTtlTransform;

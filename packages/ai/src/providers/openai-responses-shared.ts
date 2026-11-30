@@ -178,7 +178,10 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
   model: Model<TApi>;
   output: AssistantMessage;
   context?: Pick<Context, "tools">;
-  options?: Pick<StreamOptions, "signal" | "timeoutMs" | "onPayload" | "onResponse" | "sessionId"> &
+  options?: Pick<
+    StreamOptions,
+    "signal" | "timeoutMs" | "onPayload" | "onResponse" | "onProviderToolResult" | "sessionId"
+  > &
     Pick<
       BaseOpenAIStreamOptions,
       | "authProfileId"
@@ -285,6 +288,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
         : undefined;
     await processResponsesStream(hookedOpenAIStream, output, stream, model, {
       ...processStreamOptions,
+      onProviderToolResult: options?.onProviderToolResult,
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,
       resolveServiceTier: (responseTier, originalTier) =>
         responseTier ??

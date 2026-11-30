@@ -548,6 +548,7 @@ function createResponsesTransportExecutor(config: {
                 sessionId: options?.sessionId,
               }),
               asyncToolExecution: asyncTools,
+              onProviderToolResult: options?.onProviderToolResult,
               ...responseModelTracker.terminalOptions,
             },
           );

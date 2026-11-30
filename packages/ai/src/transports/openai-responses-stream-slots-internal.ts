@@ -1,4 +1,7 @@
-import type { ResponseReasoningItem } from "openai/resources/responses/responses.js";
+import type {
+  ResponseOutputItem,
+  ResponseReasoningItem,
+} from "openai/resources/responses/responses.js";
 import type { AssistantMessage, TextContent } from "../types.js";
 import { isResponsesTerminalEventType } from "./openai-responses-contracts.js";
 import {
@@ -10,7 +13,11 @@ import type {
   ResponsesThinkingBlock,
   TextBlockReference,
 } from "./openai-responses-stream-terminal-internal.js";
-import type { OpenAIResponsesStreamEvent } from "./openai-responses-stream-types-internal.js";
+import type {
+  OpenAIResponsesStreamEvent,
+  ResponsesStreamOptions,
+  ResponsesStreamOutputMessage,
+} from "./openai-responses-stream-types-internal.js";
 import { detachPartialSnapshot } from "./openai-transport-shared.js";
 
 export type ResponsesStreamOutputSlot<TMessage, TToolCall> =
@@ -52,10 +59,24 @@ export type ResponsesOutputTracker = ReturnType<typeof createResponsesOutputTrac
 // Long hidden reasoning may emit only bookkeeping; Codex treats every SSE event as liveness.
 export const RESPONSES_BOOKKEEPING_TIMEOUT_MS = 15 * 60_000;
 
-export function createResponsesOutputTracker(params: {
-  output: Pick<AssistantMessage, "content">;
-  canRetryIdentityConflict?: () => boolean;
-}) {
+export function createResponsesOutputTracker(
+  message: Pick<AssistantMessage, "content">,
+  options?: Pick<ResponsesStreamOptions, "canRetryIdentityConflict" | "onProviderToolResult">,
+) {
+  let observedSearches: Set<string> | undefined;
+  const observeHostedSearch = (item: ResponseOutputItem | ResponsesStreamOutputMessage): void => {
+    if (
+      !options?.onProviderToolResult ||
+      item.type !== "web_search_call" ||
+      item.status !== "completed" ||
+      !item.id ||
+      observedSearches?.has(item.id)
+    ) {
+      return;
+    }
+    (observedSearches ??= new Set()).add(item.id);
+    options.onProviderToolResult({ toolName: "web_search", resultContentSource: "network" });
+  };
   const outputs = new Map<string | number, ResponsesOutputState>();
   let currentEventType = "unknown";
   let providerToolObserved = false;
@@ -102,11 +123,11 @@ export function createResponsesOutputTracker(params: {
         ),
         eventType: currentEventType,
         retrySafe:
-          params.canRetryIdentityConflict?.() === true &&
+          options?.canRetryIdentityConflict?.() === true &&
           !providerToolObserved &&
           !visibleTextEmitted &&
           terminalAllowsRetry &&
-          !params.output.content.some((block) => block.type === "text" && block.text.length > 0),
+          !message.content.some((block) => block.type === "text" && block.text.length > 0),
       });
     }
     return output;
@@ -135,10 +156,14 @@ export function createResponsesOutputTracker(params: {
         event.type === "response.output_item.done"
       ) {
         providerToolObserved ||= isResponsesProviderTool(event.item);
+        if (event.type === "response.output_item.done") {
+          observeHostedSearch(event.item);
+        }
       } else if (event.type === "response.completed" || event.type === "response.incomplete") {
         let terminalHasRefusal = false;
         for (const item of event.response.output ?? []) {
           providerToolObserved ||= isResponsesProviderTool(item);
+          observeHostedSearch(item);
           terminalHasRefusal ||=
             item.type === "message" && (item.content ?? []).some((part) => part.type === "refusal");
         }

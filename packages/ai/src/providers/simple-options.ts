@@ -46,6 +46,7 @@ export function buildBaseOptions(
     onPayload: options?.onPayload,
     onResponse: options?.onResponse,
     onProviderWait: options?.onProviderWait,
+    onProviderToolResult: options?.onProviderToolResult,
     timeoutMs: options?.timeoutMs,
     firstEventTimeoutMs: firstEventOptions?.firstEventTimeoutMs,
     onFirstEventTimeout: firstEventOptions?.onFirstEventTimeout,

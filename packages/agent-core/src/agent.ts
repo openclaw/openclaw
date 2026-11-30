@@ -93,6 +93,8 @@ export interface AgentOptions {
   onPayload?: SimpleStreamOptions["onPayload"];
   /** Inspect the provider response after it returns. */
   onResponse?: SimpleStreamOptions["onResponse"];
+  /** Observe a hosted tool result before subsequent agent tools execute. */
+  onProviderToolResult?: SimpleStreamOptions["onProviderToolResult"];
   /** Hook that may short-circuit or alter a tool call before execution. */
   beforeToolCall?: NonNullable<AgentLoopConfig["beforeToolCall"]>;
   /** Hook that may hydrate a deferred authorized tool call into an executable tool. */
@@ -150,6 +152,7 @@ export class Agent {
   public getApiKey?: NonNullable<AgentOptions["getApiKey"]>;
   public onPayload?: AgentOptions["onPayload"];
   public onResponse?: AgentOptions["onResponse"];
+  public onProviderToolResult?: AgentOptions["onProviderToolResult"];
   public beforeToolCall?: NonNullable<AgentOptions["beforeToolCall"]>;
   public resolveDeferredTool?: AgentOptions["resolveDeferredTool"];
   public afterToolCall?: NonNullable<AgentOptions["afterToolCall"]>;
@@ -205,6 +208,7 @@ export class Agent {
     this.getApiKey = options.getApiKey;
     this.onPayload = options.onPayload;
     this.onResponse = options.onResponse;
+    this.onProviderToolResult = options.onProviderToolResult;
     this.beforeToolCall = options.beforeToolCall;
     this.resolveDeferredTool = options.resolveDeferredTool;
     this.afterToolCall = options.afterToolCall;
@@ -520,6 +524,7 @@ export class Agent {
       sessionId: this.sessionId,
       onPayload: this.onPayload,
       onResponse: this.onResponse,
+      onProviderToolResult: this.onProviderToolResult,
       transport: this.transport,
       thinkingBudgets: this.thinkingBudgets,
       maxRetryDelayMs: this.maxRetryDelayMs,
