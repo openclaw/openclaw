@@ -209,6 +209,7 @@ Replace the package manually:
    ```bash
    sudo systemctl stop openclaw-gateway.service &&
      sudo npm install -g --prefix /usr/local openclaw@latest --allow-scripts=openclaw &&
+     (sudo systemctl reset-failed openclaw-gateway.service || true) &&
      sudo systemctl start openclaw-gateway.service
    sudo systemctl status openclaw-gateway.service
    sudo journalctl -u openclaw-gateway.service
@@ -217,8 +218,11 @@ Replace the package manually:
    Under npm 12's default script policy, `--allow-scripts=openclaw` is required:
    without it, npm exits 0 but leaves the install incomplete. Stop the service
    before replacing its package so the running Gateway cannot lose its shutdown
-   code or restart into a partly written package. The service starts only after
-   the install succeeds. Expect downtime for the install and startup migration;
+   code or restart into a partly written package. An earlier failed update can
+   leave the unit in systemd's `start-limit-hit` state, which refuses `start`;
+   `reset-failed` clears that state before starting the service. The service
+   starts only after the install succeeds, and start runs even if `reset-failed`
+   reports an error. Expect downtime for the install and startup migration;
    the duration depends on the package installation and the service's state.
    If the install is interrupted, run the same commands again.
 

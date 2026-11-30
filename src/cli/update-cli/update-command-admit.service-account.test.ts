@@ -160,7 +160,7 @@ describe("candidate admission for a system unit run by another account", () => {
     expect(verdict.reasons[0]?.code).toBe("service-account-mismatch");
     expect(verdict.reasons[0]?.message).toContain(`this update runs as ${username}`);
     expect(verdict.reasons[0]?.message).toContain(
-      `sudo systemctl stop openclaw-gateway.service && sudo npm i -g --allow-scripts=openclaw --prefix ${path.join(home, "prefix")} openclaw@latest --no-fund --no-audit --loglevel=error --min-release-age=0 && sudo systemctl start openclaw-gateway.service`,
+      `sudo systemctl stop openclaw-gateway.service && sudo npm i -g --allow-scripts=openclaw --prefix ${path.join(home, "prefix")} openclaw@latest --no-fund --no-audit --loglevel=error --min-release-age=0 && (sudo systemctl reset-failed openclaw-gateway.service || true) && sudo systemctl start openclaw-gateway.service`,
     );
     expect(verdict.reasons[0]?.message).toContain(
       "https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account",
@@ -177,7 +177,7 @@ describe("candidate admission for a system unit run by another account", () => {
     });
     const verdict = await admit();
     expect(verdict.reasons[0]?.message).toContain(
-      `sudo systemctl stop company-gateway.service && sudo npm i -g --allow-scripts=openclaw --prefix ${path.join(home, "prefix")} openclaw@latest --no-fund --no-audit --loglevel=error --min-release-age=0 && sudo systemctl start company-gateway.service`,
+      `sudo systemctl stop company-gateway.service && sudo npm i -g --allow-scripts=openclaw --prefix ${path.join(home, "prefix")} openclaw@latest --no-fund --no-audit --loglevel=error --min-release-age=0 && (sudo systemctl reset-failed company-gateway.service || true) && sudo systemctl start company-gateway.service`,
     );
     expect(verdict.verdict).toBe("refuse");
   });
@@ -233,7 +233,7 @@ describe("candidate admission for a system unit run by another account", () => {
     const message = verdict.reasons[0]?.message;
     if (row.install) {
       expect(message).toContain(
-        `sudo systemctl stop openclaw-gateway.service && ${row.install(home)} && sudo systemctl start openclaw-gateway.service`,
+        `sudo systemctl stop openclaw-gateway.service && ${row.install(home)} && (sudo systemctl reset-failed openclaw-gateway.service || true) && sudo systemctl start openclaw-gateway.service`,
       );
     } else {
       expect(message).toContain("sudo systemctl stop openclaw-gateway.service");
@@ -255,7 +255,7 @@ describe("candidate admission for a system unit run by another account", () => {
     const verdict = await admit();
 
     expect(verdict.reasons[0]?.message).toContain(
-      `sudo systemctl stop openclaw-gateway.service && sudo npm i -g '--allow-scripts=${requestedArchive}' --prefix ${path.join(home, "prefix")} '${requestedArchive}' --no-fund --no-audit --loglevel=error --min-release-age=0 && sudo systemctl start openclaw-gateway.service`,
+      `sudo systemctl stop openclaw-gateway.service && sudo npm i -g '--allow-scripts=${requestedArchive}' --prefix ${path.join(home, "prefix")} '${requestedArchive}' --no-fund --no-audit --loglevel=error --min-release-age=0 && (sudo systemctl reset-failed openclaw-gateway.service || true) && sudo systemctl start openclaw-gateway.service`,
     );
   });
 
