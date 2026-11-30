@@ -147,8 +147,7 @@ describe("selected route thinking metadata at runtime preparation", () => {
           "openai:subscription": {
             cooldownUntil: Date.now() + 60 * 60_000,
             cooldownReason: "rate_limit",
-            errorCount: 1,
-            failureCounts: { rate_limit: 1 },
+            lastRateLimitAt: Date.now(),
           },
         },
       } satisfies AuthProfileStore,
