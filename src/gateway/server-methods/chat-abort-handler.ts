@@ -20,15 +20,10 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import {
-  findSessionControllerEntries,
-  getAttachedBackend,
-} from "../../sessions/session-controller.state.js";
-import {
   cancelCapturedSessionControllerSource,
   captureSessionControllerStop,
   stopSession,
 } from "../../sessions/session-controller.stop.js";
-import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { resolveStateContentionPresentation } from "../../sessions/session-run-error-presentation.js";
 import {
@@ -282,40 +277,16 @@ export async function handleChatAbortRequestWithLifecycle(
         resolveGatewayContext,
       })
     : () => false;
-  // A turn without an RPC source (an automation turn, a native attempt) is its chat's active operation.
-  const chatOperation =
-    storePath && !requester.participationOnly
-      ? findSessionControllerEntries(
-          canonicalAbortSessionKey,
-          captureSessionTarget({
-            storeScope: storePath,
-            sessionKey: canonicalAbortSessionKey,
-            aliases: [rawSessionKey],
-            agentId: abortAgentId,
-          }),
-        )
-          .map((entry) => entry.active)
-          .find(
-            (operation) =>
-              operation !== undefined &&
-              matchesGateway(operation) &&
-              getAttachedBackend(operation)?.runId === runId &&
-              (requiredSessionId === undefined || operation.hasOwnedSessionId(requiredSessionId)),
-          )
-      : undefined;
   // Runs the command Stop sequence when no exact run source was captured.
-  const stopWithoutCapturedRun = async (reason?: string, afterParent?: () => void) =>
-    (
-      await stopSession({
-        source: "client-run",
-        capture: captureSessionControllerStop({ operations: [chatOperation] }),
-        assertCurrent,
-        reason: chatOperation ? createChatAbortSignalReason("rpc", params.userInitiated) : reason,
-        hookContext: stopHookContext,
-        afterParent,
-      }).completed
-    ).aborted && chatOperation !== undefined;
-  let operationAborted = false;
+  const stopWithoutCapturedRun = (reason?: string, afterParent?: () => void) =>
+    stopSession({
+      source: "client-run",
+      capture: captureSessionControllerStop({}),
+      assertCurrent,
+      reason,
+      hookContext: stopHookContext,
+      afterParent,
+    }).completed;
   const authorizeRunTarget = (
     target: Parameters<typeof resolveChatAbortTargetRejection>[0]["target"],
   ): boolean => {
@@ -564,7 +535,7 @@ export async function handleChatAbortRequestWithLifecycle(
           if (getRpcSourceForGateway(runId, resolveGatewayContext)) {
             throw new Error("Run changed before cancellation; retry Stop.");
           }
-          operationAborted = await stopWithoutCapturedRun("rpc", cancelWorker);
+          await stopWithoutCapturedRun("rpc", cancelWorker);
           return true;
         },
         stopSource: "client-run",
@@ -574,15 +545,15 @@ export async function handleChatAbortRequestWithLifecycle(
         respond(false, undefined, error);
         return;
       }
-      await respondWithWorkerRuns(operationAborted ? [runId] : [], descendants?.execAborted);
+      await respondWithWorkerRuns([], descendants?.execAborted);
       return;
     }
     if (!workerCancellation?.runIds.length) {
       if (!abortSession.ok) {
         throw abortSession.error;
       }
-      const aborted = await stopWithoutCapturedRun();
-      respond(true, { ok: true, aborted, runIds: aborted ? [runId] : [] });
+      await stopWithoutCapturedRun();
+      respond(true, { ok: true, aborted: false, runIds: [] });
       return;
     }
     if (!requester.isAdmin) {
@@ -590,8 +561,8 @@ export async function handleChatAbortRequestWithLifecycle(
       return;
     }
     cancelWorker();
-    const aborted = await stopWithoutCapturedRun("rpc");
-    await respondWithWorkerRuns(aborted ? [runId] : []);
+    await stopWithoutCapturedRun("rpc");
+    await respondWithWorkerRuns([]);
     return;
   }
   if (!authorizeRunTarget(getChatRunAbortAuthority(active))) {

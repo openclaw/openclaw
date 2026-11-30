@@ -97,29 +97,27 @@ it(
 
           await fixture.client.request("sessions.messages.subscribe", { key: chat });
 
-          for (const stop of ["chat.abort", "chat.abort runId", "sessions.abort"] as const) {
+          // Stop routes: the session Stop, and the Control UI's exact Stop for this turn.
+          for (const stop of ["chat.abort", "sessions.abort", "sessions.abort runId"] as const) {
             await startHeldCronTurn(chat);
             expect((await activeRun(chat))?.hasActiveRun).toBe(true);
             expect((await activeRun(otherChat))?.hasActiveRun).not.toBe(true);
 
             // Stop in another chat of the same agent leaves the cron turn running.
             await fixture.client.request(
-              stop === "sessions.abort" ? "sessions.abort" : "chat.abort",
-              stop === "sessions.abort" ? { key: otherChat } : { sessionKey: otherChat },
+              stop === "chat.abort" ? "chat.abort" : "sessions.abort",
+              stop === "chat.abort" ? { sessionKey: otherChat } : { key: otherChat },
             );
             expect((await activeRun(chat))?.hasActiveRun).toBe(true);
 
-            if (stop === "chat.abort runId") {
+            if (stop === "sessions.abort runId") {
               await expect.poll(() => cronRunId, { timeout: 10_000 }).toBeDefined();
             }
             const stopped = await fixture.client.request<{ aborted?: boolean; status?: string }>(
-              stop === "sessions.abort" ? "sessions.abort" : "chat.abort",
-              stop === "sessions.abort"
-                ? { key: chat }
-                : {
-                    sessionKey: chat,
-                    ...(stop === "chat.abort runId" ? { runId: cronRunId } : {}),
-                  },
+              stop === "chat.abort" ? "chat.abort" : "sessions.abort",
+              stop === "chat.abort"
+                ? { sessionKey: chat }
+                : { key: chat, ...(stop === "sessions.abort runId" ? { runId: cronRunId } : {}) },
             );
             expect(
               stopped.aborted === true || stopped.status === "aborted",
