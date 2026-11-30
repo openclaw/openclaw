@@ -595,17 +595,14 @@ it.for(["allowed", "revoked"] as const)(
       ).toEqual([result.runId, result.runId]);
       expect(gatewayCalls).toHaveBeenCalled();
       if (targetEntry?.sessionId) {
+        // Admission refuses revoked replays before staging input; successful replays drain it.
         expect(
           await listSessionPendingInputs({
             agentId: "main",
             sessionKey: targetKey,
             sessionId: targetEntry.sessionId,
           }),
-        ).toMatchObject(
-          revoked
-            ? { items: [{ runId: result.runId, state: "cancelled" }], total: 1 }
-            : { items: [], total: 0 },
-        );
+        ).toMatchObject({ items: [], total: 0 });
       }
       if (revoked) {
         expect(revocation).toEqual({ method: revokeMethod, bobRefused: true });
