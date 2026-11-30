@@ -12,10 +12,7 @@ vi.mock("../commands/config-validation.js", async (importOriginal) => ({
   requireValidConfigForWrite,
 }));
 
-async function runChannelMutation(
-  verb: string,
-  options: { channel?: string; account?: string },
-) {
+async function runChannelMutation(verb: string, options: { channel?: string; account?: string }) {
   const args = ["channels", verb];
   if (options.channel !== undefined) {
     args.push("--channel", options.channel);
