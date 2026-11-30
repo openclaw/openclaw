@@ -174,7 +174,13 @@ it.each<{
   }) => {
     const root = tempDirs.make("survivor-restart-result-");
     const state = join(root, "state");
-    const receipt = { runId: "prepared-run", phase: "activating", status: "running", steps: [] };
+    const receipt = {
+      runId: "prepared-run",
+      phase: "activating",
+      status: "running",
+      steps: [],
+      after: { version: candidate, buildId: "candidate-build" },
+    };
     const clock = join(root, "expired-clock.mjs");
     if (pendingActivation) {
       mkdirSync(join(state, "git-install", "releases"), { recursive: true });
@@ -227,6 +233,7 @@ UPDATE_RESTART_MODE=auto-auth
 OPENCLAW_STATE_DIR="$ARTIFACT_ROOT/state"
 COMMAND_TIMEOUT=1
 ROOT_MANAGED_VPS=0
+GATEWAY_AUTH_TOKEN_REF=fixture-token
 baseline_spec="$9"
 baseline_version="$9"
 candidate_version="\${10}"
@@ -247,9 +254,14 @@ openclaw_e2e_print_log() { :; }
 start_gateway() { printf 'gateway-ready\n' >>"$ARTIFACT_ROOT/events"; }
 stop_gateway() { printf 'gateway-stop\n' >>"$ARTIFACT_ROOT/events"; }
 openclaw_e2e_maybe_timeout() {
-  if [ "$2" = openclaw ] && [ "$3" = update ] && [ "$4" = status ]; then
+  if [ "$2" = node ] && [ "$4" = update ] && [ "$5" = status ]; then
     printf 'update-status\n' >>"$ARTIFACT_ROOT/events"
     cat "$ARTIFACT_ROOT/status-receipt.json"
+    return
+  fi
+  if [ "$2" = node ] && [ "$4" = gateway ] && [ "$5" = probe ]; then
+    printf 'gateway-probe\n' >>"$ARTIFACT_ROOT/events"
+    printf '{"targets":[{"url":"ws://127.0.0.1:18789","connect":{"ok":true},"server":{"version":"%s","buildId":"candidate-build"}}]}' "$EXPECTED_VERSION"
     return
   fi
   printf '%s\n' "$@" >"$ARTIFACT_ROOT/argv"
@@ -262,7 +274,7 @@ openclaw_e2e_maybe_timeout() {
   [ "$OUTCOME" = success ]
 }
 node() {
-  if [ "$1" = --input-type=module ]; then "$FIXTURE_NODE" "$@"; return; fi
+  if [ "$1" = --input-type=module ] || [ "$1" = scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs ]; then "$FIXTURE_NODE" "$@"; return; fi
   if [ "$1" = -e ]; then printf 1000; return; fi
   [ "$1" = scripts/e2e/lib/upgrade-survivor/assertions.mjs ] || return 90
   printf '%s|%s\n' "$2" "$4" >>"$ARTIFACT_ROOT/events"
@@ -340,7 +352,9 @@ exit "$result_status"
     const events = readFileSync(join(root, "events"), "utf8").trim().split("\n");
     expect(events).toEqual([
       "update",
-      ...(pendingActivation ? ["gateway-ready", "update-status", "gateway-stop"] : []),
+      ...(pendingActivation
+        ? ["gateway-ready", "update-status", "gateway-probe", "gateway-stop"]
+        : []),
       ...(!future ? [`assert-recoverable-update-json|${expectedVersion}`] : []),
       ...(outcome === "success" ? [`assert-successful-update-json|${expectedVersion}`] : []),
       ...(!pendingActivation ? ["replacement|1234|2"] : []),
