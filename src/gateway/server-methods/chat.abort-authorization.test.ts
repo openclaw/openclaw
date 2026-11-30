@@ -264,11 +264,11 @@ describe("chat.abort queued-turn contract", () => {
     expect(rpcSourceTesting.has("queued-1")).toBe(true);
   });
 
-  it("does not stop a run named from another chat", async () => {
+  it("does not let another client stop a run named from another chat", async () => {
     const queued = queuedTurn("none");
     const context = createChatAbortContext({ sources: [["queued-1", queued]] });
     const call = requireLastRespondCall(
-      await abortAsAdmin({ context, runId: "queued-1", sessionKey: "other" }),
+      await abortAsOther({ context, runId: "queued-1", sessionKey: "other" }),
     );
     expect(call[0]).toBe(true);
     expectAbortPayload(call[1], { aborted: false, runIds: [] });

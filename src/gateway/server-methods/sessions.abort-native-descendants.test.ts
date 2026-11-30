@@ -21,10 +21,7 @@ import {
   releaseSessionControllerClaim,
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
-import {
-  rpcSourceTesting,
-  setRpcSourceIdentityForTest,
-} from "../../sessions/session-lifecycle-admission.test-support.js";
+import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import { createActiveRun, invokeChatAbortHandler } from "./chat.abort.test-helpers.js";
@@ -100,29 +97,45 @@ function chatAbort(
   });
 }
 
-it.each(["reserved chat", "indexed chat", "indexed sessions"] as const)(
-  "exact %s Stop retains the native requester's physical lifecycle",
-  async (route) => {
-    await seedYieldedParent();
-    const context = abortContext();
-    const parent = parentRun(route);
-    const cancel = vi.fn(async () => ({ killed: 1, cancelledRequesters: [requester] }));
-    installHarness(async (params, run) => {
-      expect(params).toMatchObject(requester);
-      return run(cancel);
+it.each([
+  "reserved chat",
+  "indexed chat",
+  "indexed sessions",
+  "reserved cross-session chat",
+  "hidden cross-session chat",
+] as const)("exact %s Stop retains the native requester's physical lifecycle", async (route) => {
+  await seedYieldedParent();
+  const crossSession = route.includes("cross-session");
+  const requestedKey = crossSession ? "agent:main:other-conversation" : sessionKey;
+  if (crossSession) {
+    await writeSubagentSessionEntry({
+      stateDir: fixture.stateDir,
+      agentId: "main",
+      sessionKey: requestedKey,
+      defaultSessionId: "other-physical-session",
+      lifecycleRevision: "other-lifecycle",
     });
-    const respond = vi.fn<RespondFn>();
-    const client = { connect: { scopes: ["operator.admin"] } };
-    if (route === "indexed sessions") {
-      await stopSession(sessionKey, respond, context, { runId }, client);
-    } else {
-      await chatAbort(context, { request: { sessionKey, runId }, respond, client });
-    }
-    expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0]?.[2])).toBe(true);
-    expect(parent.input.abortSignal.aborted).toBe(true);
-    expect(cancel).toHaveBeenCalledOnce();
-  },
-);
+  }
+  const context = abortContext();
+  const parent = parentRun(route, {
+    controlUiVisible: route.startsWith("hidden") ? false : undefined,
+  });
+  const cancel = vi.fn(async () => ({ killed: 1, cancelledRequesters: [requester] }));
+  installHarness(async (params, run) => {
+    expect(params).toMatchObject(requester);
+    return run(cancel);
+  });
+  const respond = vi.fn<RespondFn>();
+  const client = { connect: { scopes: ["operator.admin"] } };
+  if (route === "indexed sessions") {
+    await stopSession(sessionKey, respond, context, { runId }, client);
+  } else {
+    await chatAbort(context, { request: { sessionKey: requestedKey, runId }, respond, client });
+  }
+  expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0]?.[2])).toBe(true);
+  expect(parent.input.abortSignal.aborted).toBe(true);
+  expect(cancel).toHaveBeenCalledOnce();
+});
 
 it.each(["reserved", "indexed"] as const)(
   "exact %s Stop rejects foreign requesters before native cancellation",

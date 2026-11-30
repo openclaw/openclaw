@@ -48,7 +48,11 @@ function isStandaloneStopEffect(
   );
 }
 
-function inputMatchesStopIncarnation(input: SessionControllerInput, incarnation?: string): boolean {
+/** Whether a captured input belongs to the incarnation a narrow Stop was admitted for. */
+export function inputMatchesStopIncarnation(
+  input: SessionControllerInput,
+  incarnation?: string,
+): boolean {
   if (incarnation === undefined) {
     return true;
   }

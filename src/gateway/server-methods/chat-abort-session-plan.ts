@@ -3,6 +3,7 @@ import type { SubagentRequestSessionOrigin } from "../../agents/subagents/regist
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import { effectMatchesSessionId } from "../../sessions/session-controller.lifecycle-projections.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import {
@@ -13,6 +14,7 @@ import {
   listRpcSourceEntriesForTarget,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { getAttachedBackend } from "../../sessions/session-controller.state.js";
+import { inputMatchesStopIncarnation } from "../../sessions/session-controller.stop-capture.js";
 import {
   captureSessionControllerStop,
   stopSession,
@@ -68,7 +70,10 @@ export function prepareChatSessionAbort(
     (sourceStores.size === 1 ? sourceStores.values().next().value : undefined);
   const acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"] = (identity) =>
     canRequesterAbortChatRun(
-      { requester: { connectionId: identity.ownerConnId, deviceId: identity.ownerDeviceId } },
+      {
+        requester: { connectionId: identity.ownerConnId, deviceId: identity.ownerDeviceId },
+        initiatingPersonalOperator: identity.initiatingPersonalOperator,
+      },
       requester,
     ) &&
     (params.includeProtectedRuns === true ||
@@ -86,6 +91,12 @@ export function prepareChatSessionAbort(
   // A lifecycle disposer must not join the source whose cleanup it is performing.
   const includesSource = (input: SessionControllerInput) =>
     params.stopSource !== "mutation" || !isCurrentSessionControllerTurnInput(input);
+  // Narrow admission limits a full-session Stop to the admitted incarnation. The target carries
+  // no incarnation: as an alias it would also select other chats that share that transcript id.
+  const inIncarnation = (input: SessionControllerInput) =>
+    inputMatchesStopIncarnation(input, params.requiredSessionId);
+  const operationInIncarnation = (operation: ReplyOperation) =>
+    params.requiredSessionId === undefined || operation.hasOwnedSessionId(params.requiredSessionId);
   const targets =
     params.controllerTargets ??
     (storePath
@@ -103,7 +114,12 @@ export function prepareChatSessionAbort(
     ...new Map(
       targets
         .flatMap((target) => listRpcSourceEntriesForTarget(target))
-        .filter(([, entry]) => matchesGateway(entry.input) && includesSource(entry.input))
+        .filter(
+          ([, entry]) =>
+            matchesGateway(entry.input) &&
+            includesSource(entry.input) &&
+            inIncarnation(entry.input),
+        )
         .map(([runId, entry]) => [entry, { runId, entry }]),
     ).values(),
   ];
@@ -140,8 +156,12 @@ export function prepareChatSessionAbort(
   const capturedTargets = [...queuedPlan.authorizedRuns, ...authorizedRuns];
   const targetByInput = new Map(capturedTargets.map((target) => [target.entry.input, target]));
   const candidates = captureSessionControllerStop({ targets, resolveGatewayContext });
-  const candidateInputs = candidates.inputs.filter(includesSource);
-  const candidateOperations = params.requester.participationOnly ? [] : candidates.operations;
+  const candidateInputs = candidates.inputs.filter(
+    (input) => includesSource(input) && inIncarnation(input),
+  );
+  const candidateOperations = params.requester.participationOnly
+    ? []
+    : candidates.operations.filter(operationInIncarnation);
   // Native inputs and bare operations that record no owner follow the RPC sources' rule: a refused
   // one is reported as unauthorized and never selected, announced or stopped.
   const rpcInputs = new Set(listRpcSourceEntries().map(([, entry]) => entry.input));
@@ -195,7 +215,10 @@ export function prepareChatSessionAbort(
     operations: candidateOperations.filter((operation) => !refusedOperations.has(operation)),
     effects: canRunLifecycleCleanup
       ? candidates.effects.filter(
-          (effect) => effect.run !== undefined && acceptsRequest(effect.run),
+          (effect) =>
+            effect.run !== undefined &&
+            acceptsRequest(effect.run) &&
+            effectMatchesSessionId(effect.effect, params.requiredSessionId),
         )
       : [],
   });
@@ -307,6 +330,9 @@ export function prepareChatSessionAbort(
           return false;
         }
         params.assertCurrent?.();
+        if (!inIncarnation(input)) {
+          return false;
+        }
         const source = rpcSourceByInput.get(input);
         const adapter = source ? source.adapter : input.sourceAdapter;
         if (
@@ -381,7 +407,11 @@ export function prepareChatSessionAbort(
       },
       cancelInput,
       cancelOperation: (operation, cancel) => {
-        if (!canRunLifecycleCleanup || !canStopOperation(operation)) {
+        if (
+          !canRunLifecycleCleanup ||
+          !canStopOperation(operation) ||
+          !operationInIncarnation(operation)
+        ) {
           return false;
         }
         params.assertCurrent?.();

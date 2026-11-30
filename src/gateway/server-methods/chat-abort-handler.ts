@@ -10,7 +10,10 @@ import { discardSessionPendingInput } from "../../config/sessions/session-pendin
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
-import { holdSessionControllerSourceWithdrawal } from "../../sessions/session-controller.mailbox.js";
+import {
+  holdSessionControllerSourceWithdrawal,
+  type SessionControllerInput,
+} from "../../sessions/session-controller.mailbox.js";
 import {
   listRpcSourceEntries,
   getRpcSourceForGateway,
@@ -309,9 +312,30 @@ export async function handleChatAbortRequestWithLifecycle(
   const targetMatches = capturedSources.flatMap(([, entry]) =>
     chatOwners.has(entry.input.mailbox.owner) ? [entry] : [],
   );
-  const active = targetMatches.length === 1 ? targetMatches[0] : undefined;
+  // A run outside the requested chat is still its owner's (or an administrator's) to stop by
+  // exact runId, e.g. a client holding a stale key; nobody else selects it from this chat.
+  const ownsElsewhere = (authority: ChatRunAbortAuthority) =>
+    !narrow &&
+    !discardPendingInput &&
+    requiredSessionId === undefined &&
+    canRequesterAbortChatRun(authority, requester, { requireOwnerMatch: true });
+  const elsewhere =
+    targetMatches.length === 0 && capturedSources.length === 1 ? capturedSources[0]![1] : undefined;
+  const active =
+    targetMatches.length === 1
+      ? targetMatches[0]
+      : elsewhere && ownsElsewhere(getChatRunAbortAuthority(elsewhere))
+        ? elsewhere
+        : undefined;
   const reserved =
-    !active && reservedCandidate && chatOwners.has(reservedCandidate.mailbox.owner)
+    !active &&
+    reservedCandidate &&
+    (chatOwners.has(reservedCandidate.mailbox.owner) ||
+      (reservedCandidate.target !== undefined &&
+        ownsElsewhere({
+          requester: reservedCandidate.sourceAdapter?.requester,
+          initiatingPersonalOperator: inputStartedBy(reservedCandidate),
+        })))
       ? reservedCandidate
       : undefined;
   const activeIdentity = active
@@ -322,12 +346,13 @@ export async function handleChatAbortRequestWithLifecycle(
   const workerTarget = getWorkerInferenceSessionControl(
     context.workerEnvironmentService,
   )?.resolveSessionTargetForRunId(runId);
-  // The caller's explicit physical-session fence (protocol `sessionId`) covers the selected run.
+  // The caller's physical-session fence (explicit protocol `sessionId`, or the incarnation a
+  // session-scoped caller was admitted for) covers the selected run.
   if (
-    requestedSessionId &&
+    requiredSessionId !== undefined &&
     [activeIdentity?.sessionId, workerTarget?.sessionId].some(
       (selectedSessionId) =>
-        selectedSessionId !== undefined && selectedSessionId !== requestedSessionId,
+        selectedSessionId !== undefined && selectedSessionId !== requiredSessionId,
     )
   ) {
     respondError(respond, ErrorCodes.INVALID_REQUEST, "runId does not match session incarnation");
@@ -430,6 +455,18 @@ export async function handleChatAbortRequestWithLifecycle(
       runIds: [...runIds],
     });
   };
+  // A run owned elsewhere fences its descendants with its own chat's lifecycle revision.
+  const runSessionEntry = async (input: SessionControllerInput) => {
+    if (chatOwners.has(input.mailbox.owner)) {
+      return abortSessionEntry;
+    }
+    const identity = getSessionControllerSourceIdentity(input);
+    const session = await prepareAbortSession(
+      identity.sessionKey,
+      identity.agentId ?? abortAgentId,
+    );
+    return session.ok ? session.value.entry : undefined;
+  };
   if (!active) {
     if (reserved && activeIdentity) {
       if (
@@ -440,6 +477,7 @@ export async function handleChatAbortRequestWithLifecycle(
       ) {
         return;
       }
+      const selectedEntry = await runSessionEntry(reserved);
       let aborted = false;
       let descendants: Awaited<ReturnType<typeof abortControlledSubagents>> | undefined;
       const stopped = stopSession({
@@ -469,8 +507,8 @@ export async function handleChatAbortRequestWithLifecycle(
             requesterTurnRunId: runId,
             sessionId: activeIdentity.sessionId,
             lifecycleRevision:
-              abortSessionEntry?.sessionId === activeIdentity.sessionId
-                ? abortSessionEntry.lifecycleRevision
+              selectedEntry?.sessionId === activeIdentity.sessionId
+                ? selectedEntry.lifecycleRevision
                 : undefined,
             assertCurrent,
             stopSource: "client-run",
@@ -558,6 +596,7 @@ export async function handleChatAbortRequestWithLifecycle(
   }
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
   assertCurrent();
+  const selectedEntry = await runSessionEntry(active.input);
   const { aborted, descendants, failure } = await exactRun.stopExactClientRun({
     ops,
     cfg: abortCfg,
@@ -565,7 +604,7 @@ export async function handleChatAbortRequestWithLifecycle(
     active,
     userInitiated: params.userInitiated,
     lifecycleRevision:
-      abortSessionEntry?.sessionId === sessionId ? abortSessionEntry.lifecycleRevision : undefined,
+      selectedEntry?.sessionId === sessionId ? selectedEntry.lifecycleRevision : undefined,
     assertCurrent,
     hookContext: stopHookContext,
     afterParent: cancelWorker,
