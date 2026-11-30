@@ -9,9 +9,7 @@ import type {
   NativeDeviceSettingsSnapshot,
   NativeDeviceSettingsCapability,
 } from "../../app/native-device-settings.ts";
-import { loadSettings, patchSettings } from "../../app/settings.ts";
 import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
-import { Checkbox } from "../../components/solid/checkbox.tsx";
 import { ModelPicker } from "../../components/solid/model-picker.tsx";
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import {
@@ -22,10 +20,8 @@ import {
 } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
-import { projectTheme } from "../../lib/reactive/theme.ts";
 import { SettingsPickerRow, SettingsSelectRow } from "./settings-select-row.tsx";
 import { DeviceTalk, VoiceWakeEditor, type VoiceWakeEditorState } from "./talk-device.tsx";
 import { resolveTalkModelFamilySettings, type TalkRealtimeSelection } from "./talk-schema.ts";
@@ -508,25 +504,7 @@ function scrollToExpandedTalkContent(event: MouseEvent) {
 }
 
 export function Talk(props: TalkViewProps) {
-  const chimeLabelStyle = { display: "flex", "align-items": "center", gap: "var(--space-2)" };
-  const chimeCheckboxStyle = {
-    "--check-fill": "color-mix(in srgb, var(--text) 55%, var(--border))",
-    "--check-mark": "var(--field-bg)",
-  };
-  // The application theme owner republishes storage changes, so a second tab stays in sync.
-  const application = useOptionalApplication();
-  const theme = application?.theme ? projectTheme(application.theme) : undefined;
-  const [standalone, setChimes] = createSignal(loadSettings());
-  const chimes = () => (theme ? theme.preferences.read() : standalone());
   const splitMode = createMemo(() => props.selection.mode === "stt-tts");
-  const updateChime = (
-    key: "talkChimeStart" | "talkChimeEnd" | "talkChimeReply",
-    enabled: boolean,
-  ) => {
-    const patch = { [key]: enabled };
-    patchSettings(patch);
-    setChimes((current) => ({ ...current, ...patch }));
-  };
   // The catalog read can suspend, so each render of the rows sits inside the page's boundaries.
   const readinessRows = () => (
     <Errored fallback={(error) => readinessFor({ kind: "failed", error: error() })}>
@@ -635,60 +613,11 @@ export function Talk(props: TalkViewProps) {
           {readinessRows()}
         </SettingsSection>
         {props.agentSettings}
-        <Show
-          when={props.nativeDeviceSettings}
-          fallback={
-            <SettingsSection
-              title={t("talkPage.chimesSection.title")}
-              description={t("talkPage.chimesSection.description")}
-            >
-              <div class="settings-row">
-                <div
-                  style={{ display: "flex", "flex-wrap": "wrap", gap: "var(--space-4)" }}
-                  role="group"
-                  aria-label={t("talkPage.chimesSection.title")}
-                >
-                  <label class="settings-row__desc" style={chimeLabelStyle}>
-                    <Checkbox
-                      style={chimeCheckboxStyle}
-                      checked={chimes().talkChimeStart !== false}
-                      onChange={(event) =>
-                        updateChime("talkChimeStart", event.currentTarget.checked)
-                      }
-                    />
-                    {t("talkPage.chimeStart")}
-                  </label>
-                  <label class="settings-row__desc" style={chimeLabelStyle}>
-                    <Checkbox
-                      style={chimeCheckboxStyle}
-                      checked={chimes().talkChimeEnd !== false}
-                      onChange={(event) => updateChime("talkChimeEnd", event.currentTarget.checked)}
-                    />
-                    {t("talkPage.chimeEnd")}
-                  </label>
-                  <Show when={splitMode()}>
-                    <label class="settings-row__desc" style={chimeLabelStyle}>
-                      <Checkbox
-                        style={chimeCheckboxStyle}
-                        checked={chimes().talkChimeReply !== false}
-                        onChange={(event) =>
-                          updateChime("talkChimeReply", event.currentTarget.checked)
-                        }
-                      />
-                      {t("talkPage.chimeReply")}
-                    </label>
-                  </Show>
-                </div>
-              </div>
-            </SettingsSection>
-          }
-        >
-          <DeviceTalk
-            capability={props.nativeDeviceSettings}
-            snapshot={props.nativeDeviceSnapshot}
-            presentationRetired={props.presentationRetired}
-          />
-        </Show>
+        <DeviceTalk
+          capability={props.nativeDeviceSettings}
+          snapshot={props.nativeDeviceSnapshot}
+          presentationRetired={props.presentationRetired}
+        />
         {props.voiceWake && (
           <VoiceWakeEditor
             readState={props.voiceWake.readState}

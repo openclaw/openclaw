@@ -17,6 +17,7 @@ it.each([
   { mode: "stt-tts", capabilities: ["talk-chat-settings"], visible: true, prefix: "Talk reply " },
   { mode: "stt-tts", capabilities: [], visible: false, prefix: "" },
   { mode: "realtime", capabilities: [], visible: true, prefix: "" },
+  { mode: "realtime", capabilities: ["talk-chat-settings"], visible: true, prefix: "" },
 ])(
   "renders reply settings as appropriate for $mode with $capabilities",
   async ({ mode, capabilities, visible, prefix }) => {
@@ -31,7 +32,7 @@ it.each([
       expect(rows).toHaveLength(visible ? 2 : 0);
       for (const row of rows) {
         expect(row.getAttribute("aria-label")?.startsWith("Talk reply ")).toBe(Boolean(prefix));
-        expect(row.disabled).toBe(mode === "realtime");
+        expect(row.disabled).toBe(mode === "realtime" && capabilities.length === 0);
       }
     });
   },

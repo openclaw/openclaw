@@ -451,13 +451,6 @@ const enSettings = {
       live: "Live",
       split: "Speech to text + voice",
     },
-    chimesSection: {
-      title: "Status chimes",
-      description: "Saved for this browser",
-    },
-    chimeStart: "Listening",
-    chimeEnd: "Call end",
-    chimeReply: "Ready for reply",
     voiceSection: {
       title: "Live voice",
     },
@@ -466,8 +459,8 @@ const enSettings = {
       configured: "Configured",
       notReady: "Not configured",
       unavailable: "Unavailable",
-      unavailableHint: "Connect to the Gateway to check realtime voice readiness.",
-      catalogFailedHint: "Couldn’t check realtime voice readiness.",
+      unavailableHint: "Connect to the Gateway to check Talk readiness.",
+      catalogFailedHint: "Couldn’t check Talk readiness.",
     },
     provider: {
       custom: "Custom…",

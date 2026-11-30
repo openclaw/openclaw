@@ -143,7 +143,10 @@ export function TalkAgentSettings(props: FieldsProps & { supportsTalkChatSetting
   const realtime = () => record(record(props.config?.talk)?.realtime);
   const splitMode = () => realtime()?.mode === "stt-tts";
   const replySettingsDisabled = () =>
-    props.disabled || (!splitMode() && (realtime()?.brain ?? "agent-consult") !== "agent-consult");
+    props.disabled ||
+    (!props.supportsTalkChatSettings &&
+      !splitMode() &&
+      (realtime()?.brain ?? "agent-consult") !== "agent-consult");
   return (
     <SettingsSection title={t("talkPage.revamp.agent")}>
       <TalkAgentPicker {...props} />
