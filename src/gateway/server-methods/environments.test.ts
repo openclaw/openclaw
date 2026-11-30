@@ -257,6 +257,24 @@ it("discovers profile catalogs independently of inventories and preserves provid
   expect(service.create).not.toHaveBeenCalled();
 });
 
+it("returns node inventory without profile discovery when includeProfiles is false", async () => {
+  const service = workerService({
+    listMachineOptions: vi.fn(() => new Promise(() => {})),
+    listOperatingSystems: vi.fn(() => new Promise(() => {})),
+  });
+  const [ok, payload] = await call(
+    "environments.list",
+    { includeProfiles: false },
+    { service, scopes: ["operator.read"] },
+  );
+  expect(ok).toBe(true);
+  expect(payload).not.toHaveProperty("profiles");
+  expect(payload).not.toHaveProperty("dispatchableProfileIds");
+  expect(payload).not.toHaveProperty("suggestedProfile");
+  expect(service.listMachineOptions).not.toHaveBeenCalled();
+  expect(service.listOperatingSystems).not.toHaveBeenCalled();
+});
+
 it.each([
   ["failed", "static-ssh", "node-live", false],
   ["orphaned", "static-ssh", undefined, true],

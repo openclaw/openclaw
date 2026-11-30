@@ -278,26 +278,35 @@ suite.define(() => {
           const clockTime = Date.now();
           await page.clock.install({ time: clockTime });
           await page.clock.pauseAt(clockTime + 1_000);
-          await gateway.deferNext("environments.list");
-          const requestsBeforeRefresh = (await gateway.getRequests("environments.list")).length;
+          await gateway.deferNext("environments.list", { includeProfiles: false });
+          const requestsBeforeRefresh = (
+            await gateway.getRequests("environments.list", { includeProfiles: false })
+          ).length;
           await gateway.emitGatewayEvent("node.runnerInventory.changed", {
             nodeId: "paired-runner",
           });
-          await gateway.waitForRequest("environments.list", { after: requestsBeforeRefresh });
+          await gateway.waitForRequest("environments.list", {
+            after: requestsBeforeRefresh,
+            match: { includeProfiles: false },
+          });
           await pollDisabled(start).toBe(true);
           expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
           await pollAttribute(
             where,
             value === "auto-device" ? "data-auto-device" : "data-device-id",
           ).toBe(value === "auto-device" ? "true" : "paired-runner");
-          await gateway.rejectDeferred("environments.list", {
-            code: "UNAVAILABLE",
-            message: "worker inventory is temporarily unavailable",
-          });
-          await page.clock.runFor(CLOUD_PROFILE_RETRY_DELAYS_MS[0] - 1);
-          expect(await gateway.getRequests("environments.list")).toHaveLength(
-            requestsBeforeRefresh + 1,
+          await gateway.rejectDeferred(
+            "environments.list",
+            {
+              code: "UNAVAILABLE",
+              message: "worker inventory is temporarily unavailable",
+            },
+            { match: { includeProfiles: false } },
           );
+          await page.clock.runFor(CLOUD_PROFILE_RETRY_DELAYS_MS[0] - 1);
+          expect(
+            await gateway.getRequests("environments.list", { includeProfiles: false }),
+          ).toHaveLength(requestsBeforeRefresh + 1);
           await captureDeviceRuntimeUiProof(
             suite,
             page,
@@ -312,13 +321,17 @@ suite.define(() => {
           expect(await automaticDevice.isDisabled()).toBe(value !== "auto-device");
           expect(await localDevice.isEnabled()).toBe(true);
           expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
-          await gateway.deferNext("environments.list");
+          await gateway.deferNext("environments.list", { includeProfiles: false });
           await page.clock.runFor(1);
-          await gateway.waitForRequest("environments.list", { after: requestsBeforeRefresh + 1 });
-          await gateway.resolveDeferred("environments.list", {
-            environments: [pairedRunner("available", 0), busyRunner()],
-            profiles: [],
+          await gateway.waitForRequest("environments.list", {
+            after: requestsBeforeRefresh + 1,
+            match: { includeProfiles: false },
           });
+          await gateway.resolveDeferred(
+            "environments.list",
+            { environments: [pairedRunner("available", 0), busyRunner()], profiles: [] },
+            { match: { includeProfiles: false } },
+          );
           await pollDisabled(start).toBe(true);
           await expectBrowser(start).toHaveAccessibleDescription(/No session slots are available/);
           expect(await gateway.getRequests("sessions.create")).toHaveLength(0);
@@ -326,7 +339,10 @@ suite.define(() => {
           await gateway.emitGatewayEvent("node.runnerInventory.changed", {
             nodeId: "paired-runner",
           });
-          await gateway.waitForRequest("environments.list", { after: requestsBeforeRefresh + 2 });
+          await gateway.waitForRequest("environments.list", {
+            after: requestsBeforeRefresh + 2,
+            match: { includeProfiles: false },
+          });
           await pollEnabled(start).toBe(true);
           expect(await selectedDevice.isEnabled()).toBe(true);
           expect(await automaticDevice.isEnabled()).toBe(true);
@@ -377,7 +393,9 @@ suite.define(() => {
             window.dispatchEvent(new Event("test-release-recovery-scope"));
           });
           await waitForGatewayRecoveryScope(page);
-          expect(await gateway.getRequests("environments.list")).toHaveLength(1);
+          expect(
+            await gateway.getRequests("environments.list", { projection: "profiles" }),
+          ).toHaveLength(1);
         }
         await page.locator(".new-session-page__message").fill("keep my chosen remote destination");
         const start = page.getByRole("button", { name: "Start session" });
@@ -498,6 +516,64 @@ suite.define(() => {
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     });
   });
+
+  it.each([
+    { name: "held", rejected: false },
+    { name: "rejected", rejected: true },
+  ])(
+    "selects a remembered paired device while cloud profile discovery is $name",
+    async ({ rejected }) => {
+      await suite.withPage({ locale: "en-US", serviceWorkers: "block" }, async ({ page }) => {
+        const sessionKey = `agent:main:profile-discovery-${rejected ? "rejected" : "held"}`;
+        await rememberDestination(page, rememberedTarget("device", "paired-runner").preference);
+        const gateway = await openDevicePage(page, {
+          heldRequests: [{ method: "environments.list", match: { projection: "profiles" } }],
+          operatorScopes: ["operator.read", "operator.write", "operator.admin"],
+          methodResponses: {
+            "environments.list": { environments: deviceEnvironments(), profiles: [] },
+            "worktrees.branches": gitRepository,
+            "sessions.create": { key: sessionKey },
+            "sessions.list": createdSessionListResult(sessionKey),
+            "sessions.dispatch": {
+              ok: true,
+              key: sessionKey,
+              sessionId: `session:${sessionKey}`,
+              placement: { state: "active", generation: 1 },
+            },
+            "chat.send": { runId: "run-profile-discovery", status: "started" },
+          },
+        });
+        if (rejected) {
+          await gateway.rejectDeferred(
+            "environments.list",
+            {
+              code: "UNAVAILABLE",
+              message: "cloud profile discovery is unavailable",
+            },
+            { match: { projection: "profiles" } },
+          );
+        }
+        await gateway.waitForRequest("environments.list", { match: { projection: "profiles" } });
+        await pollAttribute(page.locator("#new-session-where-trigger"), "data-device-id").toBe(
+          "paired-runner",
+        );
+        await page.locator(".new-session-page__message").fill("run while profiles load");
+        const start = page.getByRole("button", { name: "Start session" });
+        await pollEnabled(start).toBe(true);
+        const where = page.locator("#new-session-where-trigger");
+        await where.click();
+        await expectBrowser(page.locator('[data-value="device:paired-runner"]')).toBeEnabled();
+        await page.keyboard.press("Escape");
+        await start.click();
+        await expect(gateway.waitForRequest("sessions.create")).resolves.toMatchObject({
+          params: { agentId: "main", worktree: true },
+        });
+        await expect(gateway.waitForRequest("sessions.dispatch")).resolves.toMatchObject({
+          params: { key: sessionKey, agentId: "main", deviceId: "paired-runner" },
+        });
+      });
+    },
+  );
 
   it.each(deviceTargets)(
     "reloads a pending empty-workspace create with the same $name device target",

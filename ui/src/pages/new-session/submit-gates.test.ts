@@ -636,6 +636,47 @@ describe("DraftSubmissionFlow submit gates", () => {
     },
   );
 
+  it("does not hold a device destination behind pending cloud profile discovery", async () => {
+    const fixture = deviceFixture(
+      "build-mac",
+      {
+        id: "device-runtime",
+        source: "model",
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
+      },
+      { model: "openai/gpt-5.6-luna" },
+    );
+    await fixture.gateway.refreshCloudProfiles();
+    await vi.waitFor(() => expect(fixture.place.devices()).toHaveLength(1));
+    fixture.place.selectDevice("build-mac");
+    vi.spyOn(fixture.gateway, "cloudProfilesReady", "get").mockReturnValue(true);
+    vi.spyOn(fixture.gateway, "cloudProfilesPending", "get").mockReturnValue(true);
+
+    expect(fixture.flow.submitBlock()?.gate).not.toBe("placement-recovery");
+  });
+
+  it("keeps a cloud profile destination behind pending cloud profile discovery", async () => {
+    const fixture = deviceFixture(
+      "build-mac",
+      {
+        id: "device-runtime",
+        source: "model",
+        cloudPlacementSupported: true,
+        devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false },
+      },
+      { model: "openai/gpt-5.6-luna" },
+    );
+    await fixture.gateway.refreshCloudProfiles();
+    vi.spyOn(fixture.gateway, "cloudProfiles", "get").mockReturnValue([
+      { id: "cloud", providerId: "crabbox", executionModes: ["worker-turn", "remote-exec"] },
+    ]);
+    vi.spyOn(fixture.gateway, "cloudProfilesReady", "get").mockReturnValue(true);
+    vi.spyOn(fixture.gateway, "cloudProfilesPending", "get").mockReturnValue(true);
+    fixture.place.selectCloudProfile("cloud");
+
+    expect(fixture.flow.submitBlock()?.gate).toBe("placement-recovery");
+  });
+
   it("keeps read-only submit copy and neutral picker copy for an unavailable project", async () => {
     const { place, flow } = withMessage({
       scopes: ["operator.read"],

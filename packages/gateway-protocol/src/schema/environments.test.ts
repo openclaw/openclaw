@@ -68,6 +68,11 @@ describe("worker environment protocol schemas", () => {
       ].map(desktop),
     );
   });
+
+  it("accepts a boolean includeProfiles switch on the listing request", () => {
+    listing.accepts({ includeProfiles: false }, { includeProfiles: true });
+    listing.rejects({ includeProfiles: "false" });
+  });
   it("accepts only a profile and local project selector for preparation", () => {
     const request = { profileId: "development", projectPath: "/projects/app" };
     prepare.accepts(request);
