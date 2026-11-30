@@ -2862,7 +2862,6 @@
     {"path":"apps/ios/Sources/Web/ControlUIHubScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.ffd5f2e059651aa1","source":"Open Gateway Settings"},
     {"path":"apps/ios/Sources/Web/ControlUIHubScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.40d21ab7328186d1","source":"Terminal"},
     {"path":"apps/ios/Sources/Web/ControlUIHubScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.ec36b59da1fa978c","source":"Terminal needs a connected gateway"},
-    {"path":"apps/ios/Sources/Web/ControlUIHubScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.59a17dee76f1e123","source":"Gateway settings"},
     {"path":"apps/macos/Sources/OpenClaw/ContextUsageBar.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.9c6efa7dff0eea8e","source":"Context usage"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMessageReactions.kt","kind":"ui-call","surface":"android","id":"native.android.811d2474491cc2da","source":"$emoji $count"},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/ui/chat/ChatMessageReactions.kt","kind":"ui-call","surface":"android","id":"native.android.ff1a76d352ac30fa","source":"$emoji $count. $reactors"},

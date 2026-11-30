@@ -5,6 +5,7 @@ import "../../styles/chat.ts";
 import "../../styles/chat/composer-surface.css";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { renderChatComposerNotices } from "./chat-view-notices.tsx";
+import componentStyles from "../../styles/components.css?inline";
 
 const summary =
   "Cancellation was requested, but cleanup is still pending. Check the turn status before retrying Stop.";
@@ -45,6 +46,15 @@ it.each([768, 390])("frames a Stop error like the composer at %ipx", async (widt
   const composer = root.querySelector<HTMLElement>(".agent-chat__input")!;
   const context = root.querySelector<HTMLElement>(".chat-footer__context")!;
   const cardStyle = getComputedStyle(card);
+  const frameProperties = ["backgroundColor", "color", "columnGap"] as const;
+  const originalFrame = frameProperties.map((property) => cardStyle[property]);
+  // Other files in the shared browser project can load the toast sheet later.
+  const styles = document.head.appendChild(document.createElement("style"));
+  styles.textContent = componentStyles;
+  onTestFinished(() => styles.remove());
+  expect(frameProperties.map((property) => getComputedStyle(card)[property])).toEqual(
+    originalFrame,
+  );
   expect(card.classList.contains("chat-composer-neighbor-card")).toBe(true);
   expect(cardStyle.borderTopLeftRadius).toBe(getComputedStyle(composer).borderTopLeftRadius);
   expect(cardStyle.boxShadow).toBe("none");
