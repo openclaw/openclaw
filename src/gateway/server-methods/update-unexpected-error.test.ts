@@ -257,6 +257,10 @@ describe("update.run unexpected-error diagnostics", () => {
       });
       const recordedRun = expectDefined(getUpdateRun(response.runId), "recorded update run");
       const phase = source === "campaign adoption" ? "requested" : "installation-inspection";
+      const rollbackOutcome = {
+        status: "not-attempted",
+        reason: "Gateway RPC does not perform rollback after an unexpected exception",
+      };
       const failureFacts = [
         expect.objectContaining({
           check: phase,
@@ -270,6 +274,7 @@ describe("update.run unexpected-error diagnostics", () => {
         phase: "finished",
         reason: "unexpected-error",
         target: { kind: "git", sha: "a".repeat(40) },
+        verification: { rollbackOutcome },
         steps: expect.arrayContaining([
           expect.objectContaining({ step: phase, status: "failed", failureFacts }),
         ]),
@@ -282,6 +287,7 @@ describe("update.run unexpected-error diagnostics", () => {
           mode: "git",
           reason: "unexpected-error",
           before: { version: "1.0.0" },
+          rollbackOutcome,
           steps: [{ name: phase, exitCode: 1, failureFacts }],
         },
       });
@@ -299,7 +305,7 @@ describe("update.run unexpected-error diagnostics", () => {
       expect(report.body).toContain(`Failed phase ${phase}:`);
       expect(report.body).toContain("EACCES; Permission denied");
       expect(report.body).toContain("Rollback outcome: not attempted");
-      expect(report.body).toContain("Gateway RPC does not perform rollback");
+      expect(report.body).not.toContain("Gateway RPC does not perform rollback");
       if (source !== "discovery") {
         expect(report.body).toContain("Installation method: git-checkout");
       }

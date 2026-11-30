@@ -66,7 +66,11 @@ it.each([
       await settlement;
       const message = expect.objectContaining({
         role: "assistant",
-        content: [{ type: "text", text }],
+        content: [
+          { type: "text", text },
+          { type: "text", text: "[Response interrupted]" },
+        ],
+        openclawDisplayContent: [{ type: "text", text }],
       });
       expect(await loadTranscriptEvents(scope)).toEqual(
         retained ? expect.arrayContaining([expect.objectContaining({ message })]) : before,

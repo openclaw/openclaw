@@ -39,11 +39,15 @@ import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-clie
 import { gatewayConnect } from "./server/client-fixtures.test-support.js";
 import { claimRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
-const transcriptMessage = (text: string, role?: string) =>
+const interruptedPartial = (text: string) =>
   expect.objectContaining({
     message: expect.objectContaining({
-      content: [{ type: "text", text }],
-      ...(role ? { role } : {}),
+      role: "assistant",
+      content: [
+        { type: "text", text },
+        { type: "text", text: "[Response interrupted]" },
+      ],
+      openclawDisplayContent: [{ type: "text", text }],
     }),
   });
 
@@ -349,7 +353,7 @@ describe("operator access cancellation", () => {
           expect(f.transcript()).toEqual(
             expect.arrayContaining([
               ...savedTranscript,
-              transcriptMessage("The guest's saved progress.", "assistant"),
+              interruptedPartial("The guest's saved progress."),
             ]),
           );
         }
@@ -498,7 +502,7 @@ describe("operator access cancellation", () => {
       } else {
         expect(original.controller.signal.aborted).toBe(true);
         expect(f.transcript()).toContainEqual(
-          transcriptMessage("Keep the canceled run's progress."),
+          interruptedPartial("Keep the canceled run's progress."),
         );
       }
     }),
