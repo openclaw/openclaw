@@ -251,8 +251,6 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
       // The pane retains mobile presentation while its optional host is absent.
       onSettled(() => runtime.observeMobileViewport());
       const parentSession = projectOwner(runtime.parentSession, (owner) => owner.read(), Object.is);
-      // Hash-only navigation retains the loader result but selects a different passage.
-      const routeHref = projectOwner(context.router, () => window.location.href, Object.is);
       const transcriptPosition = projectOwner(
         runtime.transcript,
         (owner) => owner.isPositionSettled,
@@ -450,8 +448,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
           () => ({
             frame: frame(),
             presented: runtime.presented,
-            messageId: runtime.routeMessageId,
-            href:
+            messageId:
               runtime.routeMessageId &&
               runtime.presented &&
               (transcriptPosition.read() ||
@@ -459,19 +456,15 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
                 runtime.replyNavigationId === runtime.routeMessageId) &&
               state &&
               getChatHistoryLoadState(state).phase === "committed"
-                ? routeHref.read()
+                ? runtime.routeMessageId
                 : undefined,
           }),
           (next, previous) => {
             if (next.frame !== previous?.frame) {
               commitRender();
             }
-            if (
-              next.messageId &&
-              next.href &&
-              (next.href !== previous?.href || next.messageId !== previous?.messageId)
-            ) {
-              void runtime.openReplyMessage(next.messageId, new URL(next.href));
+            if (next.messageId && next.messageId !== previous?.messageId) {
+              void runtime.openReplyMessage(next.messageId, new URL(window.location.href));
             }
             if (next.presented) {
               minutePoll.start();
