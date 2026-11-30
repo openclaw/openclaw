@@ -346,13 +346,28 @@ describe("buildCliSpeechProvider", () => {
     writeFileSync(script, "setInterval(() => {}, 1_000);");
     const controller = new AbortController();
     const reason = new Error("telephony barge-in");
-    const run = synthesize(baseProviderConfig(script, { timeoutMs: 1_000 }), {
+    // The command timeout stays far above the abort delay, so the timeout path
+    // cannot settle this run. Only cancellation reaching the child can.
+    const run = synthesize(baseProviderConfig(script, { timeoutMs: 30_000 }), {
       method: "synthesizeTelephony",
       signal: controller.signal,
     });
     setTimeout(() => controller.abort(reason), 100);
 
-    await expect(run).rejects.toBe(reason);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stillRunning = Symbol("child-still-running");
+    const outcome = await Promise.race([
+      run.then(
+        () => "settled",
+        (error: unknown) => error,
+      ),
+      new Promise<symbol>((resolve) => {
+        timer = setTimeout(() => resolve(stillRunning), 5_000);
+      }),
+    ]);
+    clearTimeout(timer);
+
+    expect(outcome).toBe(reason);
   });
 
   it("rejects oversized CLI output files before reading them", async () => {
