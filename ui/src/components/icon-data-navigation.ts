@@ -22,10 +22,22 @@ export const navigationIconData = {
     ["rect", { width: "7", height: "5", x: "3", y: "16", rx: "1" }],
   ]),
   dashboardsFilled: strokeIconData([
-    ["rect", { width: "7", height: "9", x: "3", y: "3", rx: "1", fill: "currentColor" }],
-    ["rect", { width: "7", height: "5", x: "14", y: "3", rx: "1", fill: "currentColor" }],
-    ["rect", { width: "7", height: "9", x: "14", y: "12", rx: "1", fill: "currentColor" }],
-    ["rect", { width: "7", height: "5", x: "3", y: "16", rx: "1", fill: "currentColor" }],
+    [
+      "rect",
+      { width: "9", height: "11", x: "2", y: "2", rx: "2", fill: "currentColor", stroke: "none" },
+    ],
+    [
+      "rect",
+      { width: "9", height: "7", x: "13", y: "2", rx: "2", fill: "currentColor", stroke: "none" },
+    ],
+    [
+      "rect",
+      { width: "9", height: "11", x: "13", y: "11", rx: "2", fill: "currentColor", stroke: "none" },
+    ],
+    [
+      "rect",
+      { width: "9", height: "7", x: "2", y: "15", rx: "2", fill: "currentColor", stroke: "none" },
+    ],
   ]),
   usage: strokeIconData([
     ["path", { d: "m12 14 4-4" }],
@@ -49,7 +61,15 @@ export const navigationIconData = {
         ],
       ],
     ],
-    ["path", { mask: "url(#cu-gauge)", fill: "currentColor", d: "M3.34 19a10 10 0 1 1 17.32 0z" }],
+    [
+      "path",
+      {
+        mask: "url(#cu-gauge)",
+        fill: "currentColor",
+        stroke: "none",
+        d: "M2.474 19.5a11 11 0 1 1 19.052 0A1 1 0 0 1 20.66 20H3.34a1 1 0 0 1-.866-.5z",
+      },
+    ],
   ]),
   automations: strokeIconData([
     ["circle", { cx: "12", cy: "12", r: "10" }],
@@ -74,27 +94,27 @@ export const navigationIconData = {
         ],
       ],
     ],
-    ["circle", { mask: "url(#cu-clock)", fill: "currentColor", cx: "12", cy: "12", r: "10" }],
+    [
+      "circle",
+      {
+        mask: "url(#cu-clock)",
+        fill: "currentColor",
+        stroke: "none",
+        cx: "12",
+        cy: "12",
+        r: "11",
+      },
+    ],
   ]),
   sessions: strokeIconData([
-    [
-      "path",
-      {
-        d: "M19.95 10.05a7 7 0 011.412 7.872 1 1 0 00-.058.787l.675 2.089a1 1 0 01-1.236 1.168l-2.155-.631a1 1 0 00-.745.06 7 7 0 01-7.793-1.445",
-      },
-    ],
-    [
-      "path",
-      {
-        d: "M2.696 12.708a1 1 0 00-.058-.785 7 7 0 113.518 3.473 1 1 0 00-.744-.061l-2.155.63a1 1 0 01-1.236-1.167z",
-      },
-    ],
+    ["path", { d: "M5 3h7a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2z" }],
+    ["path", { d: "M18 9h1a2 2 0 0 1 2 2v10l-4-4h-5a2 2 0 0 1-2-2" }],
   ]),
   sessionsFilled: strokeIconData([
     [
       "path",
       {
-        d: "M18.42 7.768 A8 8 0 0 1 22.18 18.53 Q22.06 18.77 22.15 19.02 L22.92 21.40 Q23.25 22.51 22.19 22.87 Q21.84 23.04 21.35 22.88 L18.88 22.16 Q18.62 22.08 18.38 22.19 A8 8 0 0 1 7.768 18.42 A9.5 9.5 0 0 0 18.42 7.768Z",
+        d: "M5 2h7a3 3 0 0 1 3 3v4a3 3 0 0 1-3 3H7.414L3.707 15.707A1 1 0 0 1 2 15V5a3 3 0 0 1 3-3z",
         fill: "currentColor",
         stroke: "none",
       },
@@ -102,8 +122,9 @@ export const navigationIconData = {
     [
       "path",
       {
-        d: "M2.696 12.708a1 1 0 00-.058-.785 7 7 0 113.518 3.473 1 1 0 00-.744-.061l-2.155.63a1 1 0 01-1.236-1.167z",
+        d: "M18 8h1a3 3 0 0 1 3 3v10a1 1 0 0 1-1.707.707L16.586 18H12a3 3 0 0 1-3-3a1 1 0 0 1 1-1h2a5 5 0 0 0 5-5a1 1 0 0 1 1-1z",
         fill: "currentColor",
+        stroke: "none",
       },
     ],
   ]),
@@ -125,10 +146,10 @@ export const navigationIconData = {
     ],
     [
       "g",
-      { mask: "url(#cu-srv)", fill: "currentColor" },
+      { mask: "url(#cu-srv)", fill: "currentColor", stroke: "none" },
       [
-        ["rect", { width: "20", height: "8", x: "2", y: "2", rx: "2" }],
-        ["rect", { width: "20", height: "8", x: "2", y: "14", rx: "2" }],
+        ["rect", { width: "22", height: "10", x: "1", y: "1", rx: "3" }],
+        ["rect", { width: "22", height: "10", x: "1", y: "13", rx: "3" }],
       ],
     ],
   ]),
@@ -141,10 +162,22 @@ export const navigationIconData = {
       "path",
       {
         fill: "currentColor",
-        d: "m17.6 13.2 3.623 2.282a.5.5 0 0 0 .777-.416V8.87a.5.5 0 0 0-.752-.432L17.6 10.7z",
+        stroke: "none",
+        d: "m17 10.1 3.74-2.36A1.5 1.5 0 0 1 23 9v6a1.5 1.5 0 0 1-2.26 1.26L17 13.9z",
       },
     ],
-    ["rect", { fill: "currentColor", x: "2", y: "6", width: "13", height: "12", rx: "2" }],
+    [
+      "rect",
+      {
+        fill: "currentColor",
+        stroke: "none",
+        x: "1",
+        y: "5",
+        width: "15",
+        height: "14",
+        rx: "3",
+      },
+    ],
   ]),
   customize: strokeIconData([
     ["rect", { width: "7", height: "7", x: "3", y: "3", rx: "1.5" }],
@@ -153,10 +186,19 @@ export const navigationIconData = {
     ["path", { d: "M17.5 14.5v6M14.5 17.5h6" }],
   ]),
   customizeFilled: strokeIconData([
-    ["rect", { width: "7", height: "7", x: "3", y: "3", rx: "1.5", fill: "currentColor" }],
-    ["rect", { width: "7", height: "7", x: "14", y: "3", rx: "1.5", fill: "currentColor" }],
-    ["rect", { width: "7", height: "7", x: "3", y: "14", rx: "1.5", fill: "currentColor" }],
-    ["path", { d: "M17.5 14.5v6M14.5 17.5h6" }],
+    [
+      "rect",
+      { width: "9", height: "9", x: "2", y: "2", rx: "2.5", fill: "currentColor", stroke: "none" },
+    ],
+    [
+      "rect",
+      { width: "9", height: "9", x: "13", y: "2", rx: "2.5", fill: "currentColor", stroke: "none" },
+    ],
+    [
+      "rect",
+      { width: "9", height: "9", x: "2", y: "13", rx: "2.5", fill: "currentColor", stroke: "none" },
+    ],
+    ["path", { d: "M17.5 14v7M14 17.5h7" }],
   ]),
   portals: strokeIconData([
     ["path", { d: "M4 21v-9a8 8 0 0 1 16 0v9" }],
@@ -179,7 +221,15 @@ export const navigationIconData = {
         ],
       ],
     ],
-    ["path", { mask: "url(#cu-portal)", fill: "currentColor", d: "M4 21v-9a8 8 0 0 1 16 0v9z" }],
+    [
+      "path",
+      {
+        mask: "url(#cu-portal)",
+        fill: "currentColor",
+        stroke: "none",
+        d: "M3 21v-9a9 9 0 0 1 18 0v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z",
+      },
+    ],
   ]),
   workboard: strokeIconData([
     ["rect", { width: "18", height: "18", x: "3", y: "3", rx: "2" }],
@@ -210,11 +260,12 @@ export const navigationIconData = {
       {
         mask: "url(#cu-kb)",
         fill: "currentColor",
-        width: "18",
-        height: "18",
-        x: "3",
-        y: "3",
-        rx: "2",
+        stroke: "none",
+        width: "20",
+        height: "20",
+        x: "2",
+        y: "2",
+        rx: "3",
       },
     ],
   ]),
@@ -226,11 +277,20 @@ export const navigationIconData = {
     ["path", { d: "M7 12h2c3.5 0 3.5 6 8 6" }],
   ]),
   clawrouterFilled: strokeIconData([
-    ["circle", { cx: "5", cy: "12", r: "2", fill: "currentColor" }],
-    ["circle", { cx: "19", cy: "6", r: "2", fill: "currentColor" }],
-    ["circle", { cx: "19", cy: "18", r: "2", fill: "currentColor" }],
-    ["path", { d: "M7 12h2c3.5 0 3.5-6 8-6" }],
-    ["path", { d: "M7 12h2c3.5 0 3.5 6 8 6" }],
+    [
+      "mask",
+      { id: "cu-router" },
+      [
+        ["rect", { width: "24", height: "24", fill: "#fff", stroke: "none" }],
+        ["circle", { cx: "5", cy: "12", r: "3", fill: "#000", stroke: "none" }],
+        ["circle", { cx: "19", cy: "6", r: "3", fill: "#000", stroke: "none" }],
+        ["circle", { cx: "19", cy: "18", r: "3", fill: "#000", stroke: "none" }],
+      ],
+    ],
+    ["circle", { cx: "5", cy: "12", r: "3", fill: "currentColor", stroke: "none" }],
+    ["circle", { cx: "19", cy: "6", r: "3", fill: "currentColor", stroke: "none" }],
+    ["circle", { cx: "19", cy: "18", r: "3", fill: "currentColor", stroke: "none" }],
+    ["path", { mask: "url(#cu-router)", d: "M7 12h2c3.5 0 3.5-6 8-6M7 12h2c3.5 0 3.5 6 8 6" }],
   ]),
   knowledge: strokeIconData([
     [
@@ -263,7 +323,7 @@ export const navigationIconData = {
       { id: "cu-book2" },
       [
         ["rect", { width: "24", height: "24", fill: "#fff", stroke: "none" }],
-        ["path", { d: "M12 12.6v9.4", stroke: "#000", "stroke-width": "1.7", fill: "none" }],
+        ["path", { d: "M12 11.4v11.6", stroke: "#000", "stroke-width": "1.7", fill: "none" }],
       ],
     ],
     [
@@ -271,7 +331,8 @@ export const navigationIconData = {
       {
         mask: "url(#cu-book2)",
         fill: "currentColor",
-        d: "M2 10.5c3.2-1 6.7-.6 10 1.5 3.3-2.1 6.8-2.5 10-1.5v9c-3.2-1-6.7-.6-10 1.5-3.3-2.1-6.8-2.5-10-1.5z",
+        stroke: "none",
+        d: "M1.7 9.55c3.35-1.05 6.95-.65 10.3 1.4 3.35-2.05 6.95-2.45 10.3-1.4a1 1 0 0 1 .7.95v9a1 1 0 0 1-1.3.95c-3.05-.95-6.35-.6-9.45 1.38a.5.5 0 0 1-.5 0c-3.1-1.98-6.4-2.33-9.45-1.38A1 1 0 0 1 1 19.5v-9a1 1 0 0 1 .7-.95z",
       },
     ],
   ]),
@@ -301,7 +362,10 @@ export const navigationIconData = {
         ],
       ],
     ],
-    ["circle", { mask: "url(#cu-at)", fill: "currentColor", cx: "12", cy: "12", r: "10" }],
+    [
+      "circle",
+      { mask: "url(#cu-at)", fill: "currentColor", stroke: "none", cx: "12", cy: "12", r: "11" },
+    ],
   ]),
   access: strokeIconData([
     [
@@ -326,7 +390,8 @@ export const navigationIconData = {
       {
         mask: "url(#cu-key)",
         fill: "currentColor",
-        d: "M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z",
+        stroke: "none",
+        d: "M1.88 16.71A3 3 0 0 0 1 18.83V21a2 2 0 0 0 2 2h3a2 2 0 0 0 2-2v-1h1a2 2 0 0 0 2-2v-1h.17a3 3 0 0 0 2.12-.88l.55-.55a7.5 7.5 0 1 0-5.41-5.41z",
       },
     ],
   ]),
