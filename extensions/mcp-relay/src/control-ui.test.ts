@@ -47,7 +47,7 @@ function fixture(responses: unknown[], props: Record<string, string> = {}) {
   const registerPage = vi.fn<(page: UI.ControlUiPage) => () => void>(() => () => {});
   const controller = new AbortController();
   const host = {
-    locale: "en-US",
+    locale: "en",
     signal: controller.signal,
     connection: { connected: true, canRead: true, canWrite: true, canAdmin: false },
     redact: (text: string) => text,
@@ -96,6 +96,7 @@ it("renders the host locale without reloading grants and keeps untranslated Engl
   const { locale, request } = fixture([ownedGrants]);
   await shows("Personal app");
   locale("es-x-fixture");
+  await vi.dynamicImportSettled();
   await shows("Apps conectadas");
   expect(button("Revoke")).toBeDefined();
   expect(request).toHaveBeenCalledExactlyOnceWith("mcp-relay.grants", {});

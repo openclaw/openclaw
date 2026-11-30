@@ -2,7 +2,7 @@ import { createMemo, onSettled } from "solid-js";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { selectApplicationSession } from "../../app/agent-selection.ts";
-import type { ApplicationContext } from "../../app/context.ts";
+import type { ApplicationContext, ApplicationNavigationOptions } from "../../app/context.ts";
 import { createSessionDetails } from "../../components/session-details.ts";
 import {
   captureSessionMutationScope,
@@ -253,9 +253,14 @@ export function createSessionsPage(
     agentId: sessionAgentId,
   });
 
+  const categoryCatalog = projectOwner(
+    application.sessions,
+    (source) => source.state.groups,
+    Object.is,
+  );
   const groups = createSessionGroups({
     state,
-    customGroups: () => application.sessions.state.groups ?? [],
+    customGroups: categoryCatalog.read,
     captureScope: captureRequestScope,
     isCurrent: isRequestScopeCurrent,
     accessError: (scope) =>
@@ -560,7 +565,7 @@ export function createSessionsPage(
       // Keep the stored Person preference while the owner roster is unavailable.
       groupBy:
         personGroupingAvailable || state.groupBy !== "person" ? state.groupBy : ("none" as const),
-      knownCategories: groups.known(),
+      categoryCatalog: categoryCatalog.read(),
       selectedKeys: new Set(selectedSessions.keys()),
       labelDisabledReason: (row: GatewaySessionRow) =>
         mutationDisabledReason({
@@ -656,6 +661,8 @@ export function createSessionsPage(
         state.selectedSessions = new Map();
       },
       onDeleteSelected: () => actions.deleteSelected(),
+      onNavigateToMessage: (options: ApplicationNavigationOptions) =>
+        application.navigate("chat", options),
       onNavigateToChat: (sessionKey: string) => {
         const face = resolveSessionPreferredFaceForKey(application, sessionKey);
         const target = sessionNavigationTarget({

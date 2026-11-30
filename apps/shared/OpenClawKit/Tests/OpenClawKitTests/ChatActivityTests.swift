@@ -210,6 +210,23 @@ struct ChatActivityTests {
         #expect(ChatActivityRules.progress(self.plan([.completed, .completed])).badge?.label == "Completed")
     }
 
+    @Test func `only a failed reply marks the progress pill as a problem`() {
+        func tone(_ status: String) -> ChatActivityPill.Tone? {
+            let plan = ChatActivityPlan(
+                steps: [ProgressCardStep(step: "Step 1", status: .inProgress)],
+                note: nil,
+                runActive: false,
+                sessionStatus: status,
+                refreshPending: false)
+            return ChatActivityRules.progress(plan).badge?.tone
+        }
+        #expect(tone("failed") == .problem)
+        // Stopping is the person's choice; waiting is not finished, and neither is an error.
+        #expect(tone("aborted") == .muted)
+        #expect(tone("idle") == .muted)
+        #expect(tone("timeout") == .attention)
+    }
+
     @Test func `a plan note without steps never shows a cut sentence`() {
         let note = ChatActivityPlan(
             steps: [],

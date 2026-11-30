@@ -125,7 +125,11 @@ describe("chat send command authority", () => {
     },
   );
 
-  it.each([{ clientCapabilities: ["approvals", "webchat-prompt-reactions"] }, {}])(
+  it.each([
+    { clientCapabilities: ["approvals", "webchat-prompt-reactions"] },
+    { clientCapabilities: [] },
+    {},
+  ])(
     "replays stored sessions written before this change (catalog=$clientCapabilities)",
     ({ clientCapabilities }: { clientCapabilities?: string[] }) => {
       const sessionKey = "agent:main:dashboard:stored-before-upgrade";
@@ -145,7 +149,7 @@ describe("chat send command authority", () => {
           clientCaps: [...(ctx.GatewayClientCaps ?? [])],
           preparedSessionEntry: { sessionKey, entry },
         }),
-      ).toEqual(clientCapabilities ?? []);
+      ).toEqual(clientCapabilities);
     },
   );
 
