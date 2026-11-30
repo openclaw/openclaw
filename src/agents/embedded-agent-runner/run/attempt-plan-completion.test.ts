@@ -255,8 +255,9 @@ it("checks the original assignment after a child settles", async () => {
     "The deployment needs operator approval. I reported that blocker; the independent repair remains.",
     (model, context) => {
       const reminder = JSON.stringify(context.messages.at(-1)?.content);
-      expect(reminder).toContain("do not repeat completed actions");
-      expect(reminder).toContain("end with only NO_REPLY");
+      expect(reminder).toContain("If nothing can advance");
+      // A settle turn without a saved plan is never told a plan has unfinished steps.
+      expect(reminder).not.toMatch(/plan/i);
       return respond(model, [toolCall("independent-repair", "repair")], "toolUse");
     },
     "Verified.",
