@@ -20,6 +20,7 @@ import { iteratePluginRootContributions } from "../../plugins/plugin-root-contri
 import { isPathInside } from "../../security/scan-paths.js";
 import type { PluginSkillRoot } from "./plugin-skill-root.js";
 import { resolvePluginSkillsDir } from "./skill-paths.js";
+import { discoverSkillCandidates, resolveSkillDiscoveryLimits } from "./skill-root-discovery.js";
 import { loadSkillRootRecords } from "./skill-root-loader.js";
 
 export type { PluginSkillRoot } from "./plugin-skill-root.js";
@@ -85,6 +86,7 @@ function resolvePluginSkillRootsInOwner(
   }
   return resolvePluginSkillRootsFromContributions({
     contributions: capturePluginSkillContributions(params),
+    config: params.config,
     pluginSkillsDir: params.pluginSkillsDir,
   });
 }
@@ -147,13 +149,14 @@ export function resolvePluginAgentSkillsDirs(params: {
 /** Validate and publish selected roots on the filesystem-owning thread. */
 export function resolvePluginSkillRootsFromContributions(params: {
   contributions: readonly PluginSkillContribution[];
+  config?: OpenClawConfig;
   pluginSkillsDir?: string;
 }): PluginSkillRoot[] {
   const seen = new Set<string>();
   const resolved: PluginSkillRoot[] = [];
 
   for (const record of params.contributions) {
-    for (const root of resolveDeclaredPluginSkillRoots(record, record.roots)) {
+    for (const root of resolveDeclaredPluginSkillRoots(record, record.roots, params.config)) {
       if (!seen.has(root.dir)) {
         seen.add(root.dir);
         resolved.push(root);
@@ -183,6 +186,7 @@ function isPluginSkillPathInside(rootDir: string, candidate: string): boolean {
 function* resolveDeclaredPluginSkillRoots(
   record: Omit<PluginSkillContribution, "roots">,
   roots: readonly string[],
+  config?: OpenClawConfig,
 ): Generator<PluginSkillRoot> {
   const rejectHardlinks = shouldRejectHardlinkedPluginFiles(record);
   for (const raw of roots) {
@@ -199,10 +203,19 @@ function* resolveDeclaredPluginSkillRoots(
       log.warn(`plugin skill path escapes plugin root (${record.id}): ${candidate}`);
       continue;
     }
-    const targets =
-      record.bundleFormat === "agent" ? collectAgentSkillTargets(candidate) : [candidate];
-    for (const dir of targets) {
-      yield { dir, rejectHardlinks };
+    if (record.bundleFormat !== "agent") {
+      yield { dir: candidate, rejectHardlinks };
+      continue;
+    }
+    const { candidates } = discoverSkillCandidates({
+      dir: candidate,
+      source: "plugin",
+      limits: resolveSkillDiscoveryLimits(config),
+      allowedSymlinkTargetRealPaths: [],
+      acceptDirectChild: isAgentPluginSkillChild,
+    });
+    for (const child of candidates) {
+      yield { dir: child.skillDir, rejectHardlinks, terminal: true };
     }
   }
 }
@@ -212,10 +225,10 @@ type PluginSkillManifest = Pick<
   "id" | "origin" | "rootDir" | "skills" | "bundleFormat"
 >;
 
-/** Resolve manifest skill roots to the names users and agents actually see. */
-function resolvePluginSkillRecords(record: PluginSkillManifest) {
+/** Inspect installed skills independently of activation and model-facing load limits. */
+function resolvePluginSkillRecords(record: PluginSkillManifest, config?: OpenClawConfig) {
   const records = new Map<string, ReturnType<typeof loadSkillRootRecords>[number]>();
-  for (const root of resolveDeclaredPluginSkillRoots(record, record.skills)) {
+  for (const root of resolveDeclaredPluginSkillRoots(record, record.skills, config)) {
     for (const loaded of loadSkillRootRecords({
       ...root,
       source: record.origin === "bundled" ? "bundled" : "plugin",
@@ -229,10 +242,11 @@ function resolvePluginSkillRecords(record: PluginSkillManifest) {
 
 export function resolvePluginSkillDetails(
   record: PluginSkillManifest,
+  config?: OpenClawConfig,
 ): Array<{ name: string; description?: string }> {
   return [
     ...new Map(
-      resolvePluginSkillRecords(record).map(({ skill }) => [
+      resolvePluginSkillRecords(record, config).map(({ skill }) => [
         skill.name,
         {
           name: skill.name,
@@ -246,12 +260,14 @@ export function resolvePluginSkillDetails(
 export async function readPluginSkill(
   record: PluginSkillManifest & Pick<PluginManifestRecord, "version">,
   name: string,
-  selection?: { path?: string; version?: string },
+  selection?: { path?: string; version?: string; config?: OpenClawConfig },
 ) {
   if (selection?.version !== undefined && selection.version !== record.version) {
     throw new Error("Installed plugin version changed. Reopen the skill preview.");
   }
-  const matches = resolvePluginSkillRecords(record).filter(({ skill }) => skill.name === name);
+  const matches = resolvePluginSkillRecords(record, selection?.config).filter(
+    ({ skill }) => skill.name === name,
+  );
   if (matches.length !== 1) {
     throw new Error(matches.length ? "Plugin skill name is ambiguous." : "Plugin skill not found.");
   }
@@ -281,16 +297,12 @@ function listSkillChildDirectories(dir: string): Array<{ name: string; path: str
   }
 }
 
-function collectAgentSkillTargets(skillsRoot: string): string[] {
-  const targets: string[] = [];
-  for (const entry of listSkillChildDirectories(skillsRoot)) {
-    if (hasPublishableSkillFile({ skillDir: entry.path, rootDir: skillsRoot })) {
-      targets.push(entry.path);
-      continue;
-    }
-    log.warn(`agent plugin skill skipped because SKILL.md is missing or invalid: ${entry.path}`);
+function isAgentPluginSkillChild(rootDir: string, skillDir: string): boolean {
+  if (hasPublishableSkillFile({ skillDir, rootDir })) {
+    return true;
   }
-  return targets;
+  log.warn(`agent plugin skill skipped because SKILL.md is missing or invalid: ${skillDir}`);
+  return false;
 }
 
 function collectSkillTargets(dir: string, targets: Map<string, string>): void {

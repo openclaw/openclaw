@@ -580,6 +580,7 @@ export const inspectManagedPlugin = withManagedPluginCache(
         components: projectInstalledPluginComponents({
           manifest,
           declared: pendingReview.declared,
+          config: params.config,
         }),
         grants: pendingReview.grants,
         reviewToken: pendingReview.reviewToken,
@@ -655,7 +656,7 @@ export const inspectManagedPlugin = withManagedPluginCache(
         ...(source ? { source } : {}),
         ...summary,
         declared,
-        components: projectInstalledPluginComponents({ manifest, declared }),
+        components: projectInstalledPluginComponents({ manifest, declared, config: params.config }),
         overview: readInstalledPluginOverview(manifest),
         credentials: manifest
           ? resolvePluginCredentialDescriptors(manifest).map((descriptor) =>

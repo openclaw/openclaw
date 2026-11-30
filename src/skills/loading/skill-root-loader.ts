@@ -113,6 +113,7 @@ export function loadSkillRootRecords(params: {
   config?: OpenClawConfig;
   rejectHardlinks?: boolean;
   mode?: "audit";
+  terminal?: true;
   onDiagnostic?: (diagnostic: LocalSkillLoadDiagnostic) => void;
 }): LoadedSkillRecord[] {
   const discoveryRoot = {
@@ -152,6 +153,7 @@ export function loadSkillRootRecords(params: {
     source: params.source,
     limits,
     allowedSymlinkTargetRealPaths,
+    terminal: params.terminal,
     onDiagnostic: params.onDiagnostic,
   });
   const maxSkillsLoadedPerSource = Math.max(0, limits.maxSkillsLoadedPerSource);
