@@ -300,6 +300,19 @@ describe("memory actor history", () => {
       });
       expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThan(8 * 1024 * 1024);
     }
+    expect(await read("visitor-source", { purpose: "artifacts" })).toMatchObject({
+      messages: [
+        { seq: 1, message: { content: "Before" } },
+        {
+          seq: 2,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "[chat.history omitted: message too large]" }],
+          },
+        },
+        { seq: 3, message: { content: "After" } },
+      ],
+    });
     const older = await read("page", { options: { offset: 1, maxMessages: 2 } });
     expect(messageIds(older.messages)).toEqual(["before", "large"]);
     expect(

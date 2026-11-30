@@ -802,8 +802,7 @@ suite.define(() => {
       suite.server.baseUrl,
     );
     await page.goto(documentUrl.toString());
-    const getRequest = await gateway.waitForRequest("question.get");
-    expect(getRequest.params).toEqual({ id: request.id });
+    expect((await gateway.waitForRequest("question.get")).params).toEqual({ id: request.id });
 
     const document = page.locator("openclaw-question-page");
     await document.waitFor();
@@ -828,7 +827,6 @@ suite.define(() => {
       secretStoreAllowedHosts: ["api.example.test"],
     });
     const outcomeHeading = document.getByRole("heading", { name: "Answered", exact: true });
-    await outcomeHeading.waitFor();
     await expectFocused(outcomeHeading);
     const promptLeft = await document
       .locator(".chat-question-summary__prompt")
@@ -844,7 +842,9 @@ suite.define(() => {
     expect(await page.title()).toBe("Answered — OpenClaw");
     expect(await document.textContent()).not.toContain(fakeSecret);
     expect(await document.textContent()).not.toContain("stored");
-    expect(new URL(page.url()).pathname).toBe(`/operator/ask/${request.id}`);
+    await document.getByRole("link", { name: "Open OpenClaw", exact: true }).click();
+    await page.waitForURL((url) => url.pathname === "/operator/chat/main/question-proof");
+    await page.locator("openclaw-app-shell").waitFor();
   });
 
   it("keeps the file field and question actions inside the phone panel before and after selection", async () => {

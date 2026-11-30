@@ -373,6 +373,7 @@ extension OpenClawSnapshotUITests {
     }
 
     func testAddingRecentPhotosFocusesDraft() throws {
+        XCUIApplication().resetAuthorizationStatus(for: .photos)
         self.launchApp(for: Self.chatScreenshotTarget, appearance: "light", additionalArguments: [
             "--openclaw-empty-chat-fixture",
         ])
@@ -380,14 +381,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(self.chatMessageInput(in: app).waitForExistence(timeout: 8))
         let keyboard = app.keyboards.firstMatch
         XCTAssertFalse(keyboard.exists)
-        app.buttons["chat-attachment-picker"].tap()
-        let access = app.buttons["chat-composer-add-photos-access"]
-        if access.exists {
-            access.tap()
-            let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Full Access"]
-            XCTAssertTrue(allow.waitForExistence(timeout: 5))
-            allow.tap()
-        }
+        self.openRecentPhotos(in: app)
         for index in 0..<2 {
             let photo = app.buttons.matching(identifier: "chat-composer-add-photo-\(index)").firstMatch
             XCTAssertTrue(photo.waitForExistence(timeout: 5), "Requires two simulator photos")
@@ -407,6 +401,39 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(keyboard.keys.firstMatch.waitForExistence(timeout: 5))
         XCTAssertLessThan(second.frame.maxY, keyboard.frame.minY)
         self.attachScreenshot(named: "02-add-fotos-teclado")
+    }
+
+    private func openRecentPhotos(in app: XCUIApplication) {
+        app.buttons["chat-attachment-picker"].tap()
+        let access = app.buttons["chat-composer-add-photos-access"]
+        if access.exists {
+            access.tap()
+            let alert = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.firstMatch
+            let allow = alert.buttons.matching(identifier: "Allow Full Access").firstMatch
+            XCTAssertTrue(allow.waitForExistence(timeout: 5))
+            allow.tap()
+        }
+    }
+
+    func testHoldingAnotherRecentPhotoOpensItsOwnMenu() throws {
+        XCUIApplication().resetAuthorizationStatus(for: .photos)
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-empty-chat-fixture"])
+        let app = try XCTUnwrap(self.app)
+        self.openRecentPhotos(in: app)
+        let first = app.buttons.matching(identifier: "chat-composer-add-photo-0").firstMatch
+        let second = app.buttons.matching(identifier: "chat-composer-add-photo-1").firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 5), "Requires two simulator photos")
+        first.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.2)).tap()
+        XCTAssertEqual(app.buttons["chat-composer-add-marked"].label, "Add 1 photo")
+        let heldPhotoLabel = second.label
+        second.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.65)).press(forDuration: 1)
+        // The first photo's menu offers just the marked photo; the second offers both.
+        XCTAssertTrue(app.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", "Add 2 photos")).firstMatch.waitForExistence(timeout: 5))
+        let preview = app.descendants(matching: .any)["chat-composer-recent-photo-preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        XCTAssertEqual(preview.label, heldPhotoLabel)
+        XCTAssertGreaterThan(preview.frame.width, second.frame.width)
     }
 
     func testChatComposerAddSheetReachesSkillsAndConnectorTools() throws {

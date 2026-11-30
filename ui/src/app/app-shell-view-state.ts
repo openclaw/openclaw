@@ -58,6 +58,7 @@ export interface ShellViewHost extends ShellLazyOverlayHost, ShellNavigationElem
   terminalPanel?: HTMLElement & { readonly available?: boolean };
   readonly shellRevision: () => number;
   readonly navigationRevision: () => number;
+  readonly viewportRevision: () => number;
   readonly runtime: ApplicationRuntime | undefined;
   readonly activeSessionKey: string;
   readonly custodianMinimizeRequestId: number;
