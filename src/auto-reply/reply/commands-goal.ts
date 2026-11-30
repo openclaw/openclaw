@@ -14,7 +14,7 @@ import { commandReply as goalReply, defineAuthorizedTextCommand } from "./comman
 import { markCommandSessionMetadataChanged } from "./command-session-metadata.js";
 import { matchSlashCommandToken, splitCommandAction } from "./commands-slash-parse.js";
 import type { CommandHandler, HandleCommandsParams } from "./commands-types.js";
-import { forgetGoalStarter, recordGoalStarter } from "./goal-continuation-return.js";
+import { recordGoalStarter } from "./goal-continuation-return.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
 
 const GOAL_COMMAND_PREFIX = "/goal";
@@ -219,8 +219,6 @@ export const handleGoalCommand: CommandHandler = defineAuthorizedTextCommand(
         const starter = readReplySourceInput(params.opts)?.sourceAdapter
           ?.initiatingPersonalOperator;
         recordGoalStarter({ sessionKey: params.sessionKey, goalId: result.startedGoalId }, starter);
-      } else if (result.changed && params.sessionEntry?.goal?.status === "complete") {
-        forgetGoalStarter(params.sessionKey, params.sessionEntry.goal.id);
       }
       if (result.continuationPrompt) {
         applyCommandTextToParams(params, result.continuationPrompt);

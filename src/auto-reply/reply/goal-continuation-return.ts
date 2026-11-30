@@ -94,13 +94,6 @@ export function readGoalStarter(goal: GoalIdentity): AdmittedRunOperatorAuthorit
   return recorded?.goalId === goal.goalId ? recorded.starter : undefined;
 }
 
-/** A completed Goal keeps no starter; a newer Goal's starter is never touched. */
-export function forgetGoalStarter(sessionKey: string, goalId: string): void {
-  if (goalStarters.get(sessionKey)?.goalId === goalId) {
-    goalStarters.delete(sessionKey);
-  }
-}
-
 function closeGoalReturn(owner: GoalReturn): void {
   if (owner.closed) {
     return;
@@ -204,7 +197,6 @@ export function bindCreatedGoalContinuation(params: GoalToolContinuation): void 
 
 /** Only the committed completion of this return's goal permits its next explicit creation. */
 export function releaseCompletedGoalContinuation(params: GoalToolContinuation): void {
-  forgetGoalStarter(params.sessionKey, params.goalId);
   const owner = activeGoalReturnForTool(params);
   if (owner?.continuation?.goalId === params.goalId) {
     owner.continuation = undefined;

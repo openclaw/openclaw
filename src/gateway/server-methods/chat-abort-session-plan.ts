@@ -1,6 +1,5 @@
 import { captureExecRequestCancellation } from "../../agents/bash-process-control.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
-import { readGoalStarter } from "../../auto-reply/reply/goal-continuation-return.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
@@ -43,20 +42,12 @@ import {
   bindChatAbortManagedSession,
   canRequesterAbortChatRun,
   captureSessionAbortRequestOrigin,
+  inputStartedBy,
   resolveAuthorizedRunsForSessionKeys,
   resolveAuthorizedQueuedTurnsForSession,
 } from "./chat-abort-authorization.js";
 import type { ChatSessionAbortParams, ChatSessionAbortResult } from "./chat-abort-runtime.types.js";
 import { createSessionAbortPersistence } from "./session-abort-persistence.js";
-
-/** A Goal turn's starter is recorded per Goal; any other input carries its own on its adapter. */
-function startedBy(input: SessionControllerInput, adapter = input.sourceAdapter) {
-  const goal = input.source?.goalContinuation;
-  const sessionKey = getSessionControllerSourceIdentity(input).sessionKey;
-  return goal
-    ? readGoalStarter({ sessionKey, goalId: goal.goalId })
-    : adapter?.initiatingPersonalOperator;
-}
 
 /** Resolve once at the cancellation boundary; persist captured partials only after Stop. */
 export function prepareChatSessionAbort(
@@ -193,7 +184,7 @@ export function prepareChatSessionAbort(
           {
             ...getSessionControllerSourceIdentity(input),
             requester: adapter?.requester,
-            initiatingPersonalOperator: startedBy(input, adapter),
+            initiatingPersonalOperator: inputStartedBy(input, adapter),
           },
           requester,
         )
@@ -366,7 +357,7 @@ export function prepareChatSessionAbort(
             {
               ...getSessionControllerSourceIdentity(input),
               requester: adapter?.requester,
-              initiatingPersonalOperator: startedBy(input, adapter),
+              initiatingPersonalOperator: inputStartedBy(input, adapter),
             },
             requester,
           )

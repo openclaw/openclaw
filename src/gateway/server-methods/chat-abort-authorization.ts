@@ -1,11 +1,14 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import type { SubagentRequestSessionOrigin } from "../../agents/subagents/registry/subagent-exec-request-ownership.js";
+import { readGoalStarter } from "../../auto-reply/reply/goal-continuation-return.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
+import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
+import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import {
   getRpcSourceIdentity,
   listRpcSourceEntriesForSession,
@@ -216,6 +219,15 @@ export function getChatRunAbortAuthority(source: RpcSourceRef): ChatRunAbortAuth
     requester: source.adapter.requester,
     initiatingPersonalOperator: source.adapter.initiatingPersonalOperator,
   };
+}
+
+/** A Goal turn's starter is recorded per Goal; any other input carries its own on its adapter. */
+export function inputStartedBy(input: SessionControllerInput, adapter = input.sourceAdapter) {
+  const goal = input.source?.goalContinuation;
+  const sessionKey = getSessionControllerSourceIdentity(input).sessionKey;
+  return goal
+    ? readGoalStarter({ sessionKey, goalId: goal.goalId })
+    : adapter?.initiatingPersonalOperator;
 }
 
 export function canRequesterAbortChatRun(

@@ -48,6 +48,7 @@ import {
   canRequesterAbortChatRun,
   captureChatAbortAuthority,
   getChatRunAbortAuthority,
+  inputStartedBy,
   resolveChatAbortTargetRejection,
   resolveChatAbortSessionRestriction,
 } from "./chat-abort-authorization.js";
@@ -436,7 +437,7 @@ export async function handleChatAbortRequestWithLifecycle(
         !authorizeRunTarget({
           ...activeIdentity,
           requester: reserved.sourceAdapter?.requester,
-          initiatingPersonalOperator: reserved.sourceAdapter?.initiatingPersonalOperator,
+          initiatingPersonalOperator: inputStartedBy(reserved),
         })
       ) {
         return;

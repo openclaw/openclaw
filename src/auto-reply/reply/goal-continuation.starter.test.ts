@@ -75,18 +75,19 @@ it("replaces the starter when a new Goal starts, with none when no person starte
   expect(readGoalStarter(goal("goal-3"))).toBeUndefined();
 });
 
-it("forgets the starter when the Goal completes and when the Gateway restarts", () => {
-  recordGoalStarter(goal("goal-1"), person("carol"));
+it("keeps the starter while the completing turn runs, and forgets it on restart", () => {
+  const carol = person("carol");
+  recordGoalStarter(goal("goal-1"), carol);
+  // update_goal complete runs inside a goal turn; its starter can still stop that turn.
   releaseCompletedGoalContinuation({
     sessionKey,
     agentId: "main",
     storePath: "/x",
     goalId: "goal-1",
   });
-  expect(readGoalStarter(goal("goal-1"))).toBeUndefined();
-  recordGoalStarter(goal("goal-2"), person("carol"));
+  expect(readGoalStarter(goal("goal-1"))).toBe(carol);
   rotateAgentEventLifecycleGeneration();
-  expect(readGoalStarter(goal("goal-2"))).toBeUndefined();
+  expect(readGoalStarter(goal("goal-1"))).toBeUndefined();
 });
 
 it("records the person whose turn created the Goal with create_goal", () => {
