@@ -44,6 +44,7 @@ type AcpPendingToolCall = {
 
 export type AcpAgentWaitResult = {
   status?: "ok" | "error" | "timeout";
+  endedAt?: number;
   stopReason?: string;
   error?: string;
   terminalReply?: AgentRunTerminalReplySnapshot;

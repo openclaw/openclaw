@@ -99,6 +99,8 @@ export async function submitEmbeddedAttemptPrompt(input: {
     context: Parameters<StreamFn>[1],
     signal?: AbortSignal,
     fixedTokenPressure?: FixedRequestTokenPressure,
+    /** The measured anchor of a request that this request only appends to. */
+    extendsRequest?: MeasuredRequestContext,
   ) => MeasuredRequestContext | undefined | Promise<MeasuredRequestContext | undefined>;
   persistToolResultProjections: () => Promise<void>;
   prependContext?: string;
@@ -207,12 +209,13 @@ export async function submitEmbeddedAttemptPrompt(input: {
           assertRequestCurrent();
           if (foregroundRequest && input.compactBeforeRequest) {
             const checkpoint = await input.compactBeforeRequest(
-              async (compactionModel, compactionContext, compactionOptions) => {
+              async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
                 await input.onModelRequest?.(
                   compactionModel,
                   compactionContext,
                   compactionOptions?.signal,
                   input.prepareRequestTokenPressure?.(compactionContext),
+                  extendsRequest,
                 );
                 assertRequestCurrent();
                 return baseStreamFn(compactionModel, compactionContext, compactionOptions);
