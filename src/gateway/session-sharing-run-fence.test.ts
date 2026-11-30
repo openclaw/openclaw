@@ -55,20 +55,34 @@ const inState = (run: (env: NodeJS.ProcessEnv) => Promise<void>) =>
     }
   });
 
+const startedRun = async (env: NodeJS.ProcessEnv, kind: "plain" | "incognito") => {
+  const scope = {
+    agentId: "main",
+    env,
+    sessionId: kind,
+    sessionKey: kind === "plain" ? "agent:main:plain-run" : "agent:main:dashboard:incognito-run",
+  };
+  const entry = {
+    sessionId: scope.sessionId,
+    lifecycleRevision: `${kind}-revision-1`,
+    updatedAt: 1,
+    ...(kind === "plain" ? { visibility: "shared" as const } : { incognito: true as const }),
+  };
+  await upsertEntry(scope, entry);
+  const client = roleClient("write", `${kind}-runner`);
+  if (kind === "incognito") {
+    client.connect.scopes = ["operator.admin"];
+  }
+  return { scope, entry, run: await startRun(scope, client) };
+};
+
 it.each([
-  ["reset", { sessionId: "plain-reset", lifecycleRevision: "plain-revision-reset" }],
-  ["lifecycle revision change", { lifecycleRevision: "plain-revision-2" }],
-] as const)("trips a started chat run at retain on a session %s", (_change, next) =>
+  ["plain", "reset", { sessionId: "reset", lifecycleRevision: "revision-reset" }],
+  ["plain", "lifecycle revision change", { lifecycleRevision: "revision-2" }],
+  ["incognito", "reset", { sessionId: "reset", lifecycleRevision: "revision-reset" }],
+] as const)("trips a started %s chat run at retain on a session %s", (kind, _change, next) =>
   inState(async (env) => {
-    const scope = { agentId: "main", env, sessionId: "plain", sessionKey: "agent:main:plain-run" };
-    const entry = {
-      sessionId: scope.sessionId,
-      lifecycleRevision: "plain-revision-1",
-      updatedAt: 1,
-      visibility: "shared" as const,
-    };
-    await upsertEntry(scope, entry);
-    const run = await startRun(scope, roleClient("write", "plain-runner"));
+    const { scope, entry, run } = await startedRun(env, kind);
     using _ = { [Symbol.dispose]: run.release };
     run.authority.retain!()();
 
@@ -79,16 +93,7 @@ it.each([
 
 it("keeps a started Incognito run through a role-definition edit and refuses the next request", () =>
   inState(async (env) => {
-    const scope = {
-      agentId: "main",
-      env,
-      sessionId: "incognito",
-      sessionKey: "agent:main:dashboard:incognito-run",
-    };
-    await upsertEntry(scope, { incognito: true, sessionId: scope.sessionId, updatedAt: 1 });
-    const client = roleClient("write", "incognito-runner");
-    client.connect.scopes = ["operator.admin"];
-    const run = await startRun(scope, client);
+    const { run } = await startedRun(env, "incognito");
     using _ = { [Symbol.dispose]: run.release };
 
     run.cfg.gateway!.roles!.definitions.write!.agents = ["other"];
