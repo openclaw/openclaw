@@ -8,7 +8,7 @@ import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { MemoryCliSessionHistoryIndex } from "../gateway/cli-session-history-index-memory.js";
 import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
-import type { CliOutput } from "./cli-output-contracts.js";
+import type { CliNativeReply, CliOutput } from "./cli-output-contracts.js";
 import { transformCliResultText } from "./cli-output-results.js";
 import { createClaudeParser, joinJsonlFrames } from "./cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
@@ -57,7 +57,8 @@ it.each([
   async ({ transformed, finalInterim }) => {
     setRuntimeConfigSnapshot({});
     const { target, context } = await prepareHistoryRun("held-answer", "held-answer-run");
-    const parser = createClaudeParser();
+    const replies: CliNativeReply[] = [];
+    const parser = createClaudeParser({ onNativeReply: (reply) => replies.push(reply) });
     for (const [index, text] of ["PARENT_COMPLETE", "CHILD_COMPLETE"].entries()) {
       parser.push(
         joinJsonlFrames(
@@ -89,7 +90,15 @@ it.each([
     if (!output) {
       throw new Error("Expected completed CLI output");
     }
-    execute.mockResolvedValue(transformed ? transformCliResultText(output, replacements) : output);
+    // The process layer applies output replacements before the runner sees replies or output.
+    execute.mockImplementation(async (_context, _session, options) => {
+      for (const reply of replies) {
+        options?.onNativeReply?.(
+          transformed ? { ...reply, text: reply.text.replace("COMPLETE", "DONE") } : reply,
+        );
+      }
+      return transformed ? transformCliResultText(output, replacements) : output;
+    });
     if (transformed) {
       context.backendResolved.textTransforms = { output: replacements };
     }

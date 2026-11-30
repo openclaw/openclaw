@@ -1,4 +1,5 @@
 import { acquireCronRootTranscriptLease } from "../config/sessions/transcript-lease.js";
+import { isAbortError } from "../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { ImageContent } from "../llm/types.js";
@@ -16,7 +17,7 @@ import {
   hasCompletionMessageSessionSpawn,
 } from "./accepted-session-spawn.js";
 import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted-run-context.js";
-import type { CliOutput } from "./cli-output-contracts.js";
+import type { CliNativeReply, CliOutput } from "./cli-output-contracts.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { acceptsCliLiveSession } from "./cli-runner/cli-live-session-registry.js";
 import {
@@ -42,6 +43,7 @@ import {
   persistApprovedCliUserTurnTranscript,
   persistCliAssistantTranscript,
   persistCliRunBlock,
+  resolveCliAssistantRows,
   resolveCliAssistantStopReason,
   runCliAgentEndHook,
 } from "./cli-runner/cli-run-transcript.js";
@@ -413,27 +415,34 @@ async function runPreparedCliAgentOwned(
             },
           };
     diagnosticLifecycle?.setPhase("send");
-    const output = await executePreparedCliRun(
-      attemptContext,
-      cliSessionIdToUse,
-      diagnosticLifecycle || promptImages
+    // Completed visible Claude records, by native identity. A failed attempt still keeps them.
+    const nativeReplies = new Map<string, CliNativeReply>();
+    const persistFailedAttemptReplies = async (error: unknown) =>
+      turnSideEffectsDisabled ||
+      (await persistCliAssistantTranscript({
+        runParams: params,
+        text: "",
+        modelId: context.modelId,
+        stopReason: isAbortError(error) ? "aborted" : "error",
+        nativeReplies: nativeReplies.values(),
+      }));
+    const output = await executePreparedCliRun(attemptContext, cliSessionIdToUse, {
+      promptImages,
+      onNativeReply: (reply) => nativeReplies.set(reply.externalId, reply),
+      ...(diagnosticLifecycle
         ? {
-            promptImages,
-            ...(diagnosticLifecycle
-              ? {
-                  onPhase: diagnosticLifecycle.setPhase,
-                  onPromptPrepared: (prompt: string) =>
-                    diagnosticLifecycle.publishCapturedContent({ userPrompt: prompt }),
-                }
-              : {}),
+            onPhase: diagnosticLifecycle.setPhase,
+            onPromptPrepared: (prompt: string) =>
+              diagnosticLifecycle.publishCapturedContent({ userPrompt: prompt }),
           }
-        : undefined,
-    ).catch(async (error: unknown) => {
+        : {}),
+    }).catch(async (error: unknown) => {
       const refused = readCliStreamRefusalOutput(error);
       if (refused) {
         stopFallbackAfterToolEffects(error, refused);
         await persistStoppedFirstCliSession(error, refused, cliSessionIdToUse);
       }
+      await persistFailedAttemptReplies(error);
       throw error;
     });
     try {
@@ -487,6 +496,7 @@ async function runPreparedCliAgentOwned(
         cliFailoverContext,
       );
       stopFallbackAfterToolEffects(error, output);
+      await persistFailedAttemptReplies(error);
       throw attachCliMessagingDeliveryEvidence(error, output);
     }
     const assistantTexts = assistantText ? [assistantText] : [];
@@ -522,6 +532,7 @@ async function runPreparedCliAgentOwned(
       preparedReply,
       assistantText,
       lastAssistant,
+      nativeReplies,
       sourceReplyWasDelivered: sourceReplyMirror.delivered,
       usedHistoryPrompt:
         cliSessionIdToUse === undefined && context.openClawHistoryPrompt !== undefined,
@@ -565,6 +576,7 @@ async function runPreparedCliAgentOwned(
         preparedReply,
         assistantText,
         lastAssistant,
+        nativeReplies,
         sourceReplyWasDelivered,
         usedHistoryPrompt,
       } = result;
@@ -581,22 +593,6 @@ async function runPreparedCliAgentOwned(
               context.cwd ?? context.workspaceDir,
               { skipTranscriptProbe: acceptsCliLiveSession(context) },
             );
-        // Claude saves each narration and the final answer as its own native row. Keep only the
-        // final message here, keyed to its native row, so imported history shows each row once.
-        const nativeFinal =
-          !output.yielded &&
-          !output.terminalInterruption &&
-          output.resumeCheckpointId &&
-          effectiveCliSessionId &&
-          preparedReply.finalMessageText
-            ? {
-                text: preparedReply.finalMessageText,
-                identity: {
-                  cliSessionId: effectiveCliSessionId,
-                  externalId: output.resumeCheckpointId,
-                },
-              }
-            : undefined;
         const pricedUsage = await buildCliAssistantTranscriptUsage({
           runParams: params,
           modelId: context.modelId,
@@ -606,12 +602,13 @@ async function runPreparedCliAgentOwned(
         });
         const assistantTranscript = await persistCliAssistantTranscript({
           runParams: params,
-          // Dispatch owns source-reply transcript mirrors and their idempotency keys.
-          // Persisting them here would duplicate the same visible assistant reply.
-          text: sourceReplyWasDelivered ? "" : (nativeFinal?.text ?? output.text),
-          ...(nativeFinal
-            ? { nativeIdentity: nativeFinal.identity, interimReplies: output.interimNativeReplies }
-            : {}),
+          ...resolveCliAssistantRows({
+            output,
+            finalMessageText: preparedReply.finalMessageText,
+            cliSessionId: effectiveCliSessionId,
+            nativeReplies: nativeReplies.values(),
+            sourceReplyWasDelivered,
+          }),
           modelId: context.modelId,
           usage: pricedUsage.usage,
           stopReason: resolveCliAssistantStopReason(output),

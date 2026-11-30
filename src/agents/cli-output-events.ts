@@ -19,6 +19,7 @@ import type {
 } from "./cli-output-contracts.js";
 import {
   isClaudeSubagentRecord,
+  isClaudeSyntheticNoResponse,
   isClaudeToolResultBlockType,
   isClaudeToolUseBlockType,
   isGeminiStreamJsonDialect,
@@ -649,6 +650,31 @@ export function partitionLeadingTaggedReasoning(
   return reasoningText
     ? { pending: false, reasoningText, visibleText: text.slice(end) }
     : { pending: false, reasoningText: "", visibleText: text };
+}
+
+/** Visible text after leading tagged reasoning; empty while that reasoning is unterminated. */
+export function claudeVisibleText(text: string): string {
+  const visible = partitionLeadingTaggedReasoning(text, true);
+  return visible.pending ? "" : visible.visibleText.trim();
+}
+
+/**
+ * Visible text of one completed Claude assistant record; thinking, tool blocks and the
+ * synthetic no-response record are excluded.
+ */
+export function claudeVisibleRecordText(record: Record<string, unknown>): string {
+  const content = isRecord(record.message) ? record.message.content : undefined;
+  return Array.isArray(content) && !isClaudeSyntheticNoResponse(record)
+    ? claudeVisibleText(
+        content
+          .flatMap((block) =>
+            isRecord(block) && block.type === "text" && typeof block.text === "string"
+              ? [block.text]
+              : [],
+          )
+          .join(""),
+      )
+    : "";
 }
 
 export function createLeadingTaggedReasoningRouter() {
