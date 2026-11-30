@@ -2749,6 +2749,26 @@ class WearChatEventFlowTest {
       assertNull(flow.nextInputLaunch())
     }
 
+  @Test
+  @Config(qualifiers = "w227dp-h227dp-round-hdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun dictateLauncherEntryStartsTheRecognizerWithoutALaunchExtra() =
+    withFlow { flow ->
+      val app = RuntimeEnvironment.getApplication()
+
+      fun launcher(className: String) = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(app.packageName, className)
+
+      flow.observeMainActivity(launcher(wearDictateLauncherClassName))
+      flow.completeInput(dictate = true, text = "Remapped request")
+      assertEquals(listOf("Remapped request"), flow.sentMessages)
+      flow.historyMessages = """[{"id":"remapped","role":"assistant","content":"Remapped reply","idempotencyKey":"${flow.runId}"}]"""
+      flow.emit("final")
+      flow.settleApp()
+
+      flow.warmLaunch(launcher(MainActivity::class.java.name))
+      assertNull("The app icon must not start dictation", flow.nextInputLaunch())
+    }
+
   private class Flow {
     private val existingLoopers = ShadowLooper.getAllLoopers().toSet()
     private val app = RuntimeEnvironment.getApplication() as WearApplication
@@ -2858,12 +2878,14 @@ class WearChatEventFlowTest {
       idle()
     }
 
-    fun observeMainActivity(target: WearLaunchTarget) {
+    fun observeMainActivity(target: WearLaunchTarget) = observeMainActivity(Intent().putExtra(extraWearLaunchTarget, target.rawValue))
+
+    fun observeMainActivity(launch: Intent) {
       originalScale = Settings.Global.getFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
       Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
       owner.viewModelStore.clear()
       idle()
-      val controller = Robolectric.buildActivity(MainActivity::class.java, Intent().putExtra(extraWearLaunchTarget, target.rawValue))
+      val controller = Robolectric.buildActivity(MainActivity::class.java, launch)
       // Bind this test application before Activity's cached default factory can
       // reuse an Application from an earlier Robolectric test.
       vm = ViewModelProvider(controller.get(), ViewModelProvider.AndroidViewModelFactory(app))[WearViewModel::class.java]
@@ -2877,8 +2899,10 @@ class WearChatEventFlowTest {
       assertTrue("MainActivity connection: $state", state.connected)
     }
 
-    fun warmLaunch(target: WearLaunchTarget) {
-      checkNotNull(replyObserver).newIntent(Intent().putExtra(extraWearLaunchTarget, target.rawValue))
+    fun warmLaunch(target: WearLaunchTarget) = warmLaunch(Intent().putExtra(extraWearLaunchTarget, target.rawValue))
+
+    fun warmLaunch(launch: Intent) {
+      checkNotNull(replyObserver).newIntent(launch)
       settleApp()
     }
 

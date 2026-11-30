@@ -46,6 +46,18 @@
             </intent-filter>
         </activity>
 
+        <!-- Button remappers can only launch launcher components, so this entry starts dictation without an extra. -->
+        <activity-alias
+            android:name=".DictateLauncher"
+            android:exported="true"
+            android:label="@string/dictate_launcher_label"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <service
             android:name=".WearProxyListenerService"
             android:exported="true"

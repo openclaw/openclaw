@@ -3832,6 +3832,7 @@
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.65d23283b29e6985","source":"Open sessions and reply through your paired phone"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.88b9aad3b451616f","source":"Open thread"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.84244f73da2b8e3b","source":"OpenClaw"},
+    {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.61711bc929cd0973","source":"OpenClaw Dictate"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.1fe4b65f1a1f2cf4","source":"OpenClaw replies"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.3c15b7d9c019e4b5","source":"OpenClaw reply"},
     {"path":"apps/android/wear/src/main/res/values/strings.xml","kind":"resource-string","surface":"android","id":"native.android.630b8992c47db41c","source":"PHONE PROXY"},

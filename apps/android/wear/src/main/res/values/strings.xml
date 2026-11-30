@@ -10,6 +10,7 @@
     <!-- The serialized native-locale refresh publishes these pending translations after merge. -->
     <string name="microphone_permission_required" tools:ignore="MissingTranslation">Microphone permission required</string>
     <string name="open_settings" tools:ignore="MissingTranslation">Open Settings</string>
+    <string name="dictate_launcher_label" tools:ignore="MissingTranslation">OpenClaw Dictate</string>
     <string name="dictate">Dictate</string>
     <string name="live">Live</string>
     <string name="thread">Thread</string>

@@ -5,6 +5,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.RemoteInput
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -47,6 +48,9 @@ import java.util.Locale
 
 internal const val extraWearLaunchTarget = "openclaw.wear.launchTarget"
 
+// Launcher alias for button remappers that start a component without extras.
+internal const val wearDictateLauncherClassName = "ai.openclaw.wear.DictateLauncher"
+
 internal enum class WearLaunchTarget(
   val rawValue: String,
   val initialPage: WearHomePage,
@@ -63,8 +67,9 @@ internal enum class WearLaunchTarget(
 
 // Launched as the watch's default assistant: open the live Talk page.
 internal fun parseWearLaunchTarget(intent: Intent?): WearLaunchTarget =
-  when (intent?.action) {
-    Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND -> WearLaunchTarget.Voice
+  when {
+    intent?.action == Intent.ACTION_ASSIST || intent?.action == Intent.ACTION_VOICE_COMMAND -> WearLaunchTarget.Voice
+    intent?.component?.className == wearDictateLauncherClassName -> WearLaunchTarget.Dictate
     else -> WearLaunchTarget.fromRawValue(intent?.getStringExtra(extraWearLaunchTarget))
   }
 
@@ -72,6 +77,9 @@ internal fun consumeWearLaunchTarget(intent: Intent?): WearLaunchTarget =
   parseWearLaunchTarget(intent).also {
     intent?.removeExtra(extraWearLaunchTarget)
     if (intent?.action == Intent.ACTION_ASSIST || intent?.action == Intent.ACTION_VOICE_COMMAND) intent.action = Intent.ACTION_MAIN
+    intent?.component?.takeIf { it.className == wearDictateLauncherClassName }?.let { alias ->
+      intent.component = ComponentName(alias.packageName, MainActivity::class.java.name)
+    }
   }
 
 internal data class WearNavigationRequest(
@@ -102,13 +110,16 @@ internal data class WearLaunchState(
   fun dictationHandled(requestId: Int): WearLaunchState = if (dictationRequestId == requestId) copy(dictationRequestId = null) else this
 
   companion object {
-    // A restored activity keeps its launch page but never replays a one-shot dictation.
+    // A restored activity, or one reopened from Recents with its original launch intent,
+    // keeps its launch page but never replays a one-shot dictation.
     fun initial(
       intent: Intent?,
       restored: Boolean = false,
     ): WearLaunchState {
+      val fromRecents = ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+      val replayed = restored || fromRecents
       val target = consumeWearLaunchTarget(intent)
-      if (target != WearLaunchTarget.Dictate || restored) return WearLaunchState(initialTarget = target)
+      if (target != WearLaunchTarget.Dictate || replayed) return WearLaunchState(initialTarget = target)
       return WearLaunchState(initialTarget = target, nextRequestId = 1, dictationRequestId = 1)
     }
   }
