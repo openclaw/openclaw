@@ -142,7 +142,8 @@ export const agentResult = () => ({
   payloads: [{ text: "Synthetic request settled" }],
   meta: { agentMeta: {} },
 });
-installRequesterCronAuthorityTestHooks();
+// Scheduled runs check that the session creator's recorded human owner still exists.
+installRequesterCronAuthorityTestHooks("pr-automation-owner@example.test");
 const createRepo = useManagedWorktreeTestRepository();
 export const localCommands =
   await vi.importActual<typeof import("../process/exec.js")>("../process/exec.js");
