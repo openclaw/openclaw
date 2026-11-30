@@ -1,6 +1,10 @@
 import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { AgentMessage, ToolResultContentSource } from "./types.js";
+import type {
+  AgentMessage,
+  ObservedToolResultContentSource,
+  ToolResultContentSource,
+} from "./types.js";
 
 type TurnTaintMetadata = {
   resultContentSource?: ToolResultContentSource;
@@ -22,7 +26,8 @@ function readTurnTaintMetadata(message: AgentMessage): TurnTaintMetadata | undef
 }
 
 export function toolResultTaintsTurn(message: ToolResultMessage): boolean {
-  return readTurnTaintMetadata(message)?.resultContentSource === "network";
+  const metadata = readTurnTaintMetadata(message);
+  return metadata?.turnTainted === true || metadata?.resultContentSource === "network";
 }
 
 export function isActiveTurnTainted(messages: readonly AgentMessage[]): boolean {
@@ -52,14 +57,17 @@ export function withAssistantTurnTaint(
 
 export function withToolResultContentSource(
   message: ToolResultMessage,
-  source: ToolResultContentSource | undefined,
+  source: ObservedToolResultContentSource | undefined,
 ): ToolResultMessage {
   if (!source) {
     return message;
   }
   const sourcedMessage = {
     ...message,
-    __openclaw: { ...readTurnTaintMetadata(message), resultContentSource: source },
+    __openclaw: {
+      ...readTurnTaintMetadata(message),
+      ...(source === "untrusted-memory" ? { turnTainted: true } : { resultContentSource: source }),
+    },
   } satisfies ToolResultMessage & { __openclaw: TurnTaintMetadata };
   return sourcedMessage;
 }

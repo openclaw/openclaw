@@ -49,7 +49,7 @@ import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { resolveAgentRunAbortLifecycleFields } from "./run-termination.js";
 import { getSkillInstructionFingerprint } from "./skill-instruction-result.js";
 import { resolveToolExecutionErrorKind } from "./tool-execution-error.js";
-import type { ToolOutcomeObserver } from "./tool-outcome-observation.js";
+import type { ToolOutcomeObservation, ToolOutcomeObserver } from "./tool-outcome-observation.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { resolveToolResultFailureKind } from "./tool-result-error.js";
 import { getToolTerminalPresentation } from "./tool-terminal-presentation.js";
@@ -538,7 +538,7 @@ export function summarizeToolParams(params: unknown): DiagnosticToolParamsSummar
 export function observeToolOutcome(args: {
   ctx?: HookContext;
   toolName: string;
-  resultContentSource?: AnyAgentTool["resultContentSource"];
+  resultContentSource?: ToolOutcomeObservation["resultContentSource"];
   toolCallOrdinal?: number;
   terminalPresentation?: string;
 }): void {

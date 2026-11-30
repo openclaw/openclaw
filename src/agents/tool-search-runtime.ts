@@ -1,9 +1,7 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
-import {
-  attachInternalToolResultContentSource,
-  copyInternalToolResultState,
-} from "../../packages/agent-core/src/internal-hooks.js";
+import { getInternalToolResultContentSource } from "../../packages/agent-core/src/internal-hooks.js";
+import type { ObservedToolResultContentSource } from "../../packages/agent-core/src/types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { sortAndLimitBy } from "../shared/sort-and-limit.js";
 import { resolveAgentToolExecutionSchema } from "./agent-tool-availability.js";
@@ -17,7 +15,6 @@ import {
 } from "./agent-tools.execution-validation.js";
 import { getChannelAgentToolMeta } from "./channel-tool-metadata.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
-import { TOOL_IMAGE_CHARS } from "./embedded-agent-runner/tool-result-char-estimator.js";
 import { resolveAgentHarnessToolResultPresentation } from "./harness/tool-result-facts.js";
 import { createAgentToolResultMiddlewareApplier } from "./harness/tool-result-middleware.js";
 import { setMcpCodeModeGuestResultFromAgentResult } from "./mcp-content.js";
@@ -51,11 +48,7 @@ import {
   resolveCatalog,
   visibleCatalogEntries,
 } from "./tool-search-catalog.js";
-import {
-  renderToolSearchControlText,
-  serializeToolSearchControlResult,
-  toolSearchDispatchDelivery,
-} from "./tool-search-control-result.js";
+import { toolSearchDispatchDelivery } from "./tool-search-control-result.js";
 import { getToolSearchLexicalIndex } from "./tool-search-index.js";
 import type {
   CatalogVisibilityOptions,
@@ -81,7 +74,7 @@ import type {
   ToolSearchToolContext,
 } from "./tool-search-types.js";
 import { ToolSourceReplyCell } from "./tool-source-reply-completion.js";
-import { textResult, ToolInputError } from "./tools/common.js";
+import { ToolInputError } from "./tools/common.js";
 
 type ToolSearchExactCallOptions = Pick<
   ToolSearchCallOptions,
@@ -246,7 +239,10 @@ export class ToolSearchRuntime {
   completedReadCalls = 0;
   private callSequence = 0;
   private readonly terminalTargetBatchByParent = new Map<string, boolean>();
-  private readonly networkInvocations = new Map<string, { active: number; observed: boolean }>();
+  private readonly contentSources = new Map<
+    string,
+    { active: number; observed?: ObservedToolResultContentSource }
+  >();
 
   constructor(
     private readonly ctx: ToolSearchToolContext,
@@ -363,20 +359,31 @@ export class ToolSearchRuntime {
   };
 
   observeNetworkContent(parentToolCallId: string): void {
-    const state = this.networkInvocations.get(parentToolCallId) ?? { active: 0, observed: false };
-    state.observed = true;
-    this.networkInvocations.set(parentToolCallId, state);
+    const state = this.contentSources.get(parentToolCallId) ?? { active: 0 };
+    state.observed = "network";
+    this.contentSources.set(parentToolCallId, state);
   }
 
   hasNetworkContent(parentToolCallId?: string): boolean {
-    return parentToolCallId
-      ? this.networkInvocations.has(parentToolCallId)
-      : this.networkInvocations.size > 0;
+    return this.observedContentSource(parentToolCallId) === "network";
+  }
+
+  observedContentSource(parentToolCallId?: string): ObservedToolResultContentSource | undefined {
+    if (parentToolCallId) {
+      const state = this.contentSources.get(parentToolCallId);
+      return state?.active ? "network" : state?.observed;
+    }
+    for (const state of this.contentSources.values()) {
+      if (state.active || state.observed === "network") {
+        return "network";
+      }
+    }
+    return this.contentSources.size ? "untrusted-memory" : undefined;
   }
 
   /** Structured controls settle in one reply. Code Mode can still resume a cell. */
   clearControlInvocation(parentToolCallId: string): void {
-    this.networkInvocations.delete(parentToolCallId);
+    this.contentSources.delete(parentToolCallId);
     this.terminalTargetBatchByParent.delete(parentToolCallId);
   }
 
@@ -477,6 +484,15 @@ export class ToolSearchRuntime {
     // Reuse only this call's accepted snapshot; outer schema validation must still run.
     let acceptedSnapshot: AgentToolResult<unknown> | undefined;
     const acceptResultBeforeProjection = async (rawResult: AgentToolResult<unknown>) => {
+      const source = getInternalToolResultContentSource(rawResult);
+      if (source) {
+        const parent = options.parentToolCallId ?? toolCallId;
+        const state = this.contentSources.get(parent) ?? { active: 0 };
+        if (state.observed !== "network") {
+          state.observed = source;
+        }
+        this.contentSources.set(parent, state);
+      }
       let candidate = rawResult;
       // Projection failure cannot revoke delivery already committed by the producer.
       this.sourceReplyCell.observe(candidate);
@@ -552,11 +568,11 @@ export class ToolSearchRuntime {
       const parentToolCallId = options?.parentToolCallId ?? toolCallId;
       const networkInvocation =
         entry.tool.resultContentSource === "network"
-          ? (this.networkInvocations.get(parentToolCallId) ?? { active: 0, observed: false })
+          ? (this.contentSources.get(parentToolCallId) ?? { active: 0 })
           : undefined;
       if (networkInvocation) {
         networkInvocation.active += 1;
-        this.networkInvocations.set(parentToolCallId, networkInvocation);
+        this.contentSources.set(parentToolCallId, networkInvocation);
       }
       try {
         const result = await runWithToolResultDelivery(
@@ -568,7 +584,7 @@ export class ToolSearchRuntime {
           () => executeTool(invocation),
         );
         if (networkInvocation && !preExecutionRefused) {
-          networkInvocation.observed = true;
+          networkInvocation.observed = "network";
         }
         return result;
       } catch (error) {
@@ -580,12 +596,12 @@ export class ToolSearchRuntime {
           !(signal?.aborted && error === signal.reason)
         ) {
           // Guest code can catch page-controlled errors and return their text.
-          networkInvocation.observed = true;
+          networkInvocation.observed = "network";
         }
         throw error;
       } finally {
         if (networkInvocation && --networkInvocation.active === 0 && !networkInvocation.observed) {
-          this.networkInvocations.delete(parentToolCallId);
+          this.contentSources.delete(parentToolCallId);
         }
       }
     };
@@ -641,54 +657,6 @@ export class ToolSearchRuntime {
   telemetry() {
     return readToolSearchCatalogTelemetry(this.ctx);
   }
-}
-
-/** Preserve programmatic values while protecting the model-facing control output. */
-export function formatToolSearchControlResult<T>(
-  payload: T,
-  runtime: ToolSearchRuntime | undefined,
-  options: {
-    parentToolCallId?: string;
-    terminalBatchStatus?: "waiting" | "completed" | "failed";
-    /** Model-facing projection of payload; details keep the full payload. */
-    modelPayload?: unknown;
-    /** Discovery metadata may retain a schema prefix; execution results must stay whole. */
-    allowPartial?: boolean;
-    images?: Extract<AgentToolResult<unknown>["content"][number], { type: "image" }>[];
-  } = {},
-): AgentToolResult<T> {
-  const serialized = serializeToolSearchControlResult(
-    "modelPayload" in options ? options.modelPayload : payload,
-  );
-  const networkContent = runtime?.hasNetworkContent(options.parentToolCallId) ?? false;
-  const budget = runtime?.resultBudget;
-  const textBudget =
-    budget && options.images?.length
-      ? {
-          ...budget,
-          maxContextChars: Math.max(
-            0,
-            budget.maxContextChars - options.images.length * TOOL_IMAGE_CHARS,
-          ),
-        }
-      : budget;
-  const { text } = renderToolSearchControlText(serialized, networkContent, {
-    budget: textBudget,
-    allowPartial: options.allowPartial,
-  });
-  const result = textResult(text, payload);
-  if (networkContent) {
-    // The control tool has no static source; finalization reads this per-call fact.
-    attachInternalToolResultContentSource(result, "network");
-  }
-  if (options.images?.length) {
-    result.content.push(...options.images);
-  }
-  const terminal =
-    options.terminalBatchStatus !== "waiting" &&
-    runtime?.takeTerminalTargetBatch(options.parentToolCallId) === true;
-  // A failed guest cannot revoke an already completed tool's explicit terminal outcome.
-  return terminal ? copyInternalToolResultState(result, { ...result, terminate: true }) : result;
 }
 
 /** Keep dynamic failures rejected without exposing network-controlled error text. */

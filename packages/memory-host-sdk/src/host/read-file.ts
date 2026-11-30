@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import {
   resolveMemoryHostAgentContextLimits,
   resolveMemoryHostAgentWorkspaceDir,
@@ -20,6 +21,9 @@ import type { MemoryExtraPath } from "./types.js";
 
 // Secure markdown memory-file reader for workspace and configured extra paths.
 
+type MemoryReadSource = { relativePath: string; fileHash: string };
+type MemoryFileRead = MemoryReadResult & { readSource?: MemoryReadSource };
+
 function memoryPathNotAllowed(): Error {
   return Object.assign(new Error("path is not an allowed Markdown memory file"), {
     code: "MEMORY_PATH_NOT_ALLOWED",
@@ -35,7 +39,8 @@ export async function readMemoryFile(params: {
   lines?: number;
   defaultLines?: number;
   maxChars?: number;
-}): Promise<MemoryReadResult> {
+  includeReadSource?: boolean;
+}): Promise<MemoryFileRead> {
   const rawPath = params.relPath.trim();
   if (!rawPath) {
     throw new Error("path required");
@@ -47,35 +52,33 @@ export async function readMemoryFile(params: {
   const inWorkspace = relPath.length > 0 && !relPath.startsWith("..") && !path.isAbsolute(relPath);
   const allowedWorkspace = inWorkspace && isMemoryPath(relPath);
   const notFound = (): MemoryReadResult => ({ status: "not_found", text: "", path: relPath });
-  const readFromRoot = async (directory: string): Promise<MemoryReadResult> => {
+  const readFromRoot = async (directory: string): Promise<MemoryFileRead> => {
     const filesystem = await root(directory, {
       hardlinks: "allow",
       maxBytes: Infinity,
       symlinks: allowedWorkspace ? "follow-parents-within-root" : "reject",
     });
-    let content: string;
+    let read: Awaited<ReturnType<typeof filesystem.read>>;
     try {
-      content = (
-        await retryTransientMemoryRead(async () => {
-          try {
-            return await filesystem.read(`./${path.relative(directory, absPath)}`);
-          } catch (err) {
-            // Keep native I/O errors visible to memory callers and the retry predicate.
-            if (
-              err instanceof Error &&
-              "code" in err &&
-              (err.code === "outside-workspace" || err.code === "permission-denied") &&
-              err.cause instanceof Error &&
-              "code" in err.cause &&
-              !isFileMissingError(err.cause) &&
-              err.cause.code !== "ELOOP"
-            ) {
-              throw err.cause;
-            }
-            throw err;
+      read = await retryTransientMemoryRead(async () => {
+        try {
+          return await filesystem.read(`./${path.relative(directory, absPath)}`);
+        } catch (err) {
+          // Keep native I/O errors visible to memory callers and the retry predicate.
+          if (
+            err instanceof Error &&
+            "code" in err &&
+            (err.code === "outside-workspace" || err.code === "permission-denied") &&
+            err.cause instanceof Error &&
+            "code" in err.cause &&
+            !isFileMissingError(err.cause) &&
+            err.cause.code !== "ELOOP"
+          ) {
+            throw err.cause;
           }
-        }, `read memory file ${absPath}`)
-      ).buffer.toString("utf-8");
+          throw err;
+        }
+      }, `read memory file ${absPath}`);
     } catch (err) {
       const code = err && typeof err === "object" && "code" in err ? err.code : undefined;
       if (code === "not-file") {
@@ -87,8 +90,8 @@ export async function readMemoryFile(params: {
       }
       throw err;
     }
-    return buildMemoryReadResult({
-      content,
+    const result = buildMemoryReadResult({
+      content: read.buffer.toString("utf-8"),
       relPath,
       from: params.from,
       lines: params.lines,
@@ -96,6 +99,19 @@ export async function readMemoryFile(params: {
       maxChars: params.maxChars,
       suggestReadFallback: allowedWorkspace,
     });
+    if (!params.includeReadSource || !result.text || !inWorkspace) {
+      return result;
+    }
+    const workspaceRoot = allowedWorkspace
+      ? filesystem.rootReal
+      : await fs.realpath(params.workspaceDir);
+    return {
+      ...result,
+      readSource: {
+        relativePath: path.relative(workspaceRoot, read.realPath).replaceAll(path.sep, "/"),
+        fileHash: sha256Hex(read.buffer),
+      },
+    };
   };
   if (allowedWorkspace) {
     if (!absPath.endsWith(".md")) {
@@ -158,7 +174,8 @@ export async function readAgentMemoryFile(params: {
   relPath: string;
   from?: number;
   lines?: number;
-}): Promise<MemoryReadResult> {
+  includeReadSource?: boolean;
+}): Promise<MemoryReadResult & { readSource?: MemoryReadSource & { workspaceDir: string } }> {
   const settings = resolveMemoryHostSearchPathConfig(params.cfg, params.agentId);
   if (!settings) {
     throw new Error("memory search disabled");
@@ -166,12 +183,14 @@ export async function readAgentMemoryFile(params: {
   const contextLimits = resolveMemoryHostAgentContextLimits(params.cfg, params.agentId);
   const workspaceDir = resolveMemoryHostAgentWorkspaceDir(params.cfg, params.agentId);
   const access = getAgentWorkspaceAccess(workspaceDir, "memoryFiles");
-  return await (access?.memoryFiles?.readFile ?? readMemoryFile)({
+  const { readSource, ...result } = await (access?.memoryFiles?.readFile ?? readMemoryFile)({
     workspaceDir,
     extraPaths: settings.extraPaths,
     relPath: params.relPath,
     from: params.from,
     lines: params.lines,
     maxChars: contextLimits?.memoryGetMaxChars,
+    includeReadSource: params.includeReadSource,
   });
+  return readSource ? { ...result, readSource: { ...readSource, workspaceDir } } : result;
 }

@@ -3,7 +3,7 @@ import type {
   AgentMessage,
   AgentToolResult,
   AgentToolUpdateCallback,
-  ToolResultContentSource,
+  ObservedToolResultContentSource,
 } from "./types.js";
 
 type InternalToolRepeatPolicy = {
@@ -114,7 +114,7 @@ const toolExecutionPreparerByTool = new WeakMap<object, InternalToolExecutionPre
 type InternalToolResultAcknowledgement = () => void;
 const toolResultAcknowledgementByValue = new WeakMap<object, InternalToolResultAcknowledgement>();
 const toolResultProvenanceByValue = new WeakMap<object, object>();
-const toolResultContentSourceByValue = new WeakMap<object, ToolResultContentSource>();
+const toolResultContentSourceByValue = new WeakMap<object, ObservedToolResultContentSource>();
 
 /** Copy present private state without clearing a target's existing slot. */
 function copyInternalSlot<T>(slots: WeakMap<object, T>, source: object, target: object): void {
@@ -228,7 +228,7 @@ export function getInternalToolResultProvenance(value: object): object | undefin
  */
 export function attachInternalToolResultContentSource<T extends object>(
   value: T,
-  source: ToolResultContentSource,
+  source: ObservedToolResultContentSource,
 ): T {
   toolResultContentSourceByValue.set(value, source);
   return value;
@@ -236,7 +236,7 @@ export function attachInternalToolResultContentSource<T extends object>(
 
 export function getInternalToolResultContentSource(
   value: object,
-): ToolResultContentSource | undefined {
+): ObservedToolResultContentSource | undefined {
   return toolResultContentSourceByValue.get(value);
 }
 

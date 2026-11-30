@@ -5,7 +5,7 @@ export function createAgentTurnTaintState(initiallyTainted = false) {
   let tainted = initiallyTainted;
   return {
     observe(observation: ToolOutcomeObservation): void {
-      if (!observation.presentationOnly && observation.resultContentSource === "network") {
+      if (!observation.presentationOnly && observation.resultContentSource) {
         tainted = true;
       }
     },

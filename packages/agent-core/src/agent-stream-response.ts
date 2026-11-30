@@ -39,7 +39,7 @@ import type {
   AgentToolCall,
   AgentToolResult,
   StreamFn,
-  ToolResultContentSource,
+  ObservedToolResultContentSource,
 } from "./types.js";
 
 export type AgentEventSink = (event: AgentEvent) => Promise<void> | void;
@@ -144,7 +144,7 @@ export async function emitToolResultMessage(
     toolCall: AgentToolCall;
     result: AgentToolResult<unknown>;
     isError: boolean;
-    resultContentSource?: ToolResultContentSource;
+    resultContentSource?: ObservedToolResultContentSource;
   },
   emit: AgentEventSink,
 ): Promise<ToolResultMessage> {

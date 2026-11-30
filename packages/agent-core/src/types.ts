@@ -452,6 +452,7 @@ export type AgentToolUpdateCallback<T = unknown> = (partialResult: AgentToolResu
 
 /** Origin class for tool output that can taint later model-authored content in the same turn. */
 export type ToolResultContentSource = "network";
+export type ObservedToolResultContentSource = ToolResultContentSource | "untrusted-memory";
 
 export interface AgentTool<
   TParameters extends TSchema = TSchema,

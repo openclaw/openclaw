@@ -6,6 +6,7 @@ import {
 import {
   asToolParamsRecord,
   jsonResult,
+  normalizeMemoryArtifactRelativePath,
   readFiniteNumberParam,
   readPositiveIntegerParam,
   readStringParam,
@@ -504,20 +505,29 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                     outsideSearchMs: Math.max(0, elapsed - memoryValue.debug.searchMs),
                   }
                 : undefined;
-              return jsonResult({
-                results: results.map((result) => presentation.get(result) ?? result),
-                provider: memoryValue?.provider,
-                model: memoryValue?.model,
-                fallback: memoryValue?.fallback,
-                citations: citationsMode,
-                mode: memoryValue?.mode,
-                ...staleness,
-                ...(attempts.length > 0 || memoryValue?.automaticRebuildWarning ? metadata : {}),
-                ...(memory?.outcome === "partial" ? { partial: true } : {}),
-                // Another corpus can succeed while primary memory still needs repair.
-                ...(recovery?.action ? { action: recovery.action } : {}),
-                debug,
-              });
+              const untrusted = recalled.some(
+                (hit) =>
+                  hit.source === "memory" &&
+                  hit.provenance?.originClass === "untrusted" &&
+                  normalizeMemoryArtifactRelativePath(hit.path),
+              );
+              return jsonResult(
+                {
+                  results: results.map((result) => presentation.get(result) ?? result),
+                  provider: memoryValue?.provider,
+                  model: memoryValue?.model,
+                  fallback: memoryValue?.fallback,
+                  citations: citationsMode,
+                  mode: memoryValue?.mode,
+                  ...staleness,
+                  ...(attempts.length > 0 || memoryValue?.automaticRebuildWarning ? metadata : {}),
+                  ...(memory?.outcome === "partial" ? { partial: true } : {}),
+                  // Another corpus can succeed while primary memory still needs repair.
+                  ...(recovery?.action ? { action: recovery.action } : {}),
+                  debug,
+                },
+                untrusted ? "untrusted-memory" : undefined,
+              );
             },
           });
         } catch (error) {
@@ -574,6 +584,7 @@ export function createMemoryGetTool(options: MemoryToolOptions) {
           signal: callerSignal,
           read: async () =>
             await readAgentMemoryFile({
+              includeReadSource: true,
               cfg,
               agentId,
               relPath,

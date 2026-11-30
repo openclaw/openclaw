@@ -126,7 +126,9 @@ promotion eligibility so untrusted content cannot ride a trusted file hash.
 Content origin also propagates within a turn. A tool result or execution error
 with a network marker taints the rest of the turn. Subsequent assistant messages
 carry the taint, and memory classification treats them as `untrusted` even in
-an owner turn. A local file read adds no taint of its own.
+an owner turn. A local file read adds no taint of its own, but `memory_get` and
+`memory_search` carry existing quarantine forward when they return text from
+an untrusted workspace note.
 
 A new user turn starts with fresh provenance. A follow-up that steers an active
 run keeps that run's taint for tracked file writes.

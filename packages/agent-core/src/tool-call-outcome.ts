@@ -24,7 +24,7 @@ import type {
   AgentToolCall,
   AgentToolResult,
   ToolPreExecutionErrorKind,
-  ToolResultContentSource,
+  ObservedToolResultContentSource,
 } from "./types.js";
 
 type ToolOutcomeContext = {
@@ -62,7 +62,7 @@ export type FinalizedToolCallOutcome = {
   executionStarted: boolean;
   errorKind?: ToolPreExecutionErrorKind;
   hideFromChannelProgress?: boolean;
-  resultContentSource?: ToolResultContentSource;
+  resultContentSource?: ObservedToolResultContentSource;
 };
 
 function applyToolResultUpdate(

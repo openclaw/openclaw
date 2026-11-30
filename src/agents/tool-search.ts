@@ -26,6 +26,7 @@ import {
 } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import {
+  formatToolSearchControlResult,
   renderToolSearchControlText,
   toolSearchCallPayload,
 } from "./tool-search-control-result.js";
@@ -47,11 +48,7 @@ import {
   readToolSearchId,
   readToolSearchRequest,
 } from "./tool-search-request.js";
-import {
-  formatToolSearchControlError,
-  formatToolSearchControlResult,
-  ToolSearchRuntime,
-} from "./tool-search-runtime.js";
+import { formatToolSearchControlError, ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { ToolSearchCatalogRef, ToolSearchToolContext } from "./tool-search-types.js";
 import { textResult, ToolInputError, type AnyAgentTool } from "./tools/common.js";
 

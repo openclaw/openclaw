@@ -296,7 +296,10 @@ adds no marker.
 
 Network-marked execution errors count too. OpenClaw's own preflight refusals
 and the caller's cancellation reason add no marker. A local file read adds none
-either. For provider-native search, coverage depends on what the integration reports.
+either. If `memory_get` or `memory_search` returns text from a workspace note
+recorded as `untrusted`, subsequent tracked writes in that turn stay `untrusted`.
+You can still search or read the note explicitly. For provider-native search,
+coverage depends on what the integration reports.
 
 A user message that starts a new run clears the previous run's marker.
 Retrying or steering an active run keeps its marker for later writes.

@@ -1,4 +1,8 @@
-import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
+import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
+import type {
+  AgentToolResult,
+  ObservedToolResultContentSource,
+} from "../../../packages/agent-core/src/types.js";
 
 // Native JSON owns these strings. Keep provenance only while the result is live.
 const encodedToolResultText = new WeakMap<object, string>();
@@ -14,13 +18,16 @@ export function textResult<TDetails>(text: string, details: TDetails): AgentTool
   };
 }
 
-export function jsonResult<TDetails>(payload: TDetails): AgentToolResult<TDetails> {
+export function jsonResult<TDetails>(
+  payload: TDetails,
+  source?: ObservedToolResultContentSource,
+): AgentToolResult<TDetails> {
   const text = JSON.stringify(payload);
   const result = textResult(text, payload);
   if (text?.length >= 65_536) {
     encodedToolResultText.set(result, text);
   }
-  return result;
+  return source ? attachInternalToolResultContentSource(result, source) : result;
 }
 
 function stringifyToolPayload(payload: unknown): string {
