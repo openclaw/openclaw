@@ -251,6 +251,12 @@ it.for([
       await cron.start();
       expect(runSessionEvent).toHaveBeenCalledTimes(1);
       expect(cron.getJob(job.id)?.state.nextRunAtMs).toBe(continuationAtMs);
+      if (!overdueRestart) {
+        expect((await cron.update(job.id, { enabled: false })).state.nextRunAtMs).toBeUndefined();
+        expect((await cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBe(
+          continuationAtMs,
+        );
+      }
       clock.setTime(continuationAtMs + 2_000);
       await expect(cron.run(job.id, "due")).resolves.toMatchObject({ ok: true, ran: true });
       expect(runSessionEvent).toHaveBeenCalledTimes(2);
