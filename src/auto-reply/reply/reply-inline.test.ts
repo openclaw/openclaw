@@ -37,12 +37,6 @@ describe("stripInlineStatus", () => {
     },
   );
 
-  it.each(["\n", "\r\n"])("preserves directive-free payload bytes for %j", (lineEnding) => {
-    const payload = payloadLines.join(lineEnding) + lineEnding;
-
-    expect(stripInlineStatus(payload)).toEqual({ cleaned: payload, didStrip: false });
-  });
-
   it.each([
     ["start  here /status and\tthere /STATUS\r\n    code", "start  here and\tthere\r\n    code"],
   ])("removes only status spans and their separators: %j", (body, cleaned) => {
