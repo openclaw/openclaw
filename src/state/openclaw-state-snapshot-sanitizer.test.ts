@@ -85,32 +85,85 @@ describe("OpenClaw state snapshot sanitizer", () => {
     });
   });
 
-  it("keeps a supported older exec approval policy instead of replacing it with deny-all", () => {
-    const raw = JSON.stringify({
-      version: 1,
-      defaults: { security: "allowlist", ask: "on-miss" },
-      agents: {
-        default: {
-          allowlist: [{ pattern: "/usr/bin/printf", commandText: "printf hello" }],
-        },
-      },
-    });
-    const row = sanitizePolicy(raw, ["deny", "off", "deny", 0, 0, 0]);
-    expect(row).toMatchObject({
-      default_security: "allowlist",
-      default_ask: "on-miss",
-      agent_count: 1,
-      allowlist_count: 1,
-    });
-    const restored = JSON.parse(row.raw_json) as {
-      defaults: { security: string; ask: string };
-      agents: Record<string, { allowlist: { pattern: string }[] }>;
-    };
-    expect(restored.defaults).toMatchObject({ security: "allowlist", ask: "on-miss" });
-    expect(restored.agents.main?.allowlist.map((entry) => entry.pattern)).toEqual([
-      "/usr/bin/printf",
-    ]);
-  });
+  describe.each(["string", "missing id", "commandText", "canonical"] as const)(
+    "snapshot policy with %s rules",
+    (form) => {
+      it.each(
+        ["default", "main"].flatMap((agent) =>
+          [1, 3].flatMap((count) => [false, true].map((socket) => ({ agent, count, socket }))),
+        ),
+      )("preserves $agent's $count rules with socket=$socket", ({ agent, count, socket }) => {
+        const defaults = {
+          security: "allowlist",
+          ask: "on-miss",
+          askFallback: "deny",
+          autoAllowSkills: false,
+        };
+        const patterns = Array.from({ length: count }, (_, index) => `/usr/bin/tool-${index}`);
+        const fields = patterns.map((pattern, index) => ({
+          pattern,
+          argPattern: `--check ${index}`,
+          source: "allow-always",
+          lastUsedAt: index + 1,
+        }));
+        const allowlist = fields.map((entry, index) =>
+          form === "string"
+            ? entry.pattern
+            : {
+                ...entry,
+                ...(form === "missing id" ? {} : { id: `rule-${index}` }),
+                ...(form === "commandText" ? { commandText: `old command ${index}` } : {}),
+              },
+        );
+        const worker = {
+          security: "deny",
+          ask: "always",
+          allowlist: [{ id: "worker-rule", pattern: "/usr/bin/worker", argPattern: "--version" }],
+        };
+        const row = sanitizePolicy(
+          JSON.stringify({
+            version: 1,
+            defaults,
+            agents: { [agent]: { ...defaults, allowlist }, worker },
+            ...(socket ? { socket: { path: "/tmp/exec.sock", token: "snapshot-test-token" } } : {}),
+          }),
+        );
+        expect(row).toMatchObject({
+          socket_path: socket ? "/tmp/exec.sock" : null,
+          has_socket_token: 0,
+          default_security: "allowlist",
+          default_ask: "on-miss",
+          default_ask_fallback: "deny",
+          auto_allow_skills: 0,
+          agent_count: 2,
+          allowlist_count: count + 1,
+        });
+        const restored = JSON.parse(row.raw_json);
+        expect(restored.defaults).toEqual(defaults);
+        expect(Object.keys(restored.agents).sort()).toEqual(["main", "worker"]);
+        expect(restored.agents.worker).toEqual(worker);
+        expect(restored.agents.main).toEqual({
+          ...defaults,
+          allowlist: fields.map((entry, index) => ({
+            ...(form === "string" ? { pattern: entry.pattern } : entry),
+            id: form === "string" || form === "missing id" ? expect.any(String) : `rule-${index}`,
+          })),
+        });
+        const ids = restored.agents.main.allowlist.map((entry: { id: string }) => entry.id);
+        expect(ids.every((id: string) => id.trim().length > 0)).toBe(true);
+        expect(new Set([...ids, "worker-rule"]).size).toBe(count + 1);
+        expect(restored.socket?.path).toBe(socket ? "/tmp/exec.sock" : undefined);
+        expect(row.raw_json).not.toContain("snapshot-test-token");
+
+        sanitizeOpenClawGlobalStateSnapshot(database);
+        expect(
+          database
+            .prepare("SELECT * FROM exec_approvals_config WHERE config_key = 'current'")
+            .get(),
+        ).toEqual(row);
+      });
+    },
+  );
 
   it.each([
     ["invalid JSON", "{malformed-secret-token", "secret-token"],
