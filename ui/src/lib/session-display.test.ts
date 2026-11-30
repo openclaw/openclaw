@@ -108,7 +108,7 @@ describe("resolveSessionDisplayName", () => {
       }),
     ).toBe("Quarterly launch plan");
     expect(resolveSessionDisplayName("agent:main:dashboard:uuid", { worktree })).toBe(
-      "openclaw ⎇ warm-krill-066e9a",
+      "openclaw · warm-krill-066e9a",
     );
   });
 
@@ -163,7 +163,7 @@ describe("resolveSessionWorkSubtitle", () => {
         worktree: { branch: "feature/x", repoRoot: "/repo/clawdbot" },
         execNode: "macbook",
       }),
-    ).toBe("clawdbot ⎇ feature/x · macbook");
+    ).toBe("clawdbot · feature/x · macbook");
     expect(resolveSessionWorkSubtitle({ execNode: "macbook" })).toBe("macbook");
     expect(resolveSessionWorkSubtitle({})).toBeUndefined();
   });
