@@ -34,6 +34,34 @@ describe("formatByteSize", () => {
       }),
     ).toBe("99 MB");
   });
+
+  it("switches to the next unit and its precision exactly at the rounding cutoff", () => {
+    const options = {
+      ...legacy,
+      maxUnit: "tera",
+      fractionDigits: (value, unit) => (value < 10 && unit !== "byte" ? 1 : 0),
+    } satisfies Parameters<typeof formatByteSize>[1];
+    const seed = 19_663_101;
+    let sample = seed;
+    for (const [unitBytes, lower, upper] of [
+      [1024, "KB", "MB"],
+      [1024 ** 2, "MB", "GB"],
+      [1024 ** 3, "GB", "TB"],
+    ] as const) {
+      // With whole lower units, half a unit below the boundary is the first carry.
+      const cutoff = 1023.5 * unitBytes;
+      sample = (Math.imul(sample, 1_664_525) + 1_013_904_223) >>> 0;
+      const gap = 2 + (sample % (unitBytes / 2 - 2));
+      for (const [bytes, expected] of [
+        [cutoff + gap, `1.0 ${upper}`],
+        [cutoff - gap, `1023 ${lower}`],
+        [cutoff, `1.0 ${upper}`],
+        [cutoff - 1, `1023 ${lower}`],
+      ] as const) {
+        expect(formatByteSize(bytes, options), `seed=${seed}, bytes=${bytes}`).toBe(expected);
+      }
+    }
+  });
 });
 
 describe("formatCompactTokenCount", () => {
