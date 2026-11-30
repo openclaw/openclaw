@@ -780,6 +780,25 @@ it.each(["configured", null, "last-used"] as const)(
   },
 );
 
+it("submits the advertised Daybreak variant rather than an incompatible saved preference", async () => {
+  const model: ModelCatalogEntry = {
+    ...luna,
+    availableAccessPrograms: { cyber: ["daybreak_red"] },
+  };
+  const { context, control } = setup([model]);
+  const agent = { id: "main", model: { primary: "openai/gpt-5.6-luna" } };
+  control.load(context, "main", true, {
+    agent,
+    preference: { cyberAccessProgram: "daybreak_blue" },
+  });
+  await control.metadataRead;
+  await waitForFast(() => expect(control.isRestoringPreference()).toBe(false));
+  expect(control.accessProgramForSubmission()).toBe("daybreak_red");
+  expect(
+    control.renderProps({ context, agentId: "main", agent, sending: false }).requestedAccessProgram,
+  ).toBe("daybreak_red");
+});
+
 it.each([undefined, "daybreak_blue"] as const)(
   "commits the displayed first-use Access choice (%s)",
   async (configured) => {

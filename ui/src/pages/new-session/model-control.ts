@@ -446,18 +446,17 @@ export class NewSessionModelControl extends NewSessionModelSelection {
   }
 
   accessProgramForSubmission(): CyberAccessProgram | undefined {
-    return (
-      this.cyberAccessProgram ??
-      (this.ownsMetadata() && this.metadataState.status === "ready"
-        ? resolveDraftAccessProgram({
-            model: this.effectiveModel,
-            agentRuntime: this.agentRuntime,
-            agent: this.pendingAgent,
-            defaults: this.pendingContext?.sessions.state.result?.defaults,
-            ...this.metadataState,
-          })
-        : undefined)
-    );
+    if (!this.ownsMetadata() || this.metadataState.status !== "ready") {
+      return this.cyberAccessProgram;
+    }
+    return resolveDraftAccessProgram({
+      model: this.effectiveModel,
+      agentRuntime: this.agentRuntime,
+      agent: this.pendingAgent,
+      defaults: this.pendingContext?.sessions.state.result?.defaults,
+      ...this.metadataState,
+      requested: this.cyberAccessProgram,
+    });
   }
 
   modelForSubmission(): string {
@@ -695,11 +694,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       sending: options.sending,
       sessionKey,
       selectedSession: undefined,
-      requestedAccessProgram:
-        this.cyberAccessProgram ??
-        (this.ownsMetadata() && this.metadataState.status === "ready"
-          ? modelControls.accessProgramDefault
-          : undefined),
+      requestedAccessProgram: this.accessProgramForSubmission(),
       daybreakAccessProgram: this.daybreakAccessProgram,
       selectedAgentRuntime: this.agentRuntime,
       sessionsResult: agentDefaultsAvailable ? sourceResult : null,
