@@ -495,8 +495,17 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
                 prof.expiresAt,
               ),
             };
-            if (includeProfileIdentity && metadata.displayName) {
-              profile.displayName = metadata.displayName;
+            if (includeProfileIdentity) {
+              const credential = store.profiles[prof.profileId];
+              if (credential?.type === "oauth") {
+                profile.refreshExpiresAt = credential.refreshExpiresAt;
+                if (credential.subscriptionType?.toLowerCase() === "google-ai-ultra") {
+                  profile.planLabel = "Google AI Ultra plan";
+                }
+              }
+              if (metadata.displayName) {
+                profile.displayName = metadata.displayName;
+              }
             }
             if (prof.reasonCode === "setup_inactive") {
               profile.displayName = "Saved sign-in (inactive)";

@@ -14,6 +14,9 @@ export type ModelAuthStatusProfile = Pick<
   "profileId" | "type" | "status" | "reasonCode"
 > & {
   expiry?: ModelAuthExpiry;
+  /** Admin-only deadline for the refresh grant, in ms since epoch. */
+  refreshExpiresAt?: number;
+  planLabel?: string;
   /** True only for saved OAuth/token profiles this gateway can remove. */
   logoutSupported?: boolean;
   /** Credential refresh is owned by an external CLI rather than OpenClaw. */

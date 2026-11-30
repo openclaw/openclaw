@@ -168,6 +168,11 @@ const enModelSetup = {
       copyCode: "Copy code",
       copyLink: "Copy link",
       manualEntry: "Use manual entry",
+      pasteDescription:
+        "Approve access in your browser. It then opens a page that may not load. That is expected: copy that page’s address and paste it here.",
+      openSignInPage: "Open sign-in page",
+      pasteLabel: "Address of the page your browser opened",
+      finishSignIn: "Finish sign-in",
       browserInstructions: "Complete sign-in in your browser, then return here.",
       waiting: "Waiting for sign-in…",
       signInTitle: "Continue in your browser",
