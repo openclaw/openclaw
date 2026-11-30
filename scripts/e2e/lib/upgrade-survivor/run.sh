@@ -1827,7 +1827,8 @@ update_candidate() {
     "NODE_OPTIONS=$update_node_options"
   )
   local serving_before=""
-  if [ "${SCENARIO:-}" = base ] && [ "$UPDATE_RESTART_MODE" = manual ]; then
+  if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = 1 ] &&
+    [ "${SCENARIO:-}" = base ] && [ "$UPDATE_RESTART_MODE" = manual ]; then
     local serving_root
     serving_root="$(realpath "$(package_root)")" || return "$?"
     serving_before="${update_json}.serving-before"
@@ -3187,8 +3188,10 @@ if [ "$native_assignment_enabled" = "1" ]; then
 fi
 if [ "$CANDIDATE_KIND" = "tarball" ] && [ -n "${OPENCLAW_DOCKER_E2E_SELECTED_SHA:-}" ] &&
   { [ "$SCENARIO" = "base" ] || [ "$SCENARIO" = "sqlite-volume" ] || [ "$SCENARIO" = "legacy-operator-state" ]; }; then
+  installed_identity_mode=installed
+  [ "${resident_install:-0}" != 1 ] || installed_identity_mode=installed-resident
   phase installed-package-identity node scripts/e2e/lib/upgrade-survivor/worker-cell-package.mjs \
-    installed "$(package_root)" "$CANDIDATE_SPEC"
+    "$installed_identity_mode" "$(package_root)" "$CANDIDATE_SPEC"
 fi
 if [ "$SCENARIO" = "legacy-operator-state" ] && [ "$UPDATE_RESTART_MODE" = "manual" ] && [ "$baseline_version" = "2026.9.4" ]; then
   # Inspect the first hop before any candidate CLI can repair a failed migration.
