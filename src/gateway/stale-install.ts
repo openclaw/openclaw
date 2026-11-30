@@ -188,14 +188,8 @@ export function checkGatewayInstallationReplacement(): Promise<void> {
     observer.trialSettled = true;
     void import("../update/gateway-trial.js")
       .then(async ({ announceReady, schedulePluginMaintenance }) => {
-        let pluginWorkScheduled = false;
-        try {
-          pluginWorkScheduled = await announceReady(observer.running.buildId);
-        } finally {
-          if (!pluginWorkScheduled) {
-            schedulePluginMaintenance();
-          }
-        }
+        const readiness = await announceReady(observer.running.buildId);
+        await schedulePluginMaintenance(readiness);
       })
       .catch(() => {
         observer.trialSettled = false;

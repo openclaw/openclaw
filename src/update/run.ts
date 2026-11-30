@@ -34,6 +34,7 @@ import {
 } from "../infra/update-run-write.async.js";
 import { SystemPackageOwnershipError } from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { formatUpdatePluginRetryLine } from "../shared/update-plugin-retry-line.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -690,8 +691,8 @@ export async function runPluginMaintenance(params: {
   const nextAction = failed
     ? `openclaw plugins update ${failures.map((outcome) => outcome.pluginId).join(" ") || "--all"}`
     : undefined;
-  if (nextAction && !plugins?.warnings?.some((warning) => warning.guidance.length > 0)) {
-    messages.push(`Run \`${nextAction}\` to retry.`);
+  if (nextAction) {
+    messages.push(formatUpdatePluginRetryLine(nextAction));
   }
   return {
     plugins,

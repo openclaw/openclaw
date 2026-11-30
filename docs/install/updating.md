@@ -507,8 +507,15 @@ post-ready job. This guard lives in the installed updater; it does not change th
 behavior of the updater already shipped in beta.1 or beta.2.
 The previous Gateway no longer owns the shared state during post-ready maintenance,
 and plugin downloads and installs do not extend the restart outage. Core success
-is recorded first; final plugin results arrive later in the open details. The
-existing trial record carries explicit `--accept-capabilities` consent; an absent
+is recorded first; final plugin results arrive later in the open details.
+
+After a healthy core update, `openclaw update status` and update history retain
+core success even if later plugin maintenance fails. The failed plugin step keeps
+its exact retry guidance; it does not reopen the core update or send another result.
+When no core recovery action takes precedence, summaries show only a canonical
+plugin retry line or fixed status guidance, never free error text.
+
+The existing trial record carries explicit `--accept-capabilities` consent; an absent
 field does not approve new capabilities. Maintenance has a ten-minute command
 budget. A Gateway stop during that work can leave no plugin result for that
 update. Published compatible plugin versions load at the next Gateway start;
@@ -528,8 +535,8 @@ including after a manual or root-owned package replacement. It uses the service
 account's state and the existing plugin reload lifecycle, without creating an
 update run or sending another result notice. This unattended work never inherits
 capability consent from an earlier update; failures are logged with recovery
-guidance. Active trials defer ordinary maintenance and keep their own required
-plugin work and explicit consent.
+guidance. Active trials defer ordinary maintenance. Successful trial boots retain
+their own plugin work and explicit consent without delaying core completion.
 
 Candidate Doctor's retirement-only pass retains deferred advisory inspection
 selectors in its result. Shipped v2026.11.7 and v2026.11.10-beta.1 updaters read
