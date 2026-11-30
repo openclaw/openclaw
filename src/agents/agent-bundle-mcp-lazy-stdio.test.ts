@@ -15,6 +15,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await scheduler.stop();
+  vi.restoreAllMocks();
   tempDirs.cleanup();
 });
 
@@ -118,6 +119,16 @@ it.skipIf(process.platform === "win32")(
       expect(new Set(calledPids).size).toBe(3);
       expect(starts()).toHaveLength(4);
       expect(new Set(liveServers())).toEqual(new Set(calledPids));
+
+      // A stale shared catalog is refreshed by one short-lived listing that keeps no process.
+      const realNow = performance.now.bind(performance);
+      vi.spyOn(performance, "now").mockImplementation(() => realNow() + 10 * 60_000);
+      const late = await manager.getOrCreate({ sessionId: "session-late", workspaceDir: dir, cfg });
+      expect((await late.getCatalog()).tools.map((tool) => tool.toolName)).toEqual(["whoami"]);
+      await vi.waitFor(() => expect(starts()).toHaveLength(5), { timeout: 15_000 });
+      await vi.waitFor(() => expect(new Set(liveServers())).toEqual(new Set(calledPids)), {
+        timeout: 15_000,
+      });
     } finally {
       await manager.disposeAll();
     }

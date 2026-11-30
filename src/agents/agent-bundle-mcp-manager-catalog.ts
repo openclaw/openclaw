@@ -1,4 +1,5 @@
 import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import type {
   McpCatalogTool,
   McpServerCatalog,
@@ -35,14 +36,26 @@ export type SessionMcpCatalogStore = {
   advertisedScopedCatalogBySessionId: Map<string, AdvertisedScopedCatalogEntry>;
 };
 
+// A shared catalog this old is still served, while one short-lived listing refreshes it.
+const SERVER_CATALOG_REFRESH_MS = 10 * 60_000;
+
 function createServerMcpCatalogs(): ServerMcpCatalogs {
-  const catalogs = new Map<string, McpToolCatalog>();
+  const catalogs = new Map<string, { catalog: McpToolCatalog; listedAt: number }>();
   const listings = new Map<string, Promise<McpToolCatalog>>();
+  const startListing = (identity: string, list: () => Promise<McpToolCatalog>) => {
+    const listing = list().finally(() => {
+      if (listings.get(identity) === listing) {
+        listings.delete(identity);
+      }
+    });
+    listings.set(identity, listing);
+    return listing;
+  };
   return {
-    get: (identity) => catalogs.get(identity),
+    get: (identity) => catalogs.get(identity)?.catalog,
     remember(identity, catalog) {
       catalogs.delete(identity);
-      catalogs.set(identity, catalog);
+      catalogs.set(identity, { catalog, listedAt: monotonicNow() });
       if (catalogs.size > SESSION_MCP_MAX_LIVE_RUNTIMES) {
         catalogs.delete(catalogs.keys().next().value!);
       }
@@ -52,22 +65,20 @@ function createServerMcpCatalogs(): ServerMcpCatalogs {
     },
     async discover(identity, list) {
       const listed = catalogs.get(identity);
-      if (listed) {
-        return listed;
-      }
       const joined = listings.get(identity);
+      if (listed) {
+        if (!joined && monotonicNow() - listed.listedAt >= SERVER_CATALOG_REFRESH_MS) {
+          // Server-side tool changes reach sessions that never call; failures keep this one.
+          void startListing(identity, list).catch(() => undefined);
+        }
+        return listed.catalog;
+      }
       if (joined) {
         // The lister reports its own failure.
         await joined.catch(() => undefined);
-        return catalogs.get(identity) ?? (await list());
+        return catalogs.get(identity)?.catalog ?? (await list());
       }
-      const listing = list().finally(() => {
-        if (listings.get(identity) === listing) {
-          listings.delete(identity);
-        }
-      });
-      listings.set(identity, listing);
-      return listing;
+      return startListing(identity, list);
     },
     clear() {
       catalogs.clear();
