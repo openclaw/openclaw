@@ -261,7 +261,7 @@ migration.
   </Accordion>
 
   <Accordion title="DeepSeek V4 thinking controls">
-    For vLLM model IDs containing `deepseek-v4` or `deepseek_v4`, configure `reasoning: true`. OpenClaw sends the selected effort through `chat_template_kwargs.reasoning_effort`, with both `thinking` and `enable_thinking` set to `true`. Declared efforts and `reasoningEffortMap` use the same shared resolver as other OpenAI-compatible models.
+    For vLLM model IDs containing `deepseek-v4` or `deepseek_v4`, configure `reasoning: true`. OpenClaw sends the selected effort through `chat_template_kwargs.reasoning_effort`, with both `thinking` and `enable_thinking` set to `true`. Declared efforts and `reasoningEffortMap` use the same shared resolver as other OpenAI-compatible models. An effort that resolves to an integer string, for example `thinkingLevelMap: { medium: "50" }` or `reasoningEffortMap: { medium: "50" }` with `"50"` in `supportedReasoningEfforts`, is sent as a JSON integer: the DeepSeek V4.1 template accepts integers from 1 to 100 or the words `low`, `medium`, `high` and `max`, and rejects numeric strings.
 
     `/think off` sends both template flags as `false`, because vLLM enables DeepSeek thinking when either flag is true. Hosted DeepSeek's root `thinking` object and root `reasoning_effort` are removed. Existing explicit template kwargs and the final `params.extra_body` override remain authoritative. Explicit Qwen thinking formats take precedence over the model-name match.
 

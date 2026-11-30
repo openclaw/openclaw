@@ -29,6 +29,11 @@ function isVllmDeepSeekV4Model(modelId: string): boolean {
   return /deepseek[-_]?v4(?:[-_](?:pro|flash))?\b/i.test(modelId);
 }
 
+/** DeepSeek V4 templates take an integer effort or a named tier; config maps carry strings. */
+function resolveDeepSeekTemplateEffort(effort: string): number | string {
+  return /^\d+$/.test(effort) ? Number(effort) : effort;
+}
+
 export function normalizeVllmResolvedModel({
   model,
 }: ProviderNormalizeResolvedModelContext):
@@ -141,7 +146,9 @@ export function wrapVllmProviderStream(ctx: ProviderWrapStreamFnContext): Stream
           setChatTemplateDefaults(payload, {
             thinking: enabled,
             enable_thinking: enabled,
-            ...(enabled && reasoning.effort ? { reasoning_effort: reasoning.effort } : {}),
+            ...(enabled && reasoning.effort
+              ? { reasoning_effort: resolveDeepSeekTemplateEffort(reasoning.effort) }
+              : {}),
           });
           delete payload.thinking;
           delete payload.reasoning_effort;
