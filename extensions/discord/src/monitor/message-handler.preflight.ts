@@ -17,17 +17,11 @@ import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { getChildLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { enqueueRoutedSystemEvent } from "openclaw/plugin-sdk/system-event-runtime";
-import { ChannelType, MessageType, type User } from "../internal/discord.js";
+import { MessageType, type User } from "../internal/discord.js";
 import { resolveDiscordMentionPolicy } from "./allow-list.js";
-import { resolveDiscordChannelNameSafe } from "./channel-access.js";
-import {
-  resolveDiscordChannelInfo,
-  resolveDiscordMessageChannelId,
-} from "./message-channel-info.js";
-import {
-  resolveDiscordMessageStickers,
-  resolveDiscordReferencedReplyMessage,
-} from "./message-forwarded.js";
+import { resolveDiscordMessageChannelId } from "./message-channel-info.js";
+import { hasDiscordOtherAddress } from "./message-debounce.js";
+import { resolveDiscordMessageStickers } from "./message-forwarded.js";
 import {
   prepareDiscordMessageAccess,
   type PreparedDiscordMessageAccess,
@@ -49,7 +43,7 @@ import {
   loadPreflightAudioRuntime,
   loadSystemEventsRuntime,
 } from "./message-handler.preflight-runtime.js";
-import { resolveDiscordPreflightThreadContext } from "./message-handler.preflight-thread.js";
+import { resolveDiscordMessageLocation } from "./message-handler.preflight-thread.js";
 import type {
   DiscordMessagePreflightContext,
   DiscordMessagePreflightParams,
@@ -148,13 +142,15 @@ export async function preflightDiscordMessage(
 
   const hydratedSources: Awaited<ReturnType<typeof hydrateDiscordMessageIfNeeded>>[] = [];
   // The admitted event stays last so batch IDs and reply references do not change.
-  for (const source of [...(params.precedingMessages ?? []), message]) {
+  for (const source of params.batch ?? [{ message, kind: undefined }]) {
     hydratedSources.push(
-      await hydrateDiscordMessageIfNeeded({
-        client: params.client,
-        message: source,
-        messageChannelId,
-      }),
+      source.kind
+        ? source
+        : await hydrateDiscordMessageIfNeeded({
+            client: params.client,
+            message: source.message,
+            messageChannelId,
+          }),
     );
     if (params.abortSignal?.aborted || params.isPolicyCurrent?.() === false) {
       return null;
@@ -179,15 +175,21 @@ export async function preflightDiscordMessage(
     logVerbose(`discord: drop recent outbound echo message ${message.id}`);
     return null;
   }
-  const isGuildMessage = Boolean(params.data.guild_id);
-  const channelInfo = await resolveDiscordChannelInfo(params.client, messageChannelId);
-  if (params.abortSignal?.aborted || params.isPolicyCurrent?.() === false) {
+  const location = await resolveDiscordMessageLocation(params, message, messageChannelId);
+  if (!location || params.abortSignal?.aborted || params.isPolicyCurrent?.() === false) {
     return null;
   }
-  const isGroupDm = channelInfo?.type === ChannelType.GroupDM;
-  const isDirectMessage =
-    channelInfo?.type === ChannelType.DM ||
-    (!isGuildMessage && !isGroupDm && channelInfo?.type == null);
+  const {
+    isGuildMessage,
+    channelInfo,
+    isGroupDm,
+    isDirectMessage,
+    channelName,
+    threadChannel,
+    threadParentId,
+    threadParentName,
+    threadParentType,
+  } = location;
   const messageText = resolveDiscordMessageBatchText(messages, { includeForwarded: true });
   // Only bot/webhook traffic can be rejected before canonical routing; ordinary
   // messages should reach the single authoritative binding lookup below.
@@ -281,32 +283,6 @@ export async function preflightDiscordMessage(
     accountId: params.accountId,
     direction: "inbound",
   });
-
-  // Resolve thread parent early for binding inheritance
-  const channelName =
-    channelInfo?.name ??
-    (isGuildMessage || isGroupDm
-      ? resolveDiscordChannelNameSafe(
-          "channel" in message ? (message as { channel?: unknown }).channel : undefined,
-        )
-      : undefined);
-  const threadContext = await resolveDiscordPreflightThreadContext({
-    client: params.client,
-    isGuildMessage,
-    message,
-    channelInfo,
-    messageChannelId,
-    abortSignal: params.abortSignal,
-  });
-  if (!threadContext || params.isPolicyCurrent?.() === false) {
-    return null;
-  }
-  const {
-    earlyThreadChannel: threadChannel,
-    earlyThreadParentId: threadParentId,
-    earlyThreadParentName: threadParentName,
-    earlyThreadParentType: threadParentType,
-  } = threadContext;
 
   // Routing inputs are payload-derived, but config must come from the boundary
   // snapshot already threaded into the monitor path.
@@ -555,20 +531,10 @@ export async function preflightDiscordMessage(
       return null;
     }
   }
-  const ignoreOtherMentions =
-    channelConfig?.ignoreOtherMentions ?? guildInfo?.ignoreOtherMentions ?? false;
-  const referencedReply = resolveDiscordReferencedReplyMessage(message);
-  const referencedWebhookId = referencedReply ? resolveDiscordWebhookId(referencedReply) : null;
-  const referencedAuthor = referencedReply?.author;
-  const replyTargetsOtherBot =
-    Boolean(botId) &&
-    Boolean(referencedAuthor?.bot) &&
-    referencedAuthor?.id !== botId &&
-    !referencedWebhookId;
   if (
     isGuildMessage &&
-    ignoreOtherMentions &&
-    (hasUserOrRoleMention || replyTargetsOtherBot) &&
+    messageAccess.ignoreOtherMentions &&
+    hasDiscordOtherAddress(message, botId) &&
     !wasMentioned &&
     !mentionDecision.implicitMention
   ) {
