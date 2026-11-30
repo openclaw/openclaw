@@ -40,6 +40,10 @@ type Session = {
   pending: Set<string>;
 };
 
+function cancelReview(session: Session | undefined, reason: string) {
+  session?.review?.abort(new DOMException(reason, "AbortError"));
+}
+
 /** The model decides; code only reads the reply's shape. `undefined` means malformed. */
 function parseReview(text: string): string | null | undefined {
   const [decision = "", ...body] = text.trim().split(/\r?\n/u);
@@ -101,9 +105,9 @@ export default definePluginEntry({
           `advisor: review usage for session ${sessionKey}: input=${result.usage?.inputTokens ?? "unknown"} cacheRead=${result.usage?.cacheReadTokens ?? "unknown"} cacheWrite=${result.usage?.cacheWriteTokens ?? "unknown"} output=${result.usage?.outputTokens ?? "unknown"}`,
         );
       } catch (error) {
-        if (cancel.aborted) {
+        if (cancel.reason instanceof DOMException) {
           api.logger.info(
-            `advisor: review cancelled for session ${sessionKey}: reason=${String(cancel.reason)} runningMs=${Date.now() - startedAt}`,
+            `advisor: review cancelled for session ${sessionKey}: reason=${cancel.reason.message} runningMs=${Date.now() - startedAt}`,
           );
         } else {
           // Codex exposes plain Errors here; match only its pinned /btw refusal sentences.
@@ -205,7 +209,7 @@ export default definePluginEntry({
     function forget(reason: string, sessionKey?: string) {
       for (const [key, session] of sessions) {
         if (sessionKey === undefined || key === sessionKey) {
-          session.review?.abort(reason);
+          cancelReview(session, reason);
           sessions.delete(key);
         }
       }
@@ -254,7 +258,7 @@ export default definePluginEntry({
         if (event.stream === "lifecycle" && phase === "start") {
           const session = sessions.get(run.sessionKey);
           // A new user turn makes advice about the previous one stale.
-          session?.review?.abort("new_user_turn");
+          cancelReview(session, "new_user_turn");
           sessions.set(run.sessionKey, {
             toolCalls: session?.toolCalls ?? 0,
             since: Date.now(),
@@ -294,7 +298,7 @@ export default definePluginEntry({
             forget("run_aborted", run.sessionKey);
           } else {
             // Advice can only steer an active run, so a review still in flight is moot.
-            sessions.get(run.sessionKey)?.review?.abort("run_end");
+            cancelReview(sessions.get(run.sessionKey), "run_end");
           }
         }
       },

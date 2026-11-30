@@ -3,9 +3,6 @@ import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
 export const CHAT_HISTORY_REQUEST_LIMIT = 80;
 export const CHAT_HISTORY_REQUEST_MAX_BYTES = 256 * 1024;
 
-export function openingHistoryLimit(compact: boolean | undefined, cursor?: string) {
-  return compact && cursor === undefined ? 24 : CHAT_HISTORY_REQUEST_LIMIT;
-}
 export const CHAT_HISTORY_TOOL_RESULT_MAX_CHARS = 2_000;
 
 export type ChatHistoryRequestBudget = { limit: number; maxBytes: number };
@@ -39,7 +36,7 @@ export function chatHistoryRequestParams(
     knownState,
     ...(requestAgentId ? { agentId: requestAgentId } : {}),
     ...(cursor !== undefined ? { cursor } : {}),
-    limit: openingHistoryLimit(compactOpening, cursor),
+    limit: compactOpening && cursor === undefined ? 24 : CHAT_HISTORY_REQUEST_LIMIT,
     maxBytes: CHAT_HISTORY_REQUEST_MAX_BYTES,
     ...(inputRunIds.length ? { inputRunIds } : {}),
   };

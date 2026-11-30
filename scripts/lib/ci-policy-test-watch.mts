@@ -204,7 +204,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   },
   {
     // sessions.create reaches fork normalization through four imports, beyond the PR walk.
-    testFile: "src/gateway/server.sessions.create.reset-fork.test.ts",
+    testFile: "src/gateway/server.sessions.create.fork-search.test.ts",
     watchGlobs: ["src/config/sessions/session-accessor.sqlite-parent-fork.ts"],
   },
   // server.close() reaches these owners through the kernel's lazy shutdown
@@ -277,6 +277,8 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/gateway/server{,-close,-close.runtime,-lifecycle,-shutdown,-shutdown.runtime}.ts",
       "src/cli/gateway-cli/run-loop*.ts",
       "src/cli/one-shot-exit.ts",
+      "src/cli/runtime-cleanup{,-resources,-scope}.ts",
+      "src/logging/logger-file-transport.ts",
       "src/infra/sqlite-worker-store.ts",
       "src/state/openclaw-state.worker.ts",
       "src/plugins/plugin-source-capture-directory.ts",

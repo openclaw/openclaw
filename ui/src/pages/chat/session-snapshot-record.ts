@@ -31,23 +31,21 @@ import { detailsSnapshotSchema } from "./session-details-snapshot-schema.ts";
 import type { ChatSessionSnapshot } from "./session-snapshot-contract.ts";
 import { readLiveTerminalRunId } from "./terminal-message-identity.ts";
 
-const nonnegative = json.refine(json.number, (value) => value >= 0);
-const sessionKeySchema = json.refine(json.text, (value) => value.length > 0);
 const residentCoverageSchema = {
-  intrinsicSource: json.optional(json.text),
-  newerCursor: json.optional(json.text),
-  hasNewer: json.optional(json.literal(true)),
-  needsNewerBoundary: json.optional(json.literal(true)),
+  intrinsicSource: json.optionalText,
+  newerCursor: json.optionalText,
+  hasNewer: json.optionalTrue,
+  needsNewerBoundary: json.optionalTrue,
   segments: json.optional(
     json.array(
       json.object(
         {
           sources: json.array(json.text, 400),
-          olderCursor: json.optional(json.text),
-          newerCursor: json.optional(json.text),
+          olderCursor: json.optionalText,
+          newerCursor: json.optionalText,
           hasOlder: json.boolean,
           hasNewer: json.boolean,
-          boundedPacket: json.optional(json.literal(true)),
+          boundedPacket: json.optionalTrue,
         },
         true,
       ),
@@ -58,9 +56,9 @@ const residentCoverageSchema = {
 const completePaginationSchema = json.object(
   {
     ...residentCoverageSchema,
-    completeSnapshot: json.optional(json.literal(true)),
+    completeSnapshot: json.optionalTrue,
     hasMore: json.literal(false),
-    totalMessages: json.optional(nonnegative),
+    totalMessages: json.optionalNonnegative,
   },
   true,
 );
@@ -68,10 +66,10 @@ const morePaginationSchema = json.object(
   {
     ...residentCoverageSchema,
     hasMore: json.literal(true),
-    nextOffset: json.optional(nonnegative),
-    olderCursor: json.optional(json.refine(json.text, (value) => value.length > 0)),
-    needsBoundary: json.optional(json.literal(true)),
-    totalMessages: json.optional(nonnegative),
+    nextOffset: json.optionalNonnegative,
+    olderCursor: json.optional(json.nonemptyText),
+    needsBoundary: json.optionalTrue,
+    totalMessages: json.optionalNonnegative,
   },
   true,
 );
@@ -97,7 +95,7 @@ const snapshotSchema = json.object(
           id: json.text,
           provider: json.text,
           name: json.text,
-          reasoning: json.optional(json.boolean),
+          reasoning: json.optionalBoolean,
           speed: json.optional(
             json.object({
               active: json.boolean,
@@ -106,8 +104,8 @@ const snapshotSchema = json.object(
               supported: json.boolean,
             }),
           ),
-          thinkingLevel: json.optional(json.text),
-          thinkingDefault: json.optional(json.text),
+          thinkingLevel: json.optionalText,
+          thinkingDefault: json.optionalText,
           thinkingLevels: json.optional(
             json.array(json.object({ id: json.text, label: json.text }), 30),
           ),
@@ -115,11 +113,11 @@ const snapshotSchema = json.object(
           defaultPermissionMode: json.optional(permissionModeSchema),
           contextWindowDisplay: json.optional(
             json.object({
-              contextWindow: json.optional(json.text),
-              contextWindowDefault: json.optional(json.text),
+              contextWindow: json.optionalText,
+              contextWindowDefault: json.optionalText,
               contextWindows: json.optional(
                 json.array(
-                  json.object({ id: json.text, label: json.text, contextWindow: nonnegative }),
+                  json.object({ id: json.text, label: json.text, contextWindow: json.nonnegative }),
                   30,
                 ),
               ),
@@ -129,7 +127,7 @@ const snapshotSchema = json.object(
       ),
     ),
     board: json.optional(
-      json.nullable(json.object({ snapshot: json.unknown, receivedAtMs: nonnegative }, true)),
+      json.nullable(json.object({ snapshot: json.unknown, receivedAtMs: json.nonnegative }, true)),
     ),
     widgetHeights: json.optional(
       json.refine(
@@ -142,7 +140,7 @@ const snapshotSchema = json.object(
       json.record(json.array(json.checked(isMessageReactionSummary))),
     ),
     progressCard: json.optional(json.nullable(json.checked(isProgressCard))),
-    deltaCursor: json.optional(json.text),
+    deltaCursor: json.optionalText,
     // Only persisted warm metadata needs its full validator; read admission loads it below.
     historyState: json.optional(json.unknown),
     displayedLeafEntryId: json.optional(json.nullable(json.text)),
@@ -160,9 +158,9 @@ export const recordSchema = json.refine(
         json.number,
         (value) => Number.isSafeInteger(value) && value > 0,
       ),
-      savedAt: nonnegative,
+      savedAt: json.nonnegative,
       sessionId: json.nullable(json.text),
-      sessionKey: sessionKeySchema,
+      sessionKey: json.nonemptyText,
       snapshot: snapshotSchema,
     },
     true,
@@ -182,11 +180,11 @@ export type SessionSnapshotRecord = Omit<json.SnapshotValue<typeof recordSchema>
 };
 const metadataSchema = json.object(
   {
-    savedAt: nonnegative,
-    sessionKey: sessionKeySchema,
-    weight: nonnegative,
-    thumbnailCount: json.defaulted(nonnegative, () => 0),
-    thumbnailBytes: json.defaulted(nonnegative, () => 0),
+    savedAt: json.nonnegative,
+    sessionKey: json.nonemptyText,
+    weight: json.nonnegative,
+    thumbnailCount: json.defaulted(json.nonnegative, () => 0),
+    thumbnailBytes: json.defaulted(json.nonnegative, () => 0),
   },
   true,
 );

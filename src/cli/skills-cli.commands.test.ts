@@ -104,10 +104,9 @@ vi.mock("../infra/clawhub-skills.js", () => ({
   fetchClawHubSkillCard: mocks.card,
 }));
 // mock-isolation: Exercise command routing without filesystem or network skill installation.
-vi.mock("../skills/lifecycle/source-install.js", () => ({
+vi.mock("../skills/lifecycle/source-install.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../skills/lifecycle/source-install.js")>()),
   installSkillFromSource: mocks.sourceInstall,
-  isSkillSourceInstallSpec: (raw: string) =>
-    ["git:", "./", "../", "~/", "/"].some((prefix) => raw.startsWith(prefix)),
 }));
 vi.mock("../skills/discovery/status.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../skills/discovery/status.js")>()),
@@ -271,24 +270,28 @@ describe("skills cli commands", () => {
     await expectFailure(`install ${args}`, error);
     expectUnused(mocks.install, mocks.sourceInstall);
   });
-  it("installs a source under --as with noninteractive policy acknowledgement", async () => {
+  it.each([
+    ["git:owner/tools", "git"],
+    [".", "path"],
+    ["..", "path"],
+  ])("installs %s under --as with noninteractive policy acknowledgement", async (spec, source) => {
     setTty(false);
     mocks.sourceInstall.mockResolvedValue({
       slug: "tools",
-      source: "git",
+      source,
       targetDir: "/tmp/workspace/skills/tools",
     });
-    await run("install git:owner/tools --as tools --acknowledge-install-policy-warning");
+    await run(`install ${spec} --as tools --acknowledge-install-policy-warning`);
     expectOptions(mocks.sourceInstall, {
       workspaceDir: "/tmp/workspace",
-      spec: "git:owner/tools",
+      spec,
       slug: "tools",
       force: false,
       onInstallPolicyWarning: expect.any(Function),
     });
     expect(mocks.install).not.toHaveBeenCalled();
     expect(runtime.log).toHaveBeenCalledWith(
-      "Installed tools from git -> /tmp/workspace/skills/tools",
+      `Installed tools from ${source} -> /tmp/workspace/skills/tools`,
     );
     expect(runtime.log).toHaveBeenCalledWith(
       expect.stringContaining("Skill files changed, but local Gateway refresh failed:"),
@@ -323,6 +326,18 @@ describe("skills cli commands", () => {
     });
     expect(runtime.log).toHaveBeenCalledWith("Updated calendar: 1.2.2 -> 1.2.3");
     expect(errors).toEqual([]);
+  });
+  it("refreshes the Gateway after reinstalling the same skill version", async () => {
+    mocks.update.mockResolvedValue([
+      { ...installedCalendar(), previousVersion: "1.2.3", changed: false },
+    ]);
+    mocks.gateway.mockResolvedValue(mocks.report);
+    await run("update @owner/calendar --force");
+    expectOptions(mocks.gateway, {
+      method: "skills.status",
+      params: { agentId: "main", refresh: true },
+    });
+    expect(runtime.log).toHaveBeenCalledWith("Reinstalled calendar@1.2.3");
   });
   it("does not bootstrap configured skills during update all", async () => {
     mocks.config.mockReturnValueOnce({ agents: { defaults: { skills: ["apple-notes"] } } });
@@ -499,6 +514,20 @@ describe("skills cli commands", () => {
       eligible: ["calendar"],
       missingRequirements: [],
     });
+  });
+  it.each([
+    ["list --agent research --json", { agentId: "research" }],
+    ["list --json", {}],
+  ] as const)("lets the remote Gateway select its inventory: %s", async (argv, params) => {
+    const config = { gateway: { mode: "remote" }, agents: { entries: { client: {} } } } as const;
+    mocks.bestEffortConfig.mockReturnValue(config);
+    mocks.explicitAgent.mockImplementation((_config, id) => resolveConfiguredAgentId(config, id));
+    mocks.gateway.mockResolvedValue({ ...mocks.report, workspaceDir: "/gateway/research" });
+
+    await run(argv);
+
+    expectOptions(mocks.gateway, { method: "skills.status", params });
+    expect(JSON.parse(stdout.at(-1) ?? "{}").workspaceDir).toBe("/gateway/research");
   });
   it("lists Gateway skills without reading newer local plugin metadata", async () => {
     await withOpenClawTestState({ label: "skills-gateway-newer-schema" }, async (state) => {

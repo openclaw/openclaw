@@ -1,21 +1,20 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { t } from "../../i18n/index.ts";
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { loadOlderChatHistoryPage, readChatHistoryPageRuntime } from "./chat-history-request.ts";
 import { formatChatHistoryLoadError } from "./chat-history-retry.ts";
-import { reloadChatHistoryWindow } from "./chat-history.ts";
 import { ChatPaneSession } from "./chat-pane-session.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
-import { persistedMessageEntryId } from "./chat-thread-items.ts";
 import type { ReplyMessageStatus } from "./components/chat-reply-preview.ts";
 
 registerChatMessageMetadataEnglish();
 
 export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
+  routeMessageId?: string = undefined;
+  revealedMessage: { sessionId: string; keys: ReadonlySet<string> } | undefined = undefined;
   private replyNavigationRead: AbortController | null = null;
   replyNavigationSessionKey: string | null = null;
   replyNavigationId: string | null = null;
@@ -85,19 +84,26 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     return {
       revision: this.replyMessageRevision,
       navigationId: this.currentReplyNavigationId(sessionKey),
+      revealedMessageKeys:
+        this.revealedMessage?.sessionId === this.state?.currentSessionId
+          ? this.revealedMessage?.keys
+          : undefined,
       read: this.readReplyMessage,
       status: this.replyMessageStatus,
       open: this.openReplyMessage,
     };
   }
 
-  protected retireReplyMessages(): void {
+  protected retireReplyMessages(clearRevealedMessage = true): void {
     // Clearing quoted bodies must invalidate cached previews before the next projection.
     if (this.replyMessages.size) {
       this.replyMessageRevision += 1;
     }
     this.replyMessages.clear();
     this.replyMessageSource = undefined;
+    if (clearRevealedMessage) {
+      this.revealedMessage = undefined;
+    }
   }
 
   protected resetReplyNavigation(): void {
@@ -107,7 +113,7 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
     this.replyNavigationId = null;
   }
 
-  protected readonly openReplyMessage = async (messageId: string): Promise<void> => {
+  readonly openReplyMessage = async (messageId: string, route?: URL): Promise<void> => {
     const state = this.state;
     if (!state || parseCatalogSessionKey(state.sessionKey)) {
       return;
@@ -127,53 +133,22 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
       ownsConnection() &&
       resolveChatAgentId(state) === agentId &&
       areUiSessionKeysEquivalent(state.sessionKey, sessionKey) &&
-      (!sessionId || state.currentSessionId === sessionId);
+      (!sessionId || state.currentSessionId === sessionId) &&
+      (!route ||
+        (this.active &&
+          this.presented &&
+          this.routeMessageId === messageId &&
+          window.location.href === route.href));
     this.replyNavigationSessionKey = sessionKey;
     this.replyNavigationId = messageId;
     try {
-      if (!state.chatMessages.some((message) => persistedMessageEntryId(message) === messageId)) {
-        // A reply can be beyond either edge. Reopen its producer-owned group
-        // directly rather than scanning every older page or guessing exhaustion.
-        if (!state.currentSessionId) {
-          await reloadChatHistoryWindow(state);
-        }
-        if (!isCurrent() || !state.currentSessionId) {
-          return;
-        }
-        const result = await loadOlderChatHistoryPage(
-          state,
-          { messageId, sessionId: state.currentSessionId, limit: 1 },
-          signal,
-          isCurrent,
-        );
-        if (!isCurrent()) {
-          return;
-        }
-        if (!result) {
-          state.lastError = t("chat.thread.earlierInterrupted");
-          return;
-        }
-        // A successful page read has loaded the shared navigation runtime.
-        const runtime = readChatHistoryPageRuntime()!;
-        if (runtime.requiresChatHistoryReload(result, state.currentSessionId)) {
-          await reloadChatHistoryWindow(state);
-        } else {
-          runtime.admitChatHistoryPages(state, [result], "around");
-        }
-        if (!isCurrent()) {
-          return;
-        }
-        if (!state.chatMessages.some((message) => persistedMessageEntryId(message) === messageId)) {
-          state.lastError = t("chat.messages.originalUnavailable");
-          return;
-        }
-      }
-      if (!isCurrent()) {
-        return;
-      }
-      await this.awaitDomCommit();
+      // Share the module download; pane retirement still releases this navigation's wait.
+      const { revealOriginalMessage } = await racePromiseWithAbortSignal(
+        () => import("./reveal-original-message.ts"),
+        signal,
+      );
       if (isCurrent()) {
-        this.transcript.revealMessage(messageId);
+        await revealOriginalMessage(this, state, messageId, route, isCurrent, signal);
       }
     } catch (error) {
       if (isCurrent()) {

@@ -9,6 +9,7 @@ import {
 import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import type { prepareHistoryStream as prepareLiveHistoryStream } from "./chat-history-live-stream.ts";
 import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
 import {
   captureChatHistoryRun,
@@ -27,6 +28,7 @@ import {
 import {
   beginHistoryRequest,
   chatHistoryRequests,
+  getAcceptedChatHistorySession,
   ownsHistoryRequest,
   acceptsHistoryResult,
   resetChatHistoryProjection,
@@ -102,8 +104,10 @@ export async function hydrateChatHistory(
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const previousRunProjections = readRuns();
   const previousRunId = state.chatRunId;
-  // Any pending input-history snapshot becomes invalid once we start reloading transcript state.
-  state.resetChatInputHistoryNavigation?.();
+  // An append refresh keeps the current recall round. Never carry it into a new scope.
+  if (!getAcceptedChatHistorySession(state) || requests.windowReset?.isCurrent()) {
+    state.resetChatInputHistoryNavigation?.();
+  }
   state.chatLoading = true;
   const matchesOpeningReceipt = (compactOpening: boolean) => {
     const receipt = requests.initialHistory;
@@ -201,8 +205,7 @@ export async function hydrateChatHistory(
     // The snapshot covers activity emitted before the foreground observer was
     // admitted; subsequent activity arrives through its acknowledged full stream.
     const cursor = readChatHistoryCursor(state);
-    const compactReceipt =
-      state.settings?.compactSessionOpening === true && matchesOpeningReceipt(true);
+    const compactReceipt = matchesOpeningReceipt(true);
     const compactOpening = shouldRequestCompactOpening(state, compactReceipt);
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
     const { captureHeldHistoryContinuity, readContinuousHeldHistory } =
@@ -322,16 +325,22 @@ export async function hydrateChatHistory(
         ? await waitForReadDependency(loadChatLiveTools())
         : undefined;
     const run = runResponse.inFlightRun;
-    // Race the module alone: a pending import continuation must not retain wire bodies.
-    const progress =
-      run && run.events?.length !== 0
-        ? await waitForReadDependency(import("./chat-history-progress.ts"))
-        : undefined;
+    // Race only module delivery so retirement releases this read's wire bodies.
+    const progress = run
+      ? await waitForReadDependency(
+          run.events?.length === 0
+            ? import("./chat-history-live-stream.ts")
+            : import("./chat-history-progress.ts"),
+        )
+      : undefined;
     if (!isCurrent()) {
       return undefined;
     }
-    const replayProgress =
-      run && progress ? await progress.prepareCheckpointReplay(run) : undefined;
+    const applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined =
+      run && progress ? await progress.prepareHistoryStream(run, runResponse.messages) : undefined;
+    if (!isCurrent()) {
+      return undefined;
+    }
     const applyHistoryRun =
       liveHistory && inFlightRunId ? liveHistory.applyHistoryInFlightRun : applyHistoryTerminalRun;
     // Load continuity code before capturing mutable view state; a fresh session needs only one tail.
@@ -346,6 +355,12 @@ export async function hydrateChatHistory(
     }
     if (continuousRead && !continuousRead.ownsReader()) {
       return undefined;
+    }
+    if (
+      historySessionId(response) !== state.currentSessionId ||
+      (!isHistoryCursor(response) && response.windowReset)
+    ) {
+      state.resetChatInputHistoryNavigation?.();
     }
     // Live history wins even if a pending IndexedDB read settles in the next microtask.
     retireInitialChatSnapshot(state);
@@ -378,8 +393,7 @@ export async function hydrateChatHistory(
       applyHistoryRun({
         state,
         run: runResponse.inFlightRun,
-        messages: runResponse.messages,
-        replayProgress,
+        applyStream,
         sessionInfo: runResponse.sessionInfo,
         historyRun: runResponse.observation.run,
         previousRunProjections,
@@ -452,15 +466,14 @@ export async function hydrateChatHistory(
       previousPublication?: symbol;
       uninterrupted?: boolean;
     } = {};
-    if (
+    requests.compactOpeningSessionKey =
       compactPageRequested &&
       !res.windowReset &&
       !requests.windowReset?.isCurrent() &&
       !requests.acceptedHistory &&
       previousMessages.length === 0
-    ) {
-      requests.compactOpeningSessionKey = sessionKey;
-    }
+        ? sessionKey
+        : undefined;
     const messages = Array.isArray(res.messages) ? res.messages : [];
     const nextPagination = resolveChatHistoryPagination(res);
     const nextSessionId = historySessionId(res);

@@ -11,6 +11,7 @@ import { PANEL_HOSTED_TABS_CHANGE_EVENT } from "../panel-hosted-tabs.ts";
 import { TERMINAL_PANEL_DOCK_BOTTOM_EVENT } from "../panel-toggle-contract.ts";
 import type { TerminalGatewayClient } from "./terminal-connection.ts";
 import {
+  eventGateway,
   mountPanel,
   panelButton,
   panelTestStorage,
@@ -383,6 +384,58 @@ describe("OpenClawTerminalPanel accessibility", () => {
     }
     expect(new Set(ids).size).toBe(ids.length);
   });
+
+  it.each(["current", "empty", "multiple", "different", "detached", "exited"] as const)(
+    "uses the initial chat shell only when confirmed by the list (%s)",
+    async (inventory) => {
+      const current = { ...terminalOpenResult("current-1"), attached: true, createdAtMs: 1 };
+      const other = { ...current, sessionId: "other-2" };
+      const rows = {
+        current: [current],
+        empty: [],
+        multiple: [current, other],
+        different: [other],
+        detached: [{ ...current, attached: false }],
+        exited: [current],
+      };
+      const listing = createDeferred();
+      const { client, calls, emit } = eventGateway(async (method) => {
+        if (method === "terminal.list") {
+          await listing.promise;
+          return { sessions: rows[inventory] };
+        }
+        return method === "terminal.open" ? current : { ok: true };
+      });
+      const panel = createPanel(client, { embedded: true, sessionKey: "agent:main:review" });
+      const viewport = () => panel.querySelector(".tp-viewport");
+      await waitForFast(() => expect(panel.hostedTabs[0]?.className).toBe("is-live"));
+      expect(viewport()?.getAttribute("aria-hidden")).toBe("true");
+      if (inventory === "exited") {
+        emit("terminal.exit", {
+          sessionId: current.sessionId,
+          reason: "process_exit",
+          exitCode: 17,
+        });
+      }
+      listing.resolve();
+      if (inventory === "current") {
+        await waitForFast(() => expect(viewport()?.getAttribute("aria-hidden")).toBe("false"));
+        button(panel, "Terminal sessions").click();
+        await waitForFast(() =>
+          expect(panel.querySelector(".tp-session.is-current")).not.toBeNull(),
+        );
+        panelButton(panel, ".tp-session-refresh")!.click();
+      }
+      await waitForFast(() => {
+        expect(panel.querySelectorAll(".tp-session")).toHaveLength(rows[inventory].length);
+        expect(Boolean(panel.querySelector(".tp-session-empty"))).toBe(inventory === "empty");
+      });
+      expect(viewport()?.getAttribute("aria-hidden")).toBe("true");
+      expect(calls("terminal.open")).toHaveLength(1);
+      expect(calls("terminal.attach")).toEqual([]);
+      expect(calls("terminal.input")).toEqual([]);
+    },
+  );
 
   it("keeps picker pointer and focus actions inside until focus leaves", async () => {
     const detached = { ...terminalOpenResult("detached-1"), agentId: "detached-agent" };

@@ -377,8 +377,15 @@ suite.define(() => {
         gateway.setMethodResponse("sessions.files.list", {
           files: [{ kind: "modified", name, path: `/workspace/${name}` }],
         });
-      const listRequests = () => gateway.getRequests("sessions.files.list");
+      const catalog = { sessionKey: "agent:main:main", agentId: "main" };
+      const assistantOutputs = { ...catalog, messageRole: "assistant" };
+      const rootListing = { ...catalog, path: "", search: "" };
+      const listRequests = async () =>
+        (await gateway.getRequests("sessions.files.list")).map(({ params }) => params);
+      const catalogRequests = async () =>
+        (await gateway.getRequests("artifacts.list")).map(({ params }) => params);
       await page.goto(`${suite.server.baseUrl}chat`);
+      await expect.poll(catalogRequests).toEqual([assistantOutputs]);
       expect(await listRequests()).toHaveLength(0);
       expect(await page.locator(".workspace-desktop:visible").count()).toBe(0);
 
@@ -387,8 +394,8 @@ suite.define(() => {
       await waitForFile("preview.png");
       await page.getByText("Project files").waitFor({ timeout: 10_000 });
       await waitForFile("package.json");
-      expect(await listRequests()).toHaveLength(1);
-      expect(await gateway.getRequests("artifacts.list")).toHaveLength(1);
+      expect(await listRequests()).toEqual([rootListing]);
+      expect(await catalogRequests()).toEqual([assistantOutputs, catalog]);
       expect(
         await page.locator(".workspace-desktop").evaluate((element) => {
           return window.innerWidth - element.getBoundingClientRect().right;
@@ -424,7 +431,7 @@ suite.define(() => {
       await page.locator('[data-panel-slot="detail"]:not([hidden])').waitFor();
       await page.getByRole("button", { name: "Actions for AFTER_RUN.md" }).click();
       await page.locator('openclaw-session-diff-menu button[value="reveal-file"]').click();
-      await expect.poll(listRequests).toHaveLength(2);
+      await expect.poll(listRequests).toEqual([rootListing, rootListing]);
       await waitForFile("AFTER_RUN.md");
       await page.setViewportSize({ height: 900, width: 640 });
       await openChatPanels(page, "mobile");

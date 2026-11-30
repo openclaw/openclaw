@@ -8,6 +8,7 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { onAgentEvent, resetAgentEventsForTest } from "../../infra/agent-events.js";
+import type { RpcSourceRef } from "../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { createCanonicalAgentConfigFixture } from "../../test-utils/config-roster.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -30,9 +31,10 @@ import {
   type TranscriptLine,
 } from "./chat.abort-persistence.test-helpers.js";
 import {
+  armTestProducer,
   createAbortTestRunState,
   createActiveRun as createUnscopedRun,
-  createChatAbortContext,
+  createChatAbortContext as createUnarmedContext,
   invokeChatAbortHandler,
 } from "./chat.abort.test-helpers.js";
 
@@ -52,6 +54,28 @@ function createActiveRun(...[sessionKey, options]: Parameters<typeof createUnsco
     storeScope: sessionEntryState.storePath || "/synthetic/chat-abort-persistence/sessions.db",
     ...options,
   });
+}
+
+// Every visible run here stands for a started producer, which saves its own stopped partial.
+const armedRuns = new WeakMap<object, RpcSourceRef[]>();
+function createChatAbortContext(overrides: Parameters<typeof createUnarmedContext>[0] = {}) {
+  const context = createUnarmedContext(overrides);
+  // Queued input never started, so it has no producer.
+  const started = [...(overrides.sources ?? [])].filter(([, entry]) => entry.input.claim);
+  for (const [runId, entry] of started) {
+    armTestProducer(context, runId, entry);
+  }
+  armedRuns.set(
+    context,
+    started.map(([, entry]) => entry),
+  );
+  return context;
+}
+
+async function settleSaves(context: object) {
+  await Promise.all(
+    (armedRuns.get(context) ?? []).flatMap((entry) => entry.adapter.abortedPartialSave ?? []),
+  );
 }
 
 function loadAbortSessionFixture(opts?: { agentId?: string }) {
@@ -99,19 +123,21 @@ function expectPartial(message: unknown, runId: string, stopReason?: string) {
   });
 }
 
-function abort(
+async function abort(
   context: AbortOptions["context"],
   request: AbortOptions["request"],
   respond = vi.fn(),
   client?: AbortOptions["client"],
 ) {
-  return invokeChatAbortHandler({
+  await invokeChatAbortHandler({
     handler: handleChatAbortRequest,
     context,
     request,
     respond,
     client,
   });
+  await settleSaves(context);
+  return respond;
 }
 
 async function stop(
@@ -130,6 +156,7 @@ async function stop(
     client: null,
     isWebchatConnect: () => false,
   });
+  await settleSaves(context);
   return respond;
 }
 
@@ -614,6 +641,8 @@ describe("chat abort transcript persistence", () => {
             ...(exact && !legacy ? { runId: "run-work-global" } : {}),
           },
           respond,
+          // Owner routing is under test; these runs record no owner, which only an admin may stop.
+          { connect: { scopes: ["operator.admin"] } } as never,
         );
       } finally {
         unsubscribe();

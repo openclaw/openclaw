@@ -45,7 +45,6 @@ it("loads inspector-only context copy with the panel while keeping the breakdown
     contextClientTools: "Client tools",
     contextAvailableOnDemand: "Tools loaded on use",
     contextDeferredEstimate: "Schema sizes, not current usage.",
-    contextFree: "Free space",
     contextUnavailable: "No matching context report. Send a message to capture one.",
     contextReserve: "{tokens} tokens reserved outside this budget",
     contextFreeShort: "{tokens} free",
@@ -121,7 +120,7 @@ it("loads picker auth copy without loading Settings and preserves later Settings
 
   expect(manager.t("modelProviders.status.apiKey")).toBe("API-Schlüssel");
   expect(manager.t("channels.hub.setUp")).toBe("Einrichten");
-  expect(manager.t("modelProviders.title")).toBe("modelProviders.title");
+  expect(manager.t("modelProviders.noMatches")).toBe("modelProviders.noMatches");
   await manager.setLocale("en");
   expect(manager.t("modelProviders.status.apiKey")).toBe("API key");
   expect(manager.t("channels.hub.setUp")).toBe("Set up");
@@ -130,7 +129,7 @@ it("loads picker auth copy without loading Settings and preserves later Settings
   registerSettingsEnglish();
   const { registerModelProviderAuthEnglish } = await import("./locales/en-model-provider-auth.ts");
   registerModelProviderAuthEnglish();
-  expect(manager.t("modelProviders.title")).toBe("Configured providers");
+  expect(manager.t("modelProviders.noMatches")).toBe("No providers match your search.");
   expect(manager.t("modelProviders.status.ok")).toBe("Signed in");
 });
 
@@ -459,7 +458,7 @@ it("loads optional English copy at each view boundary while keeping shared label
 
 it("loads optional chat copy with its view while keeping admission errors synchronous", async () => {
   const { en, manager } = await loadI18n({
-    chat: { composer: { menu: { back: "Zurück" } } },
+    chat: { composer: { menu: { tools: "Werkzeuge" } } },
   });
   const permissions = en.chat.permissions;
   const workspaceFiles = en.chat.workspaceFiles;
@@ -491,7 +490,7 @@ it("loads optional chat copy with its view while keeping admission errors synchr
   expect(manager.t("chat.composer.menu.toolAccess.noTools")).toBe(
     "No tools available for this MCP server.",
   );
-  expect(manager.t("chat.composer.menu.back")).toBe("Zurück");
+  expect(manager.t("chat.composer.menu.tools")).toBe("Werkzeuge");
   expect(manager.getLocale()).toBe("de");
   expect(en.chat.permissions).toBe(permissions);
   expect(en.chat.workspaceFiles).toBe(workspaceFiles);

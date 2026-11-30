@@ -101,6 +101,7 @@ export function createTranscriptActions(
   return {
     actions,
     dependencies: [
+      props.skillCommands,
       props.widgetLayout,
       Boolean(props.displayFacts),
       props.personActivity?.basePath,
@@ -147,6 +148,7 @@ export function createTranscriptMessageOptions(
     replyNavigationId: props.replyMessageAccess?.navigationId,
     onOpenSidebar: actions.onOpenSidebar,
     sessionKey: props.sessionKey,
+    skillCommands: props.skillCommands,
     boardProvider: props.boardProvider,
     widgetLayout: props.widgetLayout,
     displayFacts: actions.displayFacts,

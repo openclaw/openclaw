@@ -34,7 +34,6 @@ import type { ChatHistoryState } from "./chat-transcript-metadata.ts";
 import type { ChatHistoryRunObservation } from "./run-lifecycle.ts";
 export {
   CHAT_HISTORY_REQUEST_LIMIT,
-  openingHistoryLimit,
   chatHistoryRequestParams,
 } from "./chat-history-request-params.ts";
 

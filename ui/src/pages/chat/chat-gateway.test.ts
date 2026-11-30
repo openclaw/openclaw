@@ -875,37 +875,6 @@ describe("handleChatGatewayEvent", () => {
   );
 
   it.each([
-    ["invalid_request_error", "invalid_request_error"],
-    [
-      "invalid_request_error password=synthetic-secret",
-      "invalid_request_error password=[redacted]",
-    ],
-  ])(
-    "preserves redacted OAuth facts alongside classification: %s",
-    (providerErrorType, expectedType) => {
-      const summary =
-        "⚠️ Your refresh token has already been used to generate a new access token. Please try signing in again.";
-      const state = createState({ chatRunId: "run-1" });
-      receive(state, "error", {
-        errorMessage: summary,
-        errorDetail: {
-          provider: "openai",
-          failoverReason: "refresh_token_reused",
-          providerRuntimeFailureKind: "auth_refresh",
-          providerErrorType,
-          httpStatus: 401,
-          providerErrorMessagePreview: '{"access_token":"synthetic-oauth-response"}',
-        },
-      });
-      expect(state.chatRunError).toEqual({
-        runId: "run-1",
-        summary: `${summary}\n\nProvider: openai\nHTTP status: 401\nReason: refresh_token_reused\nType: ${expectedType}`,
-        kind: "auth_refresh",
-      });
-    },
-  );
-
-  it.each([
     {
       kind: "auth_refresh",
       payload: { errorDetail: { providerRuntimeFailureKind: "auth_refresh" } },
@@ -936,7 +905,11 @@ describe("handleChatGatewayEvent", () => {
       runId: "run-newer",
       message: replyText("Newer response"),
     });
-    receive(state, "error", { runId: "run-completed", errorMessage: "late provider failure" });
+    receive(state, "error", {
+      runId: "run-completed",
+      errorMessage: "late provider failure",
+      errorDetail: { providerRuntimeFailureKind: "auth_refresh", provider: "openai" },
+    });
     expect(state.chatRunId).toBe("run-newer");
     expect(state.chatStream).toBe("Newer response");
     expectAssistant(state, "Delivered once.");

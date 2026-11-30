@@ -14,7 +14,6 @@ import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
 import { hydrateChatHistory } from "./chat-history-hydration.ts";
 import {
-  openingHistoryLimit,
   loadOlderChatHistoryPage,
   readChatHistoryPageRuntime,
 } from "./chat-history-request.ts";
@@ -172,7 +171,6 @@ export async function loadChatHistory(
     method,
     sessionKey,
     requestAgentId ?? "",
-    openingHistoryLimit(state.settings?.compactSessionOpening),
     inputRunIds,
   ]);
   const requestKey = `${requestKeyPrefix}${requestModeKey}${JSON.stringify(readChatHistoryState(state, deltaCursor)?.stateRevision ?? null)}`;

@@ -148,6 +148,7 @@ export function buildChatItems(
   const matchSource = createChatSearchMatcher(
     searchFiltering ? (props.searchQuery ?? "") : "",
     props.messageRecovery,
+    props.skillCommands,
   );
   // Canvas lookahead and row filtering share one result per source in this build.
   // Derived inline/canvas messages have their own identity and search text.
@@ -198,7 +199,10 @@ export function buildChatItems(
     if (automation?.consumed.has(msg)) {
       continue;
     }
-    if (isHiddenChatCommentary(props, msg, activeCommentaryRunId)) {
+    if (
+      !props.revealedMessageKeys?.has(itemKey) &&
+      isHiddenChatCommentary(props, msg, activeCommentaryRunId)
+    ) {
       items.push({
         kind: "notice",
         key: `activity-boundary:${itemKey}`,

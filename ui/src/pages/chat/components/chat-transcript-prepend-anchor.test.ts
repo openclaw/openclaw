@@ -2,8 +2,11 @@
 import { Virtualizer } from "@tanstack/virtual-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
+import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import {
+  isTranscriptProgrammaticScroll,
   observeTranscriptOffset,
+  scrollTranscriptOffset,
   TranscriptOffsetState,
 } from "./chat-transcript-offset-observer.ts";
 import { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
@@ -28,6 +31,7 @@ function fixture(scrollHeight = 1600) {
   bubble.getBoundingClientRect = () => rect(90, 180);
   const virtualizer = {
     scrollElement: scroller,
+    cancelScroll: vi.fn(),
     scrollToOffset: vi.fn((offset: number) => {
       scroller.scrollTop = Math.max(0, Math.min(offset, scrollHeight - scroller.clientHeight));
     }),
@@ -47,6 +51,102 @@ function fixture(scrollHeight = 1600) {
 
 const messages = (...ids: string[]) => new Set(ids);
 afterEach(() => document.body.replaceChildren());
+
+it("preserves an observed reader scroll after successive prepend corrections", () => {
+  const seed = 207160;
+  let random = seed;
+  const next = (limit: number) => {
+    random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+    return Math.floor((random / 2 ** 32) * limit);
+  };
+
+  vi.useFakeTimers();
+  try {
+    for (let sample = 0; sample < 24; sample++) {
+      const start = 120 + next(600);
+      // Cover rounding in both directions, without depending on half-pixel ties.
+      const fraction = (1 + next(3)) / 8 + (sample % 2) / 2;
+      const first = 24 + next(80);
+      const second = 24 + next(80) + fraction;
+      const readerDelta = fraction < 0.5 ? 1 : -1;
+      const input = JSON.stringify({ seed, sample, start, first, second, readerDelta });
+      const { scroller, bubble, anchor } = fixture();
+      scroller.scrollTop = start;
+      let contentTop = start + 90;
+      bubble.getBoundingClientRect = () => rect(contentTop - scroller.scrollTop, 180);
+      const offsetState = new TranscriptOffsetState();
+      const offsetHost = { layout: new TranscriptLayoutOwner(() => {}), contentElement: null };
+      Object.defineProperty(scroller, "scrollTo", {
+        value: ({ top }: ScrollToOptions) => {
+          scroller.scrollTop = Math.round(top ?? 0);
+        },
+      });
+      const instance = new Virtualizer<HTMLDivElement, HTMLElement>({
+        count: 1,
+        estimateSize: () => scroller.scrollHeight,
+        initialOffset: start,
+        getScrollElement: () => scroller,
+        observeElementRect: (_, callback) => callback({ width: 800, height: 500 }),
+        observeElementOffset: (virtualizer, callback) =>
+          observeTranscriptOffset(
+            {
+              state: offsetState,
+              getScrollElement: () => scroller,
+              prependAnchor: anchor,
+              endAnchor: new TranscriptEndAnchor(() => {}),
+              canFollowEnd: () => false,
+              isProgrammaticScroll: () => isTranscriptProgrammaticScroll(offsetState, scroller),
+              cancelScroll: virtualizer.cancelScroll,
+              onLayoutCorrection: () => {},
+              invalidate: () => {},
+              onOffset: () => {},
+              onReaderScroll: () => {},
+              onComposerLayout: () => {},
+            },
+            virtualizer,
+            callback,
+          ),
+        scrollToFn: (...args) => scrollTranscriptOffset(offsetState, offsetHost, 0, ...args),
+      });
+      const { _didMount: mountVirtualizer, _willUpdate: updateVirtualizer } = instance;
+      const dispose = mountVirtualizer();
+      try {
+        updateVirtualizer();
+        anchor.messageKeys = messages("visible");
+        anchor.capture(scroller, false);
+        let landed = start;
+        for (const [id, growth] of [
+          ["older", first],
+          ["oldest", second],
+        ] as const) {
+          anchor.messageKeys = messages(id, ...anchor.messageKeys.keys());
+          anchor.capture(scroller, false);
+          contentTop += growth;
+          anchor.update(instance, measuredRows);
+          // The host reads its instant correction before the browser delivers a scroll event.
+          offsetState.syncNativeOffset?.();
+          landed += Math.round(growth);
+          expect(scroller.scrollTop, input).toBe(landed);
+          if (id === "older") {
+            vi.advanceTimersToNextFrame();
+          }
+        }
+
+        // A continuing native gesture can deliver another pixel before the next paint.
+        const readerOffset = landed + readerDelta;
+        scroller.scrollTop = readerOffset;
+        scroller.dispatchEvent(new Event("scroll"));
+        vi.advanceTimersToNextFrame();
+        expect(scroller.scrollTop, input).toBe(readerOffset);
+      } finally {
+        dispose();
+        scroller.remove();
+      }
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("retains the reader without admitting a pending history prepend", () => {
   const { scroller, bubble, instance, anchor } = fixture();
@@ -68,6 +168,36 @@ it("retains the reader without admitting a pending history prepend", () => {
   anchor.update(instance, unmeasuredRows);
   expect(scroller.scrollTop).toBe(240);
   expect(bubble.getBoundingClientRect().top).toBe(90);
+});
+
+it("keeps a newer scroll when a fractional prepend correction has already landed", async () => {
+  const { scroller, bubble, anchor } = fixture();
+  const instance = new Virtualizer<HTMLDivElement, HTMLElement>({
+    count: 1,
+    estimateSize: () => scroller.scrollHeight,
+    getScrollElement: () => scroller,
+    observeElementRect: vi.fn(),
+    observeElementOffset: vi.fn(),
+    scrollToFn: (offset) => {
+      scroller.scrollTop = Math.round(offset);
+    },
+  });
+  instance.scrollElement = scroller;
+  instance.targetWindow = window;
+  scroller.scrollTop = 200;
+  anchor.messageKeys = messages("visible");
+  anchor.capture(scroller, false);
+  anchor.messageKeys = messages("older", "visible");
+  anchor.capture(scroller, false);
+  bubble.getBoundingClientRect = () => rect(130.375, 180);
+  anchor.update(instance, measuredRows);
+  expect(scroller.scrollTop).toBe(240);
+
+  // The virtualizer has observed the rounded position, but not the reader's next scroll event.
+  instance.scrollOffset = scroller.scrollTop;
+  scroller.scrollTop -= 24;
+  await new Promise(requestAnimationFrame);
+  expect(scroller.scrollTop).toBe(216);
 });
 
 it("restores a committed reader while measurements settle without requesting idle commits", () => {
@@ -318,7 +448,34 @@ it("keeps the original reader target when another projection commits before rest
   expect(measureRows).toHaveBeenCalledTimes(2);
 });
 
-it("preserves native wheel movement after a projection captures the reader", () => {
+it("restores the saved search position after the empty viewport resets its offset", () => {
+  const { scroller, bubble, instance, anchor } = fixture();
+  scroller.scrollTop = 200;
+  bubble.getBoundingClientRect = () => rect(290 - scroller.scrollTop, 180);
+  anchor.commitRows(new Map([["visible", "row"]]));
+  anchor.project(
+    messages(),
+    { messages: [], showToolCalls: false, search: { query: "missing", empty: true } },
+    scroller,
+    false,
+  );
+  anchor.project(messages("visible"), undefined, null, false);
+  anchor.commitSearchReturn(vi.fn());
+
+  // Replacing the search results resets the viewport before the saved row is restored.
+  scroller.scrollTop = 0;
+  anchor.moveWithReader(-200);
+  anchor.update(instance, measuredRows);
+  expect(scroller.scrollTop).toBe(200);
+  expect(bubble.getBoundingClientRect().top).toBe(90);
+});
+
+const wheelOrderings = ["event-first", "capture-first", "move-first", "idle-first"] as const;
+it.each(wheelOrderings)("keeps wheel movement (%s)", (order) => {
+  const syncFirst = order !== "event-first";
+  if (syncFirst) {
+    vi.useFakeTimers();
+  }
   const { scroller, bubble, anchor } = fixture(2000);
   let headerGrowth = 0;
   bubble.getBoundingClientRect = () => rect(290 + headerGrowth - scroller.scrollTop, 180);
@@ -356,18 +513,40 @@ it("preserves native wheel movement after a projection captures the reader", () 
   updateVirtualizer();
   scroller.dispatchEvent(new Event("scroll"));
   try {
-    scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
+    if (syncFirst && order !== "idle-first") {
+      vi.advanceTimersByTime(1_000);
+      expect(instance.isScrolling).toBe(false);
+    }
+    scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: syncFirst ? -24 : -40 }));
+    if (order === "move-first") {
+      scroller.scrollTop = 176;
+    }
     anchor.messageKeys = messages("visible");
     anchor.capture(scroller, false, true);
     anchor.update(instance, measuredRows);
-    headerGrowth = 30;
-    scroller.scrollTop = 160;
-    scroller.dispatchEvent(new Event("scroll"));
+    if (syncFirst) {
+      // Committed position reconciliation can read the viewport before its scroll event.
+      scroller.scrollTop = 176;
+      if (order === "idle-first") {
+        expect(instance.isScrolling).toBe(true);
+        vi.advanceTimersByTime(1_000);
+        expect(instance.isScrolling).toBe(false);
+      } else {
+        owner.state.syncNativeOffset?.();
+      }
+    } else {
+      headerGrowth = 30;
+      scroller.scrollTop = 160;
+      scroller.dispatchEvent(new Event("scroll"));
+    }
     anchor.update(instance, measuredRows);
-    expect(scroller.scrollTop).toBe(190);
-    expect(bubble.getBoundingClientRect().top).toBe(130);
+    expect(scroller.scrollTop).toBe(syncFirst ? 176 : 190);
+    expect(bubble.getBoundingClientRect().top).toBe(syncFirst ? 114 : 130);
   } finally {
     dispose();
+    if (syncFirst) {
+      vi.useRealTimers();
+    }
   }
 });
 

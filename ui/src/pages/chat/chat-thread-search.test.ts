@@ -2,7 +2,11 @@
 import { beforeEach, expect, it } from "vitest";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { messageRecoveryKey } from "./chat-message-recovery.ts";
-import { groupsOf, message as chatMessage } from "./chat-thread-fixtures.test-support.ts";
+import {
+  groupsOf,
+  messagesOf,
+  message as chatMessage,
+} from "./chat-thread-fixtures.test-support.ts";
 import { createProps, type CachedChatItemsProps } from "./chat-thread.test-support.ts";
 import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";
 
@@ -20,6 +24,13 @@ function messageGroups(
 }
 
 it.each([
+  ["JSON Tree member", '"status": "ready"', '{"status":"ready"}'],
+  ["fenced JSON Tree member", '"id": 9007199254740993', '```json\n{"id":9007199254740993}\n```'],
+  [
+    "Raw JSON across lines",
+    '"left":"alpha", "right":"beta"',
+    '{\n  "left":"alpha",\n  "right":"beta"\n}',
+  ],
   ["inline code", "Title: fix(review)", "Title: `fix(review): keep proof`"],
   ["emphasis", "ready for review", "**Ready** for _review_"],
   ["plain prose whitespace", "17.\tSynthetic", "Transcript 0 message 17.\nSynthetic detail."],
@@ -58,6 +69,32 @@ it("does not omit a visible color when matching a phrase", () => {
 
 it.each(["1. hello", "1.\nhello"])("does not treat ordered-list markers as prose: %s", (source) => {
   expect(messageGroups("1.\thello", [assistant(source, 1_000)])).toEqual([]);
+});
+
+it("finds a sent skill by its current display name without labeling literal references", () => {
+  const sent = user("Review $agent_transcript now", 1_000);
+  const props = {
+    messages: [
+      sent,
+      assistant("Review $agent_transcript now", 1_001),
+      user("Review `$agent_transcript` now", 1_002),
+    ],
+    searchOpen: true,
+    searchQuery: "Review Agent Transcript now",
+  };
+  const skillCommands = [
+    {
+      key: "agent_transcript",
+      name: "agent_transcript",
+      description: "Review a conversation",
+      source: "skill",
+      skillReferenceable: true,
+      skillDisplayName: "Agent Transcript",
+    },
+  ] as const;
+  expect(messageGroups(props)).toEqual([]);
+  expect(messagesOf(messageGroups({ ...props, skillCommands }))).toEqual([sent]);
+  expect(messageGroups(props)).toEqual([]);
 });
 
 it("keeps selected mention labels literal while searching surrounding formatting", () => {

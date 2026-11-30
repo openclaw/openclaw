@@ -721,7 +721,7 @@ export function createUserTurnTranscriptRecorder(
   registerUserTurnInputActor(recorder, (binding) => {
     inputActorBinding = binding;
   });
-  const admissionOwner = registerUserTurnTranscriptAdmissionOwner(recorder, {
+  const admissionOwner = registerUserTurnTranscriptAdmissionOwner(recorder, params, {
     markInputAccepted: () => {
       inputAlreadyAccepted = true;
     },

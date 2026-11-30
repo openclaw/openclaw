@@ -14,13 +14,13 @@ import { registerSessionOrganizationEnglish } from "../../i18n/locales/en-sessio
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import "../../components/tooltip.ts";
 import { SESSION_DRAG_MIME } from "../../lib/sessions/drag.ts";
+import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
+import { SESSIONS_PAGE_DEFAULT_LIMIT } from "../../lib/sessions/session-requests.ts";
 import {
   normalizeSessionsGroupBy,
   SESSION_GROUP_MODES,
   type SessionsGroupBy,
-} from "../../lib/sessions/grouping.ts";
-import type { SessionArchivedFilter } from "../../lib/sessions/index.ts";
-import { SESSIONS_PAGE_DEFAULT_LIMIT } from "../../lib/sessions/session-requests.ts";
+} from "../../lib/sessions/table-grouping.ts";
 import type { JSX } from "../../types/solid-elements.js";
 
 registerSessionMenuEnglish();
@@ -47,6 +47,7 @@ export type SessionsAdvancedFiltersProps = {
   /** Multi-identity gateways only; hides the Person mode elsewhere. */
   personGroupingAvailable: boolean;
   groupWriteDisabledReason?: string;
+  groupCreateDisabledReason?: string;
   onFiltersChange: (next: {
     activeMinutes: string;
     limit: string;
@@ -217,8 +218,8 @@ export function SessionsAdvancedFilters(props: SessionsAdvancedFiltersProps): JS
       {props.groupBy === "category" ? (
         <button
           class="btn btn--sm"
-          disabled={Boolean(props.groupWriteDisabledReason)}
-          title={props.groupWriteDisabledReason ?? undefined}
+          disabled={Boolean(props.groupCreateDisabledReason)}
+          title={props.groupCreateDisabledReason ?? undefined}
           onClick={() => props.onRequestNewCategory()}
         >
           <Icon name="plus" /> {t("sessionsView.newGroup")}

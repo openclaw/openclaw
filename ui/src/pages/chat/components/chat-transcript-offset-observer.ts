@@ -20,14 +20,17 @@ import {
   type TranscriptScrollObservation,
   type TranscriptNativeScroll,
 } from "./chat-transcript-scroll-events.ts";
-import type { ChatTranscriptPendingScrollOffset } from "./chat-transcript-session.ts";
+import type {
+  ChatTranscriptPendingScrollOffset,
+  TranscriptMessageTarget,
+} from "./chat-transcript-session.ts";
 
 /** State shared by native input observation and transcript commands. */
 export class TranscriptOffsetState {
   pendingScrollOffset: ChatTranscriptPendingScrollOffset | null = null;
   scrollCommand:
     | { behavior: ScrollBehavior; target: "end" | "message-offset"; offset?: number }
-    | { behavior: ScrollBehavior; target: "message"; messageId: string }
+    | { behavior: ScrollBehavior; target: "message"; message: TranscriptMessageTarget }
     | null = null;
   touching = false;
   touchScrolling = false;
@@ -475,10 +478,8 @@ export function observeTranscriptOffset(
       } else {
         owner.endAnchor.clear();
       }
-      // Input can precede projection capture; carry its later native movement.
-      if (scrolling) {
-        owner.prependAnchor.moveWithReader(delta);
-      }
+      // A synchronous or idle read can see reader movement before the scroll event.
+      owner.prependAnchor.moveWithReader(delta, readerDelta !== 0 && owner.state.nativeInputActive);
     }
     // Preparation receives movement before vendor range selection; pane policy
     // consumes the captured viewport before subscribers can replace that range.
@@ -546,6 +547,7 @@ export function observeTranscriptOffset(
     }
   };
   owner.state.syncNativeOffset = syncOffset;
+  owner.prependAnchor.syncBeforeCapture = () => syncOffset(true);
   const finishTouch = (event: TouchEvent) => {
     const wasTouchActive = owner.state.touchActive;
     for (const touch of event.changedTouches) {
@@ -778,6 +780,7 @@ export function observeTranscriptOffset(
     }
     if (owner.state.syncNativeOffset === syncOffset) {
       owner.state.syncNativeOffset = null;
+      owner.prependAnchor.syncBeforeCapture = null;
     }
     if (owner.state.recordProgrammaticScroll === recordVirtualizerScroll) {
       owner.state.recordProgrammaticScroll = null;

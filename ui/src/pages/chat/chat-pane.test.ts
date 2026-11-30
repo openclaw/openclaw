@@ -204,9 +204,9 @@ describe("chat pane header state", () => {
       const patch = vi.fn(async () => ({}));
       const session = { ...workspaceSession };
       const result = { ...sessionsResult([session]), path: "sessions.json" };
-      const groupsPut = vi.fn(() => catalogWrite.promise);
+      const groupsCreate = vi.fn(() => catalogWrite.promise);
       const sessions = createSessionCapabilityFixture({
-        groupsPut,
+        groupsCreate,
         patch,
         state: { error: null, groups: [], result },
       });
@@ -215,7 +215,7 @@ describe("chat pane header state", () => {
       const pending = runPaneHeaderAction(pane, { kind: "new-group" }, session);
       await waitForInputDialog();
       await submitInputDialog("Projects");
-      await vi.waitFor(() => expect(groupsPut).toHaveBeenCalledOnce());
+      await vi.waitFor(() => expect(groupsCreate).toHaveBeenCalledOnce());
 
       result.sessions = [];
       catalogWrite.resolve("completed");

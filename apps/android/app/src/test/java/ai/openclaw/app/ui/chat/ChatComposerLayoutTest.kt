@@ -14,6 +14,7 @@ import ai.openclaw.app.GatewayTalkSetupTargetIssue
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.NodeRuntimeGatewayTestFixture
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.R
@@ -30,6 +31,7 @@ import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.closeNodeRuntimeTestFixture
+import ai.openclaw.app.drainWithMainLooper
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
@@ -202,6 +204,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -697,6 +700,32 @@ class ChatComposerLayoutTest {
       assertEquals("The short transcript starts at its latest edge", 0f, range.value(), 0f)
       assertEquals("The complete short transcript fits without scrolling", 0f, range.maxValue(), 0f)
       composeRule.onNodeWithContentDescription(nativeString("Jump to latest")).assertDoesNotExist()
+    }
+  }
+
+  @Test
+  fun confirmedBeginningStaysVisibleWhileRefreshingGatewaySettings() {
+    val releaseHistory = CompletableDeferred<Unit>()
+    var refreshing = false
+    withReaderHistory(
+      assistantCount = 1,
+      historyReply = { history ->
+        if (refreshing) releaseHistory.await()
+        JsonObject(history + ("hasMore" to JsonPrimitive(false)))
+      },
+    ) { model ->
+      val beginning = composeRule.onNodeWithText(nativeString("Beginning of conversation"))
+      beginning.assertIsDisplayed()
+      try {
+        composeRule.runOnIdle {
+          refreshing = true
+          controller.handleGatewayEvent("config.changed", "{}")
+        }
+        composeRule.waitUntil { model.chatHistoryLoading.value }
+        beginning.assertIsDisplayed()
+      } finally {
+        releaseHistory.complete(Unit)
+      }
     }
   }
 
@@ -2246,74 +2275,80 @@ class ChatComposerLayoutTest {
   @Test
   @Config(qualifiers = "w800dp-h800dp-mdpi")
   fun reviewMenuLoadsCurrentConversationSnapshotAndRetiresOnSessionSwitch() {
-    prefs.gatewayRegistry.upsert(
-      GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Review fixture"),
-    )
-    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
-    @Suppress("UNCHECKED_CAST")
-    val diffAvailable =
-      NodeRuntime::class.java
-        .getDeclaredField("_sessionDiffAvailable")
-        .apply { isAccessible = true }
-        .get(runtime) as MutableStateFlow<Boolean>
-    diffAvailable.value = true
-    val model = showChat(viewportWidth = 720.dp, viewportHeight = { 720.dp })
-    val owner = model.captureChatShareOwner()
-    val sessionKey = controller.sessionKey.value
-    val calls = ConcurrentLinkedQueue<Pair<String, String?>>()
-    val reviewLoad = AtomicReference<Job?>()
-    val endpointField = NodeRuntime::class.java.getDeclaredField("connectedEndpoint").apply { isAccessible = true }
-    val previousEndpoint = endpointField.get(runtime)
-    val previousRequest = runtime.gatewayDataRequestOverrideForTests
-    val chatRequestField = ChatController::class.java.getDeclaredField("requestGatewayForGateway").apply { isAccessible = true }
-
-    @Suppress("UNCHECKED_CAST")
-    val previousChatRequest = chatRequestField.get(controller) as suspend (String, String, String?) -> String
-    val chatMethods = ConcurrentLinkedQueue<String>()
-    val observeChatRequest: suspend (String, String, String?) -> String = { gatewayId, method, params ->
-      chatMethods.add(method)
-      previousChatRequest(gatewayId, method, params)
-    }
-
-    fun openReview() {
-      reviewLoad.set(null)
-      composeRule.onNodeWithContentDescription(nativeString("Chat actions")).performClick()
-      composeRule.onNodeWithText(nativeString("Review changes")).performClick()
-      // Snapshot decoding and patch preparation leave Compose for Dispatchers.Default.
-      val loading =
-        object : IdlingResource {
-          override val isIdleNow: Boolean
-            get() = reviewLoad.get()?.isCompleted == true
-
-          override fun getDiagnosticMessageIfBusy(): String = "Review snapshot requests=${calls.size} job=${reviewLoad.get()}"
+    val reviewPrefs = SecurePrefs(app, app.getSharedPreferences("chat-review-${UUID.randomUUID()}", Context.MODE_PRIVATE))
+    val liveRuntime = NodeRuntime(app, reviewPrefs, NodeRuntimeMode.Live, initialForeground = false, initialReconnectSuppressed = true)
+    val liveController = ReflectionHelpers.getField<ChatController>(liveRuntime, "chat")
+    val gateway = NodeRuntimeGatewayTestFixture(liveRuntime)
+    val mounted = mutableStateOf(true)
+    val pendingResponse = AtomicReference<CompletableDeferred<String>?>(null)
+    val releaseSessions = CompletableDeferred<Unit>()
+    val otherSession = "agent:main:review-other"
+    gateway.respond = { request ->
+      when (request.method) {
+        "chat.history" -> {
+          val key = request.params["sessionKey"]?.jsonPrimitive?.content ?: liveController.sessionKey.value
+          val id = if (key == otherSession) "review-other" else "review-current"
+          """{"sessionId":"$id","messages":[],"sessionInfo":{"key":"$key","sessionId":"$id","agentId":"main"}}"""
         }
-      composeRule.registerIdlingResource(loading)
-      try {
-        composeRule.waitForIdle()
-      } finally {
-        composeRule.unregisterIdlingResource(loading)
+
+        "sessions.list" -> {
+          releaseSessions.await()
+          val key = liveController.sessionKey.value
+          """{"sessions":[{"key":"$key","agentId":"main","displayName":"Current conversation"},{"key":"$otherSession","agentId":"main","displayName":"Other conversation"}]}"""
+        }
+
+        "chat.metadata" -> {
+          """{"commands":[]}"""
+        }
+
+        "sessions.diff" -> {
+          checkNotNull(pendingResponse.get()).await()
+        }
+
+        else -> {
+          null
+        }
       }
-      assertFalse("The review snapshot must finish normally", checkNotNull(reviewLoad.get()).isCancelled)
-      composeRule
-        .onNode(hasText("Snapshot from the conversation workspace", substring = true) and hasAnyAncestor(isDialog()))
-        .assertIsDisplayed()
     }
     try {
-      chatRequestField.set(controller, observeChatRequest)
-      endpointField.set(
-        runtime,
-        ai.openclaw.app.gateway.GatewayEndpoint(
-          stableId = AndroidScreenshotFixture.gatewayId,
-          name = "Review fixture",
-          host = "127.0.0.1",
-          port = 18789,
-        ),
-      )
-      runtime.gatewayDataRequestOverrideForTests = { gatewayId, method, params ->
-        assertEquals(owner.gatewayStableId, gatewayId)
-        assertEquals("sessions.diff", method)
-        reviewLoad.set(currentCoroutineContext().job)
-        calls.add(method to params)
+      setApplicationRuntime(liveRuntime)
+      runBlocking {
+        gateway.connect(methods = setOf("agents.list", "chat.history", "chat.metadata", "sessions.list", "sessions.diff"))
+      }
+      val model = MainViewModel(app, reviewPrefs, SavedStateHandle())
+      viewModelStore.put("chat", model)
+      composeRule.setContent {
+        if (mounted.value) {
+          val activity = requireNotNull(LocalActivity.current)
+          SideEffect { chatActivity = activity }
+          ClawDesignTheme {
+            Box(Modifier.size(720.dp)) {
+              ChatScreen(
+                viewModel = model,
+                talkActive = false,
+                showSidebarButton = true,
+                onOpenSidebar = {},
+                onToggleTalk = {},
+                onOpenDashboard = {},
+                onOpenGatewaySettings = {},
+                onOpenProvidersModels = {},
+              )
+            }
+          }
+        }
+      }
+      drainWithMainLooper { gateway.request("sessions.list") }
+      assertFalse(model.chatSessions.value.any { it.key == otherSession })
+      drainWithMainLooper {
+        gateway.await {
+          releaseSessions.complete(Unit)
+          model.isConnected.value && model.sessionDiffAvailable.value && !model.chatHistoryLoading.value &&
+            model.chatSessions.value.any { it.key == otherSession }
+        }
+      }
+      val owner = model.captureChatShareOwner()
+      val sessionKey = liveController.sessionKey.value
+      val snapshot =
         buildJsonObject {
           put("sessionKey", JsonPrimitive(sessionKey))
           put("additions", JsonPrimitive(1))
@@ -2333,13 +2368,38 @@ class ChatComposerLayoutTest {
             },
           )
         }.toString()
+
+      fun diffRequests() = gateway.requests.filter { it.method == "sessions.diff" }
+
+      fun openReview() {
+        val response = CompletableDeferred<String>()
+        pendingResponse.set(response)
+        composeRule.onNodeWithContentDescription(nativeString("Chat actions")).performClick()
+        composeRule.onNodeWithText(nativeString("Review changes")).performClick()
+        composeRule.onNodeWithContentDescription(nativeString("Refresh changes")).assertIsNotEnabled()
+        drainWithMainLooper { gateway.request("sessions.diff") }
+        assertEquals(owner.gatewayStableId, diffRequests().last().gatewayId)
+        composeRule
+          .onNode(hasText("Snapshot from the conversation workspace", substring = true) and hasAnyAncestor(isDialog()))
+          .assertDoesNotExist()
+        response.complete(snapshot)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+          composeRule
+            .onAllNodes(hasText("Snapshot from the conversation workspace", substring = true) and hasAnyAncestor(isDialog()))
+            .fetchSemanticsNodes()
+            .isNotEmpty()
+        }
+        composeRule.onNodeWithContentDescription(nativeString("Refresh changes")).assertIsEnabled()
+        composeRule
+          .onNode(hasText("Snapshot from the conversation workspace", substring = true) and hasAnyAncestor(isDialog()))
+          .assertIsDisplayed()
       }
       openReview()
       composeRule.onNodeWithContentDescription(nativeString("Refresh changes")).assertIsDisplayed()
       composeRule.onNode(isDialog()).performTouchInput { swipeDown() }
       composeRule.waitForIdle()
       composeRule.onNodeWithContentDescription(nativeString("Close review")).assertIsDisplayed()
-      val request = Json.parseToJsonElement(requireNotNull(calls.single().second)).jsonObject
+      val request = diffRequests().single().params
       assertEquals(JsonPrimitive(sessionKey), request["sessionKey"])
       assertEquals(JsonPrimitive(owner.agentId), request["agentId"])
       assertEquals(JsonPrimitive("uncommitted"), request["scope"])
@@ -2353,6 +2413,7 @@ class ChatComposerLayoutTest {
       composeRule.onNodeWithText(nativeString("To chat")).performClick()
       composeRule.waitForIdle()
       composeRule.onNode(isDialog()).assertDoesNotExist()
+      drainWithMainLooper { gateway.awaitWire() }
       composeRule.runOnIdle {
         assertEquals("Keep my draft\nreview-fixture.txt:1-1 (After | Uncommitted)\n```txt\nSnapshot from the conversation workspace\n```", model.chatComposerState.textDrafts[owner])
         assertEquals(
@@ -2360,7 +2421,7 @@ class ChatComposerLayoutTest {
           org.robolectric.shadows.ShadowToast
             .getTextOfLatestToast(),
         )
-        assertFalse("Referencing code must not send the draft", "chat.send" in chatMethods)
+        assertFalse("Referencing code must not send the draft", gateway.requests.any { it.method == "chat.send" })
       }
 
       openReview()
@@ -2376,11 +2437,19 @@ class ChatComposerLayoutTest {
       composeRule.onNode(isDialog()).assertDoesNotExist()
       composeRule.onNodeWithContentDescription(nativeString("Refresh changes")).assertDoesNotExist()
       composeRule.onNodeWithText("Snapshot from the conversation workspace", substring = true).assertDoesNotExist()
-      assertEquals("Retiring review must not reload it for the next conversation", 3, calls.size)
+      drainWithMainLooper { gateway.awaitWire() }
+      assertEquals("Retiring review must not reload it for the next conversation", 3, diffRequests().size)
     } finally {
-      chatRequestField.set(controller, previousChatRequest)
-      runtime.gatewayDataRequestOverrideForTests = previousRequest
-      endpointField.set(runtime, previousEndpoint)
+      releaseSessions.complete(Unit)
+      pendingResponse.get()?.complete("{}")
+      try {
+        composeRule.runOnIdle { mounted.value = false }
+        composeRule.waitForIdle()
+        viewModelStore.clear()
+      } finally {
+        setApplicationRuntime(runtime)
+        runBlocking { gateway.close() }
+      }
     }
   }
 
@@ -6157,6 +6226,7 @@ class ChatComposerLayoutTest {
     displayFeatures: (() -> List<DisplayFeature>)? = null,
     additionalAssistantMessages: () -> List<String> = { emptyList() },
     onRequest: (String) -> Unit = {},
+    historyReply: suspend (JsonObject) -> JsonObject = { it },
     userText: String = "Reader prompt",
     inFlightRunId: String? = null,
     assertions: (MainViewModel) -> Unit,
@@ -6181,7 +6251,7 @@ class ChatComposerLayoutTest {
             }
           },
         )
-      }.toString()
+      }
     val requestField = ChatController::class.java.getDeclaredField("requestGatewayForGateway").apply { isAccessible = true }
 
     @Suppress("UNCHECKED_CAST")
@@ -6189,7 +6259,7 @@ class ChatComposerLayoutTest {
     val request: suspend (String, String, String?) -> String = { gatewayId, method, params ->
       onRequest(method)
       when (method) {
-        "chat.history" -> history()
+        "chat.history" -> historyReply(history()).toString()
         "question.list" -> """{"questions":[]}"""
         "progressCard.get" -> """{"card":null}"""
         else -> originalRequest(gatewayId, method, params)

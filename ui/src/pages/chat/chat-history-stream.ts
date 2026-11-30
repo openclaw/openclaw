@@ -5,7 +5,7 @@ import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-disp
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
-import type { prepareCheckpointReplay } from "./chat-history-progress.ts";
+import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
@@ -108,8 +108,7 @@ export function readRunProjections(
 export type ChatHistoryRunApplication = {
   state: ChatHistoryHost;
   run: ChatHistoryResult["inFlightRun"];
-  messages?: ChatHistoryResult["messages"];
-  replayProgress?: Awaited<ReturnType<typeof prepareCheckpointReplay>>;
+  applyStream?: ReturnType<typeof prepareHistoryStream>;
   observedRunActivity?: boolean;
   sessionInfo: GatewaySessionRow | undefined;
   historyRun: ChatHistoryRunObservation | undefined;

@@ -119,15 +119,10 @@ export type TestChatPane = HTMLElement &
     retireHeaderSessionMutations: () => void;
     createSession: () => Promise<boolean>;
     restoreArchivedSession: (sessionKey: string, expectedSessionId: string) => Promise<void>;
-    resolveTaskSuggestion: ChatPaneRuntime["resolveTaskSuggestion"];
-    copyTaskSuggestionPrompt: ChatPaneRuntime["copyTaskSuggestionPrompt"];
     handleDocumentKeydown: (event: KeyboardEvent) => void;
-    handleTaskSuggestionEvent: ChatPaneRuntime["handleTaskSuggestionEvent"];
-    refreshTaskSuggestions: () => Promise<void>;
     refreshSessionPullRequests: (options?: { refresh?: boolean; automatic?: boolean }) => boolean;
     sessionPullRequests: ControlUiSessionPullRequest[];
     sessionPullRequestsBranch: ControlUiSessionBranch | undefined;
-    suggestionChatProps: ChatPaneRuntime["suggestionChatProps"];
     addCurrentSessionSuggestion: () => Promise<void>;
     resetSessionSuggestions: () => void;
     sessionSuggestionsRefreshPromise: Promise<void> | undefined;
@@ -142,6 +137,7 @@ export type TestChatPane = HTMLElement &
     sendTypingState: (typing: boolean, preview?: string, cursor?: number) => void;
     refreshSessionSuggestions: () => Promise<void>;
     resolveCurrentSessionSuggestion: ChatPaneRuntime["resolveCurrentSessionSuggestion"];
+    sessionSuggestionChatProps: ChatPaneRuntime["sessionSuggestionChatProps"];
     deferSessionHydrationUntilTranscript: ChatPaneRuntime["deferSessionHydrationUntilTranscript"];
     catalogItemMessage: ChatPaneRuntime["catalogItemMessage"];
     handleTranscriptScroll: (scroll: TranscriptNativeScroll) => void;
@@ -358,6 +354,10 @@ class RenderTestChatPane extends ChatPaneRuntime {
     );
     this.bindTranscriptViewport(this.state);
     return this.state;
+  }
+
+  override render(...args: Parameters<ChatPaneRuntime["render"]>) {
+    return { ...super.render(...args) };
   }
 
   protected override renderChatPaneLayout(params: { chatProps: ChatProps }) {

@@ -409,7 +409,7 @@ suite.define(() => {
         itemId: `dock-progress-${step}`,
         progressText: text,
       });
-      await expectGrowth(`preamble${step}`, before, `Commentary stage ${step}.`);
+      const preamble = await expectGrowth(`preamble${step}`, before, `Commentary stage ${step}.`);
       await emitAgent("tool", {
         phase: "start",
         name: "exec",
@@ -439,7 +439,12 @@ suite.define(() => {
           content: [{ type: "text", text: "Check complete." }],
         }),
       );
-      const after = await expectGrowth(`commentary${step}`, before, `Commentary stage ${step}.`);
+      // The commentary is already visible before the completed tool headline appears.
+      await runRow
+        .getByRole("button")
+        .filter({ hasText: `Ran echo check-${step}` })
+        .waitFor();
+      const after = await expectGrowth(`commentary${step}`, preamble, `Commentary stage ${step}.`);
       expect(after.latestVisible).toBe("false");
     }
     // Completed items are checkpointed before the terminal clears transient activity.

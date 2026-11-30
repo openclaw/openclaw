@@ -126,6 +126,9 @@ it("invalidates retired reply facts while preserving them across a connection ep
     return expectDefined(pane.chatProps?.replyMessageAccess, "reply access");
   };
   state.chatMessages = [followup];
+  state.currentSessionId = "held-reply-session";
+  const revealed = { sessionId: state.currentSessionId, keys: new Set(["held-source"]) };
+  pane.revealedMessage = revealed;
   const held = access();
   expect(held.read("source")).toBe(source);
   state.connectionEpoch += 1;
@@ -137,6 +140,9 @@ it("invalidates retired reply facts while preserving them across a connection ep
   expect(retired.read("source")).toBeUndefined();
   expect(retired.status?.("source")).toBe("pending");
   expect(retired.revision).toBe(held.revision + 1);
+  // Retired bodies do not own the reader's explicit hidden-message reveal.
+  expect(pane.revealedMessage).toBe(revealed);
+  expect(retired.revealedMessageKeys).toBe(revealed.keys);
   state.transcriptMessagesRetired?.([]);
   expect(access().revision).toBe(retired.revision);
   state.chatMessages = [followup];
@@ -212,10 +218,14 @@ it.each([true, false])(
       });
     }
     const { pane, state } = fixture(request, found ? 6 : 4);
+    if (found) {
+      // The selected original can be beyond the newer edge of a retained window.
+      state.chatHistoryPagination.hasMore = false;
+    }
     const messageId = found ? sourceId : "missing-message";
     vi.spyOn(pane, "updateComplete", "get").mockReturnValue(Promise.resolve(true));
     const revealMessage = vi.spyOn(pane.transcript, "revealMessage").mockReturnValue(true);
-    void pane.openReplyMessage(messageId);
+    const navigation = pane.openReplyMessage(messageId);
     if (found) {
       expect(pane.currentReplyNavigationId(state.sessionKey)).toBe(sourceId);
       await vi.waitFor(() => expect(revealMessage).toHaveBeenCalledWith(sourceId));
@@ -235,6 +245,7 @@ it.each([true, false])(
       await vi.waitFor(() => expect(state.lastError).toBe("The original message is unavailable."));
       expect(revealMessage).not.toHaveBeenCalled();
     }
+    await navigation;
     expect(pane.currentReplyNavigationId(state.sessionKey)).toBeNull();
   },
 );
@@ -244,12 +255,12 @@ it("abandons reply navigation when the pane switches sessions", async () => {
   const request = vi.fn(() => deferred.promise);
   const { pane, state } = fixture(request);
   const revealMessage = vi.spyOn(pane.transcript, "revealMessage");
-  void pane.openReplyMessage(sourceId);
+  const navigation = pane.openReplyMessage(sourceId);
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
   state.sessionKey = "agent:main:other";
   pane.resetOlderMessagesViewport();
   deferred.resolve(page([]));
-  await deferred.promise;
+  await navigation;
   await flushDeferredRowPrune();
   expect(pane.currentReplyNavigationId(state.sessionKey)).toBeNull();
   expect(revealMessage).not.toHaveBeenCalled();

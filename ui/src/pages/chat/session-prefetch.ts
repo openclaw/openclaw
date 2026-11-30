@@ -1,6 +1,6 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { onCleanup } from "solid-js";
+import { createLazyImportLoader } from "../../../../src/shared/lazy-promise.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
@@ -12,17 +12,9 @@ import {
   CHAT_PANE_LIFECYCLE_CHANGED_EVENT,
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "./chat-history-events.ts";
-import { loadChatHistoryPageRuntime } from "./chat-history-request.ts";
 import { chatPanesWithin } from "./chat-pane-elements.ts";
 import { getSessionCacheValue, MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
-import {
-  appendChatMessageToCache,
-  cacheChatSessionSnapshot,
-  projectChatTranscriptMetadata,
-  readChatSessionSnapshot,
-  type ChatMessageCache,
-} from "./session-message-cache.ts";
-import type { ChatSessionSnapshot } from "./session-snapshot-contract.ts";
+import type { ChatMessageCache } from "./session-message-cache.ts";
 import { subscribeSnapshotInvalidation } from "./session-snapshot-invalidation-events.ts";
 import { resolveChatSnapshotKey, resolveChatSnapshotSessionKey } from "./session-snapshot-key.ts";
 import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
@@ -30,6 +22,9 @@ import type { SessionSnapshotStore } from "./session-snapshot-store.ts";
 // Coalesce navigation intent while leaving time to warm history before a click.
 const SESSION_PREFETCH_INTENT_DELAY_MS = 75;
 const SESSION_PREFETCH_COOLDOWN_MS = 30_000;
+
+// Cache module functions only; failed delivery stays retryable for later intent.
+const prefetchHistoryLoader = createLazyImportLoader(() => import("./session-prefetch-history.ts"));
 
 type ChatSnapshotKeyHost = Parameters<typeof resolveChatSnapshotKey>[0];
 
@@ -249,7 +244,12 @@ class SessionPrefetcher {
       return;
     }
     const { client } = snapshot;
-    await this.snapshotStore.loadSavedAtIndex();
+    // Retiring intent must release its cycle while shared cold delivery continues.
+    const [, { prefetchSessionHistory }] = await racePromiseWithAbortSignal(
+      () => Promise.all([this.snapshotStore.loadSavedAtIndex(), prefetchHistoryLoader.load()]),
+      cycle.controller.signal,
+      (aborted) => aborted.reason,
+    );
     if (cycle.controller.signal.aborted || !this.isCurrent(snapshot)) {
       return;
     }
@@ -265,132 +265,20 @@ class SessionPrefetcher {
     const candidate = this.selectCandidate(snapshot);
     if (candidate) {
       cycle.candidate = candidate;
-      await this.prefetchCandidate(snapshot, client, candidate, cycle.controller.signal);
-    }
-  }
-
-  private async prefetchCandidate(
-    snapshot: SessionPrefetchSnapshot,
-    client: GatewayBrowserClient,
-    candidate: SessionPrefetchCandidate,
-    signal: AbortSignal,
-  ): Promise<void> {
-    // Hydration and cursor removal are synchronous owned writes. Renew
-    // only after checking the previous claim, before another await.
-    let ownsCache = this.snapshotStore.captureReadScope(candidate.snapshotKey);
-    const isCurrent = () =>
-      !signal.aborted && this.isCurrent(snapshot, candidate) && ownsCache.isCurrent();
-    // Every network request re-reads readiness: a presented pane can start
-    // loading during the persisted snapshot read or between history pages.
-    const mayRequest = () => isCurrent() && mayPrefetchHistory(this.snapshot, candidate.sessionKey);
-    const target = { sessionKey: candidate.canonicalSessionKey };
-    const readSnapshot = () => readChatSessionSnapshot(this.cache, snapshot.snapshotHost, target);
-    const cacheSnapshot = (value: ChatSessionSnapshot) =>
-      cacheChatSessionSnapshot(this.cache, snapshot.snapshotHost, target, value);
-    try {
-      if (!mayRequest() || this.isOpen(candidate.snapshotKey)) {
-        return;
-      }
-      let existing = readSnapshot();
-      if (!existing && this.snapshotStore.readSavedAt(candidate.snapshotKey) !== null) {
-        existing = await this.snapshotStore.read(candidate.snapshotKey);
-        if (!mayRequest()) {
-          return;
-        }
-        if (existing) {
-          cacheSnapshot(existing);
-          ownsCache.dispose();
-          ownsCache = this.snapshotStore.captureReadScope(candidate.snapshotKey);
-        }
-      }
-      // The module is shared, but its wait belongs to this candidate's read scope.
-      const runtime = await racePromiseWithAbortSignal(
-        loadChatHistoryPageRuntime,
-        signal,
-        (aborted) => aborted.reason,
-      );
-      if (!mayRequest() || this.isOpen(candidate.snapshotKey)) {
-        return;
-      }
-      // The cooldown counts network attempts; a candidate yielded before its
-      // request stays eligible for the cycle after the presented transcript commits.
-      this.lastAttemptAt.set(candidate.snapshotKey, Date.now());
-      let result = await runtime.requestChatSessionSnapshot(
+      await prefetchSessionHistory({
         client,
-        candidate.canonicalSessionKey,
-        this,
-        mayRequest,
-        existing?.deltaCursor,
-        signal,
-      );
-      if (!isCurrent()) {
-        return;
-      }
-      if (result.kind === "reset") {
-        if (existing?.deltaCursor !== undefined) {
-          const { deltaCursor: _deltaCursor, ...withoutCursor } = existing;
-          cacheSnapshot(withoutCursor);
-          existing = withoutCursor;
-          ownsCache.dispose();
-          ownsCache = this.snapshotStore.captureReadScope(candidate.snapshotKey);
-        }
-        if (!mayRequest()) {
-          return;
-        }
-        result = await runtime.requestChatSessionSnapshot(
-          client,
-          candidate.canonicalSessionKey,
-          this,
-          mayRequest,
-          undefined,
-          signal,
-        );
-        if (!isCurrent()) {
-          return;
-        }
-      }
-      if (this.isOpen(candidate.snapshotKey)) {
-        return;
-      }
-      let cached: ChatSessionSnapshot;
-      if (result.kind === "delta") {
-        for (const payload of result.messages) {
-          const event = asOptionalRecord(payload);
-          if (!event || !Object.hasOwn(event, "message")) {
-            continue;
-          }
-          appendChatMessageToCache(this.cache, snapshot.snapshotHost, target, event.message, event);
-        }
-        const updated = readSnapshot();
-        if (!updated) {
-          return;
-        }
-        cached = {
-          ...updated,
-          // Prefetch does not own transient run replay. Keep the prior cursor
-          // so the opening pane can consume the same authoritative snapshot.
-          ...(result.inFlightRun ? {} : { deltaCursor: result.deltaCursor }),
-          ...(Object.hasOwn(result.sessionInfo, "activeLeafEntryId")
-            ? { displayedLeafEntryId: result.sessionInfo.activeLeafEntryId?.trim() || null }
-            : {}),
-          sessionId: result.sessionInfo.sessionId?.trim() || updated.sessionId,
-          transcriptMetadata: projectChatTranscriptMetadata(result.sessionInfo),
-        };
-      } else if (result.kind === "snapshot") {
-        cached = result.snapshot;
-      } else {
-        throw new Error("chat history page request returned a cursor reset");
-      }
-      cacheSnapshot(cached);
-    } catch (error) {
-      if (!signal.aborted) {
-        console.debug(
-          `[chat-session-prefetch] history fetch failed for ${candidate.canonicalSessionKey}`,
-          error,
-        );
-      }
-    } finally {
-      ownsCache.dispose();
+        sessionKey: candidate.canonicalSessionKey,
+        snapshotKey: candidate.snapshotKey,
+        cache: this.cache,
+        snapshotHost: snapshot.snapshotHost,
+        store: this.snapshotStore,
+        owner: this,
+        signal: cycle.controller.signal,
+        isTargetCurrent: () => this.isCurrent(snapshot, candidate),
+        stillIntended: () => mayPrefetchHistory(this.snapshot, candidate.sessionKey),
+        isOpen: () => this.isOpen(candidate.snapshotKey),
+        noteAttempt: () => this.lastAttemptAt.set(candidate.snapshotKey, Date.now()),
+      });
     }
   }
 
