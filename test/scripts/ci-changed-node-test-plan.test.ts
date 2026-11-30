@@ -1,5 +1,5 @@
 import childProcess, { execFileSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -8,6 +8,7 @@ import { resolveTestGitCommits } from "../../.github/actions/git-owner/test-prer
 import { buildChildEnv, resolveShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
 import {
   createChangedNodeTestShards as createChangedNodeTestShardsWithSmoke,
+  hasOnlyUnsharedUiE2eTestChanges,
   hasUiE2eAffectingChange,
   packChangedNodeBoundary,
 } from "../../scripts/lib/ci-changed-node-test-plan.mts";
@@ -355,6 +356,53 @@ it.each(["archive", "untracked", "symlink"])(
     expect(hasUiE2eAffectingChange([target], { cwd })).toBe(mode === "symlink");
   },
 );
+
+describe("unshared UI E2E entries", () => {
+  const target = "ui/src/e2e/example.e2e.test.ts";
+  function fixture(consumer?: string) {
+    const cwd = argvTempDirs.make("openclaw-ui-e2e-owner-");
+    writeFiles(cwd, { [target]: "export type Scenario = string;\nexport const scenario = 1;\n" });
+    if (consumer) {
+      writeFiles(cwd, { "ui/src/unit.test.ts": consumer });
+    }
+    execFileSync("git", ["init", "-q"], { cwd });
+    execFileSync("git", ["add", "."], { cwd });
+    return cwd;
+  }
+  it("omits the whole unit owner only for independent E2E entries", () => {
+    const cwd = fixture();
+    expect(hasOnlyUnsharedUiE2eTestChanges([target], { cwd })).toBe(true);
+    for (const paths of [
+      [],
+      [target, "ui/src/app.ts"],
+      ["ui/src/e2e/../e2e/example.e2e.test.ts"],
+    ]) {
+      expect(hasOnlyUnsharedUiE2eTestChanges(paths, { cwd })).toBe(false);
+    }
+  });
+  it.each([
+    'import "./e2e/example.e2e.test.js";\n',
+    'import type { Scenario } from "./e2e/example.e2e.test.js";\n',
+  ])("retains the unit owner for a consuming entry: %s", (consumer) => {
+    const cwd = fixture(consumer);
+    expect(hasOnlyUnsharedUiE2eTestChanges([target], { cwd })).toBe(false);
+  });
+  it.each(["missing", "symlink"])("retains the unit owner for %s entries", (kind) => {
+    const cwd = fixture();
+    unlinkSync(path.join(cwd, target));
+    if (kind === "symlink") {
+      writeFiles(cwd, { "ui/src/source.ts": "export {};\n" });
+      symlinkSync("../source.ts", path.join(cwd, target));
+    }
+    expect(hasOnlyUnsharedUiE2eTestChanges([target], { cwd })).toBe(false);
+  });
+  it("retains the unit owner when the inventory omits the changed entry", () => {
+    const cwd = fixture();
+    const untracked = "ui/src/e2e/untracked.e2e.test.ts";
+    writeFiles(cwd, { [untracked]: "export {};\n" });
+    expect(hasOnlyUnsharedUiE2eTestChanges([untracked], { cwd })).toBe(false);
+  });
+});
 
 describe("CI changed Node test plan", () => {
   it("keeps the native warm cleanup proof in its extension release tier", () => {

@@ -87,8 +87,89 @@ openclaw-pending-session-create {
   }
 }
 
+/* Keep the neighbor frame even when the generic toast sheet loads later.
+   The link, the action and the dismiss share one row centered on the copy. */
+.chat-error.app-toast.chat-composer-neighbor-card {
+  --app-toast-row: 20px;
+  display: grid;
+  align-items: center;
+  /* The dismiss is optional: it takes an implicit track, so the copy keeps
+     the full width when there is none. */
+  grid-template-columns: 18px minmax(0, 1fr);
+  grid-auto-columns: auto;
+  grid-auto-flow: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 10px 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger) 16%, transparent);
+  background: var(--chat-composer-surface, var(--popover));
+  color: var(--text);
+  box-shadow: none;
+
+  > .app-toast__icon {
+    width: 18px;
+    color: color-mix(in srgb, var(--danger) 80%, var(--text));
+  }
+
+  > .app-toast__icon svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .app-toast__content {
+    align-items: center;
+    column-gap: 16px;
+  }
+
+  .chat-error__actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0;
+  }
+
+  /* Reporting stays a quiet secondary link beside the recovery action. */
+  .report-issue-link {
+    color: var(--muted);
+  }
+
+  .report-issue-link:hover {
+    color: var(--text);
+  }
+}
+
+/* Recovery is a wash on the card surface in both error cards, never a darker
+   well or muted label that reads as disabled. */
+.chat-composer-neighbor-card .chat-error__refresh {
+  --btn-bg: var(--surface-hover);
+  color: var(--text);
+}
+
+/* A narrow composer puts the actions under the copy; the icon and dismiss
+   stay on the title line instead of centering on the taller card. */
+@container chat-composer (max-width: 480px) {
+  .chat-error.app-toast.chat-composer-neighbor-card {
+    align-items: start;
+
+    .app-toast__content {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .chat-error__actions {
+      grid-area: auto / 1;
+      flex-wrap: wrap;
+      justify-self: start;
+      margin-block-start: 8px;
+    }
+  }
+}
+
 /* Keep long discard labels below the message on phones. */
 @media (max-width: 560px) {
+  .chat-error .app-toast__content:has(> .chat-error__actions > .chat-error__discard) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .chat-error__actions:has(> .chat-error__discard) {
     grid-template-rows: none;
     grid-area: auto / 1 / auto / -1;
@@ -122,7 +203,8 @@ openclaw-pending-session-create {
 
 /* Preserve the received diagnostic as text beyond the bounded summary. */
 
-.chat-error__dismiss {
+.chat-error__dismiss,
+.chat-error.app-toast.chat-composer-neighbor-card > .app-toast__dismiss {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -139,7 +221,8 @@ openclaw-pending-session-create {
   transition: background var(--duration-fast) var(--ease-out);
 }
 
-.chat-error__dismiss:hover {
+.chat-error__dismiss:hover,
+.chat-error.app-toast.chat-composer-neighbor-card > .app-toast__dismiss:hover {
   background: color-mix(in srgb, currentColor 12%, transparent);
   color: var(--text-strong);
 }
@@ -149,7 +232,8 @@ openclaw-pending-session-create {
   box-shadow: var(--focus-ring);
 }
 
-.chat-error__dismiss svg {
+.chat-error__dismiss svg,
+.chat-error.app-toast.chat-composer-neighbor-card > .app-toast__dismiss svg {
   display: block;
   width: 15px;
   height: 15px;
