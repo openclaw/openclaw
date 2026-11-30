@@ -72,6 +72,7 @@ struct GatewaySessionInfo: Equatable {
     var serverName: String?
     var remoteAddress: String?
     var hasAdminScope = false
+    var profileID: String?
 }
 
 enum GatewaySessionPhase: Equatable {
@@ -104,7 +105,8 @@ enum GatewaySessionPhase: Equatable {
             .connected(GatewaySessionInfo(
                 serverName: info.serverName,
                 remoteAddress: address,
-                hasAdminScope: info.hasAdminScope))
+                hasAdminScope: info.hasAdminScope,
+                profileID: info.profileID))
         case (_, .addressResolved), (.idle, .dropped), (.connecting, .attemptStarted):
             self
         case let (_, .failed(problem?)) where problem.pauseReconnect || problem.needsPairingApproval:
@@ -746,7 +748,11 @@ final class NodeAppModel {
     @ObservationIgnored private let pushRegistrationManager = PushRegistrationManager()
 
     let sessionGroups = SessionGroupModel()
-    var personalSidebarPins = IOSSidebarPins()
+    private(set) var sidebarProfileID: String?
+    private(set) var personalPinsOwner: IOSSidebarOwner?
+    var personalSidebarPins = IOSSidebarPins() {
+        didSet { self.personalPinsOwner = self.sidebarOwner }
+    }
 
     var operatorSession: GatewayNodeSession {
         self.operatorGateway
@@ -1163,6 +1169,8 @@ final class NodeAppModel {
     var activeGatewayConnectConfig: GatewayConnectConfig? {
         didSet {
             if oldValue?.controlUIInputs != self.activeGatewayConnectConfig?.controlUIInputs {
+                self.sidebarProfileID = nil
+                self.personalSidebarPins = IOSSidebarPins()
                 self.operatorAuthorityGeneration &+= 1
             }
         }
@@ -4343,6 +4351,7 @@ extension NodeAppModel {
         else { return }
         guard let route = await self.operatorGateway.currentRoute() else { return }
         let scopes = await self.operatorGateway.currentOperatorScopes(ifCurrentRoute: route)
+        let profileID = await self.operatorGateway.currentReactionAccess(ifCurrentRoute: route)?.userID
         // Control UI pages build their URL when they appear after connect; admit the mount first.
         await self.refreshControlUiBasePath(stableID: stableID, routeGeneration: routeGeneration)
         guard await self.operatorGateway.currentRoute() == route,
@@ -4359,7 +4368,9 @@ extension NodeAppModel {
             }
         }
         self.apply(
-            .connected(GatewaySessionInfo(hasAdminScope: scopes?.contains("operator.admin") == true)),
+            .connected(GatewaySessionInfo(
+                hasAdminScope: scopes?.contains("operator.admin") == true,
+                profileID: profileID)),
             to: .operator,
             route: (routeGeneration, stableID))
         await self.refreshDesktopObserveAvailability(
@@ -5132,7 +5143,12 @@ extension NodeAppModel {
         let current = self.connection.operator.connectedInfo
         guard previous != current else { return }
         self.operatorAuthorityGeneration &+= 1
-        self.personalSidebarPins = IOSSidebarPins()
+        if let current {
+            self.sidebarProfileID = current.profileID
+            if self.sidebarOwner == nil || self.personalPinsOwner != self.sidebarOwner {
+                self.personalSidebarPins = IOSSidebarPins()
+            }
+        }
         let connected = current != nil
         guard connected != (previous != nil) else { return }
         guard connected else {
