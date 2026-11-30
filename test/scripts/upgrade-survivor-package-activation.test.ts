@@ -211,9 +211,39 @@ it("preserves recovery trees through a verified resident follow-up update", () =
   const nextRoot = path.join(releasePrefix, "releases", "next");
   const nextVersion = "2026.9.11-first-hop.0";
   writePackage(nextRoot, nextVersion, candidate.build);
-  writePackage(path.join(artifacts, "package"), nextVersion, candidate.build);
+  const packedRoot = path.join(artifacts, "package");
+  writePackage(packedRoot, nextVersion, candidate.build);
+  const runtimeManifest = {
+    name: "openclaw",
+    version: nextVersion,
+    dependencies: { runtime: "1.0.0" },
+    scripts: { postinstall: "node postinstall.mjs" },
+  };
+  const packedManifest = {
+    name: runtimeManifest.name,
+    devDependencies: { tooling: "1.0.0" },
+    version: runtimeManifest.version,
+    workspaces: ["packages/*"],
+    dependencies: runtimeManifest.dependencies,
+    scripts: {
+      prepublish: "node prepublish.mjs",
+      preprepare: "node preprepare.mjs",
+      ...runtimeManifest.scripts,
+      prepare: "node prepare.mjs",
+      postprepare: "node postprepare.mjs",
+    },
+  };
+  const packedManifestPath = path.join(packedRoot, "package.json");
+  // Deliberately not in the updater's two-space + final newline format.
+  fs.writeFileSync(packedManifestPath, JSON.stringify(packedManifest));
+  const nextManifest = path.join(nextRoot, "package.json");
+  fs.writeFileSync(nextManifest, JSON.stringify(runtimeManifest, null, 2) + "\n");
   const nextTarball = path.join(artifacts, "next.tgz");
-  expect(runProcess("tar", ["-czf", nextTarball, "-C", artifacts, "package"]).status).toBe(0);
+  const packFollowUp = () => {
+    const packed = runProcess("tar", ["-czf", nextTarball, "-C", artifacts, "package"]);
+    expect(packed.status, packed.stderr).toBe(0);
+  };
+  packFollowUp();
   fs.writeFileSync(
     path.join(root, ".openclaw-launcher"),
     path.join(releasePrefix, "openclaw-launcher.mjs"),
@@ -253,6 +283,32 @@ it("preserves recovery trees through a verified resident follow-up update", () =
   fs.symlinkSync(nextRoot, slot);
   const next = assertNext();
   expect(next.status, next.stderr).toBe(0);
+  fs.writeFileSync(
+    nextManifest,
+    JSON.stringify({ ...runtimeManifest, dependencies: {} }, null, 2) + "\n",
+  );
+  expect(assertNext().stderr).toContain("manifest:");
+  fs.writeFileSync(nextManifest, JSON.stringify(packedManifest, null, 2) + "\n");
+  expect(assertNext().stderr).toContain("manifest:");
+  fs.writeFileSync(nextManifest, JSON.stringify(runtimeManifest, null, 2));
+  expect(assertNext().stderr).toContain("manifest:");
+
+  // A resident preparation with nothing to strip preserves the original bytes.
+  const unchangedManifest = JSON.stringify(runtimeManifest);
+  fs.writeFileSync(packedManifestPath, unchangedManifest);
+  fs.writeFileSync(nextManifest, unchangedManifest);
+  packFollowUp();
+  const unchanged = assertNext();
+  expect(unchanged.status, unchanged.stderr).toBe(0);
+
+  const failedDb = new DatabaseSync(path.join(state, "state", "openclaw.sqlite"));
+  failedDb.exec("UPDATE update_runs SET status = 'failed', reason = 'verification-failed'");
+  failedDb.close();
+  const failedActivation = assertNext();
+  expect(failedActivation.status).toBe(1);
+  expect(failedActivation.stderr).toContain(
+    "next Gateway activation next-run: verification-failed",
+  );
   fs.rmSync(path.join(root, ".openclaw-launcher"));
 
   writeSettings(true);

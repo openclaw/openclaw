@@ -297,24 +297,41 @@ async function main([command, artifacts, ...args]) {
   } else if (command === "next") {
     const result = nextResult();
     const future = args[1];
+    const resident = result.status === "running";
+    let manifestBytes = execFileSync("tar", ["-xOf", future, "package/package.json"]);
+    const manifest = JSON.parse(manifestBytes.toString("utf8"));
+    if (resident) {
+      // Match src/update/prepare-package.ts. The trusted harness mounts scripts/
+      // only. Delete in place to preserve key order, and don't rewrite a no-op.
+      let changed =
+        Object.hasOwn(manifest, "devDependencies") || Object.hasOwn(manifest, "workspaces");
+      delete manifest.devDependencies;
+      delete manifest.workspaces;
+      for (const hook of ["prepublish", "preprepare", "prepare", "postprepare"]) {
+        if (manifest.scripts && Object.hasOwn(manifest.scripts, hook)) {
+          delete manifest.scripts[hook];
+          changed = true;
+        }
+      }
+      if (changed) {
+        manifestBytes = Buffer.from(JSON.stringify(manifest, null, 2) + "\n");
+      }
+    }
     const expected = {
-      version: JSON.parse(
-        execFileSync("tar", ["-xOf", future, "package/package.json"], { encoding: "utf8" }),
-      ).version,
+      version: manifest.version,
       build: JSON.parse(
         execFileSync("tar", ["-xOf", future, "package/dist/build-info.json"], { encoding: "utf8" }),
       ),
-      manifest: createHash("sha256")
-        .update(execFileSync("tar", ["-xOf", future, "package/package.json"]))
-        .digest("hex"),
+      manifest: createHash("sha256").update(manifestBytes).digest("hex"),
     };
     let activeRoot = value.root;
     let activation;
-    if (result.status === "running") {
+    if (resident) {
       assert.equal(result.after?.version, expected.version, "wrong release prepared");
       const launcher = fs.readFileSync(path.join(value.root, ".openclaw-launcher"), "utf8").trim();
       const database = path.join(process.env.OPENCLAW_STATE_DIR, "state", "openclaw.sqlite");
-      const deadline = performance.now() + 180_000;
+      const activationTimeoutMs = 180_000;
+      const deadline = performance.now() + activationTimeoutMs;
       let row;
       do {
         row = readDatabase(database, (db) =>
@@ -327,11 +344,12 @@ async function main([command, artifacts, ...args]) {
         }
         await sleep(500);
       } while (performance.now() < deadline);
-      assert.equal(
-        row?.status,
-        "succeeded",
-        row?.reason ?? "next Gateway activation did not settle",
-      );
+      const status = row?.status ?? "missing";
+      const detail =
+        !row || status === "running"
+          ? `did not settle within ${activationTimeoutMs}ms (last status: ${status})`
+          : (row.reason ?? "terminal update did not succeed");
+      assert.equal(status, "succeeded", `next Gateway activation ${result.runId}: ${detail}`);
       const verification = JSON.parse(row.verification_json);
       assert.equal(verification.runningVersion, expected.version);
       assert.equal(verification.runningBuildId, expected.build.buildId);

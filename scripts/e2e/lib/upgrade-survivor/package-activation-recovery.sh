@@ -66,7 +66,10 @@ run_package_activation_recovery_survivor() {
     # The prepared updater honors --no-restart by leaving activation to this start.
     phase start-distinct-next-gateway start_gateway
   fi
-  phase assert-distinct-next-update node "$fixture" next "$ARTIFACT_ROOT" "$result" "$future"
+  # Allow the 180s activation poll to report its own error, but also bound
+  # the surrounding archive reads and retained-tree checks.
+  phase assert-distinct-next-update openclaw_e2e_maybe_timeout 240s \
+    node "$fixture" next "$ARTIFACT_ROOT" "$result" "$future"
   installed_version="$(read_installed_version "$route")"
   update_outcome="success"
   run_completed="1"
