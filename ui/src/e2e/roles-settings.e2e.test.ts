@@ -221,6 +221,57 @@ suite.define(() => {
     });
   });
 
+  it.each([390, 1280])(
+    "keeps names and role details readable in the people picker at %ipx",
+    async (width) => {
+      await suite.withPage(
+        { ...pageOptions, viewport: { width, height: width === 390 ? 844 : 900 } },
+        async ({ page }) => {
+          const role = "regional-release-engineering-reviewers";
+          const name = "Morgan Example — Regional Integration Reviews";
+          const config = rolesConfig();
+          const definitions = {
+            ...config.gateway.roles.definitions,
+            [role]: config.gateway.roles.definitions.collaborator,
+          };
+          await openRoles(page, undefined, "?role=" + role, {
+            config: {
+              gateway: {
+                roles: {
+                  ...config.gateway.roles,
+                  definitions,
+                },
+              },
+            },
+            usersList: { profiles: [...PROFILES, profile("p-morgan", name, role, "assigned")] },
+          });
+          for (const action of ["Assign people", "Duplicate"]) {
+            await page.getByRole("button", { name: action, exact: true }).first().click();
+            const dialog = page.getByRole("dialog");
+            const row = dialog.locator(".roles-picker__row").filter({ hasText: name });
+            await row.scrollIntoViewIfNeeded();
+            const overlap = await row.evaluate(async (label) => {
+              await document.fonts.ready;
+              const lines = (selector: string) => {
+                const range = document.createRange();
+                range.selectNodeContents(label.querySelector(selector)!);
+                return [...range.getClientRects()];
+              };
+              return lines(".roles-picker__name").some((a) =>
+                lines(".roles-hint").some(
+                  (b) =>
+                    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom,
+                ),
+              );
+            });
+            expect.soft(overlap, action + ": name and role text overlap").toBe(false);
+            await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+          }
+        },
+      );
+    },
+  );
+
   it("assigns people to a role through users.setRole", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       const gateway = await openRoles(page, undefined, "?role=collaborator");
