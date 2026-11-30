@@ -1,3 +1,4 @@
+import type { DatabaseSync } from "node:sqlite";
 import { sql, type Expression, type RawBuilder } from "kysely";
 import {
   jsonNativeFieldsValid,
@@ -665,10 +666,7 @@ export function transcriptEventDependencyNavigationSql(
 }
 
 /** Model admission retains projected byte costs, which can be much smaller than canonical JSON. */
-export function transcriptEventModelBytesSql(
-  database: EngineConnection,
-  omitCheckpoint: Expression<number>,
-): RawBuilder<number> {
+export function transcriptEventModelBytesSql(database: EngineConnection): RawBuilder<number> {
   const metadata =
     /* kysely-allow-raw: closed transcript aliases select native projection accounting. */ sql.ref(
       "transcript_events.navigation_json",
@@ -678,14 +676,26 @@ export function transcriptEventModelBytesSql(
       "transcript_events.event_json",
     );
   return /* kysely-allow-raw: native fallback preserves UTF-16 byte units; metadata excludes the JSONL separator. */ sql<number>`CASE WHEN ${metadata} IS NULL
-    THEN octet_length(${projectModelContextEventSql(database, identity, omitCheckpoint)})
-    ELSE ${jsonPathValue(
-      database,
-      metadata,
-      sql`CASE WHEN ${omitCheckpoint} = 1
-      THEN '$.modelWithoutCheckpointBytes' ELSE '$.modelBytes' END`,
-      "number",
-    )} END`;
+    THEN octet_length(${projectModelContextEventSql(database, identity, sql.lit(0))})
+    ELSE ${jsonPathValue(database, metadata, sql.lit("$.modelBytes"), "number")} END`;
+}
+
+/** A NULL override reuses the normal byte count when the raw model has no replay field. */
+export function transcriptEventRetainedModelBytesSql(
+  database: DatabaseSync,
+): RawBuilder<number | null> {
+  const event =
+    /* kysely-allow-raw: fixed raw transcript column for the SQLite projection. */ sql.ref<string>(
+      "transcript_events.event_json",
+    );
+  // Deep JSON uses the existing JavaScript projector. Explicit JSON null still costs bytes.
+  return /* kysely-allow-raw: stored counts and raw replay checks stay inside their SQLite CASE branches. */ sql<
+    number | null
+  >`CASE
+    WHEN transcript_events.navigation_json IS NOT NULL
+      THEN json_extract(transcript_events.navigation_json, '$.modelWithoutCheckpointBytes')
+    WHEN CASE WHEN json_valid(${event}) THEN json_type(${event}, '$.message.providerReplay') IS NOT NULL ELSE 1 END
+      THEN octet_length(${projectModelContextEventSql(database, event, sql.lit(1))}) END`;
 }
 
 /** Suffix admission can retain opaque custom data without charging or decoding its body. */
