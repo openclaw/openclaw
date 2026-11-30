@@ -490,6 +490,7 @@ it("marks the active execution when an older message wait remains in the same se
       await persistRunningSessionsForRestart({ cfg: {} });
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
         queuedInputIds: [],
+        sourceRunId: runId,
       });
     } finally {
       releaseAgentRunContext(runId, claim);
