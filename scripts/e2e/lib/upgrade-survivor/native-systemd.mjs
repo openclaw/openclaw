@@ -193,6 +193,20 @@ try {
     const record = { ...row, home, uid, status: "failed" };
     summary.cases.push(record);
     let linger = false;
+    let pluginRegistry;
+    let pluginRegistryPort = 0;
+    const stopPluginRegistry = async () => {
+      if (!pluginRegistry) {
+        return;
+      }
+      const { child, log } = pluginRegistry;
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+        await once(child, "exit");
+      }
+      fs.closeSync(log);
+      pluginRegistry = undefined;
+    };
     const assertUnit = (facts) => {
       if (system) {
         assert.equal(facts.ActiveState, "active");
@@ -385,6 +399,232 @@ try {
         record.secondCandidateSha256 = createHash("sha256")
           .update(fs.readFileSync(secondFile))
           .digest("hex");
+        const pluginId = "survivor-root-service-plugin";
+        const pluginEventsFile = path.join(state, "root-service-plugin-events.jsonl");
+        const pluginFacts = {
+          packageName: pluginId,
+          oldVersion: "1.0.0",
+          newVersion: "2.0.0",
+          checks: Object.fromEntries(
+            [
+              "outdatedPluginInstalledAndEnabled",
+              "newerPluginInstalled",
+              "reloadedInServiceAccountGateway",
+              "registrationUidIsServiceAccount",
+              "noRootPluginOrStateTree",
+              "stateLocationAndOwnership",
+              "candidateSchemas",
+            ].map((name) => [name, { status: "not-run" }]),
+          ),
+        };
+        const pluginCheck = (name, passed, actual) => {
+          pluginFacts.checks[name] = { status: passed ? "passed" : "failed", actual };
+        };
+        const pluginTarball = (version) => path.join(runtime, `${pluginId}-${version}.tgz`);
+        const servePlugin = async (versions) => {
+          await stopPluginRegistry();
+          const log = fs.openSync(
+            path.join(cellDir, `plugin-registry-${versions.length}.log`),
+            "w",
+          );
+          const child = spawn(
+            process.execPath,
+            [
+              path.resolve(harness, "../plugins/npm-registry-server.mjs"),
+              path.join(runtime, "plugin-registry.port"),
+              ...versions.flatMap((version) => [pluginId, version, pluginTarball(version)]),
+            ],
+            {
+              env: {
+                PATH: env.PATH,
+                OPENCLAW_NPM_REGISTRY_UPSTREAM: "https://registry.npmjs.org",
+                OPENCLAW_NPM_REGISTRY_BIND_HOST: "127.0.0.1",
+                OPENCLAW_NPM_REGISTRY_PORT: String(pluginRegistryPort),
+              },
+              stdio: ["ignore", log, log, "ipc"],
+            },
+          );
+          pluginRegistry = { child, log };
+          [pluginRegistryPort] = await Promise.race([
+            once(child, "message"),
+            once(child, "exit").then(([code]) => {
+              throw new Error(`Plugin fixture registry exited before readiness: ${code}`);
+            }),
+          ]);
+          return `http://127.0.0.1:${pluginRegistryPort}`;
+        };
+        const pluginRpc = (stage) => {
+          const help = asUser(`${stage}-plugin-rpc-help`, cli, [
+            "gateway",
+            "call",
+            "--help",
+          ]).stdout;
+          const url = `ws://127.0.0.1:${port}`;
+          const address = help.includes("--expect-url")
+            ? ["--expect-url", url]
+            : ["--url", url, "--token", token];
+          const result = asUser(
+            `${stage}-plugin-rpc`,
+            cli,
+            [
+              "gateway",
+              "call",
+              "survivor.root.service.version",
+              ...address,
+              "--params",
+              "{}",
+              "--json",
+            ],
+            { allowFailure: true },
+          );
+          try {
+            return JSON.parse(result.stdout.slice(result.stdout.indexOf("{")));
+          } catch {
+            return { error: result.stdout, exitCode: result.status };
+          }
+        };
+        const waitPluginEvents = (stage, version) =>
+          JSON.parse(
+            asUser(
+              `${stage}-plugin-events`,
+              "node",
+              [
+                "--input-type=module",
+                "-e",
+                `
+            import fs from "node:fs";
+            import { setTimeout as delay } from "node:timers/promises";
+            const deadline = Date.now() + 300000;
+            let events = [];
+            do {
+              events = fs.existsSync(${JSON.stringify(pluginEventsFile)})
+                ? fs.readFileSync(${JSON.stringify(pluginEventsFile)}, "utf8")
+                  .trim().split("\\n").filter(Boolean).map(JSON.parse) : [];
+              if (events.some(event => event.version === ${JSON.stringify(version)} &&
+                event.argv.includes("gateway"))) break;
+              await delay(100);
+            } while (Date.now() < deadline);
+            console.log(JSON.stringify(events));
+          `,
+              ],
+              { timeout: 310_000 },
+            ).stdout,
+          );
+        const pluginInventory = (stage) => {
+          const result = asUser(
+            `${stage}-plugin-inspect`,
+            cli,
+            ["plugins", "inspect", pluginId, "--runtime", "--json"],
+            { allowFailure: true },
+          );
+          try {
+            return JSON.parse(result.stdout.slice(result.stdout.indexOf("{")));
+          } catch {
+            return { error: result.stdout, exitCode: result.status };
+          }
+        };
+        const preparePlugin = async () => {
+          record.pluginRefresh = pluginFacts;
+          for (const version of [pluginFacts.oldVersion, pluginFacts.newVersion]) {
+            const directory = path.join(runtime, `plugin-${version}`, "package");
+            fs.mkdirSync(directory, { recursive: true });
+            save(path.join(directory, "package.json"), {
+              name: pluginId,
+              version,
+              type: "module",
+              openclaw: { extensions: ["./index.mjs"] },
+            });
+            save(path.join(directory, "openclaw.plugin.json"), {
+              id: pluginId,
+              activation: { onStartup: true },
+              configSchema: { type: "object", additionalProperties: false, properties: {} },
+            });
+            fs.writeFileSync(
+              path.join(directory, "index.mjs"),
+              `
+              import fs from "node:fs";
+              export default {
+                id: ${JSON.stringify(pluginId)},
+                register(api) {
+                  const observation = {
+                    version: ${JSON.stringify(version)}, pid: process.pid,
+                    uid: process.getuid(), home: process.env.HOME,
+                    argv: process.argv, moduleUrl: import.meta.url,
+                    cgroup: fs.readFileSync("/proc/self/cgroup", "utf8"),
+                  };
+                  fs.appendFileSync(${JSON.stringify(pluginEventsFile)},
+                    JSON.stringify(observation) + "\\n");
+                  api.registerGatewayMethod("survivor.root.service.version",
+                    ({ respond }) => respond(true, observation), { scope: "operator.read" });
+                },
+              };
+            `,
+            );
+            run(`plugin-pack-${version}`, "tar", [
+              "-czf",
+              pluginTarball(version),
+              "-C",
+              path.dirname(directory),
+              "package",
+            ]);
+          }
+          const registry = await servePlugin([pluginFacts.oldVersion]);
+          pluginFacts.registry = registry;
+          Object.assign(env, { npm_config_registry: registry, NPM_CONFIG_REGISTRY: registry });
+          // Ordinary npm configuration, also inherited by the service's plugin owner.
+          asUser("plugin-npm-config", "node", [
+            "--input-type=module",
+            "-e",
+            `
+            import fs from "node:fs";
+            fs.writeFileSync(${JSON.stringify(path.join(home, ".npmrc"))},
+              ${JSON.stringify(`registry=${registry}\n`)});
+          `,
+          ]);
+          asUser("plugin-install-old", cli, [
+            "plugins",
+            "install",
+            `npm:${pluginId}@latest`,
+            "--accept-capabilities",
+          ]);
+          asUser("plugin-enable", "node", [
+            "--input-type=module",
+            "-e",
+            `
+            import fs from "node:fs";
+            const file = ${JSON.stringify(path.join(state, "openclaw.json"))};
+            const config = JSON.parse(fs.readFileSync(file, "utf8"));
+            config.plugins = { ...config.plugins, enabled: true, allow: [${JSON.stringify(pluginId)}],
+              entries: { ...config.plugins?.entries, [${JSON.stringify(pluginId)}]: { enabled: true } } };
+            fs.writeFileSync(file, JSON.stringify(config, null, 2) + "\\n");
+          `,
+          ]);
+          const dropIn = "/etc/systemd/system/openclaw-gateway.service.d";
+          fs.mkdirSync(dropIn, { recursive: true });
+          fs.writeFileSync(
+            path.join(dropIn, "plugin-registry.conf"),
+            `[Service]\nEnvironment=npm_config_registry=${registry}\nEnvironment=NPM_CONFIG_REGISTRY=${registry}\n`,
+          );
+          run("plugin-unit-reload", "systemctl", ["daemon-reload"]);
+          run("plugin-warm-restart", "systemctl", ["restart", "openclaw-gateway.service"]);
+          probe("plugin-old");
+          pluginFacts.beforeEvents = waitPluginEvents("before", pluginFacts.oldVersion);
+          pluginFacts.beforeRpc = pluginRpc("before");
+          pluginFacts.beforeInventory = pluginInventory("before");
+          const oldInstall = pluginFacts.beforeInventory.install;
+          pluginCheck(
+            "outdatedPluginInstalledAndEnabled",
+            (oldInstall?.resolvedVersion ?? oldInstall?.version) === pluginFacts.oldVersion &&
+              oldInstall?.source === "npm" &&
+              pluginFacts.beforeInventory.plugin?.enabled === true &&
+              pluginFacts.beforeRpc.version === pluginFacts.oldVersion &&
+              pluginFacts.beforeRpc.uid === Number(uid),
+            { install: oldInstall, rpc: pluginFacts.beforeRpc },
+          );
+          assert.equal(pluginFacts.checks.outdatedPluginInstalledAndEnabled.status, "passed");
+          // Keep the old plugin loaded; only B's service boot may converge to v2.
+          await servePlugin([pluginFacts.oldVersion, pluginFacts.newVersion]);
+        };
         record.steps = [
           { step: "A-manual-package-replacement", target: candidate, status: "not-run" },
           {
@@ -397,6 +637,10 @@ try {
           const { step, target } = receipt;
           const targetFile = index === 0 ? candidateFile : secondFile;
           receipt.status = "failed";
+          if (index === 1) {
+            receipt.pluginRefresh = pluginFacts;
+            await preparePlugin();
+          }
           receipt.instrumentation = {
             tool: "strace",
             syscalls:
@@ -520,9 +764,73 @@ try {
             }
             receipt.rootStateCreated = fs.existsSync("/root/.openclaw");
             assert.equal(receipt.rootStateCreated, false, "Route created /root/.openclaw");
+            if (index === 1) {
+              pluginFacts.events = waitPluginEvents("after", pluginFacts.newVersion);
+              pluginFacts.rpc = pluginRpc("after");
+              pluginFacts.inventory = pluginInventory("after");
+              const install = pluginFacts.inventory.install;
+              const installPath = install?.installPath ?? "";
+              pluginFacts.diskVersion = asUser(
+                "plugin-disk-version",
+                "node",
+                [
+                  "--input-type=module",
+                  "-e",
+                  `import fs from "node:fs"; console.log(JSON.parse(fs.readFileSync(
+                  ${JSON.stringify(path.join(installPath, "package.json"))}, "utf8")).version);`,
+                ],
+                { allowFailure: true },
+              ).stdout.trim();
+              pluginCheck(
+                "newerPluginInstalled",
+                (install?.resolvedVersion ?? install?.version) === pluginFacts.newVersion &&
+                  pluginFacts.diskVersion === pluginFacts.newVersion &&
+                  install?.source === "npm" &&
+                  installPath.startsWith(`${state}/`),
+                { install, diskVersion: pluginFacts.diskVersion },
+              );
+              const live = pluginFacts.events.filter(
+                (event) => event.pid === pluginFacts.rpc.pid && event.argv.includes("gateway"),
+              );
+              const oldIndex = live.findIndex((event) => event.version === pluginFacts.oldVersion);
+              const newIndex = live.findIndex((event) => event.version === pluginFacts.newVersion);
+              pluginCheck(
+                "reloadedInServiceAccountGateway",
+                pluginFacts.rpc.version === pluginFacts.newVersion &&
+                  pluginFacts.rpc.uid === Number(uid) &&
+                  pluginFacts.rpc.home === home &&
+                  pluginFacts.rpc.cgroup?.includes(receipt.after.ControlGroup) &&
+                  oldIndex >= 0 &&
+                  newIndex > oldIndex,
+                { rpc: pluginFacts.rpc, registrations: live },
+              );
+              pluginCheck(
+                "registrationUidIsServiceAccount",
+                pluginFacts.events.length > 0 &&
+                  pluginFacts.events.every((event) => event.uid === Number(uid)),
+                [...new Set(pluginFacts.events.map((event) => event.uid))],
+              );
+              pluginCheck(
+                "noRootPluginOrStateTree",
+                !fs.existsSync("/root/.openclaw") && installPath.startsWith(`${state}/`),
+                { rootStateDirectory: "/root/.openclaw", installPath },
+              );
+              pluginCheck("stateLocationAndOwnership", false, "Inspection not completed");
+              pluginCheck("candidateSchemas", false, "Inspection not completed");
+            }
             receipt.state = inspectState(step);
+            if (index === 1) {
+              pluginCheck("stateLocationAndOwnership", true, { state, uid: receipt.state.uid });
+              pluginCheck("candidateSchemas", true, receipt.state.schemas);
+            }
             oracle(`${step}-state-survived`, "assert-state");
             oracle(`${step}-approvals-survived`, "assert-exec-approvals");
+            if (index === 1) {
+              assert(
+                Object.values(pluginFacts.checks).every((check) => check.status === "passed"),
+                `Plugin refresh checks failed: ${JSON.stringify(pluginFacts.checks)}`,
+              );
+            }
             receipt.status = "passed";
           } catch (error) {
             receipt.failedStep = fs.readFileSync(path.join(cellDir, "phase.txt"), "utf8").trim();
@@ -548,6 +856,9 @@ try {
             console.log(
               `${step}: ${receipt.status}; downtimeMs=${receipt.availability?.downtimeMs}`,
             );
+            if (index === 1) {
+              console.log(`Plugin refresh checks: ${JSON.stringify(pluginFacts.checks)}`);
+            }
           }
           assert.equal(receipt.monitorError, undefined, "Availability monitor failed");
         }
@@ -614,7 +925,14 @@ try {
       const stopped = unit("stopped-unit", true);
       record.stopped = stopped;
       save(path.join(artifacts, "summary.json"), summary);
+      await stopPluginRegistry();
       assert.equal(stopped.MainPID, "0", "Owned native service did not stop");
+      if (system) {
+        fs.rmSync("/etc/systemd/system/openclaw-gateway.service.d/plugin-registry.conf", {
+          force: true,
+        });
+        run("plugin-drop-in-reload", "systemctl", ["daemon-reload"]);
+      }
       if (linger) {
         run("disable-linger", "loginctl", ["disable-linger", user]);
       }
