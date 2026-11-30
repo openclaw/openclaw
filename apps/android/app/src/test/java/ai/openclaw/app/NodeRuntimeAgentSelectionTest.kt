@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
@@ -32,6 +33,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -50,6 +52,7 @@ import org.robolectric.util.ReflectionHelpers
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -705,42 +708,41 @@ class NodeRuntimeAgentSelectionTest {
   @Test
   fun switchingAwayAndBackRetiresPendingModelReads() =
     runBlocking {
-      val runtime = createConnectedRuntime()
-      val phase = AtomicInteger(0)
-      val catalogStarted = CompletableDeferred<Job>()
-      val providerCatalogStarted = CompletableDeferred<Job>()
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       val catalogResponse = CompletableDeferred<String>()
       val providerCatalogResponse = CompletableDeferred<String>()
-      val newReads = Channel<Job>(Channel.UNLIMITED)
       val newResponse = CompletableDeferred<Unit>()
       try {
-        runtime.gatewayDataRequestOverrideForTests = { _, method, paramsJson ->
-          val params = Json.parseToJsonElement(paramsJson.orEmpty()).jsonObject
-          val agentId = params["agentId"]?.jsonPrimitive?.content ?: "alpha"
-          when (method) {
+        gateway.respond = { request ->
+          when (request.method) {
+            "models.list" -> """{"models":[{"id":"alpha-model","name":"Alpha","provider":"fixture"}]}"""
+            "models.authStatus" -> """{"providers":[{"provider":"alpha-credential","status":"ok","profiles":[]}]}"""
+            else -> null
+          }
+        }
+        runtime.selectChatAgent("alpha")
+        gateway.await { runtime.modelCatalog.value.isNotEmpty() && runtime.modelAuthProviders.value.isNotEmpty() && modelCatalogsSettled(runtime) }
+        gateway.requests.clear()
+
+        gateway.respond = { request ->
+          when {
+            request.method != "models.list" || modelReadOwner(request) == "chat" -> null
+            modelReadOwner(request) == "provider" -> providerCatalogResponse.await()
+            else -> catalogResponse.await()
+          }
+        }
+        val catalogJob = gateway.captureRefresh { runtime.refreshModelCatalog() }
+        val providerCatalogJob = gateway.captureRefresh { runtime.refreshProviderModels() }
+        gateway.await { runtimeModelRequests(gateway).size == 2 }
+        gateway.requests.clear()
+        gateway.respond = { request ->
+          val agentId = request.params["agentId"]?.jsonPrimitive?.content ?: "alpha"
+          when (request.method) {
             "models.list" -> {
-              when (phase.get()) {
-                1 -> {
-                  if (params["view"]?.jsonPrimitive?.content == "provider-config") {
-                    providerCatalogStarted.complete(currentCoroutineContext().job)
-                    providerCatalogResponse.await()
-                  } else {
-                    catalogStarted.complete(currentCoroutineContext().job)
-                    catalogResponse.await()
-                  }
-                }
-
-                2 -> {
-                  assertFalse("Owner changes must not request discovery", params.containsKey("refresh"))
-                  newReads.send(currentCoroutineContext().job)
-                  newResponse.await()
-                  """{"models":[{"id":"$agentId-current","name":"$agentId current","provider":"fixture"}]}"""
-                }
-
-                else -> {
-                  """{"models":[{"id":"alpha-model","name":"Alpha","provider":"fixture"}]}"""
-                }
-              }
+              assertFalse("Owner changes must not request discovery", request.params.containsKey("refresh"))
+              newResponse.await()
+              """{"models":[{"id":"$agentId-current","name":"$agentId current","provider":"fixture"}]}"""
             }
 
             "models.authStatus" -> {
@@ -748,39 +750,34 @@ class NodeRuntimeAgentSelectionTest {
             }
 
             else -> {
-              error("Unexpected model request: $method")
+              null
             }
           }
         }
-        runtime.selectChatAgent("alpha")
-        withTimeout(2_000) { runtime.modelCatalog.first { it.isNotEmpty() } }
-        withTimeout(2_000) { runtime.modelAuthProviders.first { it.isNotEmpty() } }
-
-        phase.set(1)
-        runtime.refreshModelCatalog()
-        runtime.refreshProviderModels()
-        val catalogJob = withTimeout(2_000) { catalogStarted.await() }
-        val providerCatalogJob = withTimeout(2_000) { providerCatalogStarted.await() }
-        phase.set(2)
+        val scope = ReflectionHelpers.getField<CoroutineScope>(runtime, "scope")
+        val previousJobs =
+          scope.coroutineContext.job.children
+            .toSet()
         runtime.selectChatAgent("beta")
         runtime.selectChatAgent("alpha")
+        val replacementJobs =
+          scope.coroutineContext.job.children
+            .filter { it !in previousJobs }
+            .toList()
         assertTrue(runtime.modelCatalog.value.isEmpty())
         assertTrue(runtime.providerModelCatalog.value.isEmpty())
         assertTrue(runtime.modelAuthProviders.value.isEmpty())
 
         catalogResponse.complete("""{"models":[{"id":"retired-model","name":"Retired model","provider":"fixture"}],"refreshFailed":true}""")
-        providerCatalogResponse.completeExceptionally(IllegalStateException("Retired model read failed"))
-        withTimeout(2_000) {
-          catalogJob.join()
-          providerCatalogJob.join()
-        }
+        providerCatalogResponse.completeExceptionally(GatewayRequestRejected(ErrorShape("UNAVAILABLE", "Retired model read failed")))
+        gateway.await { catalogJob.isCompleted && providerCatalogJob.isCompleted && runtimeModelRequests(gateway).size == 4 }
         assertTrue(runtime.modelCatalog.value.isEmpty())
         assertTrue(runtime.providerModelCatalog.value.isEmpty())
         assertTrue(runtime.modelAuthProviders.value.isEmpty())
         assertEquals(null, runtime.providerModelCatalogErrorText.value)
 
         newResponse.complete(Unit)
-        withTimeout(2_000) { repeat(4) { newReads.receive().join() } }
+        gateway.await { replacementJobs.all { it.isCompleted } }
         assertEquals(
           "alpha-current",
           runtime.modelCatalog.value
@@ -802,50 +799,39 @@ class NodeRuntimeAgentSelectionTest {
         assertEquals(null, runtime.providerModelCatalogErrorText.value)
         assertFalse(runtime.providerModelCatalogRefreshing.value)
       } finally {
-        closeNodeRuntimeTestFixture(runtime)
-        newReads.close()
+        catalogResponse.complete("{}")
+        providerCatalogResponse.complete("{}")
+        newResponse.complete(Unit)
+        gateway.close()
       }
     }
 
   @Test
   fun reselectingSameAgentKeepsRowsAndAcceptsItsPendingRefresh() =
     runBlocking {
-      val runtime = createConnectedRuntime()
-      val jobs = Channel<Job>(Channel.UNLIMITED)
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       val response = CompletableDeferred<String>()
-      val hold = AtomicInteger(0)
       try {
-        runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-          when (method) {
-            "models.list" -> {
-              jobs.send(currentCoroutineContext().job)
-              if (hold.get() == 1) response.await() else """{"models":[{"id":"retained","name":"Retained","provider":"fixture"}]}"""
-            }
-
-            "models.authStatus" -> {
-              """{"providers":[]}"""
-            }
-
-            else -> {
-              error("Unexpected model request: $method")
-            }
-          }
+        gateway.respond = { request ->
+          if (request.method == "models.list") """{"models":[{"id":"retained","name":"Retained","provider":"fixture"}]}""" else null
         }
         runtime.selectChatAgent("alpha")
-        withTimeout(2_000) { repeat(2) { jobs.receive().join() } }
-        hold.set(1)
-        runtime.refreshProviderModels()
-        val pending = withTimeout(2_000) { jobs.receive() }
+        gateway.await { runtime.modelCatalog.value.isNotEmpty() && runtime.providerModelCatalog.value.isNotEmpty() && modelCatalogsSettled(runtime) }
+        gateway.requests.clear()
+        gateway.respond = { request -> if (request.method == "models.list") response.await() else null }
+        val pending = gateway.captureRefresh { runtime.refreshProviderModels() }
+        gateway.request("models.list")
 
         runtime.selectChatAgent("alpha")
         assertEquals(listOf("retained"), runtime.modelCatalog.value.map { it.id })
         assertEquals(listOf("retained"), runtime.providerModelCatalog.value.map { it.id })
         response.complete("""{"models":[{"id":"updated","name":"Updated","provider":"fixture"}]}""")
-        withTimeout(2_000) { pending.join() }
+        gateway.await { pending.isCompleted }
         assertEquals(listOf("updated"), runtime.providerModelCatalog.value.map { it.id })
       } finally {
-        closeNodeRuntimeTestFixture(runtime)
-        jobs.close()
+        response.complete("{}")
+        gateway.close()
       }
     }
 
@@ -1185,8 +1171,8 @@ class NodeRuntimeAgentSelectionTest {
   @Test
   fun cancelledCatalogContinuationClearsBusyStateAndAllowsRetry() =
     runBlocking {
-      val runtime = createConnectedRuntime()
-      val requestStarted = CompletableDeferred<Unit>()
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       val releaseResponse = CompletableDeferred<Unit>()
       val entry =
         SessionCatalogEntry(
@@ -1200,19 +1186,20 @@ class NodeRuntimeAgentSelectionTest {
         )
       try {
         val originalSessionKey = runtime.chat.sessionKey.value
-        var requestCount = 0
-        runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-          check(method == "sessions.catalog.continue")
-          requestCount += 1
-          requestStarted.complete(Unit)
-          releaseResponse.await()
-          """{"sessionKey":"agent:main:catalog"}"""
+        gateway.respond = { request ->
+          if (request.method == "sessions.catalog.continue") {
+            releaseResponse.await()
+            """{"sessionKey":"agent:main:catalog"}"""
+          } else {
+            null
+          }
         }
         val continuation = async { runtime.continueSessionCatalogEntry(entry) }
-        withTimeout(2_000) { requestStarted.await() }
+        gateway.request("sessions.catalog.continue")
         assertEquals(entry.locatorId, runtime.sessionCatalogState.value.continuingEntryId)
         assertFalse(runtime.continueSessionCatalogEntry(entry))
-        assertEquals(1, requestCount)
+        gateway.awaitWire()
+        assertEquals(1, gateway.requests.count { it.method == "sessions.catalog.continue" })
 
         // The ViewModel caller can be cleared without disconnecting the process runtime.
         withTimeout(2_000) { continuation.cancelAndJoin() }
@@ -1223,19 +1210,20 @@ class NodeRuntimeAgentSelectionTest {
 
         releaseResponse.complete(Unit)
         assertTrue(withTimeout(2_000) { runtime.continueSessionCatalogEntry(entry) })
-        assertEquals(2, requestCount)
+        assertEquals(2, gateway.requests.count { it.method == "sessions.catalog.continue" })
         assertEquals("agent:main:catalog", runtime.chat.sessionKey.value)
         assertEquals(null, runtime.sessionCatalogState.value.continuingEntryId)
       } finally {
         releaseResponse.complete(Unit)
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
   fun failedCatalogContinuationClearsBusyStateWithoutSelectingSession() =
     runBlocking {
-      val runtime = createConnectedRuntime()
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       try {
         val originalSessionKey = runtime.chat.sessionKey.value
         val entry =
@@ -1248,34 +1236,32 @@ class NodeRuntimeAgentSelectionTest {
             archived = false,
             canContinue = true,
           )
-        var requestedMethod: String? = null
-        runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-          requestedMethod = method
-          "{}"
-        }
+        gateway.respond = { request -> if (request.method == "sessions.catalog.continue") "{}" else null }
 
         assertFalse(withTimeout(2_000) { runtime.continueSessionCatalogEntry(entry) })
-        assertEquals("sessions.catalog.continue", requestedMethod)
+        assertEquals(1, gateway.requests.count { it.method == "sessions.catalog.continue" })
         assertEquals(null, runtime.sessionCatalogState.value.continuingEntryId)
         assertEquals("Could not open this session.", runtime.sessionCatalogState.value.errorText)
         assertEquals(originalSessionKey, runtime.chat.sessionKey.value)
       } finally {
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
   fun manualSessionSelectionWinsOverLateCatalogContinuation() =
     runBlocking {
-      val runtime = createConnectedRuntime()
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       try {
-        val requestStarted = CompletableDeferred<Unit>()
         val releaseResponse = CompletableDeferred<Unit>()
-        runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-          check(method == "sessions.catalog.continue")
-          requestStarted.complete(Unit)
-          releaseResponse.await()
-          """{"sessionKey":"agent:main:catalog"}"""
+        gateway.respond = { request ->
+          if (request.method == "sessions.catalog.continue") {
+            releaseResponse.await()
+            """{"sessionKey":"agent:main:catalog"}"""
+          } else {
+            null
+          }
         }
         val entry =
           SessionCatalogEntry(
@@ -1289,7 +1275,7 @@ class NodeRuntimeAgentSelectionTest {
           )
 
         val continuation = async { runtime.continueSessionCatalogEntry(entry) }
-        withTimeout(2_000) { requestStarted.await() }
+        gateway.request("sessions.catalog.continue")
         runtime.switchChatSession("agent:main:user")
         assertEquals(null, runtime.sessionCatalogState.value.continuingEntryId)
         releaseResponse.complete(Unit)
@@ -1297,7 +1283,7 @@ class NodeRuntimeAgentSelectionTest {
         assertFalse(withTimeout(2_000) { continuation.await() })
         assertEquals("agent:main:user", runtime.chat.sessionKey.value)
       } finally {
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
@@ -1403,10 +1389,10 @@ class NodeRuntimeAgentSelectionTest {
   @Test
   fun pendingCatalogContinuationRetiresLateAgentSessionLookup() =
     runBlocking {
-      val runtime = createConnectedRuntime()
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       val lookupStarted = CompletableDeferred<Job>()
       val releaseLookup = CompletableDeferred<Unit>()
-      val continueStarted = CompletableDeferred<Unit>()
       val releaseContinue = CompletableDeferred<Unit>()
       try {
         stubAgentSessionLookup(runtime) {
@@ -1414,14 +1400,17 @@ class NodeRuntimeAgentSelectionTest {
           releaseLookup.await()
           """{"sessions":[{"key":"agent:scout:old","updatedAt":20}]}"""
         }
-        runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-          check(method == "sessions.catalog.continue")
-          continueStarted.complete(Unit)
-          releaseContinue.await()
-          """{"sessionKey":"agent:scout:catalog"}"""
+        gateway.respond = { request ->
+          if (request.method == "sessions.catalog.continue") {
+            releaseContinue.await()
+            """{"sessionKey":"agent:scout:catalog"}"""
+          } else {
+            null
+          }
         }
         runtime.selectChatAgent("scout")
-        val lookupJob = withTimeout(2_000) { lookupStarted.await() }
+        gateway.await { lookupStarted.isCompleted }
+        val lookupJob = lookupStarted.await()
         val mainSessionKey = runtime.chat.sessionKey.value
         val entry =
           SessionCatalogEntry(
@@ -1435,9 +1424,9 @@ class NodeRuntimeAgentSelectionTest {
           )
 
         val continuation = async { runtime.continueSessionCatalogEntry(entry) }
-        withTimeout(2_000) { continueStarted.await() }
+        gateway.request("sessions.catalog.continue")
         releaseLookup.complete(Unit)
-        withTimeout(2_000) { lookupJob.join() }
+        gateway.await { lookupJob.isCompleted }
         assertEquals(mainSessionKey, runtime.chat.sessionKey.value)
 
         releaseContinue.complete(Unit)
@@ -1446,7 +1435,7 @@ class NodeRuntimeAgentSelectionTest {
       } finally {
         releaseLookup.complete(Unit)
         releaseContinue.complete(Unit)
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
@@ -1862,7 +1851,10 @@ class NodeRuntimeAgentSelectionTest {
 
   private fun assertCurrentSessionSelectionWinsAtPublication(catalogContinuation: Boolean) =
     runBlocking {
-      val runtime = createConnectedRuntime()
+      val gateway = if (catalogContinuation) createGateway() else null
+      val runtime = gateway?.runtime ?: createConnectedRuntime()
+      val dispatcher = if (catalogContinuation) Executors.newSingleThreadExecutor().asCoroutineDispatcher() else null
+      var publicationJob: Job? = null
       val requestStarted = CompletableDeferred<Job>()
       val releaseResponse = CompletableDeferred<Unit>()
       val destinationThread = AtomicReference<Thread?>()
@@ -1870,26 +1862,34 @@ class NodeRuntimeAgentSelectionTest {
       var selectionThread: Thread? = null
       try {
         if (catalogContinuation) {
-          runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-            check(method == "sessions.catalog.continue")
-            requestStarted.complete(currentCoroutineContext().job)
-            releaseResponse.await()
-            destinationThread.set(Thread.currentThread())
-            """{"sessionKey":"agent:main:old-destination"}"""
+          val wire = checkNotNull(gateway)
+          val clientDispatcher = checkNotNull(dispatcher)
+          withContext(clientDispatcher) { destinationThread.set(Thread.currentThread()) }
+          wire.respond = { request ->
+            if (request.method == "sessions.catalog.continue") {
+              releaseResponse.await()
+              """{"sessionKey":"agent:main:old-destination"}"""
+            } else {
+              null
+            }
           }
-          async(Dispatchers.Default) {
-            runtime.continueSessionCatalogEntry(
-              SessionCatalogEntry(
-                catalogId = "codex",
-                hostId = "desktop",
-                threadId = "remote-thread",
-                agentId = "main",
-                status = "idle",
-                archived = false,
-                canContinue = true,
-              ),
-            )
-          }
+          val continuation =
+            async(clientDispatcher) {
+              runtime.continueSessionCatalogEntry(
+                SessionCatalogEntry(
+                  catalogId = "codex",
+                  hostId = "desktop",
+                  threadId = "remote-thread",
+                  agentId = "main",
+                  status = "idle",
+                  archived = false,
+                  canContinue = true,
+                ),
+              )
+            }
+          publicationJob = continuation
+          wire.request("sessions.catalog.continue")
+          requestStarted.complete(continuation)
         } else {
           stubAgentSessionLookup(runtime) {
             requestStarted.complete(currentCoroutineContext().job)
@@ -1942,8 +1942,10 @@ class NodeRuntimeAgentSelectionTest {
         assertEquals("The newer explicit session selection must win", selectedKey, runtime.chat.sessionKey.value)
       } finally {
         releaseResponse.complete(Unit)
+        publicationJob?.cancelAndJoin()
         selectionThread?.join(2_000)
-        closeNodeRuntimeTestFixture(runtime)
+        dispatcher?.close()
+        if (gateway != null) gateway.close() else closeNodeRuntimeTestFixture(runtime)
       }
     }
 
@@ -2236,10 +2238,9 @@ class NodeRuntimeAgentSelectionTest {
   @Test
   fun configChangeReplacesCachedRealtimeAdmissionWithNativeTalk() =
     runBlocking {
-      val runtime = createConnectedRuntime()
-      val originalScope = ReflectionHelpers.getField<CoroutineScope>(runtime, "scope")
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       try {
-        ReflectionHelpers.setField(runtime, "scope", CoroutineScope(originalScope.coroutineContext + Dispatchers.Unconfined))
         val readiness = ReflectionHelpers.getField<MutableStateFlow<GatewayTalkSetupReadiness>>(runtime, "_talkSetupReadiness")
         val unconfiguredRealtime =
           """{"realtime":{"ready":false,"providers":[]},"transcription":{"ready":true,"activeProvider":"system","providers":[{"id":"system","label":"System","configured":true}]}}"""
@@ -2255,8 +2256,8 @@ class NodeRuntimeAgentSelectionTest {
                 .jsonObject,
           )
         assertTrue(runtime.talkSetupReadiness.value.launch.requiresSetup)
-        runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-          when (method) {
+        gateway.respond = { request ->
+          when (request.method) {
             "talk.catalog" -> {
               unconfiguredRealtime
             }
@@ -2288,11 +2289,11 @@ class NodeRuntimeAgentSelectionTest {
           ReflectionHelpers.ClassParameter.from(String::class.java, "config.changed"),
           ReflectionHelpers.ClassParameter.from(String::class.java, "{}"),
         )
+        gateway.await { runtime.talkSetupReadiness.value.talkLaunchRoute == TalkLaunchRoute.Native }
         assertEquals(TalkLaunchRoute.Native, runtime.talkSetupReadiness.value.talkLaunchRoute)
         assertFalse(runtime.talkSetupReadiness.value.launch.requiresSetup)
       } finally {
-        ReflectionHelpers.setField(runtime, "scope", originalScope)
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
