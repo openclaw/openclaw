@@ -87,6 +87,7 @@ struct ChatReadingRow: Equatable {
     var key: ChatReadingRowKey
     var frame: CGRect
     var answerTop: CGFloat?
+    var liveAnswerWidth: CGFloat?
 }
 
 /// Where a sent turn rests while its reply begins.
@@ -159,6 +160,7 @@ struct ChatReadingPolicy {
         /// Row top in content coordinates.
         var top: CGFloat
         var answerTop: CGFloat?
+        var liveAnswerWidth: CGFloat?
         /// Offset when `top` was measured: `top - offsetY` is the row's screen Y.
         var offsetY: CGFloat
 
@@ -166,6 +168,7 @@ struct ChatReadingPolicy {
             self.key = row.key
             self.top = row.frame.minY
             self.answerTop = row.answerTop
+            self.liveAnswerWidth = row.liveAnswerWidth
             self.offsetY = offsetY
         }
     }
@@ -480,6 +483,13 @@ struct ChatReadingPolicy {
             }
             self.anchor = topRow().map { Anchor($0, offsetY: geometry.offsetY) }
             return nil
+        }
+        // A live paragraph's intermediate layout can move as more text arrives below it. Hold the
+        // answer cell instead, retaining the paragraph's original position for a rewrap or final row.
+        if let width = anchor.liveAnswerWidth, current.liveAnswerWidth == width, self.disclosure == nil,
+           let before = anchor.answerTop, let now = current.answerTop
+        {
+            return Self.write(geometry.clamped(now - (before - anchor.offsetY)), .anchor, from: geometry)
         }
         // Screen space: the held row returns to where the reader last saw it.
         let target = current.frame.minY - (anchor.top - anchor.offsetY)
@@ -986,7 +996,11 @@ final class ChatReadingPosition {
             let frame = view.convert(view.bounds, to: collection)
             guard !frame.isEmpty, frame.minY.isFinite, answer.frame.insetBy(dx: -1, dy: -1).contains(frame.origin)
             else { return nil }
-            return ChatReadingRow(key: key, frame: frame, answerTop: answer.frame.minY)
+            return ChatReadingRow(
+                key: key,
+                frame: frame,
+                answerTop: answer.frame.minY,
+                liveAnswerWidth: marker.isLiveAnswer ? answer.frame.width : nil)
         }
     }
 
@@ -1157,6 +1171,7 @@ final class ChatReadingPosition {
     final class Marker: UIView {
         weak var owner: ChatReadingPosition?
         fileprivate(set) var key: ChatReadingRowKey?
+        fileprivate var isLiveAnswer = false
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -1214,6 +1229,7 @@ struct ChatReadingBubbleMarker: UIViewRepresentable {
 struct ChatReadingRowMarker: UIViewRepresentable {
     let key: ChatReadingRowKey
     let owner: ChatReadingPosition
+    var isLiveAnswer = false
 
     func makeUIView(context: Context) -> ChatReadingPosition.Marker {
         let marker = ChatReadingPosition.Marker()
@@ -1225,6 +1241,7 @@ struct ChatReadingRowMarker: UIViewRepresentable {
 
     func updateUIView(_ marker: ChatReadingPosition.Marker, context: Context) {
         marker.owner = self.owner
+        marker.isLiveAnswer = self.isLiveAnswer
         self.owner.register(marker, key: self.key)
     }
 
