@@ -43,11 +43,42 @@ export function resolveSilentReplyPromptMode(params: {
   runtimeInfo?: SystemPromptRuntimeInfo;
   silentReplyPromptMode?: SilentReplyPromptMode;
 }): SilentReplyPromptMode {
-  return params.sourceReplyDeliveryMode === "message_tool_only" ||
-    params.promptSurface === "subagent" ||
-    !isDeliverableMessageChannel(normalizeMessageChannel(params.runtimeInfo?.channel) ?? "")
-    ? "none"
-    : (params.silentReplyPromptMode ?? "generic");
+  if (
+    params.sourceReplyDeliveryMode === "message_tool_only" ||
+    params.promptSurface === "subagent"
+  ) {
+    return "none";
+  }
+  if (!isDeliverableMessageChannel(normalizeMessageChannel(params.runtimeInfo?.channel) ?? "")) {
+    // WebChat and the dashboard name the internal sentinel, which is not a deliverable channel.
+    // The turn selector marks those human surfaces explicitly; only that explicit mode may render
+    // silence guidance without a deliverable channel.
+    return params.silentReplyPromptMode === "status-line" ? "status-line" : "none";
+  }
+  return params.silentReplyPromptMode ?? "generic";
+}
+
+/**
+ * Silent Replies guidance. `status-line` is a human-facing surface: the model must not end a turn in
+ * a live conversation with only the silent token, because the person waiting has no way to see that
+ * the turn finished. Quiet surfaces (board, collector, subagent, cron, unaddressed groups) keep the
+ * generic contract, which also stays byte-identical for every existing caller.
+ */
+export function buildSilentRepliesSection(mode: SilentReplyPromptMode): string[] {
+  if (mode === "status-line") {
+    return [
+      "## Silent Replies",
+      `Never end a turn in this conversation with only ${SILENT_REPLY_TOKEN}: a person is waiting and cannot see that the turn finished. When there is nothing to answer, still send one short status line — what you did, checked, or found, and whether anything remains.`,
+      `Reserve ${SILENT_REPLY_TOKEN} for surfaces without a waiting person (board, collector, subagent, cron, unaddressed group rooms). Where it is allowed, only the entire exact ${SILENT_REPLY_TOKEN} reply is silent; a literal leading ${SILENT_REPLY_TOKEN} followed by a newline removes just that line and the remaining text stays visible, so send confirmations before ending silently.`,
+      "",
+    ];
+  }
+  return [
+    "## Silent Replies",
+    `Nothing to say: entire reply exactly uppercase ${SILENT_REPLY_TOKEN}, without Markdown, punctuation, quotes, or other text.`,
+    `Only that whole reply is silent. A literal leading ${SILENT_REPLY_TOKEN} followed by a newline removes just that line; all remaining text is visible. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations before ending silently.`,
+    "",
+  ];
 }
 
 export function buildMessagingSection(params: {

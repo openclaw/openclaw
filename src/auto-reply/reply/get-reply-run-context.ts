@@ -8,10 +8,10 @@ import type { RuntimeContextFragment } from "../../agents/internal-runtime-conte
 import { buildPrAttributionPrompt, preparePrAttribution } from "../../agents/pr-attribution.js";
 import {
   isSyntheticSourceReplyTurn,
+  resolveHumanSilentTurnPromptMode,
   resolveReplyCompletion,
 } from "../../agents/reply-completion.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
-import type { SilentReplyPromptMode } from "../../agents/system-prompt.types.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { copyChannelParticipantAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
@@ -536,10 +536,10 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
       ? { sourceReplyDeliveryMode: sessionPromptSourceReplyDeliveryMode }
       : {}),
   };
-  const silentReplyPromptMode: SilentReplyPromptMode =
+  const silentReplyPromptMode =
     sessionStableConversationContext || sourceReplyDeliveryMode === "message_tool_only"
       ? "none"
-      : "generic";
+      : resolveHumanSilentTurnPromptMode(params, promptSessionCtx, terminalReplyExpectation);
 
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
   const inboundUserContextSessionCtx = isNewSession
