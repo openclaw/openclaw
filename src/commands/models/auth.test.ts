@@ -382,7 +382,7 @@ describe("model auth effect authority", () => {
   const ended = () => new Error("Login authority ended.");
   const reject = (
     authority: AbortController,
-    options: Partial<Parameters<typeof runModelsAuthLoginFlowCore>[0]> = {},
+    options: Partial<Parameters<typeof runModelsAuthLoginFlowCore>[0]>,
   ) =>
     expect(
       loginFlow({

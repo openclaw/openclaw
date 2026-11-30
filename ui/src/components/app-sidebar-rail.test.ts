@@ -753,7 +753,7 @@ describe("personal navigation rail", () => {
       path: "",
       entry: { sessionId: `session:${key}`, category: "Research" },
     };
-    const confirmation = createDeferred<void>();
+    const confirmation = createDeferred();
     patch.mockImplementationOnce(async (_key, _patch, options) => {
       await confirmation.promise;
       publish({ category: "Research" }, key);
