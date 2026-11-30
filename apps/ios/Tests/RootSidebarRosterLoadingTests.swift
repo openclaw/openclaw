@@ -12,7 +12,7 @@ struct RootSidebarRosterLoadingTests {
             let offset: Int
             let limit: Int
             let agentId: String
-            let archived: Bool
+            let archived: Bool?
         }
 
         let id: String
@@ -59,11 +59,15 @@ struct RootSidebarRosterLoadingTests {
           "lastRunStatus":"error","nextRunAtMs":1
         }],"hasMore":false}
         """#
-        try await self.withGateway(reply: { Self.page(offset: $0, total: 1) }, cronReplies: [cron, "[]"]) {
+        try await self.withGateway(
+            reply: { Self.page(offset: $0, total: 1, archived: false) },
+            cronReplies: [cron, "[]"])
+        {
             appModel, requests in
             let model = RootSidebarModel()
             await model.refresh(appModel: appModel)
 
+            #expect(model.sessionErrorText == nil)
             #expect(model.sessions.map(\.key) == ["agent:alpha:session-0"])
             #expect(model.cronJobs.map(\.id) == ["briefing"])
             #expect(model.failedCronJobCount == 1)
@@ -98,7 +102,7 @@ struct RootSidebarRosterLoadingTests {
             #expect(captured.map(\.params.offset) == [0, 200, 400])
             #expect(captured.allSatisfy {
                 $0.method == "sessions.list" && $0.params.limit == 200 &&
-                    $0.params.agentId == "alpha" && $0.params.archived
+                    $0.params.agentId == "alpha" && $0.params.archived == true
             })
         }
     }
@@ -164,10 +168,10 @@ struct RootSidebarRosterLoadingTests {
         }
     }
 
-    private nonisolated static func page(offset: Int, total: Int) -> String {
+    private nonisolated static func page(offset: Int, total: Int, archived: Bool = true) -> String {
         let end = min(offset + 200, total)
         let rows = (offset..<end).map {
-            #"{"key":"agent:alpha:session-\#($0)","agentId":"alpha","label":"Session \#($0)","archived":true}"#
+            #"{"key":"agent:alpha:session-\#($0)","agentId":"alpha","label":"Session \#($0)","archived":\#(archived)}"#
         }.joined(separator: ",")
         return #"{"sessions":[\#(rows)],"totalCount":\#(total),"nextOffset":\#(end),"hasMore":\#(end < total)}"#
     }
