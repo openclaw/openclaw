@@ -366,10 +366,11 @@ run_update_smoke() {
 verify_historical_self_update_warning() {
   local stderr="$1" outcome="$2" updater_status="$3"
   # These published updaters re-read candidate-stamped config after the package
-  # swap: 2026.9.4 (#150757), and 2026.11.10/2026.11.11 after a recoverable
-  # post-install Doctor advisory. Their shipped bytes cannot be changed.
+  # swap: 2026.9.4 (#150757), and 2026.11.10 through 2026.11.12 after a recoverable
+  # post-install Doctor advisory (2026.11.12 observed in Release Checks 46354043922).
+  # Their shipped bytes cannot be changed.
   case "$UPDATE_BASELINE_VERSION:$UPDATE_EXPECT_VERSION" in
-    2026.9.4:2026.9.5 | 2026.11.10:2026.11.11 | 2026.11.11:2026.11.12) ;;
+    2026.9.4:2026.9.5 | 2026.11.10:2026.11.11 | 2026.11.11:2026.11.12 | 2026.11.12:2026.11.13) ;;
     *) return 1 ;;
   esac
   [[ "$PACKAGE_NAME" == "openclaw" &&

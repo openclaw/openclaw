@@ -63,6 +63,7 @@ esac
 source ${JSON.stringify(verifyPath)}
 ${functions}
 quiet_npm() { printf '%s\\n' "$FAKE_NPM_ROOT"; }
+global_package_root() { printf '%s/%s\\n' "$FAKE_NPM_ROOT" "$PACKAGE_NAME"; }
 run_with_heartbeat() { shift; "$@"; }
 print_install_audit() { :; }
 run_update_candidate "$BASELINE" applied --no-restart
@@ -164,6 +165,26 @@ posixIt.each(
   const result = runFixture({ ...stablePatchPair, ...fixture });
   expect(result.status).not.toBe(0);
   expect(result.stderr).not.toContain("fresh PATH and global install verified");
+});
+posixIt.each([
+  ["2026.11.13", true],
+  ["2026.11.14", false],
+] as const)("checks the exact 2026.11.12 updater warning for target %s", (target, accepted) => {
+  const result = runFixture({
+    baseline: "2026.11.12",
+    beforeVersion: "2026.11.12",
+    expectVersion: target,
+    afterVersion: target,
+    manifestVersion: target,
+    freshVersion: target,
+    updateWarning: warning(target, "2026.11.12"),
+  });
+  expect(result.status, result.stderr).toBe(accepted ? 0 : 1);
+  expect(result.stderr).toContain(
+    accepted
+      ? "fresh PATH and global install verified as 2026.11.13"
+      : "ERROR: openclaw update emitted a self-update version-skew warning",
+  );
 });
 const negatives: Record<string, Fixture> = {
   "stale PATH executable": { freshVersion: "2026.9.4" },
