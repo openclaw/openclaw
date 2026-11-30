@@ -272,7 +272,10 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                     disabled={operation() === "create"}
                     placeholder={t("worktrees.namePlaceholder")}
                     value={view().createName}
-                    onInput={(event) => model.update({ createName: event.currentTarget.value })}
+                    onInput={(event) => {
+                      // The input already displays this draft; only Create needs to read it.
+                      model.createName = event.currentTarget.value;
+                    }}
                   />
                 }
               />

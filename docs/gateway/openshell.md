@@ -152,6 +152,10 @@ After a command, OpenClaw compares the download with what it uploaded. Host-only
 
 The same conflict rule applies if an editor saves a regular file during copy-back. OpenClaw stages the sandbox file beside its destination. If neither a hard link nor an exclusive rename is available on the host volume, OpenClaw leaves the host file in place and reports the sandbox recovery path.
 
+If copy-back is interrupted, a `.openclaw-mirror-` directory with a six-letter-or-digit suffix can remain beside the destination. New staging directories contain a host-only ownership marker that the sandbox cannot copy back, plus their own `.gitignore`. Workspace sync leaves these directories on the host, and normal Git status omits their contents. Ordinary files and directories with similar names still sync. Leftovers created before the marker existed cannot be identified by name alone; inspect them before the next mirrored command. OpenShell does not delete leftovers because `previous` may be the only copy of the host file. With no mirror command running, compare `previous` and the staged sandbox file (`ready` or `incoming`) with the destination before removing the directory.
+
+Copy-back leaves `.openclaw/sandbox-skills` and the host paths shadowed by nested agent workspace mounts in place. A host save there survives even if it happens while other files are being copied back. If OpenClaw cannot tell whether a filename refers to one of these paths, it reports the filename instead of skipping it. Download any needed sandbox changes with the OpenShell CLI before the next mirrored command.
+
 ### remote
 
 `mode: "remote"` makes the **remote workspace the source of truth**:
@@ -555,15 +559,6 @@ openclaw logs --follow
 - **An image or attachment cannot be sent:** Use a path under the configured
   `remoteWorkspaceDir`, such as `/sandbox/report.png`, rather than assuming
   every backend uses Docker's `/workspace` directory.
-- **Mirror synchronization reports recovery paths:** OpenClaw kept a host shadow
-  outside the workspace because its move or restoration could not finish. The
-  error identifies the preserved path and the workspace path and retains the
-  original failure. Compare both paths and recover the needed files before
-  deleting either copy. A partial move can leave different files in each path.
-  OpenClaw preserves remaining workspace entries instead of overwriting them
-  with an incomplete or unverified backup. If restoration completed and only
-  cleanup of the preservation directory failed, the error confirms the restored
-  workspace path and identifies the leftover directory instead.
 - **Recreate or prune cannot delete a sandbox:** Restore access to the original
   OpenShell gateway and workspace, confirm the sandbox still exists with
   `openshell --workspace <workspace-name> sandbox get <sandbox-name>`, and retry

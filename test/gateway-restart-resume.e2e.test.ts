@@ -442,7 +442,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
     },
     release: (cycle: number) => {
       const held = heldResumes.get(cycle);
-      assert(held, "The resumed stream was never admitted");
+      assert(held && !held.response.destroyed, "The resumed provider request must still be open");
       releasedResumes.add(cycle);
       writeOpenAiResponsesText(held.response, {
         text: `RESUMED_${cycle}_stream`,
@@ -1619,7 +1619,7 @@ it.skipIf(process.platform === "win32").for([true, false])(
       sessionKey: string,
       message: string,
       queueMode?: "followup" | "steer",
-      options?: { timeoutMs?: number; suppressCommandInterpretation?: boolean },
+      options?: { suppressCommandInterpretation?: boolean },
     ) =>
       client!.request<{ runId: string }>(
         "chat.send",
@@ -1630,7 +1630,7 @@ it.skipIf(process.platform === "win32").for([true, false])(
           suppressCommandInterpretation: options?.suppressCommandInterpretation,
           ...(queueMode ? { queueMode } : {}),
         },
-        { expectFinal: false, timeoutMs: options?.timeoutMs },
+        { expectFinal: false },
       );
     await runQaGatewayFixture(
       async () => {
@@ -1910,12 +1910,10 @@ it.skipIf(process.platform === "win32").for([true, false])(
             )
             .toContain(RESUME);
           // Admission must finish while the resumed provider request is still held.
-          await expect
-            .soft(
-              race(send(key(cycle, "stream"), fresh(cycle), "steer", { timeoutMs: 2_000 })),
-              "a fresh message must not wait behind restart recovery admission",
-            )
-            .resolves.toMatchObject({ runId: expect.any(String) });
+          await expect(
+            race(send(key(cycle, "stream"), fresh(cycle), "steer")),
+            "a fresh message must not wait behind restart recovery admission",
+          ).resolves.toMatchObject({ runId: expect.any(String) });
           provider.release(cycle);
           const expectedReplies: Array<{ name: Case; text: string }> = [
             ...cases

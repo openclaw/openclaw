@@ -5,7 +5,7 @@ import {
   type SessionTranscriptWriterFence,
 } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngineSessionTarget } from "../../../context-engine/types.js";
-import { registerAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { getAgentRunContext, registerAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { adoptExecRequestSession } from "../../../infra/exec-request-context.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
@@ -217,6 +217,17 @@ export async function createEmbeddedRunSessionPromptState(input: {
       await params.userTurnTranscriptRecorder.waitForRuntimePersistence();
     }
   };
+  // An earlier model candidate handed this turn off after its tools settled. Start like
+  // that candidate's own transcript retry: never as a new submission of the request.
+  const handedOffTranscript = getAgentRunContext(params.runId)?.transcriptContinuation;
+  if (
+    handedOffTranscript &&
+    !params.pluginRuntimeRefreshContinuation &&
+    params.modelRun !== true &&
+    params.promptMode !== "none"
+  ) {
+    continueTranscript(handedOffTranscript.unsettledTail);
+  }
 
   return {
     [Symbol.asyncDispose]: async () => {

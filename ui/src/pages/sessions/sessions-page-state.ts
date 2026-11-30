@@ -2,7 +2,7 @@ import { createMemo, onSettled } from "solid-js";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { selectApplicationSession } from "../../app/agent-selection.ts";
-import type { ApplicationContext } from "../../app/context.ts";
+import type { ApplicationContext, ApplicationNavigationOptions } from "../../app/context.ts";
 import { createSessionDetails } from "../../components/session-details.ts";
 import {
   captureSessionMutationScope,
@@ -13,7 +13,6 @@ import { watchAgentScope } from "../../lib/agents/index.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
-import { normalizeSessionsGroupBy } from "../../lib/sessions/grouping.ts";
 import type { SessionArchivedFilter, SessionListSnapshot } from "../../lib/sessions/index.ts";
 import { filterSessionRows } from "../../lib/sessions/navigation.ts";
 import type { SessionPatch } from "../../lib/sessions/patch.ts";
@@ -22,6 +21,7 @@ import {
   sessionNavigationTarget,
 } from "../../lib/sessions/route-navigation.ts";
 import { SESSIONS_PAGE_DEFAULT_LIMIT } from "../../lib/sessions/session-requests.ts";
+import { normalizeSessionsGroupBy } from "../../lib/sessions/table-grouping.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";
 import {
   sessionAgentId,
@@ -253,9 +253,14 @@ export function createSessionsPage(
     agentId: sessionAgentId,
   });
 
+  const categoryCatalog = projectOwner(
+    application.sessions,
+    (source) => source.state.groups,
+    Object.is,
+  );
   const groups = createSessionGroups({
     state,
-    customGroups: () => application.sessions.state.groups ?? [],
+    customGroups: categoryCatalog.read,
     captureScope: captureRequestScope,
     isCurrent: isRequestScopeCurrent,
     accessError: (scope) =>
@@ -560,7 +565,7 @@ export function createSessionsPage(
       // Keep the stored Person preference while the owner roster is unavailable.
       groupBy:
         personGroupingAvailable || state.groupBy !== "person" ? state.groupBy : ("none" as const),
-      knownCategories: groups.known(),
+      categoryCatalog: categoryCatalog.read(),
       selectedKeys: new Set(selectedSessions.keys()),
       labelDisabledReason: (row: GatewaySessionRow) =>
         mutationDisabledReason({
@@ -656,6 +661,8 @@ export function createSessionsPage(
         state.selectedSessions = new Map();
       },
       onDeleteSelected: () => actions.deleteSelected(),
+      onNavigateToMessage: (options: ApplicationNavigationOptions) =>
+        application.navigate("chat", options),
       onNavigateToChat: (sessionKey: string) => {
         const face = resolveSessionPreferredFaceForKey(application, sessionKey);
         const target = sessionNavigationTarget({

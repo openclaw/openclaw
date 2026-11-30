@@ -44,8 +44,8 @@ The Gateway's `update.run` and `openclaw update` both use one path:
    records success. The first core-ready announcement settles the run through the
    same owner as startup completion, before background plugin work, and sends the
    result notice. Restored files alone do not prove that the
-   previous Gateway is serving. Startup does not infer a failed update from PID
-   reuse or uptime.
+   previous Gateway is serving. A PID number or uptime estimate alone does not
+   establish that preparation failed.
 7. Every Gateway boot updates installed plugins in the background after core
    readiness, then reloads changed plugins through the existing runtime lifecycle.
    Changes only to resolution, installation, or capability acceptance timestamps
@@ -56,6 +56,12 @@ The Gateway's `update.run` and `openclaw update` both use one path:
    Plugin work does not delay or rewrite the core result, send another notice, or
    trigger rollback. Successful reload warnings stay advisory in plugin details
    without marking activation failed or requesting a retry.
+
+New preparation locks record the owner's process birth identity. A deadline alone
+does not expire them while that process is alive or its identity cannot be read.
+A changed birth identity proves that the recorded owner exited, even when another
+process has reused its PID. Older lock files without this field keep their existing
+deadline expiry until that lock is retired.
 
 Saved update history does not grant or refuse a new release update. After taking
 its preparation lock and checking the installation, the serving release marks

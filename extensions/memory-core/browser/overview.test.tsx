@@ -145,7 +145,6 @@ function renderOverview(
     engineSelection,
     engineDisabled: false,
     status,
-    probingEmbeddings: false,
     onRefresh: vi.fn(),
     onProbeEmbeddings: vi.fn(),
     onNavigate: vi.fn(),
@@ -176,7 +175,6 @@ describe("MemoryOverview", () => {
             engineSelection={context.props.engine}
             engineDisabled={false}
             status={{ kind: "ready", payload }}
-            probingEmbeddings={false}
             onRefresh={callbacks().refresh}
             onProbeEmbeddings={callbacks().probe}
             onNavigate={context.navigate}
@@ -438,10 +436,11 @@ describe("Memory overview request presentation", () => {
 
   it("deduplicates ordinary reads and retains cards while an explicit embedding test runs", async () => {
     const f = fixture();
-    f.update({ locale: "en" });
+    f.update({ engine: { ...f.context.props.engine, label: "OpenClaw Memory" } });
     expect(f.request).toHaveBeenCalledTimes(1);
     expect(f.request).toHaveBeenLastCalledWith("doctor.memory.status", { agentId: "main" });
     await settle(f, 0, "accepted-engine");
+    expect(f.container.textContent).toContain("OpenClaw Memory · hybrid search");
     const button = findButton(f.container, /^Test$/)!;
     button.click();
     await waitForSolid(() => expect(button.disabled).toBe(true));
@@ -453,6 +452,27 @@ describe("Memory overview request presentation", () => {
     });
     await settle(f, 1, "probed-engine");
     expect(findButton(f.container, /^Test$/)?.disabled).toBe(false);
+  });
+
+  it("keeps the accepted cards and focused refresh control until the new status arrives", async () => {
+    const f = fixture();
+    await settle(f, 0, "accepted-engine");
+    const refresh = findButton(f.container, /^Refresh status$/)!;
+    refresh.focus();
+    refresh.click();
+    flush();
+    expectText(f.container, ["accepted-engine"], ["Waking memory", "Testing"]);
+    expect(document.activeElement).toBe(refresh);
+    expect(refresh.getAttribute("aria-busy")).toBe("true");
+    expect(f.request).toHaveBeenLastCalledWith("doctor.memory.status", { agentId: "main" });
+    f.pending[1]!.resolve({
+      ...payload("main"),
+      health: { status: "ready", message: "Index ready" },
+    });
+    await waitForSolid(() =>
+      expectText(f.container, ["Index ready"], ["accepted-engine", "Embeddings"]),
+    );
+    expect(refresh.getAttribute("aria-busy")).not.toBe("true");
   });
 
   it("shows read failures and replaces the error with loading during retry", async () => {

@@ -383,7 +383,7 @@ export async function executePluginOwnedProcess(params: {
     run,
     () => {
       termination.reason = "manual-cancel";
-      controller.abort(createCliAbortError());
+      controller.abort(createCliAbortError(run.abortSignal));
     },
     {
       get turnStatus() {
@@ -579,7 +579,7 @@ export async function executePluginOwnedProcess(params: {
     if (run.abortSignal?.aborted || termination.reason === "manual-cancel") {
       const reason = isSignalTimeoutReason(run.abortSignal?.reason) ? "timeout" : "aborted";
       if (!params.onInterrupted?.(reason)) {
-        throw createCliAbortError();
+        throw createCliAbortError(run.abortSignal);
       }
       termination.reason = "manual-cancel";
     }

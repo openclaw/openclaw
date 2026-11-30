@@ -70,8 +70,11 @@ a new one.
 ## Undo
 
 When a background run changes a skill, the Control UI chat shows a compact
-**Learned** row; each skill name opens that skill in the Workshop. Channel
-messages are off by default. Set `plugins.entries.skill-workshop.config.autonomous.channelNotices:
+**Learned** row; each skill name opens that skill in the Workshop. If a linked
+skill or draft is no longer available, the Workshop says so rather than opening
+another draft. Select **Back to workshop** to browse what is available.
+
+Channel messages are off by default. Set `plugins.entries.skill-workshop.config.autonomous.channelNotices:
 true` to post the notice to the conversation that triggered the review
 instead; that session's Control UI chat then shows it as plain text:
 

@@ -500,9 +500,20 @@ adds a newline, and `Ctrl+Enter` sends and opens the dashboard. **Open dashboard
 is also available beside the composer controls. Press `Esc` to dismiss the bar
 and its reply.
 
+To stop a streaming reply, type `/stop` and press Return. Quick Chat clears the
+composer once the Gateway acknowledges the command, including when there was
+nothing to stop. It does not start a new reply. If the acknowledgment is lost
+while stopping a reply started in Quick Chat, retrying the unchanged `/stop`
+targets only that reply, not a newer turn. This also applies if the reply already
+shows **Interrupted** when you first type `/stop` after reconnecting.
+If Quick Chat says the conversation changed, open the original conversation in
+OpenClaw to stop its reply.
+
 If the connection drops mid-reply, Quick Chat shows **Interrupted** and keeps the
 partial text. If the same Gateway delivers the complete reply after reconnecting,
 it replaces the partial text without resending your message or changing your next draft.
+If the Gateway confirms that the reply was stopped, Quick Chat shows **Stopped**
+instead of the connection warning.
 
 ## CLI and SSH alternative
 

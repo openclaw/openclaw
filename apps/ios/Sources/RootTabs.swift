@@ -65,15 +65,10 @@ struct RootTabs: View {
     @AppStorage("gateway.manual.host") private var manualGatewayHost: String = ""
     @AppStorage("onboarding.quickSetupDismissed") private var quickSetupDismissed: Bool = false
     @State private var selectedSidebarDestination: SidebarDestination = Self.initialSidebarDestination
-    @State private var selectedSettingsRoute: SettingsRoute? =
-        Self.initialSidebarDestination.settingsRoute
-    @State private var selectedSettingsRouteRequestID: Int = 0
     @State private var sidebarModel = RootSidebarModel()
     @State private var isSearchPresented = false
     /// What a search result opens once the cover is gone, so a Settings sheet never races its dismissal.
     @State private var pendingSearchTarget: RootSearchTarget?
-    // Embedded Settings rows push onto the sidebar stack; clear it before
-    // changing sidebar roots so stale settings detail screens cannot survive.
     @State private var sidebarNavigationPath: [SettingsRoute] = []
     private struct SubagentChatRoute: Hashable {
         let parent: String
@@ -109,10 +104,9 @@ struct RootTabs: View {
         _sidebarPresentation = State(initialValue: RootSidebarPresentation(isPresented: resolvedVisibility ?? false))
         _initialSidebarVisibilityOverride = State(initialValue: resolvedVisibility)
         _splitSidebarVisibility = State(initialValue: resolvedVisibility)
-        if Self.initialSidebarDestination == .settings || Self.initialSidebarDestination == .gateway {
-            let route = Self.initialSidebarDestination.settingsRoute
+        if let path = Self.initialSidebarDestination.settingsSheetPath {
             _selectedSidebarDestination = State(initialValue: .chat)
-            _settingsSheetPath = State(initialValue: route.map { [$0] } ?? [])
+            _settingsSheetPath = State(initialValue: path)
             _presentedSheet = State(initialValue: .settings)
         }
     }
@@ -321,17 +315,16 @@ struct RootTabs: View {
     }
 
     private var sidebarDetailShell: some View {
-        let shellID = self.sidebarDetailShellID
+        let shellID = self.selectedSidebarDestination.id
         return self.sidebarDetail
             .id(shellID)
-            // Destination-style links replace this root inside the shared stack;
-            // the Settings hub owns its stack and reports typed pushes through the path.
+            // Destination-style links replace this root inside the shared stack.
             .onAppear {
-                guard self.sidebarDetailShellID == shellID else { return }
+                guard self.selectedSidebarDestination.id == shellID else { return }
                 self.isSidebarDetailRootVisible = true
             }
             .onDisappear {
-                guard self.sidebarDetailShellID == shellID else { return }
+                guard self.selectedSidebarDestination.id == shellID else { return }
                 self.isSidebarDetailRootVisible = false
             }
     }
@@ -360,10 +353,11 @@ struct RootTabs: View {
 
     @ViewBuilder
     private var sidebarDetail: some View {
-        switch self.selectedSidebarDestination.screen {
+        switch self.selectedSidebarDestination.rootScreen {
         case .chat:
             // Agent identity pill owns the chat header (prototype parity).
             ChatProTab(
+                selectLinkedSession: self.selectSidebarSession,
                 headerSidebarAction: self.sidebarHeaderAction,
                 startFirstGatewaySetup: self.hasNeverHadGateway
                     ? { self.evaluateOnboardingPresentation(force: true) }
@@ -380,6 +374,7 @@ struct RootTabs: View {
                     }
                     .navigationDestination(item: self.$subagentChat) { child in
                         ChatProTab(
+                            selectLinkedSession: self.selectSidebarSession,
                             childKey: child.key,
                             childName: child.name,
                             headerSidebarAction: nil,
@@ -405,9 +400,11 @@ struct RootTabs: View {
                 path: path,
                 title: self.selectedSidebarDestination.title,
                 headerSidebarAction: self.sidebarHeaderAction,
-                onRouteChange: self.handleSettingsRouteChange,
                 onApprovalNotificationsRoute: self.openNotificationSettings)
                 .id(path)
+        case .usage:
+            NativeUsageScreen(headerSidebarAction: self.sidebarHeaderAction)
+                .id(self.appModel.operatorAuthorityGeneration)
         case .sessions:
             CommandSessionsScreen(
                 sidebarModel: self.sidebarModel,
@@ -427,29 +424,12 @@ struct RootTabs: View {
                 page: .terminal,
                 headerSidebarAction: self.sidebarHeaderAction,
                 gatewayAction: { self.selectSidebarDestination(.gateway) })
-        case .settings:
-            SettingsHubScreen(
-                navigationPath: self.$sidebarNavigationPath,
-                headerSidebarAction: self.sidebarHeaderAction,
-                onRouteChange: handleSettingsRouteChange,
-                onSelectPage: self.selectSidebarDestination)
-        case .gateway:
-            SettingsProTab(
-                directRoute: self.selectedSettingsRoute ?? self.selectedSidebarDestination.settingsRoute ?? .gateway,
-                acceptsGatewaySetupRequests: !self.showOnboarding,
-                headerSidebarAction: self.sidebarHeaderAction,
-                onRouteChange: handleSettingsRouteChange,
-                onApprovalNotificationsRoute: openNotificationSettings,
-                gatewaySetupRequest: self.gatewaySetupRequest,
-                onGatewaySetupRequestHandled: handleGatewaySetupRequest)
         }
     }
 
     private var sidebarDetailNavigationShell: some View {
         Group {
-            if self.selectedSidebarDestination == .settings {
-                self.sidebarDetailShell
-            } else if case .dashboard = self.selectedSidebarDestination.screen {
+            if case .dashboard = self.selectedSidebarDestination.rootScreen {
                 self.sidebarDetailShell
             } else {
                 NavigationStack(path: self.$sidebarNavigationPath) {
@@ -458,15 +438,7 @@ struct RootTabs: View {
                 }
             }
         }
-        .onChange(of: self.sidebarNavigationPath) { _, navigationPath in
-            self.handleSidebarSettingsNavigationPathChange(navigationPath)
-        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private var sidebarDetailShellID: String {
-        let routeID = self.selectedSettingsRoute.map { "\($0)" } ?? "root"
-        return "\(self.selectedSidebarDestination.id):\(routeID):\(self.selectedSettingsRouteRequestID)"
     }
 
     private var hasApprovalInAnotherSession: Bool {
@@ -868,19 +840,12 @@ extension RootTabs {
     }
 
     private func selectSidebarDestination(_ destination: SidebarDestination) {
-        switch destination {
-        case .settings:
-            self.showSettings()
+        if let path = destination.settingsSheetPath {
+            self.showSettings(path: path)
             return
-        case .gateway:
-            self.selectSettingsRoute(.gateway)
-            return
-        default:
-            break
         }
         self.sidebarNavigationPath.removeAll()
         self.selectedSidebarDestination = destination
-        self.selectedSettingsRoute = destination.settingsRoute
         guard self.isSidebarDrawerLayout else { return }
         self.hideSidebar()
     }
@@ -930,23 +895,6 @@ extension RootTabs {
             disclosureAccepted: !PushBuildConfig.current.usesOpenClawHostedRelay
                 || PushEnrollmentConsent.disclosureAccepted)
         self.presentedSheet = .notificationSettings(path: path)
-    }
-
-    private func handleSettingsRouteChange(_ route: SettingsRoute?) {
-        if route == nil {
-            self.selectedSettingsRoute = nil
-        }
-    }
-
-    private func handleSidebarSettingsNavigationPathChange(_ navigationPath: [SettingsRoute]) {
-        guard self.selectedSidebarDestination == .settings || self.selectedSidebarDestination == .gateway else {
-            return
-        }
-        let baseRoute = self.selectedSettingsRoute ?? self.selectedSidebarDestination.settingsRoute
-        let route = Self.visibleSettingsRoute(
-            navigationPath: navigationPath,
-            baseRoute: baseRoute)
-        self.handleSettingsRouteChange(route)
     }
 
     private func showSidebar() {

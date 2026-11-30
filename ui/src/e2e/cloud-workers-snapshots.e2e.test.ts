@@ -84,6 +84,61 @@ async function recoverCapture(
   await expect.poll(() => surface.getByText("Paused: uncertain", { exact: true }).count()).toBe(0);
 }
 suite.define(() => {
+  it("does not switch repositories when the selected snapshot leaves the inventory", async () => {
+    const inventory = snapshot();
+    const app = "github.com/acme/app";
+    const docs = "github.com/acme/docs";
+    const first = inventory.images[0]!;
+    const second = {
+      ...first,
+      projectLabel: docs,
+      projectRoot: "/projects/docs",
+      profileKey: "docs-key",
+      checkpointId: "image-docs",
+    };
+    const config = savedConfig({});
+    await withSnapshots(
+      { "config.get": config, "crabbox.images.list": { ...inventory, images: [first, second] } },
+      async (page, gateway) => {
+        const row = (name: string) =>
+          page.getByRole("button").filter({ has: page.getByText(name, { exact: true }) });
+        const heading = (name: string) => sheet(page).getByRole("heading", { name, exact: true });
+        const appRow = row(app);
+        const url = page.url();
+        const refresh = async (hash: string, images: SnapshotImage[]) => {
+          await gateway.setMethodResponse("crabbox.images.list", { ...inventory, images });
+          await gateway.setMethodResponse("config.get", {
+            ...config,
+            hash,
+            appliedConfigHash: hash,
+          });
+          await gateway.emitGatewayEvent("config.changed", { hash });
+        };
+        await heading(app).waitFor();
+        await row(docs).click();
+        await heading(docs).waitFor();
+        await refresh("removed", [first]);
+        await row(docs).waitFor({ state: "detached" });
+        expect(await appRow.getAttribute("aria-pressed")).toBe("false");
+        expect(await sheet(page).count()).toBe(0);
+        await page.getByRole("status").filter({ hasText: docs }).waitFor();
+        await refresh("restored", [first, second]);
+        await heading(docs).waitFor();
+        await refresh("removed-again", [first]);
+        await row(docs).waitFor({ state: "detached" });
+        await appRow.click();
+        await heading(app).waitFor();
+        await refresh("both", [first, second]);
+        await row(docs).waitFor();
+        expect(await appRow.getAttribute("aria-pressed")).toBe("true");
+        expect(page.url()).toBe(url);
+        expect(await gateway.getRequests("environments.prepare")).toHaveLength(0);
+        expect(await gateway.getRequests("config.patch")).toHaveLength(0);
+      },
+      [...coreMethods, ...methods],
+    );
+  });
+
   it("restores pool controls when config capability returns during a held save", async () => {
     const config = { cloudWorkers: { preparedPool: { maxTotal: 4 } } };
     await withSnapshots(

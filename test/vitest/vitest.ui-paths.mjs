@@ -223,6 +223,7 @@ export const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/model-provider-disconnect.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-provider-remove-in-use.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-provider-remove-offline.real-gateway.e2e.test.ts",
+  "ui/src/e2e/model-setup-agent.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-setup-provider-errors.real-gateway.e2e.test.ts",
   "ui/src/e2e/profile-page.real-gateway.e2e.test.ts",
   "ui/src/e2e/session-pr-reader-lifetime.real-gateway.e2e.test.ts",

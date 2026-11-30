@@ -93,11 +93,11 @@ export function describeSessionsListTool(
 /** Describes the sessions_history tool for model-facing instructions. */
 export function describeSessionsHistoryTool(options?: SessionLinkDescriptionOptions): string {
   return [
-    "Read sanitized visible-session history before reply/debug/resume. messageId anchors, else offset pages the tail; limit bounds both.",
+    "Read visible history; messageId anchors, limit sets page size.",
     "includeTools adds results; conversationOnly hides tool activity.",
-    "Reuse sessions_search's sessionKey, messageId and sessionId; otherwise use a known key/transcript ID and small limit. Search line numbers are not history offsets; never read raw transcript files.",
-    "80 KiB total: inspect truncation flags; page with nextOffset. Oversized rows may remain incomplete.",
-    "pendingInputs: accepted inputs outside model history. Page with pendingBefore=nextBefore; smaller limit gives richer previews. Cancelled inputs never replay; interrupted means saved, not retrying. Eligible durable peer sends may requeue at startup.",
+    "Use sessions_search's sessionKey, messageId and sessionId, or a known key/transcript ID and small limit. Search line numbers are not history offsets; never read raw transcript files.",
+    "80 KiB: inspect truncation. Page with cursor=olderCursor/newerCursor, else offset=nextOffset. Oversized rows stay incomplete.",
+    "pendingInputs: accepted outside model history. Use pendingBefore=nextBefore; lower limit for richer previews. Cancelled inputs never replay; interrupted stay saved, not retrying. Eligible durable peer sends may requeue at startup.",
     ...(options?.sessionLinkBase ? [describeSessionLinkRule(options.sessionLinkBase)] : []),
   ].join(" ");
 }

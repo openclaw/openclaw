@@ -95,6 +95,7 @@ export type FollowupRunPayload = ReplyCallbackCustodyBinding & {
   queueAbortSignal?: AbortSignal;
   deliveryCorrelations?: QueuedReplyDeliveryCorrelation[];
   prepareQueuedOriginReply?: GetReplyOptions["prepareQueuedOriginReply"];
+  queuedOriginReply?: GetReplyOptions["queuedOriginReply"];
   /** Canonical ownership lifecycle for durable ingress / reply-lane transfer. */
   turnAdoptionLifecycle?: TurnAdoptionLifecycle;
   /** Records terminal queue-cap outcomes at the queue owner before lifecycle cleanup. */

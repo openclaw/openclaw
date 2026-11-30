@@ -35,7 +35,7 @@ vi.mock("../daemon/systemd.js", async (importOriginal) => ({
 }));
 vi.mock("../daemon/service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service.js")>()),
-  resolveGatewayService: () => ({}),
+  resolveGatewayService: () => ({ readCommand: async () => null }),
   readGatewayServiceState: async () => ({ loadState: { status: "loaded" } }),
 }));
 vi.mock("../commands/systemd-linger.js", async (importOriginal) => ({
