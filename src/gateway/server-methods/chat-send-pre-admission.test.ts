@@ -311,6 +311,8 @@ it("stops selected-agent work without cancelling the compatibility owner's run",
     await state.writeConfig(cfg);
     setRuntimeConfigSnapshot(cfg);
     params.context.getRuntimeConfig = () => cfg;
+    // Routing is under test; without a session row these runs have no creator, so an admin stops.
+    params.client = { connect: gatewayConnect(["operator.admin"]) } as never;
     params.request.stopCommand = true;
     params.request.p = {
       sessionKey: "global",

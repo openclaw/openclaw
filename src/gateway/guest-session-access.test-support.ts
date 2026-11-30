@@ -4,6 +4,7 @@ import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -28,6 +29,9 @@ type GuestGatewayOptions = {
   origin?: string;
   others?: "none" | "view" | "invited";
   approvalOwnership?: boolean;
+  carolRole?: "invited" | "creator";
+  cronEnabled?: boolean;
+  tools?: OpenClawConfig["tools"];
 };
 
 async function startInvitedGuestGateway(
@@ -49,12 +53,15 @@ async function startInvitedGuestGateway(
   const alice = ensureProfileForEmail("alice@committed-mention.example.test");
   const bob = ensureProfileForEmail("bob@committed-mention.example.test");
   const carol = ensureProfileForEmail("carol@committed-mention.example.test");
+  const dave = ensureProfileForEmail("dave@committed-mention.example.test");
   setDisplayName(alice.id, "Alice");
   setUserProfileRole(alice.id, options.approvalOwnership ? "guest" : "administrator");
   setDisplayName(bob.id, "Bob");
   setUserProfileRole(bob.id, "guest");
   setDisplayName(carol.id, "Carol");
-  setUserProfileRole(carol.id, "invited");
+  setUserProfileRole(carol.id, options.carolRole ?? "invited");
+  setDisplayName(dave.id, "Dave");
+  setUserProfileRole(dave.id, options.carolRole ?? "invited");
   const senderEmail = options.approvalOwnership
     ? "admin@committed-mention.example.test"
     : "alice@committed-mention.example.test";
@@ -122,6 +129,7 @@ async function startInvitedGuestGateway(
         "alice@committed-mention.example.test",
         "bob@committed-mention.example.test",
         "carol@committed-mention.example.test",
+        "dave@committed-mention.example.test",
         ...(options.approvalOwnership ? [senderEmail] : []),
       ],
       allowLoopback: true,
@@ -130,6 +138,7 @@ async function startInvitedGuestGateway(
     identityScopes: {
       "bob@committed-mention.example.test": guestScopes,
       "carol@committed-mention.example.test": invitedScopes,
+      "dave@committed-mention.example.test": invitedScopes,
       "alice@committed-mention.example.test": options.approvalOwnership ? guestScopes : scopes,
       ...(options.approvalOwnership ? { [senderEmail]: scopes } : {}),
     },
@@ -143,7 +152,7 @@ async function startInvitedGuestGateway(
     "x-forwarded-proto": "https",
   });
   const origin = options.origin ?? "https://control.example.test";
-  const gateway = await startGatewayWithClient({
+  const startup = {
     configPath: state.configPath,
     auth,
     secure: true,
@@ -155,6 +164,7 @@ async function startInvitedGuestGateway(
     scopes: guestScopes,
     onEvent: (event) => events.guest.push(event),
     cfg: {
+      ...(options.cronEnabled ? { cron: { enabled: true } } : {}),
       agents: {
         defaults: {
           workspace: state.workspaceDir,
@@ -176,7 +186,7 @@ async function startInvitedGuestGateway(
       },
       plugins: { slots: { memory: "none" } },
       ...(options.approvalOwnership ? { session: { dmScope: "main" as const } } : {}),
-      tools: {
+      tools: options.tools ?? {
         profile: "minimal",
         alsoAllow: [
           "read",
@@ -199,6 +209,11 @@ async function startInvitedGuestGateway(
               scopes: ["operator.admin"],
               sessions: { others: "write" },
             },
+            creator: {
+              agents: ["main"],
+              scopes: invitedScopes,
+              sessions: { others: options.others ?? "invited" },
+            },
             invited: {
               agents: ["main"],
               scopes: invitedScopes,
@@ -215,49 +230,95 @@ async function startInvitedGuestGateway(
         },
       },
     },
+  } satisfies Parameters<typeof startGatewayWithClient>[0];
+  let gateway = await startGatewayWithClient(startup);
+  let stopped = false;
+  cleanup.defer(async () => {
+    if (!stopped) {
+      await gateway.server.close({ reason: "committed mention cleanup" });
+    }
   });
-  cleanup.defer(() => gateway.server.close({ reason: "committed mention cleanup" }));
   cleanup.defer(() => disconnectGatewayClient(gateway.client));
-  const sender = await connectGatewayClient({
-    signal,
-    url: `wss://127.0.0.1:${gateway.port}`,
-    tlsFingerprint,
-    origin,
-    edgeAuthHeaders: headers(senderEmail),
-    clientName: "openclaw-control-ui",
-    mode: "webchat",
-    scopes: ["operator.admin"],
-    caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
-    onEvent: (event) => events.sender.push(event),
-    deviceIdentity: loadOrCreateDeviceIdentity({
-      path: state.path("sender-device", "client", "credentials.sqlite"),
-    }),
-  });
+  const connectSender = () =>
+    connectGatewayClient({
+      signal,
+      url: `wss://127.0.0.1:${gateway.port}`,
+      tlsFingerprint,
+      origin,
+      edgeAuthHeaders: headers(senderEmail),
+      clientName: "openclaw-control-ui",
+      mode: "webchat",
+      scopes: ["operator.admin"],
+      caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
+      onEvent: (event) => events.sender.push(event),
+      deviceIdentity: loadOrCreateDeviceIdentity({
+        path: state.path("sender-device", "client", "credentials.sqlite"),
+      }),
+    });
+  let sender = await connectSender();
   cleanup.defer(() => disconnectGatewayClient(sender));
-  const invited = await connectGatewayClient({
-    signal,
-    url: `wss://127.0.0.1:${gateway.port}`,
-    tlsFingerprint,
-    origin,
-    edgeAuthHeaders: headers("carol@committed-mention.example.test"),
-    clientName: "openclaw-control-ui",
-    mode: "webchat",
-    scopes: invitedScopes,
-    caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
-    onEvent: (event) => events.invited.push(event),
-    deviceIdentity: loadOrCreateDeviceIdentity({
-      path: state.path("invited-device", "client", "credentials.sqlite"),
-    }),
-  });
+  const connectMember = (email: string, device: string, onEvent?: (event: GatewayEvent) => void) =>
+    connectGatewayClient({
+      signal,
+      url: `wss://127.0.0.1:${gateway.port}`,
+      tlsFingerprint,
+      origin,
+      edgeAuthHeaders: headers(email),
+      clientName: "openclaw-control-ui",
+      mode: "webchat",
+      scopes: invitedScopes,
+      caps: [GATEWAY_CLIENT_CAPS.APPROVALS],
+      onEvent,
+      deviceIdentity: loadOrCreateDeviceIdentity({
+        path: state.path(device, "client", "credentials.sqlite"),
+      }),
+    });
+  const connectInvited = () =>
+    connectMember("carol@committed-mention.example.test", "invited-device", (event) => {
+      events.invited.push(event);
+    });
+  let invited = await connectInvited();
   cleanup.defer(() => disconnectGatewayClient(invited));
   return {
     state,
-    gateway,
-    sender,
-    invited,
+    get gateway() {
+      return gateway;
+    },
+    get sender() {
+      return sender;
+    },
+    get invited() {
+      return invited;
+    },
+    async restart() {
+      await disconnectGatewayClient(invited);
+      await disconnectGatewayClient(sender);
+      await disconnectGatewayClient(gateway.client);
+      await gateway.server.close({
+        reason: "participation restart proof",
+        restartExpectedMs: 1_500,
+      });
+      stopped = true;
+      const [lifecycleRuntime, { prepareGatewayRestartIteration }] = await Promise.all([
+        import("../cli/gateway-cli/lifecycle.runtime.js"),
+        import("../cli/gateway-cli/run-loop-startup.js"),
+      ]);
+      await prepareGatewayRestartIteration(lifecycleRuntime, { warn: console.warn }, () => true);
+      gateway = await startGatewayWithClient(startup);
+      stopped = false;
+      sender = await connectSender();
+      invited = await connectInvited();
+      await gateway.server.startupSettled;
+    },
+    async connectMember(who: "carol" | "dave", device: string) {
+      const client = await connectMember(`${who}@committed-mention.example.test`, device);
+      cleanup.defer(() => disconnectGatewayClient(client));
+      return client;
+    },
     alice,
     bob,
     carol,
+    dave,
     model,
     events,
     providerRequests,
