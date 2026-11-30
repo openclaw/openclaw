@@ -18,7 +18,7 @@ const sharedInteractionEntries = new Set([
   "ui/src/components/app-sidebar-online.tsx",
 ]);
 const chatInteractionEntries = new Set([
-  "ui/src/pages/chat/chat-composer-capability-host.tsx",
+  // Capability dialogs use their own lazy entry; don't download them for text Chat.
   "ui/src/pages/chat/components/chat-context-breakdown.tsx",
   "ui/src/components/markdown-live.ts",
   // Cached environment facts reveal without another network round trip.
