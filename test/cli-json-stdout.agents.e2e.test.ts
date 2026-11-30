@@ -1,11 +1,8 @@
 import "../src/test-utils/prepare-compiled-subprocesses.js";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it } from "vitest";
-import { resolveNodeCompilerArgs } from "../scripts/lib/vitest-node-args.mts";
-import { resolveTestNodeExecPath } from "../src/test-utils/node-process.js";
 import { runBuiltCli } from "./cli-json-stdout.test-support.js";
 
 describe("cli json stdout contract", () => {
@@ -99,40 +96,27 @@ describe("cli json stdout contract", () => {
     );
   });
 
-  it("prints the new agent ID after a delayed worker shutdown acknowledgement", async () => {
+  it("prints and persists the new agent ID when adding offline", async () => {
     await withTempHome(async (home) => {
-      const preload = path.resolve("test/fixtures/cli/delay-hosted-worker-stop.cjs");
+      const configPath = path.join(home, "openclaw.json");
       const workspace = path.join(home, "desk");
       await fs.mkdir(workspace);
-      const result = spawnSync(
-        resolveTestNodeExecPath(),
-        [
-          ...resolveNodeCompilerArgs(),
-          path.resolve("openclaw.mjs"),
-          "agents",
-          "add",
-          "desk",
-          "--workspace",
-          workspace,
-          "--non-interactive",
-          "--json",
-        ],
+      // Standalone CLI workers on this release are dedicated, not shared-host endpoints.
+      const result = runBuiltCli(
+        home,
+        ["agents", "add", "desk", "--workspace", workspace, "--non-interactive", "--json"],
         {
-          cwd: home,
-          env: {
-            PATH: process.env.PATH,
-            HOME: home,
-            USERPROFILE: home,
-            TMPDIR: home,
-            NODE_OPTIONS: `--require=${JSON.stringify(preload)}`,
-          },
-          encoding: "utf8",
-          timeout: 60_000,
+          OPENCLAW_CONFIG_PATH: configPath,
+          OPENCLAW_STATE_DIR: path.join(home, "isolated-state"),
+          TMPDIR: home,
         },
+        { inheritEnvironment: false },
       );
-      expect(result.stderr).toContain("delayed hosted worker stop");
       expect(result.status, result.stderr).toBe(0);
-      expect(JSON.parse(result.stdout).agentId).toBe("desk");
+      expect(JSON.parse(result.stdout)).toMatchObject({ agentId: "desk", workspace });
+      expect(JSON.parse(await fs.readFile(configPath, "utf8"))).toMatchObject({
+        agents: { entries: { desk: { workspace } } },
+      });
     });
   });
 
