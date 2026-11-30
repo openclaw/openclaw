@@ -13,6 +13,123 @@ final class SidebarStartupPinsTests: XCTestCase {
         }
     }
 
+    func testReconnectKeepsLoadedPinsAndSessionsUntilRefresh() async {
+        let app = NodeAppModel()
+        app.connectedGatewayID = "sidebar-test-gateway"
+        app.gatewayDefaultAgentId = "main"
+        let account = GatewaySessionInfo(profileID: "sidebar-viewer")
+        app.apply(.connected(account), to: .operator, route: nil)
+        let model = RootSidebarModel()
+        let row = OpenClawChatSessionEntry(key: "agent:main:atlas", kind: "direct", label: "Atlas")
+        let pins = IOSSidebarPins(entries: ["session:\(row.key)"])
+        app.personalSidebarPins = pins
+        model.testRosterLoad = { .init(sessions: [row], isCached: false) }
+        await model.refresh(appModel: app)
+        XCTAssertFalse(model.isPreparingDrawerSessions(appModel: app))
+
+        app.apply(.dropped, to: .operator, route: nil)
+        app.prepareForGatewayConnect(
+            stableID: "sidebar-test-gateway",
+            connection: GatewayConnection(operator: .connecting(reconnect: true)),
+            preservingFocusedChatSession: true)
+        XCTAssertNil(app.chatDeliveryAgentId, "A displayed list cannot supply the agent for a send")
+        XCTAssertEqual(app.sidebarOwner?.agentID, "main")
+        XCTAssertFalse(model.isPreparingDrawerSessions(appModel: app))
+        XCTAssertEqual(app.displayedSidebarPins, pins)
+        model.testRosterLoad = { .init(sessions: [], isCached: true, isComplete: false) }
+        await model.refresh(appModel: app)
+        XCTAssertEqual(model.sessions.map(\.key), [row.key], "An offline subset cannot replace the live roster")
+        XCTAssertEqual(app.displayedSidebarPins, pins)
+        app.gatewayDefaultAgentId = "main"
+        app.apply(.connected(account), to: .operator, route: nil)
+        XCTAssertFalse(
+            model.isPreparingDrawerSessions(appModel: app),
+            "Refreshing must not replace ready rows with a skeleton")
+        XCTAssertEqual(app.displayedSidebarPins, pins)
+
+        let fresh = OpenClawChatSessionEntry(key: "agent:main:travel", kind: "direct", label: "Travel")
+        let partial = ChatSessionRosterSnapshot(sessions: [fresh], isCached: false, isComplete: false)
+        model.testRosterLoad = { partial }
+        await model.refreshSessions(appModel: app)
+        XCTAssertEqual(model.sessions.map(\.key), [row.key], "A partial event refresh cannot displace a confirmed pin")
+        XCTAssertNil(model.sessionErrorText, "A partial refresh keeps the confirmed rows without an alert")
+
+        model.testRosterLoad = { .init(sessions: [fresh, row], isCached: false) }
+        await model.refresh(appModel: app)
+        XCTAssertEqual(model.sessions.map(\.key), [fresh.key, row.key])
+
+        app.gatewayDefaultAgentId = "other-agent"
+        XCTAssertTrue(model.isPreparingDrawerSessions(appModel: app))
+        XCTAssertEqual(app.displayedSidebarPins, IOSSidebarPins())
+        app.gatewayDefaultAgentId = "main"
+        app.connectedGatewayID = "another-gateway"
+        XCTAssertTrue(model.isPreparingDrawerSessions(appModel: app))
+        app.connectedGatewayID = "sidebar-test-gateway"
+        app.apply(.connected(GatewaySessionInfo(profileID: "another-viewer")), to: .operator, route: nil)
+        XCTAssertTrue(model.isPreparingDrawerSessions(appModel: app))
+        XCTAssertEqual(app.displayedSidebarPins, IOSSidebarPins())
+    }
+
+    func testRetainedRosterRefreshIndicatorWaitsHalfASecondAndStopsOnResponse() async throws {
+        let app = NodeAppModel()
+        app.connectedGatewayID = "sidebar-test-gateway"
+        app.gatewayDefaultAgentId = "main"
+        let account = GatewaySessionInfo(profileID: "sidebar-viewer")
+        app.apply(.connected(account), to: .operator, route: nil)
+        let model = RootSidebarModel()
+        let atlas = OpenClawChatSessionEntry(key: "agent:main:atlas", kind: "direct", label: "Atlas")
+        model.testRosterLoad = { .init(sessions: [atlas], isCached: false, isComplete: false) }
+        await model.refresh(appModel: app)
+        model.testRosterLoad = { .init(sessions: [atlas], isCached: false) }
+        await model.refreshSessions(appModel: app) // A successful retry confirms the retained list.
+        XCTAssertNil(model.pendingRosterOwner(appModel: app))
+
+        app.apply(.dropped, to: .operator, route: nil)
+        let owner = try XCTUnwrap(model.pendingRosterOwner(appModel: app))
+        let clockStarted = expectation(description: "Waiting for the indicator deadline")
+        var deadline: CheckedContinuation<Void, Never>?
+        model.sessionRefreshSleep = { delay in
+            XCTAssertEqual(delay, .milliseconds(500))
+            await withCheckedContinuation { continuation in
+                deadline = continuation
+                clockStarted.fulfill()
+            }
+        }
+        let indicator = Task { await model.delayRefreshIndicator(for: owner) }
+        let started = await XCTWaiter.fulfillment(of: [clockStarted], timeout: 2)
+        guard started == .completed else { return XCTFail("The delay never started") }
+        XCTAssertFalse(model.showsRefreshIndicator(for: model.pendingRosterOwner(appModel: app)))
+        deadline?.resume()
+        await indicator.value
+        XCTAssertTrue(model.showsRefreshIndicator(for: model.pendingRosterOwner(appModel: app)))
+
+        app.apply(.connected(account), to: .operator, route: nil)
+        let travel = OpenClawChatSessionEntry(key: "agent:main:travel", kind: "direct", label: "Travel")
+        model.testRosterLoad = { .init(sessions: [atlas, travel], isCached: false) }
+        let rowsUpdated = expectation(description: "The roster does not wait for pin preferences")
+        withObservationTracking { _ = model.sessions } onChange: { rowsUpdated.fulfill() }
+        let pinsStarted = expectation(description: "Pin preferences are still in flight")
+        var releasePins: CheckedContinuation<IOSSidebarPins?, Never>?
+        let refresh = Task {
+            await model.refresh(appModel: app) { _ in
+                await withCheckedContinuation { continuation in
+                    releasePins = continuation
+                    pinsStarted.fulfill()
+                }
+            }
+        }
+        let settled = await XCTWaiter.fulfillment(of: [pinsStarted, rowsUpdated], timeout: 2)
+        XCTAssertEqual(settled, .completed)
+        XCTAssertFalse(model.showsRefreshIndicator(for: model.pendingRosterOwner(appModel: app)))
+        releasePins?.resume(returning: nil)
+        await refresh.value
+        model.testRosterLoad = { throw URLError(.timedOut) }
+        await model.refreshSessions(appModel: app)
+        XCTAssertNil(model.pendingRosterOwner(appModel: app))
+        XCTAssertNil(model.sessionErrorText)
+        XCTAssertEqual(model.sessions.map(\.key), [atlas.key, travel.key])
+    }
+
     private func exerciseDrawer(scheme: ColorScheme) async throws {
         let theme = scheme == .dark ? "dark" : "light"
         let app = NodeAppModel()

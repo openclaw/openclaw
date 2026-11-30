@@ -570,6 +570,20 @@ suite.define(() => {
           .toBe("cloudWorkers");
         await gateway.waitForRequest("config.schema");
         await page.locator(".page-title").getByText("Advanced", { exact: true }).waitFor();
+        const target = page.getByRole("textbox", { name: "Key: pending", exact: true });
+        await expect.poll(() => target.inputValue()).toBe("pending");
+        await expect
+          .poll(() =>
+            target.evaluate((input) => {
+              const bounds = input.getBoundingClientRect();
+              return (
+                input.closest("[id]") === document.getElementById(location.hash.slice(1)) &&
+                bounds.top >= 0 &&
+                bounds.bottom <= innerHeight
+              );
+            }),
+          )
+          .toBe(true);
         expect(await gateway.getRequests("config.patch")).toHaveLength(0);
         await exactButton(page, "Raw").click();
         const rawEditor = page.locator(".config-raw-field textarea");

@@ -7,6 +7,7 @@ import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
+import type { prepareHistoryStream as prepareLiveHistoryStream } from "./chat-history-live-stream.ts";
 import {
   captureChatHistoryRun,
   chatHistoryRequestParams,
@@ -23,6 +24,7 @@ import {
 import {
   beginHistoryRequest,
   chatHistoryRequests,
+  getAcceptedChatHistorySession,
   ownsHistoryRequest,
   acceptsHistoryResult,
   resetChatHistoryProjection,
@@ -89,8 +91,10 @@ export async function hydrateChatHistory(
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const previousRunProjections = readRuns();
   const previousRunId = state.chatRunId;
-  // Any pending input-history snapshot becomes invalid once we start reloading transcript state.
-  state.resetChatInputHistoryNavigation?.();
+  // An append refresh keeps the current recall round. Never carry it into a new scope.
+  if (!getAcceptedChatHistorySession(state) || requests.windowReset?.isCurrent()) {
+    state.resetChatInputHistoryNavigation?.();
+  }
   state.chatLoading = true;
   const matchesOpeningReceipt = (compactOpening: boolean) => {
     const receipt = requests.initialHistory;
@@ -232,11 +236,15 @@ export async function hydrateChatHistory(
     // The bounded run may refer to a row on this wire page. A held-gap fill can prepend rows.
     const runResponse = response;
     const run = runResponse.inFlightRun;
-    // Idle reads and evicted progress need no ordered replay code.
-    const { prepareCheckpointReplay } =
-      run && run.events?.length !== 0 ? await import("./chat-history-progress.ts") : {};
-    const replayProgress =
-      run && prepareCheckpointReplay ? await prepareCheckpointReplay(run) : undefined;
+    // Idle history needs no stream restoration. A capped run with no events skips progress replay.
+    let applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined;
+    if (run) {
+      const { prepareHistoryStream } =
+        run.events?.length === 0
+          ? await import("./chat-history-live-stream.ts")
+          : await import("./chat-history-progress.ts");
+      applyStream = await prepareHistoryStream(run, runResponse.messages);
+    }
     // First history has no held transcript to reconcile. Load recovery only
     // after other async prerequisites, before capturing the state it may retain.
     const { fillHeldHistoryGap, reconcileHistoryTail } =
@@ -265,6 +273,12 @@ export async function hydrateChatHistory(
       if (!isCurrent()) {
         return undefined;
       }
+    }
+    if (
+      historySessionId(response) !== state.currentSessionId ||
+      (!isHistoryCursor(response) && response.windowReset)
+    ) {
+      state.resetChatInputHistoryNavigation?.();
     }
     // Live history wins even if a pending IndexedDB read settles in the next microtask.
     retireInitialChatSnapshot(state);
@@ -299,7 +313,7 @@ export async function hydrateChatHistory(
         runResponse,
         [previousRunProjections, runProjectionsBeforeApply, currentRunProjections],
         resetStream,
-        replayProgress,
+        applyStream,
         observedRunActivity,
       );
     const commitSnapshot = () =>

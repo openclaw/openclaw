@@ -149,6 +149,7 @@ export function projectChatTranscript(
     replyLocalPerson: localParticipantIdentityKey(props.userId),
     searchOpen: search.open,
     searchQuery: search.query,
+    skillCommands: searchFiltering ? props.skillCommands : undefined,
     messageRecovery: searchFiltering
       ? {
           messages: expandedAssistantMessages,

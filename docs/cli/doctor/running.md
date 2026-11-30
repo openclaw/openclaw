@@ -188,7 +188,10 @@ prepares the selected root's client credentials, required source schema, and pen
 local service-runtime intent migration. Runtime pins retain their exact stored values;
 conflicting migration inputs stop preparation before the native app can select an old
 Gateway runtime against newer state. It does not run health checks or control
-services. Add `--json` for a completion report.
+services. Add `--json` for a completion report. The macOS app uses the
+`--client-credentials macos-identity` form only for a separate versioned SQLite
+identity source: it verifies shared-state ownership and migrates local credentials
+without selecting a remote database or preparing Gateway service pins.
 
 If a replacement host retains PostgreSQL state but loses `client/credentials.sqlite`,
 restore the matching credential backup when available. Without a backup, run:
@@ -220,7 +223,7 @@ openclaw doctor --fix --full-integrity-check
 
 The default can miss an index/table mismatch in an untouched table. Explicit
 verification, recovery, and compaction keep their existing checks. See
-[migration integrity checks](/install/updating#migration-integrity-checks) for
+[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks) for
 the coverage and installed-updater boundary.
 
 Native release updates settle at Gateway readiness without running a post-activation

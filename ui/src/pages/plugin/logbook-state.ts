@@ -38,7 +38,8 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
     standupLoading: false,
     askAnswer: null,
     askLoading: false,
-    actionPending: false,
+    capturePending: false,
+    analysisPending: false,
   };
   let client = initialClient;
   let dayPinned = false;
@@ -47,7 +48,8 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
   let dayLifetime = Promise.withResolvers<void>();
   const frameLoads = new Map<number, Promise<string | undefined>>();
   let notify = () => {};
-  let errorOwner: "load" | "actionPending" | "standupLoading" | "askLoading" = "load";
+  type PendingAction = "capturePending" | "analysisPending" | "standupLoading" | "askLoading";
+  let errorOwner: "load" | PendingAction = "load";
   function setError(error: string | null, owner: typeof errorOwner = "load") {
     state.error = error;
     errorOwner = owner;
@@ -80,6 +82,7 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
       dayPinned = false;
     }
     const requestedDay = state.day;
+    const statusAtStart = state.status;
     const generation = ++loadGeneration;
     const ready = Promise.withResolvers<void>();
     timelineCompletion = ready.promise;
@@ -117,7 +120,9 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
       if (timelineResult.status === "rejected") {
         throw timelineResult.reason;
       }
-      const status = statusResult.value;
+      // A capture acknowledgement may be newer than this refresh, which also awaits the timeline.
+      const status =
+        state.status !== statusAtStart && state.status ? state.status : statusResult.value;
       const timeline = timelineResult.value;
       state.status = status;
       // Follow the capture host's day until the user explicitly selects one.
@@ -174,7 +179,7 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
   }
 
   function runAction(
-    pending: "actionPending" | "standupLoading" | "askLoading",
+    pending: PendingAction,
     run: (current: GatewayBrowserClient, isCurrent: () => boolean) => Promise<void>,
     settled?: () => void,
   ) {
@@ -284,7 +289,7 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
       return result;
     },
     setCapturePaused(paused: boolean) {
-      return runAction("actionPending", async (current, isCurrent) => {
+      return runAction("capturePending", async (current, isCurrent) => {
         const status = await current.request<LogbookStatusPayload>("logbook.capture.set", {
           paused,
         });
@@ -295,14 +300,14 @@ export function createLogbook(initialClient: GatewayBrowserClient | null) {
     },
     analyze() {
       return runAction(
-        "actionPending",
+        "analysisPending",
         async (current, isCurrent) => {
           const result = await current.request<{ started: boolean; reason?: string }>(
             "logbook.analyze.now",
             {},
           );
           if (isCurrent() && !result.started && result.reason) {
-            setError(formatUiExternalText(result.reason), "actionPending");
+            setError(formatUiExternalText(result.reason), "analysisPending");
           }
         },
         () => void refreshSilently(true),

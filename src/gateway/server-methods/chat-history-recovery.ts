@@ -6,6 +6,7 @@ import {
   getSessionControllerEntryForOperation,
 } from "../../sessions/session-controller.state.js";
 import { projectInFlightRunSnapshot } from "../chat-inflight-snapshot.js";
+import { selectInFlightRun } from "../chat-inflight-snapshot.runtime.js";
 import { chatRunBelongsToSelectedAgent } from "../chat-run-owner.js";
 import type { ChatRunState } from "../server-chat-state.js";
 import { resolveSessionHistoryUnavailableMessage } from "../session-history-error.js";
@@ -14,11 +15,13 @@ import {
   captureSessionStoreScopeMatcher,
   type SessionRuntimeScope,
 } from "../session-runtime-scope.js";
+import type { GatewaySessionRow } from "../session-utils.types.js";
+import type { VisibleActiveSessionRunState } from "./shared-types.js";
 import type { RespondFn } from "./types.js";
 
-export function resolveEmbeddedAgentRunRecoverySnapshot(
+export function selectEmbeddedAgentRecoveryRun(
   params: SessionRuntimeScope & {
-    chatRunState: Pick<ChatRunState, "resolveBuffer" | "runs" | "registry">;
+    chatRunState: Pick<ChatRunState, "registry">;
     requestedSessionKey: string;
     canonicalSessionKey: string;
     sessionId?: string;
@@ -76,12 +79,55 @@ export function resolveEmbeddedAgentRunRecoverySnapshot(
     })
       ? registration.clientRunId
       : owner.runId;
-  return projectInFlightRunSnapshot({
-    chatRunState: params.chatRunState,
-    runId,
-    startedAtMs: owner.startedAtMs,
-    sessionAbortable: true,
-  });
+  return { runId, startedAtMs: owner.startedAtMs, sessionAbortable: true };
+}
+
+/** Retry a history read only when ownership of its live text changed. */
+export function captureHistoryRunCut(
+  scope: Parameters<typeof selectEmbeddedAgentRecoveryRun>[0] & {
+    chatRunState: ChatRunState;
+    captureEventSeq?: Parameters<typeof projectInFlightRunSnapshot>[0]["captureEventSeq"];
+  },
+) {
+  const select = (params: typeof scope) =>
+    selectInFlightRun(params) ?? selectEmbeddedAgentRecoveryRun(params);
+  const bufferFor = (selected: ReturnType<typeof select>) =>
+    selected && scope.chatRunState.runs.get(selected.runId);
+  const before = bufferFor(select(scope));
+  const epoch = before?.liveTextEpoch;
+  const owner = before?.assistantItems ?? (before?.buffer ? before.liveTextGroup : undefined);
+  return (physicalPaths: SessionRuntimeScope["physicalPaths"]) => {
+    const after = select({ ...scope, physicalPaths });
+    const current = bufferFor(after);
+    // First output can join the page. Retry a retirement or the loss of a buffer that already held text.
+    if (
+      epoch !== current?.liveTextEpoch ||
+      (owner && owner !== (current?.assistantItems ?? current?.liveTextGroup))
+    ) {
+      return "run-changed" as const;
+    }
+    return (
+      after &&
+      projectInFlightRunSnapshot({
+        chatRunState: scope.chatRunState,
+        ...after,
+        captureEventSeq: scope.captureEventSeq,
+      })
+    );
+  };
+}
+
+export function applyHistoryActiveRun(
+  sessionInfo: GatewaySessionRow,
+  active: VisibleActiveSessionRunState,
+) {
+  sessionInfo.hasActiveRun = active.active;
+  if (active.runIds !== undefined) {
+    sessionInfo.activeRunIds = active.runIds;
+  }
+  if (active.active) {
+    sessionInfo.status = active.status ?? "running";
+  }
 }
 
 export type ChatHistoryMethod =

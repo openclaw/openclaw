@@ -39,6 +39,7 @@ type CronRunsSectionProps = Pick<
   | "onRunsFiltersChange"
   | "onRunMount"
 > & {
+  emptyHint?: string;
   conditionActivity?: {
     checkCount: number;
     lastCheckedAtMs?: number;
@@ -256,7 +257,12 @@ export function RunsSection(
     props.runsSortDir === "asc" ? t("cron.runs.oldestFirst") : t("cron.runs.newestFirst");
   const failure = () => (props.runsState === "failed" ? props.runsError : null);
   return (
-    <div class="cron-runs" aria-busy={props.runsState === "pending" ? "true" : "false"}>
+    <div
+      class="cron-runs"
+      aria-busy={
+        props.runsState === "pending" || props.runsState === "refreshing" ? "true" : "false"
+      }
+    >
       {props.conditionActivity ? (
         <ConditionActivity activity={props.conditionActivity} />
       ) : undefined}
@@ -376,7 +382,8 @@ export function RunsSection(
           >
             {t("cron.runs.loading")}
           </div>
-        ) : props.runsState !== "ready" ? undefined : hasRunFilters() ? (
+        ) : props.runsState === "idle" ||
+          props.runsState === "failed" ? undefined : hasRunFilters() ? (
           <div class="muted cron-runs__empty">{t("cron.runs.noMatching")}</div>
         ) : (
           <div class="cron-empty-state">
@@ -385,11 +392,13 @@ export function RunsSection(
                 ? t("cron.runs.emptyConditionTitle")
                 : t("cron.runs.emptyTitle")}
             </div>
-            <div class="cron-empty-state__copy">
-              {props.conditionActivity
-                ? conditionEmptyHint(props.conditionActivity)
-                : t("cron.runs.emptyHint")}
-            </div>
+            <Show when={props.conditionActivity || props.showJobName || props.emptyHint}>
+              <div class="cron-empty-state__copy">
+                {props.conditionActivity
+                  ? conditionEmptyHint(props.conditionActivity)
+                  : (props.emptyHint ?? t("cron.runs.emptyHint"))}
+              </div>
+            </Show>
           </div>
         )
       ) : (
@@ -611,41 +620,30 @@ function Run(props: {
         <span class="cron-run-entry__facts">{facts().join(" · ")}</span>
         <span class="cron-run-entry__time">{props.formatTimestamp(props.entry.ts)}</span>
       </button>
-      <Show
-        when={summary() || !error()}
-        fallback={
+      <Show when={summary()}>
+        {(message) => (
+          <Show
+            when={expanded()}
+            fallback={
+              <div class="cron-run-entry__body cron-run-entry__summary">
+                {flattenMarkdownToPlainText(message())}
+              </div>
+            }
+          >
+            <SanitizedHtml
+              tag="div"
+              class="cron-run-entry__body cron-run-entry__summary chat-text"
+              html={toSanitizedMarkdownHtml(message())}
+            />
+          </Show>
+        )}
+      </Show>
+      <Show when={error()}>
+        {(message) => (
           <div class="cron-run-entry__body">
-            <RunError error={error()} />
+            <RunError error={message()} />
           </div>
-        }
-      >
-        <Show
-          when={expanded()}
-          fallback={
-            <div
-              class={[
-                "cron-run-entry__body cron-run-entry__summary",
-                { "cron-run-entry__summary--empty": !summary() },
-              ]}
-            >
-              {summary()
-                ? flattenMarkdownToPlainText(summary() ?? "")
-                : t("cron.runEntry.noSummary")}
-            </div>
-          }
-        >
-          <SanitizedHtml
-            tag="div"
-            class={[
-              "cron-run-entry__body cron-run-entry__summary chat-text",
-              { "cron-run-entry__summary--empty": !summary() },
-            ]}
-            html={toSanitizedMarkdownHtml(summary() || t("cron.runEntry.noSummary"))}
-          />
-        </Show>
-        <Show when={error()}>
-          <RunError error={error()} />
-        </Show>
+        )}
       </Show>
       <div id={detailsId} class="cron-run-entry__details" hidden={!expanded()}>
         {props.entry.runAtMs !== undefined || props.entry.nextRunAtMs !== undefined ? (

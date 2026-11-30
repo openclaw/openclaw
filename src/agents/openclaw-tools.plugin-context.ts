@@ -6,6 +6,7 @@ import {
 } from "../plugins/memory-audience.js";
 import { readSessionForkSource } from "../sessions/input-provenance.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
+import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
 import { modelKey } from "./model-ref-shared.js";
 import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
@@ -57,6 +58,8 @@ export type OpenClawPluginToolOptions = Pick<
   | "pluginExecutionSkillsSnapshot"
   | "pluginExecutionAuthority"
 > & {
+  /** Factory metadata only: do not change tool policy for a directly admitted turn. */
+  recordedInputProvenance?: OpenClawToolsOptions["inputProvenance"];
   activeProjectKeys?: readonly string[];
   approvalReviewerDeviceId?: string;
   /** Plugin whose runtime tool grant this run carries (a plugin-started fork). */
@@ -117,7 +120,7 @@ export function resolveOpenClawPluginToolInputs(params: {
       sessionKey,
       sessionId: options?.sessionId,
       runId: options?.runId,
-      inputProvenance: options?.inputProvenance,
+      inputProvenance: options?.inputProvenance ?? options?.recordedInputProvenance,
       ...(forkSource
         ? {
             backgroundRun: {
@@ -153,6 +156,7 @@ export function resolveOpenClawPluginToolInputs(params: {
       deliveryContext,
       nativeChannelId: options?.nativeChannelId,
       requesterSenderId: options?.requesterSenderId ?? undefined,
+      requesterProfile: readWebchatMcpRequester({ sessionKey })?.initiatingProfile,
       senderIsOwner: options?.senderIsOwner,
       memoryAudience: options?.memoryAudience,
       memoryFlush: options?.memoryFlush,

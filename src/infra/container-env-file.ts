@@ -1,4 +1,3 @@
-import { tempWorkspace } from "@openclaw/fs-safe/temp";
 // Owns private, short-lived environment transport for Docker and Podman commands.
 import { normalizeEnvVarKey } from "./host-env-security.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
@@ -39,6 +38,8 @@ export async function createContainerEnvFile(
     }
     content += `${key}=${value}\n`;
   }
+  // Config validation also uses this module without staging a container environment.
+  const { tempWorkspace } = await import("@openclaw/fs-safe/temp");
   const workspace = await tempWorkspace({
     rootDir: resolvePreferredOpenClawTmpDir(),
     prefix: "openclaw-container-env-",
