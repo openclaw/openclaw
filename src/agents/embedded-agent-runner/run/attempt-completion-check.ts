@@ -15,13 +15,8 @@ export function prepareAttemptCompletionCheck(
   attempt: PrepareEmbeddedAttemptStreamInput["attempt"],
   canRevise: boolean,
 ) {
-  const settlingChildren =
-    attempt.inputProvenance?.kind === "inter_session" &&
-    attempt.inputProvenance.sourceTool === "subagent_settle";
   const state =
-    canRevise &&
-    (settlingChildren ||
-      (!attempt.silentExpected && resolveReplyExpectation(attempt) !== "optional"))
+    canRevise && !attempt.silentExpected && resolveReplyExpectation(attempt) !== "optional"
       ? attempt.completionCheck
       : undefined;
   if (!state) {
@@ -67,7 +62,7 @@ export function prepareAttemptCompletionCheck(
         return { failure: scribe.failure };
       }
       if (!remaining) {
-        if (state.checked || (!state.unfinishedPlan && !settlingChildren)) {
+        if (state.checked || !state.unfinishedPlan) {
           return undefined;
         }
         state.checked = true;
@@ -80,9 +75,7 @@ export function prepareAttemptCompletionCheck(
           display: false,
           content:
             remaining ??
-            (state.unfinishedPlan
-              ? `This run’s latest successfully saved plan still has unfinished steps. Before ending, check whether those steps remain required and authorized under the latest user instructions. Continue feasible work from the current transcript; do not repeat completed actions, and reconcile uncertain effects before retrying. If work is complete, reconcile the plan. If user input, approval, an external dependency, or an explicit pause prevents further work, report that concrete limitation; if your previous reply already reported it, end with only ${SILENT_REPLY_TOKEN}. Do not invent completion or new authority.`
-              : "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status."),
+            `This run’s latest successfully saved plan still has unfinished steps. Before ending, check whether those steps remain required and authorized under the latest user instructions. Continue feasible work from the current transcript; do not repeat completed actions, and reconcile uncertain effects before retrying. If work is complete, reconcile the plan. If user input, approval, an external dependency, or an explicit pause prevents further work, report that concrete limitation; if your previous reply already reported it, end with only ${SILENT_REPLY_TOKEN}. Do not invent completion or new authority.`,
         },
       };
     },

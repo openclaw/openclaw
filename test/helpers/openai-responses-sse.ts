@@ -66,8 +66,8 @@ export function writeOpenAiResponsesText(
 }
 
 /**
- * OpenClaw's hidden completion check follows a final reply: the saved-plan check or the
- * child-settle check. A scripted model with nothing left to advance answers it silently
+ * OpenClaw's hidden completion check follows a final reply when a saved plan still has
+ * unfinished steps. A scripted model with nothing left to advance answers it silently
  * instead of repeating itself.
  */
 export function isCompletionCheckRequest(body: string): boolean {
@@ -76,9 +76,5 @@ export function isCompletionCheckRequest(body: string): boolean {
     parsed && typeof parsed === "object" && "input" in parsed && Array.isArray(parsed.input)
       ? (parsed.input as unknown[])
       : [];
-  const last = JSON.stringify(input.at(-1));
-  return (
-    last.includes("saved plan still has unfinished steps") ||
-    last.includes("Continue unfinished work from the current results")
-  );
+  return JSON.stringify(input.at(-1)).includes("saved plan still has unfinished steps");
 }
