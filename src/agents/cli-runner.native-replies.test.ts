@@ -1,11 +1,13 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, expect, it } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { MemoryCliSessionHistoryIndex } from "../gateway/cli-session-history-index-memory.js";
+import { onAgentEventForRun } from "../infra/agent-events.js";
 import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
-import type { CliBackendExecute } from "../plugins/cli-backend.types.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { withTestRunAdmission } from "./admitted-run-context.test-support.js";
 import { claudeStreamEvent, claudeTextDelta } from "./cli-output.test-helpers.js";
@@ -16,15 +18,39 @@ import { loadCliSessionHistoryMessages } from "./cli-runner/session-history.js";
 const dirs = useSessionStoreTempDirs(afterAll, "cli-native-replies-");
 afterAll(clearRuntimeConfigSnapshot);
 
-const reply = (uuid: string, text: string) => ({
+// A real child process speaking Claude stream-json: it prints its records, then exits
+// cleanly, exits with an error, or stays alive until the runner kills it.
+const FAKE_CLAUDE = String.raw`
+const fs = require("node:fs");
+const [recordsFile, mode] = process.argv.slice(2);
+for (const record of JSON.parse(fs.readFileSync(recordsFile, "utf8"))) {
+  process.stdout.write(JSON.stringify(record) + "\n");
+}
+if (mode === "fail") process.exitCode = 1;
+if (mode === "hang") setInterval(() => {}, 1000);
+`;
+
+const init = (sessionId: string) => ({ type: "system", subtype: "init", session_id: sessionId });
+const reply = (sessionId: string, uuid: string, text: string, partial = false) => ({
   type: "assistant",
-  session_id: "native-session",
+  session_id: sessionId,
   uuid,
-  message: { id: "message-" + uuid, role: "assistant", content: [{ type: "text", text }] },
+  message: {
+    id: "message-" + uuid,
+    role: "assistant",
+    content: [{ type: "text", text }],
+    // `--include-partial-messages` snapshots carry an explicit null stop reason.
+    ...(partial ? { stop_reason: null } : {}),
+  },
+});
+const result = (sessionId: string, text: string) => ({
+  type: "result",
+  subtype: "success",
+  result: text,
+  session_id: sessionId,
 });
 
-// Canonical history is what chat.history keeps after the native Claude session rotates away.
-async function runFakeClaude(name: string, execute: CliBackendExecute, abort?: AbortController) {
+async function createSession(name: string) {
   setRuntimeConfigSnapshot({});
   const root = dirs.make();
   const target = {
@@ -34,95 +60,131 @@ async function runFakeClaude(name: string, execute: CliBackendExecute, abort?: A
     storePath: path.join(root, "agents/main/agent/openclaw-agent.sqlite"),
   };
   await upsertSessionEntry({ ...target, entry: { sessionId: name, updatedAt: Date.now() } });
-  const context = buildPreparedCliRunContext({
-    sessionTarget: target,
-    workspaceDir: root,
-    runId: name + "-run",
-    timeoutMs: 30_000,
-  });
-  Object.assign(context.params, {
-    config: {},
-    storePath: target.storePath,
-    persistAssistantTranscript: true,
-    ...(abort ? { abortSignal: abort.signal } : {}),
-  });
-  Object.assign(context.preparedBackend.backend, {
-    command: process.execPath,
-    output: "jsonl",
-    jsonlDialect: "claude-stream-json",
-  });
-  context.backendResolved.bundleMcp = false;
-  context.executionTarget = { kind: "plugin", execute };
-  await withTestRunAdmission(context.params, async (admitted) => {
-    context.params.admittedRunContext = admitted;
-    // The failure and Stop cases reject; history is the observable outcome.
-    await runPreparedCliAgent(context).catch(() => undefined);
-  });
-  return (await loadCliSessionHistoryMessages({ sessionTarget: target })).map((message) => {
-    const record = message as { content?: Array<{ text?: string }>; stopReason?: string };
-    return { text: record.content?.map((block) => block.text).join(""), stop: record.stopReason };
-  });
+  const script = path.join(root, "fake-claude.cjs");
+  await fs.writeFile(script, FAKE_CLAUDE);
+  let turn = 0;
+  const run = async (
+    records: unknown[],
+    mode: "exit" | "fail" | "hang" = "exit",
+    stopWhenStreamed?: string,
+  ) => {
+    turn += 1;
+    const recordsFile = path.join(root, `records-${turn}.json`);
+    await fs.writeFile(recordsFile, JSON.stringify(records));
+    const runId = `${name}-run-${turn}`;
+    const context = buildPreparedCliRunContext({
+      sessionTarget: target,
+      workspaceDir: root,
+      runId,
+      timeoutMs: 30_000,
+    });
+    const abort = new AbortController();
+    Object.assign(context.params, {
+      config: {},
+      storePath: target.storePath,
+      persistAssistantTranscript: true,
+      abortSignal: abort.signal,
+    });
+    Object.assign(context.preparedBackend.backend, {
+      command: process.execPath,
+      args: [script, recordsFile, mode],
+      input: "arg",
+      sessionArgs: [],
+      sessionMode: "none",
+      modelArg: undefined,
+      systemPromptWhen: "never",
+    });
+    context.backendResolved.bundleMcp = false;
+    // Stop as a user would: only after the reply has reached the live stream.
+    const unsubscribe = onAgentEventForRun(runId, (event) => {
+      if (stopWhenStreamed && JSON.stringify(event.data).includes(stopWhenStreamed)) {
+        abort.abort();
+      }
+    });
+    try {
+      await withTestRunAdmission(context.params, async (admitted) => {
+        context.params.admittedRunContext = admitted;
+        // Failed and stopped runs reject; history is the observable outcome.
+        await runPreparedCliAgent(context).catch(() => undefined);
+      });
+    } finally {
+      unsubscribe();
+    }
+  };
+  const history = async () =>
+    (await loadCliSessionHistoryMessages({ sessionTarget: target })).map((message) => {
+      const record = message as { content?: Array<{ text?: string }>; stopReason?: string };
+      return { text: record.content?.map((block) => block.text).join(""), stop: record.stopReason };
+    });
+  return { run, history, target };
 }
 
-it("keeps a reply sent before the final one", async () => {
-  const history = await runFakeClaude("before-final", async function* () {
-    yield { type: "system", subtype: "init", session_id: "native-session" };
-    yield reply("one", "Here is the diagnosis. Which option do you want?");
-    yield reply("two", "Final answer.");
-    yield { type: "result", subtype: "success", result: "Final answer." };
-  });
-  expect(history).toEqual([
+it("keeps earlier replies across a native session rotation", async () => {
+  const session = await createSession("rotation");
+  await session.run([
+    init("native-a"),
+    reply("native-a", "a-1", "Here is the diagnosis. Which option do you want?"),
+    reply("native-a", "a-2", "First final."),
+    result("native-a", "First final."),
+  ]);
+  // The next turn binds a new native Claude session, as a CLI session reset does.
+  await session.run([
+    init("native-b"),
+    reply("native-b", "b-1", "Checking option two."),
+    reply("native-b", "b-2", "Second final."),
+    result("native-b", "Second final."),
+  ]);
+  expect(await session.history()).toEqual([
     { text: "Here is the diagnosis. Which option do you want?", stop: "stop" },
-    { text: "Final answer.", stop: "stop" },
+    { text: "First final.", stop: "stop" },
+    { text: "Checking option two.", stop: "stop" },
+    { text: "Second final.", stop: "stop" },
   ]);
+  // chat.history now merges canonical rows with the bound native-b log only; each reply shows once.
+  const local = await loadCliSessionHistoryMessages({ sessionTarget: session.target });
+  const index = new MemoryCliSessionHistoryIndex();
+  index.appendLocal(local.map((message, i) => ({ message, seq: i + 1 })));
+  for (const [uuid, text] of [
+    ["b-1", "Checking option two."],
+    ["b-2", "Second final."],
+  ]) {
+    index.appendImported({
+      role: "assistant",
+      content: [{ type: "text", text }],
+      timestamp: Date.now(),
+      __openclaw: { importedFrom: "claude-cli", cliSessionId: "native-b", externalId: uuid },
+    });
+  }
+  index.finish();
+  expect(index.rows(0, index.count).map((row) => row.local_seq)).toEqual([1, 2, 3, 4]);
+  index.close();
 });
 
-it("keeps a completed answer when the CLI fails afterwards", async () => {
-  const history = await runFakeClaude("after-failure", async function* () {
-    yield { type: "system", subtype: "init", session_id: "native-session" };
-    yield reply("one", "The answer is 42.");
-    throw new Error("fake Claude CLI exited");
-  });
-  expect(history).toEqual([{ text: "The answer is 42.", stop: "error" }]);
+it("keeps a completed answer when the CLI process fails afterwards", async () => {
+  const session = await createSession("failure");
+  await session.run([init("native-a"), reply("native-a", "a-1", "The answer is 42.")], "fail");
+  expect(await session.history()).toEqual([{ text: "The answer is 42.", stop: "error" }]);
 });
 
-it("keeps completed and cut-off text once when the run is stopped", async () => {
-  const abort = new AbortController();
-  const history = await runFakeClaude(
-    "after-stop",
-    async function* () {
-      yield { type: "system", subtype: "init", session_id: "native-session" };
-      yield reply("one", "Once upon a time.");
-      yield claudeStreamEvent({ type: "message_start", message: { id: "message-two" } });
-      yield claudeTextDelta("The end was");
-      abort.abort();
-      const aborted = Promise.withResolvers<void>();
-      setImmediate(aborted.resolve);
-      await aborted.promise;
-    },
-    abort,
+it("keeps the completed reply when the CLI process is killed by Stop", async () => {
+  const session = await createSession("stop");
+  await session.run(
+    [
+      init("native-a"),
+      reply("native-a", "a-1", "Once upon a time."),
+      claudeStreamEvent({ type: "message_start", message: { id: "message-a-2" } }),
+      claudeTextDelta("The end was"),
+    ],
+    "hang",
+    "The end was",
   );
-  expect(history).toEqual([
-    { text: "Once upon a time.", stop: "aborted" },
-    { text: "The end was", stop: "aborted" },
-  ]);
+  // A killed local process ends with an abort error, so the cut-off record has no
+  // output to settle; the completed record still survives.
+  expect(await session.history()).toEqual([{ text: "Once upon a time.", stop: "aborted" }]);
 });
 
-it("keeps a stopped partial snapshot once", async () => {
-  const abort = new AbortController();
-  const partial = reply("one", "Hello");
-  const history = await runFakeClaude(
-    "partial-stop",
-    async function* () {
-      yield { type: "system", subtype: "init", session_id: "native-session" };
-      // `--include-partial-messages` snapshots carry an explicit null stop reason.
-      yield { ...partial, message: { ...partial.message, stop_reason: null } };
-      abort.abort();
-      const aborted = Promise.withResolvers<void>();
-      setImmediate(aborted.resolve);
-      await aborted.promise;
-    },
-    abort,
-  );
-  expect(history).toEqual([{ text: "Hello", stop: "aborted" }]);
+it("keeps a partial snapshot once when the CLI process is killed by Stop", async () => {
+  const session = await createSession("partial-stop");
+  await session.run([init("native-a"), reply("native-a", "a-1", "Hello", true)], "hang", "Hello");
+  expect(await session.history()).toEqual([{ text: "Hello", stop: "aborted" }]);
 });

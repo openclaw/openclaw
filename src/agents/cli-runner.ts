@@ -1,5 +1,4 @@
 import { acquireCronRootTranscriptLease } from "../config/sessions/transcript-lease.js";
-import { isAbortError } from "../infra/abort-signal.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../infra/agent-events.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { ImageContent } from "../llm/types.js";
@@ -17,7 +16,7 @@ import {
   hasCompletionMessageSessionSpawn,
 } from "./accepted-session-spawn.js";
 import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted-run-context.js";
-import type { CliNativeReply, CliOutput } from "./cli-output-contracts.js";
+import type { CliOutput } from "./cli-output-contracts.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { acceptsCliLiveSession } from "./cli-runner/cli-live-session-registry.js";
 import {
@@ -39,6 +38,7 @@ import {
   buildCliAssistantTranscriptUsage,
   buildCliHookAssistantMessage,
   buildCliHookUserMessage,
+  collectCliNativeReplies,
   finalizeCliContextEngineTurn,
   persistApprovedCliUserTurnTranscript,
   persistCliAssistantTranscript,
@@ -415,34 +415,31 @@ async function runPreparedCliAgentOwned(
             },
           };
     diagnosticLifecycle?.setPhase("send");
-    // Completed visible Claude records, by native identity. A failed attempt still keeps them.
-    const nativeReplies = new Map<string, CliNativeReply>();
-    const persistFailedAttemptReplies = async (error: unknown) =>
-      turnSideEffectsDisabled ||
-      (await persistCliAssistantTranscript({
-        runParams: params,
-        text: "",
-        modelId: context.modelId,
-        stopReason: isAbortError(error) ? "aborted" : "error",
-        nativeReplies: nativeReplies.values(),
-      }));
-    const output = await executePreparedCliRun(attemptContext, cliSessionIdToUse, {
-      promptImages,
-      onNativeReply: (reply) => nativeReplies.set(reply.externalId, reply),
-      ...(diagnosticLifecycle
+    // Control operations and isolated completions write no transcript, so they collect none.
+    const nativeReplies = collectCliNativeReplies(params, context.modelId);
+    const output = await executePreparedCliRun(
+      attemptContext,
+      cliSessionIdToUse,
+      diagnosticLifecycle || promptImages || !turnSideEffectsDisabled
         ? {
-            onPhase: diagnosticLifecycle.setPhase,
-            onPromptPrepared: (prompt: string) =>
-              diagnosticLifecycle.publishCapturedContent({ userPrompt: prompt }),
+            promptImages,
+            ...(turnSideEffectsDisabled ? {} : { onNativeReply: nativeReplies.add }),
+            ...(diagnosticLifecycle
+              ? {
+                  onPhase: diagnosticLifecycle.setPhase,
+                  onPromptPrepared: (prompt: string) =>
+                    diagnosticLifecycle.publishCapturedContent({ userPrompt: prompt }),
+                }
+              : {}),
           }
-        : {}),
-    }).catch(async (error: unknown) => {
+        : undefined,
+    ).catch(async (error: unknown) => {
       const refused = readCliStreamRefusalOutput(error);
       if (refused) {
         stopFallbackAfterToolEffects(error, refused);
         await persistStoppedFirstCliSession(error, refused, cliSessionIdToUse);
       }
-      await persistFailedAttemptReplies(error);
+      await nativeReplies.persistFailed(error);
       throw error;
     });
     try {
@@ -496,7 +493,7 @@ async function runPreparedCliAgentOwned(
         cliFailoverContext,
       );
       stopFallbackAfterToolEffects(error, output);
-      await persistFailedAttemptReplies(error);
+      await nativeReplies.persistFailed(error);
       throw attachCliMessagingDeliveryEvidence(error, output);
     }
     const assistantTexts = assistantText ? [assistantText] : [];
@@ -606,7 +603,7 @@ async function runPreparedCliAgentOwned(
             output,
             finalMessageText: preparedReply.nativeFinalText,
             cliSessionId: effectiveCliSessionId,
-            nativeReplies: nativeReplies.values(),
+            nativeReplies: nativeReplies.replies.values(),
             sourceReplyWasDelivered,
           }),
           modelId: context.modelId,

@@ -27,6 +27,7 @@ import { appendExactAssistantMessageToSessionTranscript } from "../../config/ses
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { resolveStateDir } from "../../config/state-dir.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
+import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { estimateTranscriptUsageCost } from "../../infra/session-cost-usage-pricing.js";
 import type { StopReason, Usage } from "../../llm/types.js";
@@ -114,6 +115,25 @@ export function resolveCliAssistantRows(params: {
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),
     nativeReplies: replies,
+  };
+}
+
+/** One attempt's completed Claude text records; a failed attempt still keeps them. */
+export function collectCliNativeReplies(runParams: RunCliAgentParams, modelId: string) {
+  const replies = new Map<string, CliNativeReply>();
+  return {
+    replies,
+    add: (reply: CliNativeReply) => {
+      replies.set(reply.externalId, reply);
+    },
+    persistFailed: (error: unknown) =>
+      persistCliAssistantTranscript({
+        runParams,
+        text: "",
+        modelId,
+        stopReason: isAbortError(error) ? "aborted" : "error",
+        nativeReplies: replies.values(),
+      }),
   };
 }
 
