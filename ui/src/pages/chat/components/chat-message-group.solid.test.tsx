@@ -648,6 +648,7 @@ it("mounts only selected tool replacements and keeps their context, projection, 
   };
   flush();
   try {
+    await import("./chat-tool-expanded.solid.tsx");
     await waitForSolid(() => expect(view.container.textContent).toContain("Original tool output"));
     expect(view.container.querySelector("openclaw-plugin-view")).toBeNull();
     let latest: Parameters<ControlUiReplacement["mount"]>[1] | undefined;

@@ -22,6 +22,23 @@ enum IOSDeviceSettingsActions {
         guard !Task.isCancelled, isCurrent(),
               IOSDeviceSettingsConsent.required(for: key, value: value, locationMode: self.locationMode) == required
         else { return false }
+        return try await self.apply(
+            key,
+            value: value,
+            appModel: appModel,
+            appearanceModel: appearanceModel,
+            confirm: confirm,
+            isCurrent: isCurrent)
+    }
+
+    private static func apply(
+        _ key: DeviceSettingKey,
+        value: DeviceSettingValue,
+        appModel: NodeAppModel,
+        appearanceModel: AppAppearanceModel,
+        confirm: @MainActor (IOSDeviceSettingsConsent) async -> Bool,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws -> Bool
+    {
         switch (key, value) {
         case let (.appearance, .string(raw)):
             if let preference = AppAppearancePreference(rawValue: raw) { appearanceModel.select(preference) }
@@ -47,6 +64,15 @@ enum IOSDeviceSettingsActions {
         case let (.talkBackgroundEnabled, .boolean(enabled)):
             UserDefaults.standard.set(enabled, forKey: "talk.background.enabled")
         case let (.speakerphoneEnabled, .boolean(enabled)): appModel.setTalkSpeakerphoneEnabled(enabled)
+        case let (.talkStartChimeEnabled, .boolean(enabled)):
+            UserDefaults.standard.set(enabled, forKey: TalkChimePlayer.startPreferenceKey)
+            return true
+        case let (.talkEndChimeEnabled, .boolean(enabled)):
+            UserDefaults.standard.set(enabled, forKey: TalkChimePlayer.endPreferenceKey)
+            return true
+        case let (.talkReplyChimeEnabled, .boolean(enabled)):
+            UserDefaults.standard.set(enabled, forKey: TalkChimePlayer.replyPreferenceKey)
+            return true
         case let (.locationMode, .string(raw)):
             guard let mode = DeviceSettingsLocationMode(rawValue: raw) else { return false }
             return await self.applyLocationMode(

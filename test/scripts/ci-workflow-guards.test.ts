@@ -1117,15 +1117,24 @@ AFTER_CD
     expect(steps.indexOf(refit)).toBeLessThan(steps.indexOf(admission));
     expect(steps.indexOf(admission)).toBeLessThan(steps.indexOf(report));
     expect(steps.indexOf(report)).toBeLessThan(steps.indexOf(publish));
-    expect(admission.run?.replace(/\\\s*/gu, "").trim().split(/\s+/u)).toEqual([
-      "pnpm",
-      "test",
+    expect(report.with?.path).toBe(
+      [
+        "${{ runner.temp }}/ci-test-timings-report.md",
+        "${{ runner.temp }}/ci-test-timings.json",
+        "",
+      ].join("\n"),
+    );
+    expectIncludes(admission.run, [
       "test/scripts/ci-node-test-plan-hosted-tail.test.ts",
       "test/scripts/ci-node-test-plan.selection-capacity.test.ts",
       "test/scripts/ci-node-test-plan.commands.test.ts",
-      "test/scripts/ci-changed-node-test-plan.test.ts",
+      "test/scripts/ci-changed-node-test-plan.integration.test.ts",
       "--maxWorkers=1",
+      '--testNamePattern "$selection"',
+      "--reporter=json",
+      '--outputFile="$report"',
     ]);
+    expect(admission.run).not.toContain("test/scripts/ci-changed-node-test-plan.test.ts");
     expect(admission["continue-on-error"]).not.toBe(true);
     for (const [changed, outcome, shouldValidate, shouldPublish] of [
       ["true", "success", true, true],
@@ -1159,6 +1168,105 @@ AFTER_CD
       ).toBe(shouldReport);
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "retains exact generated timing bytes only after successful collection",
+    () => {
+      const steps = readWorkflow(".github/workflows/ci-test-timings-refit.yml").jobs.refit
+        .steps as WorkflowStep[];
+      const refit = requiredWorkflowStep(steps, "Refit measured test timings");
+      const generated = '{ "generated": true }\n';
+      for (const exit of [0, 17]) {
+        const root = tempDirs.make("openclaw-timing-capture-");
+        const runner = path.join(root, "runner");
+        mkdirSync(path.join(root, "config"));
+        mkdirSync(runner);
+        writeFileSync(path.join(root, "config/ci-test-timings.json"), "baseline\n");
+        writeExecutable(path.join(root, "pnpm"), [
+          "#!/usr/bin/env node",
+          'const fs = require("node:fs");',
+          'fs.writeFileSync("config/ci-test-timings.json", process.env.GENERATED_TIMINGS);',
+          'console.log("Sampled CI and release-check runs with successful timing jobs: 101, 102");',
+          "process.exit(Number(process.env.REFIT_EXIT));",
+        ]);
+        writeExecutable(path.join(root, "git"), ["#!/bin/sh", "exit 1"]);
+        const result = spawnSync("/bin/bash", ["-euo", "pipefail", "-c", refit.run!], {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: `${root}${path.delimiter}${process.env.PATH}`,
+            RUNNER_TEMP: runner,
+            GITHUB_OUTPUT: path.join(root, "outputs"),
+            GENERATED_TIMINGS: generated,
+            REFIT_EXIT: String(exit),
+          },
+          encoding: "utf8",
+        });
+        expect(result.status, result.stderr).toBe(exit);
+        const captured = path.join(runner, "ci-test-timings.json");
+        if (exit === 0) {
+          expect(readFileSync(captured, "utf8")).toBe(generated);
+        } else {
+          expect(existsSync(captured)).toBe(false);
+        }
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rejects incomplete timing admission even when the test command succeeds",
+    () => {
+      const steps = readWorkflow(".github/workflows/ci-test-timings-refit.yml").jobs.refit
+        .steps as WorkflowStep[];
+      const admission = requiredWorkflowStep(steps, "Validate refit planner admission");
+      const root = tempDirs.make("openclaw-timing-admission-");
+      const pnpm = path.join(root, "pnpm");
+      writeFileSync(
+        pnpm,
+        `#!/usr/bin/env node
+const fs = require("node:fs");
+const output = process.argv.find((arg) => arg.startsWith("--outputFile="));
+if (output && process.env.REPORT !== "absent") {
+  fs.writeFileSync(output.slice("--outputFile=".length), process.env.REPORT);
+}
+process.exit(Number(process.env.TEST_EXIT ?? 0));
+`,
+        { mode: 0o755 },
+      );
+      const passed = {
+        success: true,
+        numPassedTests: 8,
+        numFailedTests: 0,
+        numFailedTestSuites: 0,
+      };
+      for (const [report, exit, accepted] of [
+        [JSON.stringify(passed), "0", true],
+        [JSON.stringify({ ...passed, numPassedTests: 7 }), "0", false],
+        [JSON.stringify({ ...passed, numFailedTests: 1 }), "0", false],
+        [JSON.stringify({ ...passed, numFailedTestSuites: 1 }), "0", false],
+        [JSON.stringify({ ...passed, success: false }), "0", false],
+        ["invalid json", "0", false],
+        ["absent", "0", false],
+        [JSON.stringify(passed), "42", false],
+      ] as const) {
+        const result = spawnSync("/bin/bash", ["-euo", "pipefail", "-c", admission.run!], {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: `${root}${path.delimiter}${process.env.PATH}`,
+            RUNNER_TEMP: root,
+            REPORT: report,
+            TEST_EXIT: exit,
+          },
+          encoding: "utf8",
+        });
+        expect(result.status === 0, `${report}; test exit ${exit}`).toBe(accepted);
+        if (exit === "42") {
+          expect(result.status).toBe(42);
+        }
+      }
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "disarms a stale generated PR before locale matrix work",

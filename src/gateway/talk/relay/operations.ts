@@ -26,7 +26,6 @@ import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
 import { forgetUnifiedTalkSession, registerTalkConnectionCleanup } from "../session-registry.js";
 import {
   cancelTalkVoiceSessionChange,
-  isTalkVoiceSessionReplacing,
   registerTalkVoiceSession,
   unregisterTalkVoiceSession,
 } from "../voice-selection.js";
@@ -188,11 +187,7 @@ function finishRelaySessionClose(
   options?: RealtimeVoiceCloseOptions & { eventReason?: "output-cancelled" },
   preparation?: Promise<unknown>,
 ): Promise<void> {
-  const disposition =
-    options?.disposition ??
-    (isTalkVoiceSessionReplacing(session.id, session.connId, session.sessionTarget.agentId)
-      ? "detach"
-      : "abort");
+  const disposition = options?.disposition ?? "detach";
   unregisterTalkVoiceSession(session.id, session.connId, session.sessionTarget.agentId);
   session.transcriptReadiness.close();
   session.harness.close();
@@ -705,6 +700,6 @@ export function stopTalkRealtimeRelaySession(params: {
   disposition?: RealtimeVoiceCloseOptions["disposition"];
 }): void | Promise<void> {
   return closeRelaySession(getRelaySession(params.relaySessionId, params.connId), "completed", {
-    disposition: params.disposition ?? "abort",
+    disposition: params.disposition ?? "detach",
   });
 }

@@ -288,7 +288,7 @@ extension OpenClawSnapshotUITests {
     }
 
     func selectSidebarDestination(
-        _ title: String,
+        _ name: String,
         file: StaticString = #filePath,
         line: UInt = #line) throws
     {
@@ -300,14 +300,13 @@ extension OpenClawSnapshotUITests {
         }
 
         let destination = app.buttons.matching(NSPredicate(
-            format: "label == %@ OR label BEGINSWITH %@",
-            title,
-            "\(title),")).firstMatch
+            format: "identifier == %@ OR label == %@ OR label BEGINSWITH %@",
+            name, name, "\(name),")).firstMatch
         XCTAssertTrue(destination.waitForExistence(timeout: 5), file: file, line: line)
         self.waitForHittable(true, of: destination)
         destination.tap()
 
-        if title == "Settings" {
+        if name == "Settings" {
             XCTAssertTrue(
                 app.descendants(matching: .any)["SettingsHub.Native"].waitForExistence(timeout: 5),
                 file: file,
