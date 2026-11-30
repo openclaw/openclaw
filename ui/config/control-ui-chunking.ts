@@ -333,6 +333,10 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return undefined;
     case "ui/src/pages/chat/components/chat-outputs.tsx":
       return "chat-outputs";
+    case "ui/src/pages/chat/components/chat-session-workspace-panel.ts":
+    case "ui/src/pages/chat/components/chat-session-workspace-reader.ts":
+      // Reader actions and catalog controls belong to the opened Files surface.
+      return "chat-files-workspace";
     case "ui/src/pages/chat/components/chat-details-people-list.tsx":
       return "chat-details-people-list";
     // Defer noble initialization inside this chunk without another cold-boot request.
