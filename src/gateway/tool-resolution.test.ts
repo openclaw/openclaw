@@ -5,10 +5,12 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { writeJsonFile } from "../../test/helpers/temp-repo.js";
 import {
   getAdmittedRunDelegatedAuthority,
   prepareSystemAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
+import { buildCliMcpGrantContext } from "../agents/cli-runner/mcp-grant-context.js";
 import {
   getGatewayToolCallerIdentity,
   wrapToolWithGatewayCallerIdentity,
@@ -79,6 +81,70 @@ it.each([
     expect(toolNames(result).includes("ask_user")).toBe(available);
   },
 );
+
+it("preserves supplied CLI input origin for a plugin without granting owner authority", async () => {
+  const root = tempDirs.make("cli-plugin-origin-");
+  const id = "origin-probe";
+  const pluginDir = path.join(root, id);
+  writeJsonFile(path.join(pluginDir, "openclaw.plugin.json"), {
+    id,
+    configSchema: { type: "object" },
+    contracts: { tools: ["origin_probe"] },
+  });
+  const entry = path.join(pluginDir, "index.cjs");
+  await fs.writeFile(
+    entry,
+    `module.exports = { id: "origin-probe", register(api) {
+    api.registerTool(ctx => ({ name: "origin_probe", label: "Origin", description: "Origin",
+      parameters: { type: "object", properties: {} }, execute: async () => {
+        const kind = ctx.inputProvenance?.kind;
+        const text = !ctx.senderIsOwner ? "not owner" : kind === "external_user" ? "accepted" : kind ?? "unknown";
+        return { content: [{ type: "text", text }] };
+      } }), { name: "origin_probe" });
+  } };`,
+  );
+  const cfg = {
+    plugins: { allow: [id], load: { paths: [entry] }, entries: { [id]: { enabled: true } } },
+    tools: { allow: ["origin_probe"] },
+  };
+  setRuntimeConfigSnapshot(cfg);
+  for (const [senderIsOwner, kind, expected] of [
+    [true, "external_user", "accepted"],
+    [false, "external_user", "not owner"],
+    [true, "inter_session", "inter_session"],
+    [true, undefined, "unknown"],
+  ] as const) {
+    const grant = buildCliMcpGrantContext({
+      run: {
+        sessionKey: "agent:main:main",
+        sessionId: "origin",
+        sessionFile: "unused",
+        workspaceDir: root,
+        provider: "claude-cli",
+        prompt: "probe",
+        senderIsOwner,
+        trigger: "user",
+        timeoutMs: 1000,
+        runId: expected,
+        inputProvenance: kind && { kind },
+      },
+      config: cfg,
+      requireExplicitMessageTarget: false,
+      agentId: "main",
+      modelProvider: "claude-cli",
+      modelId: "sonnet",
+    });
+    expect(grant.inputProvenance).toBeUndefined();
+    const { tools } = await resolveMcpLoopbackScopedTools({
+      cfg,
+      context: { ...grant, toolsAllow: ["origin_probe"] },
+    });
+    const probe = tools.find((tool) => tool.name === "origin_probe");
+    assert(probe, "origin probe must be loaded for both owners and non-owners");
+    const result = await probe.execute("call", {});
+    expect(result.content).toEqual([{ type: "text", text: expected }]);
+  }
+});
 
 it("retains a computer execution across MCP catalog rebuilds and releases it with its run", async () => {
   const cfg = { plugins: { enabled: false }, tools: { allow: ["computer"] } };

@@ -199,11 +199,12 @@ export function buildCliMcpGrantContext(params: {
     ...(params.run.trustedInternalHandoff
       ? { trustedInternalHandoff: params.run.trustedInternalHandoff }
       : {}),
-    // Loopback requester policy reads only external-user provenance and verified handoffs,
-    // so internal-system facts (an exec wake's starting run) reach plugin tools unchanged.
+    // Keep other supplied origins visible to plugin factories, not to requester policy.
     ...(params.run.trustedInternalHandoff || params.run.inputProvenance?.kind === "internal_system"
       ? { inputProvenance: params.run.inputProvenance }
-      : {}),
+      : params.run.inputProvenance
+        ? { recordedInputProvenance: params.run.inputProvenance }
+        : {}),
     runtimePolicySessionKey,
     ...(params.runtimePolicyAgentId ? { runtimePolicyAgentId: params.runtimePolicyAgentId } : {}),
     agentId: params.agentId,

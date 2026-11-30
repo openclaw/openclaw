@@ -272,7 +272,9 @@ take reviewer IDs from model-authored arguments.
 `toolContext.inputProvenance` is the host-stamped origin of that turn's input,
 when its producer supplied one. On a direct Control UI turn, a Codex tool factory
 receives the same `external_user` origin the Gateway recorded for that input.
-An absent origin is not evidence of a direct user request.
+On Claude CLI, plugin factories receive the origin supplied for the run through
+the tool bridge. It does not change requester permissions. An absent origin is
+not evidence of a direct user request.
 
 A background exec completion wake carries
 `{ kind: "internal_system", sourceTool: "exec", runId }`, where `runId` names

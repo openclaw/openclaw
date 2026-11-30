@@ -236,6 +236,8 @@ export type OpenClawToolsOptions = {
   /** Prepared exec/process isolation key for this run. */
   processScopeKey?: string;
   inputProvenance?: InputProvenance;
+  /** Factory metadata only: do not change tool policy for a directly admitted turn. */
+  recordedInputProvenance?: InputProvenance;
 } & OpenClawSharedToolsOptions &
   AgentRunClientContext &
   AgentRunMessageContext &
