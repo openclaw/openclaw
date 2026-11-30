@@ -1,6 +1,7 @@
 import { addAbortListener } from "node:events";
 import { expect, it } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { getFollowupQueueDepth } from "../auto-reply/reply/queue.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { verifyLinkedPrincipalDelivery } from "./gateway.sessions-send-provenance.authority.test-support.js";
@@ -665,6 +666,7 @@ async function verifyCrossHumanAdmission(
       expect(refusal.deferredToActiveRun).toBeUndefined();
       expect(scenario.sourceRequests).toEqual([]);
       expect(scenario.incumbentCompleted).toBe(false);
+      expect(getFollowupQueueDepth(scenario.sourceKey)).toBe(0);
       const followup = `/followup ${scenario.sourcePrompt}`;
       running.bob = runHuman(scenario, "bob", followup, "steer", signal, "text");
     }
