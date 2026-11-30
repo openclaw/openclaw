@@ -8,10 +8,10 @@ export const nativeSdkTestGraph = resolveGlobalSingleton(
   () => ({ generation: 0, installed: false }),
 );
 
-// Node's ESM cache outlives require.cache and Vitest's evaluated modules. A native
-// SDK facade can also be supplied directly by the plugin loader's alias hook.
+// Native ESM caches outlive require.cache and Vitest's evaluated modules. A
+// native SDK facade can also be supplied by the plugin loader's alias hook.
 export function trackNativeSdkTestGraph(root: string): void {
-  if (nativeSdkTestGraph.installed || process.versions.bun) {
+  if (nativeSdkTestGraph.installed) {
     return;
   }
   const source = pathToFileURL(path.join(root, "src") + path.sep).href;
