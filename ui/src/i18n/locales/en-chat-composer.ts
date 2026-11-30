@@ -169,7 +169,6 @@ const catalog = {
         "The selected microphone is unavailable. Choose another input or System default.",
       selectedCameraUnavailable:
         "The selected camera is unavailable. Choose another camera or System default.",
-      startVoiceInput: "Start voice input",
       stillListening: "Still listening",
       stopVoiceInput: "Stop voice input",
       systemDefaultMicrophone: "System default",
