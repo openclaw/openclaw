@@ -103,7 +103,7 @@ describe("resolveFollowupDeliveryDecision", () => {
           { sourceTool: "exec", suppressNextUserMessagePersistence: false },
           { sourceTool: "restart_sentinel", suppressNextUserMessagePersistence: false },
           { sourceTool: "cron_execution", suppressNextUserMessagePersistence: false },
-        ].map((source) => ({ channel, text, ...source })),
+        ].map((source) => Object.assign(source, { channel, text })),
       ),
     ),
   )(
