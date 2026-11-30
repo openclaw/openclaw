@@ -186,6 +186,12 @@ describe("active-memory escalation", () => {
   });
 
   it.each([
+    ["請比較新舊版本：你還記得舊版的配色嗎？", "recall"],
+    ["請解釋這兩段文字：新版和我們上次討論過的草稿有什麼不同？", "recall", "草稿"],
+    ["請解釋這兩個版本的差異：你還記得舊版的配色嗎？", "recall"],
+    ["請解釋這兩個版本的差異，把新版跟我們上次討論過的配色方案比較一下。", "recall", "配色方案"],
+    ["把我們上次討論過的設計草稿跟新版比較一下", "recall", "設計草稿"],
+    ["请比较新旧版本：把我们上次讨论过的设计草稿跟新版比较一下。", "recall", "设计草稿"],
     ["請解釋這兩個版本的差異：把新版跟我們上次討論過的配色方案比較一下。", "recall"],
     ["請解釋這兩段文字的差異：把新版跟我們上次討論過的草稿比較一下。", "recall"],
     ["請翻譯這封郵件：你還記得嗎？", "no-recall-intent"],
@@ -196,11 +202,23 @@ describe("active-memory escalation", () => {
     ["請解釋這段文字的意思：你還記得嗎？", "no-recall-intent"],
     ["請解釋這段文字的意思：我們上次討論過的草稿太長了。", "no-recall-intent"],
     ["請解釋這段文字的意思：你還記得之前討論過的方案嗎？", "no-recall-intent"],
+    ["請解釋這段文字的意思：新版和我們上次討論過的草稿有什麼不同？", "no-recall-intent"],
     ["請解釋：我們上次討論過的配色方案。", "recall"],
     ["請翻譯以下文字並保留格式：你還記得嗎？", "no-recall-intent"],
-  ])("distinguishes a comparison instruction from supplied text: %s", (message, expected) => {
-    expect(decide("escalate", message)).toBe(expected);
-  });
+  ])(
+    "distinguishes a comparison instruction from supplied text: %s",
+    (message, expected, topic?: string) => {
+      const result = resolveRecallEscalationDecision({
+        mode: "escalate",
+        message,
+        hasStrongLaneOneHit: false,
+      });
+      expect(result.decision).toBe(expected);
+      if (topic) {
+        expect(result).toHaveProperty("searchTopic", topic);
+      }
+    },
+  );
 
   it("requires recall intent and a weak deterministic lane in escalate mode", () => {
     const message = "What did we decide last time?";

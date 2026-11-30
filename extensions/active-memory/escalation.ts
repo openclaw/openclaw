@@ -64,6 +64,36 @@ const CHINESE_RECALL = {
     /(?:上(?:次|回|周|週|星期|(?:个|個)?月)|曾[经經]|昨(?:天|日))[\s,，、:：]{0,3}(?:我们|我們|我|你|您)?[\s,，、:：]{0,3}(?:聊|[说說]|[谈談]|[讨討][论論]|提|[决決]定|[记記][录錄])/u,
 };
 
+function chineseComparison(text: string): { searchTopic?: string } | undefined {
+  const [clause = ""] = text.split(/[，,。；;！？?!]/u, 1);
+  const predicate =
+    /^(?:[請请]\s*)?(?:比[較较]|[對对][比照])|(?:(?:相比|比[較较]|[對对][比照])(?:一下)?|(?:有(?:什[麼么]|哪些|何)|哪[裡里])(?:不同|差[異异別别]|[區区][別别]))$/u.exec(
+      clause,
+    );
+  if (!predicate) {
+    return undefined;
+  }
+  const operands =
+    predicate.index === 0 ? clause.slice(predicate[0].length) : clause.slice(0, predicate.index);
+  const reference = CHINESE_RECALL.pastReference.exec(operands);
+  if (!reference) {
+    return {};
+  }
+  // 和 joins operands as a word, not inside a name such as 和平條約.
+  const start = reference.index + reference[0].length;
+  let end = operands.length;
+  for (const word of new Intl.Segmenter("zh", { granularity: "word" }).segment(operands)) {
+    if (/^[跟和與与]$/u.test(word.segment)) {
+      if (word.index >= start) {
+        end = word.index;
+      }
+      break;
+    }
+  }
+  const topic = operands.slice(start, end).replace(/^的/u, "").trim();
+  return { searchTopic: /^[\p{L}\p{N} ]{1,30}$/u.test(topic) ? topic : undefined };
+}
+
 // Future reminders stay quiet unless a completed past discussion or decision
 // shows that its future topic is itself the subject of retrospective recall.
 const LOCALIZED_RECALL_INTENT_PATTERNS = [
@@ -151,37 +181,37 @@ export function resolveRecallEscalationDecision(params: {
     /^(?:[請请](?:你|您)?\s*)?(?:[幫帮]我\s*)?(?:翻[譯译]|引用|引述|改[寫写]|朗[讀读]|[轉转]述|[複复]述|(?<explain>解[釋释])|(?<compare>比[較较]|[對对][比照]))/u.exec(
       unquoted,
     );
-  const colon = instruction ? unquoted.search(/[:：]/u) : -1;
-  const directive = colon < 0 ? unquoted : unquoted.slice(0, colon);
-  const continuation = colon < 0 ? "" : unquoted.slice(colon + 1).trim();
+  const separator = instruction ? unquoted.search(/[:：,，]/u) : -1;
+  const directive = separator < 0 ? unquoted : unquoted.slice(0, separator);
+  const explain = instruction?.groups?.explain && !/(?:意思|含[義义])\s*$/u.test(directive);
+  const continuation =
+    separator >= 0 && (instruction?.groups?.compare || explain)
+      ? unquoted.slice(separator + 1).trim()
+      : "";
+  const comparison = chineseComparison(continuation || directive);
   const asksForContext =
     instruction?.groups?.compare ||
-    (instruction?.groups?.explain &&
+    (explain &&
       (/^(?:一下)?\s*$/u.test(directive.slice(instruction[0].length)) ||
-        /^(?:[請请]\s*)?(?:比[較较]|[對对][比照]|[參参]考|依[據据照]|(?:把|[將将]|用|拿).{1,80}(?:比[較较]|[對对][比照]|相比))/u.test(
-          continuation,
-        )));
+        comparison ||
+        CHINESE_RECALL.memoryQuestion.test(continuation) ||
+        /^(?:[請请]\s*)?(?:[參参]考|依[據据照])/u.test(continuation)));
   const historyEvidence = asksForContext ? unquoted : directive;
   const otherLanguageEvidence = instruction ? historyEvidence : normalized;
   if (RECALL_INTENT_PATTERNS.some((pattern) => pattern.test(otherLanguageEvidence))) {
     return { decision: "recall" };
   }
   const topic = chinesePastOutcomeTopic(normalized);
-  const pastReference = CHINESE_RECALL.pastReference.exec(historyEvidence);
   if (
     (topic !== undefined ||
-      CHINESE_RECALL.memoryQuestion.test(directive) ||
-      pastReference !== null) &&
+      CHINESE_RECALL.memoryQuestion.test(historyEvidence) ||
+      CHINESE_RECALL.pastReference.test(historyEvidence)) &&
     (!CHINESE_RECALL.future.test(normalized) || CHINESE_RECALL.retrospective.test(historyEvidence))
   ) {
-    // Search the earlier operand, not the entire instruction to compare it.
-    const comparisonTopic =
-      asksForContext &&
-      pastReference &&
-      /^的?([\p{L}\p{N} ]{1,30}?)(?:相比|比[較较]|[對对][比照])(?:一下)?[。！？?!]?$/u
-        .exec(historyEvidence.slice(pastReference.index + pastReference[0].length))?.[1]
-        ?.trim();
-    return { decision: "recall", searchTopic: topic || comparisonTopic || undefined };
+    return {
+      decision: "recall",
+      searchTopic: topic || comparison?.searchTopic,
+    };
   }
   if (
     LOCALIZED_RECALL_INTENT_PATTERNS.some(
