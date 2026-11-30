@@ -56,6 +56,7 @@ internal class NodeRuntimeGatewayTestFixture(
     val methods: Set<String>? = null,
     val scopes: List<String> = listOf("operator.read", "operator.write", "operator.admin"),
     val capabilities: Set<String>? = null,
+    val mainSessionKey: String? = null,
   )
 
   fun addGateway(): GatewayEndpoint = createServer().endpoint
@@ -65,19 +66,30 @@ internal class NodeRuntimeGatewayTestFixture(
     scopes: List<String> = listOf("operator.read", "operator.write", "operator.admin"),
     endpoint: GatewayEndpoint = this.endpoint,
     capabilities: Set<String>? = null,
+    mainSessionKey: String? = null,
   ) {
-    runtime.disconnect()
-    session.disconnectAndJoin()
-    ReflectionHelpers.getField<GatewaySession>(runtime, "nodeSession").disconnectAndJoin()
-    hellos[endpoint.stableId] = Hello(methods, scopes, capabilities)
-    connectedEndpoint = endpoint
-    ReflectionHelpers.setField(runtime, "connectedEndpoint", endpoint)
-    val manager = ReflectionHelpers.getField<ConnectionManager>(runtime, "connectionManager")
-    session.connect(endpoint, "synthetic-runtime-proof", null, null, manager.buildOperatorConnectOptions())
+    startConnection(methods, scopes, endpoint, capabilities, mainSessionKey)
     await {
       ReflectionHelpers.getField<Boolean>(runtime, "operatorConnected") &&
         runtime.serverName.value == "runtime-wire"
     }
+  }
+
+  suspend fun startConnection(
+    methods: Set<String>? = null,
+    scopes: List<String> = listOf("operator.read", "operator.write", "operator.admin"),
+    endpoint: GatewayEndpoint = this.endpoint,
+    capabilities: Set<String>? = null,
+    mainSessionKey: String? = null,
+  ) {
+    runtime.disconnect()
+    session.disconnectAndJoin()
+    ReflectionHelpers.getField<GatewaySession>(runtime, "nodeSession").disconnectAndJoin()
+    hellos[endpoint.stableId] = Hello(methods, scopes, capabilities, mainSessionKey)
+    connectedEndpoint = endpoint
+    ReflectionHelpers.setField(runtime, "connectedEndpoint", endpoint)
+    val manager = ReflectionHelpers.getField<ConnectionManager>(runtime, "connectionManager")
+    session.connect(endpoint, "synthetic-runtime-proof", null, null, manager.buildOperatorConnectOptions())
   }
 
   fun controlRuntimeTime() {
@@ -136,6 +148,9 @@ internal class NodeRuntimeGatewayTestFixture(
       "connect" -> {
         buildJsonObject {
           put("server", buildJsonObject { put("host", JsonPrimitive("runtime-wire")) })
+          hello.mainSessionKey?.let { key ->
+            put("snapshot", buildJsonObject { put("sessionDefaults", buildJsonObject { put("mainSessionKey", JsonPrimitive(key)) }) })
+          }
           if (hello.methods != null || hello.capabilities != null) {
             put(
               "features",

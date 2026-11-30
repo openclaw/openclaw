@@ -270,9 +270,6 @@ private fun execApprovalLoadFailureMessage(): String = nativeText("Could not loa
 
 private fun execApprovalResolveFailureMessage(): String = nativeText("Could not resolve approval. Refresh and try again.").source
 
-internal typealias GatewayDataRequestOverride =
-  suspend (stableId: String, method: String, paramsJson: String?) -> String
-
 internal suspend fun startWearRealtimeTalkWhileCurrent(
   owner: WearRealtimeAttemptOwner,
   isCurrent: suspend (WearRealtimeAttemptOwner) -> Boolean,
@@ -1326,8 +1323,6 @@ class NodeRuntime internal constructor(
   private var gatewayAdvertisedCapabilities: Set<String>? = null
   private val gatewayMethodsEpoch = MutableStateFlow(0L)
   internal val gatewayCatalogRevision: StateFlow<Long> = gatewayMethodsEpoch.asStateFlow()
-
-  @Volatile internal var gatewayDataRequestOverrideForTests: GatewayDataRequestOverride? = null
 
   private val channelsSummary = GatewaySummaryOwner<GatewayChannelsSummary>()
   val channelsState: StateFlow<GatewaySummaryState<GatewayChannelsSummary>> = channelsSummary.state
@@ -5852,8 +5847,7 @@ class NodeRuntime internal constructor(
     timeoutMs: Long = 15_000,
   ): String {
     val response =
-      gatewayDataRequestOverrideForTests?.invoke(gatewayScope.stableId, method, paramsJson)
-        ?: (if (mode == NodeRuntimeMode.ScreenshotFixture) screenshotRequester(method, paramsJson) else null)
+      (if (mode == NodeRuntimeMode.ScreenshotFixture) screenshotRequester(method, paramsJson) else null)
         ?: operatorSession.requestForEndpoint(gatewayScope.stableId, method, paramsJson, timeoutMs)
     if (!isGatewayDataScopeCurrent(gatewayScope)) throw CancellationException("gateway scope changed")
     return response

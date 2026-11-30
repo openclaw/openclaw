@@ -858,198 +858,187 @@ class NodeRuntimeAgentSelectionTest {
   @Test
   fun reconnectKeepsSelectedAgentBeforeTheAgentListReturns() =
     runBlocking {
-      val runtime = createConnectedRuntime()
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       val releaseList = CompletableDeferred<Unit>()
       try {
-        val agentRefreshes = answerAgentList(runtime, "main", "scout", beforeAnswer = { releaseList.await() })
+        answerAgentList(gateway, "main", "scout", beforeAnswer = { releaseList.await() })
         runtime.selectChatAgent("scout")
-
-        reconnectOperator(runtime, disconnectCallbacks = 2)
-        val refresh = withTimeout(2_000) { agentRefreshes.receive() }
+        reconnectOperator(gateway)
+        val firstRefresh = agentRefresh(gateway)
+        reconnectOperator(gateway)
+        gateway.await { firstRefresh.isCompleted }
+        val refresh = agentRefresh(gateway)
         // Talk can start as soon as hello publishes connection readiness, before metadata returns.
         assertEquals("scout", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
         assertEquals(runtime.mainSessionKey.value, runtime.chat.sessionKey.value)
 
         releaseList.complete(Unit)
-        withTimeout(2_000) { refresh.join() }
+        gateway.await { refresh.isCompleted }
         assertEquals("scout", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
       } finally {
         releaseList.complete(Unit)
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
   fun lateAgentListCannotEraseANewerPickerChoice() =
     runBlocking {
-      val runtime = createConnectedRuntime()
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       val releaseList = CompletableDeferred<Unit>()
       try {
-        val agentRefreshes = answerAgentList(runtime, "main", "scout", beforeAnswer = { releaseList.await() })
+        answerAgentList(gateway, "main", "scout", beforeAnswer = { releaseList.await() })
         runtime.selectChatAgent("scout")
-        reconnectOperator(runtime)
-        val refresh = withTimeout(2_000) { agentRefreshes.receive() }
+        reconnectOperator(gateway)
+        val refresh = agentRefresh(gateway)
 
         runtime.selectChatAgent("ops")
         assertEquals("ops", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
         releaseList.complete(Unit)
-        withTimeout(2_000) { refresh.join() }
+        gateway.await { refresh.isCompleted }
         assertEquals("ops", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
         assertEquals(runtime.mainSessionKey.value, runtime.chat.sessionKey.value)
 
-        val current = answerAgentList(runtime, "main", "scout", "ops")
-        reconnectOperator(runtime)
-        awaitAgentRefresh(current)
+        answerAgentList(gateway, "main", "scout", "ops")
+        reconnectOperator(gateway)
+        awaitAgentRefresh(gateway)
         assertEquals("ops", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
       } finally {
         releaseList.complete(Unit)
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
   fun removedAgentFallsBackToGatewayDefaultAfterReconnect() =
     runBlocking {
-      val runtime = createConnectedRuntime()
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       try {
-        answerAgentList(runtime, "main", "scout")
         runtime.selectChatAgent("scout")
-
-        val withoutScout = answerAgentList(runtime, "main")
-        reconnectOperator(runtime)
-        awaitAgentRefresh(withoutScout)
+        answerAgentList(gateway, "main")
+        reconnectOperator(gateway)
+        awaitAgentRefresh(gateway)
         assertEquals(runtime.mainSessionKey.value, runtime.chat.sessionKey.value)
         assertEquals("main", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
 
         // The fallback forgets the removed choice instead of resurrecting it later.
-        val withScout = answerAgentList(runtime, "main", "scout")
-        reconnectOperator(runtime)
-        runtime.refreshAgents()
-        awaitAgentRefresh(withScout)
+        answerAgentList(gateway, "main", "scout")
+        reconnectOperator(gateway)
+        awaitAgentRefresh(gateway)
         assertEquals("main", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
       } finally {
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
   fun coldStartUsesAnAllowedAgentBeforePatchingTheGatewayDefault() =
     runBlocking {
-      val runtime = createConnectedRuntime()
+      val runtime = createTestRuntime()
+      val gateway = NodeRuntimeGatewayTestFixture(runtime)
+      gateway.controlRuntimeTime()
       val releaseRoster = CompletableDeferred<Unit>()
       val history = CompletableDeferred<String?>()
-      val requests = Collections.synchronizedList(mutableListOf<Pair<String, String?>>())
-      val observations = Collections.synchronizedList(mutableListOf<String>())
-      val phase = AtomicReference("installing-fixture")
-      val operatorSession = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
-
-      fun diagnosticState(): String =
-        "phase=${phase.get()} thread=${Thread.currentThread().name} " +
-          "operatorConnected=${ReflectionHelpers.getField<Boolean>(runtime, "operatorConnected")} " +
-          "transportReady=${operatorSession.isReady()} " +
-          "main=${runtime.mainSessionKey.value} chat=${runtime.chat.sessionKey.value}"
-
       try {
-        // Finish constructor hydration before replacing its request adapters with this recorder.
         withTimeout(2_000) { runtime.chat.historyLoading.first { !it } }
-        val refreshes = answerAgentList(runtime, "agent-b", beforeAnswer = { releaseRoster.await() })
-        installChatGateway(runtime, requestGateway = { method, params ->
-          observations += "${diagnosticState()} method=$method params=$params"
-          requests += method to params
-          when (method) {
+        gateway.respond = { request ->
+          when (request.method) {
+            "agents.list" -> {
+              releaseRoster.await()
+              """{"defaultId":"main","mainKey":"main","agents":[{"id":"agent-b"}]}"""
+            }
+
             "sessions.describe" -> {
               """{"session":null}"""
             }
 
             "chat.history" -> {
-              history.complete(params)
+              history.complete(request.params.toString())
               """{"sessionId":"allowed-session","messages":[]}"""
             }
 
             else -> {
-              "{}"
+              null
             }
           }
-        })
-        phase.set("reconnect-callbacks")
-        reconnectOperator(runtime, mainSessionKey = "agent:agent-a:main")
-        phase.set("awaiting-roster-request")
-        val refresh = withTimeout(2_000) { refreshes.receive() }
-        phase.set("roster-held")
-        assertTrue("Chat must wait for the allowed roster", requests.isEmpty())
+        }
+        gateway.startConnection(mainSessionKey = "agent:agent-a:main")
+        val refresh = agentRefresh(gateway)
+        assertTrue("Chat must wait for the allowed roster", gateway.requests.none { it.method.startsWith("sessions.") || it.method.startsWith("chat.") })
 
-        phase.set("roster-released")
         releaseRoster.complete(Unit)
-        withTimeout(2_000) { refresh.join() }
-        phase.set("roster-settled")
-        assertTrue(withTimeout(2_000) { history.await() }.orEmpty().contains("agent:agent-b:"))
+        gateway.await { refresh.isCompleted && history.isCompleted }
+        assertTrue(history.await().orEmpty().contains("agent:agent-b:"))
         assertEquals("agent-b", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
         assertEquals(runtime.mainSessionKey.value, runtime.chat.sessionKey.value)
-        synchronized(requests) {
-          assertFalse(requests.any { (_, params) -> params.orEmpty().contains("agent:agent-a:") })
-        }
-      } catch (error: Throwable) {
-        println("COLD_START_DIAGNOSTIC ${diagnosticState()} requests=$requests observations=$observations")
-        throw error
+        assertFalse(gateway.requests.any { it.params.toString().contains("agent:agent-a:") })
       } finally {
         releaseRoster.complete(Unit)
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
   fun initialDiscoveryCompletesWithoutReplacingANewerConversationSelection() =
     runBlocking {
-      val runtime = createConnectedRuntime()
+      val runtime = createTestRuntime()
+      val gateway = NodeRuntimeGatewayTestFixture(runtime)
+      gateway.controlRuntimeTime()
       val releaseRoster = CompletableDeferred<Unit>()
       val conversation = "agent:agent-b:notification"
       try {
-        val refreshes = answerAgentList(runtime, "agent-b", beforeAnswer = { releaseRoster.await() })
-        reconnectOperator(runtime)
-        val refresh = withTimeout(2_000) { refreshes.receive() }
+        answerAgentList(gateway, "agent-b", beforeAnswer = { releaseRoster.await() })
+        gateway.startConnection()
+        val refresh = agentRefresh(gateway)
         runtime.switchChatSession(conversation, "agent-b")
 
         releaseRoster.complete(Unit)
-        withTimeout(2_000) { refresh.join() }
+        gateway.await { refresh.isCompleted }
         assertTrue(runtime.gatewayConnectionDisplay.value.isConnected)
         assertEquals(conversation, runtime.chat.sessionKey.value)
         assertEquals("agent-b", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
       } finally {
         releaseRoster.complete(Unit)
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
   fun failedDiscoveryRetryInitializesChatEvenWhenTheMainKeyIsUnchanged() =
     runBlocking {
-      val runtime = createConnectedRuntime()
+      val runtime = createTestRuntime()
+      val gateway = NodeRuntimeGatewayTestFixture(runtime)
+      gateway.controlRuntimeTime()
       val attempts = AtomicInteger()
       val history = CompletableDeferred<String?>()
       try {
-        val refreshes =
-          answerAgentList(runtime, "main", beforeAnswer = {
-            if (attempts.incrementAndGet() == 1) error("Synthetic discovery failure")
-          })
-        installChatGateway(runtime, requestGateway = { method, params ->
-          when (method) {
+        gateway.respond = { request ->
+          when (request.method) {
+            "agents.list" -> {
+              if (attempts.incrementAndGet() == 1) throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "Synthetic discovery failure"))
+              """{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}"""
+            }
+
             "sessions.describe" -> {
               """{"session":null}"""
             }
 
             "chat.history" -> {
-              history.complete(params)
+              history.complete(request.params.toString())
               """{"sessionId":"recovered-session","messages":[]}"""
             }
 
             else -> {
-              "{}"
+              null
             }
           }
-        })
+        }
         val originalKey = runtime.mainSessionKey.value
-        reconnectOperator(runtime)
-        awaitAgentRefresh(refreshes)
+        gateway.startConnection()
+        awaitAgentRefresh(gateway)
         assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
         assertTrue(
           runtime.gatewayConnectionDisplay.value.statusText
@@ -1058,47 +1047,51 @@ class NodeRuntimeAgentSelectionTest {
         assertFalse(history.isCompleted)
 
         runtime.refreshAgents()
-        awaitAgentRefresh(refreshes)
+        awaitAgentRefresh(gateway)
         assertEquals(originalKey, runtime.mainSessionKey.value)
-        assertTrue(withTimeout(2_000) { history.await() }.orEmpty().contains(originalKey))
+        gateway.await { history.isCompleted }
+        assertTrue(history.await().orEmpty().contains(originalKey))
         assertTrue(runtime.gatewayConnectionDisplay.value.isConnected)
         assertEquals(2, attempts.get())
       } finally {
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
   fun disconnectCancelsPendingAgentDiscoveryWithoutPublishingConnected() =
     runBlocking {
-      val runtime = createConnectedRuntime()
+      val runtime = createTestRuntime()
+      val gateway = NodeRuntimeGatewayTestFixture(runtime)
+      gateway.controlRuntimeTime()
       val releaseRoster = CompletableDeferred<Unit>()
       try {
-        val refreshes = answerAgentList(runtime, "agent-b", beforeAnswer = { releaseRoster.await() })
-        reconnectOperator(runtime)
-        val refresh = withTimeout(2_000) { refreshes.receive() }
-        val session = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
-        ReflectionHelpers.getField<(String) -> Unit>(session, "onDisconnected")("Gateway closed")
+        answerAgentList(gateway, "agent-b", beforeAnswer = { releaseRoster.await() })
+        gateway.startConnection()
+        val refresh = agentRefresh(gateway)
+        ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession").disconnectAndJoin()
         releaseRoster.complete(Unit)
-        withTimeout(2_000) { refresh.join() }
+        gateway.await { refresh.isCompleted }
 
         assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
         assertFalse(ReflectionHelpers.getField(runtime, "operatorConnected"))
         assertTrue(runtime.gatewayAgents.value.isEmpty())
       } finally {
         releaseRoster.complete(Unit)
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
   fun emptyAllowedRosterLeavesChatUnavailable() =
     runBlocking {
-      val runtime = createConnectedRuntime()
+      val runtime = createTestRuntime()
+      val gateway = NodeRuntimeGatewayTestFixture(runtime)
+      gateway.controlRuntimeTime()
       try {
-        val refreshes = answerAgentList(runtime)
-        reconnectOperator(runtime, mainSessionKey = "agent:excluded:main")
-        awaitAgentRefresh(refreshes)
+        answerAgentList(gateway)
+        gateway.startConnection(mainSessionKey = "agent:excluded:main")
+        awaitAgentRefresh(gateway)
 
         assertTrue(runtime.gatewayAgents.value.isEmpty())
         assertFalse(runtime.gatewayConnectionDisplay.value.isConnected)
@@ -1109,25 +1102,25 @@ class NodeRuntimeAgentSelectionTest {
             .contains("excluded"),
         )
       } finally {
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
   fun switchingGatewayRetiresThePreviousAgentChoice() =
     runBlocking {
-      val runtime = createConnectedRuntime()
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       try {
-        answerAgentList(runtime, "main", "scout")
+        answerAgentList(gateway, "main", "scout")
         runtime.selectChatAgent("scout")
         runtime.prepareForGatewaySetup()
-        ReflectionHelpers.setField(runtime, "connectedEndpoint", GatewayEndpoint.manual("127.0.0.1", 18790))
-
-        reconnectOperator(runtime)
+        gateway.connect(endpoint = gateway.addGateway())
+        awaitAgentRefresh(gateway)
         assertEquals("main", resolveAgentIdFromMainSessionKey(runtime.mainSessionKey.value))
         assertEquals(runtime.mainSessionKey.value, runtime.chat.sessionKey.value)
       } finally {
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
@@ -2199,40 +2192,35 @@ class NodeRuntimeAgentSelectionTest {
     ReflectionHelpers.setField(chat, "requestGatewayForGateway", request)
   }
 
-  // Report the refresh coroutine so the assertion can distinguish hello from metadata settlement.
   private fun answerAgentList(
-    runtime: NodeRuntime,
+    gateway: NodeRuntimeGatewayTestFixture,
     vararg agentIds: String,
     beforeAnswer: suspend () -> Unit = {},
-  ): Channel<Job> {
+  ) {
     val agents = agentIds.joinToString(",") { """{"id":"$it"}""" }
-    val refreshes = Channel<Job>(Channel.UNLIMITED)
-    runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-      when (method) {
-        "agents.list" -> {
-          refreshes.send(currentCoroutineContext().job)
-          beforeAnswer()
-          """{"defaultId":"main","mainKey":"main","agents":[$agents]}"""
-        }
-
-        "models.list" -> {
-          """{"models":[]}"""
-        }
-
-        "models.authStatus" -> {
-          """{"providers":[]}"""
-        }
-
-        else -> {
-          "{}"
-        }
+    gateway.respond = { request ->
+      if (request.method == "agents.list") {
+        beforeAnswer()
+        """{"defaultId":"main","mainKey":"main","agents":[$agents]}"""
+      } else {
+        null
       }
     }
-    return refreshes
   }
 
-  private suspend fun awaitAgentRefresh(refreshes: Channel<Job>) {
-    withTimeout(2_000) { refreshes.receive().join() }
+  // The response worker is independent; wait on the runtime's actual discovery client.
+  private suspend fun agentRefresh(gateway: NodeRuntimeGatewayTestFixture): Job {
+    gateway.request("agents.list")
+    return checkNotNull(ReflectionHelpers.getField<Job?>(gateway.runtime, "operatorAgentBootstrapJob"))
+  }
+
+  private suspend fun awaitAgentRefresh(gateway: NodeRuntimeGatewayTestFixture) {
+    val refresh = agentRefresh(gateway)
+    gateway.await { refresh.isCompleted }
+  }
+
+  private fun reconnectOperator(gateway: NodeRuntimeGatewayTestFixture) {
+    ReflectionHelpers.getField<GatewaySession>(gateway.runtime, "operatorSession").reconnect()
   }
 
   @Test
