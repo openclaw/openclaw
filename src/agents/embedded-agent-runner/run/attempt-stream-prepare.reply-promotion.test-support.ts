@@ -32,6 +32,11 @@ import {
   streamMocks,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { prepareCatalogExecutor } from "./attempt-stream-prepare.test-support.js";
+import {
+  expectComplete,
+  resolveTerminal,
+  textAssistant,
+} from "./terminal-resolution.test-support.js";
 
 type QuestionDispatcher = Extract<
   Parameters<typeof registerPendingAgentQuestion>[0]["gatewayCall"],
@@ -237,6 +242,20 @@ export function registerReplyPromotionTests() {
                 });
               }
               expect(session.getSteeringMessages()).toEqual([]);
+              if (scenario === "automatic" || scenario === "automatic-optional") {
+                const terminal = await resolveTerminal({
+                  runParams: attempt,
+                  assistant: textAssistant("Synthetic human answer."),
+                });
+                expectComplete(terminal);
+                clearAgentRunContext(runId);
+                expect(terminal.result.meta.acceptedUserReply).toBe(
+                  scenario === "automatic" ? true : undefined,
+                );
+                expect(shouldDeliverMissingReplyNotice(attempt, terminal.result.meta)).toBe(
+                  scenario === "automatic",
+                );
+              }
             } finally {
               pendingQuestion?.dispose();
               held.release();

@@ -158,22 +158,25 @@ export function isSyntheticSourceReplyTurn(params: {
   );
 }
 /** Resolve legacy runtime inputs once; explicit host requiredness always wins. */
-export function resolveReplyExpectation(params: {
-  runId?: string;
-  lifecycleGeneration?: string;
-  admittedRunContext?: Pick<AdmittedRunContext, "operationalRunInstance">;
-  terminalReplyExpectation?: ReplyExpectation;
-  allowEmptyAssistantReplyAsSilent?: boolean;
-  scheduledAutomation?: boolean;
-  trigger?: EmbeddedRunTrigger;
-  inputProvenance?: InputProvenance;
-  config?: OpenClawConfig;
-  sessionKey?: string;
-  sessionEntry?: Pick<SessionEntry, "chatType">;
-  messageChannel?: string;
-  lane?: string;
-  privateCompletion?: true;
-}): ReplyExpectation {
+export function resolveReplyExpectation(
+  params: {
+    runId?: string;
+    lifecycleGeneration?: string;
+    admittedRunContext?: Pick<AdmittedRunContext, "operationalRunInstance">;
+    terminalReplyExpectation?: ReplyExpectation;
+    allowEmptyAssistantReplyAsSilent?: boolean;
+    scheduledAutomation?: boolean;
+    trigger?: EmbeddedRunTrigger;
+    inputProvenance?: InputProvenance;
+    config?: OpenClawConfig;
+    sessionKey?: string;
+    sessionEntry?: Pick<SessionEntry, "chatType">;
+    messageChannel?: string;
+    lane?: string;
+    privateCompletion?: true;
+  },
+  recordedReply?: { acceptedUserReply?: true },
+): ReplyExpectation {
   const commandExpectation =
     params.terminalReplyExpectation ??
     resolveCommandReplyExpectation({
@@ -194,7 +197,7 @@ export function resolveReplyExpectation(params: {
       (params.trigger !== undefined && params.trigger !== "user" && params.trigger !== "manual"))
       ? "optional"
       : "required");
-  const accepted = readAcceptedUserReplyExpectation(params);
+  const accepted = readAcceptedUserReplyExpectation(params, recordedReply);
   return accepted
     ? expectation === "result-required" || accepted === "result-required"
       ? "result-required"
@@ -202,12 +205,16 @@ export function resolveReplyExpectation(params: {
     : expectation;
 }
 
-function readAcceptedUserReplyExpectation(
+export function readAcceptedUserReplyExpectation(
   params: Pick<
     Parameters<typeof resolveReplyExpectation>[0],
     "runId" | "lifecycleGeneration" | "admittedRunContext"
   >,
+  recordedReply?: { acceptedUserReply?: true },
 ): Exclude<ReplyExpectation, "optional"> | undefined {
+  if (recordedReply?.acceptedUserReply) {
+    return "result-required";
+  }
   const context = params.runId ? getAgentRunContext(params.runId) : undefined;
   const accepted = context?.acceptedUserReply;
   if (
@@ -229,26 +236,16 @@ export function shouldDeliverMissingReplyNotice(
     currentInboundEventKind?: InboundEventKind;
     oneShotCliRun?: boolean;
   },
-  recordedExpectation?: ReplyExpectation,
+  recordedReply?: { acceptedUserReply?: true },
 ): boolean {
-  // A person can join an internal run after admission (steering). The run's recorded
-  // result-required expectation then outlives the live reply owner's cleanup. A run admitted
-  // result-required on its own is not such a join and keeps the background policy below.
-  if (
-    (params.inputProvenance?.kind === "internal_system" &&
-      recordedExpectation === "result-required" &&
-      resolveReplyExpectation(params) !== "result-required") ||
-    readAcceptedUserReplyExpectation(params)
-  ) {
-    return true;
-  }
-  const expectation = resolveReplyExpectation(params);
+  const expectation = resolveReplyExpectation(params, recordedReply);
   return (
-    (expectation === "required" ||
+    Boolean(readAcceptedUserReplyExpectation(params, recordedReply)) ||
+    ((expectation === "required" ||
       (params.oneShotCliRun === true && expectation === "result-required")) &&
-    !isSyntheticSourceReplyTurn(params) &&
-    params.currentInboundEventKind !== "room_event" &&
-    (params.trigger === undefined || params.trigger === "user" || params.trigger === "manual")
+      !isSyntheticSourceReplyTurn(params) &&
+      params.currentInboundEventKind !== "room_event" &&
+      (params.trigger === undefined || params.trigger === "user" || params.trigger === "manual"))
   );
 }
 

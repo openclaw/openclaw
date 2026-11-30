@@ -13,6 +13,7 @@ import {
   isSyntheticSourceReplyTurn,
   resolveClaimedReplyExpectation,
   resolveReplyCompletion,
+  resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
 } from "../../agents/reply-completion.js";
 import {
@@ -126,7 +127,7 @@ export async function prepareReplyAgentPayloads(state: {
     usage,
   } = accounting;
   let { activeSessionEntry } = accounting;
-  const terminalReplyExpectation =
+  const queuedReplyExpectation =
     followupRun.run.terminalReplyExpectation ??
     resolveSourceReplyExpectation({
       ctx: {
@@ -137,14 +138,16 @@ export async function prepareReplyAgentPayloads(state: {
       cfg,
       scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
     });
-  const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice({
+  const replyPolicy = {
     ...followupRun.run,
     scheduledAutomation: followupRun.run.scheduledAutomation !== undefined,
     config: cfg,
-    terminalReplyExpectation,
+    terminalReplyExpectation: queuedReplyExpectation,
     trigger: resolveReplyRunTrigger(context),
     currentInboundEventKind: followupRun.currentInboundEventKind,
-  });
+  };
+  const terminalReplyExpectation = resolveReplyExpectation(replyPolicy, runResult.meta);
+  const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice(replyPolicy, runResult.meta);
   const backgroundMissingReply =
     !missingReplyNoticeAllowed &&
     (!runResult.meta?.error ||
@@ -551,7 +554,7 @@ export async function prepareReplyAgentPayloads(state: {
     }
   }
 
-  const quietFinal = authoredSilence || automationNoChange;
+  const quietFinal = (authoredSilence || automationNoChange) && completion.outcome !== "missing";
   const sourcePayloads = selectAutomationReplyPayloads(
     payloadArray,
     automationNoChange,

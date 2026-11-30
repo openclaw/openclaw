@@ -164,11 +164,12 @@ it.each(["missing-answer", "provider-refusal", "blocked-tool"])(
 // A person who steered into an automatic run gets the card; an internal run admitted
 // result-required on its own keeps the background policy (no card).
 it.each([
-  { queued: "optional", card: true },
-  { queued: "result-required", card: false },
+  { queued: "optional", acceptedUserReply: true, card: true },
+  { queued: "result-required", acceptedUserReply: true, card: true },
+  { queued: "result-required", acceptedUserReply: undefined, card: false },
 ] as const)(
-  "shows the missing-answer card only after a person joins an automatic run (queued=$queued)",
-  async ({ queued, card }) => {
+  "shows the missing-answer card only after a person joins an automatic run (queued=$queued, accepted=$acceptedUserReply)",
+  async ({ queued, acceptedUserReply, card }) => {
     const followupRun = createFollowupRun({
       inputProvenance: { kind: "internal_system", sourceTool: "session_goal_continue" },
       terminalReplyExpectation: queued,
@@ -177,6 +178,7 @@ it.each([
       payloads: [],
       meta: {
         terminalReplyExpectation: "result-required",
+        acceptedUserReply,
         error: { kind: "incomplete_turn", message: MISSING_REPLY_NOTICE_TEXT },
       },
     });

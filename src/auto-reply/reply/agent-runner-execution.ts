@@ -393,6 +393,7 @@ async function executeAgentTurnInternalLoop(
 
   let subagentContinuationPrepared = false;
   while (true) {
+    let rejectedReply: { acceptedUserReply?: true } | undefined;
     try {
       // Settle a memoized preflight refusal here, before continuation or model work.
       await prepareChildSessionPublication(params.followupRun.run);
@@ -430,6 +431,10 @@ async function executeAgentTurnInternalLoop(
       let fallbackResult: Awaited<ReturnType<typeof runAgentFallbackCandidates>>;
       try {
         fallbackResult = await runAgentFallbackCandidates(cycleParams);
+        if ("error" in fallbackResult) {
+          rejectedReply = fallbackResult;
+          throw fallbackResult.error;
+        }
       } finally {
         // Completion belongs to the turn, including text-only native runtimes
         // whose tool or hook surfaces are disabled.
@@ -449,6 +454,7 @@ async function executeAgentTurnInternalLoop(
       const action = await handleAgentExecutionError({
         turn: params,
         error: err,
+        acceptedUserReply: rejectedReply?.acceptedUserReply,
         runtimeConfig,
         runId,
         state: fallbackCycleState,

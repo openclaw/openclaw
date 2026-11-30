@@ -97,23 +97,33 @@ describe("resolveFollowupDeliveryDecision", () => {
 
   it.each(
     ["telegram", "webchat"].flatMap((channel) =>
-      ["", "NO_REPLY", "Here is the answer."].map((text) => ({ channel, text })),
+      ["", "NO_REPLY", "Here is the answer."].flatMap((text) =>
+        [
+          { sourceTool: "session_goal_continue", suppressNextUserMessagePersistence: true },
+          { sourceTool: "exec", suppressNextUserMessagePersistence: false },
+          { sourceTool: "restart_sentinel", suppressNextUserMessagePersistence: false },
+          { sourceTool: "cron_execution", suppressNextUserMessagePersistence: false },
+        ].map((source) => ({ channel, text, ...source })),
+      ),
     ),
   )(
-    "delivers a steered person's answer or missing-answer card on $channel ($text)",
-    async ({ channel, text }) => {
+    "delivers a steered person's answer or missing-answer card on $channel ($sourceTool, $text)",
+    async ({ channel, text, sourceTool, suppressNextUserMessagePersistence }) => {
       const turn = createTurn();
       turn.queued.originatingChannel = turn.queued.run.messageProvider = channel;
       turn.queued.run.inputProvenance = {
         kind: "internal_system",
-        sourceTool: "session_goal_continue",
+        sourceTool,
       };
-      turn.queued.run.suppressNextUserMessagePersistence = true;
-      turn.queued.run.terminalReplyExpectation = "optional";
+      turn.queued.run.suppressNextUserMessagePersistence = suppressNextUserMessagePersistence;
+      // WebChat automatic turns can already require a result before the person joins.
+      turn.queued.run.terminalReplyExpectation =
+        channel === "webchat" ? "result-required" : "optional";
       const execution = createSettledExecution(text);
       // The runtime records the obligation accepted after this automatic run was queued.
       expectDefined(execution.outcome.result.meta, "terminal metadata").terminalReplyExpectation =
         "result-required";
+      Object.assign(execution.outcome.result.meta, { acceptedUserReply: true });
       const decision = await decide(
         turn,
         execution,

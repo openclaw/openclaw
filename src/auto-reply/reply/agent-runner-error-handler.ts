@@ -51,6 +51,7 @@ type ErrorAction =
 export async function handleAgentExecutionError(params: {
   turn: AgentTurnParams;
   error: unknown;
+  acceptedUserReply?: true;
   runtimeConfig: AgentTurnParams["followupRun"]["run"]["config"];
   runId: string;
   state: AgentFallbackCycleState;
@@ -62,6 +63,7 @@ export async function handleAgentExecutionError(params: {
 }): Promise<ErrorAction> {
   const turn = params.turn;
   const err = params.error;
+  const acceptedUserReply = params.acceptedUserReply;
   // A failed candidate leaves its backstop pending; settlement takes it before later work.
   // This keeps session-override failures from being mislabeled as model failures.
   const postCompactionModelFailure =
@@ -112,10 +114,13 @@ export async function handleAgentExecutionError(params: {
     );
     turn.replyOperation?.fail("run_failed", err);
     await params.modelPatch.fail(err);
-    const replyExpectation = resolveReplyExpectation({
-      ...turn.followupRun.run,
-      scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
-    });
+    const replyExpectation = resolveReplyExpectation(
+      {
+        ...turn.followupRun.run,
+        scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
+      },
+      { acceptedUserReply },
+    );
     payload.text = resolveAgentRunFailureText({
       text: payload.text,
       replyExpectation,
@@ -129,6 +134,7 @@ export async function handleAgentExecutionError(params: {
       kind: "final",
       payload: markAgentRunFailureReplyPayload(payload),
       postCompactionModelFailure,
+      acceptedUserReply,
     };
   };
   const resolveReplyOperationAbortAction = (abortError: unknown): ErrorAction | undefined => {
@@ -163,6 +169,7 @@ export async function handleAgentExecutionError(params: {
   const finalFailure = (text: string) => ({
     kind: "final" as const,
     payload: markAgentRunFailureReplyPayload({ text }),
+    acceptedUserReply,
   });
   const replyOperationAbortAction = resolveReplyOperationAbortAction(err);
   if (replyOperationAbortAction) {

@@ -58,6 +58,7 @@ export type AgentTurnInternalResult =
       payload: ReplyPayload;
       resolved?: { provider: string; model: string };
       postCompactionModelFailure?: true;
+      acceptedUserReply?: true;
     };
 
 export type SettledAgentTurn = {
@@ -103,6 +104,7 @@ export type AgentTurnExecutionResult = {
         payload: ReplyPayload;
         resolved?: { provider: string; model: string };
         postCompactionModelFailure?: true;
+        acceptedUserReply?: true;
       };
 };
 

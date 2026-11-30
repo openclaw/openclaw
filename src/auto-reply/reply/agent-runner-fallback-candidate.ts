@@ -3,7 +3,9 @@ import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-bu
 import { resolveCliBackendConfig } from "../../agents/cli-backends.js";
 import { resolveRunEntryCliRuntime } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
+import type { EmbeddedAgentRunEntryResult } from "../../agents/embedded-agent-runner/run-entry.types.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
+import { readAcceptedUserReplyExpectation } from "../../agents/reply-completion.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveCandidateAgentRuntime } from "../../agents/thinking-runtime.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
@@ -55,6 +57,7 @@ import {
 /** Runs the provider/model fallback candidates while preserving cross-candidate delivery state. */
 export async function runAgentFallbackCandidates(params: AgentFallbackCycleParams) {
   const turn = params.turn;
+  let rejectedReply: { acceptedUserReply?: true } | undefined;
   const sourceReplyDeliveryRuntimeOptions = turn.opts as
     | SourceReplyDeliveryRuntimeOptions
     | undefined;
@@ -143,7 +146,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       }),
     };
   };
-  return params.timing.measure("model_fallback", () =>
+  const fallback = params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       preparedRunAdmission: params.preparedRunAdmission,
       modelResolve: {
@@ -459,6 +462,18 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
             result.meta?.systemPromptReport,
           );
           return result;
+        } catch (error) {
+          if (
+            turn.followupRun.run.inputProvenance?.kind === "internal_system" &&
+            readAcceptedUserReplyExpectation({
+              runId: params.runId,
+              lifecycleGeneration: params.state.lifecycleGeneration,
+              admittedRunContext: params.preparedRunAdmission,
+            })
+          ) {
+            rejectedReply = { acceptedUserReply: true };
+          }
+          throw error;
         } finally {
           runStart.close();
           if (!params.scheduledMessageActionTurnCapability) {
@@ -468,6 +483,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       },
     }),
   );
+  return fallback.catch((error: unknown) => ({ error, ...rejectedReply }));
 }
 
-export type AgentFallbackCandidatesResult = Awaited<ReturnType<typeof runAgentFallbackCandidates>>;
+export type AgentFallbackCandidatesResult = EmbeddedAgentRunEntryResult<EmbeddedAgentRunResult>;

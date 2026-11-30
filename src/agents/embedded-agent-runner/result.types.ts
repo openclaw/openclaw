@@ -173,6 +173,8 @@ export type EmbeddedAgentRunMeta = {
   intentionalTerminalCompletion?: "tool-batch";
   terminalReply?: AgentRunTerminalReplySnapshot;
   terminalReplyExpectation?: ReplyExpectation;
+  /** This internal run accepted a person's non-optional input after admission. */
+  acceptedUserReply?: true;
   /** Retain a failed internal result without a user-facing retry notice. */
   suppressErrorNotice?: boolean;
   yielded?: boolean;

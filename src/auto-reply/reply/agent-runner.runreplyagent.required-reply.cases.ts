@@ -31,6 +31,31 @@ export function registerRequiredReplyCompletionCases({
   createMinimalRun,
   state,
 }: RequiredReplyFixture): void {
+  it.each(["empty", "silent"] as const)(
+    "delivers a missing-answer card for a steered primary internal run ending %s",
+    async (ending) => {
+      state.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [],
+        meta: {
+          acceptedUserReply: true,
+          terminalReplyExpectation: "result-required",
+          terminalReply: { disposition: ending },
+        },
+      });
+      const { run } = createMinimalRun({
+        runOverrides: {
+          inputProvenance: { kind: "internal_system", sourceTool: "session_goal_resume" },
+          terminalReplyExpectation: "optional",
+        },
+      });
+      expect(await run()).toMatchObject({
+        text: "No answer was returned. Ask again if you still need one.",
+        isError: true,
+        isStatusNotice: true,
+      });
+    },
+  );
+
   it("reports missing output after filtering silentExpected narration", async () => {
     const onPartialReply = vi.fn();
     const onBlockReply = vi.fn();

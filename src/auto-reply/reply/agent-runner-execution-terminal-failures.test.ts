@@ -5,6 +5,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
+import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { buildPayloads } from "../../agents/embedded-agent-runner/run/payloads.test-helpers.js";
 import { FailoverError } from "../../agents/failover-error.js";
 import { MODEL_CHAT_REJECTED_CODE } from "../../agents/failover/error.js";
@@ -26,6 +27,7 @@ import { deriveGatewaySessionLifecycleProjectionPatch } from "../../gateway/sess
 import { reports, seed, target } from "../../gateway/session-lifecycle-run-failure.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "../../gateway/session-lifecycle-state.js";
 import { readSessionMessagesAsync } from "../../gateway/session-transcript-readers.js";
+import type * as AgentRunRegistry from "../../infra/agent-run-registry.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import {
   markGatewayRestartDraining,
@@ -45,6 +47,8 @@ import {
   type EmbeddedAgentParams,
 } from "./agent-runner-execution.test-support.js";
 import { buildKnownAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
+import { resolveFollowupDeliveryDecision } from "./followup-delivery.js";
+import { createTurn } from "./followup-delivery.test-helpers.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
 import {
   REPLY_OPERATION_RUN_STATE,
@@ -78,6 +82,64 @@ async function finalPayload(params: Parameters<typeof runTurn>[0] = {}) {
   assert(result.kind === "final");
   return result.payload;
 }
+
+it.each([
+  { reason: "billing", message: "Insufficient credits", visible: /billing|credit|balance/i },
+  { reason: "auth", message: "Invalid API key", visible: /sign in/i },
+  {
+    reason: "context_overflow",
+    message: "Context window exceeded",
+    visible: /context overflow/i,
+  },
+] as const)("delivers a steered internal run's rejected $reason failure", async (failure) => {
+  const registry = await vi.importActual<typeof AgentRunRegistry>(
+    "../../infra/agent-run-registry.js",
+  );
+  let acceptedRunId: string | undefined;
+  state.runEmbeddedAgentMock.mockImplementationOnce(
+    async (params: RunEmbeddedAgentInternalParams) => {
+      acceptedRunId = params.runId;
+      const admittedRunContext =
+        params.admittedRunContext ?? (await params.preparedRunAdmission?.admit("embedded"));
+      assert(admittedRunContext);
+      registry.registerAgentRunContext(params.runId, {
+        lifecycleGeneration: params.lifecycleGeneration,
+      });
+      const context = registry.getAgentRunContext(params.runId);
+      assert(context);
+      context.acceptedUserReply = {
+        operationalRunInstance: admittedRunContext.operationalRunInstance,
+        expectation: "result-required",
+      };
+      throw new FailoverError(failure.message, { reason: failure.reason });
+    },
+  );
+  const followupRun = createFollowupRun({
+    inputProvenance: { kind: "internal_system", sourceTool: "session_goal_continue" },
+    terminalReplyExpectation: "optional",
+    suppressNextUserMessagePersistence: true,
+  });
+  try {
+    const execution = await runRawTurn(createMinimalRunAgentTurnParams({ followupRun }));
+    assert(execution.outcome.kind === "rejected");
+    // Delivery must use the result's fact, not the run registry after cleanup.
+    if (acceptedRunId) {
+      registry.clearAgentRunContext(acceptedRunId);
+    }
+    const decision = await resolveFollowupDeliveryDecision({
+      turn: createTurn({ runId: execution.runId, queued: followupRun }),
+      execution,
+    });
+    expect(decision).toMatchObject({
+      kind: "deliver",
+      payloads: [{ text: expect.stringMatching(failure.visible), isError: true }],
+    });
+  } finally {
+    if (acceptedRunId) {
+      registry.clearAgentRunContext(acceptedRunId);
+    }
+  }
+});
 
 it.each([
   { message: MISSING_REPLY_NOTICE_TEXT, expected: MISSING_REPLY_NOTICE_TEXT },

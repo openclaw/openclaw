@@ -119,8 +119,10 @@ export async function resolveFollowupDeliveryDecision(params: {
     turn.queued,
     turn.config,
     execution.outcome.kind === "settled"
-      ? execution.outcome.result.meta?.terminalReplyExpectation
-      : undefined,
+      ? execution.outcome.result.meta
+      : execution.outcome.kind === "rejected"
+        ? execution.outcome
+        : undefined,
   );
   const isInteractive =
     isRequiredReplyExpectation(terminalReplyExpectation) ||

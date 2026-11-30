@@ -28,6 +28,7 @@ import {
   createMissingReplyNotice,
   isHostMissingReplyNoticeText,
   MISSING_REPLY_NOTICE_TEXT,
+  readAcceptedUserReplyExpectation,
   resolveReplyExpectation,
   shouldDeliverMissingReplyNotice,
 } from "../../reply-completion.js";
@@ -628,6 +629,11 @@ async function completeEmbeddedRun(
         agentHarnessResultClassification: input.attempt.agentHarnessResultClassification,
         terminalReply,
         terminalReplyExpectation: resolveReplyExpectation(input.runParams),
+        acceptedUserReply:
+          input.runParams.inputProvenance?.kind === "internal_system" &&
+          readAcceptedUserReplyExpectation(input.runParams)
+            ? true
+            : undefined,
         ...(suppressErrorNotice ? { suppressErrorNotice } : {}),
         ...(error
           ? { error }

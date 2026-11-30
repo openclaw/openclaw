@@ -29,6 +29,7 @@ export function resolveAgentTurnExecutionOutcome(
         sessionWriter: internal.sessionWriter,
         payload: internal.payload,
         resolved: internal.resolved,
+        acceptedUserReply: internal.acceptedUserReply,
         ...(internal.postCompactionModelFailure
           ? { postCompactionModelFailure: internal.postCompactionModelFailure }
           : {}),
