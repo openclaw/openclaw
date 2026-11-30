@@ -296,7 +296,8 @@ describe("chunkDiscordText", () => {
     });
 
     // The planner passes raw text to the adapter chunker before any Markdown
-    // conversion, so the boundary that ships is this one, not a direct chunker call.
+    // conversion, so the boundary that ships is this one. Table conversion is its
+    // own stage with its own tests, so conversion stays off and this pins the raw source.
     it.each(["length", "newline"] as const)(
       "keeps line boundaries through the planner and adapter chunker in %s mode",
       (chunkMode) => {
@@ -311,6 +312,7 @@ describe("chunkDiscordText", () => {
           chunker: discordOutbound.chunker,
           textLimit: 2000,
           chunkMode,
+          formatting: { tableMode: "off" },
         });
 
         expect(units.length).toBeGreaterThan(1);
