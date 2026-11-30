@@ -32,6 +32,8 @@ export type TelegramChannelIngressResolver = (
 
 export type TelegramMessageContextOptions = {
   threadSpec?: TelegramThreadSpec;
+  /** Telegram delivered this request as one original message from an identified human. */
+  directUserMessage?: boolean;
   commandSource?: "text" | "native";
   forceWasMentioned?: boolean;
   messageIdOverride?: string;
