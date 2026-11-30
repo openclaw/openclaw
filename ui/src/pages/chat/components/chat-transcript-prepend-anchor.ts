@@ -128,7 +128,9 @@ export class TranscriptPrependAnchor {
     commanded: boolean,
     readingProjectionChanged = false,
   ): void {
-    if (commanded) {
+    // The filtered reveal can still be moving when the full projection takes over.
+    // Its offset must yield to the fixed return just captured for this commit.
+    if (commanded && !this.returningReader) {
       this.#pending = null;
     } else if (this.hasPrepend || readingProjectionChanged) {
       this.retainReader(element);
