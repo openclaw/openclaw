@@ -1,10 +1,10 @@
-import { createMemo, onSettled, Show } from "solid-js";
+import { createMemo, createStore, onSettled, Show } from "solid-js";
 import { templateCatalogPackageNameFromPath, pathForRoute } from "../../app-route-paths.ts";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsPage } from "../../components/solid/settings-ui.tsx";
-import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
+import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { TemplatesCatalogDialog } from "../agents-home/templates-catalog-dialog.tsx";
 import type { TemplatesExploreSelection } from "../agents-home/templates-explore.tsx";
@@ -47,19 +47,28 @@ function TemplatesLoading() {
 
 export function TemplatesPage(props: { routeData: TemplatesRouteData | undefined }) {
   const context = useApplication();
-  const gateway = projectGateway(context.gateway);
   const runtimeConfig = projectRuntimeConfig(context.runtimeConfig);
   const available = () => isTemplatesAvailable(runtimeConfig.read().state);
-  // A Template detail replaces Explore inside this route. Returning from it reopens the
-  // same search and category; leaving Templates starts over.
-  const exploreSelection: TemplatesExploreSelection = { query: "", category: "" };
+  // Keep filters while a detail replaces Explore, but never carry them to another Gateway identity.
+  const [selection, setSelection] = createStore<TemplatesExploreSelection>({
+    query: "",
+    category: "",
+  });
+  const explore = {
+    selection,
+    onSelectionChange: (change: Partial<TemplatesExploreSelection>) =>
+      setSelection((draft) => {
+        Object.assign(draft, change);
+      }),
+  };
+  const gateway = useGatewayPage({
+    getGateway: () => context.gateway,
+    onIdentityChange: () => explore.onSelectionChange({ query: "", category: "" }),
+  });
   // Query changes select a different draft; gateway reconnects may only resume the same one.
   const draftSearch = createMemo(() => props.routeData?.location.search ?? "");
   const draftTarget = createMemo(() => templateDraftTargetFromSearch(draftSearch()));
-  const connectedDraftTarget = () => {
-    gateway.revision();
-    return context.gateway.snapshot.client ? draftTarget() : null;
-  };
+  const connectedDraftTarget = () => (gateway.snapshot?.client ? draftTarget() : null);
   const source = createMemo(
     () => {
       const data = props.routeData;
@@ -94,16 +103,7 @@ export function TemplatesPage(props: { routeData: TemplatesRouteData | undefined
           when={connectedDraftTarget()}
           keyed
           fallback={
-            <Show
-              when={source()}
-              keyed
-              fallback={
-                <TemplatesCatalogDialog
-                  exploreSelection={exploreSelection}
-                  onExploreSelectionChange={(change) => Object.assign(exploreSelection, change)}
-                />
-              }
-            >
+            <Show when={source()} keyed fallback={<TemplatesCatalogDialog explore={explore} />}>
               {(selectedSource) => (
                 <TemplatesCatalogDialog
                   initialPackageName={selectedSource.packageName}

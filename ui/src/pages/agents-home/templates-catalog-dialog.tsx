@@ -33,13 +33,18 @@ registerEnglishCatalog(registerTemplatesEnglish);
 
 type TemplatesDialogProps = {
   onClose?: () => void;
-  initialPackageName?: string;
-  initialVersion?: string;
-  modal?: boolean;
-  /** Explore's search and category, kept by the page while a Template detail replaces it. */
-  exploreSelection?: TemplatesExploreSelection;
-  onExploreSelectionChange?: (change: Partial<TemplatesExploreSelection>) => void;
-};
+} & (
+  | { initialPackageName: string; initialVersion?: string; modal?: boolean; explore?: never }
+  | {
+      initialPackageName?: never;
+      initialVersion?: never;
+      modal?: never;
+      explore: {
+        selection: Readonly<TemplatesExploreSelection>;
+        onSelectionChange: (change: Partial<TemplatesExploreSelection>) => void;
+      };
+    }
+);
 
 function pluginReleaseKey(ref: string, version: string) {
   return `${ref}@${version}`;
@@ -526,15 +531,17 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
       <Show
         when={props.initialPackageName || view().consentWarning}
         fallback={
-          <TemplatesExplore
-            onSelect={(entry) => model.openDetails(entry)}
-            onAdd={(entry) => void model.addEntry(entry)}
-            addingPackageName={view().applying ? (view().selected?.packageName ?? null) : null}
-            addDisabled={!view().canAdd || view().applying}
-            addFailure={view().addFailure}
-            selection={props.exploreSelection}
-            onSelectionChange={props.onExploreSelectionChange}
-          />
+          props.explore && (
+            <TemplatesExplore
+              onSelect={(entry) => model.openDetails(entry)}
+              onAdd={(entry) => void model.addEntry(entry)}
+              addingPackageName={view().applying ? (view().selected?.packageName ?? null) : null}
+              addDisabled={!view().canAdd || view().applying}
+              addFailure={view().addFailure}
+              selection={props.explore.selection}
+              onSelectionChange={props.explore.onSelectionChange}
+            />
+          )
         }
       >
         <Show when={props.modal} fallback={content}>
