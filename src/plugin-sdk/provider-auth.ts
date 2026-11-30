@@ -128,3 +128,5 @@ export {
   listUsableProviderAuthProfileIdsAsync,
   resolveProviderAuthProfileApiKey,
 } from "../plugins/provider-auth-availability.js";
+
+export { ProviderAuthFailure } from "../plugins/provider-auth-failure.js";

@@ -70,6 +70,7 @@ export function preparedModelCatalogAuthIdentity(
           refresh: _refresh,
           expires: _expires,
           idToken: _idToken,
+          dpop: _dpop,
           copyToAgents: _copyToAgents,
           ...account
         } = profile;

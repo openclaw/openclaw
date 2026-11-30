@@ -39,16 +39,16 @@ or connection results, not sign-out instructions.
 
 Check results carry a `status` bucket (`ok`, `auth`, `rate_limit`, `billing`, `timeout`, `format`, `unknown`, `no_model`) plus a stable `reasonCode` when the check never reached a model call:
 
-| `reasonCode`             | Meaning                                                                      |
-| ------------------------ | ---------------------------------------------------------------------------- |
-| `excluded_by_auth_order` | Profile omitted from the explicit auth order for its provider.               |
-| `missing_credential`     | No inline credential or SecretRef is configured.                             |
-| `expired`                | Token `expires` is in the past, or an OAuth refresh is still in progress.    |
-| `refresh_failed`         | An OAuth refresh failed terminally; only a fresh sign-in recovers.           |
-| `invalid_expires`        | `expires` is not a valid positive Unix ms timestamp.                         |
-| `unresolved_ref`         | Configured SecretRef could not be resolved.                                  |
-| `ineligible_profile`     | Profile is incompatible with provider config (includes malformed key input). |
-| `no_model`               | Credentials exist but no model candidate that can be tested resolved.        |
+| `reasonCode`             | Meaning                                                                             |
+| ------------------------ | ----------------------------------------------------------------------------------- |
+| `excluded_by_auth_order` | Profile omitted from the explicit auth order for its provider.                      |
+| `missing_credential`     | No inline credential or SecretRef is configured.                                    |
+| `expired`                | Token or OAuth refresh grant has expired, or an OAuth refresh is still in progress. |
+| `refresh_failed`         | An OAuth refresh failed terminally; only a fresh sign-in recovers.                  |
+| `invalid_expires`        | `expires` is not a valid positive Unix ms timestamp.                                |
+| `unresolved_ref`         | Configured SecretRef could not be resolved.                                         |
+| `ineligible_profile`     | Profile is incompatible with provider config (includes malformed key input).        |
+| `no_model`               | Credentials exist but no model candidate that can be tested resolved.               |
 
 Eligibility checks report `ok` as the reason code for usable credentials.
 
@@ -236,6 +236,12 @@ Explicit copy flows, such as `openclaw agents add`, use this portability policy:
 - `api_key` and `token` profiles are portable unless `copyToAgents: false`.
 - `oauth` profiles are not portable by default because refresh tokens can be single-use or rotation-sensitive.
 - Provider-owned OAuth flows may opt in with `copyToAgents: true` only when copying refresh material across agents is known safe; the opt-in only applies when the profile carries inline access/refresh material.
+
+OAuth accounts may store `dpop`, an RFC 9449 device key bound to the refresh token.
+These accounts never copy to other agents, even with `copyToAgents: true`.
+Secret-free account inventories and refresh markers omit the key.
+The optional `refreshExpiresAt` is the refresh grant's end time in epoch milliseconds.
+Once it expires, the account is ineligible and cannot refresh: sign in again.
 
 Non-portable profiles remain available through the shared read-through base unless the target agent signs in separately and creates its own local profile.
 

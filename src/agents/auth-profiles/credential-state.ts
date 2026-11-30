@@ -59,11 +59,22 @@ export function hasUsableOAuthCredential(
     return false;
   }
   const now = opts?.now ?? Date.now();
+  if (credential.refreshExpiresAt !== undefined && credential.refreshExpiresAt <= now) {
+    return false;
+  }
   const refreshMarginMs = Math.max(0, opts?.refreshMarginMs ?? DEFAULT_OAUTH_REFRESH_MARGIN_MS);
   return (
     resolveTokenExpiryState(credential.expires, now, {
       expiringWithinMs: refreshMarginMs,
     }) === "valid"
+  );
+}
+
+/** A literal refresh token whose grant has not ended (`refreshExpiresAt`). */
+export function hasRefreshableOAuthGrant(credential: OAuthCredential, now = Date.now()): boolean {
+  return (
+    normalizeSecretInputString(credential.refresh) !== undefined &&
+    (credential.refreshExpiresAt === undefined || credential.refreshExpiresAt > now)
   );
 }
 
@@ -112,6 +123,9 @@ export function evaluateStoredCredentialEligibility(params: {
   }
   // A pending fence may still settle: its owner restores or replaces the grant.
   if (isOAuthRefreshFence(credential)) {
+    return { eligible: false, reasonCode: "expired" };
+  }
+  if (credential.refreshExpiresAt !== undefined && credential.refreshExpiresAt <= now) {
     return { eligible: false, reasonCode: "expired" };
   }
   if (

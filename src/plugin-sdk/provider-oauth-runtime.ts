@@ -7,6 +7,7 @@ import {
 } from "../../packages/normalization-core/src/number-coercion.js";
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import type { Model } from "../llm/types.js";
+import { ProviderAuthFailure, providerAuthFailureFromOAuthError } from "../plugins/provider-auth-failure.js";
 import { generatePkceVerifierChallenge } from "./oauth-utils.js";
 export { oauthErrorHtml, oauthSuccessHtml } from "../shared/oauth-page.js";
 export {
@@ -149,7 +150,7 @@ export { generateBase64UrlOAuthState as generateOAuthState };
  * Parses callback URLs, raw query strings, `code#state`, or plain pasted codes.
  * Empty input returns an empty object so callers can keep prompting.
  */
-export function parseOAuthAuthorizationInput(
+function parseLegacyOAuthAuthorizationInput(
   /** Raw callback URL, query string, `code#state`, or pasted code. */
   input: string,
 ): OAuthAuthorizationInput {
@@ -180,6 +181,57 @@ export function parseOAuthAuthorizationInput(
   }
 
   return { code: value };
+}
+
+export function parseOAuthAuthorizationInput(
+  input: string,
+  expected: { state?: string; signInUrl?: string },
+): { code: string; state?: string };
+/**
+ * @deprecated Pass `expected` for validation. The shipped one-argument call (v2026.11.6) never
+ * throws: input without a usable code returns `{}` so existing callers keep prompting.
+ */
+export function parseOAuthAuthorizationInput(input: string): OAuthAuthorizationInput;
+export function parseOAuthAuthorizationInput(
+  input: string,
+  expected?: { state?: string; signInUrl?: string },
+): OAuthAuthorizationInput {
+  if (!expected) {
+    return parseLegacyOAuthAuthorizationInput(input);
+  }
+  // Copying from a chat or terminal often wraps the address in quotes.
+  const value = input
+    .trim()
+    .replace(/^(["'`“‘])([\s\S]*)["'`”’]$/u, "$2")
+    .trim();
+  const url = URL.parse(value);
+  const signIn = expected.signInUrl ? URL.parse(expected.signInUrl) : null;
+  if (url && signIn && url.origin === signIn.origin && url.pathname === signIn.pathname) {
+    throw new ProviderAuthFailure("paste_sign_in_page");
+  }
+  let params = url?.searchParams;
+  let code: string | undefined;
+  let state: string | undefined;
+  if (url) {
+    // Redirect addresses carry the answer in the query string.
+  } else if (/(?:^|[?&])(?:code|state|error)=/.test(value)) {
+    params = new URLSearchParams(value);
+  } else {
+    [code, state] = value.split("#", 2);
+  }
+  code = (params ? params.get("code") : code)?.trim() || undefined;
+  state = (params ? params.get("state") : state)?.trim() || undefined;
+  if (state && expected.state && state !== expected.state) {
+    throw new ProviderAuthFailure("paste_wrong_attempt");
+  }
+  const error = params?.get("error");
+  if (error) {
+    throw providerAuthFailureFromOAuthError(error);
+  }
+  if (!code) {
+    throw new ProviderAuthFailure("paste_no_code");
+  }
+  return state ? { code, state } : { code };
 }
 
 /** Converts provider `expires_in` seconds into safe positive milliseconds. */

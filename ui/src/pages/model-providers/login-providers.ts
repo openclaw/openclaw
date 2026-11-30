@@ -24,6 +24,7 @@ type LoginProvider = {
   choices: LoginChoice[];
   authProviders: string[];
   apiKeyProvider?: string;
+  apiKeyLabel?: string;
 };
 
 export function buildLoginProviders({
@@ -73,7 +74,10 @@ export function buildLoginProviders({
         : [capability.provider];
       for (const id of new Set(brands)) {
         const group = ensureGroup(id, capability.provider);
-        group.apiKeyProvider ??= capability.provider;
+        if (!group.apiKeyProvider) {
+          group.apiKeyProvider = capability.provider;
+          group.apiKeyLabel = capability.quickApiKeyLabel;
+        }
       }
     }
   }

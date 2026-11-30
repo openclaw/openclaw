@@ -4,14 +4,13 @@
  * locks, adopts safer main-store credentials, and mirrors refreshed tokens.
  */
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeSecretInputString } from "../../config/types.secrets.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { OAUTH_REFRESH_CALL_TIMEOUT_MS, authProfilesLog } from "./constants.js";
 import { observeCanonicalAuthProfileCredentials } from "./credential-observation.js";
-import { hasUsableOAuthCredential } from "./credential-state.js";
+import { hasRefreshableOAuthGrant, hasUsableOAuthCredential } from "./credential-state.js";
 import { resolveEffectiveOAuthCredentialCore } from "./effective-oauth.js";
 import {
   isPersistedExternalCliAuthProfile,
@@ -275,7 +274,7 @@ export function createOAuthManager() {
             await failTerminalPeers(cred);
             return { kind: "unavailable" };
           }
-          if (normalizeSecretInputString(credentialToRefresh.refresh) === undefined) {
+          if (!hasRefreshableOAuthGrant(credentialToRefresh)) {
             return { kind: "unavailable" };
           }
           if (!(await canRefreshOAuthCredential(credentialToRefresh.provider, params.cfg))) {

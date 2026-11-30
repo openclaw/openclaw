@@ -33,13 +33,14 @@ export type PreparedAuthProfileStoreOwner = AuthProfileStoreOwner & { env: NodeJ
 export type OAuthProvider = string;
 
 /** Refreshable OAuth credential fields persisted for provider auth profiles. */
-export type OAuthCredentials = OAuthCredentialMetadata & {
-  access: string;
-  refresh: string;
-  expires: number;
-  provider?: OAuthProvider;
-  email?: string;
-};
+export type OAuthCredentials = OAuthCredentialMetadata &
+  Pick<
+    Extract<InlineAuthProfileCredential, { type: "oauth" }>,
+    "access" | "refresh" | "expires" | "dpop" | "refreshExpiresAt"
+  > & {
+    provider?: OAuthProvider;
+    email?: string;
+  };
 
 export type ApiKeyCredential = SchemaContract<
   Omit<Extract<InlineAuthProfileCredential, { type: "api_key" }>, "key">

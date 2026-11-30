@@ -28,6 +28,7 @@ let packageVersionMemo: string | undefined;
 export function resolveGoogleApiClientHeaders(params: {
   baseUrl: string;
   model: Model;
+  perUserQuota?: boolean;
 }): ModelRequestHeaders {
   const hostHeaders = getAiTransportHost().resolveProviderRequestHeaders({
     provider: "google",
@@ -35,14 +36,12 @@ export function resolveGoogleApiClientHeaders(params: {
     baseUrl: params.baseUrl,
     model: params.model,
   });
-  if (hostHeaders?.["x-goog-api-client"]) {
-    return hostHeaders;
-  }
+  const version = (packageVersionMemo ||=
+    (typeof process !== "undefined" && process.env?.OPENCLAW_VERSION) || packageManifest.version);
   return {
     ...hostHeaders,
-    "x-goog-api-client": `openclaw/${(packageVersionMemo ||=
-      (typeof process !== "undefined" && process.env?.OPENCLAW_VERSION) ||
-      packageManifest.version)}`,
+    "x-goog-api-client": hostHeaders?.["x-goog-api-client"] ?? `openclaw/${version}`,
+    ...(params.perUserQuota ? { "User-Agent": `openclaw/${version}` } : {}),
   };
 }
 
@@ -248,6 +247,7 @@ export function normalizeGoogleInteractionsToolChoice(
 
 export type GoogleInteractionsOptions = Omit<GoogleProviderOptions, "toolChoice"> &
   ProviderStreamOptions & {
+    perUserQuota?: boolean;
     toolChoice?: GoogleInteractionsToolChoice;
   };
 

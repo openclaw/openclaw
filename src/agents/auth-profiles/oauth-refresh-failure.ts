@@ -323,7 +323,13 @@ function collectOAuthCredentialSecrets(
 ): string[] {
   const secrets = new Set<string>();
   for (const credential of credentials) {
-    for (const secret of [credential?.access, credential?.refresh, credential?.idToken]) {
+    for (const secret of [
+      credential?.access,
+      credential?.refresh,
+      credential?.idToken,
+      credential?.dpop?.jwk.d,
+      credential?.dpop ? JSON.stringify(credential.dpop.jwk) : undefined,
+    ]) {
       if (secret) {
         secrets.add(secret);
       }

@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import { classifyGooglePlanError, formatGooglePlanError } from "./plan-errors.js";
+
+const dailyLimit = `Google Interactions API error HTTP 429: {"error":{"code":"too_many_requests","message":"You've reached today's AI Ultra limit for gemini-flash-lite-latest in third-party apps. Your daily limit refreshes in 5 hours, 18 minutes. Until then, you can switch to other models."}}`;
+
+describe("Google AI Ultra plan errors", () => {
+  it("pauses a daily limit on the shared pool with its reset and no upgrade link", () => {
+    const ctx = { errorMessage: dailyLimit, status: 429, modelId: "gemini-flash-lite-latest" };
+    expect(classifyGooglePlanError(ctx)).toBe("rate_limit");
+    const copy = formatGooglePlanError(ctx);
+    expect(copy).toBe(
+      "You've reached today's Google AI Ultra plan limit for gemini-3.5-flash-lite. It refreshes in 5 hours, 18 minutes. Until then, switch to another Gemini model or use a Gemini API key.",
+    );
+    expect(copy).not.toContain("one.google.com");
+  });
+
+  it("sends a plan refusal to Google AI plans and leaves API-key refusals alone", () => {
+    const plan = {
+      errorMessage:
+        'Google Interactions API error HTTP 403: {"error":{"code":"permission_denied","message":"Upgrade at https://one.google.com/ai to use AI Ultra in third-party apps."}}',
+    };
+    expect(classifyGooglePlanError(plan)).toBe("billing");
+    expect(formatGooglePlanError(plan)).toContain(
+      "Upgrade to Google AI Ultra: https://one.google.com/settings",
+    );
+
+    const apiKey = {
+      errorMessage:
+        'Google Interactions API error HTTP 403: {"error":{"code":403,"message":"API key not valid.","status":"PERMISSION_DENIED"}}',
+    };
+    expect(classifyGooglePlanError(apiKey)).toBeUndefined();
+    expect(formatGooglePlanError(apiKey)).toBeUndefined();
+  });
+
+  it("treats a failed interaction as a server error", () => {
+    expect(
+      classifyGooglePlanError({
+        errorMessage: "Google Interactions API completed with status: failed",
+      }),
+    ).toBe("server_error");
+  });
+});
