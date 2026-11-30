@@ -118,6 +118,7 @@ it.each(["matching", "staged arguments", "staged inline environment", "duplicate
   "uses the %s launchd definition for a Gateway's own restart",
   (definition) => {
     mockProcessPlatform("darwin");
+    const notes = '{\n\t"group": {\n\t\t"enabled": true\n\t}\n\n}\n';
     withEnv(
       { VITEST: undefined, NODE_ENV: undefined, HOME: "/Users/test", OPENCLAW_PROFILE: "default" },
       () => {
@@ -128,7 +129,7 @@ it.each(["matching", "staged arguments", "staged inline environment", "duplicate
               stdout: JSON.stringify({
                 ProgramArguments: launchdArgs,
                 EnvironmentVariables: {
-                  NOTES: "first\n\n second\n",
+                  NOTES: notes,
                   OPENCLAW_GATEWAY_PORT:
                     definition === "staged inline environment" ? "18882" : "18881",
                 },
@@ -140,9 +141,9 @@ it.each(["matching", "staged arguments", "staged inline environment", "duplicate
               definition === "staged arguments"
                 ? ["/usr/bin/node", "/checkout/dist/index.js", "gateway"]
                 : launchdArgs,
-              "\t\tNOTES => first\n\n second\n",
               "\t\tOPENCLAW_GATEWAY_PORT => 18881",
               ...(definition === "duplicate key" ? ["\t\tOPENCLAW_GATEWAY_PORT => 18881"] : []),
+              `\t\tNOTES => ${notes}`,
             );
           }
           return { status: 0, stdout: "" };
@@ -153,7 +154,7 @@ it.each(["matching", "staged arguments", "staged inline environment", "duplicate
         const kickstarts = spawnSyncMock.mock.calls.filter(
           ([command, args]) => command === "launchctl" && args[0] === "kickstart",
         );
-        if (definition !== "matching") {
+        if (definition === "staged arguments" || definition === "staged inline environment") {
           expect(kickstarts).toEqual([]);
           expect(spawnMock).toHaveBeenCalledWith(
             "/bin/sh",

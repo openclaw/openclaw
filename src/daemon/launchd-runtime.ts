@@ -121,28 +121,29 @@ export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2
   if (!plist || plist.error || plist.status !== 0) {
     return false;
   }
-  const definition = safeParseJsonRecord(plist.stdout);
-  const args = definition?.ProgramArguments;
-  const environment = definition?.EnvironmentVariables ?? {};
-  // Kickstart can still use the registered job if the plist cannot supply its replacement.
-  if (!isStringArray(args) || !args.length || !isStringRecord(environment)) {
-    return false;
-  }
   try {
     const job = parseLaunchctlJob(loaded.stdout, target);
+    const definition = safeParseJsonRecord(plist.stdout);
+    const args = definition?.ProgramArguments;
+    // Only a known difference reloads; otherwise kickstart, which needs no readable plist.
+    if (!isStringArray(args) || !args.length || !job.arguments?.length) {
+      return false;
+    }
+    if (!isDeepStrictEqual(args, job.arguments)) {
+      return true;
+    }
+    const environment = definition?.EnvironmentVariables ?? {};
     return (
-      !isDeepStrictEqual(args, job.arguments) ||
-      // The section is optional. A printed header without a readable block is malformed.
-      (job.environment === undefined && job.fields.has("environment")) ||
+      job.environment !== undefined &&
+      isStringRecord(environment) &&
       !launchAgentEnvironmentMatches(
         environment,
-        parseLoadedLaunchAgentEnvironment(job.environment ?? ""),
+        parseLoadedLaunchAgentEnvironment(job.environment),
         label,
       )
     );
   } catch {
-    // An unparseable print cannot establish that kickstart would use the staged definition.
-    return true;
+    return false;
   }
 }
 
