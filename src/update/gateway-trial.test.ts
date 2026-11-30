@@ -16,7 +16,6 @@ import {
 } from "../gateway/stale-install.js";
 import * as UpdateNotices from "../gateway/update-run-notice.runtime.js";
 import * as watcherModule from "../gateway/update-run-watcher.js";
-import * as rootModule from "../infra/openclaw-root.js";
 import { createGatewayUpdateLifecycle } from "../infra/update-check-lifecycle.js";
 import type * as UpdateInstallStatus from "../infra/update-install-status.js";
 import { UPDATE_RUN_TEXT_LIMIT } from "../infra/update-run-limits.js";
@@ -27,8 +26,7 @@ import { createUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-
 import type * as ProcessExec from "../process/exec.js";
 import type { SpawnResult } from "../process/exec.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { killProcessTree } from "../process/kill-tree.js";
-import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
+import { AsyncWorkScope, getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -883,49 +881,34 @@ it.each([
   },
 );
 
-it("finishes a ready update before plugin work can be aborted", async ({ signal }) => {
+it("records core completion before aborting pending plugin work", async ({ signal }) => {
   const state = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-trial-stop-"));
   directories.push(state);
   vi.stubEnv("OPENCLAW_STATE_DIR", state);
-  const release = path.join(state, "release");
-  await fs.mkdir(release);
-  await fs.writeFile(
-    path.join(release, "openclaw.mjs"),
-    `import { spawn } from "node:child_process";
-import { MessageChannel } from "node:worker_threads";
-spawn(process.execPath, ["-e", "const { port1 } = new (require('node:worker_threads').MessageChannel)(); port1.on('message', () => {});"], { stdio: "ignore" });
-const { port1 } = new MessageChannel();
-port1.on("message", () => {});
-process.stdout.write("maintenance-ready\\n");`,
-  );
-  const actualExec = await vi.importActual<typeof ProcessExec>("../process/exec.js");
   const actualWatcher = await vi.importActual<typeof watcherModule>(
     "../gateway/update-run-watcher.js",
   );
-  vi.spyOn(rootModule, "resolveOpenClawPackageRoot").mockResolvedValue(release);
   vi.spyOn(watcherModule, "wakeUpdateRunWatcher").mockImplementation(
     actualWatcher.wakeUpdateRunWatcher,
   );
-  const entered = Promise.withResolvers<void>();
-  const stopped = Promise.withResolvers<SpawnResult>();
-  let childPid: number | undefined;
-  let commandFinished = false;
-  vi.mocked(runCommandWithTimeout).mockImplementationOnce(async (argv, options) => {
-    const result = await actualExec.runCommandWithTimeout(argv, {
-      ...(typeof options === "number" ? { timeoutMs: options } : options),
-      input: "",
-      beforeInput: (pid) => {
-        childPid = pid;
+  const entered = Promise.withResolvers<AbortSignal>();
+  const interrupted = Promise.withResolvers<void>();
+  vi.mocked(runCommandWithTimeout).mockImplementationOnce(async () => {
+    const maintenanceSignal = getAsyncWorkSignal();
+    if (!maintenanceSignal) {
+      throw new Error("Plugin maintenance is missing its Gateway watcher scope");
+    }
+    const pendingCommand = Promise.withResolvers<SpawnResult>();
+    maintenanceSignal.addEventListener(
+      "abort",
+      () => {
+        interrupted.resolve();
+        pendingCommand.reject(maintenanceSignal.reason);
       },
-      onOutputChunk: (chunk) => {
-        if (chunk.toString().includes("maintenance-ready")) {
-          entered.resolve();
-        }
-      },
-    });
-    commandFinished = true;
-    stopped.resolve(result);
-    return result;
+      { once: true },
+    );
+    entered.resolve(maintenanceSignal);
+    return await pendingCommand.promise;
   });
   const lifecycle = createGatewayUpdateLifecycle(createTestGatewayScheduler());
   const watcher = actualWatcher.startUpdateRunWatcher({
@@ -948,7 +931,8 @@ process.stdout.write("maintenance-ready\\n");`,
       outcome: { status: "succeeded", at: Date.now() },
     });
     await bootReady(false);
-    await withinTest(entered.promise, signal);
+    const maintenanceSignal = await withinTest(entered.promise, signal);
+    expect(maintenanceSignal.aborted).toBe(false);
     const committed = await getUpdateRunAsync(run.runId);
     expect(committed).toMatchObject({
       status: "succeeded",
@@ -956,15 +940,13 @@ process.stdout.write("maintenance-ready\\n");`,
       finishedAtMs: expect.any(Number),
     });
     await withinTest(watcher.stop(), signal);
-    expect((await stopped.promise).termination).toBe("signal");
+    await withinTest(interrupted.promise, signal);
+    expect(maintenanceSignal.aborted).toBe(true);
     expect(runPostActivationInspections).not.toHaveBeenCalled();
     const finished = await getUpdateRunAsync(run.runId);
     expect(finished?.status).toBe("succeeded");
     expect(finished?.finishedAtMs).toBe(committed?.finishedAtMs);
   } finally {
-    if (childPid && !commandFinished) {
-      killProcessTree(childPid, { detached: true, force: true });
-    }
     await watcher.stop();
     await lifecycle.stop();
   }
