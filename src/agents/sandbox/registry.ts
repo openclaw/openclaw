@@ -268,7 +268,9 @@ export async function removeSandboxRegistryRuntime(
         try {
           await removeRuntime(current);
         } catch (error) {
-          if (error instanceof SandboxRuntimeRemovalRefusedError) {
+          // Only a removal that fenced the row may restore it: an unfenced removal's restore could clear
+          // a fence a concurrent removal set on the same generation.
+          if (error instanceof SandboxRuntimeRemovalRefusedError && started.fenced) {
             // A refused removal removed nothing, so the row goes back to the state its removal read.
             await executeRegistry(
               {

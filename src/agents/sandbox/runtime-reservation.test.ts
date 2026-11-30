@@ -330,6 +330,32 @@ describe("durable sandbox runtime generations", () => {
     await expectRuntime("reserved-replaced", { createdAtMs: 2, runtimeState: "ready" });
   });
 
+  it("does not restore over a fence that a concurrent removal set when this removal wrote none", async () => {
+    await updateRegistry({
+      containerName: "reserved-unfenced",
+      backendId: "reserved-test",
+      sessionKey: "agent:test:unfenced",
+      image: "provider-image",
+      createdAtMs: 1,
+      lastUsedAtMs: 1,
+    });
+    const entry = await readRegistryEntry("reserved-unfenced");
+    if (!entry) {
+      throw new Error("Expected the seeded row.");
+    }
+    await expect(
+      registry.removeSandboxRegistryRuntime(entry, async () => {
+        // This removal wrote no fence. A concurrent removal fences the same generation while it is in flight.
+        await updateRegistry({ ...entry, runtimeState: "removing" });
+        throw new SandboxRuntimeInUseError(
+          "Sandbox runtime reserved-unfenced still owns an active command",
+        );
+      }),
+    ).rejects.toThrow(SandboxRuntimeInUseError);
+    // The refused removal must leave the concurrent removal's fence in place.
+    await expectRuntime("reserved-unfenced", { createdAtMs: 1, runtimeState: "removing" });
+  });
+
   it("keeps a Podman removal failure whose line also names an absent container", async () => {
     const absent = 'no container with name or ID "podman-mixed" found: no such container';
     const mixed =

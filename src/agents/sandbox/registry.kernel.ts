@@ -16,10 +16,14 @@ export type SandboxRegistryCleanupOperations = {
   "sandboxRegistry.finishRemoval": { input: SandboxRegistryEntry; output: void };
 };
 type SandboxStatePathGuard = { stateOwnerPath?: SandboxStateOwnerPath };
-/** The live row a removal began on, with the runtime state that row held before the removal fence. */
+/**
+ * The live row a removal began on, with the runtime state that row held before the removal fence.
+ * `fenced` is true only when the begin step wrote the removal fence onto the row.
+ */
 export type SandboxRegistryRemovalStart = {
   entry: SandboxRegistryEntry;
   priorRuntimeState: SandboxRegistryEntry["runtimeState"];
+  fenced: boolean;
 };
 export type SandboxRegistryOperations = {
   "sandboxRegistry.write": { input: SandboxRegistryWrite & SandboxStatePathGuard; output: void };
@@ -119,7 +123,7 @@ export function beginSandboxRegistryRemovalInDatabase(
     return null;
   }
   if (!current.runtimeState && !reserveRuntime) {
-    return { entry: current, priorRuntimeState: current.runtimeState };
+    return { entry: current, priorRuntimeState: current.runtimeState, fenced: false };
   }
   const next: SandboxRegistryEntry = {
     ...current,
@@ -129,7 +133,7 @@ export function beginSandboxRegistryRemovalInDatabase(
         : "removing",
   };
   insertSandboxRegistryRowInDatabase(db, containerEntryToRow(next, current));
-  return { entry: next, priorRuntimeState: current.runtimeState };
+  return { entry: next, priorRuntimeState: current.runtimeState, fenced: true };
 }
 
 function insertSandboxRegistryRowInDatabase(
