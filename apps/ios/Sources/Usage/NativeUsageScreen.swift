@@ -82,7 +82,7 @@ struct NativeUsageScreen: View {
     }
 
     var body: some View {
-        List {
+        OpenClawPageList {
             if self.connected {
                 // The tabs are the list's first row, so they move with the large title: when it collapses,
                 // when the list is pulled to refresh, and when the list scrolls them away.
@@ -108,7 +108,6 @@ struct NativeUsageScreen: View {
                 } description: { Text("Connect to OpenClaw to see usage.").font(OpenClawType.body) }
             }
         }
-        .listStyle(.insetGrouped)
         .tint(Color.primary)
         .navigationTitle(self.agentID.map { self.names.agent($0) } ?? String(localized: "Usage"))
         .toolbar {
