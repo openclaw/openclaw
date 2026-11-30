@@ -153,18 +153,25 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
     const slider = page.frameLocator("iframe").locator("input");
     const box = (await slider.boundingBox())!;
     const y = box.y + box.height / 2;
-    const input = async (kind: string, x: number, requester?: BrowserRequest["requester"]) => {
-      const result = await dispatcher.dispatch({
+    // Pointer input needs a Gateway connection to own the held button.
+    const client = {
+      connId: "client",
+      signal: new AbortController().signal,
+      isCurrent: () => true,
+    };
+    const send = (kind: string, x: number, requester: BrowserRequest["requester"] = client) =>
+      dispatcher.dispatch({
         method: "POST",
         path: "/operator/input",
         query: { operatorInput: true },
         body: { targetId, inputs: [{ kind, x, y }] },
         requester,
       });
-      expect(result).toMatchObject({ status: 200, body: { sent: 1 } });
+    const input = async (...args: Parameters<typeof send>) => {
+      expect(await send(...args)).toMatchObject({ status: 200, body: { sent: 1 } });
     };
 
-    return { slider, box, input };
+    return { slider, box, send, input };
   }
 
   it("drags a native slider inside an iframe across operator input requests", async () => {
@@ -180,6 +187,26 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
       ["pointermove", 1, true],
       ["pointerup", 0, true],
     ]);
+  });
+
+  it("keeps a held button with the connection that pressed it", async () => {
+    const { slider, box, send, input } = await openSliderPage();
+    const other = { connId: "other", signal: new AbortController().signal, isCurrent: () => true };
+    await input("mouseDown", box.x + 8);
+    for (const kind of ["mouseMove", "mouseUp", "mouseDown", "clickCoords"]) {
+      expect(await send(kind, box.x + box.width - 8, other)).toMatchObject({ status: 409 });
+    }
+    await input("mouseUp", box.x + box.width / 2);
+    expect(await slider.evaluate(() => Reflect.get(window, "pointerEvents"))).toEqual([
+      ["pointerdown", 1, true],
+      ["pointermove", 1, true],
+      ["pointerup", 0, true],
+    ]);
+    expect(await slider.evaluate(() => Reflect.get(window, "clicks"))).toBe(0);
+
+    // Once released, the button is free for any connection.
+    await input("clickCoords", box.x + 8, other);
+    expect(await slider.evaluate(() => Reflect.get(window, "clicks"))).toBe(1);
   });
 
   it.each(["disconnect", "idle"] as const)(
@@ -204,6 +231,7 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
           ["pointerdown", 1, true],
           ["pointerup", 0, true],
         ]);
+      // Another connection's release succeeds only if the abandoned hold was cleared.
       await input("mouseUp", box.x + box.width - 8);
       expect(await slider.evaluate(() => Reflect.get(window, "clicks"))).toBe(0);
       expect(Number(await slider.inputValue())).toBe(0);

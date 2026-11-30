@@ -141,9 +141,19 @@ and other Gateway clients. The JSON body has an optional `targetId` and
   Send a down, any moves, and an up to drag with the left button. A gesture
   may span requests from the same connection and tab. Send those requests in
   order. The button is released after five seconds without a pointer update,
-  or when a direct Gateway connection disconnects: to keep a still press held
-  longer (a press-and-hold check), repeat `mouseMove` at the same point. Use
+  or when that connection disconnects: to keep a still press held longer (a
+  press-and-hold check), repeat `mouseMove` at the same point. Use
   `clickCoords` for clicks. A release without a held button has no effect.
+- A held button belongs to the Gateway connection that pressed it. While it is
+  held, `mouseDown`, `mouseMove`, `mouseUp`, and `clickCoords` from any other
+  caller fail with HTTP `409` (through `browser.request`, an `INVALID_REQUEST`
+  error); keys and text still go through.
+- `mouseDown`, `mouseMove`, and `mouseUp` need the caller's own Gateway
+  connection to the browser host. Requests proxied to a browser node, sent
+  through a session browser, or made in-process by a plugin fail with code
+  `ACT_INVALID_REQUEST` (HTTP `400`; through `browser.request`, an
+  `INVALID_REQUEST` error with that code in its details). Use `clickCoords`
+  there.
 
 Agent tools keep using `POST /act`.
 

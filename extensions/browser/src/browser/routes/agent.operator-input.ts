@@ -89,6 +89,20 @@ export function registerBrowserOperatorInputRoutes(
       });
       return;
     }
+    // A held button belongs to the Gateway socket that pressed it, like POST /control.
+    // Node proxies and session browsers carry no requester, and in-process plugin
+    // requests carry a new signal per call, so none of them could finish a drag.
+    if (
+      !req.requester?.connId &&
+      inputs.some(({ kind }) => kind === "mouseDown" || kind === "mouseMove" || kind === "mouseUp")
+    ) {
+      res.status(400).json({
+        error:
+          "mouseDown, mouseMove and mouseUp need a direct Gateway connection to the browser host; use clickCoords here.",
+        code: BROWSER_ACT_ERROR_CODES.invalidRequest,
+      });
+      return;
+    }
     const profileCtx = resolveProfileContext(req, res, ctx);
     if (!profileCtx) {
       return;
