@@ -34,7 +34,6 @@ import {
   QA_COMPACTION_EMPTY_OUTPUT_ONCE_MARKER_RE,
   QA_COMPACTION_REASONING_ONLY_OUTPUT_ONCE_MARKER_RE,
   hasCompactionOutputRecoveryMarker,
-  resolveCompactionRecoverySummary,
 } from "./mock-openai-compaction-summaries.js";
 import {
   type StreamEvent,
@@ -99,6 +98,7 @@ import {
   QA_REASONING_ONLY_RETRY_NEEDLE,
   QA_EMPTY_RESPONSE_RETRY_NEEDLE,
   isFailedToolTerminalRecoveryTurn,
+  QA_PLAN_COMPLETION_CHECK,
   QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
   QA_SKILL_WORKSHOP_GIF_PROMPT_RE,
   QA_SKILL_WORKSHOP_REVIEW_PROMPT_RE,
@@ -136,6 +136,7 @@ import {
   resolveHeartbeatPromptReply,
 } from "./mock-openai-directives.js";
 import {
+  buildCompactionSummaryEvents,
   buildRemoteCompactionV2Events,
   buildReleaseAuditJson,
   buildReleaseHandoffMarkdown,
@@ -399,16 +400,13 @@ async function buildResponsesPayload(
     hasCompactionRetryDurableContext ||
     allInputText.includes(QA_COMPACTION_RETRY_BULKY_MARKER);
   if (options.requestKind === "compaction-summary") {
-    if (options.compactionSummaryFaultMode === "empty-output-once") {
-      return buildAssistantEvents("");
-    }
-    if (options.compactionSummaryFaultMode === "reasoning-only-output-once") {
-      return buildReasoningOnlyEvents(
-        "Compaction summary reasoning completed without final summary text.",
-        "reasoning_compaction_summary_fault",
-      );
-    }
-    return buildAssistantEvents(resolveCompactionRecoverySummary(allInputText));
+    return buildCompactionSummaryEvents(allInputText, options.compactionSummaryFaultMode);
+  }
+  const allUserTexts = extractUserTurnTexts(input);
+  const failedReadRecovery = isFailedToolTerminalRecoveryTurn(allUserTexts);
+  // Keep the failed-read explanation. Other completed scenarios should stay quiet.
+  if (prompt === QA_PLAN_COMPLETION_CHECK && !failedReadRecovery) {
+    return buildAssistantEvents("NO_REPLY");
   }
   if (
     QA_COMPACTION_RETRY_PROMPT_RE.test(allInputText) ||
@@ -541,7 +539,6 @@ async function buildResponsesPayload(
     : [];
   const promptExactReplyDirective = extractExactReplyDirective(prompt);
   const promptExactMarkerDirective = extractExactMarkerDirective(prompt);
-  const allUserTexts = extractUserTurnTexts(input);
   const allUserText = allUserTexts.join("\n");
   const scenarioFamilyPrompt = extractLatestScenarioFamilyPrompt(allUserTexts) || prompt;
   const scenarioFamilyReplyDirective =
@@ -957,7 +954,7 @@ async function buildResponsesPayload(
     }
     return buildAssistantEvents("");
   }
-  if (isFailedToolTerminalRecoveryTurn(allUserTexts)) {
+  if (failedReadRecovery) {
     if (!hasCompletedToolOutput) {
       return buildToolCallEventsWithArgs("read", { path: "qa-failed-terminal-missing-file.txt" });
     }
