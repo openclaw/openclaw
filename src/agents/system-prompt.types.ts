@@ -1,6 +1,10 @@
 // Prompt rendering modes shared across system-prompt builders and config.
 export type PromptMode = "full" | "minimal" | "none";
-export type SilentReplyPromptMode = "generic" | "none";
+export type SilentReplyPromptMode =
+  | "generic"
+  | "none"
+  /** A person is waiting in this conversation: ask for a short status line instead of a bare silent token. */
+  | "status-line";
 
 export type SystemPromptRuntimeInfo = {
   agentId?: string;

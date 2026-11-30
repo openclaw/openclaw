@@ -19,7 +19,6 @@ import {
 } from "@openclaw/normalization-core/string-normalization";
 import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.types.js";
 import type { ReasoningLevel } from "../auto-reply/thinking.js";
-import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import { CHANNEL_IDS } from "../channels/ids.js";
 import type { SubagentDelegationMode } from "../config/types.agent-defaults.js";
@@ -62,6 +61,7 @@ import { buildDocumentationSection } from "./system-prompt-documentation.js";
 import {
   buildAssistantOutputDirectivesSection,
   buildMessagingSection,
+  buildSilentRepliesSection,
   resolveSilentReplyPromptMode,
 } from "./system-prompt-messaging.js";
 import {
@@ -745,12 +745,8 @@ export function buildAgentSystemPrompt(params: {
         runtimeChannel,
       }),
     !isMinimal &&
-      silentReplyPromptMode !== "none" && [
-        "## Silent Replies",
-        `Nothing to say: entire reply exactly uppercase ${SILENT_REPLY_TOKEN}, without Markdown, punctuation, quotes, or other text.`,
-        `Only that whole reply is silent. A literal leading ${SILENT_REPLY_TOKEN} followed by a newline removes just that line; all remaining text is visible. ${SILENT_REPLY_TOKEN} discards anything written this turn that was not sent, so send confirmations before ending silently.`,
-        "",
-      ],
+      silentReplyPromptMode !== "none" &&
+      buildSilentRepliesSection(silentReplyPromptMode),
     // Approval UI and owner identity vary by turn, so keep both below the stable prefix.
     // A tool_call_style override owns the complete section and suppresses default guidance.
     !providerSectionOverrides.tool_call_style &&

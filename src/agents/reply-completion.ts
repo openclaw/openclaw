@@ -25,6 +25,7 @@ import type {
 } from "./reply-completion.types.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import { isSubagentSessionFromEntry } from "./subagents/spawn/subagent-depth-policy.js";
+import type { SilentReplyPromptMode } from "./system-prompt.types.js";
 
 export type { ReplyCompletion, ReplyExpectation } from "./reply-completion.types.js";
 
@@ -51,6 +52,19 @@ export function isHostMissingReplyNoticeText(text: string | undefined): boolean 
 export function createMissingReplyNotice(text = MISSING_REPLY_NOTICE_TEXT): ReplyPayload {
   return setReplyPayloadMetadata(
     { text, isError: true, isStatusNotice: true },
+    { assistantTranscriptOwned: true, deliverDespiteSourceReplySuppression: true },
+  );
+}
+
+export const SILENT_TURN_NOTICE_TEXT = "This turn finished without a reply.";
+
+/**
+ * Authored silence is a finished turn. On a human-facing surface the user still needs to
+ * see that it ended, so the host adds this marker; it never claims a missing answer.
+ */
+export function createSilentTurnNotice(text = SILENT_TURN_NOTICE_TEXT): ReplyPayload {
+  return setReplyPayloadMetadata(
+    { text, isStatusNotice: true },
     { assistantTranscriptOwned: true, deliverDespiteSourceReplySuppression: true },
   );
 }
@@ -237,6 +251,82 @@ export function shouldDeliverMissingReplyNotice(
     params.currentInboundEventKind !== "room_event" &&
     (params.trigger === undefined || params.trigger === "user" || params.trigger === "manual")
   );
+}
+
+/**
+ * Decides whether a turn that ended in authored silence needs its own marker instead of the
+ * missing-answer copy: the model chose to stay quiet, so there is nothing to ask again for.
+ * Only human-facing surfaces get it; board, collector, subagent, cron and unaddressed groups
+ * keep their deliberate silence through the surface guard and the shared reply policy.
+ */
+export function shouldDeliverSilentTurnNotice(
+  params: Parameters<typeof shouldDeliverMissingReplyNotice>[0],
+): boolean {
+  return isHumanFacingTurnSurface(params) && shouldDeliverMissingReplyNotice(params);
+}
+
+/**
+ * Authored silence is only visible where a human is waiting for the turn to end.
+ * Peer traffic is not a waiting person. It needs no clause here: inter-session and
+ * internal-system inputs are host-generated (`isSyntheticSourceReplyTurn`), and the
+ * shared reply policy in `shouldDeliverMissingReplyNotice` already declines them, which
+ * is what keeps a peer send silent and the sender responsible for reporting it.
+ */
+function isHumanFacingTurnSurface(params: {
+  messageChannel?: string;
+  sessionKey?: string;
+}): boolean {
+  if (isSubagentSessionKey(params.sessionKey)) {
+    return false;
+  }
+  const channel = params.messageChannel;
+  // WebChat and the dashboard name the internal sentinel; every other human surface is a
+  // deliverable channel. Internal wakes and non-delivery surfaces stay silent.
+  return Boolean(
+    channel &&
+    (channel === INTERNAL_MESSAGE_CHANNEL ||
+      (isDeliverableMessageChannel(channel) && !isInternalNonDeliveryChannel(channel))),
+  );
+}
+
+/** Facts the prompt builder can read without loading the whole prepared reply-run context. */
+type SilentReplyPromptTurn = {
+  cfg?: OpenClawConfig;
+  sessionKey?: string;
+  opts?: {
+    scheduledAutomation?: unknown;
+    internalEventExecution?: unknown;
+  };
+};
+
+/**
+ * Prompt-side mirror of `shouldDeliverSilentTurnNotice`: where authored silence would have to be
+ * shown to a waiting person, the model is asked for at least a short status line instead of a bare
+ * silent token. Board, collector, subagent, cron and unaddressed group turns keep the generic
+ * contract because the shared predicate declines them.
+ */
+export function resolveHumanSilentTurnPromptMode(
+  run: SilentReplyPromptTurn,
+  promptCtx: {
+    Provider?: string;
+    Surface?: string;
+    InputProvenance?: InputProvenance;
+    InboundEventKind?: InboundEventKind;
+  },
+  terminalReplyExpectation: ReplyExpectation | undefined,
+): SilentReplyPromptMode {
+  return shouldDeliverSilentTurnNotice({
+    terminalReplyExpectation,
+    config: run.cfg,
+    sessionKey: run.sessionKey,
+    messageChannel: promptCtx.Provider ?? promptCtx.Surface,
+    inputProvenance: promptCtx.InputProvenance,
+    scheduledAutomation: run.opts?.scheduledAutomation !== undefined,
+    currentInboundEventKind: promptCtx.InboundEventKind,
+    trigger: run.opts?.internalEventExecution !== undefined ? "event" : undefined,
+  })
+    ? "status-line"
+    : "generic";
 }
 
 /** Reconcile host policy with authored output and delivery custody. */

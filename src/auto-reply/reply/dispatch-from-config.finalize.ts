@@ -1,7 +1,9 @@
 import {
   createMissingReplyNotice,
+  createSilentTurnNotice,
   resolveReplyCompletion,
   shouldDeliverMissingReplyNotice,
+  shouldDeliverSilentTurnNotice,
 } from "../../agents/reply-completion.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { logVerbose } from "../../globals.js";
@@ -72,6 +74,24 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const explicitSilence = state.replyOperationRunState.replyCompletion?.outcome === "silent";
   const finalReplies = Array.isArray(finalResult) ? finalResult : finalResult ? [finalResult] : [];
   const replies = explicitSilence ? retainSilentFinalPayloads(finalReplies) : finalReplies;
+  // Authored silence still ends a turn. Where a human is waiting (webchat, dashboard, direct),
+  // the surface shows at least that marker; board, collector, subagent, cron and unaddressed
+  // groups keep their deliberate silence because the same policy already declines them there.
+  if (
+    explicitSilence &&
+    shouldDeliverSilentTurnNotice({
+      terminalReplyExpectation: state.replyOperationRunState.replyCompletion?.expectation,
+      config: cfg,
+      sessionKey,
+      messageChannel: ctx.Provider ?? ctx.Surface,
+      inputProvenance: ctx.InputProvenance,
+      scheduledAutomation: state.params.replyOptions?.scheduledAutomation !== undefined,
+      currentInboundEventKind: ctx.InboundEventKind,
+      trigger: ctx.InternalTurnSource === "event" ? "event" : undefined,
+    })
+  ) {
+    replies.push(createSilentTurnNotice());
+  }
   const scheduledPayload = state.params.replyOptions?.scheduledAutomation?.job.payload;
   // Automation result assembly already requires a successful, meaningful final.
   // This opt-in must not enable reasoning blocks before that outcome is known.

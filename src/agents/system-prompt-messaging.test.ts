@@ -72,4 +72,38 @@ describe("system prompt messaging routing", () => {
     expect(prompt).not.toContain("NO_REPLY");
     expect(prompt).not.toContain("## Silent Replies");
   });
+
+  it.each(["webchat", "telegram"] as const)(
+    "asks for a status line instead of a bare silent token on %s",
+    (channel) => {
+      const prompt = buildAgentSystemPrompt({
+        workspaceDir: "/tmp/openclaw",
+        sourceReplyDeliveryMode: "automatic",
+        silentReplyPromptMode: "status-line",
+        toolNames: ["message"],
+        runtimeInfo: { channel, chatType: "direct" },
+      });
+      // A person is waiting: the turn may not end mute, and the generic "nothing to say"
+      // allowance must not survive beside the status-line requirement.
+      expect(prompt).toContain("## Silent Replies");
+      expect(prompt).toContain("Never end a turn in this conversation with only NO_REPLY");
+      expect(prompt).toContain("still send one short status line");
+      expect(prompt).not.toContain("Nothing to say: entire reply exactly uppercase NO_REPLY");
+    },
+  );
+
+  it.each(["cron", "heartbeat", "sessions_send"] as const)(
+    "keeps the quiet surface %s without silence guidance",
+    (channel) => {
+      const prompt = buildAgentSystemPrompt({
+        workspaceDir: "/tmp/openclaw",
+        sourceReplyDeliveryMode: "automatic",
+        silentReplyPromptMode: "generic",
+        toolNames: ["message"],
+        runtimeInfo: { channel, chatType: "direct" },
+      });
+      expect(prompt).not.toContain("## Silent Replies");
+      expect(prompt).not.toContain("Nothing to say: entire reply exactly uppercase NO_REPLY");
+    },
+  );
 });

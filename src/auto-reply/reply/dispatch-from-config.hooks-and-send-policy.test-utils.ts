@@ -623,41 +623,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     expect(result.deliberateSilentTerminalReply).toBeUndefined();
   });
 
-  it.each(["required", "optional", "blocked"] as const)(
-    "preserves the public silence projection for an authoritative %s completion",
-    async (completion) => {
-      setNoAbort();
-      const dispatcher = createDispatcher();
-      const result = await dispatchReplyFromConfig({
-        ctx: buildTestCtx({ ChatType: "direct" }),
-        cfg: emptyConfig,
-        dispatcher,
-        replyResolver: async (_ctx, opts) => {
-          const runState = resolveReplyOperationRunState(opts);
-          if (!runState) {
-            throw new Error("expected reply operation run state");
-          }
-          runState.replyCompletion =
-            completion === "blocked"
-              ? resolveReplyCompletion(
-                  runState.replyCompletion?.expectation ?? "required",
-                  "blocked",
-                )
-              : resolveReplyCompletion(completion, "silent");
-          return completion === "blocked"
-            ? undefined
-            : [{ text: "Earlier answer" }, { text: "Unsent confirmation" }];
-        },
-      });
-
-      expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-      expect(result.deliberateSilentTerminalReply).toBe(true);
-      expect(result.noVisibleReplyFallbackEligible).toBeUndefined();
-      expect(result.noVisibleReplyFallbackDelivered).toBeUndefined();
-      expect(result.observedReplyDelivery).toBeUndefined();
-    },
-  );
-
   it.each(["internal event"] as const)(
     "does not add a missing-answer backstop after an empty %s",
     async (kind) => {

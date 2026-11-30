@@ -154,7 +154,18 @@ The Control UI binds each [selected person](/concepts/multi-user#mentioning-peop
 
 When the message starts with a selected person and its remaining text does not match the agent's mention patterns (see [Mentioning people](/concepts/multi-user#mentioning-people)), `chat.send` commits the human message and finishes the run without an agent turn: the `chat` terminal event carries no assistant message, the run does not steer or queue behind an active run, and the agent sees the message as transcript context on its next turn.
 
-Other messages can still invoke the agent, including incidental mentions such as `Thanks @Bob, those stickers look good.` An agent turn is not an obligation to post a reply: when no response is useful, the agent can finish with exactly `NO_REPLY`. Human WebChat turns honor that explicit silence without retrying it into an acknowledgment. Empty answers still use missing-answer recovery, and internal tasks and private child runs still require their result.
+Other messages can still invoke the agent, including incidental mentions such as `Thanks @Bob, those stickers look good.` An agent turn is not an obligation to post a reply, and the prompt keeps exactly `NO_REPLY` available only on the surfaces listed below. Empty answers still use missing-answer recovery.
+
+Who hears about a turn that ended without visible text:
+
+| Surface                                                  | Authored silence (exactly `NO_REPLY`)                                                                                                           | Missing answer                            |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| WebChat, dashboard, direct message, addressed group turn | Prompt asks for one short status line first; a turn that still ends silent shows the finished-turn marker `This turn finished without a reply.` | Missing-answer notice with retry guidance |
+| Board, collector, subagent, cron, unaddressed group room | Stays silent                                                                                                                                    | Stays silent                              |
+
+The finished-turn marker is a status notice, not an error, and never claims that an answer is missing. It is the last resort: on a surface where a person is waiting, the prompt requires at least a short status line instead of a bare silent token, so `NO_REPLY` no longer ends a human turn invisibly. The WebChat working indicator also ends with the terminal run event, including the silent terminal event that carries no message payload.
+
+WebChat turns honor explicit silence without retrying it into an acknowledgment. Internal tasks and private child runs still require their result.
 
 The mention becomes eligible for an Inbox entry and optional browser push only after the original human message is newly committed to the transcript. An early `status: "started"` acknowledgment, a staged initial message, or durable pending-input custody is not that commit. A queued or remotely placed first message therefore does not notify while it is still waiting to be recorded. A later agent failure does not undo a mention whose human message was already committed.
 
