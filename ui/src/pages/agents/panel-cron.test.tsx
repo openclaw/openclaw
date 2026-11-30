@@ -12,6 +12,7 @@ import {
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { resolveCronDetailTab, resolveCronRouteData } from "../cron/route-model.ts";
 import {
   agentsCapability,
   agentsList,
@@ -218,6 +219,10 @@ describe("Agent Cron native reads and actions", () => {
     expect(jobRow(container, "Job first")).toBe(row);
     more.resolve(pageOf([job("second")], 2, 1));
     await waitForSolid(() => expect(container.textContent).toContain("Job second"));
+    const href = jobRow(container, "Job second").querySelector("a")?.getAttribute("href");
+    expect(href).toBe("/automations?job=second&tab=settings");
+    const target = resolveCronRouteData(new URL(href!, "https://example.test").search);
+    expect(resolveCronDetailTab(job("second"), target)).toBe("settings");
     expect(jobRow(container, "Job first")).toBe(row);
   });
 
