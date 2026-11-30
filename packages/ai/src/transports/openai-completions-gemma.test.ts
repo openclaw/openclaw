@@ -32,27 +32,49 @@ it.each(["", "\n"])("recovers a call with suffix %j before stop", async (suffix)
   ).toBe(suffix);
 });
 
-it("preserves raw strings, nested values and distinct identities in a call batch", async () => {
-  const raw = 'quotes " and \\slashes\n<tool_call|> <think>literal</think> {a:b}';
-  const args = `{path:<|"|>${raw}<|"|>,options:{enabled:true,limit:2,items:[null,false,<|"|><|"|>]},<|"|>quoted key<|"|>:<|"|>value<|"|>}`;
-  const content = `<|tool_call>call:read${args}<tool_call|>\n<|tool_call>call:status{}<tool_call|>`;
-  const { output, text } = streamFixture(model);
-  await text(content);
-  expect(output.stopReason).toBe("toolUse");
-  const calls = output.content.filter((block) => block.type === "toolCall");
-  expect(calls).toMatchObject([
-    {
-      name: "read",
-      arguments: {
-        path: raw,
-        options: { enabled: true, limit: 2, items: [null, false, ""] },
+it.each(
+  [
+    { name: "empty", raw: "" },
+    { name: "mixed", raw: 'quotes " and \\slashes\n<tool_call|> <think>literal</think> {a:b}' },
+    { name: "newlines", raw: "first\n\nlast" },
+    { name: "markers", raw: "<|tool_call>call:example{}<tool_call|></think><think>" },
+    { name: "unicode", raw: "é🌊終" },
+    { name: "punctuation", raw: "{}[],:null true -2.5" },
+  ].flatMap(({ name, raw }) =>
+    (["path", "item"] as const).flatMap((location) =>
+      [false, true].map((fragmented) => ({ name, raw, location, fragmented })),
+    ),
+  ),
+)(
+  "preserves $name arguments at $location (fragmented=$fragmented)",
+  async ({ raw, location, fragmented }) => {
+    const path = location === "path" ? raw : "example.txt";
+    const item = location === "item" ? raw : "";
+    const args = `{path:<|"|>${path}<|"|>,options:{enabled:true,limit:2,items:[null,false,<|"|>${item}<|"|>]},<|"|>quoted key<|"|>:<|"|>value<|"|>}`;
+    const content = `<|tool_call>call:read${args}<tool_call|>\n<|tool_call>call:status{}<tool_call|>`;
+    const { output, events, text } = streamFixture(model);
+    // Split UTF-16 units so even a surrogate pair can straddle provider deltas.
+    await text(fragmented ? content.split("") : [content]);
+    expect(output.stopReason).toBe("toolUse");
+    expect(output.content).toEqual([
+      expectedRecoveredTool("read", {
+        path,
+        options: { enabled: true, limit: 2, items: [null, false, item] },
         "quoted key": "value",
-      },
-    },
-    { name: "status", arguments: {} },
-  ]);
-  expect(calls[0]?.id).not.toBe(calls[1]?.id);
-});
+      }),
+      { type: "text", text: "\n" },
+      expectedRecoveredTool("status", {}),
+    ]);
+    const calls = output.content.filter((block) => block.type === "toolCall");
+    expect(new Set(calls.map((call) => call.id)).size).toBe(2);
+    expect(
+      events.flatMap((event) => (event.type === "toolcall_end" ? [event.toolCall] : [])),
+    ).toEqual(calls);
+    expect(
+      events.flatMap((event) => (event.type === "text_delta" ? [event.delta] : [])).join(""),
+    ).toBe("\n");
+  },
+);
 
 it.each(["length", "content_filter", null])(
   "does not authorize a call on %s termination",
