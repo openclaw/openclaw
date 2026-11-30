@@ -4,6 +4,21 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { applySystemAgentModelSelection } from "./setup-model-selection.js";
 
 describe("applySystemAgentModelSelection", () => {
+  it("keeps the settings of plain and namespaced Ollama tags separate", async () => {
+    const plain = "ollama/team-vision:latest";
+    const models = {
+      [plain]: { alias: "plain", params: { topP: 0.9 } },
+      [`ollama/${plain}`]: { alias: "namespaced", params: { temperature: 0.27 } },
+    };
+    const result = await applySystemAgentModelSelection({
+      config: {
+        agents: { defaults: { models, systemAgent: { agentId: "main" } }, entries: { main: {} } },
+      },
+      model: plain,
+    });
+    expect(result.agents?.defaults?.models).toEqual(models);
+  });
+
   it("keeps provider-added first-run model metadata unrestricted", async () => {
     const previousConfig: OpenClawConfig = { gateway: { mode: "local" } };
     const cfg = await applySystemAgentModelSelection({

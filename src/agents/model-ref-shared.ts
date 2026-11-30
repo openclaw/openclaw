@@ -9,14 +9,13 @@ import {
   normalizeBuiltInProviderModelId,
   normalizeConfiguredProviderCatalogModelRef,
   normalizeStaticProviderModelIdWithPolicies,
-  stripSelfProviderModelPrefix,
 } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   resolveManifestModelIdNormalizationPolicies,
   type ManifestModelIdNormalizationSource,
 } from "../plugins/manifest-model-id-normalization.js";
-import { modelKey } from "../shared/model-key.js";
+import { modelKey, stripRedundantProviderPrefix } from "../shared/model-key.js";
 import { normalizeProviderModelIdWithRuntime } from "./provider-model-normalization.runtime.js";
 export {
   findNormalizedProviderKey,
@@ -106,7 +105,7 @@ function normalizeProviderModelId(
   model: string,
   options?: ModelRefNormalizeOptions,
 ): string {
-  const providerModel = stripSelfProviderModelPrefix(provider, model);
+  const providerModel = stripRedundantProviderPrefix(provider, model);
   const staticModelId = normalizeStaticProviderModelId(provider, providerModel, options);
   if (options?.allowPluginNormalization === false) {
     return staticModelId;

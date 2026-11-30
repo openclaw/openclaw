@@ -120,6 +120,27 @@ describe("model command provider preparation", () => {
     },
   );
 
+  it("saves a configured Ollama namespace without folding the plain tag settings into it", async () => {
+    const plain = "ollama/team-vision:latest";
+    const ref = "ollama/" + plain;
+    config.models = {
+      providers: {
+        ollama: {
+          api: "ollama",
+          baseUrl: "http://localhost:11434",
+          models: [{ id: plain, name: plain }],
+        },
+      },
+    };
+    config.agents!.defaults!.models = { [plain]: { alias: "plain" } };
+    await isolated(() => modelsSetCommand(ref, runtime));
+    expect(readConfig().agents?.defaults?.model).toEqual({ primary: ref });
+    expect(readConfig().agents?.defaults?.models).toEqual({
+      [plain]: { alias: "plain" },
+      [ref]: {},
+    });
+  });
+
   it.each([{ provider: "fixture", api: "openai-completions" }] as const)(
     "keeps the $provider/$api owner's model literal",
     async ({ provider, api }) => {

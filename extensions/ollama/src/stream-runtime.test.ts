@@ -178,6 +178,13 @@ describe("createConfiguredOllamaCompatStreamWrapper", () => {
     },
   );
 
+  it("preserves a native Ollama registry namespace on the wire", async () => {
+    await expectSuccessfulOllamaRequest(
+      { model: { provider: "ollama", id: "ollama/team-vision:latest" } },
+      ({ body }) => expect(body.model).toBe("ollama/team-vision:latest"),
+    );
+  });
+
   it("sends custom-provider Ollama chat requests with the bare Ollama model id", async () => {
     await expectSuccessfulOllamaRequest(
       {
