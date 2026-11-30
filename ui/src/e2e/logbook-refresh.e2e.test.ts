@@ -85,7 +85,9 @@ suite.define(() => {
         await (
           populated ? view.locator(".logbook-card").first() : view.locator(".logbook__empty")
         ).waitFor();
-        if (populated) await view.locator(".logbook-card__header").first().click();
+        if (populated) {
+          await view.locator(".logbook-card__header").first().click();
+        }
         await capture("settled");
         const settledBounds = await slot.boundingBox();
         const settledText = await slot.textContent();
