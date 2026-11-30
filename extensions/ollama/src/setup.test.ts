@@ -204,10 +204,10 @@ describe("ollama setup", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("cloud + local mode falls back to local models when ollama signin is missing", async () => {
+  it("cloud + local mode excludes installed cloud tags when signed out", async () => {
     const prompter = createCloudLocalPrompter();
     const fetchMock = createOllamaFetchMock({
-      tags: ["llama3:8b"],
+      tags: ["llama3:8b", "qwen3:235b-cloud"],
       meResponse: new Response(JSON.stringify({ signin_url: "https://ollama.com/signin" }), {
         status: 401,
         headers: { "Content-Type": "application/json" },
@@ -748,7 +748,7 @@ describe("checkOllamaCloudAuth", () => {
     });
 
     await expect(checkOllamaCloudAuth("https://ollama.com")).resolves.toEqual({
-      signedIn: false,
+      status: "signed-out",
       signinUrl: undefined,
     });
 

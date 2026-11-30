@@ -148,12 +148,12 @@ export async function inspectOllamaModelsForSetup(
 export async function discoverOllamaModelsForSetup(params: {
   baseUrl: string;
   includeRemoteModels?: boolean;
+  listing?: Awaited<ReturnType<typeof fetchOllamaModels>>;
   inspectTools?: boolean;
   signal?: AbortSignal;
 }) {
-  const { reachable, models: listedModels } = await fetchOllamaModels(params.baseUrl, {
-    signal: params.signal,
-  });
+  const { reachable, models: listedModels } =
+    params.listing ?? (await fetchOllamaModels(params.baseUrl, { signal: params.signal }));
   // Filter before probe caps so remote stubs cannot crowd out Local only models.
   const models =
     params.includeRemoteModels === false
