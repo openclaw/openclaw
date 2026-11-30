@@ -162,9 +162,6 @@ export function registerChatAbortController(params: {
   authProviderId?: string;
   controlUiVisible?: boolean;
   projectSessionActive?: boolean;
-  resolveTerminalProducer?: (
-    entry: RpcSourceRef,
-  ) => ReturnType<NonNullable<RpcSourceAdapter["resolveTerminalProducer"]>>;
   onRemoved?: () => void;
   onQueueTimeout?: (entry: RpcSourceRef) => void;
   kind?: RpcSourceAdapter["kind"];
@@ -266,9 +263,6 @@ export function registerChatAbortController(params: {
     adapter.abortDiagnosticReason ??= resolveChatAbortDiagnosticReason(input.abortSignal, adapter);
     params.onCancel?.(adapter.abortStopReason);
   };
-  adapter.resolveTerminalProducer = params.resolveTerminalProducer
-    ? () => params.resolveTerminalProducer?.(entry)
-    : undefined;
   // This forwarding handle owns no independent cancellation state.
   const controller: AbortController = {
     signal: input.abortSignal,

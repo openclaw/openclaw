@@ -31,7 +31,7 @@ import { resolveCliRuntimeToolsAllow } from "../cli-runner/tool-policy.js";
 import {
   clearCliSessionInStore,
   buildCliSessionForkRunParams,
-  restoreCliSessionForkInStore,
+  armCliSessionForkInStore,
 } from "../cli-session-store.js";
 import {
   getCliSessionBinding,
@@ -167,9 +167,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     params.isFallbackRetry &&
     isClaudeCliProvider(params.originalProvider) &&
     !isClaudeCliProvider(params.providerOverride)
-      ? await buildClaudeCliFallbackContextPrelude({
-          cliSessionId: getCliSessionBinding(params.sessionEntry, "claude-cli")?.sessionId,
-        })
+      ? await buildClaudeCliFallbackContextPrelude(params.sessionEntry)
       : "";
   const resolvedPrompt = resolveFallbackRetryPrompt({
     body: params.body,
@@ -414,6 +412,10 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                 assertCommitAllowed: assertSettlementCurrent,
               }
             : undefined;
+        const applyBindingUpdate = (entry: AgentAttemptParams["sessionEntry"]) => {
+          params.sessionEntry = entry ?? params.sessionEntry;
+          return Boolean(entry);
+        };
         const clearCliBinding = async (expectedCliSessionId?: string) => {
           if (!mutableCliSessionStore) {
             return false;
@@ -423,8 +425,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
             ...(expectedCliSessionId !== undefined ? { expectedCliSessionId } : {}),
             ...mutableCliSessionStore,
           });
-          params.sessionEntry = cleared ?? params.sessionEntry;
-          return Boolean(cleared);
+          return applyBindingUpdate(cleared);
         };
         const prepareCliSessionBinding = async () => {
           if (!isClaudeCliProvider(cliExecutionProvider) || !cliSessionBinding?.sessionId) {
@@ -524,9 +525,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                     assertCommitAllowed: assertSettlementCurrent,
                     abortSignal: params.deferredLifecycle?.signal ?? params.opts.abortSignal,
                   },
-                  (entry) => {
-                    params.sessionEntry = entry;
-                  },
+                  applyBindingUpdate,
                 )
               : {}),
             authProfileId: cliAuthProfileId,
@@ -570,9 +569,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
                       `CLI session stalled, arming forked recovery: provider=${sanitizeForLog(cliExecutionProvider)} sessionKey=${forkStoreParams.sessionKey}`,
                     );
 
-                    const armed = await restoreCliSessionForkInStore(forkStoreParams);
-                    params.sessionEntry = armed ?? params.sessionEntry;
-                    return Boolean(armed);
+                    return applyBindingUpdate(await armCliSessionForkInStore(forkStoreParams));
                   },
                 }
               : {}),

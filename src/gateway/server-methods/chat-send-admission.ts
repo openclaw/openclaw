@@ -20,7 +20,6 @@ import {
   isProgressCardRefreshInputProvenance,
   progressCardRefreshRunProjection,
 } from "../../sessions/input-provenance.js";
-import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
 import type {
   ReplyMessageInjectionTarget,
   ReplyOperation,
@@ -42,7 +41,7 @@ import {
   createAdmittedChatSendCleanup,
   finishAbortedChatSend as publishAbortedChatSend,
   prepareAdmittedChatSendDispatch,
-  releaseChatSendCallerAuthority,
+  releaseChatSendCaller,
 } from "./chat-send-admission-cleanup.js";
 import {
   prepareChatSendAdmissionContext,
@@ -230,8 +229,6 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     providerId: sessionModel?.provider,
     authProviderId:
       sessionModel && resolveProviderIdForAuth(sessionModel.provider, { config: cfg }),
-    resolveTerminalProducer: (active) =>
-      resolveActiveReplyRunOwnerForSignal(active.input.abortSignal),
     kind: "chat-send",
     ...(isTalkConsultChatSend(request) ? { talkConsult: true } : {}),
     turnKind,
@@ -590,13 +587,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     assertSessionTargetCurrent,
     runAbort: admittedRunAbort,
     admission: gatewayWorkAdmission,
-    releaseCaller: () => {
-      try {
-        releaseChatSendCallerAuthority({ operator: capturedOperator, request });
-      } finally {
-        session.releaseSessionStorage?.();
-      }
-    },
+    releaseCaller: () => releaseChatSendCaller({ operator: capturedOperator, request, session }),
   });
   if (!dispatchCustody) {
     return { ok: false as const };

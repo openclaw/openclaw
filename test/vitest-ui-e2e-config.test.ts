@@ -39,6 +39,7 @@ const serialGatewayFiles =
     .concat(
       "required-human-action",
       "model-provider-remove-offline",
+      "model-setup-agent",
       "provider-browser-login-first-model",
       "provider-browser-login-leave",
     )
@@ -59,7 +60,7 @@ const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecyc
   chat-managed-media-order.real-gateway chat-session-diff-folding.real-gateway
   chat-tts-supplement.real-gateway
   chat-reconnect-continuity.real-gateway chat-stop-finished-run.real-gateway
-  chat-stop-long-turn.real-gateway
+  chat-stop-long-turn.real-gateway chat-stop-compaction.real-gateway
   chat-thinking-metadata.real-gateway chat-widget-sandbox.real-gateway
   chat-incognito-send.real-gateway chat-new-session-readers.real-gateway
   chat-stop-owned-exec.real-gateway chat-wait-clock.real-gateway
@@ -545,7 +546,7 @@ describe("Control UI E2E resource ownership", () => {
         ].toSorted((left, right) => left.file.localeCompare(right.file)),
       );
       const parallel = result.files.filter((entry) => entry.phase === 2);
-      expect(parallel).toHaveLength(63);
+      expect(parallel).toHaveLength(64);
       expect(parallel.every((entry) => entry.fileParallelism)).toBe(true);
       expect(parallel.every((entry) => entry.workers === result.rootWorkers)).toBe(true);
       for (const entry of parallel) {

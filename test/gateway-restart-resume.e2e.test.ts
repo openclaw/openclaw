@@ -13,6 +13,7 @@ import { readSessionEntrySummariesInWorker } from "../src/config/sessions/sessio
 import { readSessionQueuedInputPage } from "../src/config/sessions/session-pending-input-history.js";
 import type { GatewayClient } from "../src/gateway/client.js";
 import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-responses-model.js";
+import { readActiveGatewayLockIdentity } from "../src/infra/gateway-lock.js";
 import { writeGatewayRestartIntentSync } from "../src/infra/restart-intent.js";
 import { readSqliteCleanCloseSeal } from "../src/infra/sqlite-clean-close-seal.js";
 import { closeOpenClawAgentDatabasesAsync } from "../src/state/openclaw-agent-db.js";
@@ -28,6 +29,7 @@ import {
   readRestartSession,
   restartEnv,
   restartProviderServer,
+  restartResumeEnv,
   restartToolNames,
   writeRestartPlugin,
   writeRestartJsonText,
@@ -440,7 +442,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
     },
     release: (cycle: number) => {
       const held = heldResumes.get(cycle);
-      assert(held, "The resumed stream was never admitted");
+      assert(held && !held.response.destroyed, "The resumed provider request must still be open");
       releasedResumes.add(cycle);
       writeOpenAiResponsesText(held.response, {
         text: `RESUMED_${cycle}_stream`,
@@ -588,7 +590,7 @@ it.skipIf(process.platform === "win32")(
       name: "gateway-kill-resume",
       signal,
       config: restartResumeConfig(model),
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: restartResumeEnv,
     });
     let phase = "initial startup";
     onTestFailed(() => {
@@ -783,6 +785,10 @@ it.skipIf(process.platform === "win32")(
         await instance.startGateway();
         phase = "partial-shutdown connect";
         client = await connectRestartClient(instance, {}, signal);
+        expect(await readActiveGatewayLockIdentity({ env: instance.env })).toMatchObject({
+          pid: instance.child?.pid,
+          port: instance.port,
+        });
         phase = "partial-shutdown resume provider admission";
         await provider.wait("resume:1:stream");
         provider.release(1);
@@ -1031,7 +1037,7 @@ it.skipIf(process.platform === "win32")(
               }>("chat.history", { sessionKey: key(cycle, "stream") });
               expect(JSON.stringify(history.messages)).toContain(
                 cycle === 0
-                  ? "The Gateway restarted, but this run could not resume."
+                  ? "I did not resume this run after the Gateway restarted."
                   : "RESUMED_1_stream",
               );
               expect(history.sessionInfo.hasActiveRun).toBe(false);
@@ -1502,8 +1508,7 @@ it.skipIf(process.platform === "win32").for([true, false])(
       gracefulShutdownTimeoutMs: 60_000,
       config: restartResumeConfig(model),
       env: {
-        ...restartEnv,
-        OPENCLAW_NO_RESPAWN: "1",
+        ...restartResumeEnv,
         OPENCLAW_GATEWAY_STARTUP_TRACE: "1",
         OPENCLAW_GATEWAY_RESTART_TRACE: "1",
       },
@@ -1614,7 +1619,7 @@ it.skipIf(process.platform === "win32").for([true, false])(
       sessionKey: string,
       message: string,
       queueMode?: "followup" | "steer",
-      options?: { timeoutMs?: number; suppressCommandInterpretation?: boolean },
+      options?: { suppressCommandInterpretation?: boolean },
     ) =>
       client!.request<{ runId: string }>(
         "chat.send",
@@ -1625,7 +1630,7 @@ it.skipIf(process.platform === "win32").for([true, false])(
           suppressCommandInterpretation: options?.suppressCommandInterpretation,
           ...(queueMode ? { queueMode } : {}),
         },
-        { expectFinal: false, timeoutMs: options?.timeoutMs },
+        { expectFinal: false },
       );
     await runQaGatewayFixture(
       async () => {
@@ -1905,12 +1910,10 @@ it.skipIf(process.platform === "win32").for([true, false])(
             )
             .toContain(RESUME);
           // Admission must finish while the resumed provider request is still held.
-          await expect
-            .soft(
-              race(send(key(cycle, "stream"), fresh(cycle), "steer", { timeoutMs: 2_000 })),
-              "a fresh message must not wait behind restart recovery admission",
-            )
-            .resolves.toMatchObject({ runId: expect.any(String) });
+          await expect(
+            race(send(key(cycle, "stream"), fresh(cycle), "steer")),
+            "a fresh message must not wait behind restart recovery admission",
+          ).resolves.toMatchObject({ runId: expect.any(String) });
           provider.release(cycle);
           const expectedReplies: Array<{ name: Case; text: string }> = [
             ...cases

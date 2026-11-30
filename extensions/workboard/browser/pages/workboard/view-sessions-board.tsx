@@ -1,4 +1,5 @@
 /** @jsxImportSource @solidjs/web */
+/// <reference lib="es2024.collection" />
 import type { WorkboardBoardSummary, WorkboardSessionFacts } from "@openclaw/workboard-contract";
 import { dynamic, type JSX } from "@solidjs/web";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
@@ -124,6 +125,7 @@ export function SessionsBoard(props: SessionsBoardProps) {
           ),
         };
       });
+    const sessionsByColumn = Map.groupBy(sessions, (session) => session.columnId);
     const scope = snapshot?.board.sessions?.scope ?? props.board.sessions?.scope;
     const filtered = hasSessionsScopeFilters(scope);
     const scopedEmpty =
@@ -163,7 +165,7 @@ export function SessionsBoard(props: SessionsBoardProps) {
         label: column.label,
         description: column.description,
         color: host.components.resolveAppearanceColor(column.color) || "var(--muted)",
-        sessions: sessions.filter((session) => session.columnId === column.id),
+        sessions: sessionsByColumn.get(column.id) ?? [],
       })),
     };
   });

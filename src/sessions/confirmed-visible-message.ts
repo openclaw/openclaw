@@ -1,8 +1,10 @@
 // Records a confirmed outbound send in the destination conversation's model history.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
+import { isUnobservedDirectParticipant } from "../config/sessions/conversation-record-policy.js";
 import { resolveCurrentConversationByDelivery } from "../config/sessions/conversation-registry.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -15,6 +17,7 @@ import {
   type OutboundSessionRoute,
 } from "../infra/outbound/outbound-session.js";
 import type { OutboundSessionContext } from "../infra/outbound/session-context.js";
+import { isSharedMainDirectAlias } from "../infra/outbound/shared-main-direct-alias.js";
 import { hasReplyChannelData } from "../interactive/payload.js";
 import { logWarn } from "../logger.js";
 import { normalizeAccountId } from "../routing/account-id.js";
@@ -60,6 +63,21 @@ const skipped = (diagnostics: string): BackgroundPayloadsCommit => ({
   diagnostics,
 });
 
+// One plugin action is one visible send. When its handler already recorded the send
+// through core delivery (under the queue's own identity, which recovery reuses), the
+// action's receipt commit must not add a second row.
+const pluginActionScope = new AsyncLocalStorage<{ recorded: boolean }>();
+
+/** Runs a plugin action so its receipt commit can see sends core delivery already recorded. */
+export function runPluginActionHistoryScope<T>(run: () => Promise<T>): Promise<T> {
+  return pluginActionScope.run({ recorded: false }, run);
+}
+
+/** True when a send inside the current plugin action was already added to history. */
+export function pluginActionSendRecorded(): boolean {
+  return pluginActionScope.getStore()?.recorded === true;
+}
+
 /** Commits only confirmed external output; a producing conversation already owns its own turn. */
 export async function commitConfirmedVisibleMessage(
   params: ConfirmedVisibleMessageParams,
@@ -95,7 +113,19 @@ export async function commitConfirmedVisibleMessage(
   }
 
   params.assertCurrent?.();
-  if (route) {
+  const existing =
+    route && !resolved.bindOnlyIfMissing
+      ? undefined
+      : await readSessionEntryInWorker({
+          agentId,
+          sessionKey: destinationKey,
+          storePath,
+          readConsistency: "latest",
+        });
+  if (!existing) {
+    if (!route) {
+      return { ok: false, reason: "destination conversation is unavailable" };
+    }
     await bindOutboundSessionEntry({
       cfg: params.config,
       channel: params.channel,
@@ -105,20 +135,11 @@ export async function commitConfirmedVisibleMessage(
       workerGuard: { assertMutationAllowed: () => params.assertCurrent?.() },
     });
   }
-  const entry = await readSessionEntryInWorker({
-    agentId,
-    sessionKey: destinationKey,
-    storePath,
-    readConsistency: "latest",
-  });
-  if (!entry) {
-    return { ok: false, reason: "destination conversation is unavailable" };
-  }
   // Loaded at use: only a confirmed external send needs this commit graph (gateway media
   // helpers), and a one-shot turn would otherwise load it on its startup path.
   const { commitBackgroundPayloadsToSession } = await import("./background-result-payloads.js");
   // The destination is another conversation, so the producer's write claim must not apply.
-  return await runWithoutOwnedSessionTranscriptWrites(() =>
+  const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     commitBackgroundPayloadsToSession({
       agentId,
       sessionKey: destinationKey,
@@ -130,6 +151,11 @@ export async function commitConfirmedVisibleMessage(
       assertCurrent: params.assertCurrent,
     }),
   );
+  const scope = pluginActionScope.getStore();
+  if (scope && result.ok && !result.skipped) {
+    scope.recorded = true;
+  }
+  return result;
 }
 
 // Prefers a recorded live conversation for the address, then the channel route.
@@ -139,7 +165,11 @@ async function resolveConfirmedDestination(input: {
   agentId: string;
   storePath: string;
 }): Promise<
-  | { destination: ConfirmedDestination; route: OutboundSessionRoute | null | undefined }
+  | {
+      destination: ConfirmedDestination;
+      route: OutboundSessionRoute | null | undefined;
+      bindOnlyIfMissing?: true;
+    }
   | { skip: string }
 > {
   const { params, agentId, storePath } = input;
@@ -159,22 +189,11 @@ async function resolveConfirmedDestination(input: {
       threadId: params.threadId == null ? undefined : String(params.threadId),
     },
   );
-  if (selection.ambiguous) {
-    logWarn("Conversation context lookup is ambiguous: multiple current destinations match.");
-    return { skip: "Conversation context skipped: multiple current destinations match." };
-  }
-  const local = selection.conversation;
-  if (local?.sessionKey) {
-    return {
-      destination: { sessionKey: local.sessionKey, peer: { kind: local.kind, id: local.peerId } },
-      route: params.route,
-    };
-  }
   // `null` means the caller already proved there is no channel route.
-  const route =
+  const discoverRoute = () =>
     params.route === null
       ? null
-      : await resolveOutboundSessionRoute({
+      : resolveOutboundSessionRoute({
           cfg: params.config,
           channel: params.channel,
           agentId,
@@ -183,6 +202,43 @@ async function resolveConfirmedDestination(input: {
           threadId: params.threadId,
           assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
         });
+  if (selection.ambiguous) {
+    const primary = selection.primaryToConfirm;
+    if (primary) {
+      const route = await discoverRoute();
+      if (
+        route?.recipientSessionExact === true &&
+        route.sessionKey === primary.sessionKey &&
+        route.chatType === primary.kind
+      ) {
+        return { destination: route, route, bindOnlyIfMissing: true };
+      }
+    }
+    logWarn("Conversation context lookup is ambiguous: multiple current destinations match.");
+    return { skip: "Conversation context skipped: multiple current destinations match." };
+  }
+  const local = selection.conversation;
+  const unobservedParticipant = local && isUnobservedDirectParticipant(local);
+  if (local?.sessionKey && !unobservedParticipant) {
+    return {
+      destination: { sessionKey: local.sessionKey, peer: { kind: local.kind, id: local.peerId } },
+      route: params.route,
+    };
+  }
+  const route = await discoverRoute();
+  if (unobservedParticipant) {
+    const confirmedAlias =
+      route &&
+      route.sessionKey === local.sessionKey &&
+      isSharedMainDirectAlias({ cfg: params.config, agentId, channel: params.channel, route });
+    if (!route || (route.recipientSessionExact !== true && !confirmedAlias)) {
+      return {
+        skip: "Conversation context skipped: the shared DM participant has no confirmed route.",
+      };
+    }
+    // The route identifies the transcript. Don't replace its inbound address (or Home's latest DM).
+    return { destination: route, route, bindOnlyIfMissing: true };
+  }
   return route
     ? { destination: route, route }
     : {

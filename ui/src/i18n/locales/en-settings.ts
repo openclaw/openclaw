@@ -62,6 +62,8 @@ const enSettings = {
     setDefault: "Set default",
     accessRestricted:
       "You do not have access to this agent setting. Ask a Gateway operator for access.",
+    unavailableTarget: "You can’t open settings for “{id}”.",
+    openSettings: "Open Agents settings",
     selectTitle: "Select an agent",
     selectSubtitle: "Pick an agent to inspect its workspace and tools.",
     tabs: {
@@ -78,7 +80,6 @@ const enSettings = {
       workspace: "Workspace",
       primaryModel: "Primary model",
       runtime: "Runtime",
-      thinkingDefault: "Thinking default",
       identityName: "Identity name",
       identityAvatar: "Identity avatar",
       skillsFilter: "Skills filter",
@@ -124,24 +125,17 @@ const enSettings = {
         "Inherit default: use the shared setting, or the model’s own policy when no shared preference is set.",
       editFallbackChain: "Edit fallback chain",
       automaticFallbacks: "Default ({models})",
-      primaryModel: "Primary model",
-      primaryModelDefault: "Primary model (default)",
       notSet: "Not set",
       inheritDefault: "Inherit default",
       inheritDefaultModel: "Inherit default ({model})",
-      utilityModel: "Utility model",
       utilityModelHelp:
         "Runs this agent's background tasks: titles, progress narration, session summaries. Inherit the Models page default or choose one for this agent only.",
       utilityModelInheritAutomatic: "Automatic",
       utilityModelDisabled: "Disabled for this agent",
-      utilityModelFallbacks: "This agent's utility fallbacks: {models}",
-      subagentModel: "Subagent model",
       subagentWithoutDefault:
         "If neither this agent nor Models sets a subagent model, a child of the same agent keeps its starting session’s model. A child started under another agent uses that agent’s own model.",
       subagentModelHelp:
         "Runs subagents and agent-started sessions that run as this agent. Inherit the Models page default or choose one for this agent only.",
-      inheritDefaultThinking: "Inherit default ({level})",
-      fallbacks: "Fallbacks",
       addFallback: "Add fallback…",
     },
     toolCatalog: {
@@ -868,6 +862,8 @@ const enSettings = {
       },
       machines: "Cloud devices",
       repositories: "Repositories",
+      repositoryUnavailable:
+        "{repository} is no longer listed. Select another repository to view its details.",
       ready: "Ready",
       building: "Building",
       coldOnly: "Cold only",
@@ -1138,6 +1134,7 @@ const enSettings = {
       modelsUnavailable: "Models unavailable",
     },
     expiresIn: "Account access expires in {time}",
+    signInAgainBy: "Sign in again by {day}",
     accessTokenExpiresIn: "Access token expires in {time}",
     accessTokenExpired: "Access token expired",
     accessTokenExpiryHelp: "Access-token expiry alone does not mean you need to sign in again.",
@@ -1457,6 +1454,7 @@ const enSettings = {
         "Extended stable reports available releases but never installs them automatically.",
       checksDisabledAutomaticHint: "Turn on Check for updates to resume automatic updates.",
       statusTitle: "Update status",
+      hostManaged: "Updates are managed by the app or host that runs this Gateway.",
       scheduleStatus: "Status",
       activePhase: "Updating · {phase}",
       currentStep: "Current step",

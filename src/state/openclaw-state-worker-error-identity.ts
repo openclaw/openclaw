@@ -180,10 +180,18 @@ export function identifyError(error: Error) {
     return { type: "state-owner-contention" as const, databasePath: error.databasePath };
   }
   if (error instanceof StateDatabaseAdmissionPendingError) {
-    return { type: "state-admission-pending" as const, databasePath: error.databasePath };
+    return {
+      type: "state-admission-pending" as const,
+      databasePath: error.databasePath,
+      holderPid: error.holderPid,
+    };
   }
   if (error instanceof StateDatabaseOfflineMaintenanceError) {
-    return { type: "state-offline-maintenance" as const, databasePath: error.databasePath };
+    return {
+      type: "state-offline-maintenance" as const,
+      databasePath: error.databasePath,
+      holderPid: error.holderPid,
+    };
   }
   if (error instanceof StateDatabaseMaintenanceScopeError) {
     return { type: "state-maintenance-scope" as const };
@@ -279,9 +287,17 @@ export function createError(node: ErrorIdentity & { message: string }): Error {
     case "state-owner-contention":
       return new GatewayStateOwnerContentionError(node.databasePath);
     case "state-admission-pending":
-      return new StateDatabaseAdmissionPendingError(node.databasePath, node.message);
+      return new StateDatabaseAdmissionPendingError(
+        node.databasePath,
+        node.message,
+        node.holderPid,
+      );
     case "state-offline-maintenance":
-      return new StateDatabaseOfflineMaintenanceError(node.databasePath, node.message);
+      return new StateDatabaseOfflineMaintenanceError(
+        node.databasePath,
+        node.message,
+        node.holderPid,
+      );
     case "state-maintenance-scope":
       return new StateDatabaseMaintenanceScopeError("");
     case "ownership-metadata":

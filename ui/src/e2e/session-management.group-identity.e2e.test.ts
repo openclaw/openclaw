@@ -39,11 +39,11 @@ suite.define(() => {
         const input = page.getByLabel("New group name");
         await input.fill(group);
         await input.press("Enter");
-        await gateway.waitForRequest("sessions.groups.put");
+        await gateway.waitForRequest("sessions.groups.create");
 
         // Deletion/recreation changes the durable identity, unlike ordinary reset.
         await replace();
-        await gateway.resolveDeferred("sessions.groups.put");
+        await gateway.resolveDeferred("sessions.groups.create");
         const request = await gateway.waitForRequest(method);
         const params = requireRecord(request.params);
         const targets =

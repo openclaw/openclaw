@@ -92,11 +92,7 @@ type EnglishCatalog = TranslationMap & {
       toolCards: TranslationMap & Record<"activity" | "review" | "verbs", TranslationMap>;
       systemNotice: TranslationMap &
         Record<
-          | "guardian"
-          | "automationRecovery"
-          | "gatewayRestarted"
-          | "cliHarnessContext"
-          | "claudeCliTaskNotification",
+          "guardian" | "automationRecovery" | "gatewayRestarted" | "claudeCliTaskNotification",
           TranslationMap
         >;
       mermaid: TranslationMap;
@@ -456,7 +452,6 @@ const startupEnglish = {
     authAge: "Auth age",
     credential: "Credential",
     audience: "Audience",
-    publicKey: "Public Key",
     probeOk: "Connection check passed",
     probeFailed: "Connection check failed",
     multiSelect: {
@@ -476,11 +471,7 @@ const startupEnglish = {
     pickerNoMatches: "No matches",
     save: "Save",
     saving: "Saving…",
-    saveAndPublish: "Save & Publish",
     importing: "Importing…",
-    importFromRelays: "Import from Relays",
-    showAdvanced: "Show Advanced",
-    hideAdvanced: "Hide Advanced",
     unsavedChanges: "You have unsaved changes",
     working: "Working",
     showQr: "Show QR",
@@ -505,7 +496,6 @@ const startupEnglish = {
     openInControlUi: "Open links in the built-in browser",
   },
   filePreview: {
-    bundle: {},
     label: "Support files",
   },
   mcpApp: {},
@@ -813,6 +803,8 @@ const startupEnglish = {
     default: "Default",
     setDefault: {},
     ...agentEn.pinning,
+    unavailableTarget: {},
+    openSettings: {},
     selectTitle: {},
     selectSubtitle: {},
     tabs: {},
@@ -822,13 +814,9 @@ const startupEnglish = {
       selectedSkills: "{count} selected",
       allSkills: "All skills",
       modelSelection: {},
-      primaryModel: {},
-      primaryModelDefault: {},
       notSet: {},
       inheritDefault: {},
       inheritDefaultModel: {},
-      inheritDefaultThinking: {},
-      fallbacks: {},
       addFallback: {},
     },
     toolCatalog: {},
@@ -1081,7 +1069,6 @@ const startupEnglish = {
     missingAuth: "No account is available for this model. Add one in Models.",
     commandHint: "Try /models or /help.",
     heading: {},
-    intro: {},
     required: {
       title: "No model set up",
       body: "Choose an account or set up a local model to send messages.",
@@ -1104,7 +1091,6 @@ const startupEnglish = {
       retry: {},
       testingButton: {},
     },
-    nativeDiscovery: {},
     nativeModels: {},
     empty: {},
     signIn: {},
@@ -1440,7 +1426,6 @@ const startupEnglish = {
     cacheStatus: {},
     empty: {},
     daily: {},
-    costWindows: {},
     breakdown: {
       output: "Output",
       input: "Input",
@@ -1713,7 +1698,6 @@ const startupEnglish = {
       guardian: {},
       automationRecovery: {},
       gatewayRestarted: {},
-      cliHarnessContext: {},
       claudeCliTaskNotification: {},
     },
     skillLearned: {},

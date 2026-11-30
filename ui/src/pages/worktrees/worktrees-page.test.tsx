@@ -230,12 +230,21 @@ describe("WorktreesPage lifecycle", () => {
 
   it("retains a rejected creation draft and releases its pending presentation", async () => {
     const created = deferred<unknown>();
-    const request = pendingRequest("worktrees.create", created.promise);
+    const request = vi.fn((method: string) =>
+      method === "worktrees.create"
+        ? created.promise
+        : Promise.resolve({ worktrees: [worktree()] }),
+    );
     const page = await createWorktreesPage(request, {
       createOpen: true,
       createRepoRoot: "/tmp/repo",
-      createName: "retained draft",
     }).ready();
+    const name = page.query<HTMLInputElement>('input[aria-label="Name"]')!;
+    const access = vi.spyOn(page.model, "operatorAccess", "get");
+    name.value = "retained draft";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(access).not.toHaveBeenCalled();
     page.button("Create").click();
     await waitForCall(request, "worktrees.create", {
       repoRoot: "/tmp/repo",
@@ -601,6 +610,39 @@ describe("WorktreesPage lifecycle", () => {
     expect(page.button("Retry")).toBeUndefined();
     expect(page.query('button[aria-label="Delete: worktree-1"]')).not.toBeNull();
     expect(request.mock.calls.map(([method]) => method)).not.toContain("worktrees.remove");
+  });
+
+  it("reads repository paths again only when the displayed inventory changes", async () => {
+    const readRoot = vi.fn(() => "/repos/first");
+    const request = listRequest([
+      {
+        ...worktree(),
+        get repoRoot() {
+          return readRoot();
+        },
+      },
+    ]);
+    const { source, page } = mutablePage(request, { createOpen: true });
+    await page.ready();
+    await waitForSolid(() => expect(page.query('summary[title="/repos/first"]')).not.toBeNull());
+    readRoot.mockClear();
+    source.emit(true);
+    await settle();
+    expect(readRoot).not.toHaveBeenCalled();
+
+    request.mockResolvedValueOnce({
+      worktrees: [worktree("replacement", { repoRoot: "/repos/next" })],
+    });
+    await page.model.load();
+    await waitForSolid(() => expect(page.query('summary[title="/repos/next"]')).not.toBeNull());
+    page.query<HTMLButtonElement>("#worktrees-create-repo")!.click();
+    await waitForSolid(() => {
+      const choices = [...document.querySelectorAll('[role="option"]')].map(
+        (node) => node.textContent,
+      );
+      expect(choices.some((choice) => choice?.includes("/repos/next"))).toBe(true);
+      expect(choices.some((choice) => choice?.includes("/repos/first"))).toBe(false);
+    });
   });
 
   it("keeps an in-progress repository draft when the list refresh completes", async () => {

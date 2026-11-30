@@ -15,6 +15,7 @@ import {
   projectAssistantDisplayContent,
   retainAssistantModelContent,
 } from "../../shared/assistant-display-content.js";
+import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import type { ChatAbortOrigin } from "./chat-aborted-partial.js";
 
 type AppendMessageArg = Parameters<SessionManager["appendMessage"]>[0];
@@ -122,7 +123,14 @@ export async function appendInjectedAssistantMessageToTranscript(params: {
   };
   const messageBody: AppendMessageArg & Record<string, unknown> = {
     role: "assistant",
-    content: retainAssistantModelContent(displayContent),
+    // A stopped partial tells the model it was cut off, which also keeps its content non-empty;
+    // the displayed reply stays as streamed.
+    content: params.abortMeta
+      ? [
+          ...retainAssistantModelContent(displayContent),
+          { type: "text", text: STOPPED_PARTIAL_MODEL_TAG },
+        ]
+      : retainAssistantModelContent(displayContent),
     [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent,
     timestamp: now,
     // Runtime projections retain their terminal state; host-authored partials
