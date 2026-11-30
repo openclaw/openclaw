@@ -11,6 +11,8 @@ import {
   loadAuthProfileStoreForRuntime,
   saveAuthProfileStore,
 } from "../../agents/auth-profiles/store-runtime.js";
+import { collectAuthProfileHealthFindings } from "../../commands/doctor-auth.js";
+import { withMaintenance } from "../../commands/doctor-schema-migrations.test-support.js";
 import { collectModelBillingRouteMigrationWarnings } from "../../commands/doctor/shared/model-billing-route-migration.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
@@ -95,6 +97,42 @@ describe.skipIf(!mixedAgentConnection).each(["shared-state", "agent"] as const)(
     });
   },
 );
+
+describe.skipIf(!mixedAgentConnection)("PostgreSQL Doctor auth health", () => {
+  const fixture = useMixedAgentPair("postgres", "postgres");
+
+  it("reports an expired agent token during schema maintenance without auth.order", async () => {
+    const agentDir = path.join(fixture.root, "agents", "alpha", "agent");
+    withEngineStoreAdmission(() =>
+      saveAuthProfileStore(
+        {
+          version: 1,
+          profiles: {
+            "fixture:expired": {
+              type: "token",
+              provider: "fixture",
+              token: "synthetic",
+              expires: 1,
+            },
+          },
+        },
+        agentDir,
+        { filterExternalAuthProfiles: false, syncExternalCli: false },
+      ),
+    );
+    const findings = await withMaintenance(() =>
+      collectAuthProfileHealthFindings({
+        cfg: { agents: { entries: { alpha: {} } }, plugins: { enabled: false } },
+      }),
+    );
+    expect(findings).toContainEqual(
+      expect.objectContaining({
+        target: "fixture:expired",
+        message: expect.stringContaining("fixture:expired is expired"),
+      }),
+    );
+  });
+});
 
 describe.skipIf(!mixedAgentConnection)("PostgreSQL billing route comparison", () => {
   useMixedAgentPair("postgres", "postgres");

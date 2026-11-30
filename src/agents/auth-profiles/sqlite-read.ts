@@ -12,6 +12,7 @@ import {
   type DatabasePathIdentity,
 } from "../../infra/sqlite-worker-identity.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
+import { withFreshOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
 import {
   registerOpenClawAgentDatabaseAsyncResource,
   registerOpenClawAgentDatabaseReadCandidateResource,
@@ -35,6 +36,7 @@ import {
 import { captureAuthProfileFileIdentityAsync } from "./file-state.js";
 import { mergePersistedAuthProfileState } from "./persisted.js";
 import { runtimeAuthProfileRowsCache } from "./runtime-persisted-rows.js";
+import { readAuthProfileRows } from "./sqlite-json.js";
 import { resolveAuthProfileDatabaseOwnerIdAsync } from "./sqlite.js";
 import { AuthProfileStoreUnreadableError } from "./store-unreadable-error.js";
 import { receiveAuthProfileUpdateValue } from "./store-update-transfer.js";
@@ -110,11 +112,12 @@ export async function prepareAgentAuthProfileRowsRead(options: {
       return { ok: false, error };
     }
   })();
+  const maintenance = captured.ok ? captured.value.maintenanceScope : undefined;
   // Discovered candidates pin the read to their captured physical file.
   const uncached =
     options.databaseIdentity !== undefined ||
     isArtifactPreservingStateRead() ||
-    (captured.ok && Boolean(captured.value.maintenanceScope));
+    Boolean(maintenance);
   let fileState: Awaited<ReturnType<typeof captureAuthProfileFileIdentityAsync>> | undefined;
   let identity: DatabasePathIdentity | undefined;
   const controller = new AbortController();
@@ -208,9 +211,10 @@ export async function prepareAgentAuthProfileRowsRead(options: {
     const inspection = getArtifactPreservingSqliteRead(databasePath);
     const rows = postgres
       ? await readAgentAuthProfileRows(
-          { databasePath, agentId, env },
+          { path: databasePath, agentId, env },
           assertCurrent,
           controller.signal,
+          maintenance,
         )
       : await runSqliteReadOnlyWorker(inspection?.canonicalPath ?? databasePath, {
           mode: "auth-profile-rows",
@@ -325,15 +329,22 @@ export async function prepareAgentAuthProfileRowsRead(options: {
 }
 
 async function readAgentAuthProfileRows(
-  options: { databasePath: string; agentId: string; env: NodeJS.ProcessEnv },
+  options: { path: string; agentId: string; env: NodeJS.ProcessEnv },
   assertCurrent: () => void,
   signal: AbortSignal,
+  maintenance: OpenClawStateWorkerContext["maintenanceScope"],
 ): Promise<AuthProfileRowRead> {
-  const execution = await captureOpenClawAgentDatabaseExecutionAsync({
-    agentId: options.agentId,
-    path: options.databasePath,
-    env: options.env,
-  });
+  if (maintenance?.ownsSchemaMaintenance) {
+    return maintenance.run(() => {
+      const result = withFreshOpenClawAgentDatabaseReadOnly(
+        ({ db }) => readAuthProfileRows(db, options.path, "agent"),
+        options,
+        { snapshot: true },
+      );
+      return result.found ? result.value : missing;
+    });
+  }
+  const execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
   let rows: AuthProfileRowRead | undefined;
   try {
     const result = await execution.runExisting(
