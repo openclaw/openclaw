@@ -320,6 +320,18 @@ describe("deliverWebReply", () => {
     }
   });
 
+  it("quotes only the image when first-mode delivery splits its caption", async () => {
+    const { msg, params } = createImageDelivery("captiontrail", { textLimit: 7 }, "reply-2");
+    msg.admission.account.replyToMode = "first";
+    params.transport = createWhatsAppReplyTransportContext(msg);
+    cacheInboundMessageMeta("work", msg.platform.chatJid, "reply-2", { body: "original message" });
+
+    await deliverWebReply(params);
+
+    expect(expectMedia(msg, { caption: "caption" }).options?.quoted?.key.id).toBe("reply-2");
+    expect(msg.platform.reply).toHaveBeenCalledWith("trail", undefined);
+  });
+
   it("still attempts later media after the first media fails", async () => {
     const { msg, params } = createDelivery({
       text: "caption",

@@ -596,7 +596,7 @@ export function createWhatsAppReplyPlan(params: {
       const normalizedOutboundPayload = normalizeWhatsAppOutboundPayload(deliveryPayload, {
         normalizeText: normalizeWhatsAppPayloadTextPreservingIndentation,
       });
-      if (params.transport.suppressReplyQuotes) {
+      if (params.transport.replyToMode === "off") {
         normalizedOutboundPayload.replyToId = undefined;
         normalizedOutboundPayload.replyToTag = false;
         normalizedOutboundPayload.replyToCurrent = false;
@@ -630,7 +630,7 @@ export function createWhatsAppReplyPlan(params: {
           ? normalizeOptionalString(params.transport.correlationId)
           : undefined;
       const replyToId =
-        params.transport.suppressReplyQuotes || payload.replyToId === null
+        params.transport.replyToMode === "off" || payload.replyToId === null
           ? null
           : (normalizeOptionalString(payload.replyToId) ?? swipeReplyTarget ?? null);
       return {

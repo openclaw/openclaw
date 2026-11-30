@@ -51,7 +51,7 @@ export function createWhatsAppReplyTransportContext(msg: AdmittedWebInboundMessa
   const admission = msg.admission;
   return {
     accountId: admission.accountId,
-    suppressReplyQuotes: admission.account.replyToMode === "off",
+    replyToMode: admission.account.replyToMode,
     conversationId: admission.conversation.id,
     conversationKind: admission.conversation.kind,
     chatJid: msg.platform.chatJid,
@@ -207,7 +207,7 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
   const mediaList = normalizedReply.mediaUrls ?? [];
 
   const getQuote = () => {
-    if (!replyResult.replyToId) {
+    if (!replyResult.replyToId || (transport.replyToMode === "first" && sendResults.length > 0)) {
       return undefined;
     }
     // Use replyToId (not msg.event.id) so batched payloads quote the correct
@@ -243,14 +243,13 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
     }
   };
 
-  const sendText = async (chunk: string, quote = getQuote) => {
-    rememberSendResult(await send(() => transport.reply(chunk, quote()), "text"));
+  const sendText = async (chunk: string) => {
+    rememberSendResult(await send(() => transport.reply(chunk, getQuote()), "text"));
   };
 
   if (mediaList.length === 0 && textChunks.length) {
     for (const chunk of textChunks) {
-      const quote = getQuote();
-      await sendText(chunk, () => quote);
+      await sendText(chunk);
     }
     const delivery = finishDelivery();
     const logPayload = {
@@ -287,7 +286,6 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
         }),
         mediaUrl,
       );
-      const quote = getQuote();
       const mediaContent =
         media.kind === "image"
           ? { image: media.buffer, caption }
@@ -298,14 +296,14 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
               : { document: media.buffer, fileName: media.fileName, caption };
       rememberSendResult(
         await send(
-          () => transport.sendMedia({ ...mediaContent, mimetype: media.mimetype }, quote),
+          () => transport.sendMedia({ ...mediaContent, mimetype: media.mimetype }, getQuote()),
           "media",
           mediaUrl,
         ),
         mediaUrl,
       );
       if (media.kind === "audio" && caption) {
-        await sendText(caption, () => quote);
+        await sendText(caption);
       }
       replyLogger.info(
         {
