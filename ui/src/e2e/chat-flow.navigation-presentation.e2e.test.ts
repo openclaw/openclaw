@@ -250,7 +250,7 @@ suite.define(() => {
     });
     await waitForChatScrollIdle(page);
     const storedAnchor = await readTopTranscriptAnchor(thread);
-    expect(storedAnchor?.key).not.toBeNull();
+    expect(storedAnchor?.key).toBeTruthy();
 
     const sessionLink = (sessionKey: string) =>
       page.locator(

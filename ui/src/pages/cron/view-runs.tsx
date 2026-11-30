@@ -257,7 +257,12 @@ export function RunsSection(
     props.runsSortDir === "asc" ? t("cron.runs.oldestFirst") : t("cron.runs.newestFirst");
   const failure = () => (props.runsState === "failed" ? props.runsError : null);
   return (
-    <div class="cron-runs" aria-busy={props.runsState === "pending" ? "true" : "false"}>
+    <div
+      class="cron-runs"
+      aria-busy={
+        props.runsState === "pending" || props.runsState === "refreshing" ? "true" : "false"
+      }
+    >
       {props.conditionActivity ? (
         <ConditionActivity activity={props.conditionActivity} />
       ) : undefined}
@@ -377,7 +382,8 @@ export function RunsSection(
           >
             {t("cron.runs.loading")}
           </div>
-        ) : props.runsState !== "ready" ? undefined : hasRunFilters() ? (
+        ) : props.runsState === "idle" ||
+          props.runsState === "failed" ? undefined : hasRunFilters() ? (
           <div class="muted cron-runs__empty">{t("cron.runs.noMatching")}</div>
         ) : (
           <div class="cron-empty-state">

@@ -161,7 +161,11 @@ Use the returned `sessionId` as `expectedSessionId` when the `sessions` tool arc
 
 For conservative cleanup, combine explicit `hasBoard: false` with `updatedAt`, pin/archive state, visible parent/child links, and current run status. Confirm the session actually completed the associated work through permitted history/search and verify any PR is merged at its source; a title or PR mention alone is not proof. Preserve running or queued sessions, active descendants, pending inputs, and ambiguous work. Inventory rows and `activeOnly` are observations, not atomic archival preconditions: refresh candidates and active work immediately before archiving with the listed `sessionId` as `expectedSessionId`. This metadata does not grant archival permission or change existing session access checks.
 
-`sessions_history` fetches the conversation transcript for a specific session. Default recall keeps calls but omits tool-result messages. Use `includeTools: true` for results, or `conversationOnly: true` to omit structured calls, results, and empty thinking. Conversation-only takes precedence and keeps message anchors. `limit` bounds the tail. Pass `offset: 0` when you need pagination metadata, then pass returned `nextOffset` values to page backward through older OpenClaw transcript windows without reading raw transcript files. When an eligible bound external CLI transcript contributes messages, history returns a merged snapshot instead of a numeric offset page—even with an explicit `offset`. The Gateway treats these as terminal snapshots (`hasMore: false`); oversized snapshots remain byte-bounded, so terminal does not imply complete. Local offset paging applies when no external import survives. Unanchored reads stay the current reset-relative view. An explicit `messageId` that remains in that current view, including a pre-reset row kept after reset, keeps current-view behavior. An explicit `messageId` for a retained active-path row outside the current view opens that original closed interval and does not mix later post-reset turns; a missing or off-path `messageId` returns empty history rather than the newest messages.
+`sessions_history` reads a transcript. It keeps calls; `includeTools` adds results. `conversationOnly` takes precedence, hiding calls, results and empty thinking while retaining anchors. `limit` bounds the window. Pass `olderCursor` or `newerCursor` as `cursor` to continue from the same source row despite appends. On `windowReset`, start over.
+
+Indexed CLI imports use the same paging contract. For ID-less rows or numeric callers, use `offset: 0` then `nextOffset`. Offsets are tail-relative and can shift on append. A terminal page can still contain clipped text.
+
+Unanchored reads use the current reset-relative view. An anchor in that view, including a retained pre-reset row, keeps it. A retained active-path `messageId` outside it opens the original closed interval, excluding later post-reset turns. Missing or off-path anchors return empty history, not the tail.
 
 Display history limits raw pages to 8 MiB before loading message bodies. A larger
 message returns an error instead of exhausting a transcript worker. If an anchored
@@ -171,9 +175,14 @@ byte caps still apply.
 Durably admitted inputs from `sessions_send` or the Gateway `agent` method
 appear separately in `pendingInputs`, not in transcript `messages`. Each row
 records `queued`, `cancelled`, or `interrupted`.
-Cancelled inputs never run automatically. Interrupted inputs are retained for
-inspection; the Gateway can re-admit an unconsumed ordinary peer send that has
-durable delivery ownership, as described below. Other interrupted inputs do not
+Cancelled inputs never run automatically. For a cancelled input, `sessions_history`
+returns `id`, `state`, `acceptedAt`, and `endCause` when available. Its `message`
+is `null` instead of the original text or attachments. Visible cancelled inputs
+still show their content in the Control UI.
+
+Interrupted inputs are retained for inspection; the Gateway can re-admit an
+unconsumed ordinary peer send that has durable delivery ownership, as described
+below. Other interrupted inputs do not
 run automatically. Built-in and CLI agent turns also receive bounded text previews of recent
 visible interrupted inputs as historical context, even when session-history tools
 are unavailable. These previews do not consume input, restore old permissions, or
@@ -197,8 +206,8 @@ The returned view is intentionally bounded:
 
 - text, including tool results and credentials, is returned without secret masking
 - thinking signatures, reasoning replay payloads, and inline image data are omitted
-- long text blocks are truncated to 4000 characters, with a truncation marker appended; stripped `usage`, `cost`, and `details` metadata does not set `truncated` or `contentTruncated`
-- returned messages are capped at 80 KB; older rows can be dropped or an oversized row replaced with `[sessions_history omitted: message too large]`
+- visible text defaults to 4000 characters per field; `maxChars: 1..64000` changes this limit, not tool/reasoning previews. Clipped text has a truncation marker; stripping `usage`, `cost`, and `details` metadata does not set `truncated` or `contentTruncated`
+- `bytes` measures the whole JSON result (80 KiB max). Oversized minimum windows retain references marked `[sessions_history omitted: message too large]`
 - the tool reports summary flags such as `truncated`, `droppedMessages`, `contentTruncated`, `contentRedacted`, `bytes`, and pagination metadata
 
 Unlike [`/subagents log`](/tools/subagents#slash-command), recall preserves readable reasoning and embedded text: reasoning tags, `<relevant-memories>` / `<relevant_memories>` markup, tool-call XML (including malformed MiniMax XML), downgraded tool markers, and model control tokens. Tool filtering applies to structured history, not markup in prose.
@@ -514,7 +523,7 @@ Isolated scheduled jobs can wait for an inline reply, but receive no detached re
 
 Sends to an isolated job's `cron:<jobId>` session address only its latest run; see [What 'fresh session' means for isolated jobs](/automation/cron-jobs/payloads#what-fresh-session-means-for-isolated-jobs).
 
-These reply deliveries apply to newly started turns. Messages accepted by an active turn skip separate reply delivery and leave completion with that turn’s owner. `mode: "steer"` returns after transcript persistence for guidance added to an active run and leaves completion with that run's existing owner. It uses the existing `sessions_send` access checks. Steering also requires the same authenticated requester and compatible permissions under the current destination configuration. If either check fails, the tool refuses the steer and directs the caller to `mode: "followup"` for a separately admitted turn. For the built-in runtime, a busy tool or model response can delay transcript persistence until the next steering boundary; the send's reply-wait deadline does not withdraw admitted guidance. Acknowledgment confirms transcript persistence, not model consumption. The receiving run retains source authority until the input settles or that exact run ends or aborts; a missing backend settlement callback cannot retain it past the run. Existing explicit cancellation, run-lifecycle, and authorization rules still apply. `mode: "notify"` queues context without starting a turn. The target's next turn adopts queued notifications and other passive notices, such as background exec completions, whether a channel message or a later `sessions_send` starts it. Registered task completion and paused-task resume keep their existing completion owner and do not add a second reply delivery.
+These reply deliveries apply to newly started turns. Messages accepted by an active turn skip separate reply delivery and leave completion with that turn’s owner. `mode: "steer"` returns after transcript persistence for guidance added to an active run and leaves completion with that run's existing owner. It uses the existing `sessions_send` access checks. Steering also requires the same authenticated requester and compatible permissions under the current destination configuration. If either check fails, the tool refuses the steer and directs the caller to `mode: "followup"` for a separately admitted turn. For the built-in runtime, a busy tool or model response can delay transcript persistence until the next steering boundary; the send's reply-wait deadline does not withdraw admitted guidance. Acknowledgment confirms transcript persistence, not model consumption. The receiving run retains source authority until the input settles or that exact run ends or aborts; a missing backend settlement callback cannot retain it past the run. Existing explicit cancellation, run-lifecycle, and authorization rules still apply. `mode: "notify"` queues context without starting a turn. The target's next turn adopts queued notifications and other passive notices, such as background exec completions, whether a channel message or a later `sessions_send` starts it. When the target already holds 20 such notices, notify returns an error saying its event queue is full; retry after a channel message or `sessions_send` turn of the target has adopted them. Registered task completion and paused-task resume keep their existing completion owner and do not add a second reply delivery.
 
 An operator with `operator.sessions.write` can use `mode: "steer"` or `mode: "notify"` for an authorized session they created, including an owned child. Shared visibility and membership do not grant this creator-bound access. Both modes retain the requester's current authority and target-session checks before queueing. Notifications remain in memory and do not start a run.
 

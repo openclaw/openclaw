@@ -97,17 +97,20 @@ enum CleanChatComposerMetrics {
 
 #if !os(macOS)
 /// The speed mark shared by the composer dial and the speed menu. Standard keeps the needle.
+/// Both marks use the Control UI zap so Ultrafast reads as the Fast bolt plus a second one.
 enum ChatSpeedBolt: String {
     case fast = "on"
     case ultrafast
 
-    static let fastSymbolName = "bolt.fill"
+    var assetName: String {
+        switch self {
+        case .fast: "zapFilled"
+        case .ultrafast: "zapDouble"
+        }
+    }
 
     var image: Image {
-        switch self {
-        case .fast: Image(systemName: Self.fastSymbolName)
-        case .ultrafast: Image("zapDouble", bundle: .module)
-        }
+        Image(self.assetName, bundle: .module)
     }
 }
 
@@ -151,8 +154,10 @@ struct CleanChatEffortGauge: View {
                     .foregroundStyle(OpenClawChatTheme.accent)
                     .offset(x: -0.25 * unit, y: 1.75 * unit)
             case .fast:
-                Image(systemName: ChatSpeedBolt.fastSymbolName)
-                    .font(.system(size: 9.5 * unit, weight: .semibold))
+                ChatSpeedBolt.fast.image
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 14 * unit, height: 14 * unit)
                     .foregroundStyle(OpenClawChatTheme.accent)
                     .offset(y: 2.5 * unit)
             case nil:

@@ -247,10 +247,11 @@ const elements = {
 
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 let agents = [];
-let activeIdentity = { id: "", name: "Agent", isDefault: true };
+let activeIdentity;
 let selectingAgent = false;
 let identityRequestSequence = 0;
 let sending = false;
+let draftStopTarget = null;
 let accepted = false;
 let hiding = false;
 let hideTimer = null;
@@ -353,15 +354,23 @@ function setGatewayState(payload) {
     renderReplyWidgets();
   }
   if (gatewayState === "up" && (!wasUp || ownerChanged)) {
+    if (activeReply?.pendingSilentFinal) {
+      const final = activeReply.pendingSilentFinal;
+      activeReply.pendingSilentFinal = null;
+      void applyChatEvent(final);
+    }
     void refreshAgents();
   }
 }
 
+function isSendBlocked(message) {
+  return gatewayState !== "up" || !message || selectingAgent || sending || accepted ||
+    (activeReply !== null && !activeReply.terminalState && message.toLowerCase() !== "/stop");
+}
+
 function updateSendButton() {
-  const empty = !elements.input.value.trim();
   const streaming = activeReply !== null && !activeReply.terminalState;
-  elements.send.disabled =
-    gatewayState !== "up" || empty || selectingAgent || sending || accepted || streaming;
+  elements.send.disabled = activeIdentity === null || isSendBlocked(elements.input.value.trim());
   elements.send.classList.toggle("sending", sending);
   elements.send.classList.toggle("accepted", accepted);
   elements.sendIcon.textContent = sending ? "" : accepted ? "✓" : "↑";
@@ -754,9 +763,9 @@ function chatRunMatches(target, payload) {
     (target.agentId == null || payload?.agentId === target.agentId);
 }
 
-function startReply(target, identity, runId, prompt, expanded) {
+function startReply(target, prompt, expanded) {
   activeReply = {
-    runId,
+    runId: target.runId,
     gatewayGeneration: target.gatewayGeneration,
     sessionKey: target.sessionKey,
     agentId: typeof target.agentId === "string" ? target.agentId : null,
@@ -771,12 +780,12 @@ function startReply(target, identity, runId, prompt, expanded) {
   resetReplyPresentation(prompt);
   elements.replyThinking.textContent = reducedMotion.matches ? "…" : "Thinking…";
   elements.replyThinking.hidden = false;
-  elements.replyAgentName.textContent = identity?.name?.trim() || "Agent";
+  elements.replyAgentName.textContent = target.agentName;
   void invoke("quickchat_set_expanded", { expanded });
   scheduleWidgetSync();
 }
 
-function applyChatEvent(payload) {
+async function applyChatEvent(payload) {
   if (!activeReply) {
     return;
   }
@@ -786,10 +795,25 @@ function applyChatEvent(payload) {
     return;
   }
   if (activeReply.terminalState) {
-    // Only a self-contained final can repair a stream with a gap.
-    if (activeReply.terminalState !== "disconnected" || payload.state !== "final" ||
-        assembleChatDelta(null, payload) === null) {
+    if (activeReply.terminalState !== "disconnected" ||
+        !["final", "aborted", "error"].includes(payload.state)) {
       return;
+    }
+    if (payload.state === "final" && assembleChatDelta(null, payload) === null) {
+      // An omitted message alone cannot distinguish silence from text missed during the gap.
+      if (payload.message !== undefined || payload.deltaText !== undefined) return;
+      // The replacement socket delivers events while its startup requests are still pending.
+      if (gatewayState !== "up") {
+        activeReply.pendingSilentFinal = payload;
+        return;
+      }
+      const reply = activeReply;
+      const silent = await invoke("quickchat_confirm_silent_reply", {
+        runId: reply.runId,
+        gatewayGeneration: reply.gatewayGeneration,
+      }).catch(() => false);
+      if (!silent || activeReply !== reply || reply.gatewayGeneration !== gatewayGeneration ||
+          reply.terminalState !== "disconnected") return;
     }
     elements.reply.classList.remove("has-error");
     elements.replyError.textContent = "";
@@ -838,7 +862,7 @@ function applyChatEvent(payload) {
     elements.replyState.textContent = "Error";
     elements.replyError.textContent =
       typeof payload.errorMessage === "string" && payload.errorMessage.trim()
-        ? payload.errorMessage
+        ? window.plainTextProviderRejection(payload.errorMessage)
         : "Gateway reply failed.";
     scrollReplyToEnd();
   }
@@ -929,10 +953,11 @@ function handleChatEvent(payload) {
 
 function renderIdentity(identity) {
   const name = identity?.name?.trim() || "Agent";
-  activeIdentity = { ...identity, name };
-  renderAvatar(elements.agentAvatar, activeIdentity);
-  elements.agentChip.title = name;
-  elements.input.placeholder = `Message ${name}`;
+  activeIdentity = identity;
+  renderAvatar(elements.agentAvatar, identity === null ? { name: "?" } : identity);
+  elements.agentChip.title = identity === null ? "Choose agent" : name;
+  elements.input.placeholder = identity === null ? "Choose an agent to send" : `Message ${name}`;
+  updateSendButton();
   renderAgentList();
 }
 
@@ -944,7 +969,7 @@ function renderAgentList() {
     option.type = "button";
     option.dataset.agentId = agent.id;
     option.setAttribute("role", "menuitemradio");
-    const active = agent.id === activeIdentity.id;
+    const active = agent.id === activeIdentity?.id;
     option.setAttribute("aria-checked", String(active));
     option.tabIndex = index === menuIndex ? 0 : -1;
 
@@ -974,7 +999,7 @@ async function refreshIdentity(owner = gatewayGeneration) {
     if (gatewayGeneration === owner && sequence === identityRequestSequence) renderIdentity(identity);
   } catch {
     if (gatewayGeneration === owner && sequence === identityRequestSequence) {
-      renderIdentity({ id: "", name: "Agent", isDefault: true });
+      renderIdentity(undefined);
     }
   }
 }
@@ -1004,7 +1029,7 @@ async function selectAgent(agentId) {
     const identity = await invoke("quickchat_select_agent", { agentId });
     if (gatewayGeneration !== owner) return;
     identityRequestSequence += 1;
-    if (activeIdentity.id !== identity.id) clearReply();
+    if (activeIdentity?.id !== identity.id) clearReply();
     renderIdentity(identity);
     closePopover();
   } catch (error) {
@@ -1056,7 +1081,7 @@ async function openNamedPopover(kind) {
   setPopoverVisibility(kind);
   positionPopover(kind);
   if (kind === "agents") {
-    const selectedIndex = agents.findIndex((agent) => agent.id === activeIdentity.id);
+    const selectedIndex = agents.findIndex((agent) => agent.id === activeIdentity?.id);
     menuIndex = Math.max(selectedIndex, 0);
     renderAgentList();
     elements.agentList.querySelectorAll(".agent-option")[menuIndex]?.focus();
@@ -1240,8 +1265,11 @@ function reveal() {
 
 async function send(openDashboard) {
   const message = elements.input.value.trim();
-  if (gatewayState !== "up" || !message || selectingAgent || sending || accepted ||
-      (activeReply && !activeReply.terminalState)) {
+  if (isSendBlocked(message)) {
+    return;
+  }
+  if (activeIdentity === null) {
+    await openNamedPopover("agents");
     return;
   }
   sending = true;
@@ -1254,41 +1282,60 @@ async function send(openDashboard) {
   renderStatus();
   updateSendButton();
   try {
-    const sentIdentity = { ...activeIdentity };
-    const result = await invoke("quickchat_send", { message });
+    let expectedReply = draftStopTarget;
+    if (
+      !expectedReply && message.toLowerCase() === "/stop" && activeReply &&
+      (!activeReply.terminalState || activeReply.terminalState === "disconnected")
+    ) {
+      expectedReply = {
+        gatewayGeneration: activeReply.gatewayGeneration,
+        sessionKey: activeReply.sessionKey,
+        agentId: activeReply.agentId,
+      };
+      // The first typed stop is session-wide; replay may only stop the original run.
+      draftStopTarget = { ...expectedReply, retryRunId: activeReply.runId };
+    }
+    const result = await invoke("quickchat_send", {
+      message,
+      displayedAgentId: activeIdentity?.id,
+      expectedReply,
+    });
     if (!result || typeof result.sessionKey !== "string") {
       throw new Error("Gateway accepted the message without a routing target.");
     }
-    if (typeof result.runId !== "string" || !result.runId) {
+    const stopReceipt = typeof result.aborted === "boolean";
+    if (!stopReceipt && (typeof result.runId !== "string" || !result.runId)) {
       throw new Error("Gateway accepted the message without a run ID.");
     }
     if (result.gatewayGeneration !== sendGeneration || gatewayGeneration !== sendGeneration) {
       throw new Error("Gateway changed before the Quick Chat reply was accepted.");
     }
-    if (pendingChatTarget && !chatRunMatches(pendingChatTarget, result)) {
+    if (!stopReceipt && pendingChatTarget && !chatRunMatches(pendingChatTarget, result)) {
       throw new Error("Gateway acknowledged a different Quick Chat reply.");
     }
     sending = false;
     sendError = "";
     elements.input.value = "";
+    draftStopTarget = null;
     if (visibilitySequence !== sendVisibilitySequence || hiding) {
       clearPendingChat();
       updateSendButton();
       return;
     }
     accepted = true;
-    startReply(result, sentIdentity, result.runId, message,
-      sendDisclosureRevision === disclosureRevision ? true : replyExpanded);
-    activeReply.textIncomplete = pendingChatOverflow;
-    const bufferedEvents = pendingChatEvents;
+    if (!stopReceipt) {
+      startReply(result, message,
+        sendDisclosureRevision === disclosureRevision ? true : replyExpanded);
+      activeReply.textIncomplete = pendingChatOverflow;
+      for (const payload of pendingChatEvents) {
+        applyChatEvent(payload);
+      }
+      applyRecoveredReply(result);
+      if (gatewayDisconnectSequence !== sendDisconnectSequence || gatewayState !== "up") {
+        terminalizeDisconnectedReply();
+      }
+    }
     clearPendingChat();
-    for (const payload of bufferedEvents) {
-      applyChatEvent(payload);
-    }
-    applyRecoveredReply(result);
-    if (gatewayDisconnectSequence !== sendDisconnectSequence || gatewayState !== "up") {
-      terminalizeDisconnectedReply();
-    }
     updateSendButton();
     if (openDashboard) {
       void showDashboard();
@@ -1325,6 +1372,7 @@ async function showDashboard() {
 
 window.addEventListener("resize", scheduleWidgetSync);
 elements.input.addEventListener("input", () => {
+  draftStopTarget = null;
   sendError = "";
   renderStatus();
   updateSendButton();

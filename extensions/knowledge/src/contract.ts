@@ -24,7 +24,7 @@ import {
   ReconcileEvidenceOutput,
 } from "./evidence-reconciliation-contract.js";
 import {
-  BatchInput,
+  BatchToolInput,
   SourceCheckInput,
   SourceCheckOutput,
   VerifyInput,
@@ -50,7 +50,7 @@ import {
   SavePage,
   ClaimInput,
   RelationshipInput,
-  CorrectInput,
+  CorrectToolInput,
   WithdrawInput,
   MergeInput,
   UnmergeInput,
@@ -65,7 +65,7 @@ import { HUB_PAGE_BUDGET_CHARS, PAGE_BUDGET_CHARS } from "./page-budget.js";
 import { QueryFreshness } from "./query-freshness.js";
 import { RecentInput, RecentOutput } from "./recent.js";
 import { RelinkInput, RelinkOutput } from "./relink-contract.js";
-import { RememberInput, RememberOutput } from "./remember-contract.js";
+import { conversationTools, RememberInput, RememberOutput } from "./remember-contract.js";
 import { SearchInput, SearchOutput, LookupInput, LookupOutput } from "./retrieval-contract.js";
 import { SessionActivityInput, SessionActivityOutput } from "./session-activity.js";
 import {
@@ -256,7 +256,7 @@ export const contract = defineFeatureContract({
       description:
         "Publish 1–25 items; max 1 MiB. Unique item keys: 1–40 characters, start with lowercase a-z, then only a-z, 0-9, _ or - (e.g. morgan_hale, not MorganHale). Refs must match keys exactly. Batch-level UUID, vault ID, ontology hash. Refs: @key; body links: [[@key|label]]. Upload evidence first; no inline source. Page edit: existing id + revision + hash. Arrays/fields replace; omitted preserves. Validate all, then journal. Retry: same UUID + payload, or knowledge_resume. Source unchanged: old receipt; new payload ignored. Source changed: reconcile, set expectedPreviousRequestId. Receipt state/Git applies to all items. No dedup, correction or rollback." +
         BUDGET_NOTE,
-      input: BatchInput,
+      input: BatchToolInput,
       output: receipt,
       tool: { name: "knowledge_publish_batch", label: "Publish knowledge batch" },
     },
@@ -341,6 +341,7 @@ export const contract = defineFeatureContract({
       output: receipt,
       tool: { name: "knowledge_save_page", label: "Save knowledge page" },
     },
+    ...conversationTools,
     memory_import_progress: {
       kind: "action",
       description:
@@ -388,7 +389,7 @@ export const contract = defineFeatureContract({
       kind: "action",
       description:
         "Agent-only explicit correction of an exact claim or typed relationship. Inspect the target's revision/hash and current ontology first. Publish a complete evidence-backed replacement of the same kind and supersede the original in one recoverable logical mutation. User correction evidence may be retained with knowledge_attach. Reason is required; contradiction alone is not authorization. Same request/payload returns the same receipt; pending/conflicted publication blocks reads. Receipt includes original/replacement IDs and known unresolved dependencies; no automatic propagation rewrite or erasure.",
-      input: CorrectInput,
+      input: CorrectToolInput,
       output: receipt,
       tool: { name: "knowledge_correct", label: "Correct knowledge" },
     },
