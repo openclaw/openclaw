@@ -128,13 +128,13 @@ export async function claimPreparedSessionTranscriptProjection(
     return undefined;
   }
 
-  let deleteResult = { hasMore: true };
-  while (deleteResult.hasMore) {
+  for (;;) {
     const input = {
+      claimId,
       maxRowsPerTable: PROJECTION_WRITE_CHUNK_ROWS,
       sessionId: plan.sessionId,
     };
-    deleteResult = publication
+    const deleted = publication
       ? await publication.execute({ type: "deleteChunk", input })
       : await runProjectionWrite(
           databaseOptions,
@@ -143,8 +143,13 @@ export async function claimPreparedSessionTranscriptProjection(
             deletePreparedSessionTranscriptProjectionChunkInTransaction(database.db, input),
         );
     await yieldToGateway();
+    if (!deleted) {
+      return undefined;
+    }
+    if (!deleted.hasMore) {
+      return { claimId, plan };
+    }
   }
-  return { claimId, plan };
 }
 
 function decodeFtsChunk(chunk: EncodedTranscriptFtsChunk) {
@@ -164,23 +169,24 @@ export async function appendPreparedProjectionChunk(
   active: ActivePreparedProjection,
   rows: { activeRows: ProjectionRows["activeRows"] } | { ftsChunk: EncodedTranscriptFtsChunk },
   publication?: ProjectionPublisher,
-): Promise<void> {
+): Promise<boolean> {
   const input = {
+    claimId: active.claimId,
     ...("activeRows" in rows ? rows : { ftsRows: decodeFtsChunk(rows.ftsChunk) }),
     sessionId: active.plan.sessionId,
   };
-  if (publication) {
-    await publication.execute({ type: "appendChunk", input });
-  } else {
-    await runProjectionWrite(
-      databaseOptions,
-      "activeRows" in rows
-        ? "sessions.transcript-index.active-chunk"
-        : "sessions.transcript-index.fts-chunk",
-      (database) => appendPreparedSessionTranscriptProjectionChunkInTransaction(database.db, input),
-    );
-  }
+  const appended = publication
+    ? await publication.execute({ type: "appendChunk", input })
+    : await runProjectionWrite(
+        databaseOptions,
+        "activeRows" in rows
+          ? "sessions.transcript-index.active-chunk"
+          : "sessions.transcript-index.fts-chunk",
+        (database) =>
+          appendPreparedSessionTranscriptProjectionChunkInTransaction(database.db, input),
+      );
   await yieldToGateway();
+  return appended;
 }
 
 export async function finalizePreparedProjection(

@@ -445,11 +445,29 @@ export function claimPreparedSessionTranscriptProjectionInTransaction(
   return Number(result.numAffectedRows ?? 0n) > 0;
 }
 
+// A foreground repoint can retire a rebuild between any two chunk transactions.
+function ownsProjectionClaim(db: EngineConnection, sessionId: string, claimId: number): boolean {
+  return (
+    executeSqliteQueryTakeFirstSync(
+      db,
+      getProjectionKysely(db)
+        .selectFrom("session_transcript_index_state")
+        .select("updated_at")
+        .where("session_id", "=", sessionId)
+        .where("updated_at", "=", claimId)
+        .where("needs_rebuild", "!=", 0),
+    ) !== undefined
+  );
+}
+
 /** Deletes old rows in bounded rowid batches for the active rebuild. */
 export function deletePreparedSessionTranscriptProjectionChunkInTransaction(
   db: EngineConnection,
-  params: { maxRowsPerTable: number; sessionId: string },
-): ProjectionDeleteChunkResult {
+  params: { claimId: number; maxRowsPerTable: number; sessionId: string },
+): ProjectionDeleteChunkResult | undefined {
+  if (!ownsProjectionClaim(db, params.sessionId, params.claimId)) {
+    return undefined;
+  }
   // Active rows use their session index; FTS deletion uses its indexed identity owner.
   const kysely = getProjectionKysely(db);
   const identity = isPostgresSqlConnection(db) ? "event_seq" : "rowid";
@@ -484,12 +502,17 @@ export function deletePreparedSessionTranscriptProjectionChunkInTransaction(
 export function appendPreparedSessionTranscriptProjectionChunkInTransaction(
   db: EngineConnection,
   params: {
+    claimId: number;
     activeRows?: PreparedSessionTranscriptProjection["activeRows"];
     ftsRows?: TranscriptIndexEntry[];
     sessionId: string;
   },
-): void {
+): boolean {
+  if (!ownsProjectionClaim(db, params.sessionId, params.claimId)) {
+    return false;
+  }
   insertPreparedSessionTranscriptProjectionRows(db, params);
+  return true;
 }
 
 function insertPreparedSessionTranscriptProjectionRows(
@@ -605,13 +628,6 @@ export function finalizePreparedSessionTranscriptProjectionInTransaction(
     return false;
   }
   const finalPlan = catchUpPlan ?? plan;
-  if (catchUpPlan) {
-    insertPreparedSessionTranscriptProjectionRows(db, {
-      activeRows: catchUpPlan.activeRows,
-      ftsRows: catchUpPlan.ftsRows,
-      sessionId: catchUpPlan.sessionId,
-    });
-  }
   const result = executeSqliteQuerySync(
     db,
     getProjectionKysely(db)
@@ -628,5 +644,11 @@ export function finalizePreparedSessionTranscriptProjectionInTransaction(
       .where("needs_rebuild", "!=", 0)
       .where("updated_at", "=", claimId),
   );
-  return Number(result.numAffectedRows ?? 0n) > 0;
+  if (!Number(result.numAffectedRows)) {
+    return false;
+  }
+  if (catchUpPlan) {
+    insertPreparedSessionTranscriptProjectionRows(db, catchUpPlan);
+  }
+  return true;
 }
