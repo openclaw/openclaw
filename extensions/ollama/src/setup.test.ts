@@ -4,7 +4,7 @@ import { jsonResponse, requestBodyText, requestUrl } from "openclaw/plugin-sdk/t
 import { oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureOllamaModelPulled, promptAndConfigureOllama } from "./setup.js";
-import { checkOllamaCloudAuth } from "./setup.runtime.js";
+import { checkOllamaCloudAuth, validateOllamaNonInteractive } from "./setup.runtime.js";
 import {
   configureInteractive,
   createLocalPrompter,
@@ -136,6 +136,39 @@ describe("ollama setup", () => {
       "Ollama Cloud + Local",
     );
   });
+
+  it.each(["HTTP 503", "connection error"])(
+    "keeps listed models without adding cloud suggestions after a %s account check",
+    async (failure) => {
+      const { result, prompter } = await configureInteractive(
+        {
+          tagModels: [
+            { name: "gpt-oss:120b-cloud", size: 307 },
+            { name: "qwen3:0.6b", size: 522_653_767 },
+          ],
+          show: { "gpt-oss:120b-cloud": 131_072, "qwen3:0.6b": 40_960 },
+          fallbackResponse: () => {
+            if (failure === "connection error") {
+              throw new Error("connection reset");
+            }
+            return Response.json({ error: "account unavailable" }, { status: 503 });
+          },
+        },
+        { select: vi.fn().mockResolvedValueOnce("cloud-local") },
+      );
+
+      expect(result.config.models?.providers?.ollama?.models?.map(({ id }) => id)).toEqual([
+        "gemma4",
+        "gpt-oss:120b-cloud",
+        "qwen3:0.6b",
+      ]);
+      expect(result.defaultModel).toBe("ollama/gpt-oss:120b-cloud");
+      expect(prompter.note).not.toHaveBeenCalledWith(
+        expect.stringContaining("ollama signin"),
+        expect.anything(),
+      );
+    },
+  );
 
   it("offers and streams a recommended pull when no installed model supports tools", async () => {
     const progress = { update: vi.fn(), stop: vi.fn() };
@@ -497,7 +530,7 @@ describe("checkOllamaCloudAuth", () => {
     });
 
     await expect(checkOllamaCloudAuth("https://ollama.com")).resolves.toEqual({
-      signedIn: false,
+      status: "signed-out",
       signinUrl: undefined,
     });
 
@@ -509,6 +542,23 @@ describe("checkOllamaCloudAuth", () => {
 describe("Ollama non-interactive onboarding", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("requires verified cloud access before reset without telling an unverified host to sign in", async () => {
+    const { runtime } = startNonInteractive({
+      tags: ["kimi-k2.5:cloud"],
+      meResponse: new Response(null, { status: 503 }),
+    });
+    await expect(
+      validateOllamaNonInteractive({
+        authChoice: "ollama",
+        config: {},
+        baseConfig: {},
+        opts: { customModelId: "kimi-k2.5:cloud" },
+        runtime,
+        resolveApiKey: async () => null,
+      }),
+    ).rejects.toThrow("Ollama could not verify cloud sign-in. Try again later.");
   });
 
   it("rejects an explicitly selected embedding-only model despite advertised tools", async () => {

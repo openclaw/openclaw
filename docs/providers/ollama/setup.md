@@ -161,7 +161,9 @@ OpenClaw prompts for the base URL, discovers local models, and checks
 (`minimax-m2.7:cloud`, `minimax-m3:cloud`, `kimi-k3:cloud`, `glm-5.2:cloud`).
 If the host is signed out, setup skips cloud models even if `ollama list`
 still shows them. They are not saved or selected as the default. To include them,
-run `ollama signin` on the host and repeat setup.
+run `ollama signin` on the host and repeat setup. If account verification is
+temporarily unavailable, `Cloud + Local` keeps the models listed by the host
+but does not suggest additional cloud models.
 
 For cloud-only access without a local daemon, use `openclaw onboard --auth-choice ollama-cloud` and see [Ollama Cloud](/providers/ollama-cloud) — that path does not need `ollama signin` or a running server:
 
