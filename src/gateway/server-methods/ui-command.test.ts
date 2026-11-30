@@ -469,48 +469,33 @@ describe("UI presentation feedback", () => {
     });
   });
 
-  it("returns a dispatch but no Browser confirmation on timeout", async () => {
+  it.each([
+    ["portal", "timeout"],
+    ["portal", "disconnect"],
+    ["browser", "timeout"],
+    ["browser", "disconnect"],
+  ] as const)("never reports %s delivery verified after %s", async (panel, end) => {
     vi.useFakeTimers();
     try {
       const f = fixture();
-      const finished = f.show("browser");
-      await vi.advanceTimersByTimeAsync(8_000);
+      const finished = f.show(panel);
+      if (end === "disconnect") {
+        f.connection.abort();
+      } else {
+        await vi.advanceTimersByTimeAsync(8_000);
+      }
       await finished;
       expect(f.respond).toHaveBeenCalledWith(true, {
         ok: true,
         delivery: "dispatched",
-        presentation: { panel: "browser", status: "unverified", reason: "client-timeout" },
+        presentation: {
+          ...(panel === "browser" ? { panel } : { portalId: "app" }),
+          status: "unverified",
+          reason: end === "timeout" ? "client-timeout" : "client-disconnected",
+        },
       });
     } finally {
       vi.useRealTimers();
     }
   });
-
-  it.each(["timeout", "disconnect"] as const)(
-    "never reports delivery verified after %s",
-    async (end) => {
-      vi.useFakeTimers();
-      try {
-        const f = fixture();
-        const finished = f.show();
-        if (end === "disconnect") {
-          f.connection.abort();
-        } else {
-          await vi.advanceTimersByTimeAsync(8_000);
-        }
-        await finished;
-        expect(f.respond).toHaveBeenCalledWith(true, {
-          ok: true,
-          delivery: "dispatched",
-          presentation: {
-            portalId: "app",
-            status: "unverified",
-            reason: end === "timeout" ? "client-timeout" : "client-disconnected",
-          },
-        });
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
 });

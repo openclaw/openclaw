@@ -174,12 +174,17 @@ describe("durable session tab registry", () => {
 
   it("keeps an existing durable association intact and refuses another destination", async () => {
     const registry = await freshRegistry("handoff-existing-durable");
-    const tab = owned("CLI-NATIVE", "CLI-NATIVE", { now: 1_000 });
+    const tab = owned("CLI-NATIVE", "CLI-NATIVE", { aliases: ["t1"], now: 1_000 });
     await registry.trackSessionBrowserTab(tab);
     await registry.handoffManagedSessionBrowserTab(identity("CLI-NATIVE"));
-    await expect(
-      registry.handoffManagedSessionBrowserTab(identity("CLI-NATIVE", "agent:main:other")),
-    ).rejects.toThrow("already associated");
+    for (const targetId of ["CLI-NATIVE", "replacement"]) {
+      await expect(
+        registry.handoffManagedSessionBrowserTab({
+          ...identity(targetId, "agent:main:other"),
+          aliases: targetId === "replacement" ? ["t1"] : [],
+        }),
+      ).rejects.toThrow("already associated");
+    }
     expectRows(record("CLI-NATIVE"));
   });
 

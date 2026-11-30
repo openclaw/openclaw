@@ -56,11 +56,7 @@ export type RegistryModule = {
       authority?: BrowserSessionTabAuthority;
     },
   ): Promise<T[]>;
-  handoffManagedSessionBrowserTab(params: {
-    sessionKey: string;
-    targetId: string;
-    profile: string;
-  }): Promise<void>;
+  handoffManagedSessionBrowserTab: typeof import("./session-tab-tracking.js").handoffManagedSessionBrowserTab;
   trackSessionBrowserTab(params: TabIdentity & { now?: number }): Promise<DurableTab | undefined>;
   touchSessionBrowserTab(params: TabIdentity & { now?: number }): Promise<void>;
   untrackSessionBrowserTab(params: TabIdentity): Promise<void>;

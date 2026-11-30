@@ -282,24 +282,18 @@ export function createBrowserPanelPresentation(
     await browser.refreshAll();
     // A successful tab query is not presentation. Wait for mounted empty-state
     // content or a decoded, visible preview for the current target.
-    while (
-      pendingShow === requestId &&
-      element.isConnected &&
-      element.client === client &&
-      element.sessionKey === sessionKey &&
-      browserPanelIsOpen() &&
-      performance.now() < deadline
-    ) {
+    while (performance.now() < deadline) {
       await new Promise<void>((resolve) => setTimeout(resolve, 50));
       if (
         pendingShow !== requestId ||
         !element.isConnected ||
         element.client !== client ||
         element.sessionKey !== sessionKey ||
-        !browserPanelIsOpen() ||
-        document.visibilityState !== "visible" ||
-        browser.loading
+        !browserPanelIsOpen()
       ) {
+        return;
+      }
+      if (document.visibilityState !== "visible" || browser.loading) {
         continue;
       }
       const { empty, preview } = browser.input.elements;

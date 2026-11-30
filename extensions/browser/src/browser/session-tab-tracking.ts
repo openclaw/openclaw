@@ -28,7 +28,6 @@ import {
   rememberColdNativeActivity,
   type SessionTabInteractionIdentity as InteractionIdentity,
   type VolatileSessionTab as VolatileTab,
-  volatileRegistrationsForTarget,
   volatileSessionTabTargetKey,
   volatileTabsBySession,
 } from "./session-tab-process-state.js";
@@ -211,6 +210,10 @@ export function resolveVolatile(
   return { tab, tabKey: target.tabKey, isExact: Boolean(exactMatch.target) };
 }
 
+function durableAliasKey(identity: InteractionIdentity) {
+  return readDurableTabAlias(identity, "exact").target ?? readDurableTabAlias(identity).target;
+}
+
 /** Reads session membership without changing activity, aliases, or cleanup state. */
 export async function filterTrackedSessionBrowserTabs<
   T extends { targetId: string; tabId?: string },
@@ -249,8 +252,7 @@ export async function filterTrackedSessionBrowserTabs<
       if (resolveVolatile(identity, { readOnly: true })) {
         return true;
       }
-      const storageKey =
-        readDurableTabAlias(identity, "exact").target ?? readDurableTabAlias(identity).target;
+      const storageKey = durableAliasKey(identity);
       return (
         (storageKey !== undefined && durableKeys.has(storageKey)) ||
         (profile !== undefined &&
@@ -366,14 +368,28 @@ export async function handoffManagedSessionBrowserTab(
   }
   const durable = await readDurableTabs(undefined, params.authority, { readOnly: true });
   params.authority.assertCurrent?.();
+  const targets = [
+    identity.targetId,
+    ...(params.aliases ?? []).filter((id): id is string => Boolean(id)),
+  ];
   const registrations = [
     ...durable.filter(
       (entry) =>
-        entry.nativeTargetId === identity.targetId &&
         (entry.profile === identity.profile ||
-          (identity.profile !== undefined && entry.profileAliases?.includes(identity.profile))),
+          (identity.profile && entry.profileAliases?.includes(identity.profile))) &&
+        targets.some(
+          (targetId) =>
+            entry.nativeTargetId === targetId ||
+            entry.storageKey ===
+              durableAliasKey({ ...identity, sessionKey: entry.sessionKey, targetId }),
+        ),
     ),
-    ...volatileRegistrationsForTarget(volatileSessionTabTargetKey(identity)),
+    ...Array.from(volatileTabsBySession().keys()).flatMap((sessionKey) =>
+      targets.flatMap(
+        (targetId) =>
+          resolveVolatile({ ...identity, sessionKey, targetId }, { readOnly: true })?.tab ?? [],
+      ),
+    ),
   ];
   if (
     registrations.some(

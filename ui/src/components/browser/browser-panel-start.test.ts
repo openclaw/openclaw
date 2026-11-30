@@ -37,19 +37,11 @@ it.each([false, true])(
       );
       await vi.advanceTimersByTimeAsync(8_000);
       const reports = request.mock.calls.filter(([method]) => method === "ui.command.result");
-      expect(reports).toEqual(
-        running
-          ? [
-              [
-                "ui.command.result",
-                {
-                  requestId: "show",
-                  presentation: { panel: "browser", status: "opened-empty" },
-                },
-              ],
-            ]
-          : [],
-      );
+      const receipt = {
+        requestId: "show",
+        presentation: { panel: "browser", status: "opened-empty" },
+      };
+      expect(reports).toEqual(running ? [["ui.command.result", receipt]] : []);
     } finally {
       vi.useRealTimers();
     }

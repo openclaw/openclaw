@@ -503,32 +503,19 @@ describe("session tab scope", () => {
     const ordinary = { targetId: "ordinary", tabId: "t1", url: "https://example.com" };
     const unrelated = { targetId: "unrelated", tabId: "t2", url: "https://example.org" };
     const listing = { running: true, tabs: [ordinary, unrelated] };
+    const listFor = async (sessionKey: string) =>
+      reply((await runRequest("/tabs", { target: "host", tabScope: { sessionKey } })).respond);
     hostResponse(ordinary);
-    expect(
-      reply(
-        (
-          await runRequest("/tabs/open", {
-            target: "host",
-            method: "POST",
-            body: { url: ordinary.url },
-          })
-        ).respond,
-      ),
-    ).toEqual([true, ordinary]);
-
+    const opened = await runRequest("/tabs/open", {
+      target: "host",
+      method: "POST",
+      body: { url: ordinary.url },
+    });
+    expect(reply(opened.respond)).toEqual([true, ordinary]);
     hostResponse(listing);
-    for (const scopedSession of [sessionKey, otherSessionKey]) {
-      expect(
-        reply(
-          (
-            await runRequest("/tabs", {
-              target: "host",
-              tabScope: { sessionKey: scopedSession },
-            })
-          ).respond,
-        ),
-      ).toEqual([true, { running: true, tabs: [] }]);
-    }
+    const empty = [true, { running: true, tabs: [] }];
+    expect(await listFor(sessionKey)).toEqual(empty);
+    expect(await listFor(otherSessionKey)).toEqual(empty);
 
     const { respond, nodeRegistry } = await runRequest("/tabs/handoff", {
       method: "POST",
@@ -543,21 +530,8 @@ describe("session tab scope", () => {
         query: { managedOnly: true },
       }),
     );
-    for (const [scopedSession, tabs] of [
-      [sessionKey, [ordinary]],
-      [otherSessionKey, []],
-    ] as const) {
-      expect(
-        reply(
-          (
-            await runRequest("/tabs", {
-              target: "host",
-              tabScope: { sessionKey: scopedSession },
-            })
-          ).respond,
-        ),
-      ).toEqual([true, { running: true, tabs }]);
-    }
+    expect(await listFor(sessionKey)).toEqual([true, { running: true, tabs: [ordinary] }]);
+    expect(await listFor(otherSessionKey)).toEqual(empty);
   });
 
   it("closes a newly opened tab on its resolved profile when cleanup tracking fails", async () => {
