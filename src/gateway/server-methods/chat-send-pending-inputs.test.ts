@@ -118,7 +118,7 @@ describe("ordinary chat input admission", () => {
       total: 1,
       items: [{ state: "queued", runId: fixture.params.idempotencyKey }],
     });
-    recorder.finishPendingInput?.("cancelled");
+    recorder.finishPendingInput?.("cancelled", "failed");
     await fixture.finishDispatch();
   });
 
