@@ -1780,6 +1780,19 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(appModel.chatSessionKey == "incident-42")
     }
 
+    @Test @MainActor func `opening a chat from its list row keeps the row for the header`() {
+        let appModel = NodeAppModel()
+        var row = OpenClawChatSessionEntry(key: "agent:main:release-notes")
+        row.label = "Release notes"
+
+        appModel.openChat(sessionKey: row.key, preview: row)
+        #expect(appModel.chatSessionPreview(for: "agent:main:release-notes")?.label == "Release notes")
+        #expect(appModel.chatSessionPreview(for: "agent:main:pricing") == nil)
+
+        appModel.openChat(sessionKey: "agent:main:pricing")
+        #expect(appModel.chatSessionPreview(for: "agent:main:release-notes") == nil)
+    }
+
     @Test @MainActor func `opening nil chat session clears explicit chat focus`() {
         let appModel = NodeAppModel()
         appModel.gatewayDefaultAgentId = "main"

@@ -651,18 +651,15 @@ extension OpenClawChatView {
             self.scroll.followTarget = nil
         } else if phase == .idle, self.scroll.isUserScrolling {
             self.scroll.isUserScrolling = false
-            if self.scroll.isAtLiveEdge {
-                self.scroll.followTarget = .latest
-                self.scroll.hasNewerContentBelow = false
-                #if os(iOS)
-                self.readerHistorySnapshot = nil
-                #endif
-            } else {
-                self.scroll.hasNewerContentBelow = true
-                #if os(iOS)
-                self.scroll.readingPosition.readerSettled()
-                #endif
-            }
+            #if os(iOS)
+            self.scroll.readingPosition.readerSettled()
+            let follows = self.scroll.followTarget == .latest
+            self.scroll.hasNewerContentBelow = !follows
+            if follows { self.readerHistorySnapshot = nil }
+            #else
+            if self.scroll.isAtLiveEdge { self.scroll.followTarget = .latest }
+            self.scroll.hasNewerContentBelow = !self.scroll.isAtLiveEdge
+            #endif
         }
     }
 
@@ -729,7 +726,8 @@ extension OpenClawChatView {
             .padding(.top, cell.joinsAbove ? 0 : Layout.messageSpacing / 2)
             // A List clips hit testing at the cell edge. Give the live control the existing bottom margin.
             .padding(.bottom, bottom - (working ? ChatTypingIndicatorBubble.inspectionPadding : 0))
-            .background(ChatReadingRowMarker(key: ChatReadingRowKey(cell), owner: self.scroll.readingPosition))
+            .background(ChatReadingRowMarker(
+                key: ChatReadingRowKey(cell), owner: self.scroll.readingPosition, isLiveAnswer: cell.id == .live))
             .environment(\.openClawReadingAnswerRun, ChatReadingRowKey(cell).answerRun)
         }
         #else
@@ -1274,7 +1272,7 @@ extension OpenClawChatView {
     }
 
     /// Where an app shows toasts (the iPhone), a failure is a toast and the banner keeps only the
-    /// model's standing sign-in problem, which the composer's Model sign-in row acts on.
+    /// model's standing sign-in problem, which the model chip (or the row standing in for it) acts on.
     private var bannerText: String? {
         guard self.toastPresenter != nil else { return self.activeErrorText }
         let showsContextualSignIn = self.showsComposer && self.isDesktopLayout && self.composerChrome == .clean

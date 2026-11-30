@@ -528,10 +528,11 @@ export async function waitForFallbackTakeoverRuntime(
   return runtime;
 }
 
-async function resolveControllableFallbackRuntime(
+export async function resolveControllableFallbackRuntime(
   env: GatewayServiceEnv,
+  installedCommand?: GatewayServiceCommandConfig | null,
 ): Promise<GatewayServiceRuntime> {
-  const runtime = await resolveFallbackRuntime(env, undefined, "terminate");
+  const runtime = await resolveFallbackRuntime(env, installedCommand, "terminate");
   if (runtime.status === "unknown") {
     throw new Error(runtime.detail ?? "Could not verify Windows login item ownership.");
   }

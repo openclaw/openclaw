@@ -222,7 +222,7 @@ export async function resolveMediaList(
   );
 }
 
-export async function resolveForwardedMediaList(
+async function resolveForwardedMediaList(
   message: Message,
   maxBytes: number,
   options?: DiscordMediaResolveOptions,

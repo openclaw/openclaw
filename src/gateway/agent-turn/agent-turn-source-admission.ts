@@ -140,6 +140,7 @@ export async function retainAgentTurnOperatorRun({
     } else {
       invocationAuthority = {
         assertCurrent: authorization.assertAdmittedInputCurrent ?? authorization.assertCurrent,
+        assertFenceCurrent: authorization.assertAdmittedInputCurrent,
         release: authorization.release,
       };
     }

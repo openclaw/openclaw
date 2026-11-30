@@ -382,6 +382,13 @@ After the first successful pairing, Android auto-reconnects on launch to the act
 
 Android retries temporary connection losses automatically. For a fresh attempt with the saved endpoint, open **Settings → Gateway** and tap **Reconnect**. **Disconnect** stops the connections and suppresses automatic reconnect for the current app session; it does not forget the pairing. Authentication or pairing errors can pause retries until you address the reported problem.
 
+Each socket admits at most 256 inbound frames (including the active handler),
+25 MiB per frame, and 50 MiB of retained UTF-8 frame data. If a burst exceeds a
+limit, Android closes that socket with code `1013` and reconnects automatically.
+Already accepted replies and issued pairing tokens settle before cleanup;
+requests with an unknown outcome are not replayed. This bounds the retained
+backlog, not how long an individual event handler can block.
+
 Gateway summary rows wrap long labels and values. Tap **Instance ID** in **Settings → Gateway** to copy this phone's full identifier.
 
 Official setup codes connect Android as a node and grant full Gateway operator
@@ -588,7 +595,7 @@ Camera commands (foreground only; permission-gated): `camera.snap` (jpg), `camer
 - By default, Android Talk uses native speech recognition, Gateway chat, and `talk.speak` through the configured Gateway Talk provider. It inherits the session's thinking setting. Local system TTS is used only when `talk.speak` is unavailable.
 - Gateway config changes refresh Android's cached Talk settings on the next use, without reconnecting or interrupting an active capture.
 - Android Talk uses realtime Gateway relay only when `talk.realtime.mode` is `realtime` and `talk.realtime.transport` is `gateway-relay`.
-- Phone relay Talk preserves accepted agent work when Talk fails, the app leaves the foreground, or the voice mode changes. The answer still appears in chat; explicit Stop cancels it. This requires a Gateway advertising `talk-session-close-disposition`; older Gateways and Wear Talk retain the aborting close behavior.
+- Phone and Wear relay Talk preserve accepted agent work when Talk ends, fails, leaves the foreground, or changes voice mode; the answer still appears in chat, and canceling accepted work uses the chat Stop control or spoken cancel. Older Gateways without `talk-session-close-disposition` retain the legacy aborting close; older Gateways that advertise `talk-session-close-disposition` understand explicit `disposition: "detach"` but still abort when `disposition` is omitted, so mixed-version clients send `disposition: "detach"` explicitly.
 - Enable **Settings → Voice → Listen for wake words** for on-device Voice Wake,
   including background listening while the node foreground service holds microphone access. Android advertises `voiceWake` only when enabled, on-device
   recognition and microphone permission are available, and wake words are

@@ -676,7 +676,7 @@ async function agentViaGatewayCommand(
             activeConnectionAbortAttempted = true;
             activeConnectionAbortSucceeded = await abortGatewayRun(request, false);
           },
-          onEvent: (event) => follower.onEvent(event),
+          onEvent: (event) => follower.onEvent(event, runContext.accepted?.runId),
           onResponse: async (_request, connection, result) =>
             await follower.follow({
               // SAFETY: the same final `agent` response this call returns as `response` below.

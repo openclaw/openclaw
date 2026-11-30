@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 import Testing
@@ -30,7 +31,8 @@ struct SettingsHubTests {
         }
     }
 
-    @Test func `Account header names the person and adds the email only when it is not the name`() throws {
+    @Test("Account header names the person and adds the email only when it is not the name")
+    func accountHeaderNamesPersonAndDistinctEmail() throws {
         func profile(_ json: String) -> SettingsAccount.Answer {
             SettingsAccount.Answer(selfProfile: Data(#"{"profile":\#(json)}"#.utf8))
         }
@@ -40,7 +42,7 @@ struct SettingsHubTests {
         """#).profile)
         #expect(named.name == "Avery Quinn")
         #expect(named.detail == "avery@example.test")
-        #expect(named.initials == "AQ")
+        #expect(named.id == "p1")
         let login = try #require(profile(
             #"{"id":"p1","displayName":null,"emails":[],"githubIdentity":{"login":"avery"}}"#).profile)
         #expect(login.name == "avery")
@@ -53,13 +55,29 @@ struct SettingsHubTests {
         #expect(SettingsAccount.Answer(selfProfile: Data("{}".utf8)) == .unreadable)
     }
 
-    @Test func `Account header shape hint follows readable answers per Gateway`() throws {
+    @Test("External portrait revalidates even with a cached image")
+    func externalPortraitRevalidatesCachedImage() {
+        let external = SettingsAccount.Answer(selfProfile: Data(
+            #"{"profile":{"id":"p1","displayName":"Avery","updatedAt":1,"hasAvatar":false}}"#.utf8))
+        let uploaded = SettingsAccount.Answer(selfProfile: Data(
+            #"{"profile":{"id":"p1","displayName":"Avery","updatedAt":1,"hasAvatar":true}}"#.utf8))
+        let cached = Data([1])
+        #expect(external.profile?.avatarRevision == uploaded.profile?.avatarRevision)
+        #expect(external.shouldLoadAvatar(cached: cached))
+        #expect(!uploaded.shouldLoadAvatar(cached: cached))
+        #expect(uploaded.shouldLoadAvatar(cached: nil))
+    }
+
+    @Test("Account header shape hint follows readable answers per Gateway")
+    func accountHeaderShapeFollowsReadableAnswers() throws {
         let suite = "SettingsHubTests.accountShape.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         #expect(SettingsAccount.lastShape(gatewayID: "gw-a", defaults: defaults) == nil)
         SettingsAccount.remember(
-            .profile(.init(name: "Avery Quinn", detail: "avery@example.test")), gatewayID: "gw-a", defaults: defaults)
+            .profile(.init(id: "p1", name: "Avery Quinn", detail: "avery@example.test", avatarRevision: nil)),
+            gatewayID: "gw-a",
+            defaults: defaults)
         #expect(SettingsAccount.lastShape(gatewayID: "gw-a", defaults: defaults) == .nameAndDetail)
         // A failed read keeps the last answer; an empty profile stops reserving space.
         SettingsAccount.remember(.unreadable, gatewayID: "gw-a", defaults: defaults)

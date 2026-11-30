@@ -16,12 +16,29 @@ export function isCronOneShotContinuationJob(
   );
 }
 
-/** A manual run retains the pending slot; without one, only the authored date can survive. */
-export function resolveForcePreservedOneShotAtMs(job: CronJob): number | undefined {
-  const preserved = job.state.forcePreservedNextRunAtMs;
+/** A finished one-shot can leave a separate retry or an explicit next check pending. */
+export function pendingOneShotFollowUpAtMs(job: CronJob, lastRunStatus: CronRunStatus | undefined) {
+  const { lastRunAtMs, nextRunAtMs, pacedNextRunAtMs } = job.state;
   return job.schedule.kind === "at" &&
-    asDateTimestampMs(preserved) !== undefined &&
-    preserved === (job.state.nextRunAtMs ?? parseAbsoluteTimeMs(job.schedule.at))
+    lastRunAtMs !== undefined &&
+    nextRunAtMs !== undefined &&
+    nextRunAtMs > lastRunAtMs &&
+    (lastRunStatus === "error" ||
+      (pacedNextRunAtMs === nextRunAtMs && isCronOneShotContinuationJob(job)))
+    ? nextRunAtMs
+    : undefined;
+}
+
+/** A retained one-shot owns its occurrence until consumption or a schedule edit. */
+export function resolveForcePreservedOneShotAtMs(job: CronJob): number | undefined {
+  if (job.schedule.kind !== "at") {
+    return undefined;
+  }
+  const preserved = asDateTimestampMs(job.state.forcePreservedNextRunAtMs);
+  if (!job.enabled && job.state.nextRunAtMs === undefined) {
+    return preserved;
+  }
+  return preserved === (job.state.nextRunAtMs ?? parseAbsoluteTimeMs(job.schedule.at))
     ? preserved
     : undefined;
 }
@@ -30,7 +47,9 @@ export function resolveForcePreservedOneShotAtMs(job: CronJob): number | undefin
 export function resolveManualOneShotOccurrenceAtMs(job: CronJob, ownershipAtMs: number) {
   const occurrenceAtMs =
     job.schedule.kind === "at"
-      ? (job.state.nextRunAtMs ?? computeNextRunAtMs(job.schedule, ownershipAtMs))
+      ? (job.state.nextRunAtMs ??
+        resolveForcePreservedOneShotAtMs(job) ??
+        computeNextRunAtMs(job.schedule, ownershipAtMs))
       : undefined;
   return occurrenceAtMs !== undefined && occurrenceAtMs > ownershipAtMs
     ? occurrenceAtMs
@@ -42,14 +61,14 @@ export function retainManualOneShotOccurrence(job: CronJob, ownershipAtMs: numbe
   job.state.forcePreservedNextRunAtMs = resolveManualOneShotOccurrenceAtMs(job, ownershipAtMs);
 }
 
-/** Retained authored occurrences can recompute a missing runnable slot after enablement. */
+/** Retained occurrences can restore a missing runnable slot after enablement. */
 export function clearInvalidForcePreservedNextRun(job: CronJob): boolean {
   const preserved = job.state.forcePreservedNextRunAtMs;
-  const retainsAuthoredOccurrence =
+  const retainsOccurrence =
     job.state.nextRunAtMs === undefined && resolveForcePreservedOneShotAtMs(job) !== undefined;
   if (
     preserved !== undefined &&
-    !retainsAuthoredOccurrence &&
+    !retainsOccurrence &&
     (asDateTimestampMs(preserved) === undefined || preserved !== job.state.nextRunAtMs)
   ) {
     job.state.forcePreservedNextRunAtMs = undefined;

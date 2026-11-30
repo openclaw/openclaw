@@ -901,6 +901,41 @@ resolve_git_checkout_openclaw_version() {
   ' "$repo_dir"
 }
 
+private_node_is_usable() {
+  local bin="$1/bin"
+  # A truncated npm can print its version without being able to load install.
+  linked_node_is_usable "$bin/node" "$bin/npm" &&
+    PATH="$bin:$PATH" "$bin/npm" install --help --offline --no-update-notifier --logs-max=0 \
+      --cache "${TMPDIR:-$HOME/.npm}" >/dev/null 2>&1
+}
+
+publish_node_archive() {
+  local stage="$1" dir="$2" prefix="${3:-}" entry path
+  for entry in "$stage/$prefix"*; do
+    [[ -e "$entry" || -L "$entry" ]] || continue
+    path="$prefix${entry##*/}"
+    [[ "$path" != bin/npm ]] || continue
+    if [[ -d "$entry" && ! -L "$entry" ]]; then
+      case "$path" in
+        lib/node_modules/*|include/node|share/doc/node)
+          # Replace whole bundled trees so obsolete files cannot shadow the new ones.
+          if [[ -e "$dir/$path" || -L "$dir/$path" ]]; then
+            mv "$dir/$path" "$entry.previous"
+          fi
+          ;;
+        *)
+          [[ ! -L "$dir/$path" ]] || fail "Cannot repair Node through a symlinked runtime directory: $dir/$path"
+          mkdir -p "$dir/$path"
+          publish_node_archive "$stage" "$dir" "$path/"
+          continue
+          ;;
+      esac
+    fi
+    [[ ! -d "$dir/$path" ]] || fail "Expected a runtime file, found a directory: $dir/$path"
+    mv -f "$entry" "$dir/$prefix"
+  done
+}
+
 install_node() {
   # Packaging provisions each requested architecture in a fresh private prefix.
   # It must execute that Node (Rosetta for x64 on ARM), never link the host runtime.
@@ -948,7 +983,7 @@ install_node() {
     return
   fi
 
-  if linked_node_is_usable; then
+  if private_node_is_usable "$dir"; then
     ln -sfn "$dir" "${PREFIX}/tools/node"
     emit_json step name node status skip path "$dir"
     warn_node_security_patch "$("$(node_bin)" -v)"
@@ -981,19 +1016,37 @@ install_node() {
     fail "Node tarball sha256 mismatch for ${tarball} (expected ${expected_sha}, got ${actual_sha})"
   fi
 
-  rm -rf "$dir"
-  (umask 077; mkdir -p "$dir")
-  tar -xzf "$tmp/node.tgz" -C "$dir" --strip-components=1
+  if [[ -L "$dir" || -L "$dir/bin" || -L "$dir/lib" || -L "$dir/lib/node_modules" ]]; then
+    fail "Cannot repair Node through a symlinked runtime or library directory: $dir"
+  fi
+  local stage stage_parent="${PREFIX}/tools"
+  if [[ -e "$dir" ]]; then
+    [[ -d "$dir" ]] || fail "Expected a runtime directory: $dir"
+    chmod 700 "$dir"
+    stage_parent="$dir"
+  fi
+  stage="$(mktemp -d "$stage_parent/.openclaw-node.XXXXXX")"
+  TMPFILES+=("$stage")
+  tar -xzf "$tmp/node.tgz" -C "$stage" --strip-components=1
   rm -rf "$tmp"
 
-  if ! linked_node_is_usable; then
+  if ! private_node_is_usable "$stage"; then
     local installed_version
     local required_version
     local sqlite_version
-    installed_version="$("$(node_bin)" -v 2>/dev/null || echo unknown)"
+    installed_version="$("$stage/bin/node" -v 2>/dev/null || echo unknown)"
     required_version="$(required_node_version)"
-    sqlite_version="$(node_binary_sqlite_version "$(node_bin)")"
+    sqlite_version="$(node_binary_sqlite_version "$stage/bin/node")"
     fail "Installed Node ${NODE_VERSION} must provide Node >= ${required_version} with WAL-reset-safe SQLite; found Node ${installed_version}, SQLite ${sqlite_version}. Re-run with --node-version 24.22.1 (or newer)"
+  fi
+  if [[ ! -e "$dir" ]]; then
+    mv "$stage" "$dir"
+  else
+    # This is also the global npm prefix. Never replace it. Publish npm last so
+    # an interruption between renames cannot make the next repair skip.
+    rm -f "$dir/bin/npm"
+    publish_node_archive "$stage" "$dir"
+    mv "$stage/bin/npm" "$dir/bin/"
   fi
   # Existing CLI wrappers use this alias; activate only a runtime that can start.
   ln -sfn "$dir" "${PREFIX}/tools/node"
@@ -1273,24 +1326,30 @@ if (service?.loaded !== true) {
     if (fs.lstatSync(file, { throwIfNoEntry: false })) return fs.realpathSync(file);
     return path.join(resolveRecordedPath(path.dirname(file)), path.basename(file));
   }
-  function ownsConvertedPackage() {
-    const args = service.command?.programArguments ?? [];
-    const launcher = args.find(arg => path.isAbsolute(arg) && path.basename(arg) === "openclaw-launcher.mjs" &&
-      service.layout?.entrypoint === path.join(path.dirname(arg), "openclaw", "dist", "index.js"));
-    if (!root || !launcher) return false;
-    const dir = fs.realpathSync(path.dirname(launcher));
-    if (!/^releases\/[^./][^/]*\/openclaw$/.test(path.relative(dir, root)) || fs.realpathSync(path.join(dir, "openclaw")) !== root) return false;
-    // The first conversion switches from the serving private package to its release.
-    // A later release-to-release trial no longer identifies that original package.
-    const trial = JSON.parse(fs.readFileSync(path.join(dir, "releases", ".trial"), "utf8"));
-    return trial.v === 2 && trial.phase === "committed" && path.resolve(dir, trial.target) === root &&
-      ownsPackage(fs.realpathSync(path.resolve(dir, trial.previous)));
+  function ownsGitCheckout(file) {
+    // Multiple prefixes can point at the same Git checkout. Its runtime must match too.
+    return service.layout?.entrypointSourceCheckout === true && fs.existsSync(gitDir) &&
+      file === fs.realpathSync(gitDir) && runner && path.isAbsolute(runner) &&
+      /^node(?:-v[^/]+)?\/bin\/node$/.test(path.relative(tools, resolveRecordedPath(runner)));
   }
-  // Multiple prefixes can point at the same Git checkout. Its runtime must match too.
-  const gitOwned = service.layout?.entrypointSourceCheckout === true &&
-    fs.existsSync(gitDir) && root === fs.realpathSync(gitDir) && runner && path.isAbsolute(runner) &&
-    /^node(?:-v[^/]+)?\/bin\/node$/.test(path.relative(tools, resolveRecordedPath(runner)));
-  console.log(ownsPackage(root) || gitOwned || ownsConvertedPackage() ? "owned" : "unowned");
+  function ownsConvertedPackage() {
+    // Status follows the selected slot even when the unit still names the forwarding checkout.
+    const entry = service.layout?.entrypoint;
+    if (!root || !entry || !path.isAbsolute(entry)) return false;
+    const slot = path.dirname(path.dirname(entry));
+    if (path.basename(slot) !== "openclaw" || entry !== path.join(slot, "dist", "index.js")) return false;
+    const dir = fs.realpathSync(path.dirname(slot));
+    const isResidentRelease = file => /^releases\/[^./][^/]*\/openclaw$/.test(path.relative(dir, file));
+    if (!isResidentRelease(root) || fs.realpathSync(slot) !== root) return false;
+    // A later release-to-release trial no longer identifies the original installation.
+    const trial = JSON.parse(fs.readFileSync(path.join(dir, "releases", ".trial"), "utf8"));
+    if (trial.v !== 2 || trial.phase !== "committed" || path.resolve(dir, trial.target) !== root) return false;
+    const previous = fs.realpathSync(path.resolve(dir, trial.previous));
+    if (isResidentRelease(previous)) return false;
+    const usesLauncher = service.command?.programArguments?.includes(path.join(path.dirname(slot), "openclaw-launcher.mjs"));
+    return ownsGitCheckout(previous) || (usesLauncher && ownsPackage(previous));
+  }
+  console.log(ownsPackage(root) || ownsGitCheckout(root) || ownsConvertedPackage() ? "owned" : "unowned");
 }
 ' "$PREFIX" "$GIT_DIR" 2>/dev/null
 }
