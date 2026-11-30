@@ -86,11 +86,15 @@ class ChatControllerHistoryCursorTest {
     vararg rows: String,
   ) = page(rows.joinToString(","), """, "olderCursor":"$cursor"""")
 
-  private fun TestScope.openChatAndLoadOlder(reply: suspend (cursor: String?, limit: Int) -> String): ChatController {
+  private fun TestScope.openChatAndLoadOlder(
+    anchor: ((String) -> String)? = null,
+    reply: suspend (cursor: String?, limit: Int) -> String,
+  ): ChatController {
     val controller =
       backgroundScope.createChatController { method, raw ->
         if (method != "chat.history") return@createChatController emptyChatGatewayResponse(method)
         val request = chatControllerTestJson.parseToJsonElement(requireNotNull(raw)).jsonObject
+        request["messageId"]?.jsonPrimitive?.content?.let { return@createChatController requireNotNull(anchor)(it) }
         reply(request["cursor"]?.jsonPrimitive?.content, request["limit"]?.jsonPrimitive?.int ?: 200)
       }
     controller.load(key)
@@ -232,6 +236,44 @@ class ChatControllerHistoryCursorTest {
       assertEquals(marker.id, refreshed.first().id)
       assertEquals(240, refreshed.size)
       assertTrue(controller.historyPaging.value.olderComplete)
+    }
+
+  @Test
+  fun refreshKeepsLoadedRangeAcrossLateInserts() =
+    runTest {
+      val ids = (1..600).map { "note-$it" }.toMutableList()
+
+      fun slice(
+        start: Int,
+        end: Int,
+      ): String {
+        val older = if (start > 0) """, "olderCursor":"before:${ids[start]}"""" else """, "hasMore":false"""
+        val newer = if (end < ids.size) """, "newerCursor":"after:${ids[end - 1]}"""" else ""
+        return page(ids.subList(start, end).joinToString(",") { row(it) }, older + newer)
+      }
+      val controller =
+        openChatAndLoadOlder(anchor = { id -> ids.indexOf(id).let { slice(it, it + 1) } }) { cursor, limit ->
+          if (cursor != null && cursor.startsWith("after:")) {
+            val start = ids.indexOf(cursor.removePrefix("after:")) + 1
+            slice(start, (start + limit).coerceAtMost(ids.size))
+          } else {
+            val end = cursor?.let { ids.indexOf(it.removePrefix("before:")) } ?: ids.size
+            slice((end - limit).coerceAtLeast(0), end)
+          }
+        }
+      val loaded = controller.messages.value
+      assertEquals(ids.drop(200), loaded.map { it.entryId })
+      ids.add(201, "late-import")
+      ids.add("note-601")
+      controller.refresh()
+      runCurrent()
+      val refreshed = controller.messages.value
+      assertEquals("note-201", refreshed.first().entryId)
+      assertEquals(ids.drop(200), refreshed.map { it.entryId })
+      assertEquals(loaded.first().id, refreshed.first().id)
+      controller.loadHistoryPage(older = true)
+      runCurrent()
+      assertEquals(ids, controller.messages.value.map { it.entryId })
     }
 
   @Test

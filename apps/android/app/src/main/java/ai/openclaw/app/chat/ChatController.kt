@@ -4739,12 +4739,17 @@ class ChatController internal constructor(
                 suspend fun readHistory(
                   cursor: String?,
                   limit: Int? = null,
-                  older: Boolean = false,
+                  directional: Boolean = false,
+                  messageId: String? = null,
                 ): ChatHistory {
                   val historyParams =
                     sessionRequestParams(sessionKey, requestAgentId) {
                       cursor?.let { put("cursor", JsonPrimitive(it)) }
                       limit?.let { put("limit", JsonPrimitive(it)) }
+                      messageId?.let {
+                        put("messageId", JsonPrimitive(it))
+                        put("sessionId", JsonPrimitive(checkNotNull(window?.history?.sessionId)))
+                      }
                     }.toString()
                   val historyJson =
                     if (transcriptOwner == null) {
@@ -4758,7 +4763,7 @@ class ChatController internal constructor(
                         }
                       }
                     }
-                  return parseHistory(historyJson, sessionKey, if (older) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !older }, directional = older)
+                  return parseHistory(historyJson, sessionKey, if (directional) emptyList() else _messages.value, window?.history.takeIf { cursor != null && !directional }, directional = directional)
                 }
                 // Only advertised cursors opt into incremental reads. Invalid
                 // replies never publish or advance the last accepted cursor.
@@ -4771,7 +4776,9 @@ class ChatController internal constructor(
                 ): ChatHistory {
                   val page = readHistory(cursor, limit)
                   if (previous == null) return page
-                  return refreshLoadedHistory(previous, page) { olderCursor, count -> readHistory(olderCursor, count, older = true) }
+                  return refreshLoadedHistory(previous, page) { pageCursor, count, messageId ->
+                    readHistory(pageCursor, count, directional = true, messageId = messageId)
+                  }
                 }
                 // Fresh and reconnected chats still request the normal tail.
                 val count = previous?.messages?.size ?: 0
@@ -8028,7 +8035,7 @@ class ChatController internal constructor(
   private suspend fun refreshLoadedHistory(
     previous: ChatHistory,
     tail: ChatHistory,
-    readOlder: suspend (String, Int) -> ChatHistory,
+    readPage: suspend (cursor: String?, count: Int, messageId: String?) -> ChatHistory,
   ): ChatHistory {
     if (tail.olderCursor == null || tail.sessionId == null || tail.sessionId != previous.sessionId) return tail
     val target = previous.oldestPosition()
@@ -8040,15 +8047,48 @@ class ChatController internal constructor(
     val firstOverlap = previous.messages.indexOfFirst { it.entryId in tailIds }
     if (firstOverlap < 0) return tail
 
+    fun restored(
+      prefix: List<ChatMessage>,
+      oldest: ChatHistory,
+    ): ChatHistory {
+      val joined = mergeHistoryMessages(tail.messages, prefix, older = true)
+      return tail.copy(
+        messages = reconcileMessageIds(previous.messages, composeChatHistoryActivity(joined)),
+        olderCursor = oldest.olderCursor,
+        olderComplete = oldest.olderComplete,
+      )
+    }
+
+    val positioned = target != null && boundary != null
+    val oldestId = previous.messages.firstOrNull()?.entryId
+    if (!positioned && !throughBeginning && firstOverlap > 0 && oldestId != null) {
+      // CLI imports can land anywhere in the loaded range. Start at the old row's current ID,
+      // not its old ordinal, and join forward only when the fresh pages meet the new tail.
+      val anchor = readPage(null, 1, oldestId)
+      if (anchor.sessionId != tail.sessionId || anchor.isDelta) throw InvalidHistoryCursor()
+      if (anchor.messages.singleOrNull()?.entryId == oldestId) {
+        val prefix = mutableListOf<ChatMessage>()
+        val seen = mutableSetOf<String>()
+        var page = anchor
+        while (true) {
+          val overlap = page.messages.indexOfFirst { it.entryId in tailIds }
+          if (overlap >= 0) return restored(prefix + page.messages.take(overlap), anchor)
+          prefix.addAll(page.messages)
+          val cursor = page.newerCursor ?: break
+          if (!seen.add(cursor)) throw InvalidHistoryCursor()
+          page = readPage(cursor, CHAT_HISTORY_DEFAULT_ENTRIES, null)
+          if (page.sessionId != tail.sessionId || page.isDelta) throw InvalidHistoryCursor()
+        }
+      }
+      // A removed or hidden anchor cannot supply a boundary. Keep the usual bounded backfill.
+    }
+
     // Byte limits can split even a small window. Follow the fresh paging cursors
     // only as far as the previous physical boundary; a placed activity may display earlier.
     val seen = mutableSetOf<String>()
     // Hidden rows before the first visible message still require current exhaustion evidence.
     val floor = if (throughBeginning) 0L else target?.rawSeq ?: 0L
-    // Merged CLI rows have stable entry IDs but no physical transcript positions.
-    val positioned = target != null && boundary != null
     var remaining = if (positioned) boundary.rawSeq - floor else firstOverlap.toLong()
-    val oldestId = previous.messages.firstOrNull()?.entryId
     val pages = mutableListOf<List<ChatMessage>>()
     var page = tail
     while (throughBeginning || remaining > 0) {
@@ -8056,7 +8096,7 @@ class ChatController internal constructor(
       // Hidden rows and placeholders can advance a cursor without exposing its physical offset.
       if (!seen.add(cursor)) throw InvalidHistoryCursor()
       val count = remaining.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
-      page = readOlder(cursor, count)
+      page = readPage(cursor, count, null)
       if (page.sessionId != tail.sessionId || page.isDelta) throw InvalidHistoryCursor()
       val next = page.oldestPosition()
       if (positioned && next != null) {
@@ -8068,12 +8108,7 @@ class ChatController internal constructor(
       pages.add(page.messages)
     }
     // Keep the complete last page: its cursor can be anchored at a hidden row. Trimming it would leave a gap.
-    val joined = mergeHistoryMessages(tail.messages, pages.asReversed().flatten(), older = true)
-    return tail.copy(
-      messages = reconcileMessageIds(previous.messages, composeChatHistoryActivity(joined)),
-      olderCursor = page.olderCursor,
-      olderComplete = page.olderComplete,
-    )
+    return restored(pages.asReversed().flatten(), page)
   }
 
   private fun parseHistory(
