@@ -19,7 +19,11 @@ vi.mock("../../agents/embedded-agent-runner/run/attempt-session-runtime-prepare.
   prepareEmbeddedAttemptSessionRuntime: startup,
 }));
 
-const state = await createOpenClawTestState({ label: "followup-writer-failure" });
+const state = await createOpenClawTestState({
+  label: "followup-writer-failure",
+  // The synthetic provider and built-in harness need no bundled plugin startup.
+  env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+});
 afterAll(async () => {
   await resetPreparedModelRuntimeSnapshotsForTest();
   await state.cleanup();
