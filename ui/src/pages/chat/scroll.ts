@@ -89,6 +89,7 @@ export type ChatScrollHost = {
   chatNewMessagesBelow: boolean;
   chatIsProgrammaticScroll?: () => boolean;
   chatIsMaintenanceScroll?: () => boolean;
+  chatIsTranscriptFiltered?: () => boolean;
   chatScrollElement?: () => HTMLElement | null;
   chatScrollToEnd?: (options: ChatScrollToEndOptions) => boolean;
   chatCancelScroll?: () => void;
@@ -310,8 +311,10 @@ function updateChatScrollPosition(
     host.chatReadingHistory = true;
   } else if (
     distanceFromBottom <= CHAT_TRANSCRIPT_END_THRESHOLD_PX &&
-    (delta > 0 || takeover === true)
+    (delta > 0 || takeover === true) &&
+    !host.chatIsTranscriptFiltered?.()
   ) {
+    // The end of search results is not a return to the live transcript.
     // A shrinking dock can clamp scrollTop backwards to the new end. Only
     // reader movement toward the end or fresh input resumes following.
     host.chatFollowLocked = false;

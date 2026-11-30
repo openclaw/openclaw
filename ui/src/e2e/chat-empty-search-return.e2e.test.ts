@@ -87,31 +87,48 @@ suite.define(() => {
     });
   });
 
-  it("keeps the selected rail message visible after dismissing search", async () => {
-    await suite.withPage({ viewport: { width: 1600, height: 900 } }, async ({ page }) => {
-      await installMockGateway(page, { historyMessages });
-      await page.goto(suite.server.baseUrl + "chat");
-      const pane = page.locator(".chat-pane-cache__pane--active");
-      const thread = pane.locator(".chat-thread");
-      await thread.locator('[data-entry-id="folio-78"]').waitFor();
-      await thread.hover();
-      await page.mouse.wheel(0, -2300);
-      await waitForTranscriptScrollIdle(thread);
-      const selected = thread.locator('.chat-bubble[data-entry-id="folio-24"]');
-      await browserExpect(selected).not.toBeInViewport();
-      await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
-      const search = pane.getByRole("textbox", { name: "Search loaded messages" });
-      await search.fill("Folio");
-      await waitForTranscriptScrollIdle(thread);
-      await thread.locator('[data-position-marker-id="folio-24"]').click();
-      await browserExpect(selected).toBeInViewport();
-      await waitForTranscriptScrollIdle(thread);
-      await search.press("Escape");
-      await search.waitFor({ state: "hidden" });
-      await waitForTranscriptScrollIdle(thread);
-      await browserExpect(selected).toBeInViewport();
-    });
-  });
+  it.each(["rail", "end of results"])(
+    "keeps the chosen message visible after dismissing search (%s)",
+    async (choice) => {
+      await suite.withPage({ viewport: { width: 1600, height: 900 } }, async ({ page }) => {
+        await installMockGateway(page, { historyMessages });
+        await page.goto(suite.server.baseUrl + "chat");
+        const pane = page.locator(".chat-pane-cache__pane--active");
+        const thread = pane.locator(".chat-thread");
+        await thread.locator('[data-entry-id="folio-78"]').waitFor();
+        await thread.hover();
+        await page.mouse.wheel(0, -2300);
+        await waitForTranscriptScrollIdle(thread);
+        const railMessage = thread.locator('.chat-bubble[data-entry-id="folio-24"]');
+        await browserExpect(railMessage).not.toBeInViewport();
+        await pane.locator(".agent-chat__composer-combobox textarea").press("ControlOrMeta+f");
+        const search = pane.getByRole("textbox", { name: "Search loaded messages" });
+        await search.fill(choice === "rail" ? "Folio" : "Folio 4");
+        await waitForTranscriptScrollIdle(thread);
+        if (choice === "rail") {
+          await thread.locator('[data-position-marker-id="folio-24"]').click();
+          await browserExpect(railMessage).toBeInViewport();
+        } else {
+          await thread.hover();
+          await page.mouse.wheel(0, await thread.evaluate((el) => el.scrollHeight));
+        }
+        await waitForTranscriptScrollIdle(thread);
+        if (choice !== "rail") {
+          expect(await chatThreadDistanceFromBottom(page)).toBeLessThanOrEqual(2);
+        }
+        const selected =
+          choice === "rail"
+            ? railMessage
+            : thread.locator(
+                `.chat-bubble[data-entry-id="${(await firstVisibleMessage(thread)).id}"]`,
+              );
+        await search.press("Escape");
+        await search.waitFor({ state: "hidden" });
+        await waitForTranscriptScrollIdle(thread);
+        await browserExpect(selected).toBeInViewport();
+      });
+    },
+  );
 
   it.each([
     "close",
