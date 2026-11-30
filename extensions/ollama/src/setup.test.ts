@@ -1,4 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { applyProviderAuthConfigPatch } from "openclaw/plugin-sdk/provider-auth";
 import type { WizardPrompter } from "openclaw/plugin-sdk/setup";
 import { jsonResponse, requestBodyText, requestUrl } from "openclaw/plugin-sdk/test-env";
 import { oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
@@ -212,19 +213,32 @@ describe("ollama setup", () => {
     expect(result.defaultModel).toBe("ollama/gemma4:e4b");
   });
 
-  it("does not pull the recommended Ollama model when declined", async () => {
-    const { prompter, fetchMock } = await configureInteractive(
+  it("saves image input when the picker downloads Gemma after the recommended pull is declined", async () => {
+    const { result, prompter, fetchMock } = await configureInteractive(
       {
         tags: ["llama3:8b"],
-        capabilities: { "llama3:8b": ["generate"] },
+        capabilities: { "llama3:8b": ["generate"], gemma4: ["completion", "vision"] },
       },
-      { confirm: vi.fn().mockResolvedValueOnce(false) },
+      {
+        confirm: vi.fn().mockResolvedValueOnce(false),
+        progress: () => ({ update: vi.fn(), stop: vi.fn() }),
+      },
     );
 
     expect(prompter.confirm).toHaveBeenCalledOnce();
     expect(fetchMock.mock.calls.map((call) => requestUrl(call[0]))).not.toContain(
       "http://127.0.0.1:11434/api/pull",
     );
+    const config = applyProviderAuthConfigPatch({}, result.config);
+    await ensureOllamaModelPulled({
+      config,
+      modelIdsBeforeSetup: [],
+      model: "ollama/gemma4",
+      prompter,
+    });
+    expect(
+      config.models?.providers?.ollama.models.find((row) => row.id === "gemma4")?.input,
+    ).toEqual(["text", "image"]);
   });
 
   it("skips a broken model and continues setup when one inspection fails", async () => {
