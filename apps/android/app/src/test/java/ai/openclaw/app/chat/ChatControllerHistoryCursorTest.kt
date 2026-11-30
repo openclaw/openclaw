@@ -239,7 +239,12 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
-  fun refreshKeepsLoadedRangeAcrossLateInserts() =
+  fun refreshKeepsLoadedRangeAcrossLateInserts() = checkLoadedRangeAcrossLateInserts { row(it) }
+
+  @Test
+  fun refreshKeepsImportedBoundaryWithAPositionedLocalRow() = checkLoadedRangeAcrossLateInserts { id -> if (id == "note-550") positioned(id, 1) else row(id) }
+
+  private fun checkLoadedRangeAcrossLateInserts(renderRow: (String) -> String) =
     runTest {
       val ids = (1..600).map { "note-$it" }.toMutableList()
 
@@ -249,7 +254,7 @@ class ChatControllerHistoryCursorTest {
       ): String {
         val older = if (start > 0) """, "olderCursor":"before:${ids[start]}"""" else """, "hasMore":false"""
         val newer = if (end < ids.size) """, "newerCursor":"after:${ids[end - 1]}"""" else ""
-        return page(ids.subList(start, end).joinToString(",") { row(it) }, older + newer)
+        return page(ids.subList(start, end).joinToString(",", transform = renderRow), older + newer)
       }
       val controller =
         openChatAndLoadOlder(anchor = { id -> ids.indexOf(id).let { slice(it, it + 1) } }) { cursor, limit ->

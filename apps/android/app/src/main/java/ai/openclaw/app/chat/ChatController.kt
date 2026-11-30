@@ -8038,8 +8038,9 @@ class ChatController internal constructor(
     readPage: suspend (cursor: String?, count: Int, messageId: String?) -> ChatHistory,
   ): ChatHistory {
     if (tail.olderCursor == null || tail.sessionId == null || tail.sessionId != previous.sessionId) return tail
-    val target = previous.oldestPosition()
-    val boundary = tail.oldestPosition()
+    val oldest = previous.oldestPagingRow() ?: return tail
+    val target = oldest.displayPosition
+    val boundary = tail.oldestPagingRow()?.displayPosition
     val throughBeginning = previous.olderComplete
     if (target != null && boundary != null && (boundary.source != target.source || (!throughBeginning && boundary.rawSeq <= target.rawSeq))) return tail
     val tailIds = tail.messages.mapNotNullTo(mutableSetOf()) { it.entryId }
@@ -8060,8 +8061,9 @@ class ChatController internal constructor(
     }
 
     val positioned = target != null && boundary != null
-    val oldestId = previous.messages.firstOrNull()?.entryId
-    if (!positioned && !throughBeginning && firstOverlap > 0 && oldestId != null) {
+    val oldestId = oldest.entryId
+    if (!positioned && !throughBeginning && oldestId != null) {
+      if (oldestId in tailIds) return tail
       // CLI imports can land anywhere in the loaded range. Start at the old row's current ID,
       // not its old ordinal, and join forward only when the fresh pages meet the new tail.
       val anchor = readPage(null, 1, oldestId)
@@ -8071,8 +8073,10 @@ class ChatController internal constructor(
         val seen = mutableSetOf<String>()
         var page = anchor
         while (true) {
-          val overlap = page.messages.indexOfFirst { it.entryId in tailIds }
-          if (overlap >= 0) return restored(prefix + page.messages.take(overlap), anchor)
+          if (page.messages.any { it.entryId in tailIds }) {
+            page.messages.filterNotTo(prefix) { it.entryId in tailIds }
+            return restored(prefix, anchor)
+          }
           prefix.addAll(page.messages)
           val cursor = page.newerCursor ?: break
           if (!seen.add(cursor)) throw InvalidHistoryCursor()
@@ -8098,7 +8102,7 @@ class ChatController internal constructor(
       val count = remaining.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
       page = readPage(cursor, count, null)
       if (page.sessionId != tail.sessionId || page.isDelta) throw InvalidHistoryCursor()
-      val next = page.oldestPosition()
+      val next = page.oldestPagingRow()?.displayPosition
       if (positioned && next != null) {
         if (next.source != target.source) throw InvalidHistoryCursor()
         remaining = next.rawSeq - floor
