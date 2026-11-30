@@ -6,7 +6,7 @@ import type { ApplicationContext } from "../../app/context-types.ts";
 import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
-import { composerInputFocusElement } from "../../lib/composer-input.ts";
+import { composerInputFocusElement, focusComposerInput } from "../../lib/composer-input.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
   matchesShortcutCombo,
@@ -527,7 +527,17 @@ function ChatContent(input: {
         }
         if (matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.transcriptSearch, event)) {
           event.preventDefault();
-          toggleTranscriptSearch(input.props.paneId, event, frame().threadProps.onFocusComposer);
+          const origin = event.target;
+          const focusComposer = frame().threadProps.onFocusComposer;
+          toggleTranscriptSearch(input.props.paneId, () => {
+            if (!(origin instanceof HTMLElement) || !origin.isConnected) {
+              focusComposer?.();
+            } else if (origin instanceof HTMLTextAreaElement) {
+              focusComposerInput(origin, { preventScroll: true });
+            } else {
+              origin.focus({ preventScroll: true });
+            }
+          });
         }
       }}
     >

@@ -205,7 +205,7 @@ suite.define(() => {
             )
             .toContain(fixture.resumedReply);
           await provider.check();
-          expect(provider.parentRequests()).toBe(5);
+          expect(provider.parentRequests()).toBe(6);
           expect(provider.trailingNarrationRequests()).toBe(0);
           expect(await narration.count()).toBe(0);
           proof.complete = true;

@@ -30,6 +30,7 @@ import {
   DurableChatComposerPersistence,
   durableComposerScopeIdentity,
 } from "./durable-composer-persistence.ts";
+import { chatDraftForPersistence, resetChatInputHistoryNavigation } from "./input-history.ts";
 
 const CHAT_COMPOSER_DRAFT_PERSIST_DELAY_MS = 200;
 
@@ -48,6 +49,7 @@ function restoreChatComposerState(
     (!options.preserveCurrent ||
       (!state.chatMessage && !state.chatGoalDraftMode && !state.chatReplyTarget))
   ) {
+    resetChatInputHistoryNavigation(state);
     state.chatMessage = snapshot.draft;
     state.chatMentions = snapshot.mentions;
     state.chatGoalDraftMode = snapshot.goalMode ?? null;
@@ -385,6 +387,7 @@ export class ChatComposerPersistence {
     snapshot: ChatComposerDraftSnapshot,
     state: ChatComposerPersistenceState,
   ): boolean {
+    const draft = chatDraftForPersistence(state);
     return (
       chatAttachmentDraftSignature(
         snapshot.chatMessage,
@@ -392,16 +395,25 @@ export class ChatComposerPersistence {
         snapshot.goalMode,
         snapshot.mentions,
         snapshot.replyTarget,
-      ) === this.#currentContentSignature(state, normalizeChatComposerDraft(state.chatMessage))
+      ) ===
+      this.#currentContentSignature(
+        state,
+        normalizeChatComposerDraft(draft.chatMessage),
+        draft.chatMentions ?? [],
+      )
     );
   }
 
-  #currentContentSignature(state: ChatComposerPersistenceState, text = state.chatMessage): string {
+  #currentContentSignature(
+    state: ChatComposerPersistenceState,
+    text = state.chatMessage,
+    mentions: ChatComposerPersistenceState["chatMentions"] = state.chatMentions,
+  ): string {
     return chatAttachmentDraftSignature(
       text,
       state.chatAttachments ?? [],
       state.chatGoalDraftMode,
-      state.chatMentions,
+      mentions,
       state.chatReplyTarget,
     );
   }
@@ -478,6 +490,7 @@ export class ChatComposerPersistence {
         previousOwner.recoveryScope !== scope.recoveryScope)
     ) {
       releaseChatAttachmentPayloads(state.chatAttachments);
+      resetChatInputHistoryNavigation(state);
       state.chatMessage = "";
       state.chatMentions = [];
       state.chatGoalDraftMode = null;
@@ -554,6 +567,7 @@ export class ChatComposerPersistence {
         const displaced = state.chatAttachments ?? [];
         const newerCaption = !forceOwnerRestore && draft.revision < this.#latestDraftRevision;
         if (!newerCaption) {
+          resetChatInputHistoryNavigation(state);
           state.chatMessage = normalizeChatComposerDraft(draft.text);
           state.chatMentions = draft.mentions;
           state.chatGoalDraftMode = draft.goalMode ?? null;
@@ -576,8 +590,8 @@ export class ChatComposerPersistence {
         );
         persistChatComposerState(state, state.sessionKey, {
           agentId: resolveUiConversationIdentity(state, state.sessionKey).agentId,
-          draft: state.chatMessage,
-          mentions: state.chatMentions,
+          draft: this.#lastPersisted.chatMessage,
+          mentions: this.#lastPersisted.mentions,
           goalMode: state.chatGoalDraftMode,
           replyTarget: state.chatReplyTarget,
           draftRevision: adoptedRevision,

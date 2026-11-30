@@ -115,11 +115,14 @@ export function acquireWidgetRuntime(host: ControlUiHost, listener: () => void) 
     };
     let stopState = subscribeWorkboard(current.owner, () => current.notify());
     let canWrite = host.connection.canWrite;
+    let agentsReady = host.agents.defaultId !== null;
     const stopHost = host.subscribe(() => {
       const connection = host.connection;
       const connectedChanged = current.connected !== connection.connected;
       const writeChanged = canWrite !== connection.canWrite;
       canWrite = connection.canWrite;
+      const agentsReadyChanged = agentsReady !== (host.agents.defaultId !== null);
+      agentsReady = host.agents.defaultId !== null;
       if (connectedChanged) {
         current.connected = connection.connected;
         load = null;
@@ -132,9 +135,9 @@ export function acquireWidgetRuntime(host: ControlUiHost, listener: () => void) 
           void current.refresh();
         }
       }
-      // Roster, selection, and theme updates do not change Workboard data.
-      // Locale has its own reactive binding; mutation checks read live authority.
-      if (connectedChanged || writeChanged) {
+      // A late roster makes card assignee names available without reloading cards.
+      // Other host updates do not change Workboard data; locale has its own binding.
+      if (connectedChanged || writeChanged || agentsReadyChanged) {
         current.notify();
       }
     });
@@ -168,7 +171,7 @@ export class WorkboardWidgetModel {
     readonly host: ControlUiHost,
     readonly runtime: WorkboardWidgetRuntime,
     public props: Readonly<Record<string, unknown>>,
-    private readonly isActive: () => boolean,
+    readonly isActive: () => boolean,
     private readonly mutationAllowed: () => boolean,
   ) {}
   get canMutate() {

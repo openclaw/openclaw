@@ -78,10 +78,12 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
               "Audio transcription is disabled (tools.media.audio.enabled is false).",
             );
           }
-          if (audio && result.decision?.outcome === "skipped") {
+          if (result.decision?.outcome === "skipped") {
             const reason = findDecisionReason(result.decision, "skipped");
             if (reason) {
-              throw new Error(`Cannot transcribe ${filePath}: ${reason.replace(/^\w+: /u, "")}`);
+              throw new Error(
+                `Cannot ${actionCommand.name()} ${filePath}: ${reason.replace(/^\w+: /u, "")}`,
+              );
             }
           }
           throw new Error(

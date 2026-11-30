@@ -47,7 +47,7 @@ registerEnglishCatalog(registerChatSessionEnglish);
 /** Composition only: destinations and resources remain owned by the pane's native host. */
 export function ChatPaneMobileComposition(props: {
   header: ChatPaneHeaderProps;
-  details: Component<{ placement: ChatPanePlacementProps; onOpenMachine: () => void }>;
+  details: Component<{ placement?: ChatPanePlacementProps; onOpenMachine: () => void }>;
   renderHeader: (
     sessionMenu: Element,
     machineName: () => string | undefined,
@@ -154,7 +154,10 @@ export function ChatPaneMobileComposition(props: {
   const Details = dynamic(() => props.details);
   // The component identity and its DOM stay retained across mobile and desktop placement.
   const details = (
-    <Details placement={placement} onOpenMachine={() => host()?.navigate(machinePage)} />
+    <Details
+      placement={showsChatMachineMenu(placement.session) ? placement : undefined}
+      onOpenMachine={() => host()?.navigate(machinePage)}
+    />
   );
   let actionsMenu: HTMLElementTagNameMap["openclaw-chat-header-session-menu"] | undefined;
   const registerActionsMenu = (element: NonNullable<typeof actionsMenu>) => {

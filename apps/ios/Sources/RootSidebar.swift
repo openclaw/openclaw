@@ -315,7 +315,8 @@ struct RootSidebar: View {
         showsAllSessions: Bool,
         rowPass: SessionRowPass) -> some View
     {
-        VStack(alignment: .leading, spacing: 4) {
+        let pendingOwner = self.isSidebarVisible ? self.model.pendingRosterOwner(appModel: self.appModel) : nil
+        return VStack(alignment: .leading, spacing: 4) {
             if let failure = self.appModel.sessionGroups.failure {
                 Text(verbatim: failure).font(OpenClawType.captionMedium).foregroundStyle(OpenClawBrand.warn)
             }
@@ -346,6 +347,17 @@ struct RootSidebar: View {
                     String(localized: "Sessions"),
                     isCollapsed: self.$sessionsCollapsed,
                     id: "RootTabs.Sidebar.SessionsSection")
+                    .overlay(alignment: .trailing) {
+                        if self.model.showsRefreshIndicator(for: pendingOwner) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.secondary)
+                                .padding(.trailing, 10)
+                                .allowsHitTesting(false)
+                                .accessibilityIdentifier("RootTabs.Sidebar.SessionsRefreshProgress")
+                        }
+                    }
+                    .task(id: pendingOwner) { await self.model.delayRefreshIndicator(for: pendingOwner) }
                 self.attentionBadges(
                     for: Self.flattened(sections.flatMap(\.nodes)).map(\.session),
                     targetID: "section:recent")
@@ -547,7 +559,7 @@ struct RootSidebar: View {
             query: "",
             currentSessionKey: self.appModel.chatSessionKey,
             mainSessionKey: self.appModel.mainSessionKey,
-            activeAgentID: self.appModel.chatAgentId,
+            activeAgentID: self.appModel.sidebarOwner?.agentID ?? self.appModel.chatAgentId,
             groups: categories.enumerated().map { offset, name in
                 OpenClawChatSessionGroup(name: name, position: offset)
             },
