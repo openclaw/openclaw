@@ -173,6 +173,10 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "AbortError";
 }
 
+type DictationPhase =
+  | { kind: "capturing" | "finished" | "discarded" }
+  | { kind: "draining"; preview: string; timer?: ReturnType<typeof globalThis.setTimeout> };
+
 export class ComposerDictationSession {
   private readonly input = new RealtimeTalkInputOwner((detail) => this.reportFailure(detail));
   private context: AudioContext | null = null;
@@ -182,19 +186,14 @@ export class ComposerDictationSession {
   readonly inputLevel = new RealtimeTalkLevelSignal();
   private unsubscribe: (() => void) | null = null;
   private sessionId: string | null = null;
-  private transcriptionSessionId: string | null = null;
   private readonly finalTranscripts: string[] = [];
   private currentPartial = "";
   private startPromise: Promise<void> | null = null;
   private appendChain: Promise<void> = Promise.resolve();
   private closeRequest: { discard: boolean; promise: Promise<void> } | null = null;
-  private stopped = false;
-  private discarded = false;
-  private failed = false;
-  private gatewayDisconnected = false;
-  private settleLateFinalDrain: ((discard: boolean) => void) | null = null;
-  private pauseFinalDrain: (() => void) | null = null;
-  private resumeFinalDrain: (() => void) | null = null;
+  private phase: DictationPhase = { kind: "capturing" };
+  private interruption?: "failed" | "disconnected";
+  private readonly result = Promise.withResolvers<string>();
   private heardSpeech = false;
   private silentSamples = 0;
 
@@ -235,57 +234,25 @@ export class ComposerDictationSession {
       ...(this.options?.sessionKey ? { sessionKey: this.options.sessionKey } : {}),
     });
     this.sessionId = result.sessionId;
-    this.transcriptionSessionId = result.transcriptionSessionId ?? result.sessionId;
-    if (this.stopped) {
+    if (this.phase.kind === "finished" || this.phase.kind === "discarded") {
       return;
     }
     if (
-      result.audio?.inputEncoding !== DICTATION_ENCODING ||
-      result.audio.inputSampleRateHz !== DICTATION_SAMPLE_RATE_HZ
+      this.phase.kind === "capturing" &&
+      (result.audio?.inputEncoding !== DICTATION_ENCODING ||
+        result.audio.inputSampleRateHz !== DICTATION_SAMPLE_RATE_HZ)
     ) {
       await this.closeRemote();
       throw new Error(t("chat.composer.dictationAudioUnsupported"));
     }
-    // Listen before awaiting the permission prompt: a provider failure while it is
-    // open must stop startup instead of capturing against a removed session.
-    this.unsubscribe = this.client.addEventListener((frame) => {
-      const payload = eventPayload(frame);
-      if (
-        !payload ||
-        payload.transcriptionSessionId !== this.transcriptionSessionId ||
-        this.stopped
-      ) {
-        return;
-      }
-      if (
-        (payload.type === "transcript" || payload.type === "partial") &&
-        typeof payload.text === "string"
-      ) {
-        const text = payload.text.trim();
-        if (payload.type === "partial" || payload.final !== true) {
-          this.currentPartial = text;
-        } else if (text) {
-          this.finalTranscripts.push(text);
-          this.currentPartial = "";
-        }
-        this.callbacks.onTranscriptChange();
-        return;
-      }
-      if (payload.type === "error") {
-        this.reportFailure(
-          formatUiExternalText(
-            typeof payload.message === "string" ? payload.message : undefined,
-            t("chat.composer.dictationFailed"),
-          ),
-        );
-        return;
-      }
-      if (payload.type === "close" && payload.reason === "error") {
-        this.reportFailure(t("chat.composer.dictationDisconnected"));
-      }
-    });
+    // Subscribe before the microphone prompt, and keep the same listener through Stop.
+    const id = result.transcriptionSessionId ?? result.sessionId;
+    this.unsubscribe = this.client.addEventListener((frame) => this.onEvent(frame, id));
+    if (this.phase.kind === "draining") {
+      return;
+    }
     const media = await this.input.open(inputDeviceId);
-    if (this.stopped || this.failed) {
+    if (this.phase.kind !== "capturing" || this.interruption) {
       return;
     }
     if (this.context?.sampleRate !== DICTATION_SAMPLE_RATE_HZ) {
@@ -298,7 +265,7 @@ export class ComposerDictationSession {
     });
     this.inputMeter.start(media, context);
     this.inputPump.start(media, context, (samples) => {
-      if (this.stopped) {
+      if (this.phase.kind !== "capturing") {
         return;
       }
       this.queueAudio(samples);
@@ -312,17 +279,27 @@ export class ComposerDictationSession {
   }
 
   async finish(requireTranscript?: true): Promise<string> {
-    const transcript =
-      this.gatewayDisconnected || this.failed ? this.transcriptSnapshot() : this.waitForLateFinal();
-    // Bound admission separately; a started close uses the media provider timeout.
-    void this.stopAndClose(true).catch(() => undefined);
-    const text = await transcript;
+    if (this.phase.kind === "capturing") {
+      this.phase = { kind: "draining", preview: this.transcriptSnapshot() };
+      if (this.interruption) {
+        this.settle(this.phase.preview);
+      } else {
+        this.armDrainTimer();
+      }
+      void this.stopAndClose(true).catch(() => undefined);
+    }
+    const text = await this.result.promise;
     // Composer dictation needs a visible outcome; split Talk can quietly listen again.
     // Cancellation and already-reported provider failures keep their existing outcomes.
-    if (requireTranscript && !text && !this.discarded && !this.failed) {
+    if (
+      requireTranscript &&
+      !text &&
+      this.phase.kind !== "discarded" &&
+      this.interruption !== "failed"
+    ) {
       this.reportFailure(
         t(
-          this.gatewayDisconnected
+          this.interruption === "disconnected"
             ? "chat.composer.dictationDisconnected"
             : "chat.composer.dictationFailed",
         ),
@@ -332,31 +309,33 @@ export class ComposerDictationSession {
   }
 
   async cancel(): Promise<void> {
-    this.discarded = true;
-    this.settleLateFinalDrain?.(true);
+    this.settle("", "discarded");
     await this.stopAndClose(false);
   }
 
   private async stopAndClose(reportStartFailure: boolean): Promise<void> {
     await this.stopCapture();
     // Startup may already be waiting for a normal close; discard must interrupt it.
-    if (!this.discarded || !this.sessionId) {
+    if (this.phase.kind !== "discarded" || !this.sessionId) {
       await this.startPromise?.catch((error: unknown) => {
         if (reportStartFailure && !isAbortError(error)) {
           this.reportFailure(formatDictationError(error));
         }
       });
     }
-    if (!this.discarded) {
+    if (this.phase.kind !== "discarded") {
       await this.appendChain;
     }
     await this.closeRemote();
   }
 
   markGatewayDisconnected(): boolean {
-    this.gatewayDisconnected = true;
-    this.settleLateFinalDrain?.(false);
-    return this.hasTranscript();
+    this.interruption ??= "disconnected";
+    const text = this.transcriptSnapshot();
+    if (this.phase.kind === "draining") {
+      this.settle(text);
+    }
+    return Boolean(text);
   }
 
   private detectSilence(samples: Float32Array): void {
@@ -383,7 +362,7 @@ export class ComposerDictationSession {
     const audioBase64 = bytesToBase64(floatToG711Ulaw(samples));
     this.appendChain = this.appendChain
       .then(async () => {
-        if (this.discarded) {
+        if (this.phase.kind === "discarded") {
           return;
         }
         await this.client.request("talk.session.appendAudio", { sessionId, audioBase64 });
@@ -394,42 +373,39 @@ export class ComposerDictationSession {
   }
 
   private reportFailure(message: string): void {
-    if (this.failed) {
+    if (this.interruption === "failed") {
       return;
     }
-    this.failed = true;
-    this.settleLateFinalDrain?.(false);
-    this.callbacks.onError(message, this.hasTranscript());
-  }
-
-  private hasTranscript(): boolean {
-    return this.finalTranscripts.length > 0 || Boolean(this.currentPartial);
+    this.interruption = "failed";
+    // A failed finalization keeps the preview, not provisional late finals.
+    const text = this.phase.kind === "draining" ? this.phase.preview : this.transcriptSnapshot();
+    if (this.phase.kind === "draining") {
+      this.settle(text);
+    }
+    this.callbacks.onError(message, Boolean(text));
   }
 
   private async stopCapture(): Promise<void> {
-    if (this.stopped) {
-      return;
-    }
-    this.stopped = true;
     this.input.stop();
     this.inputPump.stop();
-    this.unsubscribe?.();
-    this.unsubscribe = null;
     this.inputMeter?.stop();
     this.inputMeter = null;
-    await this.context?.close();
+    const context = this.context;
     this.context = null;
+    await context?.close();
   }
 
   private closeRemote(): Promise<void> {
     if (!this.sessionId) {
       return Promise.resolve();
     }
-    if (!this.closeRequest || (this.discarded && !this.closeRequest.discard)) {
+    const discard = this.phase.kind === "discarded";
+    if (!this.closeRequest || (discard && !this.closeRequest.discard)) {
       // Buffered STT finalizes during close; its media owner bounds the request.
       // The browser's late-event grace starts only after that work completes.
-      this.pauseFinalDrain?.();
-      const discard = this.discarded;
+      if (this.phase.kind === "draining") {
+        globalThis.clearTimeout(this.phase.timer);
+      }
       const promise = this.client
         .request(
           "talk.session.close",
@@ -438,62 +414,70 @@ export class ComposerDictationSession {
         )
         .then(() => undefined)
         .catch(() => undefined)
-        .finally(() => this.resumeFinalDrain?.());
+        .finally(() => this.armDrainTimer());
       this.closeRequest = { discard, promise };
     }
     return this.closeRequest.promise;
   }
 
-  private waitForLateFinal(): Promise<string> {
-    return new Promise((resolve) => {
-      const initialTranscript = this.transcriptSnapshot();
-      const transcripts: string[] = [...this.finalTranscripts];
-      let partial = this.currentPartial;
-      let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
-      let unsubscribe = () => {};
-      const finish = (text: string) => {
-        globalThis.clearTimeout(timer);
-        unsubscribe();
-        this.settleLateFinalDrain = null;
-        this.pauseFinalDrain = null;
-        this.resumeFinalDrain = null;
-        resolve(text);
-      };
-      const transcript = () => [...transcripts, partial].filter(Boolean).join(" ").trim();
-      this.pauseFinalDrain = () => globalThis.clearTimeout(timer);
-      this.resumeFinalDrain = () => {
-        timer = globalThis.setTimeout(() => finish(transcript()), FINAL_TRANSCRIPT_MAX_WAIT_MS);
-      };
-      this.resumeFinalDrain();
-      unsubscribe = this.client.addEventListener((frame) => {
-        const payload = eventPayload(frame);
-        if (!payload || payload.transcriptionSessionId !== this.transcriptionSessionId) {
+  private armDrainTimer(): void {
+    if (this.phase.kind === "draining") {
+      this.phase.timer = globalThis.setTimeout(
+        () => this.settle(this.transcriptSnapshot()),
+        FINAL_TRANSCRIPT_MAX_WAIT_MS,
+      );
+    }
+  }
+
+  private settle(text: string, kind: "finished" | "discarded" = "finished"): void {
+    if (this.phase.kind === "draining") {
+      globalThis.clearTimeout(this.phase.timer);
+    }
+    this.phase = { kind };
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    this.result.resolve(text);
+  }
+
+  private onEvent(frame: GatewayEventFrame, id: string): void {
+    const payload = eventPayload(frame);
+    if (!payload || payload.transcriptionSessionId !== id) {
+      return;
+    }
+    const draining = this.phase.kind === "draining";
+    if (
+      (payload.type === "transcript" || payload.type === "partial") &&
+      typeof payload.text === "string"
+    ) {
+      const text = payload.text.trim();
+      if (payload.type === "partial" || payload.final !== true) {
+        if (draining) {
           return;
         }
-        if (
-          payload.type === "transcript" &&
-          payload.final === true &&
-          typeof payload.text === "string" &&
-          payload.text.trim()
-        ) {
-          transcripts.push(payload.text.trim());
-          partial = "";
-        } else if (payload.type === "error" || payload.type === "close") {
-          if (payload.type === "error" || payload.reason === "error") {
-            this.reportFailure(
-              formatUiExternalText(
-                typeof payload.message === "string" ? payload.message : undefined,
-                t("chat.composer.dictationFailed"),
-              ),
-            );
-          } else {
-            finish(transcript());
-          }
-        }
-      });
-      // Failed finalization retains the preview, not its provisional result.
-      this.settleLateFinalDrain = (discard) =>
-        finish(discard ? "" : this.failed ? initialTranscript : transcript());
-    });
+        this.currentPartial = text;
+      } else if (text) {
+        this.finalTranscripts.push(text);
+        this.currentPartial = "";
+      }
+      if (!draining) {
+        this.callbacks.onTranscriptChange();
+      }
+    } else if (
+      payload.type === "error" ||
+      (payload.type === "close" && payload.reason === "error")
+    ) {
+      this.reportFailure(
+        formatUiExternalText(
+          typeof payload.message === "string" ? payload.message : undefined,
+          t(
+            payload.type === "close" && !draining
+              ? "chat.composer.dictationDisconnected"
+              : "chat.composer.dictationFailed",
+          ),
+        ),
+      );
+    } else if (draining && payload.type === "close") {
+      this.settle(this.transcriptSnapshot());
+    }
   }
 }

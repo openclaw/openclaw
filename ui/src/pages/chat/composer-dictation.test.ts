@@ -835,6 +835,19 @@ describe("ComposerDictationOwner", () => {
     unsubscribe();
   });
 
+  it("keeps late finals but not new partials when a stopped recording disconnects", async () => {
+    const { controller, options, onCommit } = createHarness();
+    await startDirect(controller);
+    emit({ type: "partial", text: "unfinished" });
+    const stopped = controller.finishActive();
+    transcript("Finished words");
+    emit({ type: "partial", text: "ignore after Stop" });
+    controller.update({ ...options, connected: false });
+    transcript("ignore after disconnect");
+    await expect(stopped).resolves.toBe(true);
+    expect(onCommit).toHaveBeenCalledExactlyOnceWith("Finished words", true);
+  });
+
   it("opens the microphone only after the Gateway admits the session", async () => {
     const created = createDeferred<ReturnType<typeof sessionResult>>();
     recordRequests(() => created.promise);
