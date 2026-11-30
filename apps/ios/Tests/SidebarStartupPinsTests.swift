@@ -13,6 +13,63 @@ final class SidebarStartupPinsTests: XCTestCase {
         }
     }
 
+    func testReconnectKeepsLoadedPinsAndSessionsUntilRefresh() async {
+        let app = NodeAppModel()
+        app.connectedGatewayID = "sidebar-test-gateway"
+        app.gatewayDefaultAgentId = "main"
+        let account = GatewaySessionInfo(profileID: "sidebar-viewer")
+        app.apply(.connected(account), to: .operator, route: nil)
+        let model = RootSidebarModel()
+        let row = OpenClawChatSessionEntry(key: "agent:main:atlas", kind: "direct", label: "Atlas")
+        let pins = IOSSidebarPins(entries: ["session:\(row.key)"])
+        app.personalSidebarPins = pins
+        model.testRosterLoad = { .init(sessions: [row], isCached: false) }
+        await model.refresh(appModel: app)
+        XCTAssertFalse(model.isPreparingDrawerSessions(appModel: app))
+
+        app.apply(.dropped, to: .operator, route: nil)
+        app.prepareForGatewayConnect(
+            stableID: "sidebar-test-gateway",
+            connection: GatewayConnection(operator: .connecting(reconnect: true)),
+            preservingFocusedChatSession: true)
+        XCTAssertNil(app.chatDeliveryAgentId, "A displayed list cannot supply the agent for a send")
+        XCTAssertEqual(app.sidebarOwner?.agentID, "main")
+        XCTAssertFalse(model.isPreparingDrawerSessions(appModel: app))
+        XCTAssertEqual(app.displayedSidebarPins, pins)
+        model.testRosterLoad = { .init(sessions: [], isCached: true, isComplete: false) }
+        await model.refresh(appModel: app)
+        XCTAssertEqual(model.sessions.map(\.key), [row.key], "An offline subset cannot replace the live roster")
+        XCTAssertEqual(app.displayedSidebarPins, pins)
+        app.gatewayDefaultAgentId = "main"
+        app.apply(.connected(account), to: .operator, route: nil)
+        XCTAssertFalse(
+            model.isPreparingDrawerSessions(appModel: app),
+            "Refreshing must not replace ready rows with a skeleton")
+        XCTAssertEqual(app.displayedSidebarPins, pins)
+
+        let fresh = OpenClawChatSessionEntry(key: "agent:main:travel", kind: "direct", label: "Travel")
+        let partial = ChatSessionRosterSnapshot(sessions: [fresh], isCached: false, isComplete: false)
+        model.testRosterLoad = { partial }
+        await model.refreshSessions(appModel: app)
+        XCTAssertEqual(model.sessions.map(\.key), [row.key], "A partial event refresh cannot displace a confirmed pin")
+        XCTAssertEqual(model.sessionErrorText, partial.incompleteLoadMessage)
+
+        model.testRosterLoad = { .init(sessions: [fresh, row], isCached: false) }
+        await model.refresh(appModel: app)
+        XCTAssertEqual(model.sessions.map(\.key), [fresh.key, row.key])
+
+        app.gatewayDefaultAgentId = "other-agent"
+        XCTAssertTrue(model.isPreparingDrawerSessions(appModel: app))
+        XCTAssertEqual(app.displayedSidebarPins, IOSSidebarPins())
+        app.gatewayDefaultAgentId = "main"
+        app.connectedGatewayID = "another-gateway"
+        XCTAssertTrue(model.isPreparingDrawerSessions(appModel: app))
+        app.connectedGatewayID = "sidebar-test-gateway"
+        app.apply(.connected(GatewaySessionInfo(profileID: "another-viewer")), to: .operator, route: nil)
+        XCTAssertTrue(model.isPreparingDrawerSessions(appModel: app))
+        XCTAssertEqual(app.displayedSidebarPins, IOSSidebarPins())
+    }
+
     private func exerciseDrawer(scheme: ColorScheme) async throws {
         let theme = scheme == .dark ? "dark" : "light"
         let app = NodeAppModel()

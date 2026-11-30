@@ -243,6 +243,7 @@ final class RootSidebarModel {
     private(set) var isSessionRosterComplete = false
     private var loadedDrawerRosterAuthority: UInt64?
     private var loadedDrawerPinsAuthority: UInt64?
+    private var liveDrawerOwner: IOSSidebarOwner?
 
     private var rosterGeneration = 0
     private var sessionObserverVisibility = false
@@ -343,6 +344,7 @@ final class RootSidebarModel {
     /// some pins now and move the other rows again when the first live roster arrives.
     func isPreparingDrawerSessions(appModel: NodeAppModel) -> Bool {
         guard !appModel.isLocalChatFixtureEnabled else { return false }
+        if let owner = self.liveDrawerOwner { return owner != appModel.sidebarOwner }
         switch appModel.connection.operator {
         case .connecting(reconnect: false): return true
         case .connected:
@@ -354,6 +356,18 @@ final class RootSidebarModel {
 
     func refresh(appModel: NodeAppModel) async {
         let authority = appModel.operatorAuthorityGeneration
+        let owner = appModel.sidebarOwner
+        let sessionIdentity = appModel.chatViewModelIdentityID
+        if let previous = self.liveDrawerOwner, previous != owner {
+            self.sessionChangesDuringLoad = [:]
+            self.applyRoster(.init(sessions: [], isCached: false, isComplete: false))
+            self.liveDrawerOwner = nil
+            self.loadedDrawerRosterAuthority = nil
+            self.loadedDrawerPinsAuthority = nil
+        }
+        if !appModel.isOperatorGatewayConnected, let owner, self.liveDrawerOwner == owner {
+            return // The offline cache is only a recent subset of the rows already on screen.
+        }
         self.rosterGeneration &+= 1
         self.sessionChangesDuringLoad = [:]
         let rosterGeneration = self.rosterGeneration
@@ -365,15 +379,21 @@ final class RootSidebarModel {
             }
         }
 
-        async let pins: Void = appModel.refreshPersonalSidebarPins()
+        async let pins = appModel.readPersonalSidebarPins()
         async let roster = self.loadRoster(appModel: appModel)
         async let dashboard = self.loadDashboard(appModel: appModel)
-        let loadedRoster = await roster
-        guard !Task.isCancelled else { return }
+        let (loadedRoster, loadedPins) = await (roster, pins)
+        guard !Task.isCancelled, appModel.operatorAuthorityGeneration == authority,
+              appModel.chatViewModelIdentityID == sessionIdentity, appModel.sidebarOwner == owner else { return }
         if rosterGeneration == self.rosterGeneration {
             switch loadedRoster {
             case let .success(loadedRoster):
-                self.applyRoster(loadedRoster, activeAgentID: appModel.chatDeliveryAgentId)
+                if self.applyLoadedRoster(loadedRoster, appModel: appModel) {
+                    if let loadedPins { appModel.personalSidebarPins = loadedPins }
+                    if !loadedRoster.isCached, loadedRoster.isComplete, appModel.isOperatorGatewayConnected {
+                        self.liveDrawerOwner = owner
+                    }
+                }
             case let .failure(message):
                 self.sessionErrorText = message
             case .cancelled:
@@ -384,8 +404,9 @@ final class RootSidebarModel {
             self.sessionRefreshCoordinator.finishLoad()
         }
 
-        await pins
-        guard !Task.isCancelled, appModel.operatorAuthorityGeneration == authority else { return }
+        if rosterGeneration != self.rosterGeneration, let loadedPins {
+            appModel.personalSidebarPins = loadedPins
+        }
         self.loadedDrawerPinsAuthority = authority
 
         let loadedDashboard = await dashboard
@@ -401,6 +422,7 @@ final class RootSidebarModel {
     func refreshSessions(appModel: NodeAppModel) async {
         await appModel.sessionGroups.refresh(appModel: appModel)
         let authority = appModel.operatorAuthorityGeneration
+        let owner = appModel.sidebarOwner
         self.rosterGeneration &+= 1
         self.sessionChangesDuringLoad = [:]
         let rosterGeneration = self.rosterGeneration
@@ -413,17 +435,28 @@ final class RootSidebarModel {
         }
 
         let loadedRoster = await self.loadRoster(appModel: appModel, allowCachedFallback: false)
-        guard !Task.isCancelled, rosterGeneration == self.rosterGeneration else { return }
+        guard !Task.isCancelled, rosterGeneration == self.rosterGeneration,
+              authority == appModel.operatorAuthorityGeneration, owner == appModel.sidebarOwner else { return }
         switch loadedRoster {
         case let .success(roster):
-            self.applyRoster(roster, activeAgentID: appModel.chatDeliveryAgentId)
-            appModel.sessionGroups.pruneCollapsed(for: self.sessions)
+            if self.applyLoadedRoster(roster, appModel: appModel) {
+                appModel.sessionGroups.pruneCollapsed(for: self.sessions)
+            }
         case let .failure(message):
             self.sessionErrorText = message
         case .cancelled:
             return
         }
         self.loadedDrawerRosterAuthority = authority
+    }
+
+    private func applyLoadedRoster(_ roster: ChatSessionRosterSnapshot, appModel: NodeAppModel) -> Bool {
+        if let owner = self.liveDrawerOwner, owner == appModel.sidebarOwner, roster.isCached || !roster.isComplete {
+            self.sessionErrorText = roster.incompleteLoadMessage
+            return false
+        }
+        self.applyRoster(roster, activeAgentID: appModel.chatDeliveryAgentId)
+        return true
     }
 
     func setSessionObserverVisibility(appModel: NodeAppModel, visible: Bool) async {

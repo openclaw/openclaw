@@ -48,6 +48,7 @@ struct RootSidebar: View {
         .modifier(RootSidebarPullToSearchTracking(tracker: self.pullToSearch, openSearch: self.openSearch))
         .safeAreaBar(edge: .top, spacing: 0) {
             self.agentHeader
+                .background(OpenClawSidebarPalette.background)
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             // Search opens full screen over the sidebar, so the footer never rides up with the keyboard.
@@ -547,7 +548,7 @@ struct RootSidebar: View {
             query: "",
             currentSessionKey: self.appModel.chatSessionKey,
             mainSessionKey: self.appModel.mainSessionKey,
-            activeAgentID: self.appModel.chatAgentId,
+            activeAgentID: self.appModel.sidebarOwner?.agentID ?? self.appModel.chatAgentId,
             groups: categories.enumerated().map { offset, name in
                 OpenClawChatSessionGroup(name: name, position: offset)
             },
