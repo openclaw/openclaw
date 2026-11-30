@@ -96,11 +96,13 @@ describe("google-interactions provider", () => {
       cost: { input: 10, output: 20, cacheRead: 5, cacheWrite: 5 },
       headers: { "X-Goog-Api-Key": "model-key", "x-GOOG-user-project": "model-project" },
     };
-    const result = await streamSimpleGoogleInteractions(model, basicContext, {
+    // The Google wrapper passes perUserQuota through the simple options bag.
+    const options = {
       apiKey: "plan-token",
-      ...{ perUserQuota: true },
+      perUserQuota: true,
       headers: { dPoP: "option-proof", "X-Trace": "keep" },
-    }).result();
+    };
+    const result = await streamSimpleGoogleInteractions(model, basicContext, options).result();
     expect(result.stopReason).toBe("stop");
     expect(fetchMock.mock.calls[0]?.[0]).toBe(
       "https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota",

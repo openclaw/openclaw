@@ -38,24 +38,33 @@ export function resolveModelRoutes(
   ) {
     return null;
   }
-  const route = (authRequirement: ProviderModelRouteCandidate["authRequirement"]) =>
+  const route = (
+    authRequirement: ProviderModelRouteCandidate["authRequirement"],
+    api: ProviderModelRouteCandidate["api"] = "google-interactions",
+  ) =>
     ({
-      api: "google-interactions",
+      api,
       baseUrl: AI_STUDIO_BASE_URL,
       authRequirement,
       requestTransportOverrides: context.requestTransportOverrides ?? "none",
     }) satisfies ProviderModelRouteCandidate;
+  // The plan is served only by Interactions; an API key keeps an authored API (for example
+  // GenerateContent for cachedContent, #189395).
   const plan = route("subscription");
+  const apiKey = route(
+    "api-key",
+    context.configuredModel?.api ?? context.configuredProvider?.api ?? "google-interactions",
+  );
   if (GOOGLE_PLAN_ONLY_MODEL_IDS.has(modelId)) {
     return { kind: "routes", routes: [plan] };
   }
   const requirement = context.routeIntent?.authRequirement;
   if (requirement && context.routeIntent?.source === "explicit") {
-    return { kind: "routes", routes: [route(requirement)] };
+    return { kind: "routes", routes: [requirement === "api-key" ? apiKey : plan] };
   }
   return {
     kind: "routes",
-    routes: [plan, route("api-key")],
+    routes: [plan, apiKey],
     preferredAuthRequirement: "subscription",
     keepAuthRequirement: true,
   };

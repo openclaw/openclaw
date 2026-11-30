@@ -213,4 +213,16 @@ describe("Google AI Ultra plan routes", () => {
       }),
     ).toBeNull();
   });
+
+  it("keeps an authored API on the Gemini API key route", () => {
+    const resolution = resolveModelRoutes({
+      provider: "google",
+      modelId: "gemini-3.5-flash-lite",
+      configuredProvider: { api: "google-generative-ai" },
+    });
+    expect(resolution?.kind === "routes" && resolution.routes.map((route) => route.api)).toEqual([
+      "google-interactions",
+      "google-generative-ai",
+    ]);
+  });
 });
