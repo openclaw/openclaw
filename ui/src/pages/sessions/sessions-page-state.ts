@@ -253,9 +253,14 @@ export function createSessionsPage(
     agentId: sessionAgentId,
   });
 
+  const categoryCatalog = projectOwner(
+    application.sessions,
+    (source) => source.state.groups,
+    Object.is,
+  );
   const groups = createSessionGroups({
     state,
-    customGroups: () => application.sessions.state.groups ?? [],
+    customGroups: categoryCatalog.read,
     captureScope: captureRequestScope,
     isCurrent: isRequestScopeCurrent,
     accessError: (scope) =>
@@ -560,7 +565,7 @@ export function createSessionsPage(
       // Keep the stored Person preference while the owner roster is unavailable.
       groupBy:
         personGroupingAvailable || state.groupBy !== "person" ? state.groupBy : ("none" as const),
-      knownCategories: groups.known(),
+      categoryCatalog: categoryCatalog.read(),
       selectedKeys: new Set(selectedSessions.keys()),
       labelDisabledReason: (row: GatewaySessionRow) =>
         mutationDisabledReason({
