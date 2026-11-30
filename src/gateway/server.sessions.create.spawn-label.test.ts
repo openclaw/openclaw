@@ -12,7 +12,7 @@ type CreatedSessionPayload = { key?: string; entry?: SessionEntry };
 const parents = [
   "agent:main:dashboard:first-coordinator",
   "agent:main:dashboard:second-coordinator",
-];
+] as const;
 
 async function seedParents() {
   await createSessionStoreDir();

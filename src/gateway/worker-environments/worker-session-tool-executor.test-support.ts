@@ -117,6 +117,7 @@ vi.mock("../../agents/tools/sessions-send-tool.js", () => ({
   }),
 }));
 
+// mock-isolation: Forward spawns straight to sessions.create so tests observe the worker-sent params.
 vi.mock("../../agents/tools/sessions-spawn-tool.js", async () => {
   const { getGatewayToolCallerIdentity } =
     await import("../../agents/tools/gateway-caller-context.js");
