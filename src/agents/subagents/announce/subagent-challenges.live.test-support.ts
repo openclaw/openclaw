@@ -560,6 +560,13 @@ export async function runWithLiveSubagentGateway(
           getSubagentRunsSnapshotForRead(subagentRuns),
           sessionKey,
         );
+        const children = [];
+        for (const childSessionKey of new Set(runs.map((run) => run.childSessionKey))) {
+          children.push({
+            sessionKey: childSessionKey,
+            transcript: transcriptEvidence(await history(childSessionKey)),
+          });
+        }
         evidence.push({
           phase: "final-observation",
           sessionKey,
@@ -574,13 +581,7 @@ export async function runWithLiveSubagentGateway(
             deliveryStatus: run.delivery?.status,
           })),
           transcript: transcriptEvidence(await history(sessionKey)),
-          children: await Array.fromAsync(
-            new Set(runs.map((run) => run.childSessionKey)),
-            async (childSessionKey) => ({
-              sessionKey: childSessionKey,
-              transcript: transcriptEvidence(await history(childSessionKey)),
-            }),
-          ),
+          children,
         });
       }
       saveEvidence();

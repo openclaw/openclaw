@@ -186,6 +186,7 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
 
   it.for([false, true])(
     "keeps CLI coordination in the task completion path for visible=%s children and later turns",
+    { timeout: 20 * 60_000 },
     async (visible, context) => {
       await runWithLiveSubagentGateway(
         context,
@@ -343,7 +344,6 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
         },
       );
     },
-    20 * 60_000,
   );
 
   it(
@@ -548,6 +548,7 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
 
   it.for(["timeout", "cancellation", "service_failure"] as const)(
     "reports a child's %s truthfully while preserving its successful sibling",
+    { timeout: 15 * 60_000 },
     async (interruption, context) => {
       await runWithLiveSubagentGateway(context, {}, async (fixture) => {
         const { until, gates, start, record, interrogate, waitForDescendantSettlement } = fixture;
@@ -813,6 +814,5 @@ describeLive("OpenAI subagent yield and operator resume stress", () => {
         }
       });
     },
-    15 * 60_000,
   );
 });
