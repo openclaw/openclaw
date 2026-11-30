@@ -8,7 +8,7 @@ export function createTranscriptActions(
 ) {
   // Native receipts can arrive while a replacement render is still pending.
   // Resolve its capabilities here so retained callbacks never read that props proxy.
-  const current = {
+  const capabilities = {
     onOpenSidebar: props.onOpenSidebar,
     onOpenWorkspaceFile: props.onOpenWorkspaceFile,
     onFindWorkspaceFile: props.onFindWorkspaceFile,
@@ -26,53 +26,55 @@ export function createTranscriptActions(
     personActivity: props.personActivity ? { ...props.personActivity } : undefined,
     displayFacts: props.displayFacts,
   };
-  context.actions = current;
-  const displayFacts = current.displayFacts;
+  context.actions = capabilities;
+  const displayFacts = capabilities.displayFacts;
   // Retained parts keep these dispatchers; each call uses the current pane owner.
   const actions: NonNullable<typeof context.actions> = {
-    onOpenSidebar: current.onOpenSidebar
+    onOpenSidebar: capabilities.onOpenSidebar
       ? (content) => context.actions?.onOpenSidebar?.(content)
       : undefined,
-    onOpenWorkspaceFile: current.onOpenWorkspaceFile
+    onOpenWorkspaceFile: capabilities.onOpenWorkspaceFile
       ? (target) => context.actions?.onOpenWorkspaceFile?.(target)
       : undefined,
-    onFindWorkspaceFile: current.onFindWorkspaceFile
+    onFindWorkspaceFile: capabilities.onFindWorkspaceFile
       ? (target) => context.actions?.onFindWorkspaceFile?.(target)
       : undefined,
-    onPermissionRetry: current.onPermissionRetry
+    onPermissionRetry: capabilities.onPermissionRetry
       ? (message) => context.actions?.onPermissionRetry?.(message)
       : undefined,
-    onAssistantAttachmentLoaded: current.onAssistantAttachmentLoaded
+    onAssistantAttachmentLoaded: capabilities.onAssistantAttachmentLoaded
       ? () => context.actions?.onAssistantAttachmentLoaded?.()
       : undefined,
-    onOpenSessionLink: current.onOpenSessionLink
+    onOpenSessionLink: capabilities.onOpenSessionLink
       ? (target) => context.actions?.onOpenSessionLink?.(target)
       : undefined,
-    onOpenSubagent: current.onOpenSubagent
+    onOpenSubagent: capabilities.onOpenSubagent
       ? (key) => context.actions?.onOpenSubagent?.(key)
       : undefined,
-    onOpenSubagents: current.onOpenSubagents
+    onOpenSubagents: capabilities.onOpenSubagents
       ? (focus) => context.actions?.onOpenSubagents?.(focus)
       : undefined,
-    onRetryQueuedMessage: current.onRetryQueuedMessage
+    onRetryQueuedMessage: capabilities.onRetryQueuedMessage
       ? (id) => context.actions?.onRetryQueuedMessage?.(id)
       : undefined,
-    onSteerNow: current.onSteerNow ? (runId) => context.actions?.onSteerNow?.(runId) : undefined,
-    onFocusComposer: current.onFocusComposer
+    onSteerNow: capabilities.onSteerNow
+      ? (runId) => context.actions?.onSteerNow?.(runId)
+      : undefined,
+    onFocusComposer: capabilities.onFocusComposer
       ? () => context.actions?.onFocusComposer?.()
       : undefined,
-    onOpenImage: current.onOpenImage
+    onOpenImage: capabilities.onOpenImage
       ? (item, requestVersion) => context.actions?.onOpenImage?.(item, requestVersion)
       : undefined,
-    onRewindMessage: current.onRewindMessage
+    onRewindMessage: capabilities.onRewindMessage
       ? (entryId) => context.actions?.onRewindMessage?.(entryId) ?? false
       : undefined,
-    loadFullAssistantMessage: current.loadFullAssistantMessage
+    loadFullAssistantMessage: capabilities.loadFullAssistantMessage
       ? async (request) => context.actions?.loadFullAssistantMessage?.(request)
       : undefined,
-    personActivity: current.personActivity
+    personActivity: capabilities.personActivity
       ? {
-          basePath: current.personActivity.basePath,
+          basePath: capabilities.personActivity.basePath,
           navigate: (personId, label) => context.actions?.personActivity?.navigate(personId, label),
         }
       : undefined,
@@ -107,22 +109,22 @@ export function createTranscriptActions(
     dependencies: [
       props.skillCommands,
       props.widgetLayout,
-      Boolean(current.displayFacts),
-      current.personActivity?.basePath,
-      Boolean(current.personActivity),
-      Boolean(current.onOpenSidebar),
-      Boolean(current.onOpenWorkspaceFile),
-      Boolean(current.onFindWorkspaceFile),
-      Boolean(current.onPermissionRetry),
+      Boolean(capabilities.displayFacts),
+      capabilities.personActivity?.basePath,
+      Boolean(capabilities.personActivity),
+      Boolean(capabilities.onOpenSidebar),
+      Boolean(capabilities.onOpenWorkspaceFile),
+      Boolean(capabilities.onFindWorkspaceFile),
+      Boolean(capabilities.onPermissionRetry),
       props.resolveArtifactDownload,
       props.onRequestOpenImage,
-      Boolean(current.onOpenImage),
-      Boolean(current.onAssistantAttachmentLoaded),
-      Boolean(current.onOpenSessionLink),
-      Boolean(current.onOpenSubagent),
-      Boolean(current.onOpenSubagents),
-      Boolean(current.onRewindMessage),
-      Boolean(current.onFocusComposer),
+      Boolean(capabilities.onOpenImage),
+      Boolean(capabilities.onAssistantAttachmentLoaded),
+      Boolean(capabilities.onOpenSessionLink),
+      Boolean(capabilities.onOpenSubagent),
+      Boolean(capabilities.onOpenSubagents),
+      Boolean(capabilities.onRewindMessage),
+      Boolean(capabilities.onFocusComposer),
     ],
   };
 }
