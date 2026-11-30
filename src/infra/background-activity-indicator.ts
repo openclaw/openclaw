@@ -49,16 +49,16 @@ function isSameRoute(a: BackgroundActivityRoute, b: BackgroundActivityRoute): bo
  * this indicator answers "is anything still happening at all", not "render every
  * keystroke", so a per-session indicator can lag reality by up to one interval
  * without materially misleading the operator. */
-export const DEFAULT_BACKGROUND_ACTIVITY_POLL_MS = 20_000;
+const DEFAULT_BACKGROUND_ACTIVITY_POLL_MS = 20_000;
 
-export type BackgroundActivitySources = {
+type BackgroundActivitySources = {
   /** Session (requester) keys with a live subagent run their parent is genuinely awaiting. */
   listArmedSubagentWaitSessionKeys: () => readonly string[] | Promise<readonly string[]>;
   /** Session keys bound to an enabled automation/cron job with a pending scheduled fire. */
   listArmedCronWakeSessionKeys: () => readonly string[] | Promise<readonly string[]>;
 };
 
-export type BackgroundActivityChannelTarget = {
+type BackgroundActivityChannelTarget = {
   getConfig: () => OpenClawConfig;
   /** Resolve a session's current outbound delivery target, if it is routable at all. */
   resolveDelivery: (
@@ -78,7 +78,7 @@ export type BackgroundActivityChannelTarget = {
   log?: (message: string) => void;
 };
 
-export type BackgroundActivityIndicatorOptions = {
+type BackgroundActivityIndicatorOptions = {
   sources: BackgroundActivitySources;
   target: BackgroundActivityChannelTarget;
   isAvailable: () => boolean;
@@ -87,7 +87,7 @@ export type BackgroundActivityIndicatorOptions = {
   onError?: (error: unknown, context: { sessionKey?: string }) => void;
 };
 
-export type BackgroundActivityIndicator = {
+type BackgroundActivityIndicator = {
   start: () => void;
   stop: () => void;
   /** Runs one evaluation pass immediately; exposed for tests and manual pokes. */

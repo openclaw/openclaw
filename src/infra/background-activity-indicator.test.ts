@@ -8,15 +8,12 @@ import { createTypingController } from "../auto-reply/reply/typing.js";
 import type { ChannelHeartbeatAdapter } from "../channels/plugins/types.adapters.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import {
-  createBackgroundActivityIndicator,
-  type BackgroundActivitySources,
-} from "./background-activity-indicator.js";
+import { createBackgroundActivityIndicator } from "./background-activity-indicator.js";
 
 function createMutableSources() {
   let subagent: string[] = [];
   let cron: string[] = [];
-  const sources: BackgroundActivitySources = {
+  const sources: Parameters<typeof createBackgroundActivityIndicator>[0]["sources"] = {
     listArmedSubagentWaitSessionKeys: () => subagent,
     listArmedCronWakeSessionKeys: () => cron,
   };
