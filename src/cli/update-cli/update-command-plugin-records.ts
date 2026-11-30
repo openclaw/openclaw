@@ -25,10 +25,9 @@ export function collectPluginReloadTargets(
   const targets: PluginInstallBatchTarget[] = [];
   for (const [pluginId, record] of Object.entries(current)) {
     if (artifactKey(previous[pluginId]) !== artifactKey(record)) {
-      // Match the installed-index writer's published record, not its in-memory shape.
-      const published = JSON.parse(
-        serializePluginInstallRecordMap({ [pluginId]: record }),
-      ) as Record<string, PluginInstallRecord>;
+      const publishedRecordsJson = serializePluginInstallRecordMap({ [pluginId]: record });
+      // SAFETY: The writer serialized this typed record map without changing its keys.
+      const published = JSON.parse(publishedRecordsJson) as Record<string, PluginInstallRecord>;
       targets.push({ pluginId, installHash: hashStableJson(published[pluginId]) });
     }
   }
