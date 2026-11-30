@@ -1,6 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReplyPayload } from "../types.js";
-import { formatAbortReplyText } from "./abort.js";
 import {
   createDispatcher,
   emptyConfig,
@@ -41,7 +40,6 @@ describe("channel /stop reply", () => {
       cfg: emptyConfig,
       dispatcher,
       replyResolver: vi.fn(async () => ({ text: "hi" }) as ReplyPayload),
-      formatAbortReplyTextResolver: formatAbortReplyText,
     });
 
     expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({ text });
