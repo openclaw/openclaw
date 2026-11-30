@@ -6,12 +6,10 @@ import {
   type SessionPendingInput,
 } from "../../config/sessions/session-accessor.js";
 import type { PendingInputHistoryTerminalCheck } from "../../config/sessions/session-pending-input-history.types.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
 import {
   getRpcSourceForGateway,
   isRpcSourceQueued,
-  listRpcSourceEntries,
-  type RpcSourceRef,
+  listRpcSourceEntriesForTarget,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
 import { prepareForwardedMessageCronJobNameResolver } from "../chat-display-projection.cron.js";
@@ -22,7 +20,8 @@ import {
 import { replaceOversizedChatHistoryMessages } from "../chat-history-budget.js";
 import { resolveCurrentUserProfileDisplay } from "../current-user-profile-display.js";
 import {
-  captureRpcSourceScopeMatcher,
+  captureGatewayScopeMatcher,
+  captureRuntimeSessionTarget,
   type SessionRuntimeScope,
 } from "../session-runtime-scope.js";
 import type { GatewayContextResolver } from "./types.js";
@@ -32,39 +31,21 @@ const PENDING_INPUT_DISPLAY_MAX_BYTES = 128 * 1024;
 // not turn a bounded display page into an unbounded payload. Never truncate IDs.
 const PENDING_INPUT_CORRELATION_MAX_CHARS = 256;
 
-/**
- * The source's controller entry is the chat it runs in. Its captured session id goes
- * stale after a rewind or reset, so membership never compares it.
- */
-export function isRpcSourceInChat(
-  source: RpcSourceRef,
-  chat: { sessionKey: string; agentId?: string },
-): boolean {
-  const owner = source.input.mailbox.owner;
-  const ownerAgentId = owner.target?.agentId;
-  return (
-    owner.aliases.has(chat.sessionKey) &&
-    (!chat.agentId ||
-      !ownerAgentId ||
-      normalizeAgentId(ownerAgentId) === normalizeAgentId(chat.agentId))
-  );
-}
-
-/** Capture follow-up queue correlation within the selected Gateway, physical store and chat. */
+/** Capture follow-up queue correlation within the selected Gateway and the chat's owner. */
 export function captureQueuedChatInputRunIds(
   scope: SessionRuntimeScope & { sessionKey: string; agentId?: string },
 ): ReadonlySet<string> {
-  const matchesScope = captureRpcSourceScopeMatcher(scope);
+  const matchesGateway = captureGatewayScopeMatcher(scope.resolveGatewayContext);
   return new Set(
-    listRpcSourceEntries().flatMap(([runId, source]) =>
-      runId.length > PENDING_INPUT_CORRELATION_MAX_CHARS ||
-      !matchesScope(source) ||
-      !isRpcSourceInChat(source, scope) ||
-      !isRpcSourceQueued(source) ||
-      source.input.phase !== "waiting" ||
-      source.input.injection !== undefined
-        ? []
-        : [runId],
+    listRpcSourceEntriesForTarget(captureRuntimeSessionTarget(scope, scope)).flatMap(
+      ([runId, source]) =>
+        runId.length > PENDING_INPUT_CORRELATION_MAX_CHARS ||
+        !matchesGateway(source.input) ||
+        !isRpcSourceQueued(source) ||
+        source.input.phase !== "waiting" ||
+        source.input.injection !== undefined
+          ? []
+          : [runId],
     ),
   );
 }
@@ -134,13 +115,12 @@ export async function readChatPendingInputs(
     options.cronStorePath,
   );
   const projectProfile = createCurrentUserProfileMessageProjector(resolveCurrentUserProfileDisplay);
-  const matchesScope =
+  const chat =
     scope.storePath &&
-    captureRpcSourceScopeMatcher({
-      storePath: scope.storePath,
-      physicalPaths: options.physicalPaths,
-      resolveGatewayContext: options.resolveGatewayContext,
-    });
+    captureRuntimeSessionTarget(
+      { storePath: scope.storePath, physicalPaths: options.physicalPaths },
+      scope,
+    );
   const hiddenQueuedRunIds = new Set<string>();
   const visible = page.items.flatMap((input) => {
     const message = projectPendingInputMessage(
@@ -186,9 +166,9 @@ export async function readChatPendingInputs(
         }
         const source =
           item.state === "queued" &&
-          matchesScope &&
-          getRpcSourceForGateway(item.runId, options.resolveGatewayContext);
-        if (source && matchesScope(source) && isRpcSourceInChat(source, scope)) {
+          chat &&
+          getRpcSourceForGateway(item.runId, options.resolveGatewayContext, chat);
+        if (source) {
           display.steerNow = readSessionControllerSteerNow(source.input);
         }
       }

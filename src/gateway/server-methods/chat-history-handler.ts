@@ -223,7 +223,6 @@ export async function handleChatHistoryRequest({
       captureEventSeq: (group) => context.captureChatHistoryEventSeq?.(client, group),
       requestedSessionKey: sessionKey,
       canonicalSessionKey: canonicalKey,
-      sessionId,
       agentId: sessionAgentId,
       defaultAgentId: compatibilityOwnerAgentId,
     });
