@@ -1,11 +1,11 @@
 import type { SessionGitHubPublicationResult } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { makeZeroUsageSnapshot } from "../agents/usage.js";
 import { getRuntimeConfig } from "../config/config.js";
-import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
 } from "../config/sessions/session-actor-storage-binding.js";
+import { appendSessionTranscriptReport } from "../config/sessions/session-transcript-reports.js";
 import { isSessionControllerWorkActive } from "../sessions/session-controller.lifecycle-observation.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import {

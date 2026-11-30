@@ -5,7 +5,6 @@ import { makeZeroUsageSnapshot } from "../agents/usage.js";
 import {
   appendTranscriptMessage,
   appendTranscriptMessages,
-  appendSessionTranscriptReport,
   bindSessionTranscriptStoreScope,
   isSessionTranscriptProjectionUnavailableError,
   loadTranscriptEvents,
@@ -40,6 +39,7 @@ import {
   type SessionTranscriptReplayGroup,
   type SessionTranscriptReplaySelection,
 } from "../config/sessions/session-transcript-replay.types.js";
+import { appendSessionTranscriptReport } from "../config/sessions/session-transcript-reports.js";
 import { sessionStoreLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { recordAssistantManagedMediaUrls } from "../config/sessions/transcript-assistant-delivery.js";
 import {

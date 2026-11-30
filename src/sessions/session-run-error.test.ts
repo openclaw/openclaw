@@ -1,11 +1,11 @@
 import { expect, it, vi } from "vitest";
-import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
+import { appendSessionTranscriptReport } from "../config/sessions/session-transcript-reports.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
 import { resolveSessionRunError } from "./session-run-error-format.js";
 import { recordGatewaySessionRunFailure } from "./session-run-error.js";
 
 // mock-isolation: Capture run-failure notices without opening a real session store.
-vi.mock("../config/sessions/session-accessor.js", () => ({
+vi.mock("../config/sessions/session-transcript-reports.js", () => ({
   appendSessionTranscriptReport: vi.fn(),
 }));
 

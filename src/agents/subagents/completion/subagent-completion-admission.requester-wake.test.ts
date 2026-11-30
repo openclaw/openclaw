@@ -3,11 +3,11 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
-import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
+import * as sessionReports from "../../../config/sessions/session-transcript-reports.js";
 import { runOpenClawStateWriteTransaction } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { loadPendingFinalDeliveryPayload } from "../registry/subagent-delivery-state.js";
@@ -107,7 +107,7 @@ describe("persisted subagent requester wakes", () => {
     persistOwner(optional);
     persistOwner(delivered);
     const append = vi
-      .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+      .spyOn(sessionReports, "appendSessionTranscriptReport")
       .mockRejectedValueOnce(new Error("synthetic notice write failure"));
     onTestFinished(() => append.mockRestore());
     const outcome = {

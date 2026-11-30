@@ -18,7 +18,6 @@ import {
   readConversation,
   registerConversationAddresses as registerAddresses,
 } from "../../config/sessions/conversation-registry.js";
-import { appendSessionTranscriptReport } from "../../config/sessions/session-accessor.js";
 import {
   listSessionPendingInputs,
   readSessionPendingInput,
@@ -41,6 +40,7 @@ import { readTranscriptStatsFromDatabase } from "../../config/sessions/session-a
 import { replaceSqliteTranscriptEventsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { appendTranscriptMessage } from "../../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { discardSessionPendingInput } from "../../config/sessions/session-pending-input-withdrawal.js";
+import { appendSessionTranscriptReport } from "../../config/sessions/session-transcript-reports.js";
 import { CURRENT_SESSION_VERSION } from "../../config/sessions/version.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";

@@ -12,10 +12,10 @@ import {
   patchSessionEntryCore,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
-import { appendAbortedSessionTranscriptPartial } from "../../config/sessions/session-accessor.sqlite-transcript-reports.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import { commitMemory } from "../../config/sessions/session-actor-memory-publication.test-support.js";
 import { recordSessionParticipantInWorker } from "../../config/sessions/session-sharing-store.async.js";
+import { appendAbortedSessionTranscriptPartial } from "../../config/sessions/session-transcript-reports.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../../infra/sqlite-handle-lifecycle.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";

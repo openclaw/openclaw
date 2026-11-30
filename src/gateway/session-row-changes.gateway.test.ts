@@ -17,6 +17,9 @@ vi.mock("../config/sessions/session-accessor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/sessions/session-accessor.js")>()),
   loadSessionEntryReadOnly: vi.fn(),
   readSessionTranscriptWatermark: vi.fn(),
+}));
+vi.mock("../config/sessions/session-transcript-reports.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/sessions/session-transcript-reports.js")>()),
   appendSessionTranscriptReport: vi.fn(async () => ({ ok: true, value: undefined })),
 }));
 vi.mock("../config/sessions/session-accessor.sqlite-entry.js", async (importOriginal) => ({

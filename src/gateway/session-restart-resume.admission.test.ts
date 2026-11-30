@@ -8,13 +8,10 @@ import type { SessionEventReceipt } from "../auto-reply/reply/session-event-cont
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import {
-  loadExactSessionEntry,
-  readLatestSessionTranscriptReport,
-  replaceSessionEntry,
-} from "../config/sessions/session-accessor.js";
+import { loadExactSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { readLatestSessionTranscriptReport } from "../config/sessions/session-transcript-reports.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   beginGatewayBootLifecycle,
