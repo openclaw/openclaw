@@ -78,9 +78,7 @@ Sign in from the Control UI, the CLI, or a private chat. You can connect more th
 Sign-in waits up to 10 minutes, which leaves time to upgrade your plan at Google if needed.
 </Note>
 
-### Staying signed in
-
-Google sets how long a sign-in lasts (currently 7 days) and does not extend it on its own. The account row in **Models → Providers** shows **Sign in again by** with the date, so you can sign in again before it runs out. After that date, the row shows **Sign-in expired** with a **Sign in again** button.
+If Google sets an end date for your sign-in, the account row in **Models → Providers** shows **Sign in again by** `<date>`. When a sign-in ends, OpenClaw asks you to sign in again: the row shows **Sign-in expired** with a **Sign in again** button.
 
 Signing in again with the same Google Account updates that account in place. Your models, auth order, and other settings stay as they are.
 
