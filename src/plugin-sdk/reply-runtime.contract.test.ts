@@ -7,7 +7,9 @@ import {
   createReplyDispatcher,
   dispatchInboundMessage,
   isSilentReplyText,
+  type FinalizedMsgContext,
   type GetReplyOptions as Options,
+  type MsgContext,
   type PreparedAgentRunStart,
 } from "./reply-runtime.js";
 
@@ -96,6 +98,8 @@ it("exports the snapshotted commentary delivery gate", () => {
   >().returns.toEqualTypeOf<boolean>();
 });
 it("keeps internal event authority out of the public reply option types", () => {
+  expectTypeOf<MsgContext>().not.toHaveProperty("RecordedInputProvenance");
+  expectTypeOf<FinalizedMsgContext>().not.toHaveProperty("RecordedInputProvenance");
   type DispatchOptions = NonNullable<Parameters<typeof dispatchInboundMessage>[0]["replyOptions"]>;
   type RuntimeOptions = NonNullable<
     Parameters<PluginRuntimeChannel["reply"]["dispatchReplyFromConfig"]>[0]["replyOptions"]

@@ -848,12 +848,15 @@ describe("channel progress presentation through an isolated Gateway", () => {
     expect(remainingMessages).toEqual([finalText]);
     const modelRequests = (await fs.readFile(requestLog, "utf8")).trim().split("\n").map(parseBody);
     // The shared provider log also records requests outside Chat Completions.
-    const toolResultCounts = modelRequests.flatMap((request) =>
-      Array.isArray(request.messages)
-        ? [request.messages.map(asRecord).filter((message) => message.role === "tool").length]
-        : [],
+    const chats = modelRequests.flatMap((request) =>
+      Array.isArray(request.messages) ? [request.messages.map(asRecord)] : [],
     );
+    const toolResultCounts = chats.map(
+      (messages) => messages.filter((message) => message.role === "tool").length,
+    );
+    // A direct tool turn ends at its answer: no hidden completion check, no repeated tool.
     expect(toolResultCounts).toEqual([0, 1, 2]);
+    expect(chats.at(-1)?.at(-1)?.role).toBe("tool");
   }, 120_000);
 
   it("records suppressed Slack announcements without claiming delivery", async () => {

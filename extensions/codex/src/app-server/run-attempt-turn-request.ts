@@ -19,6 +19,7 @@ import {
 import { recordCodexTurnForkSettings } from "./client-fork-settings.js";
 import { prepareCodexWorkspaceReferences } from "./client-runtime.js";
 import { isCodexAppServerIndeterminateRequestCancellationError } from "./client.js";
+import { codexNetworkProxyFileSystemMode } from "./config-security.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import { resolveCodexExplicitSkillInputs } from "./explicit-skill-input.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
@@ -37,11 +38,13 @@ import {
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import { prependCurrentInboundContext } from "./run-attempt-state.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
+import { renderCodexRelayRefreshableFallback } from "./thread-policy.js";
 import { buildCodexConversationTurnInstructions } from "./thread-prompt.js";
 import { recordCodexTrajectoryContext } from "./trajectory.js";
 import { buildCodexParentLocalInstructions, buildTurnStartParams } from "./turn-params.js";
 import type { CodexThreadRouteReservation } from "./turn-router.js";
 import { buildCodexUserPromptMessage } from "./user-prompt-message.js";
+import { createWorkspaceSandboxWarning } from "./workspace-sandbox-warning.js";
 
 const accessProgramLabels = {
   standard: "Standard",
@@ -293,12 +296,13 @@ export async function prepareCodexAttemptTurnRequest(
       const inferenceInstructions = joinPresentSections(
         usesSupervisionConnection
           ? undefined
-          : (buildCodexParentLocalInstructions(runtimeParams, {
-              personaInstructions: workspaceBootstrapContext.personaInstructions,
-              skillsInstructions: context.skillsInstructions,
-              memoryInstructions: workspaceBootstrapContext.memoryInstructions,
-              sessionProjectGuidance: workspaceBootstrapContext.sessionProjectGuidance,
-            }) ?? undefined),
+          : renderCodexRelayRefreshableFallback(inferenceThread.liveThreadEphemeralPolicy),
+        usesSupervisionConnection
+          ? undefined
+          : (buildCodexParentLocalInstructions(
+              runtimeParams,
+              workspaceBootstrapContext.personalPersonaInstructions,
+            ) ?? undefined),
         turnState.promptBuild.turnDeveloperInstructions,
         buildCodexConversationTurnInstructions(
           runtimeParams,
@@ -379,7 +383,9 @@ export async function prepareCodexAttemptTurnRequest(
       if (
         !params.skipPreparedUserTurnMessage &&
         !recorder?.isBlocked() &&
-        recorder?.captureModelPromptProjection
+        recorder?.captureModelPromptProjection &&
+        // An earlier fallback candidate may already have frozen this turn's projection.
+        recorder.getPersistedMessage?.()?.["__openclaw"]?.modelPromptProjection === undefined
       ) {
         const { prompt: builtPrompt, promptInputRange } = turnState.promptBuild;
         if (!promptInputRange) {
@@ -434,6 +440,27 @@ export async function prepareCodexAttemptTurnRequest(
       }
       resourceState.nativeHookRelay?.bindForegroundTurn(threadId, acceptedTurnId);
       await continuation?.accept(acceptedTurnId);
+      const sandboxPolicy = turnStartParams.sandboxPolicy;
+      if (
+        process.platform === "linux" &&
+        !usesSupervisionConnection &&
+        runtime.nativeToolSurfaceEnabled &&
+        connection.ownsLocalExecution(turnAppServer) &&
+        (sandboxPolicy?.type === "workspaceWrite" ||
+          (!sandboxPolicy &&
+            turnAppServer.networkProxy &&
+            codexNetworkProxyFileSystemMode(
+              connection.pluginConfig.appServer?.networkProxy?.baseProfile,
+              turnAppServer.sandbox,
+            ) === "write"))
+      ) {
+        state.workspaceSandboxWarning = createWorkspaceSandboxWarning({
+          client: turnClient,
+          cwd: turnStartParams.cwd,
+          sandboxPolicy: sandboxPolicy ?? { type: "readOnly", networkAccess: false },
+          signal: runAbortController.signal,
+        });
+      }
       return { turn: startedTurn, upstreamUserText };
     } catch (error) {
       if (acceptedTurnId || isCodexAppServerIndeterminateRequestCancellationError(error)) {

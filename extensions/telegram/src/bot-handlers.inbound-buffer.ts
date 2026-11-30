@@ -208,6 +208,8 @@ export function createTelegramInboundBuffers({
               return;
             }
             const batched = entries.length > 1;
+            // A channel post, callback, or combined turn is not a single authored request.
+            const original = batched ? undefined : first.ctx.update?.message;
             const messages = entries.map((entry) => entry.msg);
             const textParts = batched
               ? joinTelegramTextParts(
@@ -243,6 +245,16 @@ export function createTelegramInboundBuffers({
               allMedia,
               storeAllowFrom: first.storeAllowFrom,
               options: {
+                directUserMessage:
+                  Boolean(original?.text) &&
+                  original?.from?.is_bot === false &&
+                  original.from.id > 0 &&
+                  !original.sender_chat &&
+                  !original.forward_origin &&
+                  !original.via_bot &&
+                  !original.sender_business_bot &&
+                  !original.is_from_offline &&
+                  !original.guest_query_id,
                 ...(batched
                   ? {
                       ...(last.msg.message_id

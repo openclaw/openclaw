@@ -111,6 +111,10 @@ openclaw-systems-page {
   flex-wrap: wrap;
   gap: 3px 8px;
 }
+/* Match JetBrains Mono’s character advance while the metric caption uses a fallback. */
+.systems-vital .sparkline-tile__sub {
+  font-size-adjust: ch-width 0.6;
+}
 .systems-vital--memory {
   color: var(--info);
 }

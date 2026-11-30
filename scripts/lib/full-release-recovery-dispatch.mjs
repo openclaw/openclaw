@@ -35,6 +35,7 @@ import {
   one,
   witnessedRun,
 } from "./full-release-publication-artifacts.mjs";
+import { isWaived, readReleaseValidationWaiversAsync } from "./release-validation-waivers.mjs";
 
 const REPOSITORY = "openclaw/openclaw";
 const WORKFLOW = ".github/workflows/full-release-receipt-recovery.yml";
@@ -230,10 +231,48 @@ export async function discoverReceiptRecoveryRequest(
     jobs,
     client,
     plan?.candidate,
+    admission.request.inputs,
   );
+  const requestId = randomUUID();
+  let policyQualification;
+  if (policyOptions.policyAdmissionRun) {
+    const admissionRunId = Number(policyOptions.policyAdmissionRun);
+    const run = await client.getRun(policyOptions.policyAdmissionRun);
+    requireValue(
+      Number.isSafeInteger(admissionRunId) && run.id === admissionRunId && run.run_attempt === 1,
+      "waiver policy admission must identify its current first attempt",
+    );
+    policyQualification = {
+      sha: policyOptions.policySha,
+      admission: client.resolveQualificationAdmissionDescriptor({
+        repository: REPOSITORY,
+        runId: admissionRunId,
+        runAttempt: 1,
+        workflowRef: run.head_branch,
+        workflowSha: run.head_sha,
+      }),
+    };
+  }
+  const policy = await verifyReceiptRecoveryPolicy(
+    { requestId, policyQualification },
+    admission,
+    client,
+  );
+  const waivers =
+    policy?.waiverPolicy ??
+    (await readReleaseValidationWaiversAsync((path) =>
+      client.getWorkflowSource(parent.head_sha, path),
+    ));
+  const scope = {
+    targetSha: source.candidateSha,
+    targetVersion: admission.baselinePolicy.candidateVersion,
+  };
   const children = {};
   for (const coverage of admission.coverage.children) {
     const role = coverage.key;
+    if (isWaived({ ...scope, childRole: role }, waivers)) {
+      continue;
+    }
     if (plan?.childReuse?.[role]) {
       children[role] = plan.childReuse[role];
       continue;
@@ -314,29 +353,10 @@ export async function discoverReceiptRecoveryRequest(
       ["success", "failure"].includes(currentParent.conclusion),
     "current parent must be a terminal attempt of the original qualification",
   );
-  let policyQualification;
-  if (policyOptions.policyAdmissionRun) {
-    const admissionRunId = Number(policyOptions.policyAdmissionRun);
-    const run = await client.getRun(policyOptions.policyAdmissionRun);
-    requireValue(
-      Number.isSafeInteger(admissionRunId) && run.id === admissionRunId && run.run_attempt === 1,
-      "waiver policy admission must identify its current first attempt",
-    );
-    policyQualification = {
-      sha: policyOptions.policySha,
-      admission: client.resolveQualificationAdmissionDescriptor({
-        repository: REPOSITORY,
-        runId: admissionRunId,
-        runAttempt: 1,
-        workflowRef: run.head_branch,
-        workflowSha: run.head_sha,
-      }),
-    };
-  }
   return validateReceiptRecoveryRequest({
     ...(policyQualification && { policyQualification }),
     schema: "openclaw.full-release-receipt-recovery/v1",
-    requestId: randomUUID(),
+    requestId,
     workflowSha,
     repository: REPOSITORY,
     originalParent: { runId, runAttempt: 1, currentRunAttempt: currentParent.run_attempt },
@@ -500,13 +520,21 @@ export async function reconcileReceiptRecovery(path, client) {
       "recovery attempt changed during observation",
     );
   }
+  // The original command can advance after our phase read. A matching run always
+  // goes through the same authentication, even if this observer read "prepared".
+  const prepared = phase === "prepared" && !run;
+  const pendingAction = prepared ? "recovery-prepared" : "recovery-unconfirmed";
   return {
     requestAuthenticated,
     action: authenticated
       ? "recovery-authenticated"
       : requestAuthenticated
         ? "recovery-observed"
-        : "recovery-unconfirmed",
+        : pendingAction,
+    ...(prepared && {
+      guidance:
+        "No dispatch attempt was recorded when reconciliation started. Wait for the original command to exit, then reconcile again. If the request is still prepared with no matching run, resolve the original error before starting a fresh recovery with a new --request-file.",
+    }),
     authenticated,
     phase,
     requestId: request.requestId,
@@ -529,7 +557,7 @@ export async function dispatchReceiptRecovery(options, client) {
       parent.status === "completed" && ["success", "failure"].includes(parent.conclusion),
       "original parent is not terminal",
     );
-    await verifyWaiverPolicyCommit(client, parent.head_sha, options.policySha);
+    await verifyWaiverPolicyCommit(client, admission, options.policySha, { preparing: true });
     return {
       qualificationRequest: receiptRecoveryPolicyRequest(
         admission,

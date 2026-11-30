@@ -30,6 +30,7 @@ export function attributesSqliteStatements(operationLabel: string): boolean {
     operationLabel.startsWith("audit.writer.") ||
     operationLabel.startsWith("knowledge.") ||
     operationLabel === "session.lifecycle.delete" ||
+    operationLabel === "cold transcript selection" ||
     operationLabel === "session context snapshot read"
   );
 }
