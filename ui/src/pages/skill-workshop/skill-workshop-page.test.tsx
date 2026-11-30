@@ -183,6 +183,10 @@ it.each(["config", "library"])("retries %s only on request", async (source) => {
     Object.assign(context, { runtimeConfig });
   }
   const page = await mount(context);
+  if (config) {
+    // Workshop loads the config editor lazily before it can read from the Gateway.
+    await vi.dynamicImportSettled();
+  }
   await waitForSolid(() => expect(read).toHaveBeenCalledOnce());
   firstRead.reject(new Error("Read unavailable"));
   await waitText(page, "Read unavailable");
