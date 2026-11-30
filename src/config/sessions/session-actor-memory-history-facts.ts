@@ -36,6 +36,8 @@ import type {
 } from "./session-actor-memory-history-facts-contract.js";
 import {
   createSessionActorMemoryHistoryNavigation,
+  memoryHistoryDisplayEvent,
+  memoryHistoryDisplayRowBytes,
   type SessionActorMemoryHistoryRow,
 } from "./session-actor-memory-history-navigation.js";
 import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
@@ -582,17 +584,14 @@ export function readSessionActorMemoryHistoryFacts(
       let end = start;
       let bytes = 0;
       for (const row of rows.slice(start, start + SOURCE_PAGE_MAX_MESSAGES)) {
-        if (row.serializedBytes > SOURCE_PAGE_MAX_BYTES) {
-          throw new Error(
-            `Chat history message exceeds the ${SOURCE_PAGE_MAX_BYTES}-byte page limit`,
-          );
-        }
-        if (bytes + row.serializedBytes > SOURCE_PAGE_MAX_BYTES) {
+        const rowBytes = memoryHistoryDisplayRowBytes(row, SOURCE_PAGE_MAX_BYTES);
+        if (bytes + rowBytes > SOURCE_PAGE_MAX_BYTES) {
           break;
         }
-        bytes += row.serializedBytes;
+        bytes += rowBytes;
         end++;
-        const message = asOptionalRecord(row.event)?.message;
+        const event = memoryHistoryDisplayEvent(row, SOURCE_PAGE_MAX_BYTES);
+        const message = asOptionalRecord(event)?.message;
         if (message !== undefined) {
           messages.push({ message, seq: row.messagePosition! + 1 });
         }
