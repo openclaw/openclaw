@@ -48,6 +48,7 @@ const distTagOverrides = new Map(
       return [entry.slice(0, separator).trim(), entry.slice(separator + 1).trim()];
     }),
 );
+const publicationGateFile = process.env.OPENCLAW_NPM_REGISTRY_PUBLICATION_GATE_FILE?.trim();
 // Match other E2E package-download budgets while keeping public-registry hops
 // inside the install deadline and decoded bodies inside a fixed memory budget.
 const UPSTREAM_REQUEST_TIMEOUT_MS = 120_000;
@@ -107,11 +108,25 @@ for (let index = 0; index < packageArgs.length; index += 3) {
   packages.set(packageName, existing);
 }
 
+// Optional fixture barrier: successors become visible only after an observed external event.
+function publishedEntry(entry) {
+  if (!entry || !publicationGateFile || fs.existsSync(publicationGateFile)) {
+    return entry;
+  }
+  const [[version, versionEntry]] = entry.versions;
+  return {
+    ...entry,
+    latestVersion: version,
+    versions: new Map([[version, versionEntry]]),
+    publicationGated: true,
+  };
+}
+
 const metadataFor = (entry, baseUrl) => ({
   name: entry.packageName,
   "dist-tags": {
     latest: entry.latestVersion,
-    ...Object.fromEntries(distTagOverrides),
+    ...(entry.publicationGated ? {} : Object.fromEntries(distTagOverrides)),
   },
   versions: Object.fromEntries(
     [...entry.versions.entries()].map(([version, versionEntry]) => [
@@ -166,7 +181,7 @@ function metadataForProxy(metadata, baseUrl) {
 const upstreamMetadata = new Map();
 async function metadataWithPublishedVersions(entry, baseUrl) {
   const local = metadataFor(entry, baseUrl);
-  if (!mergeUpstream || !upstreamRegistry) {
+  if (entry.publicationGated || !mergeUpstream || !upstreamRegistry) {
     return local;
   }
   if (!upstreamMetadata.has(entry.packageName)) {
@@ -225,7 +240,7 @@ async function metadataWithPublishedVersions(entry, baseUrl) {
 
 function findPackageForPath(pathname) {
   try {
-    return packages.get(decodeURIComponent(pathname.slice(1)));
+    return publishedEntry(packages.get(decodeURIComponent(pathname.slice(1))));
   } catch {
     return undefined;
   }
@@ -249,7 +264,7 @@ function findPackageTargetForPath(pathname) {
       continue;
     }
     try {
-      return { entry, target: decodeURIComponent(encodedTarget) };
+      return { entry: publishedEntry(entry), target: decodeURIComponent(encodedTarget) };
     } catch {
       return undefined;
     }
@@ -268,7 +283,7 @@ function findTarballForPath(pathname) {
     }
     const requestedName = pathname.slice(prefix.length);
     const packageBaseName = entry.packageName.split("/").at(-1);
-    for (const [version, versionEntry] of entry.versions) {
+    for (const [version, versionEntry] of publishedEntry(entry).versions) {
       const canonicalTarballName = `${packageBaseName}-${version}.tgz`;
       if (requestedName === versionEntry.tarballName || requestedName === canonicalTarballName) {
         return versionEntry;
@@ -406,6 +421,22 @@ async function handleRequest(request, response) {
       "content-length": String(tarballEntry.archive.length),
     });
     response.end(tarballEntry.archive);
+    return;
+  }
+
+  if (
+    publicationGateFile &&
+    !fs.existsSync(publicationGateFile) &&
+    [...packages.values()].some((entry) =>
+      [
+        `/${entry.encodedPackageName}/`,
+        `/${encodeURIComponent(entry.packageName)}/`,
+        `/${entry.packageName}/`,
+      ].some((prefix) => url.pathname.toLowerCase().startsWith(prefix.toLowerCase())),
+    )
+  ) {
+    response.writeHead(404, { "content-type": "text/plain" });
+    response.end("fixture version is not published yet");
     return;
   }
 

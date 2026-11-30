@@ -195,6 +195,19 @@ try {
     let linger = false;
     let pluginRegistry;
     let pluginRegistryPort = 0;
+    let publicationWatcher;
+    const stopPublicationWatcher = async () => {
+      if (!publicationWatcher) {
+        return;
+      }
+      const { child, completion, log } = publicationWatcher;
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+      }
+      await completion.catch(() => {});
+      fs.closeSync(log);
+      publicationWatcher = undefined;
+    };
     const stopPluginRegistry = async () => {
       if (!pluginRegistry) {
         return;
@@ -401,6 +414,8 @@ try {
           .digest("hex");
         const pluginId = "survivor-root-service-plugin";
         const pluginEventsFile = path.join(state, "root-service-plugin-events.jsonl");
+        const publicationFlag = path.join(runtime, `plugin-publication-${row.version}.flag`);
+        const publicationReceipt = path.join(cellDir, "plugin-publication-gate.json");
         const pluginFacts = {
           packageName: pluginId,
           oldVersion: "1.0.0",
@@ -408,6 +423,7 @@ try {
           checks: Object.fromEntries(
             [
               "outdatedPluginInstalledAndEnabled",
+              "publicationAfterOldUnitStopped",
               "newerPluginInstalled",
               "reloadedInServiceAccountGateway",
               "registrationUidIsServiceAccount",
@@ -440,6 +456,7 @@ try {
                 OPENCLAW_NPM_REGISTRY_UPSTREAM: "https://registry.npmjs.org",
                 OPENCLAW_NPM_REGISTRY_BIND_HOST: "127.0.0.1",
                 OPENCLAW_NPM_REGISTRY_PORT: String(pluginRegistryPort),
+                OPENCLAW_NPM_REGISTRY_PUBLICATION_GATE_FILE: publicationFlag,
               },
               stdio: ["ignore", log, log, "ipc"],
             },
@@ -452,6 +469,88 @@ try {
             }),
           ]);
           return `http://127.0.0.1:${pluginRegistryPort}`;
+        };
+        const watchPublication = async () => {
+          const cursorOutput = run("plugin-publication-cursor", "journalctl", [
+            "--unit=openclaw-gateway.service",
+            "--lines=1",
+            "--output=json",
+            "--no-pager",
+            "--quiet",
+          ]).stdout.trim();
+          const cursor = JSON.parse(cursorOutput.split("\n").at(-1)).__CURSOR;
+          assert(cursor, "Unit journal cursor missing before B");
+          pluginFacts.publicationCursor = cursor;
+          const log = fs.openSync(path.join(cellDir, "plugin-publication-watcher.log"), "w");
+          const child = spawn(
+            process.execPath,
+            [
+              "--input-type=module",
+              "-e",
+              `
+            import { spawn } from "node:child_process";
+            import { once } from "node:events";
+            import fs from "node:fs";
+            import { createInterface } from "node:readline";
+            const journal = spawn("journalctl", ${JSON.stringify([
+              "--unit=openclaw-gateway.service",
+              "--follow",
+              "--lines=all",
+              "--output=json",
+              "--no-pager",
+              "--quiet",
+            ])}.concat(${JSON.stringify(`--after-cursor=${cursor}`)}),
+              { stdio: ["ignore", "pipe", "inherit"] });
+            const joined = once(journal, "exit");
+            let aborted = false;
+            let observed = false;
+            process.once("SIGTERM", () => {
+              aborted = true;
+              journal.kill("SIGTERM");
+            });
+            try {
+              await once(journal, "spawn");
+              process.send({ ready: true });
+              for await (const line of createInterface({ input: journal.stdout, crlfDelay: Infinity })) {
+                const event = JSON.parse(line);
+                if (event._PID !== "1" ||
+                  event.MESSAGE !== "openclaw-gateway.service: Deactivated successfully.") continue;
+                const fact = {
+                  status: "published-after-unit-deactivated",
+                  oldGatewayPid: ${JSON.stringify(pluginFacts.beforeRpc.pid)},
+                  armedAfterCursor: ${JSON.stringify(cursor)},
+                  observedAtMs: Date.now(),
+                  journal: event,
+                };
+                fs.writeFileSync(${JSON.stringify(publicationFlag)}, JSON.stringify(fact) + "\\n");
+                fs.writeFileSync(${JSON.stringify(publicationReceipt)}, JSON.stringify({
+                  ...fact, flagMtimeMs: fs.statSync(${JSON.stringify(publicationFlag)}).mtimeMs,
+                }, null, 2) + "\\n");
+                observed = true;
+                break;
+              }
+            } finally {
+              if (journal.exitCode === null && journal.signalCode === null) journal.kill("SIGTERM");
+              await joined;
+            }
+            if (!observed && !aborted) throw new Error("Unit journal ended before deactivation");
+            process.disconnect();
+          `,
+            ],
+            {
+              env: { PATH: env.PATH },
+              stdio: ["ignore", log, log, "ipc"],
+            },
+          );
+          const completion = once(child, "exit");
+          void completion.catch(() => {});
+          publicationWatcher = { child, completion, log };
+          await Promise.race([
+            once(child, "message"),
+            completion.then(([code]) => {
+              throw new Error(`Publication watcher exited before readiness: ${code}`);
+            }),
+          ]);
         };
         const pluginRpc = (stage) => {
           const help = asUser(`${stage}-plugin-rpc-help`, cli, [
@@ -548,6 +647,7 @@ try {
                 register(api) {
                   const observation = {
                     version: ${JSON.stringify(version)}, pid: process.pid,
+                    registeredAtMs: Date.now(),
                     uid: process.getuid(), home: process.env.HOME,
                     argv: process.argv, moduleUrl: import.meta.url,
                     cgroup: fs.readFileSync("/proc/self/cgroup", "utf8"),
@@ -568,7 +668,7 @@ try {
               "package",
             ]);
           }
-          const registry = await servePlugin([pluginFacts.oldVersion]);
+          const registry = await servePlugin([pluginFacts.oldVersion, pluginFacts.newVersion]);
           pluginFacts.registry = registry;
           Object.assign(env, { npm_config_registry: registry, NPM_CONFIG_REGISTRY: registry });
           // Ordinary npm configuration, also inherited by the service's plugin owner.
@@ -623,8 +723,9 @@ try {
             { install: oldInstall, rpc: pluginFacts.beforeRpc },
           );
           assert.equal(pluginFacts.checks.outdatedPluginInstalledAndEnabled.status, "passed");
-          // Keep the old plugin loaded; only B's service boot may converge to v2.
-          await servePlugin([pluginFacts.oldVersion, pluginFacts.newVersion]);
+          // The old Gateway may still be doing its ordinary boot maintenance.
+          // Expose v2 only when systemd records that unit's deactivation during B.
+          await watchPublication();
         };
         record.steps = [
           { step: "A-manual-package-replacement", target: candidate, status: "not-run" },
@@ -767,6 +868,19 @@ try {
             assert.equal(receipt.rootStateCreated, false, "Route created /root/.openclaw");
             if (index === 1) {
               pluginFacts.events = waitPluginEvents("after", pluginFacts.newVersion);
+              pluginFacts.publicationGate = fs.existsSync(publicationReceipt)
+                ? JSON.parse(fs.readFileSync(publicationReceipt, "utf8"))
+                : { status: "not-observed" };
+              pluginCheck(
+                "publicationAfterOldUnitStopped",
+                pluginFacts.publicationGate.status === "published-after-unit-deactivated" &&
+                  pluginFacts.publicationGate.oldGatewayPid === pluginFacts.beforeRpc.pid &&
+                  pluginFacts.publicationGate.armedAfterCursor === pluginFacts.publicationCursor &&
+                  pluginFacts.publicationGate.journal?._PID === "1" &&
+                  pluginFacts.publicationGate.journal?.MESSAGE ===
+                    "openclaw-gateway.service: Deactivated successfully.",
+                pluginFacts.publicationGate,
+              );
               pluginFacts.rpc = pluginRpc("after");
               pluginFacts.inventory = pluginInventory("after");
               const install = pluginFacts.inventory.install;
@@ -838,6 +952,9 @@ try {
             receipt.error = String(error);
             throw error;
           } finally {
+            if (index === 1) {
+              await stopPublicationWatcher();
+            }
             if (monitor.exitCode === null && monitor.signalCode === null) {
               monitor.kill();
               await once(monitor, "exit");
@@ -902,6 +1019,7 @@ try {
       record.error = String(error);
       throw error;
     } finally {
+      await stopPublicationWatcher();
       asUser("recorded-run", cli, ["update", "status", "--json"], { allowFailure: true });
       (system ? run : asUser)(
         "journal",
