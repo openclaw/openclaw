@@ -207,8 +207,8 @@ export function createGoogleMeetRuntimeAccessor(params: {
     if (!params.config.enabled) {
       throw new Error("Google Meet plugin disabled in plugin config");
     }
-    runtimePromise ??= loadGoogleMeetRuntimeModule().then(
-      async ({ GoogleMeetRuntime: Runtime }) => {
+    runtimePromise ??= loadGoogleMeetRuntimeModule()
+      .then(async ({ GoogleMeetRuntime: Runtime }) => {
         runtime ??= new Runtime({
           config: params.config,
           fullConfig: params.api.config,
@@ -223,11 +223,11 @@ export function createGoogleMeetRuntimeAccessor(params: {
             return runtime;
           }
         }
-      },
-    ).catch((error: unknown) => {
-      runtimePromise = undefined;
-      throw error;
-    });
+      })
+      .catch((error: unknown) => {
+        runtimePromise = undefined;
+        throw error;
+      });
     return await runtimePromise;
   };
 }
