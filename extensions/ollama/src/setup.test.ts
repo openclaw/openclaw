@@ -108,7 +108,16 @@ describe("ollama setup", () => {
   it("cloud + local mode falls back to local models when ollama signin is missing", async () => {
     const { result, prompter } = await configureInteractive(
       {
-        tags: ["llama3:8b"],
+        tagModels: [
+          { name: "llama3:8b", size: 4_000_000_000 },
+          { name: "gpt-oss:120b-cloud", size: 307 },
+          { name: "team-alias", remote_model: "gpt-oss:120b", size: 307 },
+        ],
+        showResponse: () =>
+          Response.json({
+            capabilities: ["tools"],
+            model_info: { "llama.context_length": 32_768 },
+          }),
         meResponse: new Response(JSON.stringify({ signin_url: "https://ollama.com/signin" }), {
           status: 401,
           headers: { "Content-Type": "application/json" },
@@ -121,6 +130,7 @@ describe("ollama setup", () => {
       "gemma4",
       "llama3:8b",
     ]);
+    expect(result.defaultModel).toBe("ollama/llama3:8b");
     expect(prompter.note).toHaveBeenCalledWith(
       expect.stringContaining("https://ollama.com/signin"),
       "Ollama Cloud + Local",
