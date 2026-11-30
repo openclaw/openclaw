@@ -794,24 +794,34 @@ test("a matching error after reconnect replaces the connection warning", async (
   });
 });
 
-test("a confirmed silent final clears the reconnect warning without changing the next draft", async () => {
-  const harness = readyHarness("Finish silently", { silentRunId: "reply" });
-  await acknowledge(harness, "reply");
-  harness.emitGatewayState({ state: "down" });
-  harness.setGatewayUp();
-  await harness.advanceTime(450);
-  harness.setMessage("Next question");
-  expectState(harness, { replyState: "Interrupted" });
-  harness.event("reply", "final");
-  await harness.drain();
-  expectState(harness, {
-    replyState: "",
-    replyError: "",
-    replyText: "",
-    draft: "Next question",
-    sendDisabled: false,
-  });
-});
+test.each(["before", "after"])(
+  "a silent final received %s Gateway readiness clears the warning and keeps the draft",
+  async (timing) => {
+    const harness = readyHarness("Finish silently", { silentRunId: "reply" });
+    await acknowledge(harness, "reply");
+    harness.emitGatewayState({ state: "down" });
+    await harness.advanceTime(450);
+    harness.setMessage("Next question");
+    expectState(harness, { replyState: "Interrupted" });
+    if (timing === "after") {
+      harness.setGatewayUp();
+    }
+    harness.event("reply", "final");
+    if (timing === "before") {
+      expect(harness.callsFor("quickchat_confirm_silent_reply")).toHaveLength(0);
+      harness.setGatewayUp();
+    }
+    await harness.drain();
+    expect(harness.callsFor("quickchat_confirm_silent_reply")).toHaveLength(1);
+    expectState(harness, {
+      replyState: "",
+      replyError: "",
+      replyText: "",
+      draft: "Next question",
+      sendDisabled: false,
+    });
+  },
+);
 
 test("a reconnected reply accepts only its own complete final, once", async () => {
   const harness = readyHarness("answer");

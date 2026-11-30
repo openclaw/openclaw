@@ -354,6 +354,11 @@ function setGatewayState(payload) {
     renderReplyWidgets();
   }
   if (gatewayState === "up" && (!wasUp || ownerChanged)) {
+    if (activeReply?.pendingSilentFinal) {
+      const final = activeReply.pendingSilentFinal;
+      activeReply.pendingSilentFinal = null;
+      void applyChatEvent(final);
+    }
     void refreshAgents();
   }
 }
@@ -797,6 +802,11 @@ async function applyChatEvent(payload) {
     if (payload.state === "final" && assembleChatDelta(null, payload) === null) {
       // An omitted message alone cannot distinguish silence from text missed during the gap.
       if (payload.message !== undefined || payload.deltaText !== undefined) return;
+      // The replacement socket delivers events while its startup requests are still pending.
+      if (gatewayState !== "up") {
+        activeReply.pendingSilentFinal = payload;
+        return;
+      }
       const reply = activeReply;
       const silent = await invoke("quickchat_confirm_silent_reply", {
         runId: reply.runId,
