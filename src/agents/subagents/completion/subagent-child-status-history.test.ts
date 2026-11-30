@@ -92,10 +92,14 @@ async function expectIdleParentNotice(scope: RequesterScope) {
   expect(notice?.content).toBe(
     `Child "Fix the parser" finished, but its result couldn't reach this chat: ${refusal}. Send a message to continue.`,
   );
-  // The result stays in the hidden, model-visible status entry.
+  // The result stays only in the hidden, model-visible status entry; no displayed row carries it.
   const [status] = await customRows(scope, "subagent-completion");
   expect(status).toMatchObject({ display: false });
   expect(String(status?.content)).toContain("PARSER FIXED");
+  const displayed = (await loadTranscriptEvents(scope)).filter(
+    (event) => isRecord(event) && event.display !== false,
+  );
+  expect(JSON.stringify(displayed)).not.toContain("PARSER FIXED");
 }
 
 it("tells an idle parent's chat why a refused child result missed it", () =>
