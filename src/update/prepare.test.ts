@@ -197,24 +197,50 @@ process.exit(result.status ?? 1);
   });
 
   it.each([
-    { version: "2026.11.6", maintained: true },
-    { version: VERSION, maintained: false },
+    { version: "2026.11.6", state: undefined, agent: undefined, maintained: true },
+    {
+      version: "2026.11.6",
+      state: OPENCLAW_STATE_SCHEMA_VERSION - 1,
+      agent: OPENCLAW_AGENT_SCHEMA_VERSION - 1,
+      maintained: true,
+    },
+    {
+      version: "2026.11.6",
+      state: OPENCLAW_STATE_SCHEMA_VERSION + 1,
+      agent: OPENCLAW_AGENT_SCHEMA_VERSION,
+      maintained: false,
+    },
+    {
+      version: "2026.11.6",
+      state: OPENCLAW_STATE_SCHEMA_VERSION,
+      agent: OPENCLAW_AGENT_SCHEMA_VERSION + 1,
+      maintained: false,
+    },
+    { version: VERSION, state: undefined, agent: undefined, maintained: false },
   ])(
-    "maintains plugins before a trial only for a downgrade ($version)",
-    async ({ version, maintained }) => {
+    "maintains downgrade plugins before a trial only without a newer schema ($version, state=$state, agent=$agent)",
+    async ({ version, state, agent, maintained }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const marker = path.join(root, "plugin-maintained");
       const { checkout } = await repository(
         false,
         ">=1",
         true,
-        undefined,
+        state === undefined || agent === undefined ? undefined : { state, agent },
         `fs.writeFileSync(${JSON.stringify(marker)}, 'maintained');
-       console.log(JSON.stringify({status:'ok',changed:false,warnings:[],sync:{warnings:[],errors:[]},npm:{outcomes:[]}}));`,
+       console.log(JSON.stringify({status:'ok',changed:false,warnings:[],sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{outcomes:[]}}));`,
         version,
       );
       try {
         const run = await createUpdateRunAsync({ trigger: "cli", before: { version: VERSION } });
+        const database = openOpenClawStateDatabase({ env: process.env });
+        // An older candidate must be readable; keep its fixture's live schema at its version.
+        if (state !== undefined && state < OPENCLAW_STATE_SCHEMA_VERSION) {
+          database.db.exec(`
+            PRAGMA user_version = ${state};
+            UPDATE schema_meta SET schema_version = ${state} WHERE meta_key = 'primary';
+          `);
+        }
         expect(
           await prepareUpdate({
             runId: run.runId,
@@ -239,17 +265,20 @@ process.exit(result.status ?? 1);
     },
   );
 
-  it("defers candidate plugin maintenance while the old Gateway owns an older state schema", async () => {
+  it("defers semver-lower candidate plugin maintenance with a newer schema before the trial", async () => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("GIT_COMMIT", "");
+    const marker = path.join(root, "candidate-state-admission");
     const lifecycleUrl = resolveRuntimeWorkerUrl(pluginProcessRuntimeEntrypoints.lifecycleLease);
     const database = openOpenClawStateDatabase({ env: process.env });
     // Exercise the candidate's real plugin lease and schema admission, not plugin-result JSON.
     const admission = `
+      import fs from "node:fs";
       import { withPluginLifecycleLease } from ${JSON.stringify(lifecycleUrl.href)};
       import { closeOpenClawStateDatabaseAsync } from ${JSON.stringify(
         resolveRuntimeWorkerUrl(stateNativeProcessEntrypoints.stateDatabase).href,
       )};
+      fs.writeFileSync(${JSON.stringify(marker)}, "opening live state");
       try {
         await withPluginLifecycleLease({waitMs:0}, async (lease) => lease.assertOwned());
       } finally {
@@ -260,7 +289,7 @@ process.exit(result.status ?? 1);
       false,
       ">=1",
       true,
-      { state: OPENCLAW_STATE_SCHEMA_VERSION, agent: OPENCLAW_AGENT_SCHEMA_VERSION },
+      { state: OPENCLAW_STATE_SCHEMA_VERSION + 1, agent: OPENCLAW_AGENT_SCHEMA_VERSION },
       `const child = spawnSync(process.execPath, ${JSON.stringify([
         ...resolveRuntimeWorkerArgv(lifecycleUrl).slice(0, -1),
         "--input-type=module",
@@ -268,7 +297,7 @@ process.exit(result.status ?? 1);
         admission,
       ])}, {stdio:'inherit'});
        process.exit(child.status ?? 1);`,
-      VERSION,
+      "2026.11.6",
     );
     const owner = acquireGatewayStateOwner({
       databasePath: database.path,
@@ -306,6 +335,10 @@ process.exit(result.status ?? 1);
           acceptCapabilities: true,
         });
         expect(outcome).toMatchObject({ status: "pending" });
+        expect(await fs.readFile(marker, "utf8").catch(() => null)).toBeNull();
+        expect(database.db.prepare("PRAGMA user_version").get()).toEqual({
+          user_version: OPENCLAW_STATE_SCHEMA_VERSION - 1,
+        });
         const record = await getUpdateRunAsync(run.runId);
         expect(record?.steps.filter(({ step }) => step === "plugins")).toEqual([]);
         expect(await readTrial()).toMatchObject({ phase: "pending", acceptCapabilities: true });
@@ -674,7 +707,7 @@ if (!(await forwardToReleaseLauncher(new URL('${relative}', import.meta.url)))) 
 fs.appendFileSync(${JSON.stringify(path.join(root, "release-commands"))}, process.argv[3] + ':' + (process.env.FIXTURE_RUNTIME ?? 'node') + '\\n');
 console.log(JSON.stringify(process.argv[3] === 'check-release'
   ? {ok:true,surfaces:[],warnings:[{code:'configured-plugin-path-unavailable',message:'Fixture plugin path is unavailable'}]}
-  : {status:'ok',changed:false,warnings:[],sync:{warnings:[],errors:[]},npm:{outcomes:[]}}));`,
+  : {status:'ok',changed:false,warnings:[],sync:{changed:false,switchedToBundled:[],switchedToNpm:[],warnings:[],errors:[]},npm:{outcomes:[]}}));`,
       );
       if (build === "installed") {
         await fs.copyFile(

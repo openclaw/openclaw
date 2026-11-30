@@ -21,7 +21,7 @@ import {
 } from "./agent-scope.js";
 import { ensureAuthProfileStoreWithoutExternalProfiles } from "./auth-profiles/store-runtime.js";
 import { readGitHubPublicationConfiguration } from "./github-tool-identity-config.js";
-import { KNOWLEDGE_CONVERSATION_SCRIBE } from "./knowledge-conversation-scribe.js";
+import { isKnowledgeConversationScribe } from "./knowledge-conversation-scribe.js";
 import {
   resolveOpenClawPluginToolsForOptions,
   resolveOpenClawPluginToolsForOptionsAsync,
@@ -441,11 +441,12 @@ function* createOpenClawToolsSteps(
     options?.clientCaps?.includes("inline-widgets") !== true;
   // The UI uses this start request ID for both setup and run-once turns. A
   // caller-chosen ID can only narrow tools here; the owner is the admitted agent.
-  const sessionReadAgentOnly =
-    scheduledTargets?.sessionReadAgentOnly === true ||
-    (Boolean(requesterSessionKey) &&
-      options?.runId?.startsWith(`${KNOWLEDGE_CONVERSATION_SCRIBE}:${requesterSessionKey}:`) ===
-        true);
+  const sessionReadAgentOnly = isKnowledgeConversationScribe(
+    options?.runId,
+    requesterSessionKey,
+    scheduledTargets?.sessionReadAgentOnly === true,
+  );
+  const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
   const sessionLookupToolOptions = {
     agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
     sandboxed: options?.sandboxed,
@@ -647,11 +648,20 @@ function* createOpenClawToolsSteps(
       requesterAgentIdOverride: sessionAgentId,
       requesterProfileId: options?.gatewayUiCommandTarget?.profileId,
       sessionReadAgentOnly,
+      excludeSessionKey: sessionReadAgentOnly ? requesterSessionKey : undefined,
       gatewayBacked: !embedded,
       requireSessionReadOwner: embedded,
     }),
     createSessionsHistoryTool({
       ...sessionLookupToolOptions,
+      ...(sessionReadAgentOnly && typeof historyAfter === "function"
+        ? {
+            historyAfter: (key: string) => {
+              const stamp: unknown = historyAfter(key);
+              return typeof stamp === "number" ? stamp : undefined;
+            },
+          }
+        : {}),
       requesterAgentIdOverride: sessionAgentId,
       sessionReadScopeKey: options?.sessionReadScopeKey,
       sessionReadAgentOnly,

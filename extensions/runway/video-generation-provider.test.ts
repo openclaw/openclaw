@@ -198,6 +198,22 @@ it.each([
   },
 );
 
+it.each(["veo3.1", "veo3.1_fast", "veo3"])(
+  "rejects square image requests for %s before egress but preserves HD portrait",
+  async (model) => {
+    const inputImages = [{ url: "https://example.com/frame.png" }];
+    mockSuccessfulTask();
+    await expect(generateVideo({ model, inputImages, aspectRatio: "1:1" })).rejects.toThrow(
+      "16:9 or 9:16",
+    );
+    expect(postJsonRequestMock).not.toHaveBeenCalled();
+    await generateVideo({ model, inputImages, size: "1080:1920" });
+    expect(requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway").body).toMatchObject({
+      ratio: "1080:1920",
+    });
+  },
+);
+
 it.each([3, 5, 7, 9, 4.5])(
   "rejects unsupported Veo duration %s before egress",
   async (durationSeconds) => {
