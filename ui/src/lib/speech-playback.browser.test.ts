@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { userEvent } from "vitest/browser";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { bytesToBase64 } from "./bytes-base64.ts";
-import { GatewaySpeechPlayback } from "./speech-playback.ts";
+import { GatewaySpeechPlayback, type SpeechSegment } from "./speech-playback.ts";
 
 it.each([
   ["pcm_16000", 3_200],
@@ -29,7 +29,13 @@ it.each([
   );
   try {
     await userEvent.click(button);
-    await playback.speak(client, "Reply", "talk.speak");
+    const segments = new ReadableStream<SpeechSegment>({
+      start(controller) {
+        controller.enqueue({ text: "Reply", signal: new AbortController().signal });
+        controller.close();
+      },
+    });
+    await playback.speak(client, segments, "talk.speak");
     expect(duration).toBeCloseTo(0.1, 3);
   } finally {
     playback.stop();

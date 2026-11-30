@@ -182,7 +182,6 @@ export async function prepareAgentRunDispatch(
         onQueueTimeout: (entry) =>
           void abortChatRunById(createChatAbortOps(params.context), {
             runId: params.runId,
-            sessionKey: getRpcSourceIdentity(entry).sessionKey,
             stopReason: "timeout",
             expectedEntry: entry,
           }),

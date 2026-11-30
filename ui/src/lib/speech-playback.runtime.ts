@@ -1,11 +1,8 @@
 import type { TtsSpeakResult } from "@openclaw/gateway-protocol";
-import { chunkText } from "../../../packages/markdown-core/src/chunk-text.js";
 import { alawByteToLinear, mulawToLinear } from "../../../src/shared/g711.js";
-import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { base64ToBytes } from "./bytes-base64.ts";
-import { listen } from "./reactive/listener.ts";
 
-function speechPlaybackBlob(result: TtsSpeakResult): Blob {
+export function speechPlaybackBlob(result: TtsSpeakResult): Blob {
   const bytes = base64ToBytes(result.audioBase64);
   const raw =
     result.provider === "elevenlabs" &&
@@ -40,87 +37,4 @@ function speechPlaybackBlob(result: TtsSpeakResult): Blob {
   header.set(ascii.encode("data"), 36);
   view.setUint32(40, pcm.length, true);
   return new Blob([header, pcm], { type: "audio/wav" });
-}
-
-export async function playGatewaySpeech({
-  audio,
-  client,
-  text,
-  method,
-  isCurrent,
-  maxTextLength,
-  ready,
-  signal,
-}: {
-  audio: HTMLAudioElement;
-  client: GatewayBrowserClient;
-  text: string;
-  method: "tts.speak" | "talk.speak";
-  isCurrent: () => boolean;
-  maxTextLength: number;
-  ready: Promise<void> | undefined;
-  signal: AbortSignal;
-}): Promise<void> {
-  if (signal.aborted) {
-    return;
-  }
-  const cancelled = new Promise<undefined>((resolve) => {
-    listen(signal, "abort", () => resolve(undefined), { once: true });
-  });
-  for (const textChunk of chunkText(text, maxTextLength)) {
-    if (signal.aborted || !isCurrent()) {
-      return;
-    }
-    const result = await Promise.race([
-      client.request<TtsSpeakResult>(method, { text: textChunk }),
-      cancelled,
-    ]);
-    if (!result) {
-      return;
-    }
-    await Promise.race([ready, cancelled]);
-    if (signal.aborted || !isCurrent()) {
-      return;
-    }
-    await playClip(audio, speechPlaybackBlob(result), signal);
-  }
-}
-
-async function playClip(audio: HTMLAudioElement, blob: Blob, signal: AbortSignal): Promise<void> {
-  const url = URL.createObjectURL(blob);
-  audio.src = url;
-  audio.load();
-  await new Promise<void>((resolve, reject) => {
-    let finished = false;
-    const finish = (error?: Error) => {
-      if (finished) {
-        return;
-      }
-      finished = true;
-      stopEnded();
-      stopError();
-      stopAbort();
-      audio.pause();
-      audio.removeAttribute("src");
-      audio.load();
-      URL.revokeObjectURL(url);
-      if (error) {
-        reject(error);
-      } else {
-        resolve();
-      }
-    };
-    const done = () => finish();
-    const stopAbort = listen(signal, "abort", done, { once: true });
-    const stopEnded = listen(audio, "ended", done, { once: true });
-    const stopError = listen(
-      audio,
-      "error",
-      () => finish(new Error("The browser could not play the generated speech.")),
-      { once: true },
-    );
-    void audio
-      .play()
-      .catch((error: unknown) => finish(error instanceof Error ? error : new Error(String(error))));
-  });
 }
