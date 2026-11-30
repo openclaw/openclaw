@@ -37,14 +37,9 @@ export function markInterruptedStartupRun(params: {
 }): InterruptedStartupRun {
   const { job, runningAtMs, nowMs } = params;
   // A committed interval edit owns its next slot, not the run being interrupted.
-  const nextRunAtMs = asDateTimestampMs(job.state.nextRunAtMs);
   const editedIntervalAtMs =
-    job.enabled &&
-    job.schedule.kind === "every" &&
-    job.state.runningScheduleChangeId &&
-    nextRunAtMs !== undefined &&
-    nextRunAtMs > runningAtMs
-      ? nextRunAtMs
+    job.enabled && job.schedule.kind === "every" && job.state.runningScheduleChangeId
+      ? asDateTimestampMs(job.state.nextRunAtMs)
       : undefined;
   const replacementAtMs =
     editedIntervalAtMs ??
@@ -59,7 +54,9 @@ export function markInterruptedStartupRun(params: {
 
   job.state.runningAtMs = undefined;
   job.state.runningReceiptId = undefined;
-  delete job.state.runningScheduleChangeId;
+  if (editedIntervalAtMs === undefined) {
+    delete job.state.runningScheduleChangeId;
+  }
   job.state.lastRunAtMs = runningAtMs;
   job.state.lastRunStatus = "error";
   job.state.lastStatus = "error";
@@ -75,8 +72,7 @@ export function markInterruptedStartupRun(params: {
   job.state.lastFailureNotificationDeliveryError = undefined;
   job.state.nextRunAtMs = replacementAtMs;
   job.state.startupCatchupAtMs =
-    editedIntervalAtMs ??
-    (params.restartRetryAtMs === replacementAtMs ? replacementAtMs : undefined);
+    params.restartRetryAtMs === replacementAtMs ? replacementAtMs : undefined;
   job.updatedAtMs = nowMs;
 
   // An uncertain started one-shot is never replayed; a distinct replacement keeps its slot.
