@@ -378,6 +378,7 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/codex-npm-plugin-live/followthrough-turn.mjs!",
   "scripts/e2e/lib/codex-on-demand/doctor-checks.mjs!",
   "scripts/e2e/lib/config-reload/assert-log.mjs!",
+  "scripts/e2e/lib/config-reload/exec-approvals-conflict.mjs!",
   "scripts/e2e/lib/config-reload/mutate-metadata.mjs!",
   "scripts/e2e/lib/container-image-upgrade/assert-launch.mjs!",
   "scripts/e2e/lib/container-image-upgrade/fixture.mjs!",

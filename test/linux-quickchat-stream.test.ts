@@ -704,6 +704,26 @@ test("/stop can interrupt the reply streaming in Quick Chat", async () => {
   });
 });
 
+test("/stop replaces the connection warning when the reconnected reply is aborted", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "first");
+  harness.event("first", "delta", { message: { content: "Partial" } });
+  harness.emitGatewayState({ state: "down" });
+  harness.setGatewayUp();
+  await harness.advanceTime(450);
+  harness.setMessage("/stop");
+  const stopping = harness.send(false);
+  harness.event("first", "aborted");
+  harness.resolveSend({ sessionKey: "global", ok: true, aborted: true, runIds: ["first"] });
+  await stopping;
+  expectState(harness, {
+    draft: "",
+    replyState: "Stopped",
+    replyError: "",
+    replyText: "Partial\n\n(stopped)",
+  });
+});
+
 test("retrying an unchanged /stop after reconnect keeps the interrupted reply as its target", async () => {
   const harness = readyHarness("First question");
   await acknowledge(harness, "first");

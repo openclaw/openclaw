@@ -6,11 +6,12 @@ import {
   type SessionPendingInput,
 } from "../../config/sessions/session-accessor.js";
 import type { PendingInputHistoryTerminalCheck } from "../../config/sessions/session-pending-input-history.types.js";
+import { normalizeAgentId } from "../../routing/session-key.js";
 import {
   getRpcSourceForGateway,
-  getRpcSourceIdentity,
   isRpcSourceQueued,
   listRpcSourceEntries,
+  type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
 import { prepareForwardedMessageCronJobNameResolver } from "../chat-display-projection.cron.js";
@@ -31,29 +32,40 @@ const PENDING_INPUT_DISPLAY_MAX_BYTES = 128 * 1024;
 // not turn a bounded display page into an unbounded payload. Never truncate IDs.
 const PENDING_INPUT_CORRELATION_MAX_CHARS = 256;
 
-/** Capture follow-up queue correlation within the selected Gateway and physical session. */
+/**
+ * The source's controller entry is the chat it runs in. Its captured session id goes
+ * stale after a rewind or reset, so membership never compares it.
+ */
+export function isRpcSourceInChat(
+  source: RpcSourceRef,
+  chat: { sessionKey: string; agentId?: string },
+): boolean {
+  const owner = source.input.mailbox.owner;
+  const ownerAgentId = owner.target?.agentId;
+  return (
+    owner.aliases.has(chat.sessionKey) &&
+    (!chat.agentId ||
+      !ownerAgentId ||
+      normalizeAgentId(ownerAgentId) === normalizeAgentId(chat.agentId))
+  );
+}
+
+/** Capture follow-up queue correlation within the selected Gateway, physical store and chat. */
 export function captureQueuedChatInputRunIds(
-  scope: SessionRuntimeScope & { sessionKey: string; sessionId: string; agentId?: string },
+  scope: SessionRuntimeScope & { sessionKey: string; agentId?: string },
 ): ReadonlySet<string> {
   const matchesScope = captureRpcSourceScopeMatcher(scope);
   return new Set(
-    listRpcSourceEntries().flatMap(([runId, source]) => {
-      if (
-        runId.length > PENDING_INPUT_CORRELATION_MAX_CHARS ||
-        !matchesScope(source) ||
-        !isRpcSourceQueued(source) ||
-        source.input.phase !== "waiting" ||
-        source.input.injection !== undefined
-      ) {
-        return [];
-      }
-      const identity = getRpcSourceIdentity(source);
-      return identity.sessionKey === scope.sessionKey &&
-        identity.sessionId === scope.sessionId &&
-        identity.agentId === scope.agentId
-        ? [runId]
-        : [];
-    }),
+    listRpcSourceEntries().flatMap(([runId, source]) =>
+      runId.length > PENDING_INPUT_CORRELATION_MAX_CHARS ||
+      !matchesScope(source) ||
+      !isRpcSourceInChat(source, scope) ||
+      !isRpcSourceQueued(source) ||
+      source.input.phase !== "waiting" ||
+      source.input.injection !== undefined
+        ? []
+        : [runId],
+    ),
   );
 }
 
@@ -172,20 +184,12 @@ export async function readChatPendingInputs(
         if (item.state === "queued" && options.queuedRunIds?.has(item.runId)) {
           display.queued = true;
         }
-        if (item.state === "queued") {
-          const source = getRpcSourceForGateway(item.runId, options.resolveGatewayContext);
-          if (source) {
-            const identity = getRpcSourceIdentity(source);
-            if (
-              matchesScope &&
-              matchesScope(source) &&
-              identity.agentId === scope.agentId &&
-              identity.sessionKey === scope.sessionKey &&
-              identity.sessionId === scope.sessionId
-            ) {
-              display.steerNow = readSessionControllerSteerNow(source.input);
-            }
-          }
+        const source =
+          item.state === "queued" &&
+          matchesScope &&
+          getRpcSourceForGateway(item.runId, options.resolveGatewayContext);
+        if (source && matchesScope(source) && isRpcSourceInChat(source, scope)) {
+          display.steerNow = readSessionControllerSteerNow(source.input);
         }
       }
       return display;
