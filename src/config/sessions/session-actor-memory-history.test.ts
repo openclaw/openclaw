@@ -169,10 +169,10 @@ describe("memory actor history", () => {
     });
   });
 
-  it("preserves reset-relative history, historical anchors, and detached reads", async () => {
+  it("preserves reset-relative history and oversized historical anchors", async () => {
     const { append, read } = await fixture([
       message("old-user", null, "user", "Before reset"),
-      message("old-answer", "old-user", "assistant", "Old answer"),
+      message("old-answer", "old-user", "assistant", "x".repeat(8 * 1024 * 1024)),
       {
         type: "reset",
         id: "reset",
@@ -194,6 +194,16 @@ describe("memory actor history", () => {
       },
     });
     expect(messageIds(historical.messages)).toEqual(["old-user", "old-answer"]);
+    expect(historical.messages[1]).toMatchObject({
+      __openclaw: { truncated: true, reason: "oversized" },
+    });
+    const anchored = await read("around-id", {
+      options: { messageId: "old-answer", direction: "older", maxMessages: 10 },
+    });
+    expect(messageIds(anchored.messages)).toEqual(["old-user", "old-answer"]);
+    expect(anchored.messages[1]).toMatchObject({
+      __openclaw: { truncated: true, reason: "oversized" },
+    });
     expect(
       await read("by-id", {
         messageId: "old-answer",
@@ -270,25 +280,28 @@ describe("memory actor history", () => {
     await expect(read("hydrate", { maxEventBytes: 1024 })).rejects.toThrow("too large to export");
   });
 
-  it("refuses oversized default history reads while retaining full-message and media budgets", async () => {
+  it("keeps history readable across oversized rows while retaining exact and source limits", async () => {
     const content = "x".repeat(8 * 1024 * 1024);
-    const { storage, read } = await fixture([message("large", null, "user", content)]);
-    const reads: SessionActorMemoryHistoryQuery[] = [
-      {
-        type: "session.history.recent",
-        input: { options: { maxMessages: 1, maxBytes: 16 * 1024 * 1024 } },
-      },
-      { type: "session.history.page", input: { options: { offset: 0, maxMessages: 1 } } },
-      {
-        type: "session.history.around-id",
-        input: { options: { messageId: "large", maxMessages: 1 } },
-      },
+    const { read } = await fixture([
+      message("before", null, "user", "Before"),
+      message("large", "before", "assistant", content),
+      message("after", "large", "user", "After"),
+    ]);
+    const pages = [
+      await read("recent", { options: { maxMessages: 3, maxBytes: 16 * 1024 * 1024 } }),
+      await read("page", { options: { offset: 0, maxMessages: 3 } }),
+      await read("around-id", { options: { messageId: "large", maxMessages: 3 } }),
     ];
-    for (const query of reads) {
-      expect(() => storage.readCurrent(query, authority)).toThrow(
-        "Transcript history message exceeds the 8388608-byte page limit",
-      );
+    for (const page of pages) {
+      expect(messageIds(page.messages)).toEqual(["before", "large", "after"]);
+      expect(page.messages[1]).toMatchObject({
+        content: [{ type: "text", text: "[chat.history omitted: message too large]" }],
+        __openclaw: { truncated: true, reason: "oversized" },
+      });
+      expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThan(8 * 1024 * 1024);
     }
+    const older = await read("page", { options: { offset: 1, maxMessages: 2 } });
+    expect(messageIds(older.messages)).toEqual(["before", "large"]);
     expect(
       await read("around-id", {
         options: {
@@ -299,10 +312,9 @@ describe("memory actor history", () => {
         },
       }),
     ).toMatchObject({
-      messages: [],
+      messages: [expect.objectContaining({ content: "After" })],
       found: true,
       windowReset: true,
-      omittedOversized: true,
       hasOverreadContext: false,
     });
     const exact = await read("by-id", { messageId: "large" });
@@ -310,9 +322,28 @@ describe("memory actor history", () => {
       exact.found && !exact.oversized && isRecord(exact.message) && exact.message.content,
     ).toBe(content);
     const media = await read("page", {
-      options: { offset: 0, maxMessages: 1, maxBytes: 16 * 1024 * 1024 },
+      options: { offset: 1, maxMessages: 1, maxBytes: 16 * 1024 * 1024 },
     });
     expect(messageIds(media.messages)).toEqual(["large"]);
+    expect(media.messages[0]).toMatchObject({ content });
+    await expect(read("source", { options: { mode: "page" } })).rejects.toThrow(
+      "Chat history message exceeds the 8388608-byte page limit",
+    );
+  });
+
+  it("honors explicit anchor-page byte bounds near the display ceiling", async () => {
+    const maxBytes = 8 * 1024 * 1024;
+    const empty = message("large", null, "assistant", "");
+    const content = "x".repeat(maxBytes - bytes(empty) - 16);
+    const { read } = await fixture([
+      message("large", null, "assistant", content),
+      message("after", "large", "user", "After"),
+    ]);
+    const page = await read("around-id", {
+      options: { messageId: "large", maxMessages: 2, maxBytes },
+    });
+    expect(page.found).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThanOrEqual(maxBytes);
   });
 
   it.each([3, 5])(
@@ -510,6 +541,22 @@ describe("memory actor history facts", () => {
     });
     const recent = await read("recent-active-events", { maxEvents: 2 });
     expect(recent).toEqual([compact, answer]);
+  });
+
+  it("charges conversation, not the saved system-prompt checkpoint, as context bytes", async () => {
+    const question = message("question", null, "user", "Question");
+    const reply = message("reply", "question", "assistant", "Answer");
+    const checkpoint = {
+      type: "custom",
+      id: "prompt",
+      parentId: "reply",
+      customType: "openclaw.system-prompt",
+      data: { prefix: "x".repeat(150_000), routeKey: "r", historyId: "h" },
+    };
+    const { read } = await fixture([question, reply, checkpoint]);
+    await expect(
+      read("accounting", { options: { includeByteSize: true, includeUsage: false } }),
+    ).resolves.toEqual({ byteSize: bytes(question, reply) + 1, eventCount: 2 });
   });
 
   it("bounds detached tails without hiding an oversized gap or changing physical stats", async () => {

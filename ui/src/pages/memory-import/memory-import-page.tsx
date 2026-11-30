@@ -19,6 +19,7 @@ import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { generateUUID } from "../../lib/uuid.ts";
+import { memoryImportDestination } from "./destination.ts";
 import type { MemoryImportClient, MemoryImportState } from "./memory-import-state.ts";
 import type {
   SessionBackfillGatewayResult,
@@ -37,6 +38,7 @@ export function MemoryImportPage() {
   const gateway = projectGateway(context.gateway);
   const agents = projectAgents(context.agents);
   const selection = projectAgentSelection(context.agentSelection);
+  const destination = memoryImportDestination(context);
   let presentationScopeKey = gatewayPresentationScope(context.gateway).key;
   // Request state stays synchronous so a second activation observes the first immediately.
   const state: MemoryImportState = {
@@ -189,6 +191,7 @@ export function MemoryImportPage() {
     stops.push(
       context.router.subscribe(() => {
         retirePresentation();
+        syncPlan();
         publish();
       }),
     );
@@ -202,20 +205,10 @@ export function MemoryImportPage() {
     };
   });
   function currentAgentId(): string | null {
+    source.revision();
     agents.read();
     selection.read();
-    const list = context.agents.state.agentsList;
-    if (!list) {
-      return null;
-    }
-    const selectableAgents = listSelectableAgents(list.agents);
-    const selected = context.agentSelection.state.selectedId;
-    if (selected && selectableAgents.some((agent) => agent.id === selected)) {
-      return selected;
-    }
-    return selectableAgents.some((agent) => agent.id === list.defaultId)
-      ? list.defaultId
-      : (selectableAgents[0]?.id ?? null);
+    return destination.read();
   }
 
   function plan(): MigrationsMemoryPlanResult | null {
@@ -673,11 +666,7 @@ export function MemoryImportPage() {
           backfillProgress={read("backfillProgress")}
           backfillRollbackResult={read("backfillRollbackResult")}
           backfillRollbackPending={read("backfillRollbackTarget") !== null}
-          onSelectAgent={(agentId) => {
-            resetMutationState();
-            resetBackfillState();
-            context.agentSelection.set(agentId);
-          }}
+          onSelectAgent={destination.select}
           onReplaceExisting={(enabled) => {
             state.replaceExisting = enabled;
             resetMutationState();

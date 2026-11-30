@@ -4,14 +4,16 @@ import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
+import { tryResolveLegacyCompatibilityAgentId } from "../agents/agent-scope-config.js";
 import {
   resolveAgentIdByWorkspacePath,
   resolveAgentWorkspaceDir,
   resolveConfiguredAgentId,
   resolveDefaultAgentId,
 } from "../agents/agent-scope.js";
-import { captureRuntimeConfigAsyncReader, readBestEffortConfig } from "../config/config.js";
+import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveGatewayPort } from "../config/paths.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import { canFallbackToImplicitLocalGateway } from "./gateway-rpc.js";
 
@@ -21,16 +23,19 @@ const GATEWAY_SKILLS_MUTATION_TIMEOUT_MS = 30_000;
 
 type ResolveSkillsWorkspaceOptions = {
   agentId?: string;
-  bestEffort?: boolean;
+  config?: OpenClawConfig;
+  useSystemAgent?: boolean;
 };
 
 export type ResolvedSkillsWorkspace = Awaited<ReturnType<typeof resolveSkillsWorkspace>>;
+export type SkillsRequestTarget = Pick<ResolvedSkillsWorkspace, "config" | "agentId">;
 
 export async function callSkillsGateway<T>(params: {
   config: ResolvedSkillsWorkspace["config"];
   method: string;
   params: Record<string, unknown>;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<T> {
   const { callGateway } = await import("../gateway/call.js");
   return await callGateway<T>({
@@ -55,9 +60,7 @@ export function normalizeExplicitAgentId(agentId?: string): string | undefined {
 
 export async function resolveSkillsWorkspace(options?: ResolveSkillsWorkspaceOptions) {
   // Prefer explicit --agent, then infer from cwd, then fall back to configured default agent.
-  const config = options?.bestEffort
-    ? await readBestEffortConfig({ observe: false, skipPluginValidation: true })
-    : await captureRuntimeConfigAsyncReader()();
+  const config = options?.config ?? (await captureRuntimeConfigAsyncReader()());
   const explicitAgentId = normalizeExplicitAgentId(options?.agentId);
   const inferredAgentId = explicitAgentId
     ? undefined
@@ -65,6 +68,9 @@ export async function resolveSkillsWorkspace(options?: ResolveSkillsWorkspaceOpt
   const agentId = explicitAgentId
     ? resolveConfiguredAgentId(config, explicitAgentId)
     : (inferredAgentId ??
+      (options?.useSystemAgent && config.agents?.ownership === "explicit"
+        ? tryResolveLegacyCompatibilityAgentId(config)
+        : undefined) ??
       resolveDefaultAgentId(config, { surface: "the skills command", hint: "Pass --agent <id>." }));
   return {
     config,
@@ -73,13 +79,25 @@ export async function resolveSkillsWorkspace(options?: ResolveSkillsWorkspaceOpt
   };
 }
 
+export async function resolveSkillsRequestTarget(agentId?: string): Promise<SkillsRequestTarget> {
+  const config = await captureRuntimeConfigAsyncReader()();
+  const explicit = normalizeAgentIdStrict(agentId);
+  if (explicit.ok) {
+    const { isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
+    if (!(await isImplicitLocalGatewayTarget({ config }))) {
+      return { config, agentId: explicit.value };
+    }
+  }
+  return resolveSkillsWorkspace({ config, agentId });
+}
+
 /**
  * Sends one `skills.*` request for the resolved agent. Reads fall back to `loadLocal` only
  * when the implicit local Gateway is unavailable. A mutation chooses its route before sending
  * and never replays locally: it runs here only while no Gateway owns the state lock.
  */
 export async function routeSkillsCliRequest<T>(params: {
-  resolved: ResolvedSkillsWorkspace;
+  resolved: SkillsRequestTarget;
   method: string;
   params: Record<string, unknown>;
   mutation: boolean;

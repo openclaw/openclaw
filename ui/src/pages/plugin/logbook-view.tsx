@@ -59,31 +59,57 @@ function ActionButton(props: JSX.ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button class="btn btn--small" type="button" {...props} />;
 }
 
-function StatusChips(props: { status: LogbookStatusPayload }) {
+function StatusChips(props: { status: LogbookStatusPayload; capturePending: boolean }) {
   return (
     <div class="logbook__chips">
       <StatusChip
         kind={
-          props.status.captureEnabled &&
-          !props.status.capturePaused &&
-          !props.status.lastCaptureError
-            ? "ok"
-            : "warn"
+          props.capturePending
+            ? undefined
+            : props.status.captureEnabled &&
+                !props.status.capturePaused &&
+                !props.status.lastCaptureError
+              ? "ok"
+              : "warn"
         }
       >
         <span class="logbook__chip-dot" />
-        {props.status.capturePaused
-          ? t("logbook.status.paused")
-          : props.status.captureEnabled
-            ? t("logbook.status.capturing", {
-                seconds: String(props.status.captureIntervalSeconds),
-              })
-            : t("logbook.status.disabled")}
+        {props.capturePending
+          ? t(props.status.capturePaused ? "logbook.status.pausing" : "logbook.status.resuming")
+          : props.status.capturePaused
+            ? t("logbook.status.paused")
+            : props.status.captureEnabled
+              ? t("logbook.status.capturing", {
+                  seconds: String(props.status.captureIntervalSeconds),
+                })
+              : t("logbook.status.disabled")}
       </StatusChip>
       <Show when={props.status.nodeName || props.status.nodeId}>
-        <StatusChip title={t("logbook.status.nodeHelp")}>
-          <Icon name="monitor" /> {props.status.nodeName ?? props.status.nodeId}
-        </StatusChip>
+        {(device) => (
+          <Show
+            when={!props.status.nodeName && device().length > 20}
+            fallback={
+              <span class="logbook__chip logbook__device" title={t("logbook.status.nodeHelp")}>
+                <Icon name="monitor" />
+                <span>{device()}</span>
+              </span>
+            }
+          >
+            <details class="logbook__device-details">
+              <summary
+                class="logbook__chip logbook__device settings-disclosure__summary"
+                title={device()}
+              >
+                <Icon name="monitor" />
+                <span>
+                  {device().slice(0, 8)}…{device().slice(-8)}
+                </span>
+                <Icon name="chevronDown" />
+              </summary>
+              <code style={{ display: "block", padding: "4px 9px" }}>{device()}</code>
+            </details>
+          </Show>
+        )}
       </Show>
       <Show when={props.status.pendingFrames > 0}>
         <StatusChip title={t("logbook.status.pendingHelp")}>
@@ -157,17 +183,19 @@ function LogbookCard(props: {
           {props.formatClock(props.card.endMs, props.timeZone)}
         </span>
         <span class="logbook-card__stripe" aria-hidden="true" />
-        <span class="logbook-card__heading">
-          <span class="logbook-card__title">{props.card.title}</span>
-          <span class="logbook-card__summary">{props.card.summary}</span>
-        </span>
-        <span class="logbook-card__meta">
-          <span class="logbook-card__category">{props.card.category}</span>
-          <Show when={props.card.appPrimary}>
-            <span class="logbook-card__app">{props.card.appPrimary}</span>
-          </Show>
-          <span class="logbook-card__duration">
-            {formatDurationCompact(props.card.endMs - props.card.startMs) ?? "0s"}
+        <span class="logbook-card__content">
+          <span class="logbook-card__heading">
+            <span class="logbook-card__title">{props.card.title}</span>
+            <span class="logbook-card__summary">{props.card.summary}</span>
+          </span>
+          <span class="logbook-card__meta">
+            <span class="logbook-card__category">{props.card.category}</span>
+            <Show when={props.card.appPrimary}>
+              <span class="logbook-card__app">{props.card.appPrimary}</span>
+            </Show>
+            <span class="logbook-card__duration">
+              {formatDurationCompact(props.card.endMs - props.card.startMs) ?? "0s"}
+            </span>
           </span>
         </span>
       </button>
@@ -247,7 +275,11 @@ function Stats(props: { state: () => LogbookUiState }) {
         <Show when={stats()!.apps.length > 0}>
           <div class="logbook-stats__apps">
             <For each={stats()!.apps.slice(0, 5)} keyed={false}>
-              {(app) => <span class="logbook-stats__app">{app().domain}</span>}
+              {(app) => (
+                <span class="logbook-stats__app" dir="rtl" title={app().domain}>
+                  <bdi>{app().domain}</bdi>
+                </span>
+              )}
             </For>
           </div>
         </Show>
@@ -301,7 +333,7 @@ function Ask(props: { model: LogbookModel; actions: LogbookActions }) {
         }}
       >
         <input
-          class="logbook-ask__input"
+          class="input logbook-ask__input"
           type="text"
           value={question()}
           placeholder={t("logbook.ask.placeholder")}
@@ -375,24 +407,29 @@ export function Logbook(props: LogbookProps) {
             </ActionButton>
           </Show>
         </div>
-        <Show when={actions.status()}>{(status) => <StatusChips status={status()} />}</Show>
+        <Show when={actions.status()}>
+          {(status) => (
+            <StatusChips
+              status={status()}
+              capturePending={status().capturePaused !== state().status?.capturePaused}
+            />
+          )}
+        </Show>
         <div class="logbook__actions">
           <Show when={actions.status()}>
             {(status) => (
               <ActionButton
                 disabled={
-                  actions.actionPending() || state().actionPending || !status().captureEnabled
+                  actions.capturePending() || state().capturePending || !status().captureEnabled
                 }
+                title={t("logbook.actions.captureHint")}
                 onClick={() => void actions.setCapturePaused(!actions.status()?.capturePaused)}
               >
                 {t(status().capturePaused ? "logbook.actions.resume" : "logbook.actions.pause")}
               </ActionButton>
             )}
           </Show>
-          <ActionButton
-            onClick={() => void actions.analyze()}
-            disabled={actions.actionPending() || state().actionPending}
-          >
+          <ActionButton onClick={() => void model.analyze()} disabled={state().analysisPending}>
             {t("logbook.actions.analyzeNow")}
           </ActionButton>
           <RefreshButton
@@ -426,16 +463,10 @@ export function Logbook(props: LogbookProps) {
           >
             <Loading on={day()} fallback={<div class="card-sub">{t("common.loading")}</div>}>
               {readTimeline()}
-              <Show when={isPending(timelineRead) && (state().timeline?.cards.length ?? 0) === 0}>
+              <Show when={isPending(timelineRead) && state().timeline === null}>
                 <div class="card-sub">{t("common.loading")}</div>
               </Show>
-              <Show
-                when={
-                  !isPending(timelineRead) &&
-                  (state().timeline?.cards.length ?? 0) === 0 &&
-                  !state().error
-                }
-              >
+              <Show when={state().timeline?.cards.length === 0 && !state().error}>
                 <div class="logbook__empty">
                   <div class="logbook__empty-title">{t("logbook.empty.title")}</div>
                   <div class="logbook__empty-sub">{t("logbook.empty.subtitle")}</div>

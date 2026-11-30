@@ -19,6 +19,7 @@ import {
   type HelloOk,
 } from "@openclaw/gateway-client/browser";
 import {
+  CONTROL_UI_OPERATOR_SCOPES,
   CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT,
   type ControlUiBootstrapProfileHint,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
@@ -85,15 +86,6 @@ export type GatewayBrowserConnectOptions = {
 };
 
 export const CONTROL_UI_OPERATOR_ROLE = "operator";
-
-export const CONTROL_UI_OPERATOR_SCOPES = [
-  "operator.admin",
-  "operator.read",
-  "operator.write",
-  "operator.approvals",
-  "operator.questions",
-  "operator.pairing",
-] as const;
 
 export type ConnectPlan = {
   generation: number;
@@ -300,7 +292,6 @@ export async function buildBrowserGatewayConnectPlan({
         caps: [
           "agent-kind",
           "approvals",
-          "task-suggestions",
           "terminal-offset-seq",
           "terminal-session-metadata",
           "terminal-upload-path-style",
@@ -311,6 +302,7 @@ export async function buildBrowserGatewayConnectPlan({
           "health-summary",
           "hello-presence-self",
           "session-scoped-events",
+          "personal-session-pins",
           "presence-deltas",
           ...(!nativeAuth
             ? ["session-row-deltas", "session-event-field-refs", "roster-message-bodies-optional"]

@@ -3,6 +3,7 @@ import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { ConfigUiHints } from "../api/types.ts";
 import { registerSettingsEnglish } from "../i18n/locales/en-settings.ts";
 import { REDACTED_SENTINEL } from "../lib/config-form-utils.ts";
+import { configSettingId, configSettingTitleId } from "../lib/config-setting-id.ts";
 import type { ConfigSecretFields } from "../lib/config/config-secret-fields.ts";
 import { getLocale, registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { createNativeDraft } from "../lib/reactive/native-draft.ts";
@@ -43,18 +44,16 @@ export function SensitiveToggleButton(props: {
   return (
     <>
       {props.state.canReveal && props.onToggleSensitivePath && (
-        <openclaw-tooltip prop:content={label()}>
-          <button
-            type="button"
-            class="settings-secret__toggle"
-            aria-label={label()}
-            aria-pressed={props.state.isRevealed ? "true" : "false"}
-            disabled={props.disabled}
-            onClick={() => props.onToggleSensitivePath?.(props.path)}
-          >
-            <Icon name={props.state.isRevealed ? "eye" : "eyeOff"} />
-          </button>
-        </openclaw-tooltip>
+        <button
+          type="button"
+          class="settings-secret__toggle"
+          aria-label={label()}
+          aria-pressed={props.state.isRevealed ? "true" : "false"}
+          disabled={props.disabled}
+          onClick={() => props.onToggleSensitivePath?.(props.path)}
+        >
+          <Icon name={props.state.isRevealed ? "eye" : "eyeOff"} />
+        </button>
       )}
     </>
   );
@@ -148,7 +147,10 @@ function ConfigUnsupportedNote(props: { message: string; onOpenRaw?: () => void 
   const parts = () => props.message.split(t("configView.raw"));
   return (
     <span class="settings-row__desc">
-      <Show when={props.onOpenRaw && parts().length === 2} fallback={props.message}>
+      <Show
+        when={props.onOpenRaw && parts().length === 2}
+        fallback={props.onOpenRaw ? props.message : t("configForm.editInAdvancedRaw")}
+      >
         {parts()[0]}
         <button type="button" class="config-field__raw-link" onClick={() => props.onOpenRaw?.()}>
           {t("configView.raw")}
@@ -172,6 +174,7 @@ export function FieldRow(props: {
   required?: boolean;
   control: JSX.Element;
   stacked?: boolean;
+  usingDefault?: boolean;
   /** Field controls share the form's control column; a stepper hugs the edge like a toggle. */
   placement?: "column";
   error?: JSX.Element;
@@ -196,8 +199,15 @@ export function FieldRow(props: {
   const hasText = createMemo(
     () => props.showLabel || Boolean(props.error) || Boolean(props.unsupported),
   );
+  // Only a labeled row is a setting a link can name.
+  const targetId = createMemo(() =>
+    props.showLabel && props.path ? configSettingId(props.path) : undefined,
+  );
   return (
     <div
+      id={targetId()}
+      // Unlabeled rows are list items and parts of a setting named above them.
+      data-settings-info={targetId() ? undefined : ""}
       class={[
         "settings-row",
         {
@@ -209,7 +219,7 @@ export function FieldRow(props: {
       {hasText() && (
         <div class="settings-row__text">
           {props.showLabel && (
-            <span class="settings-row__title">
+            <span class="settings-row__title" id={targetId() && configSettingTitleId(props.path!)}>
               {props.title ?? props.label}
               {props.required && (
                 <span class="settings-row__desc" aria-hidden="true">
@@ -244,7 +254,7 @@ export function FieldRow(props: {
         </div>
       )}
       {props.control != null && (
-        <div class="settings-row__control">
+        <div class={["settings-row__control", { "cfg-default-control": props.usingDefault }]}>
           {!props.showLabel && props.required && (
             <span class="settings-row__desc" aria-hidden="true">
               {t("configForm.required")}
@@ -308,19 +318,17 @@ export function CollectionRemoveButton(props: {
   let button!: HTMLButtonElement;
   onSettled(() => props.focus.register(button));
   return (
-    <openclaw-tooltip prop:content={props.label}>
-      <button
-        ref={(element) => (button = element)}
-        type="button"
-        class="btn btn--icon"
-        style={{ width: "28px", height: "28px", padding: "0" }}
-        aria-label={props.label}
-        disabled={props.disabled}
-        onClick={(event) => removeCollectionRow(event, props.remove, props.focus.destinations())}
-      >
-        <Icon name="trash" />
-      </button>
-    </openclaw-tooltip>
+    <button
+      ref={(element) => (button = element)}
+      type="button"
+      class="btn btn--icon"
+      style={{ width: "28px", height: "28px", padding: "0" }}
+      aria-label={props.label}
+      disabled={props.disabled}
+      onClick={(event) => removeCollectionRow(event, props.remove, props.focus.destinations())}
+    >
+      <Icon name="trash" />
+    </button>
   );
 }
 
@@ -356,6 +364,7 @@ export function schemaDefaultValueText(schema: JsonSchema): string | undefined {
 export function SegmentedControl(props: {
   options: unknown[];
   resolvedValue: unknown;
+  usingDefault?: boolean;
   disabled: boolean;
   required?: boolean;
   ariaLabel: string;
@@ -372,6 +381,12 @@ export function SegmentedControl(props: {
       label: configEnumOptionLabel(option, props.options),
     }));
   });
+  const select = (index: string) => {
+    const option = props.options[Number(index)];
+    if (option !== undefined) {
+      return props.onSelect(option);
+    }
+  };
   return (
     <SettingsSegmented
       value={selectedIndex() < 0 ? "" : String(selectedIndex())}
@@ -380,12 +395,8 @@ export function SegmentedControl(props: {
       ariaRequired={props.required}
       ariaLabel={props.ariaLabel}
       descriptionId={props.descriptionId}
-      onChange={(index: string) => {
-        const option = props.options[Number(index)];
-        if (option !== undefined) {
-          return props.onSelect(option);
-        }
-      }}
+      onChange={select}
+      onReselect={props.usingDefault && !props.disabled ? select : undefined}
     />
   );
 }

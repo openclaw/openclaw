@@ -20,6 +20,7 @@ import {
   SettingsValue,
 } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { SettingsSelectRow } from "./settings-select-row.tsx";
 import { DeviceTalk, VoiceWakeEditor, type VoiceWakeEditorState } from "./talk-device.tsx";
@@ -36,11 +37,14 @@ export type TalkRealtimeProviderOption = TalkCatalogResult["realtime"]["provider
 export type TalkCatalogState =
   | { kind: "loading" }
   | { kind: "unavailable" }
+  | { kind: "failed"; error: unknown }
   | {
       kind: "ready";
       ready: boolean;
       activeProvider: string | null;
       providers: readonly TalkRealtimeProviderOption[];
+      /** Speech-to-text group of the same catalog read. */
+      transcription?: TalkCatalogResult["transcription"];
     };
 
 type TalkViewProps = {
@@ -63,6 +67,11 @@ type TalkViewProps = {
   onProviderChange: (providerId: string | null) => void;
   onModelChange: (model: string | null) => void;
   onVoiceChange: (voice: string | null) => void;
+  /**
+   * Speech-to-text section, rendered from the same catalog read. The accessor
+   * keeps one mounted section across catalog re-reads.
+   */
+  transcription?: (catalog: () => TalkCatalogState) => JSX.Element;
   /** Embedded schema editor for the full `talk` section. */
   editor: JSX.Element;
 };
@@ -136,7 +145,11 @@ function StatusRow(props: TalkViewProps) {
     if (catalog.kind !== "ready") {
       return {
         description:
-          catalog.kind === "unavailable" ? t("talkPage.status.unavailableHint") : undefined,
+          catalog.kind === "failed"
+            ? formatUiError(catalog.error, t("talkPage.status.catalogFailedHint"))
+            : catalog.kind === "unavailable"
+              ? t("talkPage.status.unavailableHint")
+              : undefined,
         kind: "muted" as const,
         label: t(catalog.kind === "loading" ? "common.loading" : "talkPage.status.unavailable"),
       };
@@ -152,6 +165,7 @@ function StatusRow(props: TalkViewProps) {
   // The first catalog reply supplies this line without moving the schema editor below it.
   return (
     <SettingsRow
+      info
       title={t("talkPage.status.title")}
       description={status().description ?? "\u00a0"}
       control={<SettingsStatus kind={status().kind} label={status().label} />}
@@ -162,6 +176,7 @@ function StatusRow(props: TalkViewProps) {
 function ConfiguredTalkValue(props: { field: "provider" | "model" | "voice"; value: string }) {
   return (
     <SettingsRow
+      info
       title={t(`talkPage.${props.field}.title`)}
       description={t(`talkPage.${props.field}.description`)}
       control={<SettingsValue mono value={props.value} />}
@@ -189,11 +204,13 @@ function ProviderRow(props: TalkViewProps) {
         />
       ) : (
         <SettingsRow
+          setting="talk.realtime.provider"
           title={t("talkPage.provider.title")}
           description={t("talkPage.provider.description")}
           stacked
           control={
             <SettingsSegmented
+              class="talk-provider-options"
               value={selected()?.id ?? unknownConfigured() ?? TALK_PICKER_UNSET}
               options={options()}
               disabled={props.configBusy}
@@ -236,6 +253,7 @@ function ModelRow(props: TalkViewProps) {
     <>
       {provider() ? (
         <SettingsRow
+          setting="talk.realtime.model"
           title={t("talkPage.model.title")}
           description={t("talkPage.model.description")}
           control={
@@ -298,6 +316,7 @@ function VoiceRow(props: TalkViewProps) {
         <ConfiguredTalkValue field="voice" value={state().voice ?? t("talkPage.voice.default")} />
       ) : (
         <SettingsSelectRow
+          setting="talk.realtime.speakerVoice"
           title={t("talkPage.voice.title")}
           description={
             state().unsupported
@@ -325,6 +344,7 @@ function ModelFamilyRow(props: TalkViewProps) {
     <Show when={settings()}>
       {(family) => (
         <SettingsRow
+          info
           title={t(family().hint.titleKey)}
           description={t(family().hint.descriptionKey)}
           control={
@@ -377,7 +397,9 @@ export function Talk(props: TalkViewProps) {
           description={t("talkPage.voiceSection.description")}
         >
           <Errored
-            fallback={(_error) => <TalkCatalogRows {...props} catalog={{ kind: "unavailable" }} />}
+            fallback={(error) => (
+              <TalkCatalogRows {...props} catalog={{ kind: "failed", error: error() }} />
+            )}
           >
             <Loading
               on={props.catalogScope}
@@ -387,6 +409,18 @@ export function Talk(props: TalkViewProps) {
             </Loading>
           </Errored>
         </SettingsSection>
+        {props.transcription && (
+          <Errored
+            fallback={(error) => props.transcription!(() => ({ kind: "failed", error: error() }))}
+          >
+            <Loading
+              on={props.catalogScope}
+              fallback={props.transcription(() => ({ kind: "loading" }))}
+            >
+              {props.transcription(() => props.catalog)}
+            </Loading>
+          </Errored>
+        )}
       </SettingsPage>
       {props.editor}
     </section>

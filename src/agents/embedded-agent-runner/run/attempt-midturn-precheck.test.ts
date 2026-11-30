@@ -1,11 +1,15 @@
 import { Type } from "typebox";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../../../../packages/ai/src/host.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../../../packages/ai/src/transports/openai-completions-transport.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import type { Context } from "../../../llm/types.js";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
+import {
+  clearBoundaryMaintenance,
+  clearBoundaryMaintenanceDeferral,
+} from "../../context-pressure.js";
 import { createEmbeddedModelState } from "../../embedded-agent-subscribe.model-state.js";
 import {
   createAssistant,
@@ -14,7 +18,9 @@ import {
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import { createFixedRequestTokenEstimator } from "../../sessions/context-token-pressure.js";
+import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import { makeZeroUsageSnapshot } from "../../usage.js";
@@ -22,6 +28,16 @@ import { createToolResultPromptProjectionState } from "../session-prompt-state.j
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
 import { createBaseInput } from "./attempt-prompt-submit.test-support.js";
 import { installEmbeddedAttemptContextGuards } from "./attempt-setup.js";
+import { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
+
+// Admission cases change the system prompt or tool definitions between requests on purpose;
+// they exercise request admission, not the session prefix invariant.
+beforeEach(() => {
+  vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 const { createFixture } = await vi.hoisted(
   async () => await import("./attempt-execution-phase.test-support.js"),
@@ -45,9 +61,77 @@ type AdmissionOptions = Partial<{
   compatibleBudget: boolean;
   strictReplay: boolean;
   responseSchema: boolean;
+  boundarySafe: boolean;
+  pressure: "maintenance" | "overflow";
 }>;
 
 describe("provider request admission", () => {
+  it("compacts instead of trimming already-sent results at the request guard", async () => {
+    const fixture = await createFixture({ exerciseTerminalMerges: false });
+    const model = { ...testModel, contextWindow: 40_000 };
+    const settingsManager = SettingsManager.inMemory({ compaction: { reserveTokens: 0 } });
+    const { session, sessionManager } = await createTestSession({ model, settingsManager });
+    const call = { type: "toolCall" as const, id: "read-history", name: "read", arguments: {} };
+    await sessionManager.appendMessageAsync(createAssistant(model, [call], "toolUse", 0));
+    await sessionManager.appendMessageAsync({
+      role: "toolResult",
+      toolCallId: call.id,
+      toolName: call.name,
+      content: [{ type: "text", text: "alpha beta gamma delta epsilon ".repeat(4_000) }],
+      isError: false,
+      timestamp: 1,
+    });
+    await sessionManager.appendMessageAsync(
+      createAssistant(model, [{ type: "text", text: "Report received." }], "stop", 0),
+    );
+    Object.assign(fixture.input.attempt, {
+      contextTokenBudget: model.contextWindow,
+      model,
+      modelId: model.id,
+      provider: model.provider,
+      sessionId: session.sessionId,
+    });
+    const guards = installEmbeddedAttemptContextGuards({
+      activeContextEngine: undefined,
+      activeSession: session,
+      agentDir: "/fixture/agent",
+      attempt: fixture.input.attempt,
+      computerContextEpoch: { value: 0 },
+      dropThinkingBlocksForEstimate: false,
+      effectiveCwd: "/fixture",
+      effectiveFsWorkspaceOnly: true,
+      effectiveWorkspace: "/fixture",
+      getPrePromptMessageCount: () => 0,
+      getPromptCache: () => undefined,
+      getPromptCacheRetention: () => "none",
+      getCompactionReplayEnabled: () => false,
+      getServerToolClearingEnabled: () => false,
+      toolResultPromptProjectionState: createToolResultPromptProjectionState(),
+      getSystemPrompt: () => session.agent.state.systemPrompt,
+      isOpenAIResponsesApi: false,
+      repairToolUseResultPairing: false,
+      sessionAgentId: "main",
+      sessionManager,
+      settingsManager,
+    });
+    onTestFinished(() => guards.remove());
+    const messages = await session.agent.convertToLlm(
+      sessionManager.buildSessionContext().messages,
+    );
+    expect(messages.map(({ role }) => role)).toEqual(["assistant", "toolResult", "assistant"]);
+    await expect(
+      guards.checkMidTurnPrecheck({
+        context: { messages },
+        previousRequest: { requestIndex: 1, messageCount: messages.length, contextTokens: 41_000 },
+      }),
+    ).rejects.toBeInstanceOf(Error);
+    expect(guards.takePendingMidTurnPrecheckRequest()).toMatchObject({
+      pressure: "overflow",
+      route: "compact_only",
+      toolResultReducibleChars: 0,
+    });
+  });
+
   const visible = { completionTokens: 5_000, assistantChars: 20_000 };
   const largerVisible = { completionTokens: 6_000, assistantChars: 24_000 };
   type AdmissionCase = {
@@ -64,21 +148,23 @@ describe("provider request admission", () => {
     ${"unchanged schema"}                  | ${24_000} | ${100}     | ${16_000} | ${true}  | ${{ compatibleBudget: true, responseSchema: true }}
     ${"oversized engine assembly"}         | ${15_000} | ${12_000}  | ${16_000} | ${false} | ${{ ownsCompaction: true, oversizedAssembly: true }}
     ${"exaggerated engine estimate"}       | ${15_000} | ${12_000}  | ${16_000} | ${true}  | ${{ ownsCompaction: true }}
-    ${"oversized engine continuation"}     | ${23_000} | ${12_000}  | ${16_000} | ${false} | ${{ ownsCompaction: true }}
+    ${"oversized engine continuation"}     | ${23_000} | ${12_000}  | ${16_000} | ${false} | ${{ ownsCompaction: true, boundarySafe: true, pressure: "maintenance" }}
     ${"unchanged measured prefix"}         | ${15_000} | ${12_000}  | ${16_000} | ${true}  | ${{}}
     ${"visible completion"}                | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${largerVisible}
     ${"system tweak"}                      | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${{ ...visible, tweakSystem: true }}
     ${"tool definitions tweak"}            | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${{ ...visible, tweakTools: true }}
     ${"split completion + system tweak"}   | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${{ ...visible, asyncFragments: true, tweakSystem: true }}
     ${"late response identity"}            | ${15_000} | ${2_000}   | ${16_000} | ${true}  | ${{ ...largerVisible, asyncFragments: true }}
-    ${"synthetic assistant tail"}          | ${15_000} | ${2_000}   | ${16_000} | ${false} | ${{ syntheticAssistant: true }}
+    ${"synthetic assistant tail"}          | ${15_000} | ${2_000}   | ${16_000} | ${false} | ${{ syntheticAssistant: true, boundarySafe: true, pressure: "maintenance" }}
     ${"opaque reasoning"}                  | ${15_000} | ${12_000}  | ${16_000} | ${false} | ${{ opaque: true, completionTokens: 16_000 }}
-    ${"opaque reasoning + system tweak"}   | ${15_000} | ${2_000}   | ${16_000} | ${false} | ${{ opaque: true, completionTokens: 16_000, tweakSystem: true }}
+    ${"opaque reasoning + system tweak"}   | ${15_000} | ${2_000}   | ${16_000} | ${false} | ${{ opaque: true, completionTokens: 16_000, tweakSystem: true, boundarySafe: true, pressure: "maintenance" }}
     ${"projected measured tail"}           | ${14_000} | ${100_000} | ${16_000} | ${true}  | ${{}}
     ${"projected unavailable usage"}       | ${0}      | ${100_000} | ${2_000}  | ${true}  | ${{}}
-    ${"oversized measured tail"}           | ${23_000} | ${12_000}  | ${16_000} | ${false} | ${{}}
+    ${"oversized measured tail"}           | ${23_000} | ${12_000}  | ${16_000} | ${false} | ${{ boundarySafe: true, pressure: "maintenance" }}
     ${"oversized prompt without usage"}    | ${0}      | ${12_000}  | ${16_000} | ${false} | ${{ growSystem: true }}
     ${"changed system invalidates prefix"} | ${1_000}  | ${12_000}  | ${16_000} | ${false} | ${{ growSystem: true }}
+    ${"soft pressure, open tool batch"}    | ${23_000} | ${12_000}  | ${16_000} | ${true}  | ${{ boundarySafe: false }}
+    ${"over window, open tool batch"}      | ${33_000} | ${2_000}   | ${16_000} | ${false} | ${{ boundarySafe: false, pressure: "overflow" }}
   `(
     "admits only fitting provider requests: $name",
     async ({
@@ -100,6 +186,8 @@ describe("provider request admission", () => {
         compatibleBudget,
         strictReplay,
         responseSchema,
+        boundarySafe,
+        pressure,
       },
     }: AdmissionCase) => {
       const fixture = await createFixture({ exerciseTerminalMerges: false });
@@ -189,7 +277,20 @@ describe("provider request admission", () => {
             ingest: async () => ({ ingested: true }),
             assemble: async ({ messages }) => ({
               messages: oversizedAssembly
-                ? [{ role: "user", content: "history ".repeat(40_000), timestamp: 1 }, ...messages]
+                ? [
+                    { role: "user", content: "history ".repeat(40_000), timestamp: 1 },
+                    ...Array.from({ length: 6 }, (_, index) => ({
+                      role: "toolResult" as const,
+                      toolName: "read",
+                      toolCallId: `engine-only-${index}`,
+                      content: [
+                        { type: "text" as const, text: "synthetic projection ".repeat(600) },
+                      ],
+                      isError: false,
+                      timestamp: 1,
+                    })),
+                    ...messages,
+                  ]
                 : messages,
               estimatedTokens: oversizedAssembly ? 1 : 1_000_000,
             }),
@@ -279,7 +380,12 @@ describe("provider request admission", () => {
           });
         }
         if (assistantChars && requests.length === 1) {
-          message.content.unshift({ type: "text", text: "v".repeat(assistantChars) });
+          // Distinct rows: a single repeated character is stopped as a repetition runaway.
+          const rows = Array.from(
+            { length: Math.ceil(assistantChars / 15) },
+            (_, index) => `row ${String(index).padStart(10, "0")}\n`,
+          );
+          message.content.unshift({ type: "text", text: rows.join("").slice(0, assistantChars) });
         }
         if (completionTokens !== undefined && requests.length === 1) {
           message.usage.output = completionTokens;
@@ -375,6 +481,7 @@ describe("provider request admission", () => {
       }
       const streamGuards = installEmbeddedAttemptStreamGuards(fixture.input, {
         onRejectedProviderReplayRepaired: vi.fn(),
+        isToolBoundarySafe: () => boundarySafe === true,
         onIdleTimeout: vi.fn(),
         diagnosticOwner: createDiagnosticEmbeddedRunOwner({
           runId: fixture.input.attempt.runId,
@@ -422,6 +529,15 @@ describe("provider request admission", () => {
           oversizedAssembly ? 0 : fits ? 2 : 1,
         );
         expect(pendingPrecheck !== null).toBe(!fits);
+        if (pressure) {
+          expect(pendingPrecheck?.pressure).toBe(pressure);
+        }
+        if (oversizedAssembly) {
+          expect(pendingPrecheck).toMatchObject({
+            route: "compact_only",
+            toolResultReducibleChars: 0,
+          });
+        }
         if (compatibleBudget) {
           if (responseSchema) {
             expect(wireRequests[0]?.response_format).toMatchObject({ type: "json_schema" });
@@ -459,4 +575,196 @@ describe("provider request admission", () => {
       }
     },
   );
+});
+
+describe("warm summary admission at the request boundary", () => {
+  // Dense JSON rows (hashes, numbers, delimiters): the local estimator prices them above
+  // the chars/4 the fake provider reports, as provider counts of tool output often are.
+  const denseReport = (round: number) =>
+    Array.from(
+      { length: 120 },
+      (_, row) =>
+        `{"sha":"${(round * 7_919 + row * 104_729).toString(16).padStart(40, "a")}","n":${row * 7_919},"path":"src/m${row % 17}/f${row}.ts"}`,
+    ).join("\n");
+  const realTokens = (text: string) => Math.ceil(text.length / 4);
+
+  it.each`
+    name                                                              | dense    | warmSent
+    ${"prices the summary request on the trigger's measured anchor"}  | ${true}  | ${true}
+    ${"falls back when the summary instruction overflows the window"} | ${false} | ${false}
+  `("$name", async ({ dense, warmSent }: { dense: boolean; warmSent: boolean }) => {
+    const fixture = await createFixture({ exerciseTerminalMerges: false });
+    const runId = fixture.input.attempt.runId;
+    onTestFinished(() => {
+      clearBoundaryMaintenanceDeferral(runId);
+      clearBoundaryMaintenance(runId);
+    });
+    const model = { ...testModel, contextWindow: 32_768, maxTokens: 8_192 };
+    const settingsManager = SettingsManager.inMemory({
+      compaction: { enabled: true, reserveTokens: 2_000, keepRecentTokens: 500 },
+      retry: { enabled: false },
+    });
+    let round = 0;
+    const { session, sessionManager } = await createTestSession({
+      model,
+      systemPrompt: "Answer from the reports.",
+      settingsManager,
+      contextOverflowRecoveryOwner: "caller",
+      customTools: [
+        {
+          name: "read",
+          label: "Read",
+          description: "Read the next report",
+          parameters: Type.Object({}),
+          execute: async () => ({
+            content: [{ type: "text", text: dense ? denseReport((round += 1)) : "ok" }],
+            details: {},
+          }),
+        },
+      ],
+    });
+    session[agentSessionDeferThresholdCompaction] = true;
+    Object.assign(fixture.input.attempt, {
+      config: {},
+      contextTokenBudget: model.contextWindow,
+      model,
+      modelId: model.id,
+      provider: model.provider,
+      sessionId: session.sessionId,
+    });
+    const guards = installEmbeddedAttemptContextGuards({
+      activeContextEngine: undefined,
+      activeSession: session,
+      agentDir: "/fixture/agent",
+      attempt: fixture.input.attempt,
+      computerContextEpoch: { value: 0 },
+      dropThinkingBlocksForEstimate: false,
+      effectiveCwd: "/fixture",
+      effectiveFsWorkspaceOnly: true,
+      effectiveWorkspace: "/fixture",
+      getPrePromptMessageCount: () => 0,
+      getPromptCache: () => undefined,
+      getPromptCacheRetention: () => "none",
+      getCompactionReplayEnabled: () => false,
+      getServerToolClearingEnabled: () => false,
+      toolResultPromptProjectionState: createToolResultPromptProjectionState(),
+      getSystemPrompt: () => session.agent.state.systemPrompt,
+      isOpenAIResponsesApi: true,
+      repairToolUseResultPairing: false,
+      sessionAgentId: "main",
+      sessionManager,
+      settingsManager,
+    });
+    onTestFinished(() => guards.remove());
+    const runtime = fixture.input.prepared.sessionRuntime;
+    runtime.agentSession.activeSession = session;
+    runtime.contextGuards = guards;
+    runtime.sessionManager = sessionManager;
+    runtime.anthropicPayloadLogger = null;
+    runtime.cacheTrace = null;
+    runtime.isOpenAIResponsesApi = true;
+    runtime.transcriptPolicy = { ...runtime.transcriptPolicy, repairToolUseResultPairing: false };
+    const summaryRequests: Context[] = [];
+    let turnRequests = 0;
+    session.agent.streamFn = (_model, context) => {
+      const results = context.messages.filter((message) => message.role === "toolResult");
+      // Provider-measured prompt size. The control jumps close to the window after one round,
+      // so the trigger request still fits and only the appended instruction overflows.
+      const measured = dense
+        ? 1_000 +
+          results.reduce(
+            (sum, message) =>
+              sum +
+              realTokens(
+                message.content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+              ),
+            0,
+          )
+        : results.length === 0
+          ? 1_000
+          : 32_000;
+      // The summary request is the only one that appends a user item after tool results.
+      if (results.length > 0 && context.messages.at(-1)?.role === "user") {
+        summaryRequests.push(context);
+        return createAssistantResultStream(
+          createAssistant(model, "## Goal\nKeep reading the reports.", "stop", measured),
+        );
+      }
+      turnRequests += 1;
+      return createAssistantResultStream(
+        createAssistant(
+          model,
+          turnRequests <= 12
+            ? [{ type: "toolCall", id: `read-${turnRequests}`, name: "read", arguments: {} }]
+            : [{ type: "text", text: "Reports read." }],
+          turnRequests <= 12 ? "toolUse" : "stop",
+          measured,
+        ),
+      );
+    };
+    const streamGuards = installEmbeddedAttemptStreamGuards(fixture.input, {
+      onRejectedProviderReplayRepaired: vi.fn(),
+      isToolBoundarySafe: () => true,
+      onIdleTimeout: vi.fn(),
+      diagnosticOwner: createDiagnosticEmbeddedRunOwner({ runId, sessionId: session.sessionId }),
+    });
+    const modelState = createEmbeddedModelState(
+      { session, runId, onModelUsage: streamGuards.onModelUsage },
+      { warn: vi.fn() },
+    );
+    const unsubscribe = session.subscribe((event) => {
+      if (
+        event.type === "message_start" ||
+        event.type === "message_update" ||
+        event.type === "message_end"
+      ) {
+        modelState.captureModelEvent(event);
+      }
+    });
+    onTestFinished(unsubscribe);
+    const withTranscriptWrite = <T>(write: () => Promise<T>) =>
+      withSessionManagerWrite(sessionManager, write);
+    const onPrecheck = vi.fn();
+    const boundary = createRequestBoundaryCompaction({
+      variant: "text",
+      session,
+      contextTokenBudget: model.contextWindow,
+      reserveTokens: 2_000,
+      maxOutputTokens: model.maxTokens,
+      runId,
+      isToolBoundarySafe: () => true,
+      timeoutMs: 30_000,
+      assertActive: () => {},
+      withTranscriptWrite,
+      onPrecheck,
+    });
+    await submitEmbeddedAttemptPrompt({
+      ...createBaseInput(),
+      attempt: fixture.input.attempt,
+      activeSession: session,
+      contextTokenBudget: model.contextWindow,
+      compactBeforeRequest: boundary,
+      systemPrompt: "Answer from the reports.",
+      modelPrompt: "Read the reports.",
+      transcriptPrompt: "Read the reports.",
+      prependContext: undefined,
+      appendContext: undefined,
+      toolResultMaxChars: 80_000,
+      toolResultAggregateMaxChars: 320_000,
+      toolResultPromptProjectionState: createToolResultPromptProjectionState(),
+      prepareRequestTokenPressure: createFixedRequestTokenEstimator(),
+      onModelRequest: streamGuards.onModelRequest,
+      normalizeToolCallIds: streamGuards.normalizeToolCallIds,
+      withTranscriptWrite,
+      promptActiveSession: (prompt, options) => session.prompt(prompt, options),
+    });
+    expect(summaryRequests).toHaveLength(warmSent ? 1 : 0);
+    expect(onPrecheck).toHaveBeenCalledOnce();
+    // Both outcomes continue the turn: a committed warm summary, or client compaction.
+    expect(onPrecheck.mock.calls[0]?.[0]).toMatchObject({
+      pressure: "maintenance",
+      route: "compact_only",
+    });
+    expect(sessionManager.getEntries().some((entry) => entry.type === "compaction")).toBe(warmSent);
+  });
 });

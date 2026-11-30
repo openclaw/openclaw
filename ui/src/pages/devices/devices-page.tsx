@@ -45,7 +45,7 @@ import { canReadSystemInfo, readSystemInfo } from "../../lib/system-info.ts";
 import { createDevicesDialogs } from "./devices-dialogs.ts";
 import { createInventoryPresentation } from "./devices-inventory-presentation.ts";
 import { createDevicePolicyActions } from "./devices-policy-actions.ts";
-import { createDevicePolicyReads } from "./devices-policy-reads.ts";
+import { createDevicePolicyReads, devicePolicyViewProps } from "./devices-policy-reads.ts";
 import {
   createDeviceInventoryRead,
   type InventoryReadReceipt,
@@ -59,7 +59,9 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   const [gatewaySystemInfo, setGatewaySystemInfo] = createSignal<SystemInfoResult | null>(null, {
     ownedWrite: true,
   });
-  const [desktopEnvironments, setDesktopEnvironments] = createSignal<EnvironmentSummary[]>([], {
+  const [desktopEnvironments, setDesktopEnvironments] = createSignal<
+    EnvironmentSummary[] | undefined
+  >(undefined, {
     ownedWrite: true,
   });
   // Event admission compares against the latest delivery, before Solid's next flush.
@@ -160,7 +162,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
         setDesktopEnvironments(result.environments);
       }
     },
-    onError: () => setDesktopEnvironments([]),
+    onError: () => setDesktopEnvironments(undefined),
   });
   const systemInfoPolling = useVisiblePoll(60_000, refreshSystemInfo);
   const polling = useVisiblePoll(30_000, () => {
@@ -327,7 +329,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     }
     if (connected && !canLoadDesktopEnvironments()) {
       environmentsTask.cancel();
-      setDesktopEnvironments([]);
+      setDesktopEnvironments(undefined);
     }
     if (
       routeDataInitialized &&
@@ -341,6 +343,14 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       }
       void presenceTask.run();
       refreshNodeInventory(true);
+      if (
+        change.becameConnected &&
+        canAdmin &&
+        execApprovalsTarget === "gateway" &&
+        dataState.execApprovalsSnapshot
+      ) {
+        refreshExecApprovals();
+      }
       if (canManagePairing) {
         void refreshDeviceInventory(true);
       }
@@ -366,6 +376,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     dataState.devicesQueuedRefresh = "none";
     dataState.execApprovalsLoading = false;
     dataState.execApprovalsSaving = false;
+    dataState.gatewayHostDefaults = null;
     presenceTask.cancel();
     systemInfoTask.cancel();
     environmentsTask.cancel();
@@ -562,7 +573,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     // Binding disposal also resets request state; only live snapshots publish samples.
     updatePresence([]);
     setGatewaySystemInfo(null);
-    setDesktopEnvironments([]);
+    setDesktopEnvironments(undefined);
   }
 
   // Confirm before discarding a target's dirty draft. Cancellation retains the target, form,
@@ -580,6 +591,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     execApprovalsTarget = kind;
     execApprovalsTargetNodeId = nodeId;
     devices.execApprovalsSnapshot = null;
+    devices.gatewayHostDefaults = null;
     devices.execApprovalsForm = null;
     devices.execApprovalsDirty = false;
     devices.execApprovalsError = null;
@@ -649,16 +661,8 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       canAdmin,
       roleAllowsAdmin,
       configForm: bindingConfig(config),
-      configLoading: config.configLoading,
-      configSaving: config.configSaving,
-      configFormMode: config.configFormMode,
-      execApprovalsLoading: devices.execApprovalsLoading,
-      execApprovalsSaving: devices.execApprovalsSaving,
-      execApprovalsDirty: devices.execApprovalsDirty,
+      ...devicePolicyViewProps(devices, config, canRead && gatewayBinding.connected),
       execApprovalsSnapshot: approvalsSnapshot(),
-      execApprovalsForm: devices.execApprovalsForm,
-      execApprovalsError: devices.execApprovalsError,
-      execApprovalsSavedNotice: devices.execApprovalsSavedNotice,
       execApprovalsTarget,
       execApprovalsTargetNodeId,
       onDevicePairSetupOpen: () => {
@@ -686,7 +690,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       },
       onDeviceRotate: (device, role, scopes) =>
         void dialogs.reportRotationOutcome(device, role, scopes),
-      onDeviceRevoke: (deviceId, role) => void dialogs.confirmTokenRevoke(deviceId, role),
+      onDeviceRevoke: (device, role) => void dialogs.confirmTokenRevoke(device, role),
       onDeviceRename: (device) => void dialogs.editAlias(device),
       onLoadConfig: () => void context.runtimeConfig.discardDraft({ reloadOnly: true }),
       onLoadExecApprovals: refreshExecApprovals,

@@ -50,6 +50,7 @@ it("returns a native peer's successor result once after its original execution y
       assertCurrent: () => controller.signal.throwIfAborted(),
       release: () => {},
       run: (work) => work(),
+      runWithRequester: (work) => work(),
     },
   };
   mocks.prepare.mockResolvedValue(request);

@@ -74,8 +74,9 @@ type ProviderModelRouteAuthDecision =
       message: string;
       source?: ProviderModelAuthProfileSource;
       route?: ProviderModelRouteCandidate;
-      /** Credential modes cannot serve this route, independently of readiness. */
+      /** Credential contracts cannot serve this route, independently of readiness. */
       authModeIncompatible?: true;
+      userMessage?: string;
     };
 
 export type ProviderModelRouteMaterializationAuthMode = "api_key" | "aws-sdk" | "oauth" | "token";
@@ -227,13 +228,19 @@ export function selectProviderModelAuthSources(params: {
   };
 }
 
+const IDENTITY_ONLY_ACCOUNT_MESSAGE = "This account can't run models. Choose another account.";
+
 function reject(
-  reason: Extract<ProviderModelRouteAuthDecision, { kind: "rejected" }>["reason"],
+  reason: Exclude<
+    Extract<ProviderModelRouteAuthDecision, { kind: "rejected" }>["reason"],
+    "required-profile"
+  >,
   message: string,
   facts: {
     source?: ProviderModelAuthProfileSource;
     route?: ProviderModelRouteCandidate;
     authModeIncompatible?: boolean;
+    userMessage?: string;
   } = {},
 ): ProviderModelRouteAuthDecision {
   return {
@@ -242,7 +249,9 @@ function reject(
     message,
     ...(facts.source ? { source: facts.source } : {}),
     ...(facts.route ? { route: facts.route } : {}),
-    ...(facts.authModeIncompatible ? { authModeIncompatible: true } : {}),
+    ...(facts.authModeIncompatible
+      ? { authModeIncompatible: true, userMessage: facts.userMessage ?? message }
+      : {}),
   };
 }
 
@@ -352,18 +361,51 @@ export function selectProviderModelRouteAuth(params: {
     params.sourcePlan.kind === "automatic" &&
     params.sourcePlan.orderedProfiles.length > 0 &&
     params.sourcePlan.orderedProfiles.every((profile) => {
-      const requirement = resolveProviderModelRouteAuthRequirement(profile.mode);
+      // Identity-only login explicitly denies inference on every route.
+      if (profile.authRequirement === null) {
+        return true;
+      }
+      const requirement = resolveProviderModelRouteAuthRequirement(
+        profile.mode,
+        profile.authRequirement,
+      );
       return (
         requirement !== undefined &&
-        (!routeForMode(params.resolution, profile.mode) ||
+        (!routeForMode(params.resolution, profile.mode, profile.authRequirement) ||
           (configuredRequirement !== undefined && requirement !== configuredRequirement))
       );
     });
+  const profileMismatch = {
+    authModeIncompatible: onlyIncompatibleProfiles,
+    userMessage:
+      params.sourcePlan.kind === "automatic" &&
+      params.sourcePlan.orderedProfiles.length === 1 &&
+      params.sourcePlan.orderedProfiles[0]?.authRequirement === null
+        ? IDENTITY_ONLY_ACCOUNT_MESSAGE
+        : undefined,
+  };
+  const explainProfileMismatch = (message: string): string => {
+    if (!onlyIncompatibleProfiles || params.sourcePlan.kind !== "automatic") {
+      return message;
+    }
+    const offered = new Set(
+      params.sourcePlan.orderedProfiles.map((profile) =>
+        resolveProviderModelRouteAuthRequirement(profile.mode, profile.authRequirement),
+      ),
+    );
+    if (offered.has(undefined)) {
+      return message;
+    }
+    const routes = configuredRoute ? [configuredRoute] : params.resolution.routes;
+    const required = [...new Set(routes.map((route) => route.authRequirement))].join(" or ");
+    const apis = [...new Set(routes.map((route) => route.api))].join(" or ");
+    return `${message} Selected model route requires ${required} authentication (${apis}); configured profiles support ${[...offered].join(" or ")} authentication. Select a model route compatible with the configured account, or select a compatible account.`;
+  };
   if (sourceDecision.kind === "rejected") {
-    return reject(sourceDecision.reason, sourceDecision.message, {
+    return reject(sourceDecision.reason, explainProfileMismatch(sourceDecision.message), {
       source: sourceDecision.source,
       route: configuredRoute,
-      authModeIncompatible: onlyIncompatibleProfiles,
+      ...profileMismatch,
     });
   }
 
@@ -397,19 +439,24 @@ export function selectProviderModelRouteAuth(params: {
     ];
   }
   if (requiredProfile && routeProfileAttempts.length === 0) {
-    const accepted = params.resolution.routes
-      .map((candidate) => candidate.authRequirement)
-      .filter((value, index, values) => values.indexOf(value) === index)
-      .join(" or ");
-    return reject(
-      "required-profile",
-      `Auth profile "${requiredProfile.profileId}" is not compatible with ${params.provider}; the selected model route requires ${accepted} authentication.`,
-      {
-        source: requiredProfile,
-        authModeIncompatible:
-          resolveProviderModelRouteAuthRequirement(requiredProfile.mode) !== undefined,
-      },
+    const accepted = [...new Set(params.resolution.routes.map((route) => route.authRequirement))];
+    const offered = resolveProviderModelRouteAuthRequirement(
+      requiredProfile.mode,
+      requiredProfile.authRequirement,
     );
+    const account = { "api-key": "an API key", subscription: "a subscription account" };
+    const userMessage = offered
+      ? `This model route requires ${accepted.map((mode) => account[mode]).join(" or ")}, but this run requires ${account[offered]}. Choose a compatible model route or change the account for this run.`
+      : requiredProfile.authRequirement === null
+        ? IDENTITY_ONLY_ACCOUNT_MESSAGE
+        : undefined;
+    return {
+      kind: "rejected",
+      reason: "required-profile",
+      source: requiredProfile,
+      message: `Auth profile "${requiredProfile.profileId}" is not compatible with ${params.provider}; the selected model route requires ${accepted.join(" or ")} authentication.`,
+      ...(userMessage ? { authModeIncompatible: true, userMessage } : {}),
+    };
   }
   if (
     effectiveSourcePlan.kind === "automatic" &&
@@ -419,8 +466,10 @@ export function selectProviderModelRouteAuth(params: {
   ) {
     return reject(
       "explicit-order",
-      `Explicit auth order has no route-compatible profiles for ${params.provider}.`,
-      { authModeIncompatible: onlyIncompatibleProfiles },
+      explainProfileMismatch(
+        `Explicit auth order has no route-compatible profiles for ${params.provider}.`,
+      ),
+      profileMismatch,
     );
   }
 
@@ -483,13 +532,15 @@ export function selectProviderModelRouteAuth(params: {
     }
     return reject(
       "configured-auth",
-      configuredRoute
-        ? `Configured ${params.provider} authentication has no compatible credential source for the selected model route.`
-        : `No route-compatible authentication source is configured for ${params.provider}.`,
+      explainProfileMismatch(
+        configuredRoute
+          ? `Configured ${params.provider} authentication has no compatible credential source for the selected model route.`
+          : `No route-compatible authentication source is configured for ${params.provider}.`,
+      ),
       {
         source: rejectedProfile,
         route: configuredRoute,
-        authModeIncompatible: onlyIncompatibleProfiles,
+        ...profileMismatch,
       },
     );
   }

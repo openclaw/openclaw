@@ -619,15 +619,13 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     if (completedCandidates.length > 1 && candidateResult.meta.agentMeta) {
       const usage = createUsageAccumulator();
       const diagnosticUsage = createUsageAccumulator();
-      for (const candidate of completedCandidates) {
-        mergeCompletedAgentUsage({
-          usage,
-          diagnosticUsage,
-          agentMeta: candidate,
-          config: params.selection.cfg,
-          agentDir: params.selection.agentDir,
-        });
-      }
+      await mergeCompletedAgentUsage({
+        usage,
+        diagnosticUsage,
+        agentMetas: completedCandidates,
+        config: params.selection.cfg,
+        agentDir: params.selection.agentDir,
+      });
       candidateResult = {
         ...candidateResult,
         meta: {
@@ -715,6 +713,11 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     };
     return { ...fallbackResult, result, terminal, settleSessionOverride };
   } finally {
+    // A candidate handoff continues only this logical turn's fallback chain.
+    const finishedRunContext = getAgentRunContext(params.identity.runId);
+    if (finishedRunContext) {
+      finishedRunContext.transcriptContinuation = undefined;
+    }
     forgetPromptBuildDrainCacheForRun(params.identity.runId);
     try {
       assistantErrorTranscript.settle(failed && !params.abortSignal?.aborted);

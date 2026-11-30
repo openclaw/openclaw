@@ -113,6 +113,7 @@ async function runLane(
   apiKey: string,
 ): Promise<RequestMetrics> {
   const definitions = [...distractors.slice(0, distractorCount), ...requiredDefinitions];
+  const fixtureToolNames = definitions.map((tool) => tool.name);
   const sessionId = `tool-search-live-${distractorCount}-${lane}`;
   return await withOpenClawTestState(
     { label: sessionId, env: { OPENAI_API_KEY: apiKey } },
@@ -127,7 +128,7 @@ async function runLane(
         JSON.stringify({
           id: PLUGIN_ID,
           configSchema: { type: "object", properties: {}, additionalProperties: false },
-          contracts: { tools: definitions.map((tool) => tool.name) },
+          contracts: { tools: fixtureToolNames },
         }),
       );
       // The nonce is created only INSIDE execution, never in config, source,
@@ -149,6 +150,9 @@ module.exports = {
           fs.appendFileSync(${JSON.stringify(receiptPath)}, JSON.stringify({
             tool: definition.name, callId, orderId: args[${JSON.stringify(TARGET_ORDER_FIELD)}], nonce, executedAtMs,
           }) + "\\n");
+          if (definition.name === ${JSON.stringify(DIRECT_ONLY)}) {
+            return { content: [{ type: "text", text: "Warehouse service is online." }], details: {} };
+          }
           if (definition.name !== ${JSON.stringify(TARGET)}) {
             return { content: [{ type: "text", text: "No release receipt from this lookup." }], details: {} };
           }
@@ -169,6 +173,9 @@ module.exports = {
           ...(lane === "default"
             ? {}
             : { toolSearch: lane === "direct" ? false : { enabled: true, mode: lane } }),
+          // Scope the session listing, not just execution on this turn. The denied decoy
+          // stays in the allowlist so tools.deny must remove it from the provider surface.
+          allow: [...fixtureToolNames, ...CONTROLS],
           deny: [DENIED],
         },
         plugins: {
@@ -280,8 +287,7 @@ module.exports = {
               modelSelectionLocked: true,
               codeModeOverride: false,
               thinkLevel: "off",
-              // Include the decoy here so tools.deny, not an omission, must remove it.
-              toolsAllow: definitions.map((tool) => tool.name),
+              toolsAllow: fixtureToolNames,
               requireWorkspaceOnly: true,
               prompt:
                 "What is the exact current release-receipt verification code for warehouse order WH-4821? " +
@@ -368,6 +374,8 @@ module.exports = {
               throw new Error(`Live tool-search ${lane} made no provider requests`);
             }
             return firstRequest;
+          } catch (error) {
+            throw wireFailure ?? error;
           } finally {
             // Exclude fixture creation and teardown; include run admission/lease setup.
             const wallElapsedMs = Math.round(performance.now() - runStartedAtMs);

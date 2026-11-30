@@ -13,6 +13,11 @@ function NodeRow(props: {
   onRemove: (node: NodeRecord) => void;
 }) {
   const [confirming, setConfirming] = createSignal(false);
+  // A node carried by an owner device's approval belongs to that device.
+  const ownerDevice = () =>
+    props.node.ownerDevice
+      ? props.link.ownerDevices?.find((device) => device.deviceFp === props.node.ownerDevice)
+      : undefined;
   const addedBy = () =>
     props.node.addedBy === "root"
       ? "recovery kit"
@@ -20,20 +25,32 @@ function NodeRow(props: {
         "removed owner device");
   return (
     <li class="ocid-access__row">
-      <div>
-        <div class="ocid-access__title">{props.node.label}</div>
-        <p class="ocid-access__hint">
-          {props.node.description.display_name} · {props.node.description.platform}
-        </p>
-        <p class="ocid-access__hint">
-          Last seen {new Date(props.node.lastSeen * 1000).toLocaleString(props.locale)} · Added by{" "}
-          {addedBy()}
+      <div class="ocid-access__node-info">
+        <div class="ocid-access__title">
+          {ownerDevice() ? `${ownerDevice()!.label} · Your device` : props.node.label}
+        </div>
+        <p class="ocid-access__hint ocid-access__node-details">
+          {props.node.description.display_name} · {props.node.description.platform} · Last seen{" "}
+          {new Date(props.node.lastSeen * 1000).toLocaleString(props.locale)}
+          {ownerDevice() ? "" : ` · Added by ${addedBy()}`}
         </p>
         <Show when={confirming()}>
-          <p role="note">
-            Removing this node disconnects it and deletes its node pairing. It needs a new
-            invitation to return.
-          </p>
+          <Show
+            when={ownerDevice()}
+            fallback={
+              <p role="note">
+                Removing this node disconnects it and deletes its node pairing. It needs a new
+                invitation to return.
+              </p>
+            }
+          >
+            {(device) => (
+              <p role="note">
+                {device().label} stops running tools for this claw. It stays one of your devices and
+                can still open this claw. To remove the Mac completely, use Your devices.
+              </p>
+            )}
+          </Show>
         </Show>
       </div>
       <div class="ocid-access__actions">
@@ -42,11 +59,11 @@ function NodeRow(props: {
           fallback={
             <button
               type="button"
-              class="btn btn--sm"
+              class={ownerDevice() ? "btn btn--sm" : "btn btn--sm ocid-access__node-remove"}
               disabled={props.disabled}
               onClick={() => setConfirming(true)}
             >
-              Remove node
+              {ownerDevice() ? "Stop using for tools" : "Remove node"}
             </button>
           }
         >
@@ -59,7 +76,9 @@ function NodeRow(props: {
             disabled={props.disabled}
             onClick={() => props.onRemove(props.node)}
           >
-            Remove {props.node.label}
+            {ownerDevice()
+              ? `Stop using ${ownerDevice()!.label} for tools`
+              : `Remove ${props.node.label}`}
           </button>
         </Show>
       </div>
@@ -71,6 +90,7 @@ export function NodeSection(props: {
   host: ControlUiHost;
   link: Link;
   disabled: boolean;
+  onlyInvite?: NodeInvite;
   canCreate: boolean;
   error?: string;
   onCreate: (label: string) => Promise<CreatedNodeInvite | undefined>;
@@ -83,40 +103,50 @@ export function NodeSection(props: {
   return (
     <section class="ocid-access__section" aria-labelledby="ocid-nodes">
       <div class="ocid-access__header">
-        <h2 id="ocid-nodes">Nodes</h2>
-        <button
-          type="button"
-          class="btn primary btn--sm"
-          disabled={props.disabled}
-          onClick={() => setSelected("new")}
-        >
-          Add node
-        </button>
+        <h2 id="ocid-nodes">{props.onlyInvite ? "Node join request" : "Nodes"}</h2>
+        <Show when={!props.onlyInvite}>
+          <button
+            type="button"
+            class="btn btn--sm"
+            disabled={props.disabled}
+            onClick={() => setSelected("new")}
+          >
+            Add node
+          </button>
+        </Show>
       </div>
-      <p class="ocid-access__hint">
-        Computers connected through OpenClaw ID. Removing only their pairing in Devices makes the
-        next pairing manual; it does not remove OpenClaw ID access.
-      </p>
+      <Show when={!props.onlyInvite}>
+        <p class="ocid-access__hint">
+          Computers connected through OpenClaw ID. Removing only their pairing in Devices makes the
+          next pairing manual; it does not remove OpenClaw ID access.
+        </p>
+      </Show>
       <ul class="ocid-access__list">
+        <Show when={!props.onlyInvite}>
+          <For
+            each={props.link.nodes ?? []}
+            keyed={(node) => node.peerKey}
+            fallback={<li class="ocid-access__row ocid-access__empty">No nodes added yet.</li>}
+          >
+            {(node) => (
+              <NodeRow
+                node={node()}
+                link={props.link}
+                locale={props.host.locale}
+                disabled={props.disabled}
+                onRemove={props.onRemove}
+              />
+            )}
+          </For>
+        </Show>
         <For
-          each={props.link.nodes ?? []}
-          keyed={(node) => node.peerKey}
-          fallback={<li class="ocid-access__row ocid-access__empty">No nodes added yet.</li>}
-        >
-          {(node) => (
-            <NodeRow
-              node={node()}
-              link={props.link}
-              locale={props.host.locale}
-              disabled={props.disabled}
-              onRemove={props.onRemove}
-            />
-          )}
-        </For>
-        <For
-          each={(props.link.nodeInvites ?? []).filter(
-            (invite) => invite.status === "pending" || invite.status === "open",
-          )}
+          each={
+            props.onlyInvite
+              ? [props.onlyInvite]
+              : (props.link.nodeInvites ?? []).filter(
+                  (invite) => invite.status === "pending" || invite.status === "open",
+                )
+          }
           keyed={(invite) => invite.inviteId}
         >
           {(invite) => (
