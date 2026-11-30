@@ -24,6 +24,7 @@ import { readEngineAnchorIdentity } from "../infra/database-engine/physical-stor
 import { hasErrnoCode } from "../infra/errno.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { listLegacyPairingStoreFiles } from "../infra/pairing-files.js";
+import { probeSqliteDatabaseHeaders } from "../infra/sqlite-header-probe.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { detectLegacyApnsRegistrations } from "../infra/state-migrations.apns.js";
@@ -469,14 +470,9 @@ export async function preflightStateUpgrade(
 }
 
 function isSqliteFile(pathname: string): boolean {
-  const header = Buffer.from("SQLite format 3\0", "latin1");
-  const fd = fs.openSync(pathname, "r");
-  try {
-    const actual = Buffer.alloc(header.length);
-    return fs.readSync(fd, actual, 0, actual.length, 0) === actual.length && actual.equals(header);
-  } finally {
-    fs.closeSync(fd);
-  }
+  // Probe in an isolated worker so closing a raw descriptor never releases
+  // another live connection's POSIX locks on the same inode.
+  return probeSqliteDatabaseHeaders([pathname]).get(pathname) === true;
 }
 
 /** Paths whose build-named image the frozen launcher can discover and rename. */

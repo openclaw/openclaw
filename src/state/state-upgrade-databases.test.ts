@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as sqliteHeaderProbe from "../infra/sqlite-header-probe.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
 import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
 import {
@@ -319,3 +320,21 @@ it.each(["legacy-main", "state-db"])(
     expect(targets.some((target) => target.version === 0)).toBe(location === "legacy-main");
   },
 );
+
+it("probes database headers out-of-process so live POSIX locks are not dropped", async () => {
+  const root = dirs.make("state-boundary-header-probe-");
+  const shared = path.join(root, "state", "openclaw.sqlite");
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  {
+    using database = new DatabaseSync(shared);
+    database.exec(OPENCLAW_STATE_SCHEMA_SQL);
+    database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+  }
+  const probeSpy = vi.spyOn(sqliteHeaderProbe, "probeSqliteDatabaseHeaders");
+  const openSpy = vi.spyOn(fs, "openSync");
+  await withArtifactPreservingStateReads(() =>
+    discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root }),
+  );
+  expect(probeSpy).toHaveBeenCalledWith([shared]);
+  expect(openSpy.mock.calls.map((call) => String(call[0]))).not.toContain(shared);
+});
