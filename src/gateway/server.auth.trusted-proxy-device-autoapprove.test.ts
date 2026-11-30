@@ -401,6 +401,35 @@ describe("trusted-proxy operator device auto-approval", () => {
     await expectApprovedScopes(identity.deviceId, ["operator.questions"]);
   });
 
+  test("admits a manually approved node device on proxy identity without shared credentials", async () => {
+    const { identityPath, identity } = await prepareAutoApproval(READ);
+    const port = await sharedProxyPort();
+    const connectNode = async (headers: Record<string, string>) =>
+      await withBrowserWs(port, headers, async (ws) =>
+        connectReq(ws, {
+          skipDefaultAuth: true,
+          client: NODE_CLIENT,
+          role: "node",
+          scopes: [],
+          deviceIdentityPath: identityPath,
+        }),
+      );
+    const headers = trustedProxyHeaders();
+    delete headers.origin;
+
+    expect((await connectNode(headers)).error?.message).toContain("pairing required");
+    const [pending] = await pendingFor(identity.deviceId);
+    await approveDevicePairing(pending.requestId, { callerScopes: ["operator.admin"] });
+
+    expect(await connectNode(headers)).toMatchObject({
+      ok: true,
+      payload: { auth: { method: "trusted-proxy", role: "node", scopes: [] } },
+    });
+    const withoutIdentity = { ...headers };
+    delete withoutIdentity["x-forwarded-user"];
+    expect((await connectNode(withoutIdentity)).ok).toBe(false);
+  });
+
   test("leaves mixed node and operator requests pending for manual approval", async () => {
     const { identityPath, identity } = await prepareAutoApproval(READ);
 
