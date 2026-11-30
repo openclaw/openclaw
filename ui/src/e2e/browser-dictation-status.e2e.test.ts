@@ -118,15 +118,7 @@ suite.define(() => {
           methodResponses: createDictationMethodResponses(),
         });
         await page.goto(`${suite.server.baseUrl}${route}`);
-        const microphone = button(page, route === "new" ? "Dictate" : "Start voice input", true);
-        if (route === "new") {
-          await microphone.click();
-        } else {
-          await microphone.hover();
-          await page.mouse.down();
-          await gateway.waitForRequest("talk.session.create");
-          await page.mouse.up();
-        }
+        await button(page, route === "new" ? "Dictate" : "Dictation", true).click();
         const listening = page.locator(".agent-chat__dictation-phase--listening");
         await listening.waitFor();
         await gateway.waitForRequest("talk.session.appendAudio");
