@@ -287,10 +287,11 @@ it("rejects deferred activation from providers without a retry-safe contract", a
   await fixture.unpromoted();
 });
 
-it("ends a pending imported-model verification when the setup session is cancelled", async () => {
+it("ends a pending imported-model verification probe when the setup session is cancelled", async () => {
   const controller = new AbortController();
-  let enterVerification!: () => void;
-  const inVerification = new Promise<void>((resolve) => (enterVerification = resolve));
+  let enterProbe!: () => void;
+  const inProbe = new Promise<void>((resolve) => (enterProbe = resolve));
+  let probe!: Promise<never>;
   fixture.install({
     mutateDuringApply: async (ctx) => {
       await mutateConfig(ctx, (draft) => {
@@ -300,19 +301,46 @@ it("ends a pending imported-model verification when the setup session is cancell
       });
     },
   });
-  mocks.verify.mockImplementation(
-    ({ signal }: Parameters<typeof offerLiveModelVerification>[0]) =>
-      new Promise((_resolve, reject) => {
-        enterVerification();
-        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-      }),
-  );
+  // The real offerLiveModelVerification runs; only the provider probe is held open,
+  // and it ends only when the signal it receives aborts.
+  mocks.verify.mockImplementation(offerLiveModelVerification);
+  mocks.runEmbedded.mockImplementation((params: { abortSignal?: AbortSignal }) => {
+    probe = new Promise<never>((_resolve, reject) => {
+      enterProbe();
+      const signal = params.abortSignal;
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    return probe;
+  });
   const imported = fixture.run(undefined, controller.signal);
-  await inVerification;
+  await inProbe;
   controller.abort(new WizardCancelledError());
-  await expect(imported).rejects.toThrow(WizardCancelledError);
+  // A bare await would hang until the probe's own timeout, so bound the wait and fail with the cause.
+  expect(await settleWithin(probe, 5_000)).toBeInstanceOf(WizardCancelledError);
+  expect(await settleWithin(imported, 5_000)).not.toBe(stillPending);
   await fixture.unpromoted();
 });
+
+const stillPending = Symbol("still pending");
+
+// Resolves with the promise's outcome (its value or its rejection), or stillPending after ms.
+async function settleWithin<T>(promise: Promise<T>, ms: number): Promise<unknown> {
+  let timer!: ReturnType<typeof setTimeout>;
+  const timedOut = new Promise<typeof stillPending>((resolve) => {
+    timer = setTimeout(() => resolve(stillPending), ms);
+  });
+  try {
+    return await Promise.race([
+      promise.then(
+        (value) => value,
+        (error: unknown) => error,
+      ),
+      timedOut,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 it.each([true, false])(
   "verifies a pre-roster import without durable session admission (provider succeeds: %s)",

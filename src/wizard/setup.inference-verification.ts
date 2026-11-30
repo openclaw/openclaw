@@ -249,6 +249,7 @@ export async function offerLiveModelVerification(params: {
                 }
               : {}),
             ...(params.agentDir ? { agentDir: params.agentDir } : {}),
+            ...(params.signal ? { signal: params.signal } : {}),
           }),
         );
       result = profileId
