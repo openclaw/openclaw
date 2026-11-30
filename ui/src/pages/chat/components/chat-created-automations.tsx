@@ -1,6 +1,7 @@
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import { pathForRoute } from "../../../app-route-paths.ts";
 import { AutomationCard, AutomationCardClock } from "../../../components/automation-card.tsx";
+import type { IconName } from "../../../components/icon-data.ts";
 import { iconButtonClass, ROW_GLYPH_STROKE } from "../../../components/solid/icon-button.tsx";
 import { Icon, sessionIcon } from "../../../components/solid/icon.tsx";
 import { Menu, type MenuItem } from "../../../components/solid/menu.tsx";
@@ -53,19 +54,38 @@ function LiveAutomation(props: { jobId: string; name: string }) {
   const menuId = createUniqueId();
   // The optimistic target shows while the write is in flight.
   const enabled = (saved: { enabled: boolean }) => state().saving ?? saved.enabled;
+  const menuItem = (id: string, label: string, icon: IconName, rest: Partial<MenuItem> = {}) =>
+    ({
+      id,
+      label,
+      class: "session-menu__item",
+      icon: (
+        <span class="session-menu__icon" aria-hidden="true">
+          <Icon name={icon} />
+        </span>
+      ),
+      content: <span class="session-menu__text">{label}</span>,
+      ...rest,
+    }) satisfies MenuItem;
   const menuItems = (saved: NonNullable<CronJobObservation["job"]>): MenuItem[] => {
     const locked = !state().writable;
+    const active = enabled(saved);
     return [
-      {
-        id: "toggle",
-        label: t(enabled(saved) ? "chat.sessionAutomation.pause" : "chat.sessionAutomation.resume"),
-        disabled: locked || state().saving !== undefined,
-      },
+      menuItem(
+        "toggle",
+        t(active ? "chat.sessionAutomation.pause" : "chat.sessionAutomation.resume"),
+        active ? "pause" : "play",
+        { disabled: locked || state().saving !== undefined },
+      ),
       // A paused script copy must be reviewed and resumed before it may run.
       ...(saved.enabled || saved.payloadSource?.kind !== "scriptCopy"
-        ? [{ id: "run", label: t("cron.actions.runNow"), disabled: locked || state().running }]
+        ? [
+            menuItem("run", t("cron.actions.runNow"), "zap", {
+              disabled: locked || state().running,
+            }),
+          ]
         : []),
-      { id: "open", label: t("chat.sessionAutomation.open"), href: href() },
+      menuItem("open", t("chat.sessionAutomation.open"), "arrowUpRight", { href: href() }),
     ];
   };
   const runNow = () => {
