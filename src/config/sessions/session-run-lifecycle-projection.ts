@@ -448,7 +448,13 @@ export function projectSessionLifecyclePatch(
     !restartResumeSkipReason(params.canonicalKey, entry)
   ) {
     // A timed-out shutdown marker must not turn cancellation into a lost continuation.
-    patch.resumeAfterRestart = entry.resumeAfterRestart ?? { queuedInputIds: [] };
+    const marker = entry.resumeAfterRestart ?? { queuedInputIds: [] };
+    patch.resumeAfterRestart =
+      eventRunId &&
+      entry.lifecycleRunId === eventRunId &&
+      params.event.data?.executionStarted !== false
+        ? { ...marker, sourceRunId: eventRunId }
+        : marker;
   }
   const stopped =
     patch.status === "killed" &&

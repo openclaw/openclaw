@@ -22,7 +22,10 @@ import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
-import { hasAgentRunContextExecutionOwner } from "../infra/agent-run-registry.js";
+import {
+  getAgentRunContext,
+  hasAgentRunContextExecutionOwner,
+} from "../infra/agent-run-registry.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { completeGatewayAgentRestartRecovery } from "../infra/gateway-boot-lifecycle.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -54,7 +57,7 @@ import {
   recordUnreachableYieldFailure,
 } from "./session-restart-resume-failure.js";
 import { createRestartResumeSummary } from "./session-restart-resume-log.js";
-import { GATEWAY_RESTART_RESUME_TEXT } from "./session-restart-resume-prompt.js";
+import { buildGatewayRestartResumeText } from "./session-restart-resume-prompt.js";
 import { selectRestartSessions, type SessionIdentity } from "./session-restart-resume-selection.js";
 import { prepareSessionSystemTurnAuthority } from "./session-system-turn-authority.js";
 
@@ -155,6 +158,19 @@ async function persistRunningSessions(
               );
               continue;
             }
+            const runId = entry.lifecycleRunId;
+            const run =
+              runId && hasAgentRunContextExecutionOwner(runId)
+                ? getAgentRunContext(runId)
+                : undefined;
+            const sourceRunId =
+              run?.agentId === session.agentId &&
+              run.sessionKey === sessionKey &&
+              run.sessionId === entry.sessionId
+                ? runId
+                : !runId
+                  ? entry.resumeAfterRestart?.sourceRunId
+                  : undefined;
             preserve.push({ session, preserve: queued.preserve });
             replacements.push({
               sessionKey,
@@ -164,6 +180,7 @@ async function persistRunningSessions(
                   // Cron retains its occurrence; only the accepted human queue restarts here.
                   ...(session.scheduledAutomation ? { resumeTurn: false as const } : {}),
                   ...(directChat ? { directChat: true } : {}),
+                  ...(sourceRunId ? { sourceRunId } : {}),
                   queuedInputIds: queued.queuedInputIds,
                   queuedInputSources: queued.queuedInputSources,
                   operatorSource:
@@ -452,7 +469,10 @@ async function resumeRestartStore(
                 selected.status === "interrupted" &&
                 selected.updatedAt <= performance.timeOrigin &&
                 selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS)
-                ? { queuedInputIds: [] }
+                ? {
+                    queuedInputIds: [],
+                    ...(orphanedRun ? { sourceRunId: selected.lifecycleRunId } : {}),
+                  }
                 : undefined);
             if (!marker && !selected.mainRestartRecovery && !orphanedRun) {
               return { result: undefined };
@@ -573,7 +593,7 @@ async function resumeRestartStore(
               const receipt = withPluginRuntimeGatewayContextResolver(
                 context.resolveGatewayContext,
                 () =>
-                  enqueueSessionEventForHost(GATEWAY_RESTART_RESUME_TEXT, {
+                  enqueueSessionEventForHost(buildGatewayRestartResumeText(marker.sourceRunId), {
                     agentId,
                     sessionKey,
                     source: "restart",

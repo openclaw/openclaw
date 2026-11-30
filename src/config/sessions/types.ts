@@ -729,6 +729,8 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   sessionDiffBaselineCapture?: import("./session-diff-baseline-capture.js").SessionDiffBaselineCapture;
   /** Written only by committed graceful shutdown, consumed by the next startup. */
   resumeAfterRestart?: {
+    /** Backend execution that owns the interrupted work, when known. */
+    sourceRunId?: string;
     /** False retains only accepted inputs; the scheduler still owns the interrupted turn. */
     resumeTurn?: false;
     /** A direct chat turn in a visible spawned session, not the original delegated run. */

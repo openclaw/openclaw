@@ -38,6 +38,18 @@ export function applySessionEntryWritePolicy(
         : {}),
     };
   }
+  const sourceRunId = normalizedEntry.resumeAfterRestart?.sourceRunId;
+  const nextRunId = normalizedEntry.lifecycleRunId;
+  if (
+    sourceRunId &&
+    nextRunId &&
+    nextRunId !== sourceRunId &&
+    nextRunId !== canonicalPreviousEntry?.lifecycleRunId
+  ) {
+    // The next execution owns its own evidence; retain separately accepted queued inputs.
+    const { sourceRunId: _predecessor, ...marker } = normalizedEntry.resumeAfterRestart!;
+    normalizedEntry = { ...normalizedEntry, resumeAfterRestart: marker };
+  }
   if (
     canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId &&
     canonicalPreviousEntry.lifecycleRevision === normalizedEntry.lifecycleRevision &&
