@@ -220,7 +220,7 @@ struct RootSearchScreen: View {
             RootSearchPage(
                 id: "cron:\(job.id)",
                 title: job.name,
-                systemImage: "clock",
+                systemImage: RootSidebarIcon.symbolName(for: .cron),
                 kind: .automation,
                 target: .destination(.cron))
         }

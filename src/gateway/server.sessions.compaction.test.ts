@@ -45,7 +45,7 @@ import {
   getTestPluginRegistry,
 } from "./test-helpers.plugin-registry.js";
 import { claimRpcSourceForTest, createRpcSourceForTest } from "./test-helpers.rpc-source.js";
-import { testConfigRoot } from "./test-helpers.runtime-state.js";
+import { testConfigRoot, testState } from "./test-helpers.runtime-state.js";
 import { holdCompaction } from "./test/server-sessions-compaction.test-helpers.js";
 import {
   setupGatewaySessionsTestHarness,
@@ -424,41 +424,53 @@ test("sessions.compact records terminal Codex native compaction with a stale neg
   ws.close();
 });
 
-test("sessions.compact targets the persisted native CLI session", async () => {
-  const pluginRegistry = getTestPluginRegistry();
-  pluginRegistry.cliBackends.push(createClaudeCliRegistrationFixture());
-  setActivePluginRegistry(pluginRegistry);
-  await createCompactionSession("sess-claude", {
-    totalLines: 2,
-    entry: {
-      providerOverride: "anthropic",
-      modelOverride: "claude-opus-4-6",
-      cliSessionBindings: {
-        "claude-cli": { sessionId: "native-claude-session" },
+test.each(["local", "sandbox", "node", "acp"] as const)(
+  "sessions.compact only uses the configured cwd for a local native CLI session (%s)",
+  async (placement) => {
+    const cwd = path.join(testConfigRoot.value, "task-repo");
+    const sessionKey = placement === "acp" ? "agent:main:acp:child" : "agent:main:main";
+    testState.agentsConfig = {
+      entries: { main: { cwd, sandbox: { mode: placement === "sandbox" ? "all" : "off" } } },
+    };
+    const pluginRegistry = getTestPluginRegistry();
+    pluginRegistry.cliBackends.push(createClaudeCliRegistrationFixture());
+    setActivePluginRegistry(pluginRegistry);
+    await createCompactionSession("sess-claude", {
+      sessionKey,
+      totalLines: 2,
+      entry: {
+        ...(placement === "node" ? { execHost: "node" as const, execNode: "paired-node" } : {}),
+        providerOverride: "anthropic",
+        modelOverride: "claude-opus-4-6",
+        cliSessionBindings: {
+          "claude-cli": { sessionId: "native-claude-session" },
+        },
       },
-    },
-  });
-  embeddedRunMock.compactEmbeddedAgentSession.mockResolvedValueOnce({
-    ok: true,
-    compacted: true,
-  });
-  const { ws } = await openClient();
-  try {
-    const compacted = await rpcReq(ws, "sessions.compact", { key: "main" });
-    expectMainCompactionResult(compacted, true);
-    expect(embeddedRunMock.compactEmbeddedAgentSession).toHaveBeenCalledWith(
-      expect.objectContaining({
-        agentHarnessId: "claude-cli",
-        cliSessionBinding: expect.objectContaining({ sessionId: "native-claude-session" }),
-        cliSessionId: "native-claude-session",
-        trigger: "manual",
-      }),
-      expect.objectContaining({ onCommitted: expect.any(Function) }),
-    );
-  } finally {
-    ws.close();
-  }
-});
+    });
+    embeddedRunMock.compactEmbeddedAgentSession.mockResolvedValueOnce({
+      ok: true,
+      compacted: true,
+    });
+    const { ws } = await openClient();
+    try {
+      const compacted = await rpcReq(ws, "sessions.compact", { key: sessionKey });
+      expect(compacted).toMatchObject({ ok: true, payload: { key: sessionKey, compacted: true } });
+      expect(embeddedRunMock.compactEmbeddedAgentSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentHarnessId: "claude-cli",
+          cwd: placement === "local" ? cwd : undefined,
+          workspaceDir: path.join(testConfigRoot.value, "workspace"),
+          cliSessionBinding: expect.objectContaining({ sessionId: "native-claude-session" }),
+          cliSessionId: "native-claude-session",
+          trigger: "manual",
+        }),
+        expect.objectContaining({ onCommitted: expect.any(Function) }),
+      );
+    } finally {
+      ws.close();
+    }
+  },
+);
 
 test("sessions.compact emits a terminal operation event when persistence fails", async () => {
   await createCompactionSession("sess-compact-write-failure");

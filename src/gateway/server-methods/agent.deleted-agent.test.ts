@@ -32,7 +32,7 @@ const { agentRunHandler: handleAgent } = await import("./agent-run-handler.js");
 
 async function invoke(
   params: Record<string, unknown>,
-  client: Parameters<typeof handleAgent>[0]["client"] = null,
+  client: Parameters<typeof handleAgent>[0]["client"],
   pending?: { dedupe: Map<string, unknown>; sessionKey: string; agent: string },
 ) {
   const respond = vi.fn<RespondFn>();

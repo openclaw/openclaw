@@ -59,6 +59,7 @@ export type PreparedTranscriptReport = {
 export type TranscriptReportCommit = {
   committed: boolean;
   projectionNeedsReconcile: boolean;
+  assistantUpdate?: { messageId: string; messageSeq?: number; lifecycleRevision?: string };
   abortedPartial?: AbortedSessionTranscriptPartialResult;
   sessionEntryChanged?: boolean;
   entry?: InternalSessionEntry;

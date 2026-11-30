@@ -19,6 +19,7 @@ import {
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
+import { reportLauncherUsageError } from "../update/launcher-usage-error.js";
 import { resolveCliArgvInvocation } from "./argv-invocation.js";
 import {
   normalizeGeneratedHelpCommandArgv,
@@ -55,6 +56,7 @@ import { getCoreCliCommandDescriptors } from "./program/core-command-descriptors
 import { getSubCliEntriesCore } from "./program/subcli-descriptors.js";
 import {
   findSubcommand,
+  isCommanderParseExit,
   isOfflineSetupExplanation,
   normalizeRootNoColorArgvForProgram,
   resolveRootOptionRole,
@@ -176,6 +178,7 @@ async function runGatewayRunFastPath(
     if (!isCommanderParseExit(error)) {
       throw error;
     }
+    reportLauncherUsageError(error.exitCode);
     process.exitCode = error.exitCode;
   }
 }
@@ -415,19 +418,6 @@ async function resolveLocalGatewayProbeTargets(
           },
         ];
   return { targets, auth: connection.auth };
-}
-
-function isCommanderParseExit(error: unknown): error is { exitCode: number } {
-  if (!error || typeof error !== "object") {
-    return false;
-  }
-  const candidate = error as { code?: unknown; exitCode?: unknown };
-  return (
-    typeof candidate.exitCode === "number" &&
-    Number.isInteger(candidate.exitCode) &&
-    typeof candidate.code === "string" &&
-    candidate.code.startsWith("commander.")
-  );
 }
 
 function findBuiltInCommandDescriptor(primary: string) {
@@ -732,6 +722,7 @@ async function runCliWithPreparedOutputMode(
   if (!parsedContainer.ok) {
     await installConsoleCapture();
     await configureStartupTraces();
+    reportLauncherUsageError(1);
     throw new Error(parsedContainer.error);
   }
   const containerTargetName =
@@ -750,6 +741,7 @@ async function runCliWithPreparedOutputMode(
   }
   if (!parsedProfile.ok) {
     await configureStartupTraces();
+    reportLauncherUsageError(1);
     throw new Error(parsedProfile.error);
   }
   if (parsedProfile.profile) {
@@ -757,6 +749,7 @@ async function runCliWithPreparedOutputMode(
   }
   if (containerTargetName && parsedProfile.profile) {
     await configureStartupTraces();
+    reportLauncherUsageError(1);
     throw new Error("--container cannot be combined with --profile/--dev");
   }
 
@@ -1295,6 +1288,7 @@ async function runCliWithPreparedOutputMode(
         if (!isCommanderParseExit(error)) {
           throw error;
         }
+        reportLauncherUsageError(error.exitCode);
         if (isJsonOutputModeActive(parseArgv) && error.exitCode !== 0) {
           throw error;
         }

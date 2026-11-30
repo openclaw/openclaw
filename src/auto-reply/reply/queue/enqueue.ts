@@ -2,6 +2,8 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isRequiredReplyExpectation } from "../../../agents/reply-completion.js";
 import { normalizeChatType } from "../../../channels/chat-type.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
+import { withSystemEventOwner } from "../../../infra/system-event-ownership.js";
+import { enqueueSystemEvent, peekSystemEventEntries } from "../../../infra/system-events.js";
 import {
   diagnosticLogger,
   logMessageQueuedWithBacklogPolicy,
@@ -16,7 +18,7 @@ import {
   findSessionControllerSourceMailbox,
 } from "../../../sessions/session-controller.mailbox.js";
 import { applyQueueDropPolicy, countPendingQueueItems } from "../../../utils/queue-helpers.js";
-import { preserveAmbientOverflowContext } from "./ambient-context.js";
+import { preserveAmbientOverflowContext, preview } from "./ambient-context.js";
 import { resolveFollowupAuthorizationKey } from "./delivery-context.js";
 import { dropAbortedFollowups, rememberFollowupDrainCallback } from "./drain.js";
 import {
@@ -36,6 +38,7 @@ import {
 
 const RECENT_MESSAGE_ID_TTL = 5 * 60 * 1000;
 const MAX_RECENT_MESSAGE_IDS = 10_000;
+const QUEUE_DROP_OLD_CONTEXT_KEY = "queue:drop-old";
 
 function followupMessageRouteIdentityKey(run: FollowupRun): string {
   return JSON.stringify([
@@ -376,6 +379,28 @@ function applyFollowupQueueOverflow(
         item.userTurnTranscriptRecorder?.finishPendingInput?.("cancelled", "overflow");
         item.onQueueDisposition?.("queue-cap-old");
         completeFollowupRunLifecycle(item, { kind: "dropped", reason: "queue-cap-old" });
+      }
+      // The operator chose to discard the text; tell the agent only that it happened.
+      // Evictions before the next turn coalesce into one notice with a running count.
+      const latest = dropped.at(-1);
+      if (latest?.run.sessionKey) {
+        const eventOptions = withSystemEventOwner(
+          {
+            sessionKey: latest.run.sessionKey,
+            contextKey: QUEUE_DROP_OLD_CONTEXT_KEY,
+            replace: true,
+          },
+          latest.run.agentId,
+        );
+        const pending = peekSystemEventEntries(eventOptions.sessionKey).find(
+          (event) => event.contextKey === QUEUE_DROP_OLD_CONTEXT_KEY,
+        );
+        const count = dropped.length + Number(pending?.text.match(/^Dropped (\d+) /)?.[1] ?? 0);
+        const sender = preview(latest.run.senderName || latest.run.senderId || "unknown", 80);
+        enqueueSystemEvent(
+          `Dropped ${count} queued ${count === 1 ? "message" : "messages"} because the session queue was full (drop: old). Latest sender: ${JSON.stringify(sender)}.`,
+          eventOptions,
+        );
       }
     },
     isProtected: (item) => item.protectFromQueueOverflow === true,

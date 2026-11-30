@@ -1,11 +1,12 @@
+import { Type } from "typebox";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProgressCardPutResult } from "../../../../packages/gateway-protocol/src/index.js";
-import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import type { Context, Model } from "../../../llm/types.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { createReplyOperation, type ReplyOperation } from "../../../sessions/session-controller.js";
 import { createOpenClawCodingToolsInternal } from "../../agent-tools.js";
+import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -176,10 +177,9 @@ it.each([
         const check = context.messages.findLast(
           (message) =>
             message.role === "user" &&
-            JSON.stringify(message.content).includes("latest successfully saved plan"),
+            JSON.stringify(message.content).includes("Continue unfinished work"),
         );
         expect(check).toBeDefined();
-        expect(JSON.stringify(check?.content)).toContain(SILENT_REPLY_TOKEN);
         return respond(model, [toolCall("remaining-repair", "repair")], "toolUse");
       },
       "Both repairs verified.",
@@ -202,6 +202,216 @@ it.each([
     expect(session.messages.filter((message) => message.role === "toolResult")).toHaveLength(3);
   },
 );
+
+it("advances tool work without requiring a plan or Goal", async () => {
+  const repair = vi.fn(async (_id: string) => ({
+    content: [{ type: "text" as const, text: "ok" }],
+    details: {},
+  }));
+  const { session } = await createTestSession({
+    customTools: [{ ...createStubTool("repair"), execute: repair }],
+  });
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      completionCheck: { unfinishedPlan: false, checked: false },
+      inputProvenance: { kind: "external_user" },
+    },
+  });
+  mockTurns(
+    [toolCall("first", "repair")],
+    "The deployment needs operator approval. I reported that blocker; the independent repair remains.",
+    (model, context) => {
+      const reminder = JSON.stringify(context.messages.at(-1)?.content);
+      expect(reminder).toContain("If nothing can advance");
+      return respond(model, [toolCall("independent-repair", "repair")], "toolUse");
+    },
+    "Verified.",
+  );
+  await session.prompt("Check deployment approval and fix the independent failure.");
+  await prepared.subscription.waitForPendingEvents();
+  expect(repair.mock.calls.map(([id]) => id)).toEqual(["first", "independent-repair"]);
+  expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Verified."]);
+});
+
+it("checks the original assignment after a child settles", async () => {
+  const repair = vi.fn(async (_id: string) => ({
+    content: [{ type: "text" as const, text: "ok" }],
+    details: {},
+  }));
+  const { session } = await createTestSession({
+    customTools: [{ ...createStubTool("repair"), execute: repair }],
+  });
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      completionCheck: { unfinishedPlan: false, checked: false },
+      inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+      terminalReplyExpectation: "optional",
+      silentExpected: true,
+    },
+  });
+  mockTurns(
+    "The deployment needs operator approval. I reported that blocker; the independent repair remains.",
+    (model, context) => {
+      const reminder = JSON.stringify(context.messages.at(-1)?.content);
+      expect(reminder).toContain("If nothing can advance");
+      return respond(model, [toolCall("independent-repair", "repair")], "toolUse");
+    },
+    "Verified.",
+  );
+  await session.prompt(
+    "One child cannot deploy without operator approval. Another found an independent, repairable failure. Finish everything that can advance.",
+  );
+  await prepared.subscription.waitForPendingEvents();
+  expect(repair.mock.calls.map(([id]) => id)).toEqual(["independent-repair"]);
+  expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Verified."]);
+});
+
+it("does not settle a missing-source Scribe until its remaining source is read and checkpointed", async () => {
+  const sessionKey = replyOperation.key;
+  const remaining = "agent:main:remaining";
+  const missing = "agent:main:cron:removed";
+  const previous = { key: "agent:main:already-learned", updatedAt: Date.now() };
+  const result = (details: Record<string, unknown>) => ({
+    content: [{ type: "text" as const, text: JSON.stringify(details) }],
+    details,
+  });
+  const history = vi.fn(async (_id: string, args: { sessionKey: string }) =>
+    args.sessionKey === missing
+      ? result({ status: "error", error: "No session found: " + missing })
+      : result({
+          sessionKey: remaining,
+          offset: 0,
+          messages: [{ timestamp: 1234, content: "A source decision." }],
+          hasMore: false,
+        }),
+  );
+  const publish = vi.fn(async () =>
+    result({
+      state: "published",
+      sessionKey: remaining,
+      through: 1234,
+      items: [{ key: "checkpoint" }, { key: "lesson0" }],
+    }),
+  );
+  const { session } = await createTestSession({
+    customTools: [
+      {
+        ...createStubTool("sessions_list"),
+        execute: async () =>
+          result({
+            sessions: [
+              { key: "agent:main:old", updatedAt: Date.now() - 90 * 86_400_000 },
+              previous,
+              { key: missing, updatedAt: Date.now() },
+              { key: remaining, updatedAt: Date.now() },
+            ],
+            hasMore: false,
+          }),
+      },
+      {
+        ...createStubTool("knowledge_plan_conversations"),
+        execute: async () =>
+          result({
+            pending: [missing, remaining],
+            covered: [
+              {
+                sessionKey: previous.key,
+                updatedAt: previous.updatedAt,
+                through: previous.updatedAt - 46,
+              },
+            ],
+          }),
+      },
+      {
+        ...createStubTool("sessions_history"),
+        parameters: Type.Object({ sessionKey: Type.String() }),
+        execute: history,
+      },
+      { ...createStubTool("knowledge_finish_conversation"), execute: publish },
+    ],
+  });
+  const prompt =
+    "- Conversations: active only, from the last 30 days.\nUse knowledge_plan_conversations and finish all pending sources.";
+  const completionCheck = { unfinishedPlan: false, checked: false };
+  const prepared = prepare({
+    activeSession: session,
+    sessionKey,
+    attempt: {
+      runId: "knowledge:scribe:conversations:" + sessionKey + ":attempt",
+      prompt,
+      completionCheck,
+    },
+  });
+  const premature = "Scribe status: done — no further work";
+  mockTurns(
+    [toolCall("list", "sessions_list")],
+    [toolCall("plan", "knowledge_plan_conversations")],
+    [toolCall("missing", "sessions_history", { sessionKey: missing })],
+    premature,
+    premature,
+    [toolCall("next", "sessions_history", { sessionKey: remaining })],
+    premature,
+    [toolCall("save", "knowledge_finish_conversation")],
+    "Scribe status: done — readable source checkpointed",
+  );
+  await session.prompt(prompt);
+  await prepared.subscription.waitForPendingEvents();
+  expect(history.mock.calls.map(([, args]) => args.sessionKey)).toEqual([missing, remaining]);
+  expect(publish).toHaveBeenCalledOnce();
+  expect(payloadsFor(prepared).map((payload) => payload.text)).toEqual([
+    "Scribe status: done — readable source checkpointed",
+  ]);
+});
+
+it("does not checkpoint a final history page reached across a gap", () => {
+  const key = "agent:main:source";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+  )!;
+  const observe = (name: string, details: Record<string, unknown>) =>
+    work.observe(name, { details }, false);
+  observe("sessions_list", { sessions: [{ key, updatedAt: 1046 }], hasMore: false });
+  observe("knowledge_plan_conversations", { pending: [key], covered: [] });
+  const page = (offset: number, hasMore: boolean) =>
+    observe("sessions_history", {
+      sessionKey: key,
+      messages: [{ timestamp: 1000 - offset }],
+      offset,
+      hasMore,
+      nextOffset: offset + 1,
+    });
+  page(0, true);
+  page(2, false);
+  expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
+  page(1, false);
+  expect(work.publicationWindow(key, 1000)).toBe(1046);
+});
+
+it("rejects repeated Scribe success with an unread planned source", async () => {
+  const key = "agent:main:unfinished";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\nUse knowledge_plan_conversations.",
+  )!;
+  work.observe("sessions_list", { details: { sessions: [{ key }], hasMore: false } }, false);
+  work.observe("knowledge_plan_conversations", { details: { pending: [key], covered: [] } }, false);
+  const { session } = await createTestSession();
+  const prepared = prepare({
+    activeSession: session,
+    attempt: {
+      completionCheck: { unfinishedPlan: false, checked: false, conversationScribe: work },
+    },
+  });
+  const requests = mockTurns("Scribe status: done — nothing left");
+  await session.prompt("Process every planned source.");
+  await prepared.subscription.waitForPendingEvents();
+  expect(requests()).toBe(3);
+  expect(work.failure).toMatch(/^Scribe status: failed/);
+  expect(prepared.getBeforeAgentFinalizeRevisionReason()).toBe(work.failure);
+});
 
 it.each(["no pending plan", "consumed check", "optional status", "authored silence"])(
   "does not continue after %s",
