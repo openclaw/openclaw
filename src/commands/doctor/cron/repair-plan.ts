@@ -90,6 +90,8 @@ export function formatLegacyIssuePreview(issues: CronLegacyIssueCounts): string[
       "stores a outdated schedule `kind` or stream `mode` that will be normalized",
     legacyPayloadKind: "needs payload kind normalization",
     legacyPayloadCodexModel: "still uses legacy `openai-codex/*` cron model refs",
+    legacyPayloadGeminiModel:
+      "uses retired `gemini/*` or `@gemini:` cron model refs; Doctor migrates them to google",
     legacyTaskSuggestionToolName: `still grants legacy tool \`${TASK_SUGGESTION_TOOL_NAME_MIGRATION.legacyName}\`; doctor will rename it to \`${TASK_SUGGESTION_TOOL_NAME_MIGRATION.canonicalName}\``,
     legacyImageInspectionToolName: `still relies on legacy \`${IMAGE_INSPECTION_TOOL_NAME_MIGRATION.legacyName}\` coverage; doctor will preserve equivalent \`${IMAGE_INSPECTION_TOOL_NAME_MIGRATION.canonicalName}\` access`,
     legacyAgentTurnCommandPayload: "uses an agent prompt to run a shell command",

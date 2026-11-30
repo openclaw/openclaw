@@ -35,6 +35,7 @@ import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { captureOpenClawStateReadContext } from "../../../state/openclaw-state-worker-context.js";
 import { shortenHomePath } from "../../../utils.js";
 import { countLabel as pluralize } from "../../doctor-state-integrity-format.js";
+import { canRetireGeminiPlugin } from "../auth-config-profile-refs.js";
 import type { LegacyCodexModelIdentity } from "../shared/codex-route-model-ref.js";
 import { rewriteModelReferenceSlot } from "../shared/codex-route-model-slots.js";
 import { createModelAliasCanonicalizer } from "../shared/model-alias-canonicalization.js";
@@ -256,6 +257,8 @@ export async function applyLegacyCronStoreRepair(params: {
       ? params.normalized
       : normalizeStoredCronJobs(state.rawJobs, {
           migrateCodexModelRefs: params.migrateCodexModelRefs,
+          authProfileIdMap: params.authProfileIdMap,
+          migrateUnpinnedGemini: canRetireGeminiPlugin(params.cfg),
           shouldMigrateCodexRuntimePolicyTarget: (target) =>
             !blockedRuntimePolicyTargets.has(cronCodexRuntimePolicyTargetKey(target)),
         });
@@ -603,7 +606,10 @@ export async function repairCronCodexModelRefsAfterConfigWrite(params: {
     normalizeOptionalString(readLegacyCronStorePath(params.cfg)),
   );
   try {
-    if (!params.migrateCodexModelRefs && !params.repairRetiredModelRefs) {
+    const migratingGemini = [...(params.authProfileIdMap?.keys() ?? [])].some((id) =>
+      id.startsWith("gemini:"),
+    );
+    if (!params.migrateCodexModelRefs && !params.repairRetiredModelRefs && !migratingGemini) {
       const loaded = await loadCronJobsStoreWithConfigJobsReadOnly(storePath);
       const { store } = loaded;
       const repaired = { ...store, jobs: [...store.jobs] };

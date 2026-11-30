@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseLegacyCredentialEntry } from "../../agents/auth-profiles/legacy-flat-credential.js";
 import { OPENAI_PROVIDER_ID } from "../../agents/openai-routing.js";
+import { unpackGeminiRefresh } from "./shared/gemini-pilot-migration.js";
 import { resolveLegacyRuntimeModelProviderAlias } from "./shared/legacy-runtime-model-providers.js";
 
 const LEGACY_OPENAI_CODEX_PROVIDER_ID = "openai-codex";
@@ -18,6 +19,9 @@ export function isLegacyOpenAICodexProfileId(profileId: string): boolean {
 
 export function canonicalLegacyAuthProvider(provider: string): string {
   const normalized = provider.trim().toLowerCase();
+  if (normalized === "gemini") {
+    return "google";
+  }
   if (isLegacyOpenAICodexProvider(normalized)) {
     return OPENAI_PROVIDER_ID;
   }
@@ -118,6 +122,7 @@ export function canonicalizeLegacyAuthProfileEntries(
   options?: {
     profileIdMap?: ReadonlyMap<string, string>;
     preserveUnmappedLegacyIds?: boolean;
+    warnings?: string[];
   },
 ): {
   profileIdMap: Map<string, string>;
@@ -163,6 +168,11 @@ export function canonicalizeLegacyAuthProfileEntries(
       ...rawProfile,
       provider,
     };
+    if (profileId.startsWith("gemini:") && !unpackGeminiRefresh(nextProfile)) {
+      options?.warnings?.push(
+        `Migrated ${profileId} with malformed packed refresh unchanged; sign in again when the grant ends.`,
+      );
+    }
     if (nextProfileId !== profileId) {
       delete profiles[profileId];
       profileIdMap.set(profileId, nextProfileId);
@@ -194,9 +204,13 @@ export function canonicalizeLegacyAuthOrder(
     ),
     ...profileIdMap.values(),
   ]);
-  const unresolved = (entry: unknown): boolean =>
+  const unresolved = (entry: unknown, provider: string): boolean =>
     typeof entry !== "string" ||
-    Boolean(options?.preserveUnmappedLegacyIds && !profileIdMap.has(entry));
+    Boolean(
+      options?.preserveUnmappedLegacyIds &&
+      !profileIdMap.has(entry) &&
+      (provider !== "gemini" || entry.trim().toLowerCase().startsWith("gemini:")),
+    );
   const rewrite = (entry: unknown): unknown => {
     if (typeof entry !== "string") {
       return entry;
@@ -239,8 +253,8 @@ export function canonicalizeLegacyAuthOrder(
       if (!Array.isArray(entries)) {
         continue;
       }
-      const retained = entries.filter(unresolved);
-      const resolved = entries.filter((entry) => !unresolved(entry));
+      const retained = entries.filter((entry) => unresolved(entry, provider));
+      const resolved = entries.filter((entry) => !unresolved(entry, provider));
       if (resolved.length > 0 || entries.length === 0) {
         hasResolvedAlias = true;
         moved.push(...resolved.map(rewrite));
@@ -289,6 +303,7 @@ export function canonicalizeLegacyAuthStore(
   raw: unknown,
   stateRaw: unknown,
   profileIdMap: ReadonlyMap<string, string>,
+  warnings?: string[],
 ): number | null {
   if (!isRecord(raw) || !isRecord(raw.profiles)) {
     if (isRecord(stateRaw)) {
@@ -299,6 +314,7 @@ export function canonicalizeLegacyAuthStore(
   const rewrite = canonicalizeLegacyAuthProfileEntries(raw.profiles, {
     profileIdMap,
     preserveUnmappedLegacyIds: true,
+    warnings,
   });
   // Config-only and store-only profiles must keep the collision decision made before import.
   const effectiveProfileIdMap = new Map([...profileIdMap, ...rewrite.profileIdMap]);
@@ -324,7 +340,9 @@ function canonicalizeLegacyAuthRotationState(
       const nextKey = profileIdMap.get(key);
       if (nextKey && nextKey !== key) {
         delete usage[key];
-        usage[nextKey] = value;
+        if (!Object.hasOwn(usage, nextKey)) {
+          usage[nextKey] = value;
+        }
         usageChanged = true;
       }
     }
