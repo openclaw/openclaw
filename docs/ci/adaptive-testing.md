@@ -174,10 +174,13 @@ attempt and actual checkout commit/tree; the reporter also freezes the bundle
 hash. Preflight obtains the exact prior-to-current comparison from GitHub once
 per prior revision, including removed paths and both ends of renames. It verifies
 the prior is an ancestor. When GitHub's comparison reaches its 300-file cap,
-preflight compares one recursive prior tree with the checked-out current tree.
-The tree response must be complete and fit within 32 MiB; comparisons with 600 or
-more changed paths remain ineligible. This uses the same ten-second restore
-deadline and includes removed paths, rename endpoints, and file-mode changes.
+preflight compares the prior root tree with the checked-out current tree.
+Identical top-level subtrees need no download. Only changed prior subtrees are
+expanded recursively, at most two requests at a time, avoiding the full-repository
+tree truncation limit. Every
+response must be complete, and the tree responses share a 32 MiB budget;
+comparisons with 600 or more changed paths remain ineligible. This uses the same
+ten-second restore deadline and includes removed paths, rename endpoints, and file-mode changes.
 The native inventory callback consumes this
 bound comparison; it does not substitute the launch record's comparison base.
 
@@ -220,10 +223,12 @@ The first readout compares usable-data coverage, native-Bun gaps, observed
 failures, fallback causes, and paired total job costs. Learned selection and
 automatic omission require a separate evaluation and rollout decision.
 
-A passed or failed file is complete only after a terminal run receipt and all
-its cases complete without skips or pending cases. Interrupted, filtered,
-unhandled-error, and missing-result runs remain unknown. Failure-tail replays
-are ignored; conflicting receipts are rejected.
+A passed or failed file is complete only after a valid terminal run receipt and
+all its cases complete without skips or pending cases. Skipped, filtered, or
+missing file results remain unknown without discarding complete sibling files
+from graph proposals or model inputs. Interrupted runs, missing terminal receipts,
+unhandled errors, or terminal inventory-count mismatches make every file unknown.
+Failure-tail replays are ignored; conflicting receipts are rejected.
 
 ## Current coverage
 

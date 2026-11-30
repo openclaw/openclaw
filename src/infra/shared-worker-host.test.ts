@@ -1,17 +1,33 @@
+import { once } from "node:events";
 import { mkdirSync, readdirSync, readlinkSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
+import { MessageChannel, type MessagePort, Worker } from "node:worker_threads";
+import { afterEach, expect, it, vi } from "vitest";
+import { withinTest } from "../../test/helpers/promise.js";
+import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { initializeGatewayResourceProfile } from "./gateway-resource-profile.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
+import { resolveRuntimeWorkerThreadExecArgv } from "./runtime-worker-url.js";
 import {
   claimsSharedHostSlot,
   createHostedWorker,
+  isHostedWorkerEndpoint,
   type HostedWorkerEndpoint,
 } from "./shared-worker-host.js";
+import { sharedHostSqliteKeys } from "./shared-worker-host.types.js";
 import { getTrackedWorkerPoolSnapshot } from "./worker-cpu.js";
-import { closeDefaultRetainedNativeWorkerSource } from "./worker-native-lifecycle.js";
+import {
+  createWorkerPoolMemoryBudget,
+  getWorkerMemoryBudgetSnapshot,
+  initializeWorkerMemoryBudget,
+} from "./worker-memory-budget.js";
+import {
+  captureRetainedNativeWorkerSource,
+  closeDefaultRetainedNativeWorkerSource,
+} from "./worker-native-lifecycle.js";
+import { createWorkerTaskHost } from "./worker-task-host.js";
 import { createOwnedWorkerTaskPool } from "./worker-task-pool.js";
 
 const sqliteStore = resolveRuntimeProcessEntrypointUrl("sqliteStore");
@@ -39,12 +55,56 @@ afterEach(async () => {
     await endpoint.terminate();
   }
   live.clear();
-  initializeGatewayResourceProfile({ profile: "standard" });
+  initializeWorkerMemoryBudget(
+    initializeGatewayResourceProfile({ profile: "standard" }),
+    undefined,
+  );
+});
+
+it("keeps console capture out of the shared host until an endpoint needs it", () => {
+  expect(
+    findSourceImportBackedges("src/infra/shared-worker-host.worker.ts", ["src/logging/console.ts"]),
+  ).toEqual([]);
 });
 
 it("hosts nothing outside the lean profile", () => {
   initializeGatewayResourceProfile({ profile: "standard" });
   expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:agent")).toBe(false);
+});
+
+it("routes diagnostics before loading the SQLite endpoint's file logger", async ({ signal }) => {
+  const host = resolveRuntimeProcessEntrypointUrl("sharedWorkerHost");
+  const probe = `
+    import { workerData } from "node:worker_threads";
+    const fileLoggerLoaded = () => Object.hasOwn(globalThis, Symbol.for("openclaw.fileLogTransport"));
+    await import(workerData.host);
+    const routed = globalThis[Symbol.for("openclaw.loggingState")].forceConsoleToStderr;
+    const cold = fileLoggerLoaded();
+    await import(workerData.sqlite);
+    workerData.control.postMessage([routed, cold, fileLoggerLoaded()]);
+  `;
+  const { port1, port2 } = new MessageChannel();
+  const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(probe)}`), {
+    execArgv: resolveRuntimeWorkerThreadExecArgv(host),
+    workerData: {
+      sharedWorkerHost: true,
+      control: port2,
+      host: host.href,
+      sqlite: sqliteStore.href,
+    },
+    transferList: [port2],
+  });
+  worker.once("message", ({ port }: { port: MessagePort }) => port.close());
+  try {
+    const [states] = await withinTest(
+      Promise.race([once(port1, "message"), once(worker, "exit")]),
+      signal,
+    );
+    expect(states).toEqual([true, false, true]);
+  } finally {
+    port1.close();
+    await worker.terminate();
+  }
 });
 
 it("replaces the whole host when one endpoint needs physical termination", async () => {
@@ -94,6 +154,33 @@ it("detaches an idle endpoint logically and releases the host after the last one
   // The last endpoint's retirement joins the physical host, so the native source can close.
   expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:agent")).toBe(true);
   await closeDefaultRetainedNativeWorkerSource();
+  expect(
+    getTrackedWorkerPoolSnapshot().workerCensus.some(
+      (row) => row.kind === "shared-worker-host.worker.js",
+    ),
+  ).toBe(false);
+});
+
+it("joins the host at terminal native close when an endpoint's owner never stops it", async () => {
+  initializeGatewayResourceProfile({ profile: "lean" });
+  // Stands in for an endpoint of a plain task pool (the plugin catalog reader), whose owner
+  // has no native close and is still live when terminal cleanup closes the native source.
+  const reader = carrier("sqlite-store:agent");
+  await reader.started;
+
+  const source = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
+  const owner = {};
+  source.retain(owner, async () => {
+    throw new Error("reader cleanup refused");
+  });
+  await expect(closeDefaultRetainedNativeWorkerSource()).rejects.toThrow(
+    "Native worker execution owner cleanup failed",
+  );
+  expect(reader.endpoint.executionStopped).toBe(false);
+
+  source.retain(owner, async () => {});
+  await closeDefaultRetainedNativeWorkerSource();
+  expect(await reader.exited).toEqual({ code: 0, error: undefined });
   expect(
     getTrackedWorkerPoolSnapshot().workerCensus.some(
       (row) => row.kind === "shared-worker-host.worker.js",
@@ -192,15 +279,104 @@ it("fails endpoints and frees the slot when the host constructor is refused", as
   expect(claimsSharedHostSlot(sqliteStore, "sqlite-store:agent")).toBe(true);
 });
 
-it("settles a retried stop that was rejected before the host joined", async () => {
+it("charges hosted endpoints once while reserving dedicated same-kind slots", async () => {
+  initializeWorkerMemoryBudget(initializeGatewayResourceProfile({ profile: "lean" }), {
+    memoryBudgetMiB: 8192,
+  });
+  const host = createWorkerTaskHost();
+  const owners = [{}, {}];
+  const budgets = [];
+  const urls = ["sessionTranscript", "pluginModelCatalogRead"] as const;
+  for (const [index, name] of urls.entries()) {
+    const url = resolveRuntimeProcessEntrypointUrl(name);
+    const owner = owners[index]!;
+    const budget = createWorkerPoolMemoryBudget(owner, url, 2)!;
+    budgets.push(budget);
+    const pending = getWorkerMemoryBudgetSnapshot()!;
+    expect(pending.floorBytes - pending.baselineBytes).toBeGreaterThanOrEqual(90 * 1024 ** 2);
+    const { worker } = host.createWorker(url, {});
+    if (!isHostedWorkerEndpoint(worker)) {
+      throw new Error("Expected a hosted endpoint in the qualified lean runtime");
+    }
+    live.add(worker);
+    host.workerStarted(worker, owner, 2, {}, {});
+    await new Promise<void>((resolve) => {
+      worker.once("started", resolve);
+    });
+    expect(budget.floor).toBe(1);
+  }
+  const agent = carrier(sharedHostSqliteKeys.agent);
+  const shared = carrier(sharedHostSqliteKeys["shared-state"]);
+  await Promise.all([agent.started, shared.started]);
+  const snapshot = getWorkerMemoryBudgetSnapshot()!;
+  // Four logical endpoints share 90 MiB; the native lifecycle supervisor adds 10 MiB.
+  expect(snapshot.floorBytes - snapshot.baselineBytes).toBe((90 + 10) * 1024 ** 2);
+  expect(snapshot).toMatchObject({ pendingBytes: 0, growthAdmissions: 0 });
+  expect(getTrackedWorkerPoolSnapshot()).toMatchObject({
+    workerCount: 2,
+    workerCensus: expect.arrayContaining([
+      expect.objectContaining({
+        kind: "shared-worker-host.worker.js",
+        count: 1,
+        hostedEndpoints: 4,
+      }),
+      expect.objectContaining({ kind: "worker-native-lifecycle.worker.js", count: 1 }),
+    ]),
+  });
+  // Another pool of the same kind cannot claim the occupied endpoint's discount.
+  const dedicated = {};
+  createWorkerPoolMemoryBudget(
+    dedicated,
+    resolveRuntimeProcessEntrypointUrl("sessionTranscript"),
+    2,
+  );
+  const mixed = getWorkerMemoryBudgetSnapshot()!;
+  expect(mixed.floorBytes - mixed.baselineBytes).toBe((90 + 10 + 38) * 1024 ** 2);
+  expect(mixed.pendingBytes).toBe(38 * 1024 ** 2);
+  const original = budgets[0]!;
+  expect(original.admitGrowth()).toBe(true);
+  expect(getWorkerMemoryBudgetSnapshot()!.pendingBytes).toBe(76 * 1024 ** 2);
+  original.releaseGrowth(1);
+
+  // A failing host stays physically reserved through join and replacement.
+  agent.endpoint.retiring("cancelled");
+  const stopped = agent.endpoint.terminate();
+  const exiting = getWorkerMemoryBudgetSnapshot()!;
+  expect(exiting.floorBytes - exiting.baselineBytes).toBe((90 + 10 + 38) * 1024 ** 2);
+  await stopped;
+  const replacement = carrier(sharedHostSqliteKeys.agent);
+  await replacement.started;
+  expect(owners).toHaveLength(2);
+  expect(dedicated).toEqual({});
+  const replaced = getWorkerMemoryBudgetSnapshot()!;
+  expect(replaced.floorBytes - replaced.baselineBytes).toBe((90 + 10 + 38) * 1024 ** 2);
+  expect(getTrackedWorkerPoolSnapshot().workerCensus).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: "shared-worker-host.worker.js",
+        count: 1,
+        hostedEndpoints: 1,
+      }),
+    ]),
+  );
+});
+
+it("releases a rejected stop's deadline and accepts a retry after the host joins", async () => {
   initializeGatewayResourceProfile({ profile: "lean" });
   const agent = carrier("sqlite-store:agent");
   await agent.started;
   // The supervisor could not confirm exit, then the physical join arrived later.
-  agent.endpoint.retiring("cancelled");
-  const first = agent.endpoint.stop();
-  agent.endpoint.rejectStop(new Error("synthetic supervisor loss"));
-  expect(first.read().status).toBe("rejected");
-  agent.endpoint.finish(1, new Error("synthetic join"));
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    agent.endpoint.retiring("shutdown");
+    const first = agent.endpoint.stop();
+    agent.endpoint.rejectStop(new Error("synthetic supervisor loss"));
+    expect(first.read().status).toBe("rejected");
+    expect(vi.getTimerCount()).toBe(0);
+    expect(agent.endpoint.stopDeadlineAt).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+  await agent.exited;
   expect(agent.endpoint.stop().read().status).toBe("fulfilled");
 });

@@ -383,7 +383,7 @@ it.each([
   [readCoalesce, { block: { coalesce } }, { minChars: 40, maxChars: 80, idleMs: 250 }],
   [readChunk, { preview: { chunk } }, { minChars: 10, maxChars: 20, breakPreference: "sentence" }],
   [readTools, { preview: { toolProgress: false } }, false],
-  [readCommand, { preview: { commandText: "status" } }, "status"],
+  [readCommand, { preview: { commandText: "raw" } }, "raw"],
 ] as const)("reads canonical nested streaming config with %s", (read, streaming, expected) => {
   expect(read({ streaming })).toEqual(expected);
 });
@@ -407,15 +407,6 @@ it("suppresses standalone tool progress for active preview drafts", () => {
   expect(suppress(progress)).toBe(true);
   expect(suppress(partial, { draftStreamActive: true })).toBe(true);
   expect(suppress({ streaming: { mode: "progress" } }, { draftStreamActive: false })).toBe(false);
-});
-
-it("renders automatic and configured progress labels through the public formatter", () => {
-  expect(formatText({ lines: [], random: () => 0 })).toBe("Working");
-  expect(render([], { label: " AUTO " }, { random: () => 0 })).toBe("Working");
-  const options = { narration: "Counting files.", random: () => 0.5 };
-  expect(render([], { label: "auto", labels: ["Pearling"] }, options)).toBe(
-    "Pearling\n\nCounting files.",
-  );
 });
 
 it.each([

@@ -500,10 +500,11 @@ export function renderPluginCapabilitySection(
   title: string,
   values: PluginCapabilityRow[],
   icon?: () => JSX.Element,
+  description?: string,
 ): JSX.Element {
   return values.length ? (
     <div class="plugin-capabilities">
-      <SettingsSection title={title} carapace>
+      <SettingsSection title={title} description={description} carapace>
         <For each={values}>
           {(value) => {
             const content = (chevron: boolean) => (
@@ -517,7 +518,7 @@ export function renderPluginCapabilitySection(
             );
             return value.details ? (
               <details class="plugin-capability__disclosure">
-                <summary class="settings-row settings-row--nav oc-settings-row">
+                <summary class="settings-row settings-row--nav oc-settings-row" data-settings-info>
                   {content(true)}
                 </summary>
                 <div class="plugin-capability__details">{value.details}</div>
@@ -526,12 +527,15 @@ export function renderPluginCapabilitySection(
               <button
                 type="button"
                 class="settings-row settings-row--nav oc-settings-row"
+                data-settings-info
                 onClick={value.onOpen}
               >
                 {content(true)}
               </button>
             ) : (
-              <div class="settings-row oc-settings-row">{content(false)}</div>
+              <div class="settings-row oc-settings-row" data-settings-info>
+                {content(false)}
+              </div>
             );
           }}
         </For>
@@ -645,7 +649,8 @@ export function renderPluginContentCapabilities(params: {
   uiCapabilities?: readonly PluginUiCapability[];
   skillsSection?: JSX.Element;
   skills: Array<{ name: string; description?: string }>;
-  tools: Array<{ name: string; description?: string; onOpen?: () => void }>;
+  tools: PluginCapabilityRow[];
+  toolsDescription?: string;
   mcpServers: readonly string[];
   mcpServerDetails?: PluginDiscoveryDetailResult["detail"]["mcpServerDetails"];
   mcpDescription?: string;
@@ -667,9 +672,14 @@ export function renderPluginContentCapabilities(params: {
         renderPluginCapabilitySection(t("pluginsPage.detailTabs.skills"), params.skills, () => (
           <Icon name="bookOpenText" />
         ))}
-      {renderPluginCapabilitySection(t("pluginsPage.detailTools"), params.tools, () => (
-        <Icon name="wrench" />
-      ))}
+      {renderPluginCapabilitySection(
+        t("pluginsPage.detailTools"),
+        params.tools,
+        () => (
+          <Icon name="wrench" />
+        ),
+        params.toolsDescription,
+      )}
       {renderPluginMcpServers(params.mcpServers, params.mcpServerDetails, params.mcpDescription)}
     </>
   );

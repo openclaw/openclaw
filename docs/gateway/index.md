@@ -392,7 +392,7 @@ sudo systemctl enable --now openclaw-gateway[-<profile>].service
   </Tab>
 </Tabs>
 
-Invalid configuration errors exit with code `78`. Linux systemd units use `RestartPreventExitStatus=78` to stop relaunching until the config is fixed. launchd and Windows Task Scheduler do not have an equivalent per-exit-code stop rule, so the Gateway also persists rapid unclean boot history and suppresses channel/provider account auto-start after repeated startup failures. In that safe mode the control plane still starts for inspection and repair, config hot reloads and `secrets.reload` refuse automatic channel restarts, and an explicit operator `channels.start` request can override the suppression. Step-by-step recovery lives in [Restart recovery](/gateway/restart-recovery#safety-valves-and-observability).
+Invalid configuration errors exit with code `78`. Direct-Gateway Linux systemd units use `RestartPreventExitStatus=78` to stop relaunching until the config is fixed. For launcher-managed installs outside a trial, exit `78` restarts the child with crash backoff (1, 2, 5, 10, then 30 seconds indefinitely). launchd and Windows Task Scheduler do not have an equivalent per-exit-code stop rule, so the Gateway also persists rapid unclean boot history and suppresses channel/provider account auto-start after repeated startup failures. In that safe mode the control plane still starts for inspection and repair, config hot reloads and `secrets.reload` refuse automatic channel restarts, and an explicit operator `channels.start` request can override the suppression. Step-by-step recovery lives in [Restart recovery](/gateway/restart-recovery#safety-valves-and-observability).
 
 When a systemd service starts on state that needs migration while another OpenClaw process holds that state, the Gateway waits for it and then exits with code `1`, not `78`, so systemd retries instead of leaving the service down.
 
@@ -478,8 +478,10 @@ For full diagnosis ladders, use [Gateway Troubleshooting](/gateway/troubleshooti
 Use `gateway.resources.profile` to select `auto` (default), `standard`, or `lean`.
 Auto selects lean below 8 GiB effective memory; exactly 8 GiB or more selects
 standard, regardless of CPU count. Lean runs the core SQLite, transcript, state-read and
-catalog workers as endpoints of one shared host worker; standard keeps the existing worker
-layout.
+catalog workers as endpoints of one shared host worker and admits extra workers only within
+a memory budget (85% of a container limit, 40% of host RAM without one, or
+`gateway.resources.memoryBudgetMiB`), queueing work on existing workers otherwise.
+Standard keeps the existing worker layout and behavior.
 `openclaw status` reports the running Gateway's decision and live direct-worker
 census; `--json` exposes the same facts under `resources`. See
 [resource profile configuration](/gateway/config-gateway#gateway.resources.profile)

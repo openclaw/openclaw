@@ -2,10 +2,7 @@ import type { JSX as SolidJSX } from "@solidjs/web";
 import "../lib/toast-host.tsx";
 import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 import { registerModalSurface } from "../components/overlay-registry.ts";
-import {
-  LazySettingsSaveStatus,
-  LazySettingsSidebar,
-} from "../components/settings-sidebar-lazy.tsx";
+import { LazySettingsFeedback, LazySettingsSidebar } from "../components/settings-sidebar-lazy.tsx";
 import { GatewayConnectionView } from "../components/solid/gateway-connection-view.tsx";
 import { GatewayStatus, gatewayStatusLabel } from "../components/solid/gateway-status.tsx";
 import { Icon } from "../components/solid/icon.tsx";
@@ -19,6 +16,7 @@ import {
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../lib/external-link.ts";
 import { isGatewayConnectionAttemptPending } from "../lib/gateway-status.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
+import { anchorFromNavigationEvent, shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { resolveUiSelectedSessionAgentId } from "../lib/sessions/session-key.ts";
@@ -69,10 +67,6 @@ const TerminalPanel = lazy(() => import("../components/terminal/terminal-panel-r
 const ExecApproval = lazy(() => import("../components/exec-approval-solid.tsx"), {
   export: "ExecApproval",
 });
-const OnboardingMemoryImport = lazy(
-  () => import("../components/onboarding-memory-import-solid.tsx"),
-  { export: "OnboardingMemoryImport" },
-);
 
 declare module "@solidjs/web" {
   namespace JSX {
@@ -83,7 +77,6 @@ declare module "@solidjs/web" {
       "openclaw-exec-approval": ShellElementAttributes<
         NonNullable<ShellOwnedElements["approvalOverlay"]>
       >;
-      "openclaw-onboarding-memory-import": ShellElementAttributes;
     }
   }
 }
@@ -180,6 +173,20 @@ export function ApplicationShell(props: {
       />
       <div
         ref={(element) => (props.host.shellElement = element)}
+        onClick={(event) => {
+          if (!shouldHandleNavigationClick(event)) {
+            return;
+          }
+          const anchor = anchorFromNavigationEvent(event);
+          if (
+            anchor?.hasAttribute("data-app-route") &&
+            !anchor.target &&
+            !anchor.hasAttribute("download") &&
+            props.host.runtime?.navigateAppLink(new URL(anchor.href))
+          ) {
+            event.preventDefault();
+          }
+        }}
         onMouseDown={beginNativeWindowDragFromTitlebar}
         class={[
           "shell",
@@ -204,9 +211,6 @@ export function ApplicationShell(props: {
             "shell--nav-resizing": navResizing(),
           },
         ]}
-        data-background-managed={
-          !view().backgroundReady || view().uiSettings.background !== undefined ? "" : undefined
-        }
         style={{
           "--shell-nav-expanded-width": `${view().expandedNavWidth}px`,
           "--shell-nav-rail-width": `${view().railWidth}px`,
@@ -509,7 +513,7 @@ export function ApplicationShell(props: {
         </main>
         <Show when={view().settingsTakeover}>
           <div class="settings-save-status" inert={settingsSaveStatusInert()}>
-            <LazySettingsSaveStatus host={props.host} />
+            <LazySettingsFeedback host={props.host} />
           </div>
         </Show>
         <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
@@ -556,6 +560,7 @@ export function ApplicationShell(props: {
           prop:custodianAvailable={view().custodianPanelAvailable && !view().nativeEmbed}
           prop:homeAvailable={view().homePanelAvailable && !view().nativeEmbed}
           prop:custodianSuppressed={view().activeRoute === "custodian"}
+          prop:firstUse={view().firstUse}
           prop:pageSessionKey={(props.host.shellRevision(), props.host.activeSessionKey)}
           prop:getPrimaryChatPane={view().callbacks.getPrimaryChatPane}
           prop:pageAgentId={view().selectedAgentId}
@@ -616,11 +621,6 @@ export function ApplicationShell(props: {
             },
           }}
         />
-        <Show when={view().memoryImportActive}>
-          <ShellComponentBoundary label={t("onboarding.memoryImport.title")} showLoading>
-            <OnboardingMemoryImport active={true} context={view().context} />
-          </ShellComponentBoundary>
-        </Show>
         <openclaw-toast-host ref={(element) => (props.host.toastElement = element)} />
       </div>
     </div>

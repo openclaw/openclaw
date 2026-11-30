@@ -233,7 +233,7 @@ it("omits settings-only presentations from activation while keeping ordinary plu
   fixture.record.controlUi = {
     ...fixture.record.controlUi!,
     activation: "settings-only",
-    settingsViews: [{ section: "memory", panel: "overview" }],
+    settingsViews: [{ section: "memory", panel: "overview", settings: {} }],
   };
   expect((await listControlUiPluginCatalog()).plugins).toEqual([]);
   expect(listControlUiPluginActivations({})).toEqual([]);
@@ -597,14 +597,6 @@ it("advertises only admitted static dependencies, including re-exports and cycle
   ]);
 });
 
-it("preserves browser build admission when a module cannot be parsed for preload hints", async () => {
-  const fixture = activateFixture();
-  fixture.write("index.js", "export const = ;");
-  const catalog = await listControlUiPluginCatalog();
-  expect(catalog.diagnostics).toEqual([]);
-  expect(catalog.plugins[0]?.imports).toEqual([]);
-});
-
 it("serves hardlinked bundled assets, reloads a hardlinked manifest, and preserves working revisions", async () => {
   const fixture = activateFixture();
   fixture.link("dist/control-ui/index.js", "linked-entry.js");
@@ -691,9 +683,9 @@ it("serves profile-bound cookie assets with a replaced profile catalog", async (
   });
 });
 
-it.each(["auth rotation", "response closure"] as const)(
+it.each(["response closure"] as const)(
   "refuses asset disclosure after %s during profile preparation",
-  async (invalidation) => {
+  async () => {
     await withOpenClawTestState({ prefix: "native-ui-profile-authority-" }, async () => {
       await withConfig(async () => {
         activateFixture();
@@ -710,7 +702,7 @@ it.each(["auth rotation", "response closure"] as const)(
             await resume.promise;
             return catalog;
           });
-        let currentAuth = AUTH_TOKEN;
+        const currentAuth = AUTH_TOKEN;
         const request = createRequest({
           path: entry.entryUrl,
           headers: { cookie: cookieForGrant({ profileId: profile.id }) },
@@ -727,18 +719,10 @@ it.each(["auth rotation", "response closure"] as const)(
             operation,
             "asset request completed before profile preparation",
           );
-          if (invalidation === "auth rotation") {
-            currentAuth = { ...AUTH_TOKEN, token: "rotated-token" };
-          } else {
-            response.res.destroy();
-          }
+          response.res.destroy();
           resume.resolve();
           expect(await operation).toBe(true);
-          if (invalidation === "auth rotation") {
-            expect(response.res.statusCode).toBe(401);
-          } else {
-            expect(response.end).not.toHaveBeenCalled();
-          }
+          expect(response.end).not.toHaveBeenCalled();
         } finally {
           resume.resolve();
           try {

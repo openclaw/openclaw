@@ -1083,7 +1083,12 @@ describe("buildGatewayCronService", () => {
       expect(suspensionAdmission?.drain()).toBe(true);
       commandExit.resolve(runExit({ reason: "exit", exitCode: 0 }));
 
-      await vi.waitFor(() => expect(state.cron.getJob(job.id)?.enabled).toBe(false));
+      await vi.waitFor(() =>
+        expect(state.cron.getJob(job.id)).toMatchObject({
+          enabled: false,
+          state: { oneShotEnded: true },
+        }),
+      );
       expect(tryBeginGatewayRootWorkAdmission()).toBeNull();
       expect(mocks.runSession).not.toHaveBeenCalled();
 
@@ -1906,7 +1911,7 @@ describe("buildGatewayCronService", () => {
         const announceRequest = callRecord(mocks.announce);
         const announce = requireRecord(announceRequest.payload, "script failure announce");
         expect(announce.text).toContain(
-          'Automation "script failure detail" was auto-disabled after 1 consecutive run failures.\nCause: automation script failed internally',
+          'Automation "script failure detail" failed\nCause: automation script failed internally',
         );
         expect(announce.text).not.toContain(rawError);
 
