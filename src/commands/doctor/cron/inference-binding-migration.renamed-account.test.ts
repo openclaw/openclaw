@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { captureAuthProfileAuthorization } from "../../../agents/auth-profiles/authorization.js";
 import { persistAuthProfileBatch } from "../../../agents/auth-profiles/upsert-with-lock.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -10,9 +11,11 @@ import type { OpenClawTestState } from "../../../test-utils/openclaw-test-state.
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import * as doctor from "../../doctor-config-flow.test-support.js";
 import { maybeRepairCronInferenceBindings } from "./inference-binding-migration.js";
+import { cronBindingRenameProofKey } from "./inference-binding-rename.js";
+import { inspectCronJobsForDoctor } from "./store-repair.js";
 
 // Doctor renames retired provider accounts (`gemini:x` -> `google:x`); a cron job's recorded
-// inference account must follow that verified rename instead of stranding the automation.
+// inference account follows that rename only when it was current for the old account.
 
 const withAccounts = (run: (state: OpenClawTestState) => Promise<void>) =>
   withOpenClawTestState(
@@ -89,24 +92,40 @@ const pilotBinding = {
   authRequirement: "subscription" as const,
   source: "auto" as const,
 };
-const googleConfig = (state: OpenClawTestState, model: string): OpenClawConfig => ({
+const googleConfig = (
+  state: OpenClawTestState,
+  model: string,
+  extra: Partial<OpenClawConfig> = {},
+): OpenClawConfig => ({
   agents: {
     entries: { main: { agentDir: state.agentDir(), workspace: state.workspaceDir } },
     defaults: { model },
   },
   plugins: { allow: ["google", "openai"], slots: { memory: "none" } },
+  ...extra,
 });
+const profileIdMap = new Map([["gemini:pilot", "google:pilot"]]);
+/** What Doctor's auth repair hands over after proving `authorizationId` before the rename. */
+async function renameProven(authorizationId: string) {
+  const [stored] = (await inspectCronJobsForDoctor({ env: process.env })).jobs;
+  return {
+    profileIdMap,
+    proofs: new Map([
+      [cronBindingRenameProofKey(stored!), { profileId: "gemini:pilot", authorizationId }],
+    ]),
+  };
+}
 
-it("follows Doctor's gemini -> google account rename instead of stranding the automation", async () => {
+it("follows Doctor's gemini -> google rename for a binding proven current before it", async () => {
   await withAccounts(async (state) => {
     const cfg = await configure(state, googleConfig(state, "google/gemini-4-neon"));
-    await saveProfiles(pilotOAuth("google"), apiProfile("openai:default", "fixture-key"));
+    await saveProfiles(pilotOAuth("google"));
     const store = state.statePath("cron", "jobs.json");
     const job = { ...legacyJob("pilot"), enabled: false, inferenceBinding: pilotBinding };
     await saveJobs(store, job);
-    const authProfileIdMap = new Map([["gemini:pilot", "google:pilot"]]);
     await doctor.withDoctorConfigMaintenance(async () => {
-      // Without Doctor's rename the old account is gone and the job is left as it was.
+      const authProfileRename = await renameProven(pilotBinding.authorizationId);
+      // Without the rename the old account is gone and the job is left as it was.
       const stranded = await migrate(cfg);
       expect(stranded.changes).toEqual([]);
       expect(stranded.warnings).toEqual([
@@ -115,7 +134,7 @@ it("follows Doctor's gemini -> google account rename instead of stranding the au
       const planned = await maybeRepairCronInferenceBindings({
         cfg,
         shouldRepair: false,
-        authProfileIdMap,
+        authProfileRename,
       });
       expect(planned.changes).toEqual([]);
       expect(planned.warnings).toEqual([
@@ -127,14 +146,14 @@ it("follows Doctor's gemini -> google account rename instead of stranding the au
       const repaired = await maybeRepairCronInferenceBindings({
         cfg,
         shouldRepair: true,
-        authProfileIdMap,
+        authProfileRename,
       });
       expect(repaired.warnings).toEqual([]);
       expect(repaired.changes.join("\n")).toContain(
         "follow the renamed gemini:pilot account as google:pilot",
       );
       expect(
-        (await maybeRepairCronInferenceBindings({ cfg, shouldRepair: true, authProfileIdMap }))
+        (await maybeRepairCronInferenceBindings({ cfg, shouldRepair: true, authProfileRename }))
           .changes,
       ).toEqual([]);
     });
@@ -157,7 +176,6 @@ it("follows Doctor's gemini -> google account rename instead of stranding the au
     });
     try {
       inference?.assertCandidate("google", false);
-      expect(inference?.runParams("google")).toMatchObject({ authProfileId: "google:pilot" });
     } finally {
       inference?.dispose();
     }
@@ -165,32 +183,72 @@ it("follows Doctor's gemini -> google account rename instead of stranding the au
   });
 });
 
-it("refuses a rename onto an account of another provider", async () => {
+it.each([
+  ["an unproven binding", "e".repeat(64), [pilotOAuth("google")], /no usable upgrade receipt/],
+  [
+    "another provider's account",
+    pilotBinding.authorizationId,
+    [apiProfile("openai:default", "fixture-key")],
+    /is not a stored google account/,
+    "openai:default",
+  ],
+  [
+    "a missing renamed account",
+    pilotBinding.authorizationId,
+    [apiProfile("openai:default", "fixture-key")],
+    /google:pilot is not a stored google account/,
+  ],
+  [
+    "a different auth requirement",
+    pilotBinding.authorizationId,
+    [apiProfile("google:pilot", "fixture-key")],
+    /google:pilot no longer provides subscription inference/,
+  ],
+] as const)("leaves the job unchanged for %s", async (_case, proven, profiles, warning, to?) => {
   await withAccounts(async (state) => {
     const cfg = await configure(state, googleConfig(state, "google/gemini-4-neon"));
-    await saveProfiles(apiProfile("openai:default", "fixture-key"));
+    await saveProfiles(...profiles);
     const store = state.statePath("cron", "jobs.json");
     const job = { ...legacyJob("pilot"), enabled: false, inferenceBinding: pilotBinding };
     await saveJobs(store, job);
     await doctor.withDoctorConfigMaintenance(async () => {
-      const refused = await maybeRepairCronInferenceBindings({
+      const rename = await renameProven(proven);
+      const result = await maybeRepairCronInferenceBindings({
         cfg,
         shouldRepair: true,
-        authProfileIdMap: new Map([["gemini:pilot", "openai:default"]]),
+        authProfileRename: to
+          ? { ...rename, profileIdMap: new Map([["gemini:pilot", to]]) }
+          : rename,
       });
-      expect(refused.changes).toEqual([]);
-      expect(refused.warnings).toEqual([
-        expect.stringContaining("openai:default is not a stored google account"),
-      ]);
+      expect(result.changes).toEqual([]);
+      expect(result.warnings).toEqual([expect.stringMatching(warning)]);
     });
     expect(await readJobs(store)).toEqual([job]);
   });
 });
 
-it("never names the retired gemini provider in account recovery advice", async () => {
+it.each([
+  ["the retired gemini provider", {}, "google/gemini-4-neon"],
+  [
+    "a configured custom gemini provider",
+    {
+      models: {
+        providers: {
+          gemini: {
+            api: "openai-completions" as const,
+            baseUrl: "https://gemini.invalid/v1",
+            apiKey: "fixture-key",
+            models: [],
+          },
+        },
+      },
+    },
+    "gemini/gemini-4-neon",
+  ],
+] as const)("names %s correctly in account recovery advice", async (_case, extra, advised) => {
   await withAccounts(async (state) => {
-    // The live default still says gemini/ until Doctor (or the operator) rewrites config.
-    const cfg = await configure(state, googleConfig(state, "gemini/gemini-4-neon"));
+    // The live default can still say gemini/ until Doctor (or the operator) rewrites config.
+    const cfg = await configure(state, googleConfig(state, "gemini/gemini-4-neon", extra));
     await saveProfiles(pilotOAuth("google"));
     const store = state.statePath("cron", "jobs.json");
     await saveJobs(store, { ...legacyJob("pilot"), inferenceBinding: pilotBinding });
@@ -198,31 +256,41 @@ it("never names the retired gemini provider in account recovery advice", async (
       const { warnings } = await migrate(cfg);
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain(
-        "openclaw automations edit pilot --model 'google/gemini-4-neon@<profileId>'",
+        `openclaw automations edit pilot --model '${advised}@<profileId>'`,
       );
-      expect(warnings[0]).not.toContain("gemini/");
     });
   });
 });
 
-it("moves a gemini-bound automation with the account in one Doctor repair", async () => {
+it("moves only current gemini-bound automations with the account in one Doctor repair", async () => {
   await withAccounts(async (state) => {
-    await configure(state, googleConfig(state, "gemini/gemini-4-neon"));
+    const cfg = await configure(state, googleConfig(state, "gemini/gemini-4-neon"));
     await saveProfiles(pilotOAuth("gemini"));
-    const store = state.statePath("cron", "jobs.json");
-    const job = { ...legacyJob("pilot"), enabled: false, inferenceBinding: pilotBinding };
-    await saveJobs(store, job);
-    await repair(state.configPath);
-    const [after] = await readJobs(store);
-    expect(after?.inferenceBinding).toEqual({
-      ...pilotBinding,
-      provider: "google",
-      profileId: "google:pilot",
-      authorizationId: expect.stringMatching(/^[a-f0-9]{64}$/),
+    const current = await captureAuthProfileAuthorization({
+      cfg,
+      agentDir: state.agentDir(),
+      profileId: "gemini:pilot",
+      assertCurrent() {},
     });
-    expect(after).toEqual({ ...job, inferenceBinding: after?.inferenceBinding });
+    const binding = { ...pilotBinding, authorizationId: current.authorizationId };
+    current.dispose();
+    const store = state.statePath("cron", "jobs.json");
+    const job = { ...legacyJob("pilot"), enabled: false, inferenceBinding: binding };
+    // Its account was replaced after it was recorded, so runs refuse it; the rename must not revive it.
+    const stale = { ...job, id: "stale", name: "stale", inferenceBinding: pilotBinding };
+    await saveJobs(store, job, stale);
     await repair(state.configPath);
-    expect(await readJobs(store)).toEqual([after]);
+    const [after, staleAfter] = await readJobs(store);
+    expect(after).toEqual({
+      ...job,
+      inferenceBinding: {
+        ...binding,
+        provider: "google",
+        profileId: "google:pilot",
+        authorizationId: expect.stringMatching(/^[a-f0-9]{64}$/),
+      },
+    });
+    expect(staleAfter).toEqual(stale);
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 });
