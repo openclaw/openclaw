@@ -20,7 +20,7 @@ it.each([
   [
     "RFC8215 local-use NAT64",
     ip.isRfc8215LocalUseNat64Ipv6Address,
-    ["64:ff9b:1::8.8.8.8", "[64:ff9b:1:808:808:808:a9fe:a9fe]"],
+    [],
     ["64:ff9b::8.8.8.8", "model.lan"],
   ],
   [
@@ -32,10 +32,6 @@ it.each([
       "2001:2::1",
       "100::1",
       "2001:20::1",
-      "64:ff9b:1:7f00:0:100:808:808",
-      "64:ff9b:1:a9fe:a9:fe00:808:808",
-      "64:ff9b:1:808:808:808:808:808",
-      "64:ff9b:1:808:808:808:a9fe:a9fe",
       ...blockedIpv6MulticastLiterals,
     ],
     [
@@ -89,6 +85,44 @@ it.each([
   }
 });
 
+// The first 48 bits identify RFC8215; every one-bit suffix neighbor stays inside.
+it.each(
+  [
+    ...Array.from({ length: 129 }, (_, index) => {
+      const bit = index - 1;
+      const address =
+        0x0064ff9b000100000000000000000000n ^ (bit < 0 ? 0n : 1n << BigInt(127 - bit));
+      const hex = address.toString(16).padStart(32, "0");
+      return {
+        literal: Array.from({ length: 8 }, (_, part) => hex.slice(part * 4, part * 4 + 4)).join(
+          ":",
+        ),
+        local: bit < 0 || bit >= 48,
+      };
+    }),
+    ...[
+      "64:ff9b:1:808:808:808:a9fe:a9fe",
+      "64:ff9b:1:a00:0:100::",
+      "64:ff9b:1:a9fe:a9:fe00:808:808",
+      "64:ff9b:1:7f00:0:100:808:808",
+      "64:ff9b:1::8.8.8.8",
+      "64:ff9b:1:808:808:808:808:808",
+    ].map((literal) => ({ literal, local: true })),
+  ].flatMap(({ literal, local }) => [
+    { literal, local },
+    { literal: `[${literal.toUpperCase()}]`, local },
+  ]),
+)("preserves RFC8215 membership and decoding for $literal: $local", ({ literal, local }) => {
+  expect(ip.isRfc8215LocalUseNat64Ipv6Address(literal)).toBe(local);
+  if (local) {
+    const address = ipv6(literal);
+    expect(ip.extractEmbeddedIpv4FromIpv6(address)).toBeUndefined();
+    expect(ip.isBlockedSpecialUseIpv6Address(address)).toBe(true);
+    expect(ip.isBlockedSpecialUseIpv6Address(address, { allowUniqueLocalRange: true })).toBe(true);
+    expect(ip.isPrivateOrLoopbackIpAddress(literal)).toBe(true);
+  }
+});
+
 it.each([
   ["2001:db8::1234", "2001:db8::/32", true],
   ["2001:db9::1234", "2001:db8::/32", false],
@@ -116,12 +150,7 @@ it.each([
   ["2002:0808:0808::", "8.8.8.8"],
   ["2001::f7f7:f7f7", "8.8.8.8"],
   ["2001:4860:1::5efe:7f00:1", "127.0.0.1"],
-  ["64:ff9b:1:808:808:808:a9fe:a9fe", undefined],
-  ["64:ff9b:1:a00:0:100::", undefined],
-  ["64:ff9b:1:a9fe:a9:fe00:808:808", undefined],
-  ["64:ff9b:1:7f00:0:100:808:808", undefined],
-  ["64:ff9b:1::8.8.8.8", undefined],
-])("extracts embedded IPv4 from %s without guessing local-use NAT64", (literal, expected) => {
+])("extracts embedded IPv4 from supported transition forms: %s", (literal, expected) => {
   const extracted = ip.extractEmbeddedIpv4FromIpv6(ipv6(literal));
   expect(extracted === undefined ? extracted : extracted.toString()).toBe(expected);
 });
@@ -174,7 +203,6 @@ it("opt-in unique-local exemption does NOT bleed into other special-use IPv6 ran
     "::1",
     "ff02::1",
     "fec0::1",
-    "64:ff9b:1:808:808:808:a9fe:a9fe",
     // ipaddr.js 2.5 names these ranges ahead of `reserved`; default-deny keeps them blocked.
     "2001:3::1",
     "2001:4:112::1",
