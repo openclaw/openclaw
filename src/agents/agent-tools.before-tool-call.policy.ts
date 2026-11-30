@@ -72,7 +72,7 @@ export function hasBeforeToolCallPolicy(): boolean {
   );
 }
 
-type BeforeToolCallArgs = {
+export function runBeforeToolCallHook(args: {
   toolName: string;
   params: unknown;
   toolKind?: PluginHookToolKind;
@@ -81,14 +81,12 @@ type BeforeToolCallArgs = {
   ctx?: HookContext;
   signal?: AbortSignal;
   approvalMode?: "request" | "report" | "deny" | "defer";
-};
-
-export function runBeforeToolCallHook(args: BeforeToolCallArgs): Promise<HookOutcome> {
+}): Promise<HookOutcome> {
   return runBeforeToolCallHookForRun(args);
 }
 
 export async function runBeforeToolCallHookForRun(
-  args: BeforeToolCallArgs,
+  args: Parameters<typeof runBeforeToolCallHook>[0],
   nativeRun?: OperationalRunInstanceRef,
 ): Promise<HookOutcome> {
   const toolName = normalizeToolPolicyName(args.toolName || "tool");
