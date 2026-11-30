@@ -75,10 +75,7 @@ export function hasModelSwitchReadEvidence(
         return false;
       }
       const text = packReadText(call.result.content);
-      return (
-        text.trim() === mission.instruction ||
-        missionFromPackRead(text, mission.limit) === mission.instruction
-      );
+      return missionFromPackRead(text, mission.limit) === mission.instruction;
     })
   ) {
     return false;

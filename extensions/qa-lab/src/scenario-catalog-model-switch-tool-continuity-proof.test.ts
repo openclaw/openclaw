@@ -12,6 +12,7 @@ import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const mission = "Check the candidate workspace before running scenarios.";
+const missionPage = `    QA mission:\n    ${mission}`;
 const continuity = `Model handoff 00000000: ${mission}`;
 const readError = "alternate-model run did not return exact owned successful read evidence";
 
@@ -85,7 +86,7 @@ async function runToolContinuity(
       readSessionTranscriptSummary: async () => ({ eventCursor: 1 }),
       readQaSessionTranscriptEvents: async () => ({
         events: [
-          ...[mission, params.alternateRead ?? mission].map((text, i) =>
+          ...[missionPage, params.alternateRead ?? missionPage].map((text, i) =>
             nestedToolActivityFixture({
               toolName: "read",
               toolCallId: `read-${i}`,
@@ -192,6 +193,7 @@ describe("model-switch tool continuity terminal evidence", () => {
   });
 
   it.each([
+    { alternateRead: mission },
     { readOffset: 121 },
     { readLimit: 1 },
     { savedToMemory: true },
