@@ -12,6 +12,7 @@ import {
   emitAssistantTextEnd,
   expectFencedChunks,
   extractTextPayloads,
+  createTextEndBlockReplyHarness,
   emitMessageStartAndEndForAssistantText,
   extractAgentEventPayloads,
   expectSingleAgentEventText,
@@ -300,6 +301,25 @@ describe("streamed final tags", () => {
     const emit = subscribe({ onAgentEvent });
     emitMessageStartAndEndForAssistantText({ emit, text: "Answer ends with <" });
     expectSingleAgentEventText(onAgentEvent.mock.calls, "Answer ends with <");
+  });
+
+  it("keeps trailing tag prefixes when message_end drains chunked text_end replies", async () => {
+    const onBlockReply = vi.fn();
+    const { emit, subscription } = createTextEndBlockReplyHarness({
+      onBlockReply,
+      blockReplyChunking: { minChars: 1, maxChars: 200 },
+    });
+    onTestFinished(async () => {
+      subscription.unsubscribe();
+      await subscription.waitForPendingEvents();
+    });
+    const text = "Answer ends with <fi";
+    emit({ type: "message_start", message: { role: "assistant" } });
+    emitAssistantTextDelta({ emit, delta: text });
+    emitAssistantTextEnd({ emit });
+    emit({ type: "message_end", message: textAssistant(text) });
+    await subscription.waitForPendingEvents();
+    expect(onBlockReply.mock.calls.map(([payload]) => payload?.text)).toEqual([text]);
   });
 
   const literalTailCases = ["[", "[[", "[[literal", "[[E1008]timeout] tail", "<fi", "<"].flatMap(
