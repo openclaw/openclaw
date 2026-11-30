@@ -443,7 +443,7 @@ Mirror synchronization never copies entries it cannot represent, such as
 symlinks, FIFOs, or Unix sockets, into either workspace. Existing host entries
 of those types remain intact at every depth, along with their parent directories,
 even if the sandbox deletes those directories or replaces them with files.
-If a sandbox change conflicts directly with a preserved host entry, the host entry stays in place. The exec result reports the conflict and names a recovery copy if the sandbox version still exists.
+If a sandbox change conflicts directly with a preserved host entry, the host entry stays in place. The exec result reports the conflict and names a recovery copy if the sandbox version can be copied. If a sandbox symlink or special file replaces a regular host file, the host file stays in place and the conflict names the path. OpenClaw does not follow the link or save a recovery copy of the unsupported entry.
 Ordinary files and directories still receive remote changes and deletions.
 
 Local filesystem inspection errors, such as permission or I/O failures, stop the
