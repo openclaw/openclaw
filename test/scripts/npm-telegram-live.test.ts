@@ -630,6 +630,7 @@ function captureDocker(env: NodeJS.ProcessEnv = {}) {
     `#!${process.execPath}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
+if (args.join(' ') === 'info --format {{.NCPU}}') console.log(16);
 if (args[0] === 'run' && args.includes('-i')) fs.readFileSync(0);
 if (args[0] === 'run' && process.env.CHECK_WRITABLE_PREFIX === '1') {
   const mount = args.find(arg => arg.endsWith(':/npm-global'));

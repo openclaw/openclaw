@@ -232,6 +232,7 @@ it.each([0, 42])(
       'const fs = require("node:fs");',
       "const args = process.argv.slice(2);",
       `fs.appendFileSync(${JSON.stringify(f.file("docker.log"))}, JSON.stringify(args) + "\\n");`,
+      'if (args.join(" ") === "info --format {{.NCPU}}") console.log(16);',
       'if (args[0] === "volume" && args[1] === "create") console.log("fixture-runtime-volume");',
       'if (args[0] === "run") {',
       `  fs.writeFileSync(${JSON.stringify(f.file("deadline.txt"))}, process.env.CELL_DEADLINE_EPOCH_SECONDS);`,

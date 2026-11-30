@@ -73,7 +73,9 @@ function runCorruptUpdateDockerBaseline(env: Record<string, string>) {
     path.join(binDir, "docker"),
     `#!/usr/bin/env bash
 set -euo pipefail
-if [[ "$1" == "run" ]]; then
+if [[ "$*" == "info --format {{.NCPU}}" ]]; then
+  echo 16
+elif [[ "$1" == "run" ]]; then
   printf '%s\n' "$@" > "$DOCKER_ARGS_PATH"
 fi
 `,
