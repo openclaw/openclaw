@@ -26,7 +26,12 @@ function closedStore(journalMode: "wal" | "delete", damaged = false) {
     fs.closeSync(fd);
   }
   expect(fs.readdirSync(path.dirname(pathname))).toEqual(["a.sqlite"]);
-  return { pathname, supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION };
+  return {
+    pathname,
+    supportedVersion: OPENCLAW_AGENT_SCHEMA_VERSION,
+    // Version-only reads stop at the intact file header. Owned inspection reads the damaged page.
+    ...(damaged ? { inspectOwnership: true } : {}),
+  };
 }
 
 const maintenance = (

@@ -4,7 +4,7 @@ import { parsePositiveInt } from "./numeric-options.mjs";
 import { readProcessMemoryCapacity, type MemoryLimitParams } from "./process-memory.mts";
 
 export const DEFAULT_TSDOWN_MAX_OLD_SPACE_MB = 12288;
-const TSDOWN_MAX_OLD_SPACE_MB_ENV = "OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB";
+export const TSDOWN_MAX_OLD_SPACE_MB_ENV = "OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB";
 
 const DEFAULT_WINDOWS_TSDOWN_MAX_OLD_SPACE_MB = 8192;
 const DOCKER_TSDOWN_MAX_OLD_SPACE_MB_ENV = "OPENCLAW_DOCKER_BUILD_TSDOWN_MAX_OLD_SPACE_MB";
