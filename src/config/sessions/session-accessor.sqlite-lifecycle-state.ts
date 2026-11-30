@@ -77,13 +77,19 @@ export function deleteMaterializedSessionStatePlans(
     referencedSessionIds.add(sessionId);
   }
   for (const plan of plans) {
-    if (
-      referencedSessionIds.has(plan.sessionId) ||
-      readSessionColdTranscript(database.db, plan.sessionId)
-    ) {
+    if (referencedSessionIds.has(plan.sessionId)) {
       continue;
     }
-    const currentSnapshot = readSessionStateDeleteSnapshot(database.db, plan.sessionId);
+    const cold = readSessionColdTranscript(database.db, plan.sessionId);
+    const archiveCold = plan.snapshot.coldArchiveSha256 !== undefined;
+    if (cold && !archiveCold) {
+      continue;
+    }
+    const currentSnapshot = readSessionStateDeleteSnapshot(
+      database.db,
+      plan.sessionId,
+      archiveCold ? (cold ?? null) : undefined,
+    );
     if (!sqliteSessionStateDeleteSnapshotsEqual(currentSnapshot, plan.snapshot)) {
       throw new Error(`SQLite session state changed before deletion for ${plan.sessionId}`);
     }
@@ -103,6 +109,7 @@ export function deleteMaterializedSessionStatePlans(
 export function planSessionStateAfterEntryRemoval(params: {
   archiveDirectory: string;
   archiveTranscript?: boolean;
+  archiveCold?: boolean;
   database: OpenClawAgentDatabase;
   entry: SessionEntry;
   referencedSessionIds?: ReadonlySet<string>;
@@ -113,6 +120,7 @@ export function planSessionStateAfterEntryRemoval(params: {
   return candidates.flatMap((sessionId) => {
     const plan = planSessionStateDeleteIfUnreferenced({
       archiveTranscript: params.archiveTranscript,
+      archiveCold: params.archiveCold,
       archiveDirectory: params.archiveDirectory,
       database: params.database,
       reason: "deleted",

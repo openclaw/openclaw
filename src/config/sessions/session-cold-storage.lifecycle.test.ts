@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   createTempDirTracker,
@@ -27,6 +28,7 @@ import {
   appendTranscriptMessageSync as appendMessage,
   applySessionEntryLifecycleMutation,
   createSessionEntryWithTranscript,
+  deleteSessionEntryLifecycle,
   forkSessionAtMessage,
   forkSessionEntryFromParentTarget,
   forkSessionFromParentTranscript,
@@ -456,6 +458,30 @@ async function runAction(action: Action, fixture: Fixture) {
 }
 
 describe("cold current transcript lifecycle", () => {
+  it("keeps corrupt cold history retryable and archives its original events on delete", async () => {
+    const fixture = await createColdCurrentSession();
+    const { archivePath, original, scope, target } = fixture;
+    const remove = () => deleteSessionEntryLifecycle({ ...scope, target, archiveTranscript: true });
+    const bytes = await fs.readFile(archivePath);
+    const before = fixture.snapshot();
+    await fs.writeFile(archivePath, "corrupt");
+    await expect(remove()).rejects.toThrow(/cold transcript archive .* failed verification/i);
+    expect(fixture.snapshot()).toEqual(before);
+
+    await fs.writeFile(archivePath, bytes);
+    const result = await remove();
+    expect(result.deleted).toBe(true);
+    expect(result.archivedTranscripts).toHaveLength(1);
+    expect(
+      readSessionArchiveText(result.archivedTranscripts[0]!.archivedPath)
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line)),
+    ).toEqual(original);
+    expect(coldDescriptor(fixture)).toBeUndefined();
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+  });
+
   it("refuses synchronous writes to cold current history without mutating or restoring it", async () => {
     const fixture = await createColdCurrentSession();
     const { scope, original, archivePath } = fixture;

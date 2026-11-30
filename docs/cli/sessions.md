@@ -228,7 +228,10 @@ Delete uses the same `sessions.delete` lifecycle operation as the Control UI,
 with transcript cleanup enabled. The Gateway removes the live session row,
 transcript generations, session-owned runtime state, bindings, boards, and
 other lifecycle artifacts. For ordinary sessions it retains the transcript as
-a verified `.jsonl.deleted.<timestamp>` archive; incognito transcripts are
+a verified `.jsonl.deleted.<timestamp>` archive, including when the transcript
+is in cold storage. If a cold archive is missing or corrupt, deletion stops and
+the session remains available for retry. Deletion leaves immutable files in
+`cold/` intact for backups already in progress. Incognito transcripts are
 removed without an archive. Retained deleted-session archives can remain
 eligible for memory search. To remove indexed memories, run
 `openclaw memory forget --agent <agent-id> --session <id-or-key>` on the Gateway
