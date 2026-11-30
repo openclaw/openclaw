@@ -273,7 +273,6 @@ class ChatControllerHistoryCursorTest {
       controller.refresh()
       runCurrent()
       val refreshed = controller.messages.value
-      assertEquals("note-201", refreshed.first().entryId)
       assertEquals(ids.drop(200), refreshed.map { it.entryId })
       assertEquals(loaded.first().id, refreshed.first().id)
       controller.loadHistoryPage(older = true)
