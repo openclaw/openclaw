@@ -32,6 +32,7 @@ import "../../styles/carapace-control-ui.css";
 import "../../styles/plugins.css";
 import { groupSkills, type SkillGroup } from "../../lib/skills-grouping.ts";
 import { isSkillAvailable } from "../../lib/skills-shared.ts";
+import { ClawHubSkillPage } from "./clawhub-skill-page.tsx";
 import { SkillDiscovery } from "./discovery-view.tsx";
 import { SkillPageBoundary } from "./skill-page-boundary.tsx";
 import { SkillTile, SkillStateStatus, verdictForSkill, verdictStatus } from "./skill-status.tsx";
@@ -42,9 +43,6 @@ registerSkillLibraryEnglish();
 
 const InstalledSkillPage = lazy(() => import("./skill-detail.tsx"), {
   export: "InstalledSkillPage",
-});
-const ClawHubSkillPage = lazy(() => import("./clawhub-skill-page.tsx"), {
-  export: "ClawHubSkillPage",
 });
 const SkillPageAbsent = lazy(() => import("./skill-page-shell.tsx"), {
   export: "SkillPageAbsent",

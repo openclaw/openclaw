@@ -4,7 +4,10 @@ import type { SkillLibraryEntry } from "../../../../packages/gateway-protocol/sr
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ConfigSnapshot, SkillStatusEntry, SkillStatusReport } from "../../api/types.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
-import type { SkillCategoryDirectory } from "../../lib/skills/clawhub-search.ts";
+import type {
+  ClawHubSearchResult,
+  SkillCategoryDirectory,
+} from "../../lib/skills/clawhub-search.ts";
 import type {
   ClawHubSkillDetail,
   ClawHubSkillSecurityVerdict,
@@ -31,6 +34,7 @@ export type ClawHubDetailReceipt = {
   agentId: string | null;
   agentRevision: number;
   ref: string;
+  preview?: ClawHubSearchResult;
   completion: ReturnType<typeof loadClawHubDetail>;
 };
 
@@ -51,6 +55,7 @@ export type SkillsProps = {
   saving: boolean;
   toggleSavingSkillKey?: string;
   toggleDisabled?: boolean;
+  clawhubPreview?: ClawHubSearchResult;
   readClawHubDetail: () => ClawHubSkillDetail | null;
   readClawHubVerdicts: () => Record<string, ClawHubSkillSecurityVerdict>;
   readClawHubSearch: () => boolean;

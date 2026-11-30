@@ -54,8 +54,10 @@ describe("unified skill discovery", () => {
       .fn()
       .mockResolvedValueOnce({
         results: [
+          { ...row, summary: "Original summary" },
           {
-            ...row,
+            // The selected row now supplies the detail header. Its sibling must not be re-read.
+            ...remoteSkill("bob", "other", "Other"),
             get summary() {
               return summary();
             },

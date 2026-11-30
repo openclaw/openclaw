@@ -197,26 +197,25 @@ export function SkillsPage(props: SkillsPageProps) {
     readEpoch: () => gateway.readEpoch(),
     active: () => active,
   });
-  const readClawHubDetail = createMemo(() => {
+  const currentDetailReceipt = createMemo(() => {
     const client = detailClient();
     const epoch = detailEpoch();
     const agentId = detailAgent();
     const agentRevision = detailAgentRevision();
     const ref = detailRef();
-    detailSnapshot();
-    detailError();
     const receipt = detailReceipt();
-    if (!ref) {
-      return Promise.resolve(null);
-    }
-    const completion =
-      receipt?.client === client &&
+    return receipt?.client === client &&
       receipt.epoch === epoch &&
       receipt.agentId === agentId &&
       receipt.agentRevision === agentRevision &&
       receipt.ref === ref
-        ? receipt.completion
-        : Promise.resolve();
+      ? receipt
+      : null;
+  });
+  const readClawHubDetail = createMemo(() => {
+    detailSnapshot();
+    detailError();
+    const completion = currentDetailReceipt()?.completion ?? Promise.resolve();
     return completion.then(() => {
       if (data.clawhubDetailError) {
         throw new Error(data.clawhubDetailError);
@@ -538,13 +537,17 @@ export function SkillsPage(props: SkillsPageProps) {
     }
   }
 
-  function openClawHubDetail(ref: string) {
+  function openClawHubDetail(ref: string, fromList: boolean) {
     const client = data.client;
     const epoch = gateway.readEpoch();
     const agentId = data.skillsAgentId;
     const agentRevision = data.skillsAgentRevision;
     const completion = loadClawHubDetail(data, ref);
-    setDetailReceipt({ client, epoch, agentId, agentRevision, ref, completion });
+    const rows = fromList
+      ? data.clawhubSearchResults?.filter((row) => !row.installOnly && row.installRef === ref)
+      : undefined;
+    const preview = rows?.length === 1 ? rows[0] : undefined;
+    setDetailReceipt({ client, epoch, agentId, agentRevision, ref, completion, preview });
   }
 
   function closeDetail() {
@@ -605,6 +608,11 @@ export function SkillsPage(props: SkillsPageProps) {
               library.state.busy ||
               ((skills.read().skillsLoading || skills.read().skillOperation !== null) &&
                 skills.read().skillOperation !== mutations.toggle()?.operation)
+            }
+            clawhubPreview={
+              gateway.connected && !pageRoute.versionRequested()
+                ? currentDetailReceipt()?.preview
+                : undefined
             }
             readClawHubDetail={readClawHubDetail}
             readClawHubVerdicts={readClawHubVerdicts}

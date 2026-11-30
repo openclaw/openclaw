@@ -331,6 +331,17 @@ dl.skill-page__facts {
   display: none;
 }
 
+/* In a single column keep the registry summary and facts above the asynchronously sized card. */
+@container (max-width: 768px) {
+  .skill-page--registry .plugin-catalog-detail__content > .plugin-catalog-detail__main {
+    display: contents;
+  }
+
+  .skill-page--registry .plugin-catalog-detail__content .plugin-catalog-detail__panel {
+    order: 1;
+  }
+}
+
 /* Phone: a field that does not fit beside its row goes under the text; small links get a finger. */
 @container (max-width: 560px) {
   /* One header row: the tile, the name beside it, and a single action at the right end. */

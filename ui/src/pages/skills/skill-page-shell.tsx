@@ -14,6 +14,7 @@ import type { SkillsProps } from "./view-types.ts";
  * reading column, and the facts in a rail.
  */
 export function SkillPageShell(props: {
+  registry?: boolean;
   view: SkillsProps;
   name: string;
   headingContent?: JSX.Element;
@@ -26,7 +27,7 @@ export function SkillPageShell(props: {
   facts: JSX.Element;
 }) {
   return (
-    <div class="skill-page">
+    <div class={["skill-page", { "skill-page--registry": props.registry }]}>
       <PluginDetailShell
         id="skill-page"
         registerHeading={(heading) => {

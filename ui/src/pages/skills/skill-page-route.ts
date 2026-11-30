@@ -43,6 +43,9 @@ function createSkillPageRoute(options: {
   };
   return {
     page,
+    // The registry detail RPC selects the latest release, never a version from a URL.
+    versionRequested: () =>
+      new URLSearchParams(skillsRouteLocation(location()).search).has("version"),
     setLocation,
     listHref: () => `${pathForRoute(listRoute(), context.basePath)}${agentSearch(listRoute())}`,
     openInstalled(this: void, skillKey: string) {
@@ -84,7 +87,7 @@ function createSkillPageReads(options: {
   openInstalled: (skillKey: string | null) => void;
   loadCard: (skillKey: string) => void;
   clawhubRef: () => string | null;
-  openClawHub: (ref: string) => void;
+  openClawHub: (ref: string, fromList: boolean) => void;
   closeClawHub: () => void;
 }) {
   let cardScope = "";
@@ -132,7 +135,12 @@ function createSkillPageReads(options: {
     const detailRequest = `${ref}\u0000${scope}`;
     if (current.client && current.agentId && detailRequest !== clawhubScope) {
       clawhubScope = detailRequest;
-      options.openClawHub(ref);
+      const fromList =
+        previous?.page === null &&
+        previous.client === current.client &&
+        previous.epoch === current.epoch &&
+        previous.agentRevision === current.agentRevision;
+      options.openClawHub(ref, fromList);
     }
   };
   return {
@@ -161,7 +169,7 @@ export function createSkillPages(options: {
   setOpenedKey: (skillKey: string | null) => void;
   loadCard: (skillKey: string) => void;
   clawhubRef: () => string | null;
-  openClawHub: (ref: string) => void;
+  openClawHub: (ref: string, fromList: boolean) => void;
   closeClawHub: () => void;
 }) {
   const route = createSkillPageRoute(options);

@@ -1,4 +1,4 @@
-import { createMemo, Errored, For, Loading, Show } from "solid-js";
+import { createMemo, Errored, For, isPending, latest, lazy, Loading, Show } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
@@ -8,7 +8,6 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { PluginReadmeWell } from "../plugins/detail-shell.tsx";
 import { MiddleTruncated } from "../plugins/middle-truncated.tsx";
 import { renderPluginOfficialBadge } from "../plugins/plugin-card.tsx";
-import { MarkdownContent } from "./skill-markdown.tsx";
 import {
   SkillEnabledSwitch,
   SkillPageSection,
@@ -18,6 +17,8 @@ import {
 import { SkillPageAbsent, SkillPageShell } from "./skill-page-shell.tsx";
 import { SkillTile, installedReference } from "./skill-status.tsx";
 import type { SkillsProps } from "./view-types.ts";
+
+const MarkdownContent = lazy(() => import("./skill-markdown.tsx"), { export: "MarkdownContent" });
 
 function RegistryLabel(props: { value: string }) {
   const cut = () => {
@@ -30,9 +31,33 @@ function RegistryLabel(props: { value: string }) {
 
 export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: boolean }) {
   const reference = createMemo(() => props.view.state.clawhubDetailRef);
-  const detail = createMemo(() => props.view.readClawHubDetail());
+  const read = createMemo(() => props.view.readClawHubDetail(), { loadingValue: undefined });
+  // The request owner clears this snapshot on retarget and publishes it on completion.
+  // Do not blank an accepted detail while its presentation receipt settles.
+  const detail = () =>
+    props.view.state.clawhubDetail ?? (isPending(read) ? undefined : latest(read));
+  // A settled empty result or failure must replace the row, not fall back to it.
+  const preview = () =>
+    detail() === undefined && props.view.clawhubPreview?.installRef === reference()
+      ? props.view.clawhubPreview
+      : undefined;
+  const identity = () => detail()?.skill ?? preview();
+  const official = () => detail()?.skill?.isOfficial ?? preview()?.official;
+  const publisher = createMemo(() => {
+    const row = preview();
+    return (
+      detail()?.owner ??
+      (row
+        ? { handle: row.ownerHandle, displayName: row.ownerHandle ? null : row.installRef }
+        : null)
+    );
+  });
+  const unavailable = () => {
+    const status = detail()?.downloadability;
+    return status?.status === "unavailable" ? status.reason : null;
+  };
   const skillIconUrl = () => {
-    const icon = detail()?.skill?.icon;
+    const icon = identity()?.icon;
     return icon ? props.view.state.clawhubIconUrls?.[icon] : undefined;
   };
   const profileImageUrl = () => {
@@ -81,10 +106,10 @@ export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: bool
     return card?.status === "available" && card.content.trim() ? card.content : null;
   };
   const updated = () => {
-    const value = detail()?.skill?.updatedAt;
+    const value = identity()?.updatedAt;
     return value === undefined ? undefined : formatDateMs(value, { dateStyle: "medium" });
   };
-  const name = () => detail()?.skill?.displayName ?? reference() ?? "";
+  const name = () => identity()?.displayName ?? reference() ?? "";
   // The registry read owns this page's states: loading, its error, and a reference it does not know.
   return (
     <Errored
@@ -104,115 +129,133 @@ export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: bool
         />
       )}
     >
-      <Loading
-        on={reference()}
-        fallback={<SkillPageAbsent view={props.view} name={reference() ?? ""} pending />}
+      <Show
+        when={identity()}
+        fallback={
+          <SkillPageAbsent
+            view={props.view}
+            name={reference() ?? ""}
+            pending={detail() === undefined}
+          />
+        }
       >
-        <Show
-          when={detail()?.skill}
-          fallback={<SkillPageAbsent view={props.view} name={reference() ?? ""} pending={false} />}
-        >
-          {(skill) => (
-            <SkillPageShell
-              view={props.view}
-              name={name()}
-              headingContent={<RegistryLabel value={name()} />}
-              icon={
-                <SkillTile
-                  class={[
-                    "skill-page__tile",
-                    { "skill-tile--profile": Boolean(profileImageUrl()) },
-                  ]}
-                  imageUrl={detailImageUrl()}
-                />
-              }
-              identity={
-                <Show when={skill().isOfficial || detail()?.owner}>
-                  <Show when={skill().isOfficial}>{renderPluginOfficialBadge()}</Show>
-                  <Show when={detail()?.owner}>
-                    {(owner) => (
-                      <details class="skill-page__publisher">
-                        <summary
-                          title={
-                            owner().handle
-                              ? "@" + owner().handle
-                              : (owner().displayName ?? undefined)
-                          }
-                        >
-                          <RegistryLabel
-                            value={
-                              owner().handle ? "@" + owner().handle : (owner().displayName ?? "")
-                            }
-                          />
-                        </summary>
-                        <span>{name()}</span>
-                        <strong>{owner().displayName}</strong>
-                        <Show when={owner().handle}>{(handle) => <span>@{handle()}</span>}</Show>
-                      </details>
-                    )}
-                  </Show>
-                </Show>
-              }
-              actions={
-                <Show
-                  when={installed() ? addedSkill() : null}
-                  fallback={
-                    <button
-                      class={["btn oc-action skill-page__cta", { primary: !installed() }]}
-                      disabled={props.installLocked || installed()}
-                      aria-label={
-                        props.view.showInventory === false || adding() || installed()
-                          ? undefined
-                          : t("skillsPage.addNamed", { name: skill().displayName })
-                      }
-                      onClick={() => {
-                        const ref = reference();
-                        if (ref) {
-                          props.view.onClawHubInstall(ref);
+        {(skill) => (
+          <SkillPageShell
+            registry
+            view={props.view}
+            name={name()}
+            headingContent={<RegistryLabel value={name()} />}
+            icon={
+              <SkillTile
+                class={["skill-page__tile", { "skill-tile--profile": Boolean(profileImageUrl()) }]}
+                imageUrl={detailImageUrl()}
+              />
+            }
+            identity={
+              <Show when={official() || publisher()}>
+                <Show when={official()}>{renderPluginOfficialBadge()}</Show>
+                <Show when={publisher()}>
+                  {(owner) => (
+                    <details class="skill-page__publisher">
+                      <summary
+                        title={
+                          owner().handle ? "@" + owner().handle : (owner().displayName ?? undefined)
                         }
-                      }}
-                    >
-                      <Show when={installed()}>
-                        <Icon name="check" />
-                      </Show>
-                      {adding()
-                        ? t("skillsPage.adding")
-                        : installed()
-                          ? t("skillsPage.installed")
-                          : props.view.showInventory === false
-                            ? t("skillLibrary.import")
-                            : t("skillsPage.add")}
-                    </button>
-                  }
-                >
-                  {(added) => <SkillEnabledSwitch skill={added()} view={props.view} />}
-                </Show>
-              }
-              notices={
-                <>
-                  <Show when={installResult()}>
-                    {(result) => (
-                      <InlineAlert
-                        tone={result().kind === "error" ? "danger" : "success"}
-                        tabindex={0}
-                        class="skill-page__notice"
                       >
-                        {result().text}
-                      </InlineAlert>
-                    )}
-                  </Show>
-                  <Show when={toggleError()}>
-                    {(error) => (
-                      <InlineAlert tone="danger" role="alert" class="skill-page__notice">
-                        {formatUiExternalText(error())}
-                      </InlineAlert>
-                    )}
-                  </Show>
-                </>
-              }
-              summary={skill().summary || undefined}
-              panel={
-                <>
+                        <RegistryLabel
+                          value={
+                            owner().handle ? "@" + owner().handle : (owner().displayName ?? "")
+                          }
+                        />
+                      </summary>
+                      <span>{name()}</span>
+                      <strong>{owner().displayName}</strong>
+                      <Show when={owner().handle}>{(handle) => <span>@{handle()}</span>}</Show>
+                    </details>
+                  )}
+                </Show>
+              </Show>
+            }
+            actions={
+              <Show
+                when={installed() ? addedSkill() : null}
+                fallback={
+                  <button
+                    class={["btn oc-action skill-page__cta", { primary: !installed() }]}
+                    disabled={
+                      props.installLocked ||
+                      !props.view.state.connected ||
+                      installed() ||
+                      Boolean(unavailable())
+                    }
+                    aria-label={
+                      props.view.showInventory === false || adding() || installed()
+                        ? undefined
+                        : t("skillsPage.addNamed", { name: skill().displayName })
+                    }
+                    onClick={() => {
+                      const ref = reference();
+                      if (ref) {
+                        props.view.onClawHubInstall(ref);
+                      }
+                    }}
+                  >
+                    <Show when={installed()}>
+                      <Icon name="check" />
+                    </Show>
+                    {adding()
+                      ? t("skillsPage.adding")
+                      : installed()
+                        ? t("skillsPage.installed")
+                        : props.view.showInventory === false
+                          ? t("skillLibrary.import")
+                          : t("skillsPage.add")}
+                  </button>
+                }
+              >
+                {(added) => <SkillEnabledSwitch skill={added()} view={props.view} />}
+              </Show>
+            }
+            notices={
+              <>
+                <Show when={unavailable()}>
+                  {(reason) => (
+                    <InlineAlert tone="warning" role="alert">
+                      {formatUiExternalText(reason())}
+                    </InlineAlert>
+                  )}
+                </Show>
+                <Show when={installResult()}>
+                  {(result) => (
+                    <InlineAlert
+                      tone={result().kind === "error" ? "danger" : "success"}
+                      tabindex={0}
+                      class="skill-page__notice"
+                    >
+                      {result().text}
+                    </InlineAlert>
+                  )}
+                </Show>
+                <Show when={toggleError()}>
+                  {(error) => (
+                    <InlineAlert tone="danger" role="alert" class="skill-page__notice">
+                      {formatUiExternalText(error())}
+                    </InlineAlert>
+                  )}
+                </Show>
+              </>
+            }
+            summary={skill().summary || undefined}
+            panel={
+              <>
+                <Show when={preview()}>
+                  <div
+                    class="plugin-catalog-detail__loading-card skeleton"
+                    role="status"
+                    aria-label={t("common.loading")}
+                  />
+                </Show>
+                <Loading fallback={<div class="plugin-catalog-detail__loading-card skeleton" />}>
                   <Show when={cardContent()}>
                     {(content) => (
                       <SkillPageSection title={t("skillsPage.skillCard")}>
@@ -239,61 +282,59 @@ export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: bool
                       </Show>
                     )}
                   </Show>
-                </>
-              }
-              facts={
-                <dl class="plugin-metadata__facts plugin-metadata__facts--rail skill-page__facts">
-                  <Show when={security()}>
-                    {(value) => (
-                      <SkillSecurityFact
-                        label={registrySecurityLabel(value().scanStatus)}
-                        tone={registrySecurityTone(value().scanStatus)}
-                        auditHref={auditHref()}
-                      />
-                    )}
-                  </Show>
-                  <Show when={detail()?.latestVersion?.version}>
-                    {(version) => (
-                      <div>
-                        <dt>{t("pluginsPage.version")}</dt>
-                        <dd>{version()}</dd>
-                      </div>
-                    )}
-                  </Show>
-                  <Show when={updated()}>
-                    {(value) => (
-                      <div>
-                        <dt>{t("pluginsPage.detailUpdated")}</dt>
-                        <dd>{value()}</dd>
-                      </div>
-                    )}
-                  </Show>
-                  <Show when={detail()?.latestVersion?.license}>
-                    {(license) => (
-                      <div>
-                        <dt>{t("skillsPage.license")}</dt>
-                        <dd>{license()}</dd>
-                      </div>
-                    )}
-                  </Show>
-                  <Show when={detail()?.metadata?.os?.length ? detail()?.metadata?.os : null}>
-                    {(os) => (
-                      <div class="plugin-metadata__section">
-                        <dt>{t("skillsPage.platformsLabel")}</dt>
-                        <dd class="plugin-metadata__categories">
-                          <For each={os()}>
-                            {(platform) => <span class="chip">{platform}</span>}
-                          </For>
-                        </dd>
-                      </div>
-                    )}
-                  </Show>
-                </dl>
-              }
-            />
-          )}
-        </Show>
-      </Loading>
+                </Loading>
+              </>
+            }
+            facts={
+              <dl class="plugin-metadata__facts plugin-metadata__facts--rail skill-page__facts">
+                <Show when={detail()?.latestVersion?.version ?? preview()?.version}>
+                  {(version) => (
+                    <div>
+                      <dt>{t("pluginsPage.version")}</dt>
+                      <dd>{version()}</dd>
+                    </div>
+                  )}
+                </Show>
+                <Show when={updated()}>
+                  {(value) => (
+                    <div>
+                      <dt>{t("pluginsPage.detailUpdated")}</dt>
+                      <dd>{value()}</dd>
+                    </div>
+                  )}
+                </Show>
+                <Show when={security()}>
+                  {(value) => (
+                    <SkillSecurityFact
+                      label={registrySecurityLabel(value().scanStatus)}
+                      tone={registrySecurityTone(value().scanStatus)}
+                      auditHref={auditHref()}
+                    />
+                  )}
+                </Show>
+                <Show when={detail()?.latestVersion?.license}>
+                  {(license) => (
+                    <div>
+                      <dt>{t("skillsPage.license")}</dt>
+                      <dd>{license()}</dd>
+                    </div>
+                  )}
+                </Show>
+                <Show when={detail()?.metadata?.os?.length ? detail()?.metadata?.os : null}>
+                  {(os) => (
+                    <div class="plugin-metadata__section">
+                      <dt>{t("skillsPage.platformsLabel")}</dt>
+                      <dd class="plugin-metadata__categories">
+                        <For each={os()}>{(platform) => <span class="chip">{platform}</span>}</For>
+                      </dd>
+                    </div>
+                  )}
+                </Show>
+              </dl>
+            }
+          />
+        )}
+      </Show>
     </Errored>
   );
 }
