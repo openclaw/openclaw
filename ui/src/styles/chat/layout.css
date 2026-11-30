@@ -655,6 +655,26 @@ openclaw-pending-session-create {
   }
 }
 
+/* A collapsed work summary keeps the normal message gap when the reply lives
+   in another virtual row. Keep its gutter avatar above the following row. */
+.chat-virtual-row:has(
+  > .chat-group--frame-fragment > .chat-group-messages > .chat-work-group:only-child:not(.is-open)
+) {
+  contain: layout style;
+  z-index: 1;
+
+  > .chat-group--frame-fragment {
+    position: relative;
+    margin-block-end: 2px;
+
+    > .chat-avatar,
+    > .chat-avatar-slot {
+      position: absolute;
+      align-self: start;
+    }
+  }
+}
+
 @media (max-width: 768px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
   /* Revealed 44px footer targets can overhang the compact row by half their
      height. Widen the paint clip instead of changing containment on hover.

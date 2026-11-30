@@ -329,6 +329,8 @@ export type PluginManifestControlUi = {
   styles?: string[];
   /** SVG used for this plugin's side-panel picker entries and tabs, relative to its root. */
   panelIcon?: string;
+  /** SVG used for this plugin's sidebar navigation entries, relative to its root. */
+  navigationIcon?: string;
   /** Omission retains ordinary runtime activation. */
   activation?: "settings-only";
   settingsViews?: PluginManifestControlUiSettingsView[];
