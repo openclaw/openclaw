@@ -433,6 +433,9 @@ struct RootTabs: View {
                 }
             }
         }
+        // Every destination's content fades under its bar instead of meeting an opaque band and a hard line.
+        // Screens that choose their own edge style (Chat, Sessions) keep it; the nearer modifier wins.
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
