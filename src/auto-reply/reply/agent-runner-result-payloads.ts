@@ -652,12 +652,18 @@ export async function prepareReplyAgentPayloads(state: {
   }
 
   const successfulCronAdds = runResult.successfulCronAdds ?? 0;
+  // Only a run that called no tool provably created nothing: other tools (Apple
+  // Reminders, calendars) can create real reminders. Embedded runs always report
+  // scheduler adds and omit the tool summary when no tool ran. CLI and harness runs
+  // are not checked: text-output CLI backends report zero tools without parsing them.
+  const checkDoneClaims =
+    runResult.successfulCronAdds !== undefined && !runResult.meta?.toolSummary?.calls;
   const hasReminderCommitment = replyPayloads.some(
     (payload) =>
       !payload.isError &&
       !isReplyPayloadStatusNotice(payload) &&
       typeof payload.text === "string" &&
-      hasUnbackedReminderCommitment(payload.text),
+      hasUnbackedReminderCommitment(payload.text, checkDoneClaims),
   );
   // Suppress the guard note when an existing cron job (created in a prior
   // turn) already covers the commitment — avoids false positives (#32228).
@@ -667,7 +673,7 @@ export async function prepareReplyAgentPayloads(state: {
       : false;
   const guardedReplyPayloads =
     hasReminderCommitment && successfulCronAdds === 0 && !coveredByExistingCron
-      ? appendUnscheduledReminderNote(replyPayloads)
+      ? appendUnscheduledReminderNote(replyPayloads, checkDoneClaims)
       : replyPayloads;
 
   const statusPayload = guardedReplyPayloads.find(
