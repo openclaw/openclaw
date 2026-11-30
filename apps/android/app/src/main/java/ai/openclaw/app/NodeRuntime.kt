@@ -1329,8 +1329,6 @@ class NodeRuntime internal constructor(
 
   @Volatile internal var gatewayDataRequestOverrideForTests: GatewayDataRequestOverride? = null
 
-  @Volatile internal var usageIncompleteRetryDelayMsForTests: Long? = null
-
   private val channelsSummary = GatewaySummaryOwner<GatewayChannelsSummary>()
   val channelsState: StateFlow<GatewaySummaryState<GatewayChannelsSummary>> = channelsSummary.state
   private val dreamingSummary = GatewaySummaryOwner<GatewayDreamingSummary>()
@@ -7285,7 +7283,7 @@ class NodeRuntime internal constructor(
       usageIncompleteRetryJob =
         scope.launch {
           repeat(USAGE_INCOMPLETE_RETRY_LIMIT) {
-            delay(usageIncompleteRetryDelayMsForTests ?: USAGE_INCOMPLETE_RETRY_DELAY_MS)
+            delay(USAGE_INCOMPLETE_RETRY_DELAY_MS)
             if (!refreshUsageOnceFromGateway(gatewayScope)) return@launch
             if (usageState.value.summary?.refreshing != true) return@launch
           }

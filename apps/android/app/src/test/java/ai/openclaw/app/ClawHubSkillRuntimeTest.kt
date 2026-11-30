@@ -252,11 +252,9 @@ class ClawHubSkillRuntimeTest {
     runBlocking {
       val gateway = createGateway()
       val runtime = gateway.runtime
-      val installCalls = AtomicInteger()
       gateway.controlRuntimeTime()
       gateway.respond = { request ->
         if (request.method == "skills.install") {
-          installCalls.incrementAndGet()
           error("stale gateway request must not run")
         }
         null
@@ -279,7 +277,8 @@ class ClawHubSkillRuntimeTest {
         runtime.clawHubSkillSearchState.value.installingSlugs
           .isEmpty(),
       )
-      assertEquals(0, installCalls.get())
+      gateway.awaitWire()
+      assertTrue(gateway.requests.none { it.method == "skills.install" })
     }
 
   private fun skillsStatus(installed: Boolean): String =
