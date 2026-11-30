@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { sqliteDatabaseAdmissionState } from "../infra/sqlite-database-admission-context.js";
 import { captureSqliteDatabaseDescriptorCustodyLocations } from "../infra/sqlite-database-admission.js";
+import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -33,6 +34,42 @@ afterEach(async () => {
   vi.restoreAllMocks();
   for (const dir of dirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
+  "keeps a live reader's lock during startup discovery",
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-upgrade-reader-"));
+    dirs.push(root);
+    const shared = path.join(root, "state", "openclaw.sqlite");
+    fs.mkdirSync(path.dirname(shared));
+    {
+      using db = new DatabaseSync(shared);
+      db.exec(`PRAGMA journal_mode = WAL; ${OPENCLAW_STATE_SCHEMA_SQL}`);
+      db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+    }
+    using reader = new DatabaseSync(shared, { readOnly: true });
+    reader.prepare("SELECT count(*) FROM sqlite_master").get();
+    const held = [{ length: 510, pid: process.pid, start: 1073741826, type: "read" }];
+    expect(readMainDatabasePosixLocks(shared)).toEqual(held);
+    expect(isStateUpgradePending({ OPENCLAW_STATE_DIR: root })).toBe(false);
+    expect(readMainDatabasePosixLocks(shared)).toEqual(held);
+  },
+);
+
+it("skips missing, empty and non-SQLite stores during startup discovery", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-upgrade-invalid-"));
+  dirs.push(root);
+  const shared = path.join(root, "state", "openclaw.sqlite");
+  fs.mkdirSync(path.dirname(shared));
+  const pending = () => isStateUpgradePending({ OPENCLAW_STATE_DIR: root });
+  expect(pending()).toBe(false);
+  expect(fs.existsSync(shared)).toBe(false);
+  for (const bytes of ["", "abc", "not a database ".repeat(100)]) {
+    fs.writeFileSync(shared, bytes);
+    expect(pending()).toBe(false);
+    expect(fs.readFileSync(shared, "utf8")).toBe(bytes);
   }
 });
 

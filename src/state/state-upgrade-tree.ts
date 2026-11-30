@@ -578,9 +578,10 @@ export function applyPlan(plan: UpgradePlan): void {
   ];
   for (const op of ordered) {
     directories.add(path.dirname(op.live));
-    if (op.next && isSqliteFile(op.next)) {
+    if (op.next && fs.existsSync(op.next)) {
       // Native close retains admission's identity descriptor. Windows cannot
       // replace either file until the joined swap owner releases that custody.
+      // Only admitted databases hold custody, so other files need no header probe.
       retireSqliteDatabaseAdmissionForPath(op.live);
       retireSqliteDatabaseAdmissionForPath(op.next);
     }

@@ -19,6 +19,7 @@ import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import { resolveConfiguredAgentDatabaseTargets } from "../config/sessions/targets.js";
 import { resolveUserPath } from "../infra/home-dir.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { isSqliteNotADatabaseError } from "../infra/sqlite-error-diagnostics.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import { readSqliteUserVersion } from "../infra/sqlite-user-version.js";
 import { getMediaDir } from "../media/store-path.js";
@@ -128,7 +129,8 @@ function discoverDatabases(stateDir: string, env: NodeJS.ProcessEnv) {
   let deletionSnapshot: AgentDatabaseDeletionDiscoverySnapshot | undefined;
   const realStateDir = fs.realpathSync(stateDir);
   const add = (kind: DatabaseTarget["kind"], pathname: string, agentId?: string) => {
-    if (!isSqliteFile(pathname)) {
+    const stat = fs.statSync(pathname, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size === 0) {
       return;
     }
     // The swap cannot rename across a symlinked directory. Shared-state history
@@ -139,7 +141,7 @@ function discoverDatabases(stateDir: string, env: NodeJS.ProcessEnv) {
     if (!canSwap && (kind !== "state" || agents.length === 0)) {
       return;
     }
-    const version = withRecoveredSource(pathname, (readable) => {
+    const inspect = (readable: string) => {
       const db = openReadOnly(readable);
       try {
         const schemaVersion = readVersion(db, kind);
@@ -164,7 +166,18 @@ function discoverDatabases(stateDir: string, env: NodeJS.ProcessEnv) {
       } finally {
         db.close();
       }
-    });
+    };
+    let version: number;
+    try {
+      version = withRecoveredSource(pathname, inspect);
+    } catch (error) {
+      // Let SQLite check the header: closing a raw descriptor would release this
+      // process's POSIX locks on a database already open by a live reader.
+      if (isSqliteNotADatabaseError(error)) {
+        return;
+      }
+      throw error;
+    }
     if (canSwap) {
       targets.push({ kind, agentId, path: pathname, version });
     }
