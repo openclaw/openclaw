@@ -1,8 +1,10 @@
-import { createMemo, createSignal, onCleanup } from "solid-js";
+import { createMemo, createSignal, lazyModule, onCleanup } from "solid-js";
 import type { ToolsEffectiveResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
+
+const loadToolArtwork = lazyModule(() => import("./chat-tool-icon-artwork.ts"));
 
 type PluginToolIcon = { url: string; branding?: boolean; onError: () => void };
 export type PluginToolIcons = Pick<ReadonlyMap<string, PluginToolIcon>, "get">;
@@ -73,7 +75,7 @@ export function createChatToolIcons(readSource: () => ToolIconSource): PluginToo
       active.loading = true;
       const options = { signal: active.controller.signal };
       void Promise.all([
-        import("./chat-tool-icon-artwork.ts"),
+        loadToolArtwork(),
         active.client.request<ToolsEffectiveResult>("tools.effective", active.session, options),
         (active.plugins ??= active.client
           .request<PluginListResult>("plugins.list", {}, options)
