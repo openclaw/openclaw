@@ -13,9 +13,13 @@ import {
   consumeStructuredReplaySafeToolCall,
   consumeTrackedToolExecutionStarted,
 } from "./agent-tools.before-tool-call.state.js";
-import { normalizeTextForComparison } from "./embedded-agent-helpers/messaging-dedupe.js";
+import {
+  normalizeTextForComparison,
+  projectMessagingToolText,
+} from "./embedded-agent-helpers/messaging-dedupe.js";
 import {
   isDeliveredCoreCurrentChannelWidgetResult,
+  readDeliveredMessageText,
   readEmbeddedMessageDeliveryFact,
 } from "./embedded-agent-message-delivery.js";
 import {
@@ -300,7 +304,11 @@ export async function prepareToolExecutionEnd(
           hookResult: toolSendReceiptResult,
           isError: isToolError,
         }));
-  const messageText = isMessagingSend ? readMessagingText(startArgs) : undefined;
+  const deliveredText = readDeliveredMessageText(toolSendReceiptResult);
+  const sentText = projectMessagingToolText(
+    isMessagingSend ? readMessagingText(startArgs) : undefined,
+    deliveredText,
+  );
   const argumentMediaUrls = isMessagingSend ? collectMessagingMediaUrlsFromRecord(startArgs) : [];
   const hasRichContent = isMessagingSend && hasMessagingRichContent(startArgs);
   const messageTarget = hasMessagingTargetEvidence
@@ -363,14 +371,14 @@ export async function prepareToolExecutionEnd(
   ) {
     ctx.state.sourceReplyDeliveryState = "delivered";
   }
-  if (didDeliverMessagingResult && messageText) {
-    ctx.state.messagingToolSentTexts.push(messageText);
+  if (didDeliverMessagingResult && sentText.text) {
+    ctx.state.messagingToolSentTexts.push(sentText.text);
     ctx.trimMessagingToolSent();
   }
   if (didDeliverMessagingResult && confirmedMessageTarget) {
     ctx.state.messagingToolSentTargets.push({
       ...confirmedMessageTarget,
-      ...(messageText ? { text: messageText } : {}),
+      ...sentText,
       ...(committedMediaUrls.length > 0 ? { mediaUrls: committedMediaUrls.slice() } : {}),
       ...(hasRichContent ? { hasRichContent: true as const } : {}),
       ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
@@ -380,12 +388,12 @@ export async function prepareToolExecutionEnd(
   if (deliveredCurrentSourceReply) {
     ctx.state.messageToolOnlySourceReplyDelivered = true;
     if (deliveredMessageToolSourceReply) {
-      const sourceReplyText = readMessageToolSourceReplyText(startArgs);
-      const normalizedSourceReplyText = sourceReplyText
-        ? normalizeTextForComparison(sourceReplyText)
-        : "";
-      if (normalizedSourceReplyText) {
-        ctx.state.currentSourceMessagingToolSentTextsNormalized.push(normalizedSourceReplyText);
+      const sourceReplyText = deliveredText ?? readMessageToolSourceReplyText(startArgs);
+      if (sourceReplyText) {
+        ctx.state.currentSourceMessagingToolSentTexts.push({
+          text: sourceReplyText.trim(),
+          normalized: normalizeTextForComparison(sourceReplyText),
+        });
         ctx.trimMessagingToolSent();
       }
     }

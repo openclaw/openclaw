@@ -165,8 +165,8 @@ export type ReplyOperation = {
   readonly acceptedSteeredInboundAudio: boolean;
   /** Sticky fact: a final message-tool send already answered this turn's source. */
   readonly sourceReplyDelivered: boolean;
-  /** Last confirmed text-only progress send to this input. Captured sends keep their input on steer. */
-  readonly sourceReplyProgress?: { text?: string };
+  /** Confirmed text-only progress sends for this input; a steer starts a new history. */
+  readonly sourceReplyProgress?: string[];
   /** Immutable tool authority accepted by the active backend for steered user turns. */
   readonly toolAuthorityFingerprint?: string;
   readonly requesterPrincipalKey?: string;
@@ -670,7 +670,8 @@ export type SessionControllerSourceAdapter = {
 
 export type SessionControllerSourceInjection = {
   admit(): Promise<boolean>;
-  accepted(accepted: boolean): void;
+  /** Acceptance may record the steer's control, so its pending row can report the wait. */
+  accepted(accepted: boolean, steerNow?: SessionControllerInput["steerNow"]): void;
   /** Authoritative final custody; only proven withdrawal can undo native acceptance. */
   finish(consumed: boolean): void;
 };

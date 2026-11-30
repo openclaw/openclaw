@@ -493,13 +493,15 @@ describe("pending input read boundary", () => {
           readDisplay.mockClear();
           const page = await read(context, { sessionKey: scope.sessionKey });
           const pending = expectDefined(asOptionalRecord(page.pendingInputs), "pending inputs");
-          expect(pending).toMatchObject({ total: 20, queuedCount: 1 });
+          expect(pending).toMatchObject({ total: 20, queuedCount: 2 });
           expect(readDisplay.mock.calls.filter(([id]) => id === profile.id)).toHaveLength(1);
           return pending.items as Array<Record<string, unknown>>;
         };
         const initial = await readPage();
+        // A stale captured session id does not move queued input out of its chat.
         expect(initial.filter((item) => item.queued).map((item) => item.runId)).toEqual([
           "pending-display-run-0",
+          "pending-display-run-1",
         ]);
         expect(initial).toMatchObject(
           receipts.map((receipt, index) => {

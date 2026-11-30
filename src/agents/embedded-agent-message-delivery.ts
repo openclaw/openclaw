@@ -9,9 +9,21 @@ import {
 import type { MessageReceipt } from "../channels/message/types.js";
 import type { MessageActionResult } from "../infra/outbound/message-action-contracts.js";
 import type { MessagePollResult, MessageSendResult } from "../infra/outbound/message.js";
+import { deliveredMessageTextKey } from "./embedded-agent-helpers/messaging-dedupe.js";
 import { normalizeMessageDeliveryStatus } from "./embedded-agent-messaging-status.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { markFinalSourceReplyResult } from "./tool-source-reply-completion.js";
+
+export function readDeliveredMessageText(result: unknown): string | undefined {
+  const fact = asOptionalRecord(
+    asOptionalRecord(asOptionalRecord(result)?.details)?.messageDelivery,
+  );
+  return fact &&
+    deliveredMessageTextKey in fact &&
+    typeof fact[deliveredMessageTextKey] === "string"
+    ? fact[deliveredMessageTextKey]
+    : undefined;
+}
 
 export type EmbeddedMessageDeliveryFact = {
   status: "settled" | "suppressed" | "dryRun" | "failed";
@@ -280,7 +292,10 @@ export function pluginBroadcastHasDelivery(value: unknown): boolean {
   );
 }
 
-function projectSend(result: MessageSendResult): EmbeddedMessageDeliveryFact {
+function projectSend(
+  result: MessageSendResult,
+  deliveredText?: string,
+): EmbeddedMessageDeliveryFact {
   const delivery = result.result;
   const fact = projectReceiptDelivery(delivery);
   const partialDelivery =
@@ -297,7 +312,14 @@ function projectSend(result: MessageSendResult): EmbeddedMessageDeliveryFact {
         : result.deliveryStatus === "sent" || fact.primaryPlatformMessageId
           ? "settled"
           : "failed";
-  return { ...fact, status, partialDelivery };
+  return {
+    ...fact,
+    status,
+    partialDelivery,
+    ...(status === "settled" && !partialDelivery && deliveredText
+      ? { [deliveredMessageTextKey]: deliveredText }
+      : {}),
+  };
 }
 
 function projectPoll(result: MessagePollResult): EmbeddedMessageDeliveryFact {
@@ -318,7 +340,7 @@ export function projectEmbeddedMessageDeliveryFact(
   }
   if (result.kind === "send") {
     return result.handledBy === "core" && result.sendResult
-      ? projectSend(result.sendResult)
+      ? projectSend(result.sendResult, result.deliveredText)
       : result.handledBy === "internal-source"
         ? {
             status: result.dryRun ? "dryRun" : "settled",

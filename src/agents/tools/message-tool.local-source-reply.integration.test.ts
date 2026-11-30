@@ -4,6 +4,7 @@
 import path from "node:path";
 import { afterEach, expect, it, vi, type Mock } from "vitest";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
+import { filterMessagingToolReplyPayload } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import { mergeSessionTranscriptContext } from "../../channels/inbound-event/session-transcript-context.runtime.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
@@ -32,12 +33,22 @@ import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.p
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { buildDeliveryResult } from "../command/delivery-result.js";
 import { buildEmbeddedAttemptToolRunContext } from "../embedded-agent-runner/run/attempt-tool-run-context.js";
 import {
   expectComplete,
   resolveTerminal,
   textAssistant,
 } from "../embedded-agent-runner/run/terminal-resolution.test-support.js";
+import {
+  consumeEmbeddedToolReceipt,
+  recordEmbeddedToolReceipt,
+} from "../embedded-agent-runner/tool-send-receipts.js";
+import { handleToolExecutionStart } from "../embedded-agent-subscribe.handlers.tools.start.js";
+import {
+  createTestContext,
+  endTool,
+} from "../embedded-agent-subscribe.handlers.tools.test-support.js";
 import {
   drainPendingContextEngineTurnsBeforeRun,
   finalizeAcceptedContextEngineTurn,
@@ -388,12 +399,18 @@ it("confirms only the current input's matching automatic final after settled sou
   operation.attachBackend({ kind: "embedded", runId, cancel() {} });
   try {
     const text = "Checks passed.";
+    const transport = { prepared: true, preparedText: text };
+    const { ctx } = createTestContext();
     const finish = async (
       answer: string,
       options: { mode?: SourceReplyDeliveryMode; pending?: boolean; observed?: boolean } = {},
     ) => {
       const resolved = await resolveTerminal({
         assistant: textAssistant(answer),
+        attemptOverrides: {
+          messagingToolSentTexts: ctx.state.messagingToolSentTexts,
+          messagingToolSentTargets: ctx.state.messagingToolSentTargets,
+        },
         finalAssistantVisibleText: answer,
         payloadsWithToolMedia: [{ text: answer }],
         sourceReplyDeliveryState: options.pending ? "pending" : "missing",
@@ -404,27 +421,64 @@ it("confirms only the current input's matching automatic final after settled sou
         },
       });
       expectComplete(resolved);
-      return resolved.result.sourceReplyDeliveryState;
+      return resolved.result;
     };
     await withLocalSource(
       "automatic",
       async ({ tool, sendDiscord }) => {
-        await tool.execute("progress", {
+        const args = {
           action: "send",
+          target: "channel:12345",
+          channel: "discord",
           final: false,
           message: "Before the hook.",
-        });
+        };
+        const first = await tool.execute("progress", args);
+        recordEmbeddedToolReceipt(ctx, "progress", first.details, true);
+        ctx.consumeToolSendReceipt = (id) => consumeEmbeddedToolReceipt(ctx, id);
+        const call = { toolName: "message", toolCallId: "progress" };
+        await handleToolExecutionStart(ctx, { type: "tool_execution_start", ...call, args });
+        await endTool(ctx, { ...call, result: { details: {} } });
         expect(sendDiscord.mock.calls[0]?.slice(0, 2)).toEqual(["channel:12345", text]);
         expect(operation.sourceReplyDelivered).toBe(false);
-        expect(await finish("Before the hook.")).toBe("missing");
-        expect(await finish(text, { mode: "message_tool_only" })).toBe("missing");
-        expect(await finish(text, { observed: true })).toBe("missing");
-        expect(await finish(text, { pending: true })).toBe("pending");
-        expect(await finish(text)).toBe("delivered");
+        const requested = await finish(args.message);
+        expect(requested.sourceReplyDeliveryState).toBe("missing");
+        const publicResult = buildDeliveryResult({
+          result: requested,
+          meta: requested.meta,
+          payloads: [],
+        });
+        expect(JSON.stringify(requested)).not.toContain(text);
+        expect(JSON.stringify(publicResult)).not.toContain(text);
+        for (const [answer, target, expected] of [
+          [args.message, args.target, [{ text: args.message }]],
+          [`${text}\n`, args.target, []],
+          [text, "channel:67890", [{ text }]],
+        ] as const) {
+          expect(
+            filterMessagingToolReplyPayload({
+              payload: { text: answer },
+              messageProvider: args.channel,
+              originatingTo: target,
+              messagingToolSentTargets: requested.messagingToolSentTargets,
+              sentTexts: requested.messagingToolSentTexts,
+            }),
+          ).toEqual(expected);
+        }
+        expect((await finish(text, { mode: "message_tool_only" })).sourceReplyDeliveryState).toBe(
+          "missing",
+        );
+        expect((await finish(text, { observed: true })).sourceReplyDeliveryState).toBe("missing");
+        expect((await finish(text, { pending: true })).sourceReplyDeliveryState).toBe("pending");
+        transport.preparedText = "Done.";
+        await tool.execute("progress-2", { action: "send", final: false, message: "Done." });
+        expect(sendDiscord.mock.calls[1]?.slice(0, 2)).toEqual(["channel:12345", "Done."]);
+        expect((await finish("Done.")).sourceReplyDeliveryState).toBe("delivered");
+        expect((await finish(`${text}\n`)).sourceReplyDeliveryState).toBe("delivered");
         operation.markSteeredInputAccepted({ inboundAudio: false });
-        expect(await finish(text)).toBe("missing");
+        expect((await finish(text)).sourceReplyDeliveryState).toBe("missing");
       },
-      { prepared: true, preparedText: text },
+      transport,
     );
   } finally {
     operation.complete();

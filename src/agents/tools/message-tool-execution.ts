@@ -38,6 +38,7 @@ import { resolveSessionAgentId } from "../agent-scope.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js";
 import { resolveMessageToolSourceReplyFinal } from "../embedded-agent-message-tool-source-reply.js";
+import { MAX_MESSAGING_HISTORY_ENTRIES } from "../embedded-agent-messaging-history.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { captureAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { type AnyAgentTool, jsonResult, readToolStringParam } from "./common.js";
@@ -717,7 +718,10 @@ function* createMessageToolSteps(
               sourceReplyOperation?.markSourceReplyDelivered();
             } else if (sourceReplyProgress && result.kind === "send" && result.deliveredText) {
               // Use the transport's post-hook text, not the model's requested message.
-              sourceReplyProgress.text = result.deliveredText;
+              sourceReplyProgress.push(result.deliveredText);
+              if (sourceReplyProgress.length > MAX_MESSAGING_HISTORY_ENTRIES) {
+                sourceReplyProgress.shift();
+              }
             }
           }
           if (action === "poll-vote" && pollVoteEchoRoute && pollEchoSessionKey) {

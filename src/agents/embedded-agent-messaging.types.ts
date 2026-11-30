@@ -1,6 +1,7 @@
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
+import type { MessagingToolText } from "./embedded-agent-helpers/messaging-dedupe.js";
 
-export type MessagingToolSend = {
+export type MessagingToolSend = MessagingToolText & {
   tool: string;
   provider: string;
   accountId?: string;
@@ -8,7 +9,6 @@ export type MessagingToolSend = {
   threadId?: string;
   threadImplicit?: boolean;
   threadSuppressed?: boolean;
-  text?: string;
   mediaUrls?: string[];
   hasRichContent?: true;
   /** Current-source progress (`false`) or completed reply (`true`). */

@@ -1,5 +1,10 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentToolResult } from "../../../packages/agent-core/src/types.js";
+import {
+  deliveredMessageTextKey,
+  projectMessagingToolText,
+} from "../embedded-agent-helpers/messaging-dedupe.js";
+import { readDeliveredMessageText } from "../embedded-agent-message-delivery.js";
 import type {
   MessagingToolSend,
   MessagingToolSourceReplyPayload,
@@ -101,6 +106,7 @@ export function recordAgentHarnessToolResultTelemetry(params: {
       accountId: readFirstString(params.args, ["accountId", "account_id"]),
       to: readFirstString(params.args, ["to", "target", "recipient"]),
       threadId: readFirstString(params.args, ["threadId", "thread_id", "messageThreadId"]),
+      ...projectMessagingToolText(undefined, readDeliveredMessageText(params.mediaTrustResult)),
     },
     sourceReplyFinal: params.sourceReplyFinal,
   });
@@ -160,16 +166,21 @@ export function recordAgentHarnessMessagingDelivery(
     facts.messagingToolSourceReplyPayloads.push(record);
     return record;
   }
-  if (text) {
-    facts.messagingToolSentTexts.push(text);
+  const sentText = projectMessagingToolText(
+    text ?? target?.text,
+    target?.[deliveredMessageTextKey],
+  );
+  if (sentText.text) {
+    facts.messagingToolSentTexts.push(sentText.text);
   }
   facts.messagingToolSentMediaUrls.push(...mediaUrls);
   if (!target) {
     return undefined;
   }
+  const { text: _requested, ...route } = target;
   const record = {
-    ...target,
-    ...(text ? { text } : {}),
+    ...route,
+    ...sentText,
     ...(mediaUrls.length ? { mediaUrls } : {}),
     ...finality,
   };

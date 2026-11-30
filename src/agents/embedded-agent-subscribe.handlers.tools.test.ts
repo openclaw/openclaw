@@ -941,7 +941,9 @@ describe("handleToolExecutionEnd mutating failure recovery", () => {
       },
       result: { ok: true, pollId: "poll-1", details: { sourceReplyRoute: "current-source" } },
     });
-    expect(ctx.state.currentSourceMessagingToolSentTextsNormalized).toEqual(["preferred default?"]);
+    expect(ctx.state.currentSourceMessagingToolSentTexts).toEqual([
+      { text: "Preferred default?", normalized: "preferred default?" },
+    ]);
     expect(ctx.state.messageToolOnlySourceReplyDelivered).toBe(true);
     expect(ctx.state.messagingToolSentTexts).toEqual([]);
   });
@@ -1025,7 +1027,7 @@ describe("handleToolExecutionEnd mutating failure recovery", () => {
       },
       result: { ok: true, thread: { id: "thread-1" } },
     });
-    expect(ctx.state.currentSourceMessagingToolSentTextsNormalized).toEqual([]);
+    expect(ctx.state.currentSourceMessagingToolSentTexts).toEqual([]);
     expect(ctx.state.messageToolOnlySourceReplyDelivered).toBe(false);
     expect(ctx.state.messagingToolSentTexts).toEqual([]);
     expect(ctx.state.messagingToolSentMediaUrls).toEqual([]);

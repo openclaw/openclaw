@@ -19,7 +19,11 @@ import { sanitizeAgentRunTerminalReply } from "../../agent-run-terminal-reply.js
 import { withAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.js";
 import type { AuthProfileFailureReason, AuthProfileStore } from "../../auth-profiles.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
-import { renderStorageFailureSummary } from "../../failover/assistant-request-failure-copy.js";
+import { hasExactMessagingToolText } from "../../embedded-agent-helpers/messaging-dedupe.js";
+import {
+  renderAssistantRequestFailureCopy,
+  renderStorageFailureSummary,
+} from "../../failover/assistant-request-failure-copy.js";
 import type { ResolvedProviderAuth } from "../../model-auth.js";
 import {
   createMissingReplyNotice,
@@ -429,16 +433,20 @@ async function completeEmbeddedRun(
   const storageFailureText = renderStorageFailureSummary(
     classifyGatewayStorageFailure(terminalFailure),
   );
+  const errorCode =
+    extractErrorCode(terminalFailure) ?? resolveCurrentAttemptAssistant(input.attempt)?.errorCode;
   // Warning suppression is presentation only: an unrecovered terminal failure
   // must retain error metadata and must not enter successful auth/trace bookkeeping.
+  // Parent runs and lifecycle readers get the same user copy as the person, when one exists.
   const error =
     input.incompleteTurnText !== undefined || terminalFailed
       ? {
           kind: "incomplete_turn" as const,
-          message: storageFailureText ?? formatErrorMessage(terminalFailure),
-          code:
-            extractErrorCode(terminalFailure) ??
-            resolveCurrentAttemptAssistant(input.attempt)?.errorCode,
+          message:
+            storageFailureText ??
+            renderAssistantRequestFailureCopy({ code: errorCode }) ??
+            formatErrorMessage(terminalFailure),
+          code: errorCode,
           fallbackSafe: input.incompleteTurnFallbackSafe ?? false,
           terminalPresentation: input.terminalToolPresentation !== undefined,
         }
@@ -604,9 +612,12 @@ async function completeEmbeddedRun(
     !input.attempt.yieldDetected &&
     stopReason === "stop" &&
     terminalReply.disposition === "visible" &&
-    input.prepared.preparedTerminalReply.text === input.prepared.finalAssistantVisibleText &&
-    input.runParams.replyOperation?.sourceReplyProgress?.text ===
-      input.prepared.finalAssistantVisibleText
+    input.prepared.preparedTerminalReply.text.trim() ===
+      input.prepared.finalAssistantVisibleText?.trim() &&
+    hasExactMessagingToolText(
+      input.runParams.replyOperation?.sourceReplyProgress,
+      input.prepared.finalAssistantVisibleText,
+    )
   ) {
     // The final, not the progress send, completes this input. Keep the payload for normal
     // route-aware delivery (including attachments); only the missing-answer notice is retired.

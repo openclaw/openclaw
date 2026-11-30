@@ -2,7 +2,11 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { normalizeTextForComparison } from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
+import {
+  deliveredMessageTextKey,
+  hasExactMessagingToolText,
+  normalizeTextForComparison,
+} from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
 import type { MessagingToolSend } from "../../agents/embedded-agent-messaging.types.js";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
@@ -232,9 +236,10 @@ export function resolveMessagingToolPayloadDedupe(params: MessagingToolDedupeRou
   const sentTargets = params.messagingToolSentTargets ?? [];
   const matchingTargets = getMatchingMessagingToolReplyTargets(params);
   const matchingRoute = matchingTargets.length > 0;
-  const routeSentTexts = matchingTargets.flatMap((target) =>
-    target.text?.trim() ? [target.text] : [],
-  );
+  const routeSentTexts = matchingTargets.flatMap((target) => {
+    const text = target[deliveredMessageTextKey] ?? target.text;
+    return text?.trim() ? [text] : [];
+  });
   const routeSentMediaUrls = matchingTargets.flatMap(
     (target) => target.mediaUrls?.filter((url) => url.trim()) ?? [],
   );
@@ -256,8 +261,7 @@ function isMessagingToolReplyDuplicate(
   matchingRoute: boolean,
 ): boolean {
   if (!payload.btw?.question.trim()) {
-    const text = payload.text?.trim();
-    return Boolean(matchingRoute && text && sentTexts.some((sentText) => sentText.trim() === text));
+    return matchingRoute && hasExactMessagingToolText(sentTexts, payload.text);
   }
   // A repeated answer alone cannot prove that a different side question was delivered.
   const rendered = normalizeTextForComparison(formatBtwTextForExternalDelivery(payload) ?? "");

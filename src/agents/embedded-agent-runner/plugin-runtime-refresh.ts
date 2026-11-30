@@ -165,7 +165,10 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         : [];
       const partial: Parameters<typeof resolveCurrentSourceMessagingToolPartial>[0] = {
         currentSourceMessagingToolHeldPartial: undefined,
-        currentSourceMessagingToolSentTextsNormalized: sentTexts.map(normalizeTextForComparison),
+        currentSourceMessagingToolSentTexts: sentTexts.map((text) => ({
+          text: text.trim(),
+          normalized: normalizeTextForComparison(text),
+        })),
       };
       const toolOnlySourceDelivered =
         params.sourceReplyDeliveryMode === "message_tool_only" &&

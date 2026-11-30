@@ -1,6 +1,11 @@
 import type { McpLoopbackToolCallStart } from "../../gateway/mcp-http.loopback-runtime.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { shouldUseInternalSourceReplySink } from "../../infra/outbound/internal-source-reply.js";
+import {
+  deliveredMessageTextKey,
+  projectMessagingToolText,
+} from "../embedded-agent-helpers/messaging-dedupe.js";
+import { readDeliveredMessageText } from "../embedded-agent-message-delivery.js";
 import { extractMessagingToolSend } from "../embedded-agent-messaging-extraction.js";
 import { isMessagingToolTargetEvidenceAction } from "../embedded-agent-messaging.js";
 import type { MessagingToolSend } from "../embedded-agent-messaging.types.js";
@@ -48,7 +53,7 @@ export function buildMessagingToolSendEvidenceKey(send: MessagingToolSend): stri
       send.threadId,
       send.threadImplicit,
       send.threadSuppressed,
-      send.text,
+      send[deliveredMessageTextKey] ?? send.text,
       send.mediaUrls,
     ]),
   );
@@ -66,7 +71,7 @@ export function extractCliMessagingContent(
     ...collectMessagingMediaUrlsFromToolResult(result),
   ].filter((url, index, all) => all.indexOf(url) === index);
   return {
-    ...(text ? { text } : {}),
+    ...projectMessagingToolText(text, readDeliveredMessageText(result)),
     ...(mediaUrls.length > 0 ? { mediaUrls } : {}),
   };
 }

@@ -406,9 +406,11 @@ export function createStreamRendering({
     const repeatedTexts = prefixReplayCandidate
       ? [chunk.trim(), blockReplySuffix.trim()]
       : [chunk.trim()];
-    const isMessagingDuplicate = messagingToolSentTexts.some(
-      (sentText) => Boolean(sentText.trim()) && repeatedTexts.includes(sentText.trim()),
-    );
+    const isMessagingDuplicate =
+      state.currentSourceMessagingToolSentTexts.some((sent) => repeatedTexts.includes(sent.text)) ||
+      messagingToolSentTexts.some(
+        (sentText) => Boolean(sentText.trim()) && repeatedTexts.includes(sentText.trim()),
+      );
     if (isMessagingDuplicate) {
       if (prefixReplayCandidate) {
         markBlockReplyTextHandled();
