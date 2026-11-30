@@ -11,7 +11,11 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
 import * as gatewayFixture from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withTestTimeout,
+} from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { model as createModel } from "../agents/model-catalog-fixtures.test-support.js";
 import { captureEnv } from "../test-utils/env.js";
@@ -343,7 +347,7 @@ module.exports = {
     };
     const readyThreads = new Map<string, ReadyThread>();
     const lifecycleErrors = new Map<string, string[]>();
-    const abortedRuns = new Set<string>();
+    const abortedRun = createDeferred<string>();
     const gateway = await startNativeGatewayWithClient({
       cfg,
       configPath: values.OPENCLAW_CONFIG_PATH,
@@ -354,7 +358,7 @@ module.exports = {
         }
         const { runId, stream, data } = payload;
         if (event === "chat" && payload.state === "aborted") {
-          abortedRuns.add(runId);
+          abortedRun.resolve(runId);
         }
         if (event !== "agent" || !isRecord(data)) {
           return;
@@ -508,8 +512,14 @@ module.exports = {
       await assertOriginalBinding();
       if (shutdown === "cancelled") {
         abortRequest = gateway.client.request("chat.abort", { sessionKey, runId: continued.runId });
-        void abortRequest.catch(() => {});
-        await vi.waitFor(() => expect(abortedRuns.has(continued.runId)).toBe(true));
+        // Wait for the WebSocket receipt without advancing the held shutdown timers.
+        expect(
+          await awaitGateBeforeSettlement(
+            abortedRun.promise,
+            abortRequest,
+            "chat.abort settled before publishing the aborted run",
+          ),
+        ).toBe(continued.runId);
         expect(exitGate.child).toMatchObject({ exitCode: null, signalCode: null });
         expect(nodeProcess.kill(exitGate.pid, 0)).toBe(true);
       } else if (shutdown === "unconfirmed") {
