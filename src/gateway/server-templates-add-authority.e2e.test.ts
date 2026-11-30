@@ -287,6 +287,20 @@ it.for(["skill", "plugin", "clawhub-plugin"] as const)(
                     : encoded
                   ).toString("utf8"),
                 );
+                // Activity recaps run on the session provider's utility model; they are not
+                // part of the Template greeting or the scheduled run under test.
+                if (
+                  JSON.stringify(body.input).includes(
+                    "Write an Activity recap for someone scanning their tasks",
+                  )
+                ) {
+                  writeOpenAiResponsesText(response, {
+                    text: "The Template agent was created.",
+                    messageId: "activity-recap",
+                    responseId: "activity-recap-response",
+                  });
+                  return;
+                }
                 expect(body.model).toBe("gpt-4.1");
                 // Main now opens ordinary chat before optional setup. Keep its greeting
                 // separate from the scheduled run's counted provider and tool effects.
