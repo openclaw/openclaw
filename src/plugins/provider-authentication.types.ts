@@ -298,6 +298,8 @@ export type ProviderOAuthProfileIdRepair = {
 
 export type ProviderModelSelectedContext = {
   config: OpenClawConfig;
+  /** IDs already configured for this provider before onboarding offered new model rows. */
+  modelIdsBeforeSetup?: readonly string[];
   model: string;
   prompter: WizardPrompter;
   agentDir?: string;
