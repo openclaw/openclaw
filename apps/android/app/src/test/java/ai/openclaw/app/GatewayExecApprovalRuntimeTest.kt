@@ -618,15 +618,15 @@ class GatewayExecApprovalRuntimeTest {
   @Test
   fun fullRefreshCannotUnlockApprovalWhileResolveRequestIsInFlight() =
     runBlocking {
-      val runtime = approvalRuntime()
-      val resolveStarted = CompletableDeferred<Unit>()
+      val gateway = createGateway(approvals = listOf(approvalSummary()))
+      val runtime = gateway.runtime
+      gateway.controlRuntimeTime()
       val releaseResolve = CompletableDeferred<Unit>()
-      val refreshReadCompleted = CompletableDeferred<Unit>()
       val approvalReads = AtomicInteger()
-      runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
+      gateway.respond = { request ->
+        val method = request.method
         when (method) {
           "approval.resolve" -> {
-            resolveStarted.complete(Unit)
             releaseResolve.await()
             unifiedResolve(applied = true, status = "denied", decision = "deny")
           }
@@ -637,32 +637,31 @@ class GatewayExecApprovalRuntimeTest {
 
           "approval.get" -> {
             approvalReads.incrementAndGet()
-            refreshReadCompleted.complete(Unit)
             unifiedGet(status = "pending", decision = null)
           }
 
           else -> {
-            error("unexpected method $method")
+            if (isApprovalMethod(method)) error("unexpected method $method") else null
           }
         }
       }
 
-      runtime.resolveExecApproval("approval-1", "deny")
-      withTimeout(10_000) { resolveStarted.await() }
-      runtime.refreshExecApprovals()
-      withTimeout(2_000) { refreshReadCompleted.await() }
-      waitUntil { !runtime.execApprovalInbox.value.refreshing }
-      delay(100)
+      val resolve = gateway.captureRefresh { runtime.resolveExecApproval("approval-1", "deny") }
+      gateway.request("approval.resolve")
+      val refresh = gateway.captureRefresh { runtime.refreshExecApprovals() }
+      gateway.await { refresh.isCompleted }
 
       val inFlight =
         runtime.execApprovalInbox.value.approvals
           .single()
+      assertTrue("The held resolve must still be active", resolve.isActive)
       assertEquals("deny", inFlight.resolvingDecision)
       assertNull(inFlight.errorText)
       assertEquals(1, approvalReads.get())
 
       releaseResolve.complete(Unit)
-      waitUntil {
+      gateway.await { resolve.isCompleted }
+      gateway.await {
         runtime.execApprovalInbox.value.approvals
           .isEmpty()
       }
@@ -947,13 +946,14 @@ class GatewayExecApprovalRuntimeTest {
   @Test
   fun resolutionEventWinsRaceAgainstLateLocalResponse() =
     runBlocking {
-      val runtime = approvalRuntime()
-      val resolveStarted = CompletableDeferred<Unit>()
+      val gateway = createGateway(approvals = listOf(approvalSummary()))
+      val runtime = gateway.runtime
+      gateway.controlRuntimeTime()
       val releaseResolve = CompletableDeferred<Unit>()
-      runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
+      gateway.respond = { request ->
+        val method = request.method
         when (method) {
           "approval.resolve" -> {
-            resolveStarted.complete(Unit)
             releaseResolve.await()
             unifiedResolve(applied = true, status = "allowed", decision = "allow-once")
           }
@@ -963,19 +963,19 @@ class GatewayExecApprovalRuntimeTest {
           }
 
           else -> {
-            error("unexpected method $method")
+            if (isApprovalMethod(method)) error("unexpected method $method") else null
           }
         }
       }
 
-      runtime.resolveExecApproval("approval-1", "allow-once")
-      withTimeout(10_000) { resolveStarted.await() }
+      val resolve = gateway.captureRefresh { runtime.resolveExecApproval("approval-1", "allow-once") }
+      gateway.request("approval.resolve")
       invokeApprovalEvent(
         runtime,
         "exec.approval.resolved",
         """{"id":"approval-1","decision":"deny","resolvedBy":"other","ts":150}""",
       )
-      waitUntil {
+      gateway.await {
         runtime.execApprovalInbox.value.approvals
           .isEmpty()
       }
@@ -986,7 +986,7 @@ class GatewayExecApprovalRuntimeTest {
       )
 
       releaseResolve.complete(Unit)
-      delay(100)
+      gateway.await { resolve.isCompleted }
       assertEquals(
         "A prior response already denied this approval.",
         runtime.execApprovalInbox.value.notice
@@ -997,15 +997,14 @@ class GatewayExecApprovalRuntimeTest {
   @Test
   fun legacyResolutionEventWinsBeforeLateResponseAndListFailure() =
     runBlocking {
-      val runtime = twoApprovalRuntime("echo selected", "echo retained", legacyMethods)
-      val methods = mutableListOf<String>()
-      val resolveStarted = CompletableDeferred<Unit>()
+      val gateway = createGateway(legacyMethods, listOf(approvalSummary(commandText = "echo selected"), approvalSummary(id = "approval-2", commandText = "echo retained")))
+      val runtime = gateway.runtime
+      gateway.controlRuntimeTime()
       val releaseResolve = CompletableDeferred<Unit>()
-      runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-        methods += method
+      gateway.respond = { request ->
+        val method = request.method
         when (method) {
           "exec.approval.resolve" -> {
-            resolveStarted.complete(Unit)
             releaseResolve.await()
             """{"ok":true}"""
           }
@@ -1015,13 +1014,13 @@ class GatewayExecApprovalRuntimeTest {
           }
 
           else -> {
-            error("unexpected method $method")
+            if (isApprovalMethod(method)) error("unexpected method $method") else null
           }
         }
       }
 
-      runtime.resolveExecApproval("approval-1", "allow-once")
-      withTimeout(10_000) { resolveStarted.await() }
+      val resolve = gateway.captureRefresh { runtime.resolveExecApproval("approval-1", "allow-once") }
+      gateway.request("exec.approval.resolve")
       invokeApprovalEvent(
         runtime,
         "exec.approval.resolved",
@@ -1043,20 +1042,21 @@ class GatewayExecApprovalRuntimeTest {
         runtime.execApprovalInbox.value.notice
           ?.message,
       )
-      assertEquals(listOf("exec.approval.resolve"), methods)
+      assertEquals(listOf("exec.approval.resolve"), approvalRequests(gateway).map { it.method })
 
       releaseResolve.complete(Unit)
-      delay(100)
+      gateway.await { resolve.isCompleted }
       assertEquals(
         "A prior response already denied this approval.",
         runtime.execApprovalInbox.value.notice
           ?.message,
       )
 
-      runtime.refreshExecApprovals()
-      waitUntil { runtime.execApprovalInbox.value.errorText != null && !runtime.execApprovalInbox.value.refreshing }
+      val refresh = gateway.captureRefresh { runtime.refreshExecApprovals() }
+      gateway.await { refresh.isCompleted }
+      assertTrue(runtime.execApprovalInbox.value.errorText != null)
 
-      assertEquals(listOf("exec.approval.resolve", "exec.approval.list"), methods)
+      assertEquals(listOf("exec.approval.resolve", "exec.approval.list"), approvalRequests(gateway).map { it.method })
       assertEquals(
         listOf("approval-2"),
         runtime.execApprovalInbox.value.approvals
@@ -1128,15 +1128,14 @@ class GatewayExecApprovalRuntimeTest {
   @Test
   fun legacyAlreadyResolvedRacingMethodsEpochBumpReconcilesWrite() =
     runBlocking {
-      val runtime = approvalRuntime(legacyMethods)
-      val resolveStarted = CompletableDeferred<Unit>()
+      val gateway = createGateway(legacyMethods, listOf(approvalSummary()))
+      val runtime = gateway.runtime
+      gateway.controlRuntimeTime()
       val releaseResolve = CompletableDeferred<Unit>()
-      val methods = mutableListOf<String>()
-      runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-        methods += method
+      gateway.respond = { request ->
+        val method = request.method
         when (method) {
           "exec.approval.resolve" -> {
-            resolveStarted.complete(Unit)
             releaseResolve.await()
             throw rejected("INVALID_REQUEST", "approval rejected", "APPROVAL_ALREADY_RESOLVED")
           }
@@ -1146,28 +1145,29 @@ class GatewayExecApprovalRuntimeTest {
           }
 
           else -> {
-            error("unexpected method $method")
+            if (isApprovalMethod(method)) error("unexpected method $method") else null
           }
         }
       }
 
-      runtime.resolveExecApproval("approval-1", "allow-once")
-      withTimeout(10_000) { resolveStarted.await() }
-      // Replacement hello on the same stable endpoint: the epoch bump makes the
+      val resolve = gateway.captureRefresh { runtime.resolveExecApproval("approval-1", "allow-once") }
+      gateway.request("exec.approval.resolve")
+      // Replacing methods on the same endpoint makes the
       // already-resolved publish a no-op, leaving only the pending-write record.
       invokeReplaceGatewayMethods(runtime, legacyMethods)
       releaseResolve.complete(Unit)
+      gateway.await { resolve.isCompleted }
 
       // The settled rejection must reconcile through current canonical state instead
       // of freezing until a perfectly timed manual refresh.
-      waitUntil {
+      gateway.await {
         runtime.execApprovalInbox.value.approvals.singleOrNull()?.let { row ->
           row.resolvingDecision == null &&
             row.errorText == "The Gateway still shows this approval as pending. Review it before trying again."
         } == true
       }
 
-      assertEquals(listOf("exec.approval.resolve", "exec.approval.get"), methods)
+      assertEquals(listOf("exec.approval.resolve", "exec.approval.get"), approvalRequests(gateway).map { it.method })
     }
 
   @Test
