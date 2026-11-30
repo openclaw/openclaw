@@ -200,6 +200,8 @@ export function submitSessionControllerTask(
     signal?: AbortSignal;
     target?: SessionTarget;
     projectSessionActive?: false;
+    /** The connection that asked for this work; Stop authorizes other devices against it. */
+    requester?: SessionControllerSourceAdapter["requester"];
     onCancelled?: (reason?: unknown) => void;
     onSettled?: () => Promise<void>;
     start(claim: SessionControllerMailboxClaim): void;
@@ -210,6 +212,7 @@ export function submitSessionControllerTask(
     target: params.target,
     adapter: {
       signal: params.signal,
+      requester: params.requester,
       projectSessionActive: params.projectSessionActive,
       cancel: params.onCancelled,
       onSettled: params.onSettled,
