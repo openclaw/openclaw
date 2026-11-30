@@ -169,7 +169,7 @@ OpenClaw lets you sign in with your Google Account to run Gemini models from Goo
 
 Google ends each sign-in 7 days after you sign in. It does not renew it. Sign in again before that day. A run that starts after the sign-in ended, for example a cron job, fails with a sign-in error and then tries your configured model fallbacks. It never waits for a prompt.
 
-The account row in **Models → Providers** shows **Sign in again by** with the date, and the sidebar shows a notice during the last 24 hours.
+The account row in **Models → Providers** shows **Sign in again by** with the date. After the sign-in ends, it shows **Sign-in expired**.
 
 ### Sign in from another computer
 
