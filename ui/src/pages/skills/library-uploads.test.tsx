@@ -196,8 +196,12 @@ it.each([
   },
 );
 
-it("keeps removal confirmation outside mutation presentation", async () => {
-  const { library, request } = await openSkill();
+it("keeps shared skill removal confirmation outside mutation presentation", async () => {
+  const { library, request } = harness();
+  const shared = existingSkill();
+  shared.entry.shared = true;
+  request.mockResolvedValueOnce(shared);
+  await library.open(shared.entry.skillId);
   const confirm = vi.mocked(showConfirmDialog).mockResolvedValue(false);
   const mounted = mountLibrary(library, true);
   flush();

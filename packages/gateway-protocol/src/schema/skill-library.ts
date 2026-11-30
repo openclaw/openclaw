@@ -66,6 +66,8 @@ export const SkillsLibraryMutateParamsSchema = closedObject({
     "disable",
     "rollback",
   ]),
+  /** Remove only if the skill still belongs to the caller and is not shared. */
+  privateOnly: Type.Optional(Type.Boolean()),
   revision: Type.Optional(revision),
 });
 export const SkillsLibraryActivateParamsSchema = closedObject({

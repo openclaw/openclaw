@@ -35,6 +35,7 @@ import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecy
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
 import { assertUploadsEnabled, uploadsEnabled } from "../../lib/uploads.ts";
+import { createPrivateSkillRemovals } from "./private-skill-removal.ts";
 
 registerSkillLibraryEnglish();
 
@@ -103,7 +104,7 @@ export function createSkillLibrary(
   gateway: {
     readonly snapshot: ApplicationGatewaySnapshot | null;
     capture(): GatewayConnectionScope | null;
-    isCurrent(scope: GatewayConnectionScope): boolean;
+    isCurrent: (scope: GatewayConnectionScope) => boolean;
   },
   config: () => ApplicationConfigCapability | undefined = () => undefined,
 ) {
@@ -205,6 +206,7 @@ export function createSkillLibrary(
     return retired === lifetime.promise && view.scope !== null && gateway.isCurrent(view.scope);
   }
   function retire() {
+    removals.retire();
     lifetime.resolve();
     lifetime = Promise.withResolvers<void>();
   }
@@ -363,6 +365,22 @@ export function createSkillLibrary(
     await load();
   }
 
+  const removals = createPrivateSkillRemovals(gateway.isCurrent, async (connection, removedId) => {
+    // A list already in flight can still contain the skill we just removed.
+    if (data.loading) {
+      await data.listRead?.completion;
+    }
+    if (gateway.isCurrent(connection)) {
+      if (removedId && data.list) {
+        data.list = {
+          ...data.list,
+          entries: data.list.entries.filter((row) => row.skillId !== removedId),
+        };
+      }
+      await load();
+    }
+  });
+
   return {
     get state() {
       return observation.read();
@@ -385,7 +403,7 @@ export function createSkillLibrary(
     },
     canCreate,
     canEdit,
-    entries: () => presentation().entries,
+    entries: () => removals.visible(presentation().entries),
     entry: () => presentation().entry(),
     saving: () => presentation().saving(),
     retire,
@@ -506,7 +524,15 @@ export function createSkillLibrary(
     async mutate(operation: SkillsLibraryMutateParams["action"]) {
       const draft = data.draft;
       const entry = draft?.entry;
-      if (!draft || !entry || !canEdit() || isDirty()) {
+      if (!draft || !entry || data.busy || data.loading || !canEdit() || isDirty()) {
+        return;
+      }
+      if (
+        operation === "remove" &&
+        removals.holdIfPrivate(entry, data.list?.profileId, gateway.capture())
+      ) {
+        data.draft = null;
+        clearFeedback();
         return;
       }
       if (

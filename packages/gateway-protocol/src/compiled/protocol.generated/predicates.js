@@ -685,7 +685,7 @@ var External = [
     /^[a-f0-9-]{36}$/u,
     /^[a-z0-9][a-z0-9-]{0,62}$/u,
     /(^path$|^content$|^encoding$|^executable$)/u,
-    /(^skillId$|^expectedRevision$|^action$|^revision$)/u,
+    /(^skillId$|^expectedRevision$|^action$|^privateOnly$|^revision$)/u,
     /(^sessionKey$|^action$|^skillId$|^revision$)/u,
     /(^slug$|^source$)/u,
     /(^kind$|^slug$|^version$)/u,
@@ -3098,6 +3098,7 @@ var External = [
     check_229(value.skillId) &&
     check_61(value.expectedRevision) &&
     check_246(value.action) &&
+    (value.privateOnly === void 0 || !("privateOnly" in value) || check_64(value.privateOnly)) &&
     (value.revision === void 0 || !("revision" in value) || check_230(value.revision)),
   check_246 = (value) =>
     check_247(value) ||

@@ -64,6 +64,7 @@ const enSkillLibrary = {
     unshare: "Make private",
     transfer: "Transfer to team",
     remove: "Remove skill",
+    removingPrivate: "Removing {slug} from My skills",
     enable: "Enable",
     disable: "Disable",
     revision: registerSessionSkillLibraryEnglish.catalog.skillLibrary.revision,

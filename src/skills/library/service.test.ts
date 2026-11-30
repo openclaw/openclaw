@@ -253,6 +253,39 @@ it("enforces independent read/write/transfer checks and preserves a removed sess
   ).rejects.toThrow("Removed skill");
 });
 
+it("commits a private-only removal without removing a shared or another owner's skill", async () => {
+  const { options, actor, lib, saved, pins } = await selectedFixture();
+  const sibling = (await lib.save(draft("sibling"))).entry;
+  const current = (await lib.revise(saved, content + "Updated guide.\n")).entry;
+  const remove = {
+    skillId: current.skillId,
+    expectedRevision: current.revision,
+    action: "remove",
+    privateOnly: true,
+  } as const;
+  const otherAdmin = actor(ensureProfileForEmail("bob@example.test", options).id, true);
+  await expectCode(lib.mutate(remove, otherAdmin), "CONFLICT");
+  await lib.change(current, "share");
+  await expectCode(lib.mutate(remove), "CONFLICT");
+  expect((await lib.list()).entries).toContainEqual(
+    expect.objectContaining({ skillId: current.skillId, shared: true }),
+  );
+  await lib.change(current, "unshare");
+  expect(await lib.mutate(remove)).toMatchObject({
+    state: "removed",
+    entry: { ...current, updatedAt: expect.any(Number), removed: true },
+  });
+  expect((await lib.list()).entries).toEqual([sibling]);
+  expect((await lib.seed()).map((pin) => pin.skillId)).toEqual([sibling.skillId]);
+  const prior = await lib.read(saved.skillId, undefined, saved.revision);
+  expect(prior.content).toBe(content);
+  expect(prior.files).toContainEqual(
+    expect.objectContaining({ path: "references/data.bin", content: "AP+A" }),
+  );
+  expect(prior.revisions.map((row) => row.revision)).toEqual([current.revision, saved.revision]);
+  expect(loadSelection(pins, options)[0]?.skill.filePath).toContain(saved.revision);
+});
+
 it("returns committed flags and relinquishes personal edit access on transfer", async () => {
   const { admin, lib, saved } = await publishedFixture();
   for (const [action, shared, enabled] of [

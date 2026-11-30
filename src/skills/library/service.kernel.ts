@@ -263,6 +263,13 @@ export function mutateSkillLibraryInDatabase(db: EngineConnection, input: SkillL
       changes.enabled = Number(updated.enabled);
       break;
     case "remove":
+      // Sharing and transfer do not change the content revision.
+      if (params.privateOnly && (current.ownerProfileId !== actor || current.shared)) {
+        throw new SkillLibraryError(
+          "CONFLICT",
+          "This skill is no longer private to you. Reopen it to review its owner and sharing before removing it.",
+        );
+      }
       changes.removed = 1;
       updated.removed = true;
       break;

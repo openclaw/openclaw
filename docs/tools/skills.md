@@ -200,6 +200,10 @@ revision. Removing a skill from the library excludes it from new selections
 without deleting a revision already selected by a session. Disabling a skill
 removes it from new-session defaults; explicit attachment remains available.
 
+In **My skills**, removing your own private skill hides it immediately. Choose
+**Undo** in the notice to keep it. The removal is sent when the notice closes,
+not when you choose Undo. Shared and team-owned skills still ask for confirmation.
+
 A new session selects up to 64 enabled library skills, with personal skills
 first and stable ID ordering within each group. If the library exceeds that
 limit, the Skills page explains how to detach a selected skill and attach

@@ -487,6 +487,42 @@ suite.define(() => {
     });
   });
 
+  it("cancels private skill removal without a write, or sends one private-only removal", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const gateway = await libraryGateway(page, { "skills.library.read": own });
+      await openSkillSettings(page);
+      const row = page.getByRole("button", { name: /release-notes Draft concise/u });
+      const remove = page.getByRole("button", { name: "Remove skill", exact: true });
+      await row.click();
+      await remove.click();
+      await row.waitFor({ state: "hidden" });
+      await page.getByRole("button", { name: "Undo", exact: true }).click();
+      await row.click();
+      expect(await page.getByLabel("SKILL.md", { exact: true }).inputValue()).toBe(own.content);
+      await expectNoRequests(gateway, ["skills.library.mutate", "skills.library.save"]);
+
+      await gateway.setMethodResponse("skills.library.mutate", {
+        ...published,
+        state: "removed",
+        entry: { ...own.entry, removed: true },
+      });
+      await gateway.setMethodResponse("skills.library.list", {
+        ...list,
+        entries: [shared.entry, team.entry],
+      });
+      await remove.click();
+      await page.getByRole("button", { name: "Undo", exact: true }).hover();
+      await page.locator(".app-toast__dismiss").click();
+      expect((await gateway.waitForRequest("skills.library.mutate")).params).toEqual({
+        skillId: own.entry.skillId,
+        expectedRevision: own.entry.revision,
+        action: "remove",
+        privateOnly: true,
+      });
+      await page.getByText("No skills yet. Create or import one.").waitFor();
+    });
+  });
+
   it("uses stable identity for share, transfer, rollback, and removal receipts", async () => {
     await suite.withPage({}, async ({ page }) => {
       const oldRevision = "0".repeat(64);
