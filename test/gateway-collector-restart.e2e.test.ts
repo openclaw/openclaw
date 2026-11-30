@@ -184,7 +184,7 @@ it.skipIf(process.platform === "win32")(
             });
             for (const id of ids.slice(1)) {
               expect(readRun(id)).toMatchObject({
-                collectorCompletion: { status: expect.stringMatching(/failed|killed/) },
+                collectorCompletion: { status: "interrupted" },
               });
             }
           },
