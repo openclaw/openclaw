@@ -345,7 +345,13 @@ export async function prepareGitHubPublicationRequesterV2(
 ): Promise<{ requester: GitHubPublicationRequesterV2; release: () => void }> {
   options.signal?.throwIfAborted();
   options.sessionMutationAuthorization?.assertCurrent();
-  const source = await captureGatewayOperatorRunAuthority(options);
+  // The bridge scopes authorize delivery, not the admitted person’s publication action.
+  const turn = getGatewayToolCallerIdentity()
+    ? resolveGatewayToolOperatorSelection().operatorAuthority
+    : undefined;
+  const source = turn
+    ? { authority: turn, release: turn.retain?.() ?? (() => {}) }
+    : await captureGatewayOperatorRunAuthority(options);
   let identity: PreparedProfileIdentity | undefined;
   let sessionFacts: PreparedPublicationSession | undefined;
   const lifetime = new AbortController();
