@@ -110,7 +110,8 @@ it.skipIf(process.platform === "win32").for(["retained", "staged", "session", "o
           const rename = fs.renameSync;
           fs.renameSync = (from, to) => {
             if (String(to).endsWith("database.sqlite")) {
-              fs.writeFileSync(${JSON.stringify(entered)}, JSON.stringify({ pid: process.pid, location: String(from) }));
+              fs.writeFileSync(${JSON.stringify(entered + ".partial")}, JSON.stringify({ pid: process.pid, location: String(from) }));
+              rename(${JSON.stringify(entered + ".partial")}, ${JSON.stringify(entered)});
               const deadline = Date.now() + 30000;
               while (!fs.existsSync(${JSON.stringify(gate)})) {
                 if (Date.now() > deadline) throw new Error("copy gate timed out");

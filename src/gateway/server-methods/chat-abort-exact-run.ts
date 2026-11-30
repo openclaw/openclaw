@@ -1,3 +1,4 @@
+import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -14,7 +15,6 @@ import {
 } from "../../sessions/session-controller.stop.js";
 import { notifySessionRunStopped } from "../../sessions/session-run-stopped.js";
 import { abortChatRunById, createChatAbortSignalReason, type ChatAbortOps } from "../chat-abort.js";
-import { abortControlledSubagents } from "./chat-abort-descendants.js";
 
 type ExactClientRunStopResult = {
   aborted: boolean;
@@ -48,7 +48,8 @@ export async function stopExactClientRun(params: {
   runId: string;
   active: RpcSourceRef;
   userInitiated?: boolean;
-  participationOnly?: boolean;
+  /** Stop label on the aborted run; an exact chat.abort is "rpc". */
+  stopReason?: string;
   lifecycleRevision?: string;
   assertCurrent?: () => void;
   hookContext: Omit<SessionStopHookContext, "sessionKey" | "sessionId">;
@@ -62,6 +63,8 @@ export async function stopExactClientRun(params: {
    * contract.
    */
   stoppedSession?: { agentId?: string; sessionKey: string };
+  /** Unlike the run-stopped hook, the descendant notice only describes a chat Stop. */
+  notifyStoppedSubagents?: boolean;
   /** Records only this captured run's committed cancellation. */
   onAborted?: () => void;
 }): Promise<ExactClientRunStopResult> {
@@ -89,7 +92,7 @@ export async function stopExactClientRun(params: {
       source: "client-run",
       capture,
       assertCurrent,
-      reason: createChatAbortSignalReason("rpc", params.userInitiated),
+      reason: createChatAbortSignalReason(params.stopReason ?? "rpc", params.userInitiated),
       hookContext: { ...params.hookContext, sessionKey, sessionId },
       afterParent: params.afterParent,
       continueChildStop: () => result.aborted,
@@ -105,7 +108,7 @@ export async function stopExactClientRun(params: {
           expectedEntry: active,
           cancel,
           assertCurrent,
-          stopReason: "rpc",
+          stopReason: params.stopReason ?? "rpc",
           // An exact chat.abort is a deliberate cancellation of the pending input,
           // independently of the caller's userInitiated presentation flag.
           pendingInputEndCause:
@@ -129,10 +132,6 @@ export async function stopExactClientRun(params: {
           onAbortCommitted: markAborted,
         }).aborted,
       stopChildren: async (applyParentStop) => {
-        if (params.participationOnly) {
-          await applyParentStop();
-          return { stopped: 0, failed: 0 };
-        }
         result.descendants = await abortControlledSubagents({
           cfg: params.cfg,
           sessionKey,
@@ -143,6 +142,7 @@ export async function stopExactClientRun(params: {
           assertCurrent,
           beforeKill: applyParentStop,
           parentStopAccepted: () => result.aborted,
+          stopSource: params.notifyStoppedSubagents ? "client-run" : undefined,
         });
         return {
           stopped: result.descendants?.killed ?? 0,

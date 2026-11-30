@@ -7,6 +7,8 @@
  * source tree. Allocation profiles retain dependency frames; no provider credentials.
  * Requests and events are hashed outside measurement (only timestamps normalized).
  * Add --api responses --text-only for 200 reasoning/text deltas without a tool call.
+ * Use --chunks 1200 --first-event-timeout-ms 30000 --diagnostics for an observed
+ * Responses stream with thousands of deltas and the first-event deadline enabled.
  * For network-free replay, pass --api responses --fixture <recorded.sse>.
  * Each run records its synthetic wire fixture at <output>.sse for later replay.
  * The recording must match this script's fixture and the selected --text-only mode;
@@ -23,9 +25,12 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { promiseHooks } from "node:v8";
 import { configureAiTransportHost } from "../../packages/ai/src/host.js";
 import { createOpenAIResponsesTransportStreamFn } from "../../packages/ai/src/transports/openai-responses-client.js";
 import type { Model } from "../../packages/ai/src/types.js";
+import { wrapStreamFnWithDiagnosticModelCallEvents } from "../../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
+import { createDiagnosticTraceContext } from "../../src/infra/diagnostic-trace-context.js";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -38,12 +43,15 @@ const { values } = parseArgs({
     output: { type: "string" },
     fixture: { type: "string" },
     "text-only": { type: "boolean", default: false },
+    chunks: { type: "string", default: "100" },
+    "first-event-timeout-ms": { type: "string", default: "0" },
+    diagnostics: { type: "boolean", default: false },
   },
 });
 assert(values.api === "completions" || values.api === "responses");
 const textOnly = values["text-only"];
 assert(!textOnly || values.api === "responses", "--text-only requires --api responses");
-assert(values.mode === "timing" || values.mode === "allocation");
+assert(["timing", "allocation", "count"].includes(values.mode));
 assert(values.output, "--output is required");
 const turns = Number(values.turns);
 assert(Number.isSafeInteger(turns) && turns > 0);
@@ -57,7 +65,10 @@ const {
     : "../../packages/ai/src/transports/openai-completions-transport.js"
 );
 const delta = "A synthetic streaming delta café 🦞. ";
-const count = 100;
+const count = Number(values.chunks);
+assert(Number.isSafeInteger(count) && count >= 2);
+const firstEventTimeoutMs = Number(values["first-event-timeout-ms"]);
+assert(Number.isSafeInteger(firstEventTimeoutMs) && firstEventTimeoutMs >= 0);
 const deltasPerTurn = count * (textOnly ? 2 : 3);
 const text = delta.repeat(count);
 const argsParts = ['{"query":"', ...Array.from({ length: count - 2 }, () => "synthetic "), '"}'];
@@ -274,6 +285,18 @@ const stream =
   values.api === "responses"
     ? createOpenAIResponsesTransportStreamFn()
     : createOpenAICompletionsTransportStreamFn();
+let calls = 0;
+const observedStream = values.diagnostics
+  ? wrapStreamFnWithDiagnosticModelCallEvents(stream, {
+      runId: "synthetic-openai-stream",
+      sessionKey: "agent:synthetic:stream",
+      provider: model.provider,
+      model: model.id,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => `synthetic-call-${++calls}`,
+      suppressPluginHooks: true,
+    })
+  : stream;
 const context = {
   messages: [{ role: "user" as const, content: "Run a synthetic lookup.", timestamp: 1 }],
   tools: [
@@ -290,10 +313,12 @@ const context = {
 };
 let eventCount = 0;
 const run = async (hash?: ReturnType<typeof createHash>) => {
-  const result = await stream(model, context, {
+  const options = {
     apiKey: "synthetic-fixture-key",
-    transport: "sse",
-  });
+    transport: "sse" as const,
+    firstEventTimeoutMs,
+  };
+  const result = await observedStream(model, context, options);
   let terminal = false;
   for await (const event of result) {
     eventCount++;
@@ -312,8 +337,10 @@ const run = async (hash?: ReturnType<typeof createHash>) => {
     }
   }
   assert(terminal);
+  assert.equal((await result.result()).stopReason, textOnly ? "stop" : "toolUse");
 };
 const inspector = new Session();
+let stopCounting: ReturnType<typeof promiseHooks.createHook> | undefined;
 try {
   capture = true;
   const hash = createHash("sha256");
@@ -329,16 +356,25 @@ try {
   if (values.mode === "allocation") {
     await startCollectedHeapSampling(inspector, 32768);
   }
+  let promises = 0;
+  if (values.mode === "count") {
+    stopCounting = promiseHooks.createHook({ init: () => promises++ });
+  }
+  const turnTimings: number[] = [];
   const hostLoad = loadavg();
   const cpuStart = process.cpuUsage();
   const threadStart = process.threadCpuUsage();
   const start = performance.now();
   for (let i = 0; i < turns; i++) {
+    const turnStart = performance.now();
     await run();
+    turnTimings.push(performance.now() - turnStart);
   }
   const elapsedMs = performance.now() - start;
   const cpu = process.cpuUsage(cpuStart);
   const thread = process.threadCpuUsage(threadStart);
+  stopCounting?.();
+  turnTimings.sort((a, b) => a - b);
   let sampledBytes: number | undefined;
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
@@ -356,6 +392,10 @@ try {
     eventCount,
     requestHash,
     eventHash,
+    firstEventTimeoutMs,
+    diagnostics: values.diagnostics,
+    promises: values.mode === "count" ? promises : undefined,
+    turnP95Ms: turnTimings[Math.ceil(turns * 0.95) - 1],
     elapsedMs,
     cpuMs: (cpu.user + cpu.system) / 1000,
     cpuMsPer1000Deltas: (cpu.user + cpu.system) / (turns * deltasPerTurn),
@@ -369,6 +409,7 @@ try {
   await writeFile(values.output, `${JSON.stringify(result, null, 2)}\n`);
   console.log(JSON.stringify(result));
 } finally {
+  stopCounting?.();
   inspector.disconnect();
   if (!replay) {
     server.closeAllConnections();

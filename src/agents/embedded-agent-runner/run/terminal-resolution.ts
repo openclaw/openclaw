@@ -20,7 +20,10 @@ import { withAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.
 import type { AuthProfileFailureReason, AuthProfileStore } from "../../auth-profiles.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { resolveFailoverReasonFromError } from "../../failover-error.js";
-import { renderStorageFailureSummary } from "../../failover/assistant-request-failure-copy.js";
+import {
+  renderAssistantRequestFailureCopy,
+  renderStorageFailureSummary,
+} from "../../failover/assistant-request-failure-copy.js";
 import type { ResolvedProviderAuth } from "../../model-auth.js";
 import {
   createMissingReplyNotice,
@@ -68,6 +71,7 @@ import {
   YIELD_DIAGNOSTIC_TEXT,
 } from "./incomplete-turn-resolution.js";
 import type { RunEmbeddedAgentInternalParams as TerminalRunParams } from "./internal-params.js";
+import { resolveSuccessfulToolNames } from "./run-attempt-result.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import {
   isEmbeddedRunTerminalAbort,
@@ -138,6 +142,21 @@ export async function resolveEmbeddedRunTerminal(input: {
   contextRecoveryState: EmbeddedRunContextRecoveryState;
 }): Promise<TerminalResolution> {
   const { runParams, attempt, retryState, sessionPromptState } = input;
+  const pendingToolName = retryState.pendingTextToolCallName;
+  if (
+    pendingToolName &&
+    (resolveSuccessfulToolNames(attempt).includes(pendingToolName) ||
+      attempt.clientToolCalls?.some((call) => call.name === pendingToolName))
+  ) {
+    retryState.pendingTextToolCallName = undefined;
+  }
+  // A text-only acknowledgement does not settle the call requested by the corrective retry.
+  const textToolCallAttempt =
+    attempt.textToolCallAttempt || Boolean(retryState.pendingTextToolCallName);
+  const completionAttempt =
+    textToolCallAttempt && !attempt.textToolCallAttempt
+      ? { ...attempt, textToolCallAttempt: true }
+      : attempt;
   const replyExpectation = resolveReplyExpectation(runParams);
   const runLogContext = `runId=${runParams.runId} sessionId=${runParams.sessionId}`;
   const modelLogContext = `${runLogContext} provider=${input.activeErrorContext.provider}/${input.activeErrorContext.model}`;
@@ -154,7 +173,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     rawPayloadCount: payloadsForTerminalPath?.length ?? 0,
     aborted: terminalAborted,
     timedOut: terminalTimedOut,
-    attempt,
+    attempt: completionAttempt,
   };
   const intentionalTerminalCompletion =
     !terminalAborted &&
@@ -174,8 +193,10 @@ export async function resolveEmbeddedRunTerminal(input: {
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
   const replyRecoverySuppressed =
     !authoredSilenceRequiresResult &&
-    // Optional replies may be silent, but a rejected call is not authored silence.
-    ((replyExpectation === "optional" && !isRejectedBeforeDispatch(attempt)) ||
+    // Optional replies may be silent, but an unexecuted tool attempt is not authored silence.
+    ((replyExpectation === "optional" &&
+      !textToolCallAttempt &&
+      !isRejectedBeforeDispatch(attempt)) ||
       emptyAssistantReplyIsSilent ||
       continuationPending ||
       input.prepared.replyDeliveryState !== "missing");
@@ -197,7 +218,7 @@ export async function resolveEmbeddedRunTerminal(input: {
           hasTerminalToolPresentation: Boolean(input.readTerminalToolPresentation()),
         })
       : [null, null];
-  const emptyResponseRetryCounter = attempt.textToolCallAttempt
+  const emptyResponseRetryCounter = textToolCallAttempt
     ? "textToolCallAttempts"
     : "emptyResponseAttempts";
   if (
@@ -238,6 +259,9 @@ export async function resolveEmbeddedRunTerminal(input: {
     retryState[emptyResponseRetryCounter] < DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT
   ) {
     retryState[emptyResponseRetryCounter] += 1;
+    if (attempt.textToolCallName) {
+      retryState.pendingTextToolCallName = attempt.textToolCallName;
+    }
     sessionPromptState.activateInternalPrompt(nextEmptyResponseRetryInstruction);
     log.warn(
       `empty response detected: ${modelLogContext} ` +
@@ -407,19 +431,23 @@ async function completeEmbeddedRun(
   const storageFailureText = renderStorageFailureSummary(
     classifyGatewayStorageFailure(terminalFailure),
   );
+  const errorCode =
+    extractErrorCode(terminalFailure) ?? resolveCurrentAttemptAssistant(input.attempt)?.errorCode;
   // Classify the typed error object here; once rendered, its message is display text only.
   const promptFailoverReason =
     promptError === undefined ? null : resolveFailoverReasonFromError(promptError, input.provider);
   // Warning suppression is presentation only: an unrecovered terminal failure
   // must retain error metadata and must not enter successful auth/trace bookkeeping.
+  // Parent runs and lifecycle readers get the same user copy as the person, when one exists.
   const error =
     input.incompleteTurnText !== undefined || terminalFailed
       ? {
           kind: "incomplete_turn" as const,
-          message: storageFailureText ?? formatErrorMessage(terminalFailure),
-          code:
-            extractErrorCode(terminalFailure) ??
-            resolveCurrentAttemptAssistant(input.attempt)?.errorCode,
+          message:
+            storageFailureText ??
+            renderAssistantRequestFailureCopy({ code: errorCode }) ??
+            formatErrorMessage(terminalFailure),
+          code: errorCode,
           ...(promptFailoverReason ? { reason: promptFailoverReason } : {}),
           fallbackSafe: input.incompleteTurnFallbackSafe ?? false,
           terminalPresentation: input.terminalToolPresentation !== undefined,

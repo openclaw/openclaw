@@ -17,10 +17,13 @@ Session-list failures appear in the sidebar while that list is active and clear
 when it recovers or you change filters. A failed session action, such as a
 rename, keeps its error with that action instead of adding a list error.
 
-On phones, swipe right starting within 32 CSS pixels of the chat’s left edge to
-open navigation, or tap **Expand sidebar** in the header. The opening strip starts
-after any device safe-area inset, including in landscape. Swipes farther inside
-the content stay with that content, such as a 3D viewer’s orbit controls.
+On phones, swipe right from the chat’s left edge to open navigation, or tap
+**Expand sidebar** in the header. On Android, start a little in from the screen
+edge to leave the system Back gesture alone: the first 80 CSS pixels of ordinary
+chat text or empty transcript space accept the swipe. Other mobile browsers keep
+their 32 CSS-pixel opening strip. Both are measured after any device safe-area
+inset, including in landscape. The wider Android strip does not extend over
+interactive content such as a 3D viewer or a code block.
 A deliberate edge swipe opens the full drawer while your finger is still down,
 rather than holding a partly clipped sidebar over the conversation. Short drags
 and vertical scrolling leave navigation closed. In the mobile browser, opening
@@ -60,6 +63,7 @@ fills while that list is open. **New session** (**+**) sits in the Sessions list
 beside **Filter & sort**, and opens New session for the selected agent; in team mode,
 choose an agent from its menu first. Command-palette search sits below the three view buttons.
 Search failures show **Couldn’t search sessions. Try again.**, rather than an empty result.
+Choose a message excerpt in **Search chats** or in the command palette to open its original message, even when it’s older than the current chat window. Choosing a chat by title still opens its preferred view.
 If message search is unavailable, the palette still shows matching session titles and details.
 Middle-click a search result, or use Cmd+click on Mac or Ctrl+click on Windows and Linux, to open its destination in a new browser tab without closing the palette.
 Use the list's collapse button to hide it, or press ⌘B on
@@ -126,13 +130,21 @@ Open the chip to choose whose sessions appear. **Involving me** also includes
 participation and mentions. External catalog entries appear in **Involving me**
 only when their adopted OpenClaw conversation is in the Gateway-filtered list.
 Shared or imported catalog access alone does not establish involvement; use
-**All owners** to browse those sources. The separate filter button controls the
+**All owners** to browse those sources. **Hide from Involving me** removes the row
+from your personal list immediately. If the change fails, the row returns. The session
+remains in **All owners**, where **Advanced → Show in Involving me** reverses the choice.
+The separate filter button controls the
 remaining session filters. On mobile chat, open navigation and choose **Sessions**
 to reach **New session** in the list header. The conversation header keeps its
 two right-hand controls for **Session actions** and **Panels**. Other mobile pages
 also offer **New session** (**+**) in the page topbar while the drawer is closed.
 In team mode, **New session** first opens an agent picker. Native apps keep their
 native creation controls.
+
+**My sessions** and named owner filters apply to **Pinned** too. Pins that don't
+match are hidden, not removed. The section disappears when none match, and
+clearing the owner filter restores their saved order within the selected agent.
+Rail shortcuts remain available regardless of the owner filter.
 
 The agent picker sets the sidebar's agent scope. **My sessions**, a named owner,
 **Involving me**, and **All owners** stay within the selected agent; changing the
@@ -278,20 +290,25 @@ can differ from the personal default selected when the actual chat starts.
 **Start session** uses a matching prepared name if it is ready. Otherwise, normal
 initial naming runs after submission; Start never waits for the speculative call.
 The sidebar adds no placeholder row while a session is being created: the row
-appears once the Gateway lists the session and fades in. While a name is
-pending, the chat header shows a subtle loading bar instead of “New session,”
-and the sidebar row keeps its title blank; the name fades in when it is ready. If
-naming ends without a name, the ordinary fallback label appears. Reduced-motion
-preferences skip the fades and keep the placeholder still.
-This is creation-only: later messages do not regenerate an existing session's
-name. Explicit worktree names are preserved, and typing never creates a worktree
-or runs setup.
+appears once the Gateway lists the session and fades in. While the initial name
+is pending, the chat header shows a subtle loading bar instead of "New session",
+and the sidebar shows a short, still bar in the title slot. The title fades in
+when it is ready. Reduced-motion preferences skip the fades and keep the header
+placeholder still.
+Explicit worktree names are preserved, and typing never creates a worktree or
+runs setup.
 
-If automatic naming fails after submission, the session receives a two-word,
-crustacean-themed name. New worktree branches use the saved session title when
-available, with the same two-word fallback if naming has not finished. They never
-use the first-message text as a branch-name fallback. A title that arrives later
-updates the sidebar without renaming an existing branch.
+If automatic naming fails, no title is saved. The sidebar and chat header show a
+shortened version of the first message. If it has no text, they show the worktree
+checkout or "New session" instead. That fallback stays visible while the next
+message triggers another attempt. Once a title is saved or you set a custom name,
+later messages do not regenerate it. Sending a message updates the **Last
+updated** order; automatic naming does not.
+
+New worktree branches use the saved session title when available, or a two-word
+crustacean-themed name if naming fails or has not finished. They never use the
+first message as a branch name. A title that arrives later updates the session
+without renaming an existing branch.
 
 ## New-session preferences and recents
 
@@ -573,6 +590,10 @@ team mode keeps empty agent rows visible.
 
 The sidebar uses a window of at most 300 sessions across agents for activity and previews. For a writable signed-in profile, eligible saved pins take priority before the Gateway cuts the page. Browser-local pins do not reserve a place in that window. The window does not limit saved rail shortcuts, and the open conversation can remain visible outside it. **Involving me** loads the same bounded window filtered by the Gateway; the other filters apply to the loaded sessions.
 
+With **Group by → None**, scrolling to the end of the flat list reveals more of
+the sessions already loaded. **Collapse** returns to the first page without
+revealing more rows. Scroll to the end again or select **Show more** to continue.
+
 A saved session shortcut whose title has not loaded is labeled **Open session**. Selecting it looks up that session on demand. A missing session shows **Session not found**; a failed lookup asks you to try again.
 
 The active session list applies Gateway lifecycle row snapshots to existing members without reloading the whole list. Membership changes, missing or incomplete row snapshots, and Gateway-owned filters still require an authoritative list read. Automatic roster refreshes collect events in a randomized four-to-five-second window that later events cannot postpone, spreading reads across browsers. After an automatic refresh completes, the next waits three times its duration, bounded between five and 15 seconds. Explicit refreshes, filter or agent changes, reconnects, and foreground replacements bypass that delay.
@@ -627,7 +648,10 @@ Choose **Snoozed** in the Status filter to find snoozed sessions, or **All** to 
 them alongside awake and archived sessions. Snoozed root rows show **Wakes** and
 the local wake time. The row menu's **Wake session**
 item also shows the scheduled time; choose it to bring the session back early.
-The snooze confirmation offers **Undo**. Snoozing a session keeps its personal
+The sidebar updates as soon as you choose **Snooze** or **Wake session**. If the
+Gateway rejects the change, the row returns to its previous state and an error
+appears. After the Gateway confirms a snooze, the confirmation offers **Undo**.
+Snoozing a session keeps its personal
 rail shortcut. Adding or removing that shortcut does not wake the session or
 change its snooze time. Archiving clears its snooze.
 
@@ -670,11 +694,11 @@ It does not switch the current conversation away from the replacement.
 Likewise, a delayed rename, archive, or restore confirmation clears only the
 original session's checkbox, preserving a replacement you selected meanwhile.
 
-**Rename** in the sidebar, chat header, and Sessions page starts with your custom name or the generated dashboard title. Edit the text, then save or press Enter. Saving an unchanged generated title leaves automatic naming intact; clearing a custom name restores the generated title. Channel and account decorations stay outside the editable name. Rename targets the session you started editing. If that session is deleted and recreated at the same key before you save, the edit is rejected instead of renaming the replacement. Reopen Rename on the current session to try again. Resetting the conversation keeps the same session identity and does not invalidate the edit.
+**Rename** in the sidebar, chat header, and Sessions page starts with your custom name, the generated dashboard title, or the first-message excerpt after a failed attempt. While the initial name is pending, the field starts blank. You can still click the title area in the header or use **Rename** in the sidebar or on the Sessions page. Edit the text, then save or press Enter. Saving without changes leaves automatic naming intact. Clearing a custom name restores the generated title or fallback. Channel and account decorations stay outside the editable name. Rename targets the session you started editing. If that session is deleted and recreated at the same key before you save, the edit is rejected instead of renaming the replacement. Reopen Rename on the current session to try again. Resetting the conversation keeps the same session identity and does not invalidate the edit.
 
 While you edit a title inline, existing rows in that sidebar section keep their order. Status changes still appear, removed sessions leave the list, and new sessions appear after the existing rows. The selected sort resumes when you save or cancel.
 
-Automatic titles follow the language of the first message, including short instructions with quoted literals. Titles are capped at 60 characters and unmatched quotation marks are removed after truncation. Empty or quote-only model output uses a readable crustacean-themed fallback name.
+Automatic titles follow the language of the first message, including short instructions with quoted literals. Titles are capped at 60 characters and unmatched quotation marks are removed after truncation. If the model returns empty or quote-only output, no title is saved and the session shows a shortened version of the first message when it has text.
 
 **New group** from the sidebar, chat header, or Sessions page keeps the original session selection while the dialog is open and the group is being saved. A deleted or replaced session is not moved; an error is shown and the new group remains available. For a sidebar multi-selection, sessions that still exist can move even if another target fails. Paging a selected session out of the visible list does not cancel its move.
 
@@ -700,7 +724,7 @@ Root sessions and ordinary Home-linked dashboard sessions can be pinned. Spawned
 An ordinary conversation's **Actions** menu also offers **Move to group**.
 Existing ordinary chats that still link to Home remain top-level sessions.
 
-Pinning a session in **Pinned** is personal. With a writable signed-in profile, the `sessions_list` tool reads that same list in sidebar order, and a `sessions` pin or unpin updates it for the requester only. Read-only tools can still list the requester's saved pins; they do not read a browser's device-local layout. Dragging a session to the rail creates a separate shortcut; removing either does not remove the other. A parent dragged to the rail is a single shortcut. Its indented child tree and expand/collapse controls remain in the Sessions list, subject to the current filters.
+Pinning a session in **Pinned** is personal. With **Group by** set to **Custom groups**, drag an uncategorized group chat from **Pinned** onto **Groups** to unpin it without changing the shared conversation, even with read-only access. With **Hide empty groups** set to **Never**, Groups remains visible when its only chat is pinned. With a writable signed-in profile, the `sessions_list` tool reads that same list in sidebar order, and a `sessions` pin or unpin updates it for the requester only. Read-only tools can still list the requester's saved pins; they do not read a browser's device-local layout. Dragging a session to the rail creates a separate shortcut; removing either does not remove the other. A parent dragged to the rail is a single shortcut. Its indented child tree and expand/collapse controls remain in the Sessions list, subject to the current filters.
 
 The root menu keeps everyday actions together: **Pin/Unpin**, **Rename**, **Mark as unread/read**, **Copy link**, **Open in**, **Assign to…**, **Move to group**, and **Archive/Restore**. Assignment appears only when the eligible directory contains more than one person or agent, including yourself; online presence does not determine eligibility. The sidebar also offers **Snooze/Wake session** beside Archive. A session with children has one **Archive session** submenu with **Session only** and **Archive session and children…**; the latter still confirms the affected conversations.
 
@@ -845,10 +869,9 @@ disabled plugins. An uninstalled plugin with a catalog entry opens its catalog
 page directly. Search results show the plugin artwork when available. The
 **Plugins** navigation command opens the catalog hub.
 
-Open **New session settings** beside the input to choose the agent, workspace and
-machine, or whether to use a new worktree. These controls reuse the permissions
-and device/cloud availability rules of the full New session page. Model,
-attachment, and visibility controls remain on that page.
+Open the project field beside **New session settings** to choose a workspace and
+machine or turn on **New worktree**. These controls follow the same placement rules
+as the full New session page. Choose the agent in Settings and the model beside Send.
 
 The palette starts with your usual defaults. Turn on **Remember settings** to
 reuse different choices for Cmd/Ctrl+K without changing those defaults. Clearing
@@ -941,7 +964,7 @@ On desktop, press **⌘Enter** on Mac or **Ctrl+Enter** on Windows/Linux in the 
 
 If the model catalog is still loading, session creation stops waiting after a shared 20-second catalog deadline and reports that the session was not created. Retry shortly; your draft remains available. Closing the requesting connection or losing its authority also ends a pending catalog wait.
 
-Starting a suggested task immediately removes its card without switching sessions or changing your draft. The card stays hidden after confirmation. If session creation fails or acceptance is interrupted or still pending, the card reappears with its original instructions and recovery controls. **Retry** checks the same task and preserves the selected launch mode. A confirmed retry clears that task’s earlier error banner without clearing newer or unrelated chat errors. Skill Workshop revisions carry their submitted instructions into chat while history loads.
+Skill Workshop revisions carry their submitted instructions into chat while history loads.
 
 Attributed submissions show your avatar immediately, in the same position as the chat transcript. Opening the created session focuses the composer quietly; the attention cue is reserved for navigation that prefills a draft.
 

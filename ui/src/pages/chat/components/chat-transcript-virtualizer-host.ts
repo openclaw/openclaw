@@ -261,12 +261,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             onLayoutCorrection: this.#recordEndLayoutCorrection,
             invalidate,
             // Nested or canceled input must not admit offscreen measurements.
-            onOffset: (delta) => {
-              if (delta) {
-                this.initialRange.recordReaderMovement(delta);
-                this.prependAnchor.readerMoved(this.offsetState.nativeInputActive);
-              }
-            },
+            onOffset: (delta) => delta && this.initialRange.recordReaderMovement(delta),
             onWheel: (delta) => this.initialRange.recordWheel(delta),
             onComposerLayout: (changed) => this.#commitComposerResize(changed),
             onReaderScroll: (towardEnd) => this.callbacks.onReaderScroll?.(towardEnd),
@@ -275,6 +270,8 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
               // Measurement may have consumed this offset before its native event.
               // Commit its queued rows now, ahead of this frame's paint.
               this.#presentation.flushChange();
+              // Native input can cross the measured start without changing the virtual row range.
+              this.#readerAnchor.settle();
               this.#readerAnchor.captureReaderContent();
               callbacks.onNativeScroll?.(event);
             },
@@ -537,13 +534,13 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         this.#acceptedRows = rows;
         this.#messageRowKeysById = messageRows;
         this.layout.rows = rows;
-        this.prependAnchor.committedMessageRows = renderKeyRows;
         this.#renderPreviousRows = () => this.#renderCommittedRows(snapshot, false);
         // Capture only after the unmount gate permits the projection to commit.
         if (capturePrepend) {
           // A peer append can add attribution above a bubble inside an
           // existing run row. Row-height compensation alone cannot hold it.
-          this.preserveReaderPosition(rowModelChanged && !this.canFollowEnd);
+          const toolsChanged = this.prependAnchor.commitRows(renderKeyRows);
+          this.preserveReaderPosition(!this.canFollowEnd && (rowModelChanged || toolsChanged));
         }
         // Structural changes can alter the end without a virtualizer notification.
         if (rowModelChanged || this.headerHeight !== (header?.height ?? 0)) {
@@ -613,14 +610,17 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     return isTranscriptProgrammaticScroll(this.offsetState, this.scrollElement);
   }
 
+  get hasMessageRows(): boolean {
+    return this.#acceptedRows?.some((row) => row.kind === "item") ?? false;
+  }
+
   get isPositionSettled(): boolean {
     return this.layout.ready && !this.initialRange.pending && !this.offsetState.pendingScrollOffset;
   }
 
-  preserveReaderPosition(includeAppends = true): void {
-    const commanded =
-      this.offsetState.hasPendingAnchor || this.callbacks.hasPendingScrollCommand?.();
-    this.prependAnchor.capture(this.scrollElement, Boolean(commanded), includeAppends);
+  preserveReaderPosition(projectionChanged = true): void {
+    const pending = this.offsetState.hasPendingAnchor || this.callbacks.hasPendingScrollCommand?.();
+    this.prependAnchor.capture(this.scrollElement, Boolean(pending), projectionChanged);
   }
 
   get canFollowEnd(): boolean {
@@ -632,6 +632,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     // Hydration/resize follow cannot replace a saved reader. A new latest
     // command intentionally supersedes restoration.
     if (source !== "auto") {
+      this.prependAnchor.setSearchReturn("end");
       // End-follow must not let speculative history measurements move its target.
       this.initialRange.finish(true);
     } else if (this.offsetState.pendingScrollOffset || !this.canFollowEnd) {
@@ -707,6 +708,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     if (!key) {
       return false;
     }
+    this.prependAnchor.setSearchReturn(null);
     this.initialRange.finish();
     this.cancelScroll();
     // History can be projected while scrolling or MCP teardown still holds the old rows.
