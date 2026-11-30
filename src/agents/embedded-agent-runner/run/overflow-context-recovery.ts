@@ -13,7 +13,7 @@ import {
   isCompactionFailureError,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
-import { isProviderRequestSizeCeilingError } from "../../failover/message-patterns.js";
+import { readProviderRequestSizeCeiling } from "../../failover/message-patterns.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
 import type { FailoverClassification, FailoverReason } from "../../failover/signal.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
@@ -296,17 +296,21 @@ async function recoverContextPressure(
   // under the provider's own ceiling, and every retry re-sends a payload already rejected. Stop
   // the run instead of compacting, adopting a successor transcript, or truncating and retrying:
   // declining would return this to the same-model rate-limit retry that reported the refusal.
-  if (isProviderRequestSizeCeilingError(errorText)) {
+  const ceiling = readProviderRequestSizeCeiling(errorText);
+  if (ceiling) {
     log.warn(
       `[context-overflow-recovery] provider request-size ceiling for ${input.modelSelection.provider}/${input.modelSelection.model}; ` +
-        `livenessState=blocked suggestedAction=reset_or_new kind=${isCompactionFailure ? "compaction_failure" : "context_overflow"} ` +
+        `livenessState=blocked suggestedAction=choose_higher_limit kind=${isCompactionFailure ? "compaction_failure" : "context_overflow"} ` +
         `compaction=skipped retry=skipped`,
     );
     return {
       action: "surface",
       kind: isCompactionFailure ? "compaction_failure" : "context_overflow",
       errorText,
-      userText: CONTEXT_OVERFLOW_ERROR_MESSAGE + renderRecoverySideEffectCaution(input.attempt),
+      userText:
+        `This request needs ${ceiling.requested.toLocaleString("en-US")} tokens. Your limit is ${ceiling.limit.toLocaleString("en-US")}. ` +
+        "Try another model or provider." +
+        renderRecoverySideEffectCaution(input.attempt),
     };
   }
 
