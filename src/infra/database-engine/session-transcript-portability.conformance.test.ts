@@ -384,7 +384,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
             ]);
             const seed = readSessionTranscriptContextSeed(fixture.scope, {
               maxBytes: 100_000,
-              tokenBudget: 25_000,
               admittedKey: "seed:user",
               beforeAdmittedUser: true,
             });
@@ -431,7 +430,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
           );
           const seed = readSessionTranscriptContextSeed(fixture.scope, {
             maxBytes: 100_000,
-            tokenBudget: 25_000,
             admittedKey: "seed:user",
             beforeAdmittedUser: true,
           });
@@ -503,7 +501,6 @@ for (const engine of ["sqlite", "postgres"] as const) {
         const seed = withEngineStoreAdmission(() =>
           readSessionTranscriptContextSeed(scope, {
             maxBytes: 100_000,
-            tokenBudget: 25_000,
             admittedKey: key,
             beforeAdmittedUser: true,
           }),

@@ -1,5 +1,9 @@
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { IMAGE_BLOCK_TOKENS } from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
+import {
+  iterateSessionContextEntries,
+  projectSessionContextMessage,
+} from "../../../packages/agent-core/src/harness/session/session.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import {
   BOUNDED_CONTEXT_NOTICE,
@@ -11,10 +15,13 @@ import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { log } from "../embedded-agent-runner/logger.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import { readSessionManagerContextAsync } from "../sessions/session-manager-incognito.js";
+import type { SessionManager } from "../sessions/session-manager.js";
 import {
   HANDOFF_MAX_BYTES,
   previousHandoffModel,
+  renderHandoffText,
   selectHandoff,
+  stubHandoffToolResult,
   type HandoffItem,
 } from "./context-handoff.js";
 import type {
@@ -42,7 +49,11 @@ export function bindHandoff(
   const { config, workspaceDir, contextEngine } = input;
   const target = input.preparedSessionTarget?.target ?? input.sessionTarget;
   const { agentId, sessionId, sessionKey, storePath } = target ?? {};
-  const maxActiveBytes = resolveMaxActiveTranscriptBytes(config);
+  // The handoff has its own cap; a configured active-transcript limit only narrows it.
+  const maxActiveBytes = Math.min(
+    resolveMaxActiveTranscriptBytes(config) ?? HANDOFF_MAX_BYTES,
+    HANDOFF_MAX_BYTES,
+  );
   if (
     !target ||
     !agentId ||
@@ -50,7 +61,6 @@ export function bindHandoff(
     !sessionKey ||
     !storePath ||
     !workspaceDir ||
-    maxActiveBytes === undefined ||
     (contextEngine && contextEngine.info.id !== "legacy")
   ) {
     return undefined;
@@ -101,7 +111,7 @@ export function bindHandoff(
       {
         signal,
         seed: {
-          maxBytes: Math.min(maxActiveBytes, HANDOFF_MAX_BYTES),
+          maxBytes: maxActiveBytes,
           admittedKey,
           beforeAdmittedUser: Boolean(handoff),
           ...(resumed ? { after: Number.isFinite(coveredThrough) ? coveredThrough : 0 } : {}),
@@ -127,10 +137,17 @@ export function bindHandoff(
         if (message.role === "user" || message.role === "assistant") {
           const prepared = await prepareMedia({ message, maxChars: allowanceBytes });
           preparedMedia.set(message, prepared);
+          // Charge restored images at their encoded size, as Codex delivery measures them.
           extraBytes.set(
             message,
             Buffer.byteLength(prepared.text ?? "") +
-              prepared.images.length * IMAGE_BLOCK_TOKENS * 4,
+              (prepared.text ? 2 : 0) +
+              prepared.images.reduce(
+                (bytes, image) =>
+                  bytes +
+                  Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image))),
+                0,
+              ),
           );
         }
       }
@@ -198,4 +215,53 @@ export function bindHandoff(
         return preparedMedia.get(request.message) ?? (await prepareMedia(request));
       }),
   };
+}
+
+/**
+ * First turn after a direct model switch: persist the bounded handoff once as an ordinary
+ * compaction boundary, with no model call. The latest user turn and everything after it
+ * (an in-flight tool loop on a mid-run fallback) stay intact; older history becomes the
+ * pointer plus packed text. Later turns replay from this boundary, so the new provider's
+ * prompt prefix is stable from the next turn.
+ */
+export async function persistModelSwitchHandoff(params: {
+  sessionManager: SessionManager;
+  sessionKey: string;
+  historyTool: boolean;
+}): Promise<boolean> {
+  const context = Array.from(
+    iterateSessionContextEntries(params.sessionManager.getBranch()),
+  ).flatMap((selection) => {
+    const message = projectSessionContextMessage(selection);
+    return message ? [{ id: selection.entry.id, message }] : [];
+  });
+  const current = context.findLastIndex(({ message }) => message.role === "user");
+  if (current <= 0) {
+    return false;
+  }
+  const older = context.slice(0, current);
+  const items = older.flatMap(({ id, message }) => {
+    const value = renderHandoffText(stubHandoffToolResult(message, id));
+    return value ? [{ value, role: message.role, bytes: Buffer.byteLength(value) + 2, id }] : [];
+  });
+  const summary = items[0]?.role === "compactionSummary" ? items[0] : undefined;
+  const selection = selectHandoff({
+    items: summary ? items.slice(1) : items,
+    summary,
+    maxBytes: HANDOFF_MAX_BYTES,
+    pointer: {
+      sessionKey: params.sessionKey,
+      previousModel: previousHandoffModel(older.map(({ message }) => message)),
+      historyTool: params.historyTool,
+    },
+  });
+  const tokensBefore = Math.ceil(
+    older.reduce((sum, { message }) => sum + Buffer.byteLength(JSON.stringify(message)), 0) / 4,
+  );
+  await params.sessionManager.appendCompactionAsync(
+    [selection.pointer, ...selection.values].filter(Boolean).join("\n\n"),
+    context[current]!.id,
+    tokensBefore,
+  );
+  return true;
 }

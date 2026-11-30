@@ -1,10 +1,5 @@
 import { timestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
-import {
-  iterateSessionContextEntries,
-  projectSessionContextMessage,
-} from "../../../packages/agent-core/src/harness/session/session.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
-import type { SessionManager } from "../sessions/session-manager.js";
 
 /** One byte cap (~16k tokens) for every handoff: fresh native thread, fresh CLI session, model switch. */
 export const HANDOFF_MAX_BYTES = 64_000;
@@ -31,8 +26,17 @@ function historyText(content: unknown): string {
   if (!Array.isArray(content)) {
     return "";
   }
+  // Text form keeps a visible trace of media and tool calls so the model can ask for them.
   return content
     .flatMap((block) => {
+      const type = block && typeof block === "object" ? Reflect.get(block, "type") : undefined;
+      if (type === "image") {
+        return ["[image not carried over; ask the user to share it again if it matters]"];
+      }
+      if (type === "toolCall") {
+        const args = JSON.stringify(Reflect.get(block, "arguments") ?? {});
+        return [`[tool call ${String(Reflect.get(block, "name"))} ${args.slice(0, 300)}]`];
+      }
       const text = block && typeof block === "object" ? Reflect.get(block, "text") : undefined;
       return typeof text === "string" && text.trim() ? [text.trim()] : [];
     })
@@ -193,53 +197,4 @@ export function selectHandoff<T>(input: {
             Boolean(summary && !keepSummary),
           ),
   };
-}
-
-/**
- * First turn after a direct model switch: persist the bounded handoff once as an ordinary
- * compaction boundary, with no model call. The latest user turn and everything after it
- * (an in-flight tool loop on a mid-run fallback) stay intact; older history becomes the
- * pointer plus packed text. Later turns replay from this boundary, so the new provider's
- * prompt prefix is stable from the next turn.
- */
-export async function persistModelSwitchHandoff(params: {
-  sessionManager: SessionManager;
-  sessionKey: string;
-  historyTool: boolean;
-}): Promise<boolean> {
-  const context = Array.from(
-    iterateSessionContextEntries(params.sessionManager.getBranch()),
-  ).flatMap((selection) => {
-    const message = projectSessionContextMessage(selection);
-    return message ? [{ id: selection.entry.id, message }] : [];
-  });
-  const current = context.findLastIndex(({ message }) => message.role === "user");
-  if (current <= 0) {
-    return false;
-  }
-  const older = context.slice(0, current);
-  const items = older.flatMap(({ id, message }) => {
-    const value = renderHandoffText(stubHandoffToolResult(message, id));
-    return value ? [{ value, role: message.role, bytes: Buffer.byteLength(value) + 2, id }] : [];
-  });
-  const summary = items[0]?.role === "compactionSummary" ? items[0] : undefined;
-  const selection = selectHandoff({
-    items: summary ? items.slice(1) : items,
-    summary,
-    maxBytes: HANDOFF_MAX_BYTES,
-    pointer: {
-      sessionKey: params.sessionKey,
-      previousModel: previousHandoffModel(older.map(({ message }) => message)),
-      historyTool: params.historyTool,
-    },
-  });
-  const tokensBefore = Math.ceil(
-    older.reduce((sum, { message }) => sum + Buffer.byteLength(JSON.stringify(message)), 0) / 4,
-  );
-  await params.sessionManager.appendCompactionAsync(
-    [selection.pointer, ...selection.values].filter(Boolean).join("\n\n"),
-    context[current]!.id,
-    tokensBefore,
-  );
-  return true;
 }

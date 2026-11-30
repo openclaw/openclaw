@@ -17,7 +17,7 @@ import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/h
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
-import { persistModelSwitchHandoff } from "../../harness/context-handoff.js";
+import { persistModelSwitchHandoff } from "../../harness/host-handoff.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
 import { clearsTurnScopedSystemUpdates } from "../../transcript-policy.js";

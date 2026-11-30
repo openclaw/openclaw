@@ -11,12 +11,12 @@ import { buildCliSessionHistoryPrompt } from "../cli-runner/session-history.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
-  persistModelSwitchHandoff,
+  renderHandoffText,
   selectHandoff,
   stubHandoffToolResult,
   type HandoffItem,
 } from "./context-handoff.js";
-import { bindHandoff } from "./host-handoff.js";
+import { bindHandoff, persistModelSwitchHandoff } from "./host-handoff.js";
 
 const item = (id: string, role: string, text: string): HandoffItem<string> => ({
   id,
@@ -116,6 +116,26 @@ it("stubs a long tool-result body and keeps short ones", () => {
   ]);
   const short = { role: "toolResult", content: [{ type: "text", text: "ok" }] };
   expect(stubHandoffToolResult(short, "e-1")).toBe(short);
+});
+
+it("keeps a visible trace of images and tool calls in the text form", () => {
+  expect(
+    renderHandoffText({
+      role: "user",
+      content: [
+        { type: "text", text: "what is in this photo?" },
+        { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+      ],
+    }),
+  ).toBe(
+    "User: what is in this photo?\n[image not carried over; ask the user to share it again if it matters]",
+  );
+  expect(
+    renderHandoffText({
+      role: "assistant",
+      content: [{ type: "toolCall", id: "c1", name: "exec", arguments: { command: "ls" } }],
+    }),
+  ).toBe('Assistant: [tool call exec {"command":"ls"}]');
 });
 
 it("puts the pointer first in a CLI envelope the reseed parser accepts", () => {
