@@ -1,5 +1,8 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, it } from "vitest";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
 import { installMockGateway } from "./chat-flow.test-support.ts";
 import {
@@ -36,6 +39,113 @@ const visualModelOrder = (picker: ReturnType<typeof modelPicker>["picker"]) =>
     );
 
 suite.define(() => {
+  it.each(
+    [390, 1280].flatMap((width) =>
+      ["chat", "new"].flatMap((route) =>
+        [1, 18].map((accountCount) => ({ width, route, accountCount })),
+      ),
+    ),
+  )(
+    "keeps saved-account management visible at $width pixels on /$route with $accountCount accounts",
+    async ({ width, route, accountCount }) => {
+      await suite.withPage(
+        { viewport: { width, height: width === 390 ? 844 : 900 }, reducedMotion: "reduce" },
+        async ({ page }) => {
+          const models = [
+            { id: "release-review", name: "Release Review Extended Context", provider: "openai" },
+            { id: "review-alternate", name: "Regional Compatibility Review", provider: "fixture" },
+          ];
+          await installMockGateway(page, {
+            agentModel: "openai/release-review",
+            presenceUsers: [{ id: "test-person", self: true, name: "Casey Morgan" }],
+            models,
+            methodResponses: {
+              "models.list": {
+                models,
+                accountSelection: { kind: "automatic", label: "Automatic account selection" },
+              },
+              "users.listModelAccounts": {
+                profileId: "test-person",
+                accounts: Array.from({ length: accountCount }, (_, index) => ({
+                  authProfileId: "openai:regional-" + index,
+                  label: `Region ${index + 1} release-validation subscription`,
+                  provider: "openai",
+                  authType: "oauth",
+                  selected: false,
+                })),
+                links: [],
+              },
+            },
+          });
+          await page.goto(suite.server.baseUrl + route);
+          const { picker, trigger } = modelPicker(page);
+          await page
+            .locator(".agent-chat__composer-combobox textarea")
+            .fill("Review release evidence.");
+          await trigger.click();
+          await picker.getByRole("button", { name: "Account", exact: true }).click();
+          const menu = picker.locator(".chat-controls__account-popover:popover-open");
+          const manage = menu.getByRole("option", { name: "Manage saved accounts…", exact: true });
+          await manage.waitFor();
+          await menu.hover();
+          await page.mouse.wheel(0, 2400);
+          await expect
+            .poll(() =>
+              menu.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop),
+            )
+            .toBeLessThanOrEqual(1);
+          const bounds = await manage.evaluate((button) => {
+            const rect = button.getBoundingClientRect();
+            const label = button.querySelector(".chat-controls__model-option-name")!;
+            const range = document.createRange();
+            range.selectNodeContents(label);
+            const text = range.getBoundingClientRect();
+            const hit = document.elementFromPoint(
+              rect.x + rect.width / 2,
+              rect.y + rect.height / 2,
+            );
+            return {
+              button: rect.toJSON(),
+              text: text.toJSON(),
+              hit: button.contains(hit),
+              viewport: { width: innerWidth, height: innerHeight },
+              documentWidth: document.documentElement.scrollWidth,
+            };
+          });
+          const menuBox = await menu.boundingBox();
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            const name = `accounts-${route}-${width}-${accountCount}`;
+            const frame = await takeControlUiScreenshotFrame(page, menu, [manage], {
+              animations: "disabled",
+            });
+            await writeFile(path.join(suite.artifactDir, name + ".png"), frame.png);
+            await writeFile(
+              path.join(suite.artifactDir, name + ".json"),
+              JSON.stringify({ ...bounds, menuBox }, null, 2),
+            );
+          }
+          expect(bounds.documentWidth).toBe(width);
+          expect(
+            bounds.button.bottom,
+            "the complete management action must be on screen",
+          ).toBeLessThanOrEqual(bounds.viewport.height);
+          expect(
+            bounds.text.bottom,
+            "the action label must be readable, not just a clipped hit area",
+          ).toBeLessThanOrEqual(bounds.viewport.height);
+          expect(bounds.button.left).toBeGreaterThanOrEqual(0);
+          expect(bounds.button.right).toBeLessThanOrEqual(width);
+          expect(bounds.hit).toBe(true);
+          if (accountCount === 1) {
+            expect(menuBox!.height, "short lists retain their intrinsic height").toBeLessThan(200);
+          }
+          await manage.click();
+          await page.waitForURL((url) => url.pathname.endsWith("/profile"));
+        },
+      );
+    },
+  );
+
   it("loads accounts independently of the catalog and only enables the picker when ready", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const models = [{ id: "shared-alpha", name: "OpenAI Standard", provider: "openai" }];

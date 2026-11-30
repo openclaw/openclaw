@@ -4565,7 +4565,9 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   right: calc(anchor(--chat-model-panel right) + 4px);
   width: auto;
   max-width: 316px;
-  max-height: 330px;
+  /* Reserve at most 330px below the trigger, bounded by the viewport edge. */
+  bottom: max(8px, calc(anchor(bottom) - 330px - 4px));
+  max-height: stretch;
   margin: 0;
   overflow-y: auto;
   gap: 6px;
