@@ -195,6 +195,7 @@ import {
   canCallScenarioTool,
   buildCommandProgressEvents,
   readScenarioToolCompletion,
+  buildFailedReadRecoveryEvents,
   resolveCurrentToolDeclarationSurface,
   readRestartCheckpointProgress,
   buildScenarioToolCallEvents,
@@ -236,7 +237,6 @@ const QA_COMPACTION_RETRY_OVERFLOW_THRESHOLD_BYTES = 256 * 1024;
 const QA_COMPACTION_OUTPUT_RECOVERY_OVERFLOW_THRESHOLD_BYTES = 96 * 1024;
 const QA_RESTART_CHECKPOINT_COUNT = 3;
 const QA_RESTART_FINAL_TEXT = "RESTART-CODE-MODE-WAIT-OK";
-const QA_FAILED_TOOL_TERMINAL_RECOVERY_PROMPT_RE = /failed tool terminal recovery qa check/i;
 const QA_TELEGRAM_VISIBLE_PARTIAL_FAILURE_PROMPT_RE = /telegram visible partial failure qa check/i;
 const QA_TELEGRAM_UNSENT_FAILURE_PROMPT_RE = /telegram unsent failure qa check/i;
 const QA_TELEGRAM_VISIBLE_PARTIAL_FAILURE_MARKER = "TELEGRAM-VISIBLE-PARTIAL-BEFORE-FAILURE";
@@ -380,7 +380,6 @@ async function buildResponsesPayload(
   const hasCompletedToolOutput = hasToolOutput(input);
   const allInputText = extractAllRequestTexts(input, body);
   const {
-    rawToolOutput,
     hasCodeModeControlOutput,
     codeModeControlJson,
     toolOutput,
@@ -957,15 +956,9 @@ async function buildResponsesPayload(
     }
     return buildAssistantEvents("");
   }
-  if (QA_FAILED_TOOL_TERMINAL_RECOVERY_PROMPT_RE.test(prompt)) {
-    if (!hasCompletedToolOutput) {
-      return buildToolCallEventsWithArgs("read", { path: "qa-failed-terminal-missing-file.txt" });
-    }
-    if (!hasToolErrorOutput(parseToolOutputJson(rawToolOutput), rawToolOutput)) {
-      return buildAssistantEvents("BUG-TOOL-DID-NOT-FAIL");
-    }
-    const marker = exactMarkerDirective ?? exactReplyDirective ?? "QA-FAILED-TOOL-FINALIZED-OK";
-    return buildAssistantEvents(`The requested file could not be read: ENOENT. ${marker}`);
+  const failedReadReply = buildFailedReadRecoveryEvents(input, prompt, toolDeclarationBody);
+  if (failedReadReply) {
+    return failedReadReply;
   }
   const heartbeatReply = resolveHeartbeatPromptReply(prompt);
   if (heartbeatReply) {

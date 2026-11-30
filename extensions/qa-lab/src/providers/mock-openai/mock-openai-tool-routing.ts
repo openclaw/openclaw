@@ -5,9 +5,12 @@ import {
   type ResponsesInputItem,
   type StreamEvent,
   parseJsonObjectBody,
+  QA_PLAN_COMPLETION_CHECK,
 } from "./mock-openai-contracts.js";
 import {
   findNamedToolDefinition,
+  extractExactMarkerDirective,
+  extractExactReplyDirective,
   hasToolErrorOutput,
   hasDeclaredTool,
   hasToolDefinition,
@@ -15,6 +18,10 @@ import {
 import { buildAssistantEvents, extractPlannedTool } from "./mock-openai-events.js";
 import {
   extractAllRequestTexts,
+  extractLastUserText,
+  extractLastMatchingUserTurn,
+  splitMockConversationContext,
+  hasToolOutput,
   extractToolOutput,
   extractToolOutputValue,
   extractLatestToolOutput,
@@ -306,6 +313,35 @@ export function unwrapScenarioCatalogOutput(
     : output;
 }
 
+export function buildFailedReadRecoveryEvents(
+  input: ResponsesInputItem[],
+  prompt: string,
+  toolDeclarationBody: Record<string, unknown>,
+) {
+  const checking = prompt === QA_PLAN_COMPLETION_CHECK;
+  const taskInput = checking ? input.slice(0, extractLastMatchingUserTurn(input)?.index) : input;
+  const task = splitMockConversationContext(
+    checking ? extractLastUserText(taskInput) : prompt,
+  ).current;
+  if (!/failed tool terminal recovery qa check/i.test(task)) {
+    return undefined;
+  }
+  if (!checking && !hasToolOutput(taskInput)) {
+    return buildScenarioToolCallEvents(toolDeclarationBody, "read", {
+      path: "qa-failed-terminal-missing-file.txt",
+    });
+  }
+  const receipt = extractToolOutput(taskInput);
+  if (!hasToolErrorOutput(parseToolOutputJson(receipt), receipt)) {
+    return buildAssistantEvents("BUG-TOOL-DID-NOT-FAIL");
+  }
+  const marker =
+    extractExactMarkerDirective(task) ??
+    extractExactReplyDirective(task) ??
+    "QA-FAILED-TOOL-FINALIZED-OK";
+  return buildAssistantEvents(`The requested file could not be read: ENOENT. ${marker}`);
+}
+
 export function readScenarioToolCompletion(
   toolDeclarationBody: Record<string, unknown>,
   input: ResponsesInputItem[],
@@ -348,7 +384,6 @@ export function readScenarioToolCompletion(
     !hasToolErrorOutput(toolJson, "") &&
     typeof toolJson?.changed === "boolean";
   return {
-    rawToolOutput,
     hasCodeModeControlOutput,
     codeModeControlJson,
     toolOutput,
