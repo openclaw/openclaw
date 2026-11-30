@@ -242,6 +242,7 @@ final class RootSidebarModel {
     private(set) var sessionErrorText: String?
     private(set) var isSessionRosterComplete = false
     private var loadedDrawerRosterAuthority: UInt64?
+    private var attemptedCachedDrawerIdentity: String?
     private var loadedDrawerPinsAuthority: UInt64?
     private var liveDrawerOwner: IOSSidebarOwner?
     private var refreshIndicatorOwner: IOSSidebarOwner?
@@ -367,11 +368,13 @@ final class RootSidebarModel {
         if !Task.isCancelled { self.refreshIndicatorOwner = owner }
     }
 
-    /// The offline roster is only a recent subset. Joining it with live placements would reveal
-    /// some pins now and move the other rows again when the first live roster arrives.
+    /// Never show the network skeleton while the saved drawer is still being read.
     func isPreparingDrawerSessions(appModel: NodeAppModel) -> Bool {
         guard !appModel.isLocalChatFixtureEnabled else { return false }
         if let owner = self.liveDrawerOwner { return owner != appModel.sidebarOwner }
+        if appModel.chatTranscriptCacheGatewayID != nil,
+           self.attemptedCachedDrawerIdentity != appModel.chatViewModelIdentityID
+        { return false }
         switch appModel.connection.operator {
         case .connecting(reconnect: false): return true
         case .connected:
@@ -387,8 +390,21 @@ final class RootSidebarModel {
             -> IOSSidebarPins? = { await $0.readPersonalSidebarPins() }) async
     {
         let authority = appModel.operatorAuthorityGeneration
-        let owner = appModel.sidebarOwner
         let sessionIdentity = appModel.chatViewModelIdentityID
+        if self.liveDrawerOwner == nil, self.attemptedCachedDrawerIdentity != sessionIdentity {
+            let cached = await appModel.loadConfirmedSidebar()
+            guard !Task.isCancelled, authority == appModel.operatorAuthorityGeneration,
+                  sessionIdentity == appModel.chatViewModelIdentityID else { return }
+            self.attemptedCachedDrawerIdentity = sessionIdentity
+            if let cached, !cached.snapshot.sessions.isEmpty {
+                appModel.cachedSidebarOwner = cached.owner
+                appModel.cachedSidebarCredentialBinding = cached.binding
+                appModel.personalSidebarPins = cached.pins
+                self.liveDrawerOwner = cached.owner
+                self.applyRoster(cached.snapshot, activeAgentID: cached.owner.agentID)
+            }
+        }
+        let owner = appModel.sidebarOwner
         if let previous = self.liveDrawerOwner, previous != owner {
             self.sessionChangesDuringLoad = [:]
             self.applyRoster(.init(sessions: [], isCached: false, isComplete: false))
@@ -443,6 +459,11 @@ final class RootSidebarModel {
             appModel.personalSidebarPins = loadedPins
         }
         self.loadedDrawerPinsAuthority = authority
+        if acceptsPins, let owner, let loadedPins, rosterGeneration == self.rosterGeneration,
+           case let .success(roster) = loadedRoster, !roster.isCached, roster.isComplete
+        {
+            await appModel.storeConfirmedSidebar(roster.sessions, pins: loadedPins, owner: owner)
+        }
 
         let loadedDashboard = await dashboard
         guard !Task.isCancelled else { return }
@@ -480,6 +501,16 @@ final class RootSidebarModel {
                 pinsPrepared: self.loadedDrawerPinsAuthority == authority)
             {
                 appModel.sessionGroups.pruneCollapsed(for: self.sessions)
+                if let owner, appModel.personalPinsOwner == owner, self.loadedDrawerPinsAuthority == authority,
+                   !roster.isCached, roster.isComplete
+                {
+                    await appModel.storeConfirmedSidebar(
+                        roster.sessions,
+                        pins: appModel.personalSidebarPins,
+                        owner: owner)
+                    guard authority == appModel.operatorAuthorityGeneration,
+                          rosterGeneration == self.rosterGeneration else { return }
+                }
             }
         case let .failure(message):
             self.sessionErrorText = self.pendingRosterOwner(appModel: appModel) == nil ? message : nil

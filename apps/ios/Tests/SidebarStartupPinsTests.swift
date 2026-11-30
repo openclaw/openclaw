@@ -1,12 +1,106 @@
-@testable import OpenClaw
 import OpenClawChatUI
+import OpenClawKit
 import SwiftUI
 import UIKit
 import Vision
 import XCTest
+@testable import OpenClaw
 
 @MainActor
 final class SidebarStartupPinsTests: XCTestCase {
+    func testColdLaunchShowsOlderPersonalPinsBeforeGatewayResponds() async {
+        let gateway = UUID().uuidString
+        let rows = (0..<54).map { index in
+            OpenClawChatSessionEntry(key: "agent:main:s\(index)", kind: "direct", updatedAt: Double(index))
+        }
+        let order = [rows[1].key, rows[0].key]
+        let pins = IOSSidebarPins(entries: order.map { "session:\($0)" })
+        let warm = NodeAppModel()
+        warm.connectedGatewayID = gateway
+        warm.gatewayDefaultAgentId = "main"
+        // A shared-token setup link can suppress device-token login even though the Gateway paired this device.
+        let instanceID = GatewaySettingsStore.currentInstanceID()
+        XCTAssertTrue(GatewaySettingsStore.saveGatewayCredentials(
+            token: UUID().uuidString,
+            bootstrapToken: nil,
+            password: nil,
+            gatewayStableID: gateway,
+            suppressStoredDeviceAuth: true,
+            instanceId: instanceID))
+        defer { GatewaySettingsStore.deleteGatewayCredentials(instanceId: instanceID, stableID: gateway) }
+        let device = DeviceIdentityStore.loadOrCreate()
+        DeviceAuthStore.storeToken(
+            deviceId: device.deviceId,
+            role: "operator",
+            token: UUID().uuidString,
+            gatewayID: gateway)
+        defer { DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "operator", gatewayID: gateway) }
+        warm.apply(.connected(.init(profileID: "viewer")), to: .operator, route: nil)
+        let first = RootSidebarModel()
+        first.testRosterLoad = {
+            await warm.storeCachedChatSessions(rows, gatewayID: gateway, agentID: "main")
+            return .init(sessions: rows, isCached: false)
+        }
+        await first.refresh(appModel: warm) { _ in pins }
+
+        let cold = NodeAppModel()
+        cold.connectedGatewayID = gateway
+        cold.gatewayDefaultAgentId = "main"
+        cold.apply(.attemptStarted, to: .operator, route: nil)
+        let drawer = RootSidebarModel()
+        await drawer.refresh(appModel: cold)
+        XCTAssertFalse(drawer.isPreparingDrawerSessions(appModel: cold))
+        XCTAssertEqual(cold.displayedSidebarPins?.positions.sorted { $0.value < $1.value }.map(\.key), order)
+        XCTAssertEqual(Set(drawer.sessions.map(\.key)), Set((Array(rows.suffix(50)) + [rows[0], rows[1]]).map(\.key)))
+        XCTAssertFalse(drawer.isSessionRosterComplete, "A restored subset is not a full Gateway roster")
+        XCTAssertTrue(GatewaySettingsStore.saveGatewayCredentials(
+            token: UUID().uuidString,
+            bootstrapToken: nil,
+            password: nil,
+            gatewayStableID: gateway,
+            suppressStoredDeviceAuth: true,
+            instanceId: instanceID))
+        let differentCredential = NodeAppModel()
+        differentCredential.connectedGatewayID = gateway
+        differentCredential.gatewayDefaultAgentId = "main"
+        differentCredential.apply(.attemptStarted, to: .operator, route: nil)
+        let empty = RootSidebarModel()
+        await empty.refresh(appModel: differentCredential)
+        XCTAssertTrue(empty.isPreparingDrawerSessions(appModel: differentCredential))
+        XCTAssertEqual(differentCredential.displayedSidebarPins, IOSSidebarPins())
+        cold.apply(.connected(.init(profileID: "different-account")), to: .operator, route: nil)
+        XCTAssertTrue(drawer.isPreparingDrawerSessions(appModel: cold))
+        XCTAssertEqual(cold.displayedSidebarPins, IOSSidebarPins())
+    }
+
+    func testChatCacheWriteCannotReplaceConfirmedSidebarRoster() async throws {
+        let gateway = UUID().uuidString
+        let model = NodeAppModel()
+        model.connectedGatewayID = gateway
+        model.gatewayDefaultAgentId = "main"
+        let device = DeviceIdentityStore.loadOrCreate()
+        DeviceAuthStore.storeToken(
+            deviceId: device.deviceId,
+            role: "operator",
+            token: UUID().uuidString,
+            gatewayID: gateway)
+        defer { DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "operator", gatewayID: gateway) }
+        model.apply(.connected(.init(profileID: "viewer")), to: .operator, route: nil)
+        let recent = OpenClawChatSessionEntry(key: "agent:main:recent", kind: "direct", updatedAt: 2)
+        let pin = OpenClawChatSessionEntry(key: "agent:main:pin", kind: "direct", updatedAt: 1)
+        let drawer = RootSidebarModel()
+        drawer.testRosterLoad = {
+            await model.storeCachedChatSessions([recent, pin], gatewayID: gateway, agentID: "main")
+            return .init(sessions: [recent, pin], isCached: false)
+        }
+        await drawer.refresh(appModel: model) { _ in IOSSidebarPins(entries: ["session:\(pin.key)"]) }
+        let cache = try XCTUnwrap(model.makeChatOfflineStore())
+        // This is the same cache operation the chat's bounded sessions.list response calls.
+        await cache.storeSessions([recent], agentID: "main")
+        let retained = await model.loadCachedChatSessions(gatewayID: gateway, agentID: "main")
+        XCTAssertEqual(retained.map(\.key), [recent.key, pin.key])
+    }
+
     func testDrawerDoesNotExposePartialPinsWhileReconnecting() async throws {
         for scheme: ColorScheme in [.light, .dark] {
             try await exerciseDrawer(scheme: scheme)
