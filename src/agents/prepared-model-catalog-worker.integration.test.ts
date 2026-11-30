@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { threadId, Worker } from "node:worker_threads";
+import { pathToFileURL } from "node:url";
+import { MessageChannel, threadId, Worker } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -135,6 +137,40 @@ async function createReadyWorkerFixture(spinMs = 0) {
 describe("prepared model catalog worker boundary", () => {
   beforeEach(() => {
     vi.stubEnv("CODEX_HOME", makeTempDir("openclaw-worker-empty-codex-"));
+  });
+
+  it("starts the built catalog worker without initializing the default inference runtime", async ({
+    signal,
+  }) => {
+    const source = `
+      import { workerData } from "node:worker_threads";
+      const initialized = () => Object.hasOwn(globalThis, Symbol.for("openclaw.ai.defaultRuntime"));
+      await import(workerData.entry);
+      const cold = initialized();
+      await import(workerData.runtime);
+      workerData.result.postMessage([cold, initialized()]);
+    `;
+    const runtime = createRequire(import.meta.url).resolve("@openclaw/ai/internal/runtime");
+    const { port1, port2 } = new MessageChannel();
+    const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`), {
+      execArgv: [],
+      workerData: {
+        entry: new URL("../../dist/agents/prepared-model-catalog.worker.js", import.meta.url).href,
+        runtime: pathToFileURL(runtime).href,
+        result: port2,
+      },
+      transferList: [port2],
+    });
+    try {
+      const [states] = await withinTest(
+        Promise.race([once(port1, "message"), once(worker, "exit")]),
+        signal,
+      );
+      expect(states).toEqual([false, true]);
+    } finally {
+      port1.close();
+      await worker.terminate();
+    }
   });
 
   it("keeps explicit read-only full inventories discoverable without a runtime registry", async () => {
