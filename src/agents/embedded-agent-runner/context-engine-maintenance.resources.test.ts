@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import type { ContextEngine } from "../../context-engine/types.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import {
   markGatewayRestartDraining,
@@ -15,12 +16,20 @@ import {
 } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
+import { beginForegroundSessionMaintenance } from "../session-maintenance/coordinator.js";
 import {
   runContextEngineMaintenance,
   waitForDeferredTurnMaintenanceForSession,
 } from "./context-engine-maintenance.js";
 
 const unchanged = { changed: false, bytesFreed: 0, rewrittenEntries: 0 };
+const { complete } = vi.hoisted(() => ({
+  complete: vi.fn<(request: { signal?: AbortSignal }) => Promise<unknown>>(),
+}));
+// mock-isolation: exercise cancellation before any real provider I/O.
+vi.mock("../../plugins/runtime/runtime-llm.runtime.js", () => ({
+  createRuntimeLlm: () => ({ complete }),
+}));
 
 function engine(maintain: NonNullable<ContextEngine["maintain"]>): ContextEngine {
   return {
@@ -367,6 +376,54 @@ it("keeps accepted maintenance independent of parent completion until gateway re
       await parent.drain();
       await cancellationCheckpoint;
       resetGatewayWorkAdmission();
+    }
+  });
+});
+
+it("preempts a background host LLM request and joins disposal before foreground admission", async () => {
+  await withResources(async (_db, schedule) => {
+    const requestStarted = createDeferredCore();
+    const disposeStarted = createDeferredCore();
+    const allowProvider = createDeferredCore();
+    const allowDisposal = createDeferredCore();
+    let requestSignal: AbortSignal | undefined;
+    complete.mockImplementationOnce(async ({ signal }) => {
+      requestSignal = signal;
+      requestStarted.resolve();
+      await racePromiseWithAbortSignal(allowProvider.promise, signal);
+      return {};
+    });
+    const background = engine(async ({ runtimeContext }) => {
+      await runtimeContext!.llm!.complete({ messages: [{ role: "user", content: "summarize" }] });
+      return unchanged;
+    });
+    background.dispose = async () => {
+      disposeStarted.resolve();
+      await allowDisposal.promise;
+    };
+    const rerun = vi.fn(async () => unchanged);
+    let admission: Promise<() => void> | undefined;
+    let entered = false;
+    try {
+      await schedule(background);
+      await requestStarted.promise;
+      await schedule(engine(rerun));
+      admission = beginForegroundSessionMaintenance("agent:main:maintenance-resources").then(
+        (release) => {
+          entered = true;
+          return release;
+        },
+      );
+      expect(requestSignal?.aborted).toBe(true);
+      await disposeStarted.promise;
+      expect(entered).toBe(false);
+      allowDisposal.resolve();
+      await admission;
+      expect(rerun).not.toHaveBeenCalled();
+    } finally {
+      allowProvider.resolve();
+      allowDisposal.resolve();
+      (await admission)?.();
     }
   });
 });

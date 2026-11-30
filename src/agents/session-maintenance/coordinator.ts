@@ -166,6 +166,11 @@ export function createSessionMaintenanceOwner(params: {
       // A maintenance model call and a coalesced child must not wait on their own parent.
       return state.current.run(new Set([...ancestors, owner]), run);
     },
+    // Cleanup retains ordering and ancestry after abort, not publication authority.
+    runCleanup: async <T>(run: () => Promise<T>): Promise<T> => {
+      await Promise.all(owner.predecessors.map((predecessor) => predecessor.writesDone));
+      return state.current.run(new Set([...ancestors, owner]), run);
+    },
     track: <T>(work: Promise<T>): Promise<T> =>
       work.finally(() => {
         releaseWrites();
