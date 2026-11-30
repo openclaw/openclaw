@@ -112,4 +112,3 @@ describe("resolvePromptBuildHookResult drop marker", () => {
     forgetPromptBuildDrainCacheForRun("drop-marker-dispatch");
   });
 });
-
