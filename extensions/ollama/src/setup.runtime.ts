@@ -14,6 +14,7 @@ import {
   resolveOllamaSetupDefaultBaseUrl,
 } from "./defaults.js";
 import { OLLAMA_DEFAULT_API_KEY } from "./discovery-shared.js";
+import { getOllamaLatestDedupeKey } from "./model-id.js";
 import { readProviderBaseUrl } from "./provider-base-url.js";
 import {
   buildOllamaBaseUrlSsrFPolicy,
@@ -292,6 +293,27 @@ export async function promptAndConfigureOllama(params: {
   };
 }
 
+async function checkRequestedCloudModel(
+  baseUrl: string,
+  name: string | undefined,
+  models: OllamaTagModel[],
+): Promise<OllamaCloudAuth | undefined> {
+  if (!name) {
+    return undefined;
+  }
+  const key = getOllamaLatestDedupeKey(name);
+  if (
+    isOllamaCloudModel(name) ||
+    models.some(
+      (model) =>
+        getOllamaLatestDedupeKey(model.name) === key && isHostedOllamaCloud(model.remote_host),
+    )
+  ) {
+    return await checkOllamaCloudAuth(baseUrl);
+  }
+  return undefined;
+}
+
 /** Checks existing host models without pulling or mutating state before reset. */
 export async function validateOllamaNonInteractive(
   ctx: Parameters<NonNullable<ProviderAuthMethod["validateNonInteractive"]>>[0],
@@ -313,18 +335,18 @@ export async function validateOllamaNonInteractive(
     typeof ctx.opts.customModelId === "string" ? ctx.opts.customModelId : undefined,
   );
   const availableModelNames = discovery.models.map((model) => model.name);
+  const cloudAuth = await checkRequestedCloudModel(baseUrl, requestedModel, discovery.models);
+  if (cloudAuth?.status === "unavailable") {
+    throw new Error(OLLAMA_CLOUD_AUTH_UNAVAILABLE);
+  }
+  if (cloudAuth?.status === "signed-out") {
+    throw new Error(
+      `Cloud models on this Ollama host need \`ollama signin\`.\n${
+        cloudAuth.signinUrl ?? "Run `ollama signin` on the configured Ollama host."
+      }`,
+    );
+  }
   if (requestedModel && isOllamaCloudModel(requestedModel)) {
-    const cloudAuth = await checkOllamaCloudAuth(baseUrl);
-    if (cloudAuth.status === "unavailable") {
-      throw new Error(OLLAMA_CLOUD_AUTH_UNAVAILABLE);
-    }
-    if (cloudAuth.status === "signed-out") {
-      throw new Error(
-        `Cloud models on this Ollama host need \`ollama signin\`.\n${
-          cloudAuth.signinUrl ?? "Run `ollama signin` on the configured Ollama host."
-        }`,
-      );
-    }
     // A catalog row alone does not prove a cloud model still exists.
     const showInfo = await queryOllamaModelShowInfo(baseUrl, requestedModel);
     if (typeof showInfo.contextWindow !== "number" && (showInfo.capabilities?.length ?? 0) === 0) {
@@ -385,8 +407,14 @@ export async function configureOllamaNonInteractive(params: {
     throw new Error(buildOllamaUnreachableLines(baseUrl, false).join("\n"));
   }
 
-  const { discoveredModelsByName } = await scanOllamaModelsForSetup({ baseUrl, models });
   const explicitModel = normalizeOllamaModelName(params.opts.customModelId);
+  const cloudAuth = await checkRequestedCloudModel(baseUrl, explicitModel, models);
+  if (cloudAuth?.status === "signed-out") {
+    throw new Error(
+      `Ollama cannot use ${explicitModel} while signed out. Run \`ollama signin\` on the configured Ollama host and retry.`,
+    );
+  }
+  const { discoveredModelsByName } = await scanOllamaModelsForSetup({ baseUrl, models });
   const modelNames = models.map((model) => model.name);
   // Configured local models are advertised as available, so suggested models
   // belong in the inventory only when Ollama actually reports them as installed.
