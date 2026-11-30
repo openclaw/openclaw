@@ -34,7 +34,7 @@ import { resolveAgentRoute } from "../src/routing/resolve-route.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../src/test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js";
 
-it("quotes only the first answer to a queued WhatsApp swipe, never its separate usage footer", async () => {
+it("applies the source quote mode to queued WhatsApp answers, never to a separate usage footer", async () => {
   await withOpenClawTestState({ label: "wa-queued-swipe" }, async (state) => {
     const cfg: OpenClawConfig = {
       channels: { whatsapp: {} },
@@ -72,8 +72,12 @@ it("quotes only the first answer to a queued WhatsApp swipe, never its separate 
         id: string,
         payloads: ReplyPayload[],
         autoCompactionCount = 0,
+        replyToMode?: "first" | "all",
       ) => {
-        const msg = createTestWebInboundMessage({ event: { id } });
+        const msg = createTestWebInboundMessage({
+          event: { id },
+          admission: { account: { replyToMode } },
+        });
         const plan = createWhatsAppReplyPlan({
           cfg,
           route,
@@ -95,7 +99,7 @@ it("quotes only the first answer to a queued WhatsApp swipe, never its separate 
             originatingChannel: "whatsapp",
             originatingTo: to,
             originatingChatType: "direct",
-            originatingReplyToMode: "off",
+            originatingReplyToMode: replyToMode ?? "off",
             originatingReplyToId: "older-bot-message",
           },
           {
@@ -160,6 +164,8 @@ it("quotes only the first answer to a queued WhatsApp swipe, never its separate 
       };
       await queuedAnswer("media-question", [media]);
       await queuedAnswer("compacted-question", [media], 1);
+      await queuedAnswer("first-mode", [media], 0, "first");
+      await queuedAnswer("all-mode", [media], 0, "all");
       debuglog("whatsapp-quote")("writer targets: %j", sends);
       expect(sends, JSON.stringify(sends)).toEqual([
         ["First", "text-question"],
@@ -170,6 +176,12 @@ it("quotes only the first answer to a queued WhatsApp swipe, never its separate 
         ["🧹 Auto-compaction complete.\nUsage: 12 in / 3 out", null],
         ["answer.png", "compacted-question"],
         ["second.png", null],
+        ["answer.png", "first-mode"],
+        ["second.png", null],
+        ["Usage: 12 in / 3 out", null],
+        ["answer.png", "all-mode"],
+        ["second.png", "all-mode"],
+        ["Usage: 12 in / 3 out", null],
       ]);
     } finally {
       rollbackStagedPluginRegistry(previous);

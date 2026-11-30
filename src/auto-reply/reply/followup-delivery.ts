@@ -577,10 +577,9 @@ export async function deliverFollowupDecision(params: {
         })
       : undefined;
   const currentMessageId = resolveFollowupSourceMessageId(turn.queued);
-  let firstReplyToId =
-    kind === "final" && currentMessageId === turn.queued.queuedOriginFirstReplyToId
-      ? currentMessageId
-      : undefined;
+  const finalSourceId = kind === "final" ? currentMessageId : undefined;
+  const { queuedOriginReply } = turn.queued;
+  let originReply = finalSourceId === queuedOriginReply?.replyToId ? queuedOriginReply : undefined;
   for (let payload of payloads) {
     const providerRoute = deliveryPlan.resolveFollowupRoute({
       payload,
@@ -623,11 +622,13 @@ export async function deliverFollowupDecision(params: {
       await dispatchPayload(payload);
     } else if (isRoutableChannel(originatingChannel) && originatingTo) {
       const metadata = getReplyPayloadMetadata(payload);
-      const firstAnswer =
-        firstReplyToId && isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload);
+      const answerReply =
+        isReplyPayloadTerminalContent(payload) && !isHostNoticePayload(payload)
+          ? originReply
+          : undefined;
       const result = await routeReply({
         payload:
-          kind === "final" && currentMessageId !== undefined
+          finalSourceId !== undefined
             ? (turn.queued.prepareQueuedOriginReply?.(payload) ?? payload)
             : payload,
         channel: originatingChannel,
@@ -642,7 +643,7 @@ export async function deliverFollowupDecision(params: {
         requesterSenderE164: turn.queued.run.senderE164,
         threadId: turn.queued.originatingThreadId,
         currentMessageId,
-        implicitFirstReplyToId: firstAnswer ? firstReplyToId : undefined,
+        implicitReply: answerReply,
         cfg: turn.config,
         mirror:
           metadata?.assistantMessageIndex !== undefined ||
@@ -652,10 +653,11 @@ export async function deliverFollowupDecision(params: {
         replyKind: kind,
         runId,
       });
-      if (firstAnswer && (result.delivered || result.queueCustody === "held" || result.ambiguous)) {
-        firstReplyToId = undefined;
+      const unsettled = result.queueCustody === "held" || result.ambiguous;
+      if (answerReply?.mode === "first" && (result.delivered || unsettled)) {
+        originReply = undefined;
       }
-      if (!result.delivered && (result.queueCustody === "held" || result.ambiguous)) {
+      if (!result.delivered && unsettled) {
         pending = true;
         logVerbose(
           `followup queue: route-reply remains pending: ${result.error ?? "unconfirmed delivery"}`,
