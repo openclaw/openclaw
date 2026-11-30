@@ -39,8 +39,9 @@ describe("tool-policy", () => {
     "preserves configured grants with allow=$allow, extras=$extras, deny=$deny",
     ({ allow, permitted, extras, deny, forbidden }) => {
       const names = ["read", "exec", "tool_search", "dispatch_action"];
+      const denied = new Set<string>(forbidden);
       const expected = names.filter(
-        (name) => (permitted.includes(name) || extras.includes(name)) && !forbidden.includes(name),
+        (name) => (permitted.includes(name) || extras.includes(name)) && !denied.has(name),
       );
       const merged = mergeAlsoAllowPolicy({ allow, deny }, extras);
       expect(names.filter((name) => isToolAllowedByPolicyName(name, merged))).toEqual(expected);
