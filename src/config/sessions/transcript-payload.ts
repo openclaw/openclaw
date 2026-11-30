@@ -4,6 +4,7 @@ import {
   jsonNativeFieldsValid,
   jsonPathValue,
   jsonRemovePaths,
+  jsonType,
   jsonValid,
 } from "../../infra/database-engine/json-values.js";
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
@@ -688,13 +689,17 @@ export function transcriptEventRetainedModelBytesSql(
     /* kysely-allow-raw: fixed raw transcript column for the SQLite projection. */ sql.ref<string>(
       "transcript_events.event_json",
     );
+  const metadata = /* kysely-allow-raw: fixed materialized transcript envelope. */ sql.ref(
+    "transcript_events.navigation_json",
+  );
+  const replayType = jsonType(database, event, sql.lit("$.message.providerReplay"));
   // Deep JSON uses the existing JavaScript projector. Explicit JSON null still costs bytes.
   return /* kysely-allow-raw: stored counts and raw replay checks stay inside their SQLite CASE branches. */ sql<
     number | null
   >`CASE
-    WHEN transcript_events.navigation_json IS NOT NULL
-      THEN json_extract(transcript_events.navigation_json, '$.modelWithoutCheckpointBytes')
-    WHEN CASE WHEN json_valid(${event}) THEN json_type(${event}, '$.message.providerReplay') IS NOT NULL ELSE 1 END
+    WHEN ${metadata} IS NOT NULL
+      THEN ${jsonPathValue(database, metadata, sql.lit("$.modelWithoutCheckpointBytes"), "number")}
+    WHEN CASE WHEN ${jsonValid(database, event)} THEN ${replayType} IS NOT NULL ELSE 1 END
       THEN octet_length(${projectModelContextEventSql(database, event, sql.lit(1))}) END`;
 }
 

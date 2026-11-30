@@ -443,7 +443,7 @@ describe("transcript payload storage boundary", () => {
           ])
           .orderBy("seq"),
       );
-      expect(costs.map(({ full, retained }) => [full, retained ?? full])).toEqual(
+      expect(costs.rows.map(({ full, retained }) => [full, retained ?? full])).toEqual(
         inputs.map((input) => [Buffer.byteLength(input), Buffer.byteLength(plain)]),
       );
       expect(measured).toBe(5);
