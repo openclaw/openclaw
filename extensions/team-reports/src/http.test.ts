@@ -473,7 +473,10 @@ describe("Team Reports HTTP responses", () => {
       ],
       nextOffset: 80,
     });
-    const sessions = await page("/reports/sessions/?offset=40");
+    const sessions = await page("/reports/sessions/?offset=040&extra=discard");
+    expect(sessions.body).toContain(
+      `href="http://127.0.0.1:${port}/reports/sessions/?offset=40" target="_blank"`,
+    );
     expect(workSessions).toHaveBeenLastCalledWith(40, 40);
     expect(sessions.body).toContain('href="/control/chat/writer/dashboard/demo"');
     expect(sessions.body).toContain("Fix &lt;navigation&gt;");
@@ -539,6 +542,9 @@ describe("per-member session links through HTTP", () => {
     workSessions.mockResolvedValue({ available: true, sessions: [], nextOffset: 80 });
     const response = await fetchPath("/reports/sessions/?person=ALICE-ALIAS&offset=40");
     expect(response.body).toContain("owned sessions for @alice");
+    expect(response.body).toContain(
+      `href="http://127.0.0.1:${port}/reports/sessions/?person=alice&amp;offset=40" target="_blank"`,
+    );
     expect(response.body).toContain("person=alice&offset=80");
     expect(response.body).toContain("person=alice&offset=0");
     expect(workSessions).toHaveBeenCalledExactlyOnceWith(40, 40, "alice-profile");

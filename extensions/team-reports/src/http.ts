@@ -228,12 +228,13 @@ export function createTeamReportsHttpHandler(options: {
     const html = (body: string) => send(200, "text/html", body);
     const personWorkSessions = createPersonWorkSessions(options.workSessions);
     if (first === "sessions" && route.segments.length === 1) {
-      const rawOffset = new URL(req.url ?? "", absoluteUrl).searchParams.get("offset") ?? "0";
+      const query = new URL(req.url ?? "", absoluteUrl).searchParams;
+      const rawOffset = query.get("offset") ?? "0";
       const offset = Number(rawOffset);
       if (!/^\d+$/.test(rawOffset) || !Number.isSafeInteger(offset)) {
         return send(400, "text/plain", "Invalid session page offset.\n");
       }
-      const login = new URL(req.url ?? "", absoluteUrl).searchParams.get("person") || undefined;
+      const login = query.get("person");
       let person: Person | undefined;
       if (login) {
         const latest = await store.latestPeople();
@@ -241,14 +242,22 @@ export function createTeamReportsHttpHandler(options: {
           candidate.github.some((alias) => alias.toLowerCase() === login.toLowerCase()),
         ) ?? { github: [login] };
       }
+      const pageUrl = new URL(absoluteUrl);
+      const selectedLogin = person?.github[0];
+      if (selectedLogin) {
+        pageUrl.searchParams.set("person", selectedLogin);
+      }
+      if (offset > 0) {
+        pageUrl.searchParams.set("offset", String(offset));
+      }
       return html(
         renderWorkSessionsPage(
-          ctx,
+          { ...ctx, absoluteUrl: pageUrl.href },
           person
             ? await personWorkSessions(person, offset, WORK_SESSIONS_PAGE_SIZE)
             : await options.workSessions(offset, WORK_SESSIONS_PAGE_SIZE),
           offset,
-          person?.github[0],
+          selectedLogin,
         ),
       );
     }
