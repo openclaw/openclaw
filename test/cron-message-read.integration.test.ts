@@ -6,7 +6,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { persistAuthProfileBatch } from "../src/agents/auth-profiles/upsert-with-lock.js";
-import * as cliOutput from "../src/agents/cli-output-stream.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../src/agents/prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../src/agents/prepared-model-runtime.test-support.js";
 import { AUTOMATIONS_TOOL_NAME } from "../src/agents/tools/automations-tool-name.js";
@@ -124,6 +123,7 @@ const scenarios: Scenario[] = [
 // Only the model's decisions and Discord responses are synthetic. This child reads
 // the real CLI-generated MCP config and credentials; it creates no authority.
 const PROTOCOL_CHILD = String.raw`
+import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\n");
@@ -155,31 +155,52 @@ const rpc = async (method, params) => {
   if (!response.ok) throw new Error("MCP HTTP status " + response.status);
   return await response.json();
 };
-createInterface({ input: process.stdin }).on("line", (line) => {
+const input = createInterface({ input: process.stdin });
+let preToolUse;
+const callTool = async (name, args) => {
+  const id = "pre-tool-" + ++sequence;
+  const response = once(input, "line");
+  send({ type: "control_request", request_id: id, request: {
+    subtype: "hook_callback", callback_id: preToolUse, tool_use_id: "tool-" + sequence,
+    input: { hook_event_name: "PreToolUse", tool_name: "mcp__openclaw__" + name, tool_input: args },
+  } });
+  const [line] = await response;
+  const frame = JSON.parse(line);
+  if (frame.type !== "control_response" || frame.response?.request_id !== id ||
+      frame.response.subtype !== "success" || frame.response.response?.continue !== true) {
+    throw new Error("Claude PreToolUse did not allow the MCP tool call.");
+  }
+  return rpc("tools/call", { name, arguments: args });
+};
+input.on("line", (line) => {
   const message = JSON.parse(line);
-  if (message.type === "control_request") {
+  if (message.type === "control_request" && message.request.subtype === "initialize") {
+    preToolUse = message.request.hooks.PreToolUse[0].hookCallbackIds[0];
     send({ type: "control_response", response: {
       subtype: "success", request_id: message.request_id, response: {},
     } });
   } else if (message.type === "user") {
     void (async () => {
       const sessionId = message.session_id || argument("--session-id");
-      send({ type: "system", subtype: "init", session_id: sessionId, tools: [] });
       const createJob = process.env.OPENCLAW_SCHEDULED_CREATE_JOB;
-      const ready = await fetch(process.env.OPENCLAW_SCHEDULED_FIXTURE_STEP_URL, { method: "POST" });
-      if (!ready.ok) throw new Error("Scheduled message fixture step failed: " + ready.status);
+      if (!createJob) {
+        const gap = await fetch(process.env.OPENCLAW_SCHEDULED_READ_CLOCK_URL, { method: "POST" });
+        if (!gap.ok) throw new Error("Could not advance the scheduled-read fixture clock.");
+      }
       const listed = await rpc("tools/list");
-      const reply = await rpc("tools/call", {
-        name: createJob ? "${AUTOMATIONS_TOOL_NAME}" : "message",
-        arguments: createJob
+      send({ type: "system", subtype: "init", session_id: sessionId, tools: [],
+        mcp_servers: [{ name: "openclaw", status: "connected" }],
+      });
+      const reply = await callTool(createJob ? "${AUTOMATIONS_TOOL_NAME}" : "message",
+        createJob
           ? { action: "add", job: JSON.parse(createJob) }
           : JSON.parse(process.env.OPENCLAW_SCHEDULED_READ_ARGUMENTS),
-      });
+      );
       const followupArguments = createJob
         ? undefined
         : process.env.OPENCLAW_SCHEDULED_MESSAGE_FOLLOWUP_ARGUMENTS;
       const followupReply = followupArguments
-        ? await rpc("tools/call", { name: "message", arguments: JSON.parse(followupArguments) })
+        ? await callTool("message", JSON.parse(followupArguments))
         : undefined;
       const resultFile = createJob ? "./created-job.json" : "./mcp-result.json";
       writeFileSync(new URL(resultFile, import.meta.url), JSON.stringify({ listed, reply, followupReply }));
@@ -212,7 +233,6 @@ describe("scheduled message actions", () => {
 
   async function runScenario(...[runtime, action, creator, disableBeforeResponse]: Scenario) {
     const nativeCreator = creator === "native";
-    const creatorInitialized = createDeferred();
     // Local creator turns use the default account identity, independent of provider defaults.
     const creatorAccountId = nativeCreator ? "work" : "default";
     const creatorSessionKey = nativeCreator
@@ -318,24 +338,6 @@ describe("scheduled message actions", () => {
     await runQaGatewayFixture(
       async () => {
         await mkdir(workspaceDir, { recursive: true });
-        if (nativeCreator) {
-          // The init frame uses stdout; discovery uses HTTP. Writing the frame is not an acknowledgment.
-          const createParser = cliOutput.createCliJsonlStreamingParser;
-          vi.spyOn(cliOutput, "createCliJsonlStreamingParser").mockImplementation((options) => {
-            const capture = options.onNativeTools;
-            return createParser(
-              capture
-                ? {
-                    ...options,
-                    onNativeTools(tools) {
-                      capture(tools);
-                      creatorInitialized.resolve();
-                    },
-                  }
-                : options,
-            );
-          });
-        }
         await writeFile(childPath, `#!${process.execPath}\n${PROTOCOL_CHILD}`, { mode: 0o700 });
         // Minimal mode suppresses initial channel startup; the skip flags would also
         // remove channel credentials from the published runtime config.
@@ -391,11 +393,6 @@ describe("scheduled message actions", () => {
         const provider = createServer((req, res) => {
           const work = (async () => {
             const url = new URL(req.url ?? "/", "http://fixture.invalid");
-            if (req.method === "POST" && url.pathname === "/native-creator-init") {
-              await waitFor(creatorInitialized.promise);
-              res.writeHead(200).end();
-              return;
-            }
             if (req.method === "POST" && url.pathname === "/scheduled-clock-gap") {
               expect(runtime).toBe("claude-cli");
               const realNow = Date.now.bind(Date);
@@ -477,7 +474,7 @@ describe("scheduled message actions", () => {
           await Promise.all(providerWork);
         });
         const providerOrigin = await listenLoopback(provider);
-        vi.stubEnv("OPENCLAW_SCHEDULED_FIXTURE_STEP_URL", `${providerOrigin}/scheduled-clock-gap`);
+        vi.stubEnv("OPENCLAW_SCHEDULED_READ_CLOCK_URL", `${providerOrigin}/scheduled-clock-gap`);
         const embedded = buildMockOpenAiResponsesProvider(`${providerOrigin}/v1`, embeddedModelId);
         const selectedModelRef = runtime === "openclaw" ? embedded.modelRef : modelRef;
         const inferenceProvider = runtime === "openclaw" ? embedded.providerId : "anthropic";
@@ -728,10 +725,7 @@ describe("scheduled message actions", () => {
             senderId: nativeRequesterId,
           });
           const producerReply = await withEnvAsync(
-            {
-              OPENCLAW_SCHEDULED_CREATE_JOB: JSON.stringify(params),
-              OPENCLAW_SCHEDULED_FIXTURE_STEP_URL: `${providerOrigin}/native-creator-init`,
-            },
+            { OPENCLAW_SCHEDULED_CREATE_JOB: JSON.stringify(params) },
             () => getReplyFromConfig(creatorContext, { runId: "native-cron-creator" }),
           );
           for (const payload of Array.isArray(producerReply) ? producerReply : [producerReply]) {
