@@ -12,12 +12,15 @@ import type {
   FollowupSuccessor,
 } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import { resolveSubagentChildAuthority } from "../../agents/subagents/registry/subagent-child-owner-match.js";
+import {
+  getCurrentSubagentRunOwner,
+  subagentRuns,
+} from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry-read.js";
 import type {
   SubagentRunRecord,
   SubagentAdmissionRejection,
 } from "../../agents/subagents/registry/subagent-registry.types.js";
-import { isSameSubagentRunOwner } from "../../agents/subagents/registry/subagent-run-generation.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
@@ -80,7 +83,7 @@ export async function prepareGatewaySubagentRun(params: {
 }): Promise<{
   pluginSubagent: boolean;
   reactivateSubagent: boolean;
-  adoptParentResume?: () => Promise<string>;
+  adoptParentResume?: () => Promise<SubagentRunRecord>;
   registerPluginSubagent?: () => Promise<void>;
   followupCompletion?: FollowupCompletionOwner;
   followupSuccessor?: FollowupSuccessor;
@@ -201,14 +204,7 @@ export function settleUnstartedGatewayParentResume(
   return runWithGatewayDetachedWorkContinuation(async () => {
     const runtime = await import("../../agents/subagents/registry/subagent-registry.js");
     const ownsAdoption = () =>
-      isSameSubagentRunOwner(
-        getLatestLiveSubagentRunByChildSessionKey(
-          adopted.childSessionKey,
-          undefined,
-          adopted.childAgentId,
-        ),
-        adopted,
-      );
+      getCurrentSubagentRunOwner(subagentRuns, adopted)?.runId === adopted.runId;
     if (!ownsAdoption()) {
       return;
     }
