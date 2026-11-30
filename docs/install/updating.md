@@ -172,6 +172,12 @@ This package-only path does not change the service's saved update channel.
 Older installed updaters can still refuse this layout and print manual recovery
 guidance. Non-root cross-account updates remain refused.
 
+If a wrapper script replaces the unit's `ExecStart`, the updater may not be able
+to identify which installation it runs. A root update then refuses before
+package replacement or state maintenance and prints the stop, install,
+reset-failed, and start commands for that unit. Follow those commands and the
+backup steps below; the updater does not interpret the wrapper or change the unit.
+
 Before a significant update, create a verified backup as the service account
 with its existing selectors (see [Before updating](#before-updating-create-a-verified-backup)).
 
