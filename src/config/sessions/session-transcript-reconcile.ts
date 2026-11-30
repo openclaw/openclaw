@@ -378,7 +378,7 @@ async function reconcilePreparedTranscriptIndexesPass(
               recordWorkerMessage("admission", "to_worker");
               return;
             }
-            const accepted = await appendPreparedProjectionChunk(
+            await appendPreparedProjectionChunk(
               databaseOptions,
               active,
               message.type === "active-chunk"
@@ -386,10 +386,7 @@ async function reconcilePreparedTranscriptIndexesPass(
                 : { ftsChunk: message.chunk },
               publication,
             );
-            if (!accepted) {
-              active = undefined;
-            }
-            worker.postMessage({ accepted, type: "continue" }, []);
+            worker.postMessage({ accepted: true, type: "continue" }, []);
             recordWorkerMessage("admission", "to_worker");
           } catch (error) {
             settle(() => reject(toStringifiedError(error)));

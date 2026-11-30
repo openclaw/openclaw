@@ -1,5 +1,12 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { sql, type Generated, type InferResult } from "kysely";
+import {
+  expressionBuilder,
+  sql,
+  type Expression,
+  type Generated,
+  type InferResult,
+  type SqlBool,
+} from "kysely";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -446,17 +453,14 @@ export function claimPreparedSessionTranscriptProjectionInTransaction(
 }
 
 // A foreground repoint can retire a rebuild between any two chunk transactions.
-function ownsProjectionClaim(db: EngineConnection, sessionId: string, claimId: number): boolean {
-  return (
-    executeSqliteQueryTakeFirstSync(
-      db,
-      getProjectionKysely(db)
-        .selectFrom("session_transcript_index_state")
-        .select("updated_at")
-        .where("session_id", "=", sessionId)
-        .where("updated_at", "=", claimId)
-        .where("needs_rebuild", "!=", 0),
-    ) !== undefined
+function projectionClaim(db: EngineConnection, sessionId: string, claimId: number) {
+  return expressionBuilder().exists(
+    getProjectionKysely(db)
+      .selectFrom("session_transcript_index_state")
+      .select("session_id")
+      .where("session_id", "=", sessionId)
+      .where("updated_at", "=", claimId)
+      .where("needs_rebuild", "!=", 0),
   );
 }
 
@@ -464,10 +468,8 @@ function ownsProjectionClaim(db: EngineConnection, sessionId: string, claimId: n
 export function deletePreparedSessionTranscriptProjectionChunkInTransaction(
   db: EngineConnection,
   params: { claimId: number; maxRowsPerTable: number; sessionId: string },
-): ProjectionDeleteChunkResult | undefined {
-  if (!ownsProjectionClaim(db, params.sessionId, params.claimId)) {
-    return undefined;
-  }
+): ProjectionDeleteChunkResult {
+  const claim = projectionClaim(db, params.sessionId, params.claimId);
   // Active rows use their session index; FTS deletion uses its indexed identity owner.
   const kysely = getProjectionKysely(db);
   const identity = isPostgresSqlConnection(db) ? "event_seq" : "rowid";
@@ -476,6 +478,7 @@ export function deletePreparedSessionTranscriptProjectionChunkInTransaction(
       db,
       kysely
         .deleteFrom("session_transcript_active_events")
+        .where(claim)
         .$if(isPostgresSqlConnection(db), (query) =>
           query.where("session_id", "=", params.sessionId),
         )
@@ -492,6 +495,7 @@ export function deletePreparedSessionTranscriptProjectionChunkInTransaction(
   );
   const fts = deleteSessionTranscriptFtsRowsInTransaction(db, params.sessionId, {
     maxRows: params.maxRowsPerTable,
+    condition: active === 0 ? claim : undefined,
   });
   return {
     hasMore: active === params.maxRowsPerTable || fts === params.maxRowsPerTable,
@@ -507,12 +511,12 @@ export function appendPreparedSessionTranscriptProjectionChunkInTransaction(
     ftsRows?: TranscriptIndexEntry[];
     sessionId: string;
   },
-): boolean {
-  if (!ownsProjectionClaim(db, params.sessionId, params.claimId)) {
-    return false;
-  }
-  insertPreparedSessionTranscriptProjectionRows(db, params);
-  return true;
+): void {
+  insertPreparedSessionTranscriptProjectionRows(
+    db,
+    params,
+    projectionClaim(db, params.sessionId, params.claimId),
+  );
 }
 
 function insertPreparedSessionTranscriptProjectionRows(
@@ -522,27 +526,55 @@ function insertPreparedSessionTranscriptProjectionRows(
     ftsRows?: TranscriptIndexEntry[];
     sessionId: string;
   },
+  condition?: Expression<SqlBool>,
 ): void {
   const kysely = getProjectionKysely(db);
-  if (params.activeRows && params.activeRows.length > 0) {
-    executeSqliteQuerySync(
+  const activeRows = params.activeRows;
+  if (activeRows?.length) {
+    const result = executeSqliteQuerySync(
       db,
-      kysely.insertInto("session_transcript_active_events").values(
-        params.activeRows.map((row) => ({
-          active_position: row.activePosition,
-          context_eligible: row.contextEligible,
-          event_seq: row.eventSeq,
-          message_position: row.messagePosition,
-          session_id: params.sessionId,
-        })),
-      ),
+      kysely
+        .with(
+          "input(active_position, context_eligible, event_seq, message_position)",
+          () =>
+            /* kysely-allow-raw: bounded numeric projection rows form the VALUES input to the conditional insert. */
+            sql<
+              Omit<OpenClawAgentKyselyDatabase["session_transcript_active_events"], "session_id">
+            >`(values ${sql.join(activeRows.map((row) => sql`(${row.activePosition}, ${row.contextEligible}, ${row.eventSeq}, ${row.messagePosition})`))})`,
+        )
+        .insertInto("session_transcript_active_events")
+        .columns([
+          "session_id",
+          "active_position",
+          "context_eligible",
+          "event_seq",
+          "message_position",
+        ])
+        .expression((q) => {
+          const input = q
+            .selectFrom("input")
+            .select((eb) => [
+              eb.val(params.sessionId).as("session_id"),
+              eb.cast<number>("active_position", "bigint").as("active_position"),
+              eb.cast<number | null>("context_eligible", "bigint").as("context_eligible"),
+              eb.cast<number>("event_seq", "bigint").as("event_seq"),
+              eb.cast<number | null>("message_position", "bigint").as("message_position"),
+            ]);
+          return condition ? input.where(condition) : input;
+        }),
     );
-  }
-  if (params.activeRows && params.activeRows.length > 0) {
-    createSessionTranscriptActiveFactsInserter(db, params.sessionId)(params.activeRows);
+    if (!Number(result.numAffectedRows)) {
+      return;
+    }
+    createSessionTranscriptActiveFactsInserter(db, params.sessionId)(activeRows);
   }
   if (params.ftsRows && params.ftsRows.length > 0) {
-    const insertFts = createSessionTranscriptFtsInserter(db, params.sessionId);
+    // A successful active-row insert already admitted this transaction.
+    const insertFts = createSessionTranscriptFtsInserter(
+      db,
+      params.sessionId,
+      activeRows?.length ? undefined : condition,
+    );
     insertFts(params.ftsRows);
   }
 }
