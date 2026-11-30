@@ -139,7 +139,7 @@ export function projectChatTranscript(
         : undefined,
     showToolCalls: props.showToolCalls,
     persistCommentary: props.persistCommentary,
-    revealedCommentaryId: props.replyMessageAccess?.revealedCommentaryId,
+    revealedMessageKey: props.replyMessageAccess?.revealedMessageKey,
     runWorking: Boolean(props.runWorking),
     runFinalizing: props.runFinalizing,
     runActive: Boolean(props.runActive),
@@ -230,7 +230,12 @@ export function projectChatTranscript(
   );
   const replyNavigationId = props.replyMessageAccess?.navigationId;
   if (replyNavigationId) {
-    expandReplyTargetWork(transcriptItems, expandedToolCards, replyNavigationId);
+    expandReplyTargetWork(
+      transcriptItems,
+      expandedToolCards,
+      replyNavigationId,
+      props.replyMessageAccess?.revealedMessageKey,
+    );
   }
   const readerExpandedWork = state.readerExpandedWork?.keys;
   const isWorkExpanded = (key: string) =>

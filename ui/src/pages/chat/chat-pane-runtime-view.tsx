@@ -93,7 +93,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     "dashboardControls",
     "replyNavigationSessionKey",
     "replyNavigationId",
-    "revealedCommentary",
+    "revealedMessage",
   ]);
   const [ready, setReady] = createSignal(false);
   let preparedInlineCommands: InlineCommandPresentation | undefined;

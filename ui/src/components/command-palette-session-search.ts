@@ -1,4 +1,3 @@
-import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { indexFirstByKey } from "../../../src/shared/dedupe-by-key.ts";
 import {
   normalizeSessionSearchLiteral,
@@ -9,6 +8,7 @@ import type { ApplicationContext } from "../app/context.ts";
 import { clampText } from "../lib/format.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { SESSION_SEARCH_SCOPE } from "../lib/sessions/session-requests.ts";
+import type { VisibleSessionTranscriptSearchResult } from "../lib/sessions/transcript-search.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 
 export const SESSION_ACTION_PREFIX = "session:";
@@ -41,7 +41,7 @@ export function listCommandPaletteSessions(
 export function buildCommandPaletteSessionItems(params: {
   visibleRows: readonly GatewaySessionRow[];
   visibleKeys: ReadonlySet<string>;
-  transcriptResult: (SessionsSearchResult & { sessions: readonly GatewaySessionRow[] }) | null;
+  transcriptResult: VisibleSessionTranscriptSearchResult | null;
   archivedRows?: readonly GatewaySessionRow[];
   search: string;
 }): CommandPaletteItem[] {

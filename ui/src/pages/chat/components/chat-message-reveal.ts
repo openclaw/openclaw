@@ -1,16 +1,44 @@
 import type { Virtualizer } from "@tanstack/virtual-core";
+import { resolveScrollBehavior } from "../../../lib/scroll-behavior.ts";
 import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
+import type { TranscriptMessageTarget } from "./chat-transcript-session.ts";
+
+type RevealRows = { byId: ReadonlyMap<string, string>; byKey: ReadonlyMap<string, string> };
+const emptyRows: RevealRows = { byId: new Map(), byKey: new Map() };
+const rowFor = (rows: RevealRows, target: TranscriptMessageTarget) =>
+  typeof target === "string" ? rows.byId.get(target) : rows.byKey.get(target.messageKey);
 
 export class ChatMessageReveal {
+  candidate = emptyRows;
+  committed = emptyRows;
   private highlight: { element: HTMLElement; timer: number } | null = null;
 
   constructor(private readonly messageElements: ReadonlyMap<string, HTMLElement>) {}
+
+  resetRows() {
+    this.committed = this.candidate = emptyRows;
+  }
+
+  start(
+    target: TranscriptMessageTarget,
+    state: Pick<TranscriptOffsetState, "scrollCommand">,
+    virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
+    rowIndexes: ReadonlyMap<string, number>,
+    prepare: () => void,
+  ): boolean {
+    const row = rowFor(this.committed, target) ?? rowFor(this.candidate, target);
+    if (!row) return false;
+    prepare();
+    state.scrollCommand = { behavior: resolveScrollBehavior(), target: "message", message: target };
+    const index = rowIndexes.get(row);
+    if (index !== undefined) virtualizer.scrollToIndex(index, { align: "center" });
+    return true;
+  }
 
   complete(
     root: Node | null,
     state: Pick<TranscriptOffsetState, "scrollCommand">,
     virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-    messageRowKeysById: ReadonlyMap<string, string>,
     rowIndexesByKey: ReadonlyMap<string, number>,
   ): void {
     const command = state.scrollCommand;
@@ -21,7 +49,7 @@ export class ChatMessageReveal {
       return;
     }
     // Expanding folded work can move the target beyond the initially mounted rows.
-    const rowKey = messageRowKeysById.get(command.messageId);
+    const rowKey = rowFor(this.committed, command.message);
     const rowIndex = rowKey ? rowIndexesByKey.get(rowKey) : undefined;
     if (rowIndex !== undefined) {
       // Native scroll and row mounts continue the reveal. Requesting another
@@ -32,18 +60,26 @@ export class ChatMessageReveal {
 
   private reveal(
     root: Node | null,
-    { messageId, behavior }: { messageId: string; behavior: ScrollBehavior },
+    { message, behavior }: { message: TranscriptMessageTarget; behavior: ScrollBehavior },
     state: Pick<TranscriptOffsetState, "scrollCommand">,
     virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
   ): boolean {
-    const bubble = [...this.messageElements.values()].find(
-      (candidate) =>
-        root?.contains(candidate) &&
-        (candidate.dataset.entryId ?? candidate.dataset.messageId) === messageId,
-    );
+    const bubble =
+      typeof message !== "string"
+        ? this.messageElements.get(message.messageKey)
+        : [...this.messageElements.values()].find(
+            (candidate) =>
+              root?.contains(candidate) &&
+              (candidate.dataset.entryId ?? candidate.dataset.messageId) === message,
+          );
     const element = virtualizer.scrollElement;
     // Parked DOM has no usable descendant geometry until its row becomes active.
-    if (!bubble || !element || bubble.closest(".chat-virtual-row[data-prepared-row]")) {
+    if (
+      !bubble ||
+      !root?.contains(bubble) ||
+      !element ||
+      bubble.closest(".chat-virtual-row[data-prepared-row]")
+    ) {
       return false;
     }
     this.clear();

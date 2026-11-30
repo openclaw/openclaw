@@ -2,7 +2,6 @@ import { composeTranscriptDisplay } from "../../../../src/chat/transcript-displa
 import type { ChatItem } from "../../lib/chat/chat-types.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import type { ReplyAttributionFacts } from "./chat-thread-grouping.ts";
-import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import {
   isKeyedAssistantStreamFallbackMessage,
   transcriptRunId,
@@ -31,15 +30,13 @@ export type ChatItemsFacts = ReplyAttributionFacts & {
 
 /** Hidden commentary still owns a boundary between neighboring activity batches. */
 export function isHiddenChatCommentary(
-  props: { persistCommentary?: boolean; revealedCommentaryId?: string },
+  props: { persistCommentary?: boolean },
   message: unknown,
   activeCommentaryRunId?: string,
 ): boolean {
   return (
     props.persistCommentary === false &&
     isKeyedAssistantStreamFallbackMessage(message) &&
-    (!props.revealedCommentaryId ||
-      persistedMessageEntryId(message) !== props.revealedCommentaryId) &&
     (activeCommentaryRunId === undefined || transcriptRunId(message) !== activeCommentaryRunId)
   );
 }

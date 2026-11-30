@@ -21,7 +21,7 @@ export type BuildChatItemsProps = ChatInputPlacementProps &
     guardianNotices?: ChatGuardianNotice[];
     streamSegments: ChatStreamSegment[];
     persistCommentary?: boolean;
-    revealedCommentaryId?: string;
+    revealedMessageKey?: string;
     /** The answer is visible or the runtime only owns background settlement. */
     runFinalizing?: boolean;
     /** True while the current session has an abortable live run. */

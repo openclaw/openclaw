@@ -103,7 +103,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
 
 type ReplyMessageAccess = {
   revision: number;
-  revealedCommentaryId?: string;
+  revealedMessageKey?: string;
   navigationId: string | null;
   read: (messageId: string) => unknown;
   /** How the Gateway answered a lookup without a message. */
