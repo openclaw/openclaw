@@ -234,9 +234,18 @@ function decorateStatusWithFailures(status: string, consecutiveErrors: number | 
   return failures > 99 ? `${status} (99+x)` : `${status} (${failures}x)`;
 }
 
-function formatCronStatusForDisplay(job: CronJob) {
+function describeCronRuntime(job: CronJob) {
   const state = job.state ?? {};
   const status = computeStatus(job);
+  const waiting = state.admissionDeferred;
+  if (waiting && job.enabled && status !== "running") {
+    return {
+      label: "waiting",
+      color: theme.warn,
+      nextRunAtMs: waiting.retryAtMs,
+      waitingDetail: `waiting: ${sanitizeTerminalText(waiting.reason)}`,
+    };
+  }
   const streamDisabled =
     job.enabled && job.schedule?.kind === "stream" && state.streamStatus === "disabled";
   const undelivered = status === "ok" && state.lastDeliveryStatus === "not-delivered";
@@ -265,7 +274,7 @@ function formatCronStatusForDisplay(job: CronJob) {
   } else if (deliveryUnknown) {
     label = "delivery unknown";
   }
-  return { label, color };
+  return { label, color, nextRunAtMs: state.nextRunAtMs };
 }
 
 export function handleCronCliError(err: unknown) {
@@ -565,7 +574,7 @@ export function printCronList(
 
   for (const job of jobs) {
     const state = job.state ?? {};
-    const status = formatCronStatusForDisplay(job);
+    const status = describeCronRuntime(job);
     const deliveryPreview = opts?.deliveryPreviews?.get(job.id);
     const agentId = job.effectiveAgentId ?? job.agentId;
     const model = job.payload?.kind === "agentTurn" ? job.payload.model : undefined;
@@ -574,7 +583,7 @@ export function printCronList(
       declaration: [job.declarationKey, theme.muted],
       name: [job.displayName ?? job.name, theme.info],
       schedule: [formatSchedule(job.schedule, job.trigger !== undefined), theme.info],
-      next: [job.enabled ? formatRelative(state.nextRunAtMs, now) : "-", theme.muted],
+      next: [job.enabled ? formatRelative(status.nextRunAtMs, now) : "-", theme.muted],
       last: [formatRelative(state.lastRunAtMs, now), theme.muted],
       status: [status.label, status.color],
       target: [job.sessionTarget, job.sessionTarget === "main" ? theme.accent : theme.accentBright],
@@ -592,6 +601,9 @@ export function printCronList(
     }).join(" ");
 
     lines.push(line.trimEnd());
+    if (status.waitingDetail) {
+      lines.push(`  ${status.waitingDetail}`);
+    }
     const policies = formatCronPolicies(job);
     if (policies) {
       lines.push(`  policies: ${policies}`);
@@ -631,9 +643,13 @@ export function printCronShow(
   runtime.log(`agent: ${showValue(job.agentId)}`);
   runtime.log(`model: ${showValue(model)}`);
   runtime.log(`delivery: ${showValue(preview.label)} (${showValue(preview.detail)})`);
-  runtime.log(`next: ${formatRelative(state.nextRunAtMs, Date.now())}`);
+  const status = describeCronRuntime(job);
+  runtime.log(`next: ${formatRelative(status.nextRunAtMs, Date.now())}`);
   runtime.log(`last: ${formatRelative(state.lastRunAtMs, Date.now())}`);
-  runtime.log(`status: ${showValue(formatCronStatusForDisplay(job).label)}`);
+  runtime.log(`status: ${showValue(status.label)}`);
+  if (status.waitingDetail) {
+    runtime.log(status.waitingDetail);
+  }
   // lastError is the run/schedule failure message; the diagnostic line below is
   // the run-diagnostics summary and can be empty when only lastError is set.
   runtime.log(`last error: ${showValue(state.lastError)}`);
