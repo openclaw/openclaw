@@ -257,7 +257,7 @@ function AppSidebarContent(
       return props.navigationVisible && owner.sessionsShowPreview;
     },
   );
-  onSettled(() => context.gateway.subscribeEvents((event) => owner.narration?.handleEvent(event)));
+  onSettled(() => context.gateway.subscribeEvents((event) => owner.handleNarrationEvent(event)));
   const applicationConfig = projectApplicationConfig(context.config);
   const presentationRevision = createParkedProjection(
     () => {

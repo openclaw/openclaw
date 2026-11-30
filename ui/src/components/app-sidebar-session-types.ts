@@ -1,4 +1,5 @@
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
+import { asNullableObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionParticipant } from "../../../packages/gateway-protocol/src/schema/session-participant.js";
 import type {
   SessionPlacementDiskSpace,
@@ -12,7 +13,7 @@ import type {
   SessionCreatedActor,
   SessionOwner,
 } from "../../../packages/gateway-protocol/src/schema/sessions.js";
-import type { GatewayBrowserClient } from "../api/gateway.ts";
+import type { GatewayBrowserClient, GatewayEventFrame } from "../api/gateway.ts";
 import type { GatewaySessionRow, SessionRunStatus } from "../api/types.ts";
 import type { SidebarZoneEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -83,6 +84,26 @@ export function summarizeSidebarSessionAttention(
         SIDEBAR_SESSION_ATTENTION_PRIORITY[b.kind] - SIDEBAR_SESSION_ATTENTION_PRIORITY[a.kind],
     )[0] ?? SIDEBAR_SESSION_NO_ATTENTION
   );
+}
+
+export function sidebarNarrationPayload(event: GatewayEventFrame): Record<string, unknown> | null {
+  switch (event.event) {
+    case "chat":
+    case "session.narration":
+    case "session.observer":
+      return asNullableObjectRecord(event.payload);
+    case "agent":
+    case "session.tool": {
+      const payload = asNullableObjectRecord(event.payload);
+      return payload?.stream === "tool" ||
+        payload?.stream === "item" ||
+        payload?.stream === "lifecycle"
+        ? payload
+        : null;
+    }
+    default:
+      return null;
+  }
 }
 
 export type SidebarToolActivity = {

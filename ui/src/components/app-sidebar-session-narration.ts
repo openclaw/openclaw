@@ -21,7 +21,11 @@ import {
   isUiGlobalSessionKey,
   normalizeAgentId,
 } from "../lib/sessions/session-key.ts";
-import type { SidebarRecentSession, SidebarToolActivity } from "./app-sidebar-session-types.ts";
+import {
+  sidebarNarrationPayload,
+  type SidebarRecentSession,
+  type SidebarToolActivity,
+} from "./app-sidebar-session-types.ts";
 import {
   deriveSidebarNarrationLine,
   stripSidebarInternalRuntimeFragment,
@@ -56,7 +60,10 @@ export type SidebarNarrationSyncInput = {
   connected: boolean;
   connectionIdentity: object | null;
   source: NarrationSource | null;
-  rows: readonly Pick<SidebarRecentSession, "key" | "hasActiveRun" | "startedAt" | "updatedAt">[];
+  rows: readonly Pick<
+    SidebarRecentSession,
+    "key" | "hasActiveRun" | "activeRunIds" | "startedAt" | "updatedAt"
+  >[];
   openSessionKey: string;
   agentId: string;
 };
@@ -194,22 +201,14 @@ export function createSidebarNarration() {
     if (!enabled || !connected) {
       return;
     }
+    const record = sidebarNarrationPayload(event);
+    if (!record) {
+      return;
+    }
     if (event.event === "session.narration") {
-      handleNarrationEvent(event.payload);
+      handleNarrationEvent(record);
       return;
     }
-    if (
-      event.event !== "chat" &&
-      event.event !== "session.observer" &&
-      event.event !== "agent" &&
-      event.event !== "session.tool"
-    ) {
-      return;
-    }
-    if (!event.payload || typeof event.payload !== "object") {
-      return;
-    }
-    const record = event.payload as Record<string, unknown>;
     const key = matchingDesiredKey(record.sessionKey, record.agentId);
     if (!key) {
       return;
