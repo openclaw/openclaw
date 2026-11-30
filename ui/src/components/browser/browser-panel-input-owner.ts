@@ -80,6 +80,8 @@ export class BrowserPanelInputOwner {
   elements: {
     stage?: HTMLElement;
     viewport?: HTMLElement;
+    preview?: HTMLImageElement;
+    empty?: HTMLDivElement;
     input?: HTMLTextAreaElement;
     overlay?: HTMLCanvasElement;
   } = {};
