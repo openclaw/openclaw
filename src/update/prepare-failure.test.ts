@@ -182,6 +182,11 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
       return result;
     },
   );
+  const acquireLock = updateStore.acquireUpdateLock;
+  // Expire the advisory lock budget without changing worker admission clocks.
+  vi.spyOn(updateStore, "acquireUpdateLock").mockImplementationOnce((input, prefix) =>
+    acquireLock({ ...input, deadlineMs: 0 }, prefix),
+  );
   const preparing = prepareUpdate({
     runId: first.runId,
     runningRoot: checkout,
@@ -200,8 +205,9 @@ it("preserves an over-budget preparer's custody and running record", async ({ si
       ]),
       signal,
     );
-    // Candidate checking has its own budget and can outlive the preparation deadline.
-    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_001);
+    const held = await updateStore.readUpdateLock();
+    expect(held).toMatchObject({ runId: first.runId, deadlineMs: 0, dead: false });
+    expect(held?.startedAt).toBeLessThan(Date.now());
     const second = await createUpdateRunAsync({ trigger: "cli" });
     expect(
       await prepareUpdate({
@@ -259,7 +265,11 @@ it("refuses a trial published before the preparation lock is acquired", async ()
 it("retires all foreign unfinished runs while preserving the serving trial's handoff", async () => {
   vi.stubEnv("HOME", root);
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-  const { checkout } = await repository();
+  const { checkout: repositoryRoot } = await repository();
+  const prefix = resolvePrefix();
+  const checkout = path.join(prefix, "releases", "serving", "openclaw");
+  await fs.mkdir(path.dirname(checkout), { recursive: true });
+  await exec("git", ["-C", repositoryRoot, "worktree", "add", "--detach", checkout, "HEAD"]);
   const target = vi
     .spyOn(targets, "resolveTarget")
     .mockRejectedValue(new Error("admission observed"));
@@ -270,7 +280,6 @@ it("retires all foreign unfinished runs while preserving the serving trial's han
       foreign.push(await createUpdateRunAsync({ trigger: "cli" }));
     }
     const handedOver = await createUpdateRunAsync({ trigger: "cli" });
-    const prefix = resolvePrefix();
     const trial = await createTrialPending(
       {
         runId: handedOver.runId,

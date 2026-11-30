@@ -31,7 +31,7 @@ struct AutomationsScreen: View {
         .navigationTitle("Automations")
         .toolbar {
             if let header {
-                OpenClawSidebarToolbarItem(action: header, placement: .topBarLeading, glass: .regular.interactive())
+                OpenClawSidebarToolbarItem(action: header, placement: .topBarLeading)
             }
         }
         .task(id: self.retry) {
@@ -91,16 +91,6 @@ private struct AutomationList: View {
                 ContentUnavailableView {
                     Label { Text("No automations yet").font(OpenClawType.headline) } icon: {
                         Image(systemName: RootTabs.SidebarDestination.cron.systemImage)
-                    }
-                } description: {
-                    if self.gateway.canManage {
-                        Text("Choose what your agent should do and when.").font(OpenClawType.body)
-                    }
-                } actions: {
-                    if self.gateway.canManage {
-                        Button { self.showingEditor = true } label: {
-                            Text("New automation").font(OpenClawType.headline)
-                        }
                     }
                 }
             }
