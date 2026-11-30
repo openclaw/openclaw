@@ -145,7 +145,7 @@ export async function prepareReplyAgentPayloads(state: {
     terminalReplyExpectation: queuedReplyExpectation,
     trigger: resolveReplyRunTrigger(context),
     currentInboundEventKind: followupRun.currentInboundEventKind,
-  };
+  } satisfies Parameters<typeof shouldDeliverMissingReplyNotice>[0];
   const terminalReplyExpectation = resolveReplyExpectation(replyPolicy, runResult.meta);
   const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice(replyPolicy, runResult.meta);
   const backgroundMissingReply =
