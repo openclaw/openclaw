@@ -348,6 +348,20 @@ async function recoveryHarness(
   };
 }
 
+it("reports a replyless terminal timeout to the editor after reconnect", async () => {
+  const error = "Request timed out before a response was generated.";
+  const h = await recoveryHarness({
+    status: "timeout",
+    endedAt: 1_000,
+    error,
+    terminalReply: { disposition: "empty" },
+  });
+  h.reconnect();
+  await expect(h.promptPromise).resolves.toEqual({ stopReason: "cancelled" });
+  expect(h.chunks()).toEqual([`[OpenClaw interruption] ${error}`]);
+  expect(await h.replay()).toEqual(h.chunks());
+});
+
 it("recovers the full indented timeout reply once despite a racing final event", async () => {
   const prefix = "    " + "A".repeat(5_000);
   const full = prefix + "B".repeat(1_000) + "\n";

@@ -540,10 +540,7 @@ export class AcpTranslatorPromptStream {
 
   private getPendingPrompt(sessionId: string, runId: string): AcpPendingPrompt | undefined {
     const pending = this.pendingPrompts.get(sessionId);
-    if (pending?.idempotencyKey !== runId) {
-      return undefined;
-    }
-    return pending;
+    return pending?.idempotencyKey === runId ? pending : undefined;
   }
 
   private claimPendingPrompt(pending: AcpPendingPrompt): boolean {
@@ -656,6 +653,11 @@ export class AcpTranslatorPromptStream {
     pending: AcpPendingPrompt,
     result: AcpAgentWaitResult,
   ): Promise<void> {
+    if (result.status === "timeout" && result.terminalReply?.disposition !== "visible") {
+      return this.finishPrompt(sessionId, pending, "cancelled", {
+        interruption: result.error?.trim() || "The run timed out before replying.",
+      });
+    }
     const reply = await this.readCommittedReply(pending, result);
     // A live final or cancellation can win while history is being read.
     if (!this.claimPendingPrompt(pending)) {

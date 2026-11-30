@@ -201,7 +201,7 @@ export class AcpTranslatorDisconnects {
       if (
         result?.status === "ok" ||
         result?.status === "error" ||
-        (result?.status === "timeout" && hasVisibleReply)
+        (result?.status === "timeout" && (hasVisibleReply || result.endedAt !== undefined))
       ) {
         await this.settleRecoveredPrompt(sessionId, currentPending, result);
         continue;
