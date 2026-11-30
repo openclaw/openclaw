@@ -464,6 +464,32 @@ it.each([
   await waitForFast(() => expect(message(card, "alert")).toContain(error));
   expect(harness.patch).not.toHaveBeenCalled();
 });
+it("keeps the parent server closed when the manually opened server disappears", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValue(configSnapshot(configWith({ docs: localServer }), "next"));
+  request.mockResolvedValueOnce(
+    configSnapshot(configWith({ docs: localServer, "docs.v2": localServer }), "first"),
+  );
+  const { runtimeConfig } = createConfigCapabilityHarness(request);
+  try {
+    await runtimeConfig.ensureLoaded();
+    const { card } = await mountCard({ runtimeConfig });
+    openRow(card, "docs.v2");
+    expect(card.querySelector(".mcp-server-row--open")?.getAttribute("data-mcp-name")).toBe(
+      "docs.v2",
+    );
+    await runtimeConfig.refresh();
+    flush();
+    expect(
+      card
+        .querySelector('[data-mcp-name="docs"] .mcp-server-row__summary')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("false");
+  } finally {
+    runtimeConfig.dispose();
+  }
+});
 it("retries removal confirmation and removes arrays after queued writes settle", async () => {
   const retained = { command: "node", args: ["retained.mjs"], opaque: null };
   const updated = {

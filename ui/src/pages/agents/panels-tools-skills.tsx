@@ -32,6 +32,7 @@ import { agentToolSettingsPolicy } from "../../lib/agents/tool-settings-policy.t
 import { resolveAgentConfigEntryTarget } from "../../lib/config/config-state-model.ts";
 import { i18nRevision, t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
+import { createSettingsTargetId } from "../../lib/reactive/settings-target-arrival.ts";
 import { resolveScrollBehavior } from "../../lib/scroll-behavior.ts";
 import type { AgentsPageView } from "./agents-page-state.ts";
 import { AgentPanelAction, renderAgentPanelFacts, type AgentConfigState } from "./panel-ui.tsx";
@@ -57,6 +58,13 @@ export function AgentTools(
       canReadConfig: boolean;
     },
 ) {
+  const targetId = createSettingsTargetId();
+  const linkedTool = createMemo(() => {
+    const target = targetId();
+    return target?.startsWith("agent.tools.access.")
+      ? target.slice("agent.tools.access.".length)
+      : undefined;
+  });
   const [toolGroups, setToolGroups] = createSignal<
     { readonly tools: AgentToolEntry[]; reveal: (anchorId: string) => void }[]
   >([]);
@@ -275,6 +283,7 @@ export function AgentTools(
           )}
           <Show when={canEdit()}>
             <SettingsRow
+              setting="agent.tools.profile"
               title={t("agentTools.quickPresets")}
               stackedOnNarrow
               control={
@@ -413,7 +422,12 @@ export function AgentTools(
                       </span>
                     </span>
                   </summary>
-                  <Show when={expanded()}>
+                  <Show
+                    when={
+                      expanded() ||
+                      (linkedTool() && section().tools.some((tool) => tool.id === linkedTool()))
+                    }
+                  >
                     <div class="agent-tools-list">
                       <For each={sortedTools()} keyed={(tool) => tool.id}>
                         {(tool) => {
@@ -469,6 +483,7 @@ export function AgentTools(
                                   toolDetails.set(details, summary);
                                 }}
                                 class="agent-tool-summary"
+                                id={`agent.tools.access.${tool().id}`}
                               >
                                 <Icon name="chevronRight" class="agent-tools-chevron" />
                                 <div class="agent-tool-summary__main">

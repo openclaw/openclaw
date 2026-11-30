@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WebSearchStatusResult } from "../../../../packages/gateway-protocol/src/schema/web-search.ts";
 import type { ModelCatalogEntry } from "../../api/types.ts";
+import { configSettingId, isConfigSettingWithin } from "../../lib/config-setting-id.ts";
 import type { RuntimeConfigState } from "../../lib/config/config-state-model.ts";
 
 export function readConfigValue(config: unknown, path: readonly (string | number)[]): unknown {
@@ -54,6 +55,17 @@ export function searchModelOptions(
 }
 
 type SearchProvider = WebSearchStatusResult["providers"][number];
+
+export function linkedSearchProvider(status: WebSearchStatusResult | null, id: string | null) {
+  if (!id) {
+    return undefined;
+  }
+  return status?.providers.find(
+    (provider) =>
+      (provider.credential && configSettingId(provider.credential.path) === id) ||
+      isConfigSettingWithin(id, configSettingId(provider.configPath)),
+  )?.id;
+}
 
 export function isProviderReady(provider: SearchProvider): boolean {
   return provider.available && provider.configured;
