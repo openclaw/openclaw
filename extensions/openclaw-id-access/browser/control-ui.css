@@ -728,6 +728,11 @@
     align-items: stretch;
   }
 
+  .ocid-access__request-details p:first-of-type {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+
   .ocid-access__link {
     grid-column: 1 / -1;
   }
