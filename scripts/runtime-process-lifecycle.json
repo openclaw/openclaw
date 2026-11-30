@@ -1,4 +1,12 @@
 {
+  "attachmentProcessor": {
+    "pooledPreparation": {
+      "owner": "src/media/attachment-processor.ts",
+      "start": "lazy",
+      "retire": "Retire workers after one idle minute, extended to five on adaptive reuse, or sooner under memory pressure.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
   "controlUiFile": {
     "assetReads": {
       "owner": "src/gateway/server-control-ui-root.ts",
@@ -56,6 +64,14 @@
       "owner": "src/logging/log-tail-worker.ts",
       "start": "lazy",
       "retire": "Retire the separate tail reader after one idle minute, extended to five on adaptive reuse, or sooner under memory pressure. Runtime cleanup closes the pool.",
+      "memory": { "scope": "worker-heap", "expectedMiB": null }
+    }
+  },
+  "imageProcessor": {
+    "pooledOperations": {
+      "owner": "src/media/image-processor.ts",
+      "start": "lazy",
+      "retire": "Retire the primary after one idle minute and the burst worker after five idle seconds. Adaptive reuse can extend these to five minutes and fifteen seconds respectively. Memory pressure can retire idle workers sooner.",
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },

@@ -15,7 +15,6 @@ import { ChannelSettingsSlot } from "./channel-settings-presentation.tsx";
 import { channelDetailPresentations } from "./detail-presentation.ts";
 import { channelDocsUrl } from "./hub-meta.ts";
 import {
-  ChannelConfig,
   ChannelConfigActions,
   ChannelConfigFeedback,
   ChannelConfigStatus,
@@ -321,17 +320,13 @@ export function renderChannelDetail(params: {
         </div>
         <div class="oc-dialog__body channels-detail__body">
           <ChannelProblem channelId={params.channelId} props={params.props} />
-          {owned() ? (
-            <ChannelSettingsSlot
-              channelId={params.channelId}
-              presentation={params.props.presentation.details}
-            />
-          ) : (
-            <>
-              <ChannelAccounts channelId={params.channelId} props={params.props} />
-              <ChannelConfig channelId={params.channelId} props={params.props} />
-            </>
-          )}
+          <Show when={!owned()}>
+            <ChannelAccounts channelId={params.channelId} props={params.props} />
+          </Show>
+          <ChannelSettingsSlot
+            channelId={params.channelId}
+            presentation={params.props.presentation.details}
+          />
           {renderChannelPairingDetail(params.channelId, params.props)}
           <Show when={!owned()}>
             <ChannelDetailFacts channelId={params.channelId} props={params.props} />
