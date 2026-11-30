@@ -28,10 +28,8 @@ import {
   CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES,
 } from "../../../src/shared/device-bootstrap-profile.js";
 import { roleScopesAllow } from "../../../src/shared/operator-scope-compat.js";
-import type {
-  NativeGatewayAuthorization,
-  NativeGatewayConnectAuth,
-} from "../app/native-gateway-auth.ts";
+import type { NativeGatewayConnectAuth } from "../app/native-gateway-auth.ts";
+import type { NativeGatewayAuthorization } from "../app/native-gateway-authorization.runtime.ts";
 import { isNativeMobileHost } from "../app/native-web-chrome.ts";
 import { i18n } from "../i18n/index.ts";
 import {
@@ -172,17 +170,6 @@ export async function buildBrowserGatewayConnectPlan({
   // Browsers know their own zone, so presence gets a location hint that survives
   // proxies, tunnels, and CGNAT ranges where the connecting IP tells us nothing.
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
-  let client: ConnectParams["client"] = {
-    id: opts.clientName ?? GATEWAY_CLIENT_NAMES.CONTROL_UI,
-    version: opts.clientVersion ?? "control-ui",
-    buildId: opts.clientBuildId,
-    platform: opts.platform ?? navigator.platform ?? "web",
-    deviceFamily:
-      opts.deviceFamily ?? (opts.platform === undefined ? browserDeviceFamily() : undefined),
-    mode: opts.mode ?? GATEWAY_CLIENT_MODES.WEBCHAT,
-    instanceId: opts.instanceId,
-    ...(timeZone ? { timeZone } : {}),
-  };
   const explicitGatewayToken = opts.token?.trim() || undefined;
   const explicitPassword = opts.password?.trim() || undefined;
 
@@ -209,17 +196,25 @@ export async function buildBrowserGatewayConnectPlan({
       signal: nativeSignal,
     });
     nativeSignal.throwIfAborted();
-    client = {
-      ...nativeAuth.client,
-      buildId: opts.clientBuildId,
-      ...(timeZone ? { timeZone } : {}),
-    };
     selectedAuth = {
       authToken: nativeAuth.auth.token,
       authPassword: nativeAuth.auth.password,
       resolvedDeviceToken: nativeAuth.auth.deviceToken,
     };
   }
+  const client: ConnectParams["client"] = {
+    ...(nativeAuth?.client ?? {
+      id: opts.clientName ?? GATEWAY_CLIENT_NAMES.CONTROL_UI,
+      version: opts.clientVersion ?? "control-ui",
+      platform: opts.platform ?? navigator.platform ?? "web",
+      deviceFamily:
+        opts.deviceFamily ?? (opts.platform === undefined ? browserDeviceFamily() : undefined),
+      mode: opts.mode ?? GATEWAY_CLIENT_MODES.WEBCHAT,
+      instanceId: opts.instanceId,
+    }),
+    buildId: opts.clientBuildId,
+    ...(timeZone ? { timeZone } : {}),
+  };
   // Native devices retain their signing key and grants in the app. Never mint
   // a browser identity or persist hello credentials for this connection path.
   const deviceIdentity = nativeAuth ? null : await loadOrCreateDeviceIdentity().catch(() => null);
@@ -304,6 +299,7 @@ export async function buildBrowserGatewayConnectPlan({
           "session-scoped-events",
           "personal-session-pins",
           "presence-deltas",
+          "session-search-match-lines",
           ...(!nativeAuth
             ? ["session-row-deltas", "session-event-field-refs", "roster-message-bodies-optional"]
             : []),
