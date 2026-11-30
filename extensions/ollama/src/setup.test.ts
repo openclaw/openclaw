@@ -105,13 +105,16 @@ describe("ollama setup", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("cloud + local mode falls back to local models when ollama signin is missing", async () => {
+  it.each([
+    { alias: "team-alias", ids: ["gemma4", "llama3:8b"] },
+    { alias: "gemma4:latest", ids: ["llama3:8b"] },
+  ])("excludes $alias when the host is signed out", async ({ alias, ids }) => {
     const { result, prompter } = await configureInteractive(
       {
         tagModels: [
           { name: "llama3:8b", size: 4_000_000_000 },
           { name: "gpt-oss:120b-cloud", size: 307 },
-          { name: "team-alias", remote_model: "gpt-oss:120b", size: 307 },
+          { name: alias, remote_model: "gpt-oss:120b", size: 307 },
         ],
         showResponse: () =>
           Response.json({
@@ -126,10 +129,7 @@ describe("ollama setup", () => {
       { select: vi.fn().mockResolvedValueOnce("cloud-local") },
     );
 
-    expect(result.config.models?.providers?.ollama?.models?.map((m) => m.id)).toEqual([
-      "gemma4",
-      "llama3:8b",
-    ]);
+    expect(result.config.models?.providers?.ollama?.models?.map((m) => m.id)).toEqual(ids);
     expect(result.defaultModel).toBe("ollama/llama3:8b");
     expect(prompter.note).toHaveBeenCalledWith(
       expect.stringContaining("https://ollama.com/signin"),

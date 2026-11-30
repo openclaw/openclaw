@@ -27,6 +27,7 @@ import {
   queryOllamaModelShowInfo,
   resolveOllamaApiBase,
   type OllamaModelWithContext,
+  type OllamaTagModel,
 } from "./provider-models.js";
 import {
   buildOllamaModelsConfig,
@@ -197,9 +198,16 @@ export async function promptAndConfigureOllama(params: {
       "Ollama Cloud + Local",
     );
   }
-  const models = cloudAuth?.signedIn
-    ? listing.models
-    : listing.models.filter((model) => !isOllamaRemoteModel(model));
+  const models: OllamaTagModel[] = [];
+  // Keep excluded names so suggestions cannot reintroduce a remote tag via its :latest alias.
+  const excludedRemoteNames: string[] = [];
+  for (const model of listing.models) {
+    if (!cloudAuth?.signedIn && isOllamaRemoteModel(model)) {
+      excludedRemoteNames.push(model.name);
+    } else {
+      models.push(model);
+    }
+  }
   const { inspectedModels, discoveredModelsByName, inspectionFailures, hasToolsCapableModel } =
     await scanOllamaModelsForSetup({ baseUrl, models, inspectTools: true, signal });
 
@@ -253,7 +261,9 @@ export async function promptAndConfigureOllama(params: {
   }
   const suggestedModelNames = cloudAuth?.signedIn
     ? mergeUniqueModelNames(OLLAMA_SUGGESTED_MODELS_LOCAL, OLLAMA_SUGGESTED_MODELS_LOCAL_CLOUD)
-    : OLLAMA_SUGGESTED_MODELS_LOCAL;
+    : OLLAMA_SUGGESTED_MODELS_LOCAL.filter(
+        (name) => !findAvailableOllamaModelName(name, excludedRemoteNames),
+      );
   const cloudDefaultModelId = suggestedModelNames.find(isOllamaCloudModel);
   const defaultModelId =
     selectAppGuidedOllamaModelFromDiscovery(discoveredModelsByName.values()) ?? cloudDefaultModelId;
