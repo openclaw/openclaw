@@ -1,4 +1,36 @@
+import {
+  getAgentRunContext,
+  hasAgentRunContextExecutionOwner,
+} from "../../infra/agent-run-registry.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
+import type { InternalSessionEntry } from "./types.js";
+
+type RestartResumeMarker = NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
+
+/** Capture provenance and the notice from the same live execution, using the row being marked. */
+export function prepareLiveRestartResumeMarker(
+  chat: ChatRef,
+  entry: Pick<InternalSessionEntry, "sessionId" | "lifecycleRunId" | "resumeAfterRestart">,
+  fields: Omit<RestartResumeMarker, "sourceRunId">,
+) {
+  const runId = entry.lifecycleRunId;
+  const run =
+    runId && hasAgentRunContextExecutionOwner(runId) ? getAgentRunContext(runId) : undefined;
+  const live =
+    run?.agentId === chat.agentId &&
+    run.sessionKey === chat.sessionKey &&
+    run.sessionId === entry.sessionId
+      ? run
+      : undefined;
+  const sourceRunId = live ? runId : !runId ? entry.resumeAfterRestart?.sourceRunId : undefined;
+  const marker: RestartResumeMarker = {
+    ...fields,
+    ...(sourceRunId ? { sourceRunId } : {}),
+    operatorSource: fields.operatorSource ?? entry.resumeAfterRestart?.operatorSource,
+  };
+  return { marker, notice: live?.onRestartResumeSaved };
+}
 
 /** Read committed reply-recovery custody for this execution and session incarnation. */
 export async function hasSessionRestartResume(

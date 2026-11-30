@@ -12,6 +12,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
 import { interruptOrphanedSessionPendingInputs } from "../config/sessions/session-pending-input-withdrawal.js";
+import { prepareLiveRestartResumeMarker } from "../config/sessions/session-restart-recovery.js";
 import {
   derivePersistedSessionLifecyclePatch,
   restartResumeSkipReason,
@@ -22,16 +23,14 @@ import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
-import {
-  getAgentRunContext,
-  hasAgentRunContextExecutionOwner,
-} from "../infra/agent-run-registry.js";
+import { hasAgentRunContextExecutionOwner } from "../infra/agent-run-registry.js";
 import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { completeGatewayAgentRestartRecovery } from "../infra/gateway-boot-lifecycle.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
 import {
@@ -163,42 +162,22 @@ async function persistRunningSessions(
               );
               continue;
             }
-            const runId = entry.lifecycleRunId;
-            const run =
-              runId && hasAgentRunContextExecutionOwner(runId)
-                ? getAgentRunContext(runId)
-                : undefined;
-            const sourceRunId =
-              run?.agentId === session.agentId &&
-              run.sessionKey === sessionKey &&
-              run.sessionId === entry.sessionId
-                ? runId
-                : !runId
-                  ? entry.resumeAfterRestart?.sourceRunId
-                  : undefined;
-            replacements.push({
-              sessionKey,
-              entry: {
-                ...entry,
-                resumeAfterRestart: {
-                  ...(session.scheduledAutomation ? { resumeTurn: false as const } : {}),
-                  ...(directChat ? { directChat: true } : {}),
-                  ...(sourceRunId ? { sourceRunId } : {}),
-                  queuedInputIds: queued.queuedInputIds,
-                  queuedInputSources: queued.queuedInputSources,
-                  operatorSource:
-                    session.operatorSource ?? entry.resumeAfterRestart?.operatorSource,
-                },
-              },
+            const { marker, notice } = prepareLiveRestartResumeMarker(chatRef(session), entry, {
+              ...(session.scheduledAutomation ? { resumeTurn: false } : {}),
+              ...(directChat ? { directChat: true } : {}),
+              queuedInputIds: queued.queuedInputIds,
+              queuedInputSources: queued.queuedInputSources,
+              operatorSource: session.operatorSource,
             });
-            const notice =
-              params.collectNotice &&
-              session.needsResume &&
-              !session.scheduledAutomation &&
-              sourceRunId === runId
-                ? run?.onRestartResumeSaved
-                : undefined;
-            preserve.push({ session, preserve: queued.preserve, notice });
+            replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
+            preserve.push({
+              session,
+              preserve: queued.preserve,
+              notice:
+                params.collectNotice && session.needsResume && !session.scheduledAutomation
+                  ? notice
+                  : undefined,
+            });
           }
           return { result: preserve, replacements };
         },
