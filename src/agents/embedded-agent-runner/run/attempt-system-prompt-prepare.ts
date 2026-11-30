@@ -219,6 +219,8 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     await settleCurrentReadPreparations([
       resolveAgentRuntimePrompt({
         remoteWorkspace: params.remoteWorkspace,
+        sandboxed: params.setup.sandbox?.enabled,
+        execOverrides: attempt.execOverrides,
         config: attempt.config,
         preparedGitCoauthorPrompt: attempt.gitCoauthorPrompt,
         preparedSessionEntry,

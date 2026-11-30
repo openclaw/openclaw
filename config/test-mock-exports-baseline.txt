@@ -1732,7 +1732,6 @@
 ["src/agents/runtime-prompt.test.ts","../infra/os-summary.js","515a87113e69641e832e590ab6c4f7d59a34e674e10131fba7970103b7fcf4da",1]
 ["src/agents/runtime-prompt.test.ts","./git-coauthor-prompt.js","90887f66a0179bfc38dad4d1e7e8f884c0b17991c9ad299a3ac3f8946474bbe0",1]
 ["src/agents/runtime-prompt.test.ts","./model-selection.js","7e0a61688c9e4b6194936a2ed460201fd290d493cf6ea394b253cfe5d1e20e9c",1]
-["src/agents/runtime-prompt.test.ts","./shell-utils.js","3c10fa9f79d9a0a2a6bc55860596786ff196899423d39fce16339a85ccf1341b",1]
 ["src/agents/sandbox-agent-config.agent-specific-sandbox-config.e2e.test.ts","../skills/loading/workspace-skill-sync.runtime.js","dbe9f5478ee9298e08ebe5f00c796dca0cd58f4ba86775f96265eee77194ae1f",1]
 ["src/agents/sandbox.context.github-identity.test.ts","../skills/loading/workspace-skill-sync.runtime.js","8c3d264b70130a5cea7ebf55f163e8694a8bf90ca4c8c59c01bf7e3694786f3d",1]
 ["src/agents/sandbox.context.github-identity.test.ts","./sandbox/docker-backend.js","f44326a90c8ac9881216a54904625e022925f7089b94a0a6a40502c1fa7c2185",1]
