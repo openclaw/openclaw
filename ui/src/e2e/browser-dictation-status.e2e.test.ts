@@ -164,7 +164,7 @@ suite.define(() => {
       const { gateway, textarea, admit, emit, close } = await openDictation(page, {
         operatorScopes: ["operator.sessions.write"],
         operatorSessionCap: "view",
-        sessionInfo: { key: "agent:main:main", sharingRole: "owner" },
+        sessions: [{ key: "agent:main:main", sharingRole: "owner" }],
       });
       await textarea.waitFor();
       await button(page, "Start voice input", true).hover();

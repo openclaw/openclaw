@@ -230,12 +230,21 @@ describe("WorktreesPage lifecycle", () => {
 
   it("retains a rejected creation draft and releases its pending presentation", async () => {
     const created = deferred<unknown>();
-    const request = pendingRequest("worktrees.create", created.promise);
+    const request = vi.fn((method: string) =>
+      method === "worktrees.create"
+        ? created.promise
+        : Promise.resolve({ worktrees: [worktree()] }),
+    );
     const page = await createWorktreesPage(request, {
       createOpen: true,
       createRepoRoot: "/tmp/repo",
-      createName: "retained draft",
     }).ready();
+    const name = page.query<HTMLInputElement>('input[aria-label="Name"]')!;
+    const access = vi.spyOn(page.model, "operatorAccess", "get");
+    name.value = "retained draft";
+    name.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(access).not.toHaveBeenCalled();
     page.button("Create").click();
     await waitForCall(request, "worktrees.create", {
       repoRoot: "/tmp/repo",

@@ -63,7 +63,7 @@ struct SettingsHubScreen: View {
                 Toggle(isOn: self.$preventSleep) {
                     self.label("Keep screen awake", icon: "display")
                 }
-                .tint(OpenClawBrand.ok)
+                .tint(OpenClawBrand.switchOn)
                 .accessibilityIdentifier("SettingsHub.KeepAwake")
                 self.link("Storage", icon: "internaldrive", route: .storage)
                     .accessibilityIdentifier("SettingsHub.Storage")
@@ -75,7 +75,6 @@ struct SettingsHubScreen: View {
                 NativePersonalSettingsRow(agentID: self.agentID, agentName: self.appModel.chatAgentName)
                 self.link("Chat", icon: "bubble.left", route: .chatPreferences)
                 self.link("Sidebar", icon: "sidebar.left", route: .sidebarPages)
-                self.link("About", icon: "info.circle", route: .about)
             } header: {
                 SettingsSectionTitle("App")
             }
@@ -102,6 +101,30 @@ struct SettingsHubScreen: View {
                 self.link("Advanced", icon: "slider.horizontal.3", route: .advanced)
             } header: {
                 SettingsSectionTitle("OpenClaw")
+            }
+
+            Section {
+                self.link("About", icon: "info.circle", route: .about)
+            }
+
+            Section {
+                EmptyView()
+            } footer: {
+                let metadata = DeviceInfoHelper.buildMetadata()
+                VStack(alignment: .leading, spacing: 2) {
+                    SettingsFootnote(verbatim: String(format: String(localized: "Version %@"), metadata.versionDisplay))
+                    let details = [
+                        metadata.shortCommit.map { String(format: String(localized: "Commit %@"), $0) },
+                        metadata.builtAt.map { date in
+                            String(
+                                format: String(localized: "Built %@"),
+                                date.formatted(.relative(presentation: .numeric)))
+                        },
+                    ].compactMap(\.self)
+                    if !details.isEmpty {
+                        SettingsFootnote(verbatim: details.joined(separator: " · "))
+                    }
+                }
             }
         }
         .listStyle(.insetGrouped)
