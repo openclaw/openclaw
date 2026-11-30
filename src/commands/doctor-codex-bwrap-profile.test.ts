@@ -29,7 +29,8 @@ vi.mock("../process/spawn-utils.js", async (original) => ({
   ...(await original<typeof import("../process/spawn-utils.js")>()),
   spawnProcess: spawn,
 }));
-vi.mock("../flows/bundled-health-checks.js", () => ({
+vi.mock("../flows/bundled-health-checks.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../flows/bundled-health-checks.js")>()),
   resolveCodexHealthApi: () => ({
     status: "available",
     api: { probeLocalCodexWorkspaceWriteSandbox: probe },
@@ -41,6 +42,7 @@ const guide = fs.readFileSync(
   "utf8",
 );
 const manual = guide.split("```sh\n")[1]!.split("\n```")[0]!;
+const script = manual.split("\n").slice(2, -1).join("\n");
 const tty = createCliTtyMock();
 const writeOutput = vi.fn<typeof process.stderr.write>().mockReturnValue(true);
 const run = (options: DoctorOptions = {}) => {
@@ -112,21 +114,11 @@ it.skipIf(process.platform !== "linux")(
     await withTempDir("bwrap-doctor-", async (dir) => {
       const knob = `${dir}/clone`;
       await fs.promises.writeFile(knob, "0\n");
-      const script = manual.split("\n").slice(2, -1).join("\n");
-      const result = spawnSync(
-        "/bin/sh",
-        [
-          "-eu",
-          "-c",
-          script.replace("/proc/sys/kernel/unprivileged_userns_clone", '"$1"'),
-          "repair",
-          knob,
-        ],
-        {
-          encoding: "utf8",
-          env: { PATH: "/dev/null" },
-        },
-      );
+      const fixture = script.replace("/proc/sys/kernel/unprivileged_userns_clone", '"$1"');
+      const result = spawnSync("/bin/sh", ["-eu", "-c", fixture, "repair", knob], {
+        encoding: "utf8",
+        env: { PATH: "/dev/null" },
+      });
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("kernel.unprivileged_userns_clone=0");
     });
@@ -145,7 +137,6 @@ it("loads the packaged profile only on explicit consent and verifies Codex again
     stdio: "inherit",
     env: { PATH: "/usr/sbin:/usr/bin" },
   });
-  const script = manual.split("\n").slice(2, -1).join("\n");
   // Changing the docs and implementation together must not reintroduce a collection install or replace.
   expect(script).toContain("apt-get download apparmor-profiles");
   expect(script).not.toMatch(/apt-get[^\n]*install[^\n]*apparmor-profiles/);

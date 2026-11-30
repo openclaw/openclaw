@@ -1,4 +1,14 @@
-import type { CodexSandboxPolicy } from "./protocol.js";
+export type CodexSandboxPolicy =
+  | { type: "dangerFullAccess" }
+  | { type: "readOnly"; networkAccess: boolean }
+  | { type: "externalSandbox"; networkAccess: "restricted" | "enabled" }
+  | {
+      type: "workspaceWrite";
+      writableRoots: string[];
+      networkAccess: boolean;
+      excludeTmpdirEnvVar: boolean;
+      excludeSlashTmp: boolean;
+    };
 
 /** Bounded, sandboxed argv execution over the existing app-server connection. */
 export type CodexCommandExecParams = {

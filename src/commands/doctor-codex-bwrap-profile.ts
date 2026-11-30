@@ -79,9 +79,9 @@ fi`;
 const rootEnv = ["PATH=/usr/sbin:/usr/bin", "HOME=/root", "LC_ALL=C"];
 export const ubuntuBwrapRepairCommands = [
   "/usr/bin/sudo -- /usr/bin/env -i \\",
-  `${rootEnv.join(" ")} /bin/sh -eu <<'OPENCLAW_BWRAP'`,
+  `${rootEnv.join(" ")} /bin/sh -eu <<'BWRAP_PROFILE'`,
   repairRecipe,
-  "OPENCLAW_BWRAP",
+  "BWRAP_PROFILE",
 ].join("\n");
 
 /** Called only after explicit interactive consent on an affected Ubuntu 24.04 host. */

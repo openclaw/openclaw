@@ -101,7 +101,7 @@ To apply the same repair manually on an affected Ubuntu 24.04 host:
 
 ```sh
 /usr/bin/sudo -- /usr/bin/env -i \
-PATH=/usr/sbin:/usr/bin HOME=/root LC_ALL=C /bin/sh -eu <<'OPENCLAW_BWRAP'
+PATH=/usr/sbin:/usr/bin HOME=/root LC_ALL=C /bin/sh -eu <<'BWRAP_PROFILE'
 cd /
 umask 022
 die() { echo "$*" >&2; exit 1; }
@@ -171,7 +171,7 @@ apparmor_parser --add --binary policy.bin
 if [ "$publish" = yes ]; then
   ln -T "$name" "$active" || die "Policy is live but could not be saved to $active"
 fi
-OPENCLAW_BWRAP
+BWRAP_PROFILE
 ```
 
 After a manual repair, rerun `openclaw doctor` as the Gateway service user
