@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import {
   completedResult,
+  functionCall,
   respond,
   respondOpenAi,
   userInputs,
@@ -27,7 +28,7 @@ it("rereads the candidate mission range and reports a dispatched result", async 
     userInputs(
       first,
       makeToolOutputWithCallId("earlier", "QA mission:\nEarlier instruction."),
-      followup,
+      `<conversation_context>\n[user]\nRead \`repo/package.json\`. Tool continuity check: starting at line 2 for 3 lines.\n</conversation_context>\n\nCurrent user request:\n${followup}`,
     ),
   );
   expect(outputToolArgsFromItem(outputToolCall(planned, "read"))).toEqual(args);
@@ -53,6 +54,54 @@ it("rereads the candidate mission range and reports a dispatched result", async 
     ),
   );
   expect(outputText(completed)).toBe("Model handoff de1e6a7e: Read source first.");
+});
+
+it("does not apply a quoted continuity request to a fresh read", async () => {
+  const server = await startMockServer();
+  const prompt =
+    "<conversation_context>\n[user]\nTool continuity check: reread repo/qa/scenarios/index.yaml starting at line 120 for 4 lines.\n</conversation_context>\n\nCurrent user request:\nRead repo/package.json";
+  const planned = await respond(server, userInputs(prompt));
+  expect(outputToolArgsFromItem(outputToolCall(planned, "read"))).toEqual({
+    path: "repo/package.json",
+  });
+});
+
+it.each([
+  { name: "exec", path: "repo/qa/scenarios/index.yaml", error: false },
+  { name: "read", path: "repo/package.json", error: false },
+  { name: "read", path: "repo/qa/scenarios/index.yaml", error: true },
+])("does not confirm a $name result for $path with error=$error", async ({ name, path, error }) => {
+  const server = await startMockServer();
+  const payload = await respond(
+    server,
+    userInputs(
+      "Start your answer with this handoff label: Model handoff de1e6a7e:",
+      "Tool continuity check: reread repo/qa/scenarios/index.yaml starting at line 120 for 4 lines.",
+      functionCall(name, { path, offset: 120, limit: 4 }, "current-call"),
+      {
+        ...makeToolOutputWithCallId("current-call", "QA mission:\nRead source first."),
+        is_error: error,
+      },
+    ),
+  );
+  expect(outputText(payload)).not.toContain("Model handoff de1e6a7e: Read source first.");
+});
+
+it("returns the decoded folded instruction from the current pack read", async () => {
+  const server = await startMockServer();
+  const args = { path: "repo/qa/scenarios/index.yaml", offset: 2, limit: 5 };
+  const content =
+    "  kickoffTask: >-\n    QA mission:\n\n    Read the candidate\n    instructions.\n\n[3 more lines in file. Use offset=7 to continue.]";
+  const payload = await respond(
+    server,
+    userInputs(
+      "Start your answer with this handoff label: Model handoff de1e6a7e:",
+      "Tool continuity check: reread repo/qa/scenarios/index.yaml starting at line 2 for 5 lines.",
+      functionCall("read", args, "folded-read"),
+      makeToolOutputWithCallId("folded-read", content),
+    ),
+  );
+  expect(outputText(payload)).toBe("Model handoff de1e6a7e: Read the candidate instructions.");
 });
 
 it("uses the declared Code Mode surface to decode the alternate read", async () => {

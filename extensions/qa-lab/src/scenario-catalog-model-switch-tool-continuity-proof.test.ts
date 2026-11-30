@@ -1,13 +1,15 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { describe, expect, it } from "vitest";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { afterEach, describe, expect, it } from "vitest";
 import { nestedToolActivityFixture } from "../test/nested-tool-activity-fixture.js";
 import { createQaBusState } from "./bus-state.js";
 import { hasModelSwitchReadEvidence, readModelSwitchMission } from "./model-switch-eval.js";
 import { normalizeModelRef, splitModelRef } from "./model-switch.test-support.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 const mission = "Check the candidate workspace before running scenarios.";
 const continuity = `Model handoff 00000000: ${mission}`;
@@ -122,23 +124,36 @@ async function runToolContinuity(
 
 describe("model-switch tool continuity terminal evidence", () => {
   it("locates the mission in the supplied candidate checkout", async () => {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), "qa-candidate-mission-"));
-    try {
-      const pack = path.join(root, "qa/scenarios");
-      await fs.mkdir(pack, { recursive: true });
-      await fs.writeFile(
-        path.join(pack, "index.yaml"),
-        "# Candidate-only header\npack:\n  kickoffTask: |-\n    Candidate notes:\n    QA mission:\n\n\n    Read the candidate instructions.\n",
-      );
-      expect(await readModelSwitchMission(root)).toEqual({
-        instruction: "Read the candidate instructions.",
-        line: 5,
-        limit: 4,
-      });
-    } finally {
-      await fs.rm(root, { recursive: true, force: true });
-    }
+    const root = tempDirs.make("qa-candidate-mission-");
+    const pack = path.join(root, "qa/scenarios");
+    await fs.mkdir(pack, { recursive: true });
+    await fs.writeFile(
+      path.join(pack, "index.yaml"),
+      "# Candidate-only header\npack:\n  kickoffTask: |-\n    Candidate notes:\n    QA mission:\n\n\n    Read the candidate instructions.\n",
+    );
+    expect(await readModelSwitchMission(root)).toEqual({
+      instruction: "Read the candidate instructions.",
+      line: 5,
+      limit: 4,
+    });
   });
+
+  it("proves a folded instruction from the lines actually returned by read", async () => {
+    const root = tempDirs.make("qa-folded-mission-");
+    const pack = path.join(root, "qa/scenarios");
+    await fs.mkdir(pack, { recursive: true });
+    const source =
+      "pack:\n  kickoffTask: >-\n    QA mission:\n\n    Check the candidate workspace\n    before running scenarios.\n";
+    await fs.writeFile(path.join(pack, "index.yaml"), source);
+    const location = await readModelSwitchMission(root);
+    expect(location.instruction).toBe(mission);
+    const text = source
+      .split("\n")
+      .slice(location.line - 1, location.line - 1 + location.limit)
+      .join("\n");
+    await expect(runToolContinuity({ alternateRead: text })).resolves.toBeDefined();
+  });
+
   it("invokes the canonical alias target and accepts run-owned delivery", async () => {
     const result = await runToolContinuity({
       reply: continuity,

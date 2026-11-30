@@ -5,7 +5,11 @@ import { resolveQaReadPathToCwd } from "openclaw/plugin-sdk/qa-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isScalar, LineCounter, parseDocument } from "yaml";
 import { extractGatewayMessageText } from "./gateway-log-sentinel.js";
-import { findQaMissionInstruction } from "./model-switch-mission.js";
+import {
+  findQaMissionInstruction,
+  missionFromPackRead,
+  modelSwitchPackPath,
+} from "./model-switch-mission.js";
 import { projectQaToolActivity } from "./tool-activity.js";
 
 /** Read the candidate pack mounted at workspace/repo, including its source location. */
@@ -23,10 +27,14 @@ export async function readModelSwitchMission(repoRoot: string) {
   }
   const start = lineCounter.linePos(kickoff.range[0]).line;
   const physical = findQaMissionInstruction(source.slice(kickoff.range[0], kickoff.range[1]));
+  if (physical?.text === mission.text) {
+    return { instruction: mission.text, line: start + physical.heading, limit: physical.count };
+  }
+  // Folded or escaped YAML needs its scalar header and continuation lines to decode.
   return {
     instruction: mission.text,
-    line: start + (physical?.heading ?? 0),
-    limit: physical?.count ?? lineCounter.linePos(kickoff.range[1]).line - start + 1,
+    line: start,
+    limit: lineCounter.linePos(kickoff.range[1] - 1).line - start + 1,
   };
 }
 
@@ -55,16 +63,19 @@ export function hasModelSwitchReadEvidence(
   );
   const reads = calls.filter((call) => call.toolName === "read");
   if (
-    !reads.some(
-      (call) =>
-        call.callIndex >= alternateStart &&
-        call.result &&
-        extractGatewayMessageText(call.result).includes(mission),
-    )
+    !reads.some((call) => {
+      if (call.callIndex < alternateStart || !call.result) {
+        return false;
+      }
+      const limit =
+        isRecord(call.input) && typeof call.input.limit === "number" ? call.input.limit : undefined;
+      const text = extractGatewayMessageText(call.result);
+      return text === mission || missionFromPackRead(text, limit) === mission;
+    })
   ) {
     return false;
   }
-  const pack = path.resolve(workspaceDir, "repo/qa/scenarios/index.yaml");
+  const pack = path.resolve(workspaceDir, modelSwitchPackPath);
   return calls.every((call) => {
     const input = isRecord(call.input) ? call.input : undefined;
     if (call.toolName === "read") {
