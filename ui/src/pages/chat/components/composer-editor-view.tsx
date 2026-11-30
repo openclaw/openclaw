@@ -518,11 +518,12 @@ export function mountComposerEditor(
     requestSync,
     focus: () => view.focus(),
     select,
-    replace(text, from, to) {
+    replace(text, from, to, isolate) {
       sync();
       view.dispatch({
         changes: { from, to, insert: text },
         userEvent: "input.complete",
+        annotations: isolate ? isolateHistory.of("full") : undefined,
         selection: { anchor: from + text.length },
         scrollIntoView: true,
       });

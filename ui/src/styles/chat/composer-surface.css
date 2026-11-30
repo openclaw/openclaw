@@ -539,9 +539,10 @@
   display: block;
 }
 
-/* Keep an empty editor one line tall; typed drafts retain normal wrapping. */
+/* Keep the placeholder on one line without collapsing breaks. Chromium uses
+   the empty field's style when it lays out the caret for the first value write. */
 .agent-chat__composer-combobox > :is(textarea, input):placeholder-shown {
-  white-space: nowrap;
+  white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
 }
