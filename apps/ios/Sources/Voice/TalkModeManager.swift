@@ -2753,7 +2753,7 @@ final class TalkModeManager {
         return session
     }
 
-    private func stopRealtimeSession(preserveRuns: Bool = true) {
+    private func stopRealtimeSession() {
         let realtimeSession = self.realtimeSession
         if self.activeRealtimeVoiceSession == nil {
             // A stopped create may have returned its ID before the manager adopted it.
@@ -2763,7 +2763,7 @@ final class TalkModeManager {
             self.realtimeRelaySession != nil ||
             self.realtimeRelayStartGeneration != nil
         self.realtimeSession = nil
-        realtimeSession?.stop(preserveRuns: preserveRuns)
+        realtimeSession?.stop()
         // Relay callbacks do not carry the session object. Advance their owner
         // token before stop so buffered status/audio cannot reclaim PTT state.
         self.realtimeRelayGeneration &+= 1

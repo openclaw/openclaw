@@ -75,10 +75,9 @@ extension OpenClawSnapshotUITests {
         let stop = row.buttons["chat-stop-response"]
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         XCTAssertTrue(stop.waitForExistence(timeout: 10))
-        XCTAssertTrue(stop.isEnabled)
+        XCTAssertTrue(stop.wait(for: \.isEnabled, toEqual: true, timeout: 3))
         XCTAssertEqual(talk.count, 1)
         XCTAssertEqual(talk.firstMatch.label, "End voice conversation")
-        XCTAssertFalse(row.buttons["chat-camera-flip"].exists)
         XCTAssertLessThan(talk.firstMatch.frame.midX, stop.frame.midX)
         let primaryX = stop.frame.midX
         self.attachScreenshot(named: "talk-live-running")
@@ -88,7 +87,7 @@ extension OpenClawSnapshotUITests {
         let detachedStop = app.buttons["chat-stop-response"].firstMatch
         let start = app.buttons["chat-realtime-control"].firstMatch
         XCTAssertTrue(detachedStop.exists)
-        XCTAssertTrue(detachedStop.isEnabled)
+        XCTAssertTrue(detachedStop.wait(for: \.isEnabled, toEqual: true, timeout: 3))
         XCTAssertEqual(start.label, "Start voice conversation")
         XCTAssertLessThan(start.frame.midX, detachedStop.frame.midX)
         XCTAssertEqual(detachedStop.frame.midX, primaryX, accuracy: 1)
@@ -96,13 +95,12 @@ extension OpenClawSnapshotUITests {
 
         start.tap()
         XCTAssertTrue(row.waitForExistence(timeout: 3))
-        XCTAssertTrue(stop.isEnabled)
+        XCTAssertTrue(stop.wait(for: \.isEnabled, toEqual: true, timeout: 3))
         stop.tap()
         XCTAssertTrue(stop.waitForNonExistence(timeout: 3))
         XCTAssertTrue(row.exists)
         XCTAssertEqual(talk.count, 1)
         XCTAssertEqual(talk.firstMatch.label, "End voice conversation")
-        XCTAssertFalse(row.buttons["chat-camera-flip"].exists)
         XCTAssertEqual(talk.firstMatch.frame.midX, primaryX, accuracy: 1)
         self.attachScreenshot(named: "talk-live-idle")
     }

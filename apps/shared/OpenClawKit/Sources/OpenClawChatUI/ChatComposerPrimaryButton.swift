@@ -205,6 +205,8 @@ struct ChatComposerPrimaryButton: View {
     let visualSize: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Stop arrives under the finger that just tapped Send or End Talk, so it stays inert for a moment.
+    @State private var isStopArmed = false
     /// Set by the Send tap so the swap to Stop lands in the next frame: the send keeps the main
     /// thread busy for a few hundred milliseconds, which held a cross-fade on Send that long.
     /// A refused send keeps it until the next role change, which then swaps without a fade.
@@ -224,15 +226,15 @@ struct ChatComposerPrimaryButton: View {
             .accessibilityIdentifier(self.accessibilityIdentifier)
             .geometryGroup()
             .task(id: self.role) {
-                // Only a Stop replacing a Send just tapped in this slot needs a delay.
-                if self.role == .stop, self.swapsWithoutFade {
-                    do {
-                        try await Task.sleep(for: .milliseconds(700))
-                    } catch {
-                        return
-                    }
-                }
+                self.isStopArmed = false
                 self.swapsWithoutFade = false
+                guard self.role == .stop else { return }
+                do {
+                    try await Task.sleep(for: .milliseconds(700))
+                } catch {
+                    return
+                }
+                self.isStopArmed = true
             }
     }
 
@@ -318,7 +320,7 @@ struct ChatComposerPrimaryButton: View {
     }
 
     private var isInertStop: Bool {
-        self.role == .stop && (self.swapsWithoutFade || !self.stop.canStop)
+        self.role == .stop && (!self.isStopArmed || !self.stop.canStop)
     }
 
     private func face(for role: ChatComposerPrimaryRole) -> some View {
@@ -355,7 +357,7 @@ struct ChatComposerPrimaryButton: View {
         case .send:
             return !self.send.isEnabled
         case .stop:
-            return !self.stop.canStop || self.stop.isAborting || self.swapsWithoutFade
+            return !self.stop.canStop || self.stop.isAborting || !self.isStopArmed
         }
     }
 

@@ -135,7 +135,7 @@ extension OpenClawChatComposer {
     var cleanTrailingControls: some View {
         #if os(iOS)
         // Larger accessibility text gets its own row; at standard sizes only the name truncates.
-        if self.dynamicTypeSize.isAccessibilitySize {
+        if self.dynamicTypeSize.isAccessibilitySize, !self.cleanShowsCameraFlip {
             self.cleanStackedControls
         } else {
             self.cleanInlineControls(compactModel: false, showsSessionSettings: true)
@@ -181,15 +181,16 @@ extension OpenClawChatComposer {
             #if !os(iOS)
             self.cleanContextUsageMenu
             #endif
+            // Camera switching only displaces settings in the compact iOS footer.
             #if os(iOS)
-            self.cleanPhoneModelControls
+            if !self.cleanShowsCameraFlip { self.cleanPhoneModelControls }
             #elseif os(macOS)
             if showsSessionSettings {
                 self.cleanInlineModelPicker(compact: compactModel)
                 self.cleanInlineEffortMenu
             }
             #else
-            if showsSessionSettings {
+            if showsSessionSettings, !self.cleanShowsCameraFlip {
                 self.cleanInlineModelPicker(compact: compactModel)
                 self.cleanInlineEffortMenu.padding(.trailing, -CleanChatComposerMetrics.effortTrailingPadding)
             }
@@ -539,6 +540,13 @@ extension OpenClawChatComposer {
                 })
         }
 
+        if let talkControl, self.cleanShowsCameraFlip {
+            ChatCameraFlipButton(
+                control: talkControl,
+                controlHeight: self.cleanControlHeight,
+                visualSize: self.cleanIconControlSize)
+        }
+
         #if os(iOS)
         let usesPhonePrimaryControl = true
         #else
@@ -562,6 +570,11 @@ extension OpenClawChatComposer {
         }
 
         self.cleanTrailingControl
+    }
+
+    private var cleanShowsCameraFlip: Bool {
+        guard let talkControl = self.talkControl else { return false }
+        return ChatCameraFlipButton.isAvailable(for: talkControl)
     }
 }
 

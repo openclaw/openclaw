@@ -83,7 +83,6 @@ struct ChatGatewayTransportTests {
         #expect(requests[2].params["sessionKey"]?.value as? String == "agent:other:main")
         #expect(requests[2].params["agentId"] == nil)
         #expect(requests[2].params["runId"]?.value as? String == "run-1")
-        #expect(requests[2].params["userInitiated"]?.value as? Bool == true)
     }
 
     @Test func `branch operations use the platform authority hook and propagate its rejection`() async throws {

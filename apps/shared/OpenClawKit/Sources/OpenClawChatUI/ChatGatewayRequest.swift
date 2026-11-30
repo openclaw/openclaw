@@ -299,14 +299,10 @@ public enum OpenClawChatGatewayRequests {
         sessionKey: String,
         agentID: String?,
         runID: String,
-        requestTimeoutMs: Int = 10000,
-        userInitiated: Bool = false) -> OpenClawChatGatewayRequest
+        requestTimeoutMs: Int = 10000) -> OpenClawChatGatewayRequest
     {
         var params = self.sessionParams(sessionKey: sessionKey, agentID: agentID, key: "sessionKey")
         params["runId"] = AnyCodable(runID)
-        if userInitiated {
-            params["userInitiated"] = AnyCodable(true)
-        }
         return OpenClawChatGatewayRequest(
             method: "chat.abort",
             params: params,

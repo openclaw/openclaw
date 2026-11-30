@@ -686,6 +686,12 @@ struct OpenClawChatComposer: View {
                         sessionKey: self.viewModel.sessionKey,
                         helpText: self.talkHelpText(talkControl),
                         style: .full)
+                    if ChatCameraFlipButton.isAvailable(for: talkControl) {
+                        ChatCameraFlipButton(
+                            control: talkControl,
+                            controlHeight: 32,
+                            visualSize: 32)
+                    }
                 }
                 if self.style == .standard {
                     ChatConnectionPill(

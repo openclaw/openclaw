@@ -168,10 +168,6 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private static let dataChannelLabel = "oai-events"
     private static let toolCallTimeoutSeconds = 12
     private static let toolResultTimeoutSeconds = 45
-    static let userStoppedConsultToolResult = [
-        "status": "cancelled_by_user",
-        "message": "The user stopped this task. Do not retry unless the user asks again.",
-    ]
     private static let agentWaitSliceSeconds = 3
     private static let agentWaitRequestGraceSeconds = 15
     private static let historyFallbackTimeoutSeconds = 5
@@ -206,7 +202,6 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private typealias ConsultRun = (id: String, target: OpenClawChatSessionTarget)
     private var activeToolRuns: [String: ConsultRun] = [:]
     private var stopped = false
-    private var preserveRunsOnStop = false
     private var peerReady = false
     private var readinessWaiter: CheckedContinuation<Void, Error>?
     private var readinessTimeout: Task<Void, Never>?
@@ -221,17 +216,12 @@ final class TalkRealtimeWebRTCSession: NSObject {
         var args: String
     }
 
-    private struct ConsultAborted: Error {
-        let userInitiated: Bool
-    }
-
     private struct AgentWaitResponse: Decodable {
         let status: String?
         let startedAt: Double?
         let error: String?
         let stopReason: String?
         let providerStarted: Bool?
-        let userInitiated: Bool?
     }
 
     init(
@@ -279,7 +269,6 @@ final class TalkRealtimeWebRTCSession: NSObject {
         self.assistantAudioFinishTask?.cancel()
         self.assistantAudioFinishTask = nil
         self.stopped = false
-        self.preserveRunsOnStop = false
         self.peerReady = false
         self.liveCaptionBuffer.reset()
         self.resetTranscriptOrder()
@@ -356,11 +345,9 @@ final class TalkRealtimeWebRTCSession: NSObject {
         self.observeReadiness()
     }
 
-    func stop(preserveRuns: Bool = true) {
+    /// Ends the call only; accepted consult runs keep going and answer in chat.
+    func stop() {
         let shouldNotify = !self.stopped
-        if !self.stopped {
-            self.preserveRunsOnStop = preserveRuns
-        }
         self.stopped = true
         self.peerReady = false
         self.finishReadiness(error: CancellationError())
@@ -370,7 +357,11 @@ final class TalkRealtimeWebRTCSession: NSObject {
         self.resetTranscriptOrder()
         self.audioLevelPollTask?.cancel()
         self.audioLevelPollTask = nil
-        self.cancelActiveToolCalls(preserveRuns: self.preserveRunsOnStop)
+        for task in self.activeToolTasks.values {
+            task.cancel()
+        }
+        self.activeToolTasks.removeAll()
+        self.activeToolRuns.removeAll()
         self.toolBuffers.removeAll()
         self.dataChannel?.close()
         self.dataChannel = nil
@@ -417,18 +408,6 @@ final class TalkRealtimeWebRTCSession: NSObject {
     private func checkNotStopped() throws {
         if self.stopped {
             throw CancellationError()
-        }
-    }
-
-    private func cancelActiveToolCalls(preserveRuns: Bool = true) {
-        let runs = Array(activeToolRuns.values)
-        for task in self.activeToolTasks.values {
-            task.cancel()
-        }
-        self.activeToolTasks.removeAll()
-        self.activeToolRuns.removeAll()
-        for run in runs where !preserveRuns {
-            _ = Self.abortChatRun(gateway: self.gateway, run: run)
         }
     }
 
@@ -650,7 +629,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
             let stream = await gateway.subscribeServerEvents(bufferingNewest: 200)
             try Task.checkCancellation()
             try self.checkNotStopped()
-            // Retain the bounded acknowledgement after Stop so its exact run can be aborted.
+            // End Talk keeps an acknowledged run going, so the request is not tied to this task.
             let res = try await Task { [gateway] in
                 try await gateway.request(
                     method: "talk.client.toolCall",
@@ -666,9 +645,6 @@ final class TalkRealtimeWebRTCSession: NSObject {
                 sessionKey: response.agentSessionKey ?? self.sessionKey,
                 agentID: response.agentId))
             if Task.isCancelled || self.stopped {
-                if !self.preserveRunsOnStop {
-                    await Self.abortChatRun(gateway: self.gateway, run: run).value
-                }
                 return
             }
             self.activeToolRuns[callId] = run
@@ -682,11 +658,6 @@ final class TalkRealtimeWebRTCSession: NSObject {
             self.submitToolResult(callId: callId, result: ["result": result])
         } catch is CancellationError {
             return
-        } catch let aborted as ConsultAborted {
-            guard !Task.isCancelled, !self.stopped else { return }
-            self.submitToolResult(callId: callId, result: aborted.userInitiated
-                ? Self.userStoppedConsultToolResult
-                : ["status": "cancelled", "message": "The task was canceled. Do not retry automatically."])
         } catch {
             Self.logger.error("realtime tool call failed: \(error.localizedDescription, privacy: .public)")
             if let run = activeToolRuns[callId] {
@@ -841,7 +812,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
                         return OpenClawChatEventText.assistantText(from: chatEvent) ?? "OpenClaw finished with no text."
                     }
                     if chatEvent.state == "aborted" {
-                        throw ConsultAborted(userInitiated: chatEvent.userInitiated == true)
+                        throw Self.failure(9, "OpenClaw realtime tool call aborted")
                     }
                     if chatEvent.state == "error" {
                         throw Self.failure(10, "OpenClaw realtime tool call failed")
@@ -889,9 +860,6 @@ final class TalkRealtimeWebRTCSession: NSObject {
             if wait.startedAt != nil || wait.providerStarted == true {
                 sawProviderStart = true
             }
-            if status == "error", wait.userInitiated == true || wait.stopReason == "rpc" {
-                throw ConsultAborted(userInitiated: wait.userInitiated == true)
-            }
             switch status {
             case "ok":
                 if let text = try await Self.waitForAssistantTextFromHistory(
@@ -908,7 +876,7 @@ final class TalkRealtimeWebRTCSession: NSObject {
             case "error":
                 throw Self.failure(14, wait.error ?? "OpenClaw realtime tool call failed")
             case "aborted", "cancelled", "canceled":
-                throw ConsultAborted(userInitiated: wait.userInitiated == true)
+                throw Self.failure(15, wait.stopReason ?? "OpenClaw realtime tool call aborted")
             default:
                 break
             }

@@ -2,6 +2,51 @@ import Foundation
 import SwiftUI
 
 @MainActor
+struct ChatCameraFlipButton: View {
+    let control: OpenClawChatTalkControl
+    let controlHeight: CGFloat
+    let visualSize: CGFloat
+
+    static func isAvailable(for control: OpenClawChatTalkControl) -> Bool {
+        control.isEnabled && control.cameraFacing != nil && control.flipCamera != nil
+    }
+
+    var body: some View {
+        Button {
+            self.control.flipCamera?()
+        } label: {
+            // A plain glyph like the composer's other secondary controls: no disc, no tint.
+            Image(systemName: "arrow.triangle.2.circlepath.camera")
+                #if os(iOS)
+                    .font(OpenClawChatTypography.composerGlyph)
+                    .foregroundStyle(CleanChatComposerMetrics.footerInk)
+                #else
+                    .font(OpenClawChatTypography.body(size: 14, weight: .semibold, relativeTo: .subheadline))
+                    .foregroundStyle(.secondary)
+                #endif
+                .frame(width: self.visualSize, height: self.visualSize)
+                .frame(width: self.controlHeight, height: self.controlHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(self.accessibilityLabel)
+        .accessibilityIdentifier("chat-camera-flip")
+        .help(self.accessibilityLabel)
+    }
+
+    private var accessibilityLabel: String {
+        switch self.control.cameraFacing {
+        case .front:
+            String(localized: "Switch to back camera")
+        case .back:
+            String(localized: "Switch to front camera")
+        case nil:
+            String(localized: "Flip camera")
+        }
+    }
+}
+
+@MainActor
 struct ChatTalkButton: View {
     enum Style {
         case full

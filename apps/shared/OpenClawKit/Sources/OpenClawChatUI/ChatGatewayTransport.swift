@@ -55,8 +55,7 @@ extension OpenClawChatGatewayTransport {
         let request = OpenClawChatGatewayRequests.abortRun(
             sessionKey: target.sessionKey,
             agentID: target.agentID,
-            runID: runId,
-            userInitiated: true)
+            runID: runId)
         _ = try await self.requestChatGateway(request)
     }
 

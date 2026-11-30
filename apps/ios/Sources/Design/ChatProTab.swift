@@ -528,6 +528,10 @@ struct ChatProTab: View {
             selectInputDevice: { deviceID in
                 appModel.talkMode.selectInputDevice(deviceID)
             },
+            cameraFacing: appModel.preferredCameraFacing == .front ? .front : .back,
+            flipCamera: {
+                appModel.flipPreferredCameraFacing()
+            },
             openSettings: {
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     UIApplication.shared.open(url)
