@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, readlinkSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
+import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { initializeGatewayResourceProfile } from "./gateway-resource-profile.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
@@ -54,6 +55,12 @@ afterEach(async () => {
     initializeGatewayResourceProfile({ profile: "standard" }),
     undefined,
   );
+});
+
+it("keeps console capture out of the shared host until an endpoint needs it", () => {
+  expect(
+    findSourceImportBackedges("src/infra/shared-worker-host.worker.ts", ["src/logging/console.ts"]),
+  ).toEqual([]);
 });
 
 it("hosts nothing outside the lean profile", () => {
