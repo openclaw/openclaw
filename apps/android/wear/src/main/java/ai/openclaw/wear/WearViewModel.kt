@@ -44,6 +44,32 @@ internal class WearComposerDraft(
   val editedAfterSend: Boolean = false,
 ) : Serializable
 
+// Match the phone composer's Activity saved-state budget. Keep whole records, including the
+// original retry key/message, and give unresolved sends first claim on the checkpoint.
+private const val MAX_SAVED_DRAFT_OWNERS = 16
+private const val MAX_SAVED_DRAFT_CHARS = 64 * 1024
+
+private fun Map<WearDraftTarget, WearComposerDraft>.checkpoint(): ArrayList<Pair<WearDraftTarget, WearComposerDraft>> {
+  val saved = ArrayList<Pair<WearDraftTarget, WearComposerDraft>>()
+  var remaining = MAX_SAVED_DRAFT_CHARS.toLong()
+  val newestFirst = entries.reversed()
+  for (pending in listOf(true, false)) {
+    for ((owner, draft) in newestFirst) {
+      if (saved.size == MAX_SAVED_DRAFT_OWNERS) break
+      val attempt = draft.attempt
+      if ((attempt != null) != pending) continue
+      val chars =
+        draft.text.length.toLong() + owner.phoneNodeId.length + owner.gatewayRoute.length + owner.agentId.length + owner.sessionKey.length +
+          (attempt?.run { message.length.toLong() + idempotencyKey.length + phoneNodeId.length + sessionKey.length + gatewayRoute.orEmpty().length } ?: 0L)
+      if (chars > remaining) continue
+      remaining -= chars
+      saved.add(owner to draft)
+    }
+  }
+  saved.reverse()
+  return saved
+}
+
 internal data class WearReplyAbort(
   val rpcRunId: String?,
   val replyRunId: String,
@@ -395,7 +421,8 @@ internal class WearViewModel(
   // Non-activity owners (including the headless test fixtures) do not have a saved-state registry.
   constructor(application: Application) : this(application, SavedStateHandle())
 
-  val drafts = savedState.getMutableStateFlow("composerDrafts", hashMapOf<WearDraftTarget, WearComposerDraft>())
+  private val mutableDrafts = MutableStateFlow(savedState.get<ArrayList<Pair<WearDraftTarget, WearComposerDraft>>>("composerDraftSnapshot").orEmpty().toMap())
+  val drafts = mutableDrafts.asStateFlow()
 
   private val app = application as WearApplication
   private val repository = app.gatewayRepository
@@ -707,7 +734,11 @@ internal class WearViewModel(
     target: WearDraftTarget,
     draft: WearComposerDraft?,
   ) {
-    drafts.value = HashMap(drafts.value).apply { if (draft == null) remove(target) else put(target, draft) }
+    val live = LinkedHashMap(drafts.value)
+    live.remove(target)
+    if (draft != null && (draft.text.isNotEmpty() || draft.attempt != null)) live[target] = draft
+    mutableDrafts.value = live
+    savedState["composerDraftSnapshot"] = live.checkpoint()
   }
 
   private fun settleDraft(
@@ -865,7 +896,7 @@ internal class WearViewModel(
         if (!isCurrentSessionAction(session, routeGeneration) || !mutableState.value.connected) return@launch
         if (abort != null && mutableState.value.replyAbort !== abort) return@launch
         if (aborted && runId != null) {
-          settleDraft(current.draftTarget, runId, accepted = false)
+          settleDraft(current.draftTarget, runId, accepted = true)
           val retired = sendAttemptTracker.retire(session.key, session.phoneNodeId, runId)
           mutableState.update { state ->
             state.copy(

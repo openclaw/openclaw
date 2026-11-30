@@ -1517,10 +1517,43 @@ class WearChatEventFlowTest {
       flow.vm.abort()
       flow.idle()
       assertNull(flow.state.pendingReply)
+      assertNull("The exact abort ACK proves the original send was delivered", flow.vm.drafts.value[flow.state.draftTarget])
       flow.sendFails = false
       flow.send()
       assertTrue("Abort must retire the ambiguous request, not replay it", flow.runId != firstRun)
     }
+
+  @Test
+  fun exactAbortKeepsOnlyAnInterveningNonemptyEdit() {
+    for (edit in listOf("Next message", "")) {
+      withFlow { flow ->
+        val owner = checkNotNull(flow.state.draftTarget)
+        flow.sendFails = true
+        flow.send()
+        flow.abortGate = CompletableDeferred()
+        flow.vm.abort()
+        flow.idle()
+        flow.vm.editDraft(owner, edit)
+        assertEquals(
+          flow.runId,
+          flow.vm.drafts.value[owner]
+            ?.attempt
+            ?.idempotencyKey,
+        )
+        flow.abortGate?.complete(Unit)
+        flow.idle()
+        assertEquals(
+          edit.takeIf { it.isNotEmpty() },
+          flow.vm.drafts.value[owner]
+            ?.text,
+        )
+        assertNull(
+          flow.vm.drafts.value[owner]
+            ?.attempt,
+        )
+      }
+    }
+  }
 
   @Test
   fun foreignDeltasCannotEraseTheOnlyObservedOwnTerminal() {
@@ -2717,6 +2750,58 @@ class WearChatEventFlowTest {
         flow.vm.drafts.value
           .isEmpty(),
       )
+    }
+
+  @Test
+  @Config(qualifiers = "w400dp-h800dp-mdpi")
+  fun clearingTheRetainedEditorRestoresOrdinaryInput() =
+    withFlow { flow ->
+      flow.observeApp()
+      flow.vm.editDraft(checkNotNull(flow.state.draftTarget), "Unsent")
+      val field = checkNotNull(flow.editableDraft())
+      assertEquals(true, field.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("")))
+      assertNull(flow.editableDraft())
+      flow.clickAppAction("Type")
+      flow.completeInput(dictate = false, text = "Replacement")
+      assertEquals(listOf("Replacement"), flow.sentMessages)
+    }
+
+  @Test
+  fun recreationKeepsOnlyCompleteBudgetedDraftsIncludingTheUncertainRetry() =
+    withFlow { flow ->
+      flow.recreateViewModel()
+      val owner = checkNotNull(flow.state.draftTarget)
+      flow.sendFails = true
+      flow.send()
+      val run = flow.runId
+      val small = (1..18).map { owner.copy(sessionKey = "small-$it") }
+      small.forEach { flow.vm.editDraft(it, "short") }
+      val older = owner.copy(sessionKey = "older")
+      val newer = owner.copy(sessionKey = "newer")
+      val oversized = owner.copy(sessionKey = "oversized")
+      val longText = "x".repeat(40 * 1024)
+      val tooLong = "y".repeat(65 * 1024)
+      flow.vm.editDraft(older, longText)
+      flow.vm.editDraft(newer, longText)
+      flow.vm.editDraft(oversized, tooLong)
+      assertEquals(22, flow.vm.drafts.value.size)
+      assertEquals(
+        tooLong,
+        flow.vm.drafts.value[oversized]
+          ?.text,
+      )
+
+      flow.recreateViewModel()
+      assertEquals((small.takeLast(14) + newer + owner).toSet(), flow.vm.drafts.value.keys)
+      assertEquals(
+        longText,
+        flow.vm.drafts.value[newer]
+          ?.text,
+      )
+      assertEquals(listOf(run), flow.sentRunIds)
+      flow.sendFails = false
+      flow.send()
+      assertEquals(listOf(run, run), flow.sentRunIds)
     }
 
   @Test
