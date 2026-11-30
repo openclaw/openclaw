@@ -1,6 +1,11 @@
+import { mkdtempSync, rmSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig, PluginRuntime } from "openclaw/plugin-sdk/core";
+import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime";
 import { upsertSessionEntry, type SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import type * as SessionTranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
@@ -443,6 +448,135 @@ describe("slash-http cfg threading", () => {
       await expectProcessing(createHandler({}));
 
       expectSent("Sorry, something went wrong processing that command.", { replyToId: "root-1" });
+    });
+  });
+
+  describe("native picker trigger replay", () => {
+    const stateDirs: string[] = [];
+    let previousStateDir: string | undefined;
+    let triggerSequence = 0;
+
+    function nextTriggerId(label: string): string {
+      return `${label}-${++triggerSequence}`;
+    }
+
+    function setTriggerId(triggerId: string): void {
+      mockState.parseSlashCommandPayload.mockReturnValue({
+        ...fixtures.payload,
+        trigger_id: triggerId,
+      });
+    }
+
+    async function visibleNoModelsPosts() {
+      const results = await Promise.allSettled(
+        mockState.sendMessageMattermost.mock.results.map((result) => result.value),
+      );
+      return mockState.sendMessageMattermost.mock.calls.filter(
+        ([, content], index) =>
+          content === "No models available." && results[index]?.status === "fulfilled",
+      );
+    }
+
+    beforeEach(() => {
+      previousStateDir = process.env.OPENCLAW_STATE_DIR;
+      const stateDir = mkdtempSync(path.join(tmpdir(), "openclaw-mattermost-picker-replay-"));
+      stateDirs.push(stateDir);
+      process.env.OPENCLAW_STATE_DIR = stateDir;
+      resetPluginStateStoreForTests({ closeDatabase: false });
+    });
+
+    afterEach(() => {
+      resetPluginStateStoreForTests();
+      if (previousStateDir === undefined) {
+        delete process.env.OPENCLAW_STATE_DIR;
+      } else {
+        process.env.OPENCLAW_STATE_DIR = previousStateDir;
+      }
+      for (const stateDir of stateDirs.splice(0)) {
+        rmSync(stateDir, { recursive: true, force: true });
+      }
+    });
+
+    it("publishes one picker for a sequential duplicate trigger id", async () => {
+      setTriggerId(nextTriggerId("sequential"));
+      const handler = createHandler({});
+
+      await expectProcessing(handler);
+      await expectProcessing(handler);
+
+      expect(mockState.buildPreparedModelsProviderData).toHaveBeenCalledTimes(1);
+      expect(await visibleNoModelsPosts()).toHaveLength(1);
+    });
+
+    it("publishes for a distinct trigger id", async () => {
+      mockState.parseSlashCommandPayload
+        .mockReturnValueOnce({ ...fixtures.payload, trigger_id: nextTriggerId("first") })
+        .mockReturnValueOnce({ ...fixtures.payload, trigger_id: nextTriggerId("second") });
+      const handler = createHandler({});
+
+      await expectProcessing(handler);
+      await expectProcessing(handler);
+
+      expect(await visibleNoModelsPosts()).toHaveLength(2);
+    });
+
+    it("suppresses an in-flight duplicate trigger id", async () => {
+      setTriggerId(nextTriggerId("inflight"));
+      let releaseCatalog!: () => void;
+      const catalogGate = new Promise<void>((resolve) => {
+        releaseCatalog = resolve;
+      });
+      mockState.buildPreparedModelsProviderData.mockImplementationOnce(async () => {
+        await catalogGate;
+        return fixtures.catalog();
+      });
+      const handler = createHandler({});
+
+      const first = expectProcessing(handler);
+      const second = expectProcessing(handler);
+      releaseCatalog();
+      await Promise.all([first, second]);
+
+      expect(mockState.buildPreparedModelsProviderData).toHaveBeenCalledTimes(1);
+      expect(await visibleNoModelsPosts()).toHaveLength(1);
+    });
+
+    it("releases the trigger id when delivery fails before a visible post", async () => {
+      setTriggerId(nextTriggerId("retry"));
+      mockState.sendMessageMattermost.mockRejectedValueOnce(new Error("network down"));
+      const handler = createHandler({});
+
+      await expectProcessing(handler);
+      await expectProcessing(handler);
+      await expectProcessing(handler);
+
+      expect(mockState.buildPreparedModelsProviderData).toHaveBeenCalledTimes(2);
+      expect(await visibleNoModelsPosts()).toHaveLength(1);
+    });
+
+    it("commits a visible partial delivery so a retry does not duplicate the picker", async () => {
+      setTriggerId(nextTriggerId("partial"));
+      mockState.sendMessageMattermost.mockRejectedValueOnce(
+        createChannelPartialDeliveryError(new Error("later post failed"), {
+          messageIds: ["post-1"],
+          visibleReplySent: true,
+        }),
+      );
+      const handler = createHandler({});
+
+      await expectProcessing(handler);
+      await expectProcessing(handler);
+
+      expect(mockState.buildPreparedModelsProviderData).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps posting when the callback carries no trigger id", async () => {
+      const handler = createHandler({});
+
+      await expectProcessing(handler);
+      await expectProcessing(handler);
+
+      expect(await visibleNoModelsPosts()).toHaveLength(2);
     });
   });
 });
