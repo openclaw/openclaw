@@ -675,6 +675,69 @@ describe("recoverEmbeddedRunOverflow", () => {
     expect(mocks.truncateOversizedToolResults).not.toHaveBeenCalled();
   });
 
+  // Small-context models: tools and system prompt take a large share, so an ordinary large
+  // message fits alone yet leaves no room for any history. Compaction cannot make it fit.
+  it.each([
+    { pending: 0.6, compacts: false },
+    { pending: 0.3, compacts: true },
+  ])(
+    "stops when fixed + pending reaches the window (pending $pending of window)",
+    async ({ pending, compacts }) => {
+      const contextWindow = 32_000;
+      const input = makeInput({
+        contextTokenBudget: contextWindow,
+        attempt: {
+          terminal: { kind: "failed", source: "precheck", error: overflowError() },
+          sessionIdUsed: "session-1",
+          messagesSnapshot: [],
+          preflightRecovery: { route: "compact_only", pressure: "overflow" },
+        },
+      });
+      input.state.compactionRequestBudget = {
+        contextWindow,
+        reserveTokens: 0,
+        fixedTokens: contextWindow * 0.5,
+        pendingTokens: contextWindow * pending,
+      };
+      const result = await recoverEmbeddedRunOverflow(input);
+      if (compacts) {
+        expect(mocks.compact).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(result).toEqual({
+        action: "surface",
+        kind: "context_overflow",
+        errorText: expect.any(String),
+        userText:
+          "This message plus the model's fixed context (system prompt and tools) exceeds the context window. Send a smaller message or use a larger-context model.",
+      });
+      expect(mocks.compact).not.toHaveBeenCalled();
+      expect(input.state.overflowCompactionAttempts).toBe(0);
+    },
+  );
+
+  it("reports a compaction that cannot keep any recent message as an unshrinkable request", async () => {
+    const reason =
+      "No complete recent message fits beside the foreground prompt, tools, and summary. Reduce the request or select a larger context window.";
+    mocks.compact.mockResolvedValueOnce({ ok: false, compacted: false, reason });
+    const input = makeInput({
+      attempt: {
+        terminal: { kind: "failed", source: "precheck", error: overflowError() },
+        sessionIdUsed: "session-1",
+        messagesSnapshot: [],
+      },
+    });
+    const result = await recoverEmbeddedRunOverflow(input);
+    expect(result).toMatchObject({
+      action: "surface",
+      kind: "compaction_failure",
+      userText: reason,
+    });
+    expect(mocks.warn).toHaveBeenCalledWith(
+      expect.stringContaining("suggestedAction=reduce_context"),
+    );
+  });
+
   it("rejects oversized pending input once and answers after its persisted history is compacted", async () => {
     const contextWindow = 40_000;
     const systemPrompt = "Follow the project rules. ".repeat(2_000);
@@ -704,7 +767,7 @@ describe("recoverEmbeddedRunOverflow", () => {
       hookMessagesForCurrentPrompt: manager.buildSessionContext().messages,
       includeBoundaryTimestamp: false,
       promptForPrecheck: oversized,
-      pendingInputTokens: requestBudget.pendingTokens,
+      compactionRequestBudget: requestBudget,
       reserveTokens: 10_000,
       sessionMessageCount: 3,
       systemPrompt,
