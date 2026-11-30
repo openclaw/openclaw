@@ -393,7 +393,7 @@ function frozenWorkflowFixture(
   const targetFiles = Object.entries({
     "package.json": '{"type":"module","version":"2026.7.33"}',
     ...files,
-  }).sort(([left], [right]) => left.localeCompare(right));
+  }).toSorted(([left], [right]) => left.localeCompare(right));
   // PATH is part of the seed identity so guarded Git backends are still exercised.
   const targetKey = JSON.stringify([process.env.PATH, targetFiles]);
   let targetTemplate = targetTemplates.get(targetKey);
