@@ -3885,6 +3885,7 @@ function splitOversizedCompactGroup(
 ): Array<{ group: NodeTestShardGroup; seconds: number }> {
   // Hybrid groups must fit both the first-attempt runner and hosted retries;
   // a faster retry estimate must not leave a slow first attempt unsplit.
+  const usesHostedSplits = usesExpandedRunnerProfile(runnerBackend);
   const isCliProcess = group.shard_name === "agentic-cli-process";
   const isTooling = isParallelToolingGroup(group);
   const timeScale = runnerBackend === "github" && !isTooling ? hostedTimeScale : 1;
@@ -3913,15 +3914,17 @@ function splitOversizedCompactGroup(
     observedSeconds,
     storageModuleWorkFloor(group, runnerBackend),
   );
-  const measuredHostedSeconds = Math.max(
-    estimateCompactGroupSeconds(group, "github"),
-    observedSeconds > 0
-      ? runnerBackend === "github"
-        ? observedSeconds
-        : estimateCompactStripeSeconds(group, "github") ||
-          observedSeconds * COMPACT_GITHUB_GROUP_SECONDS_SCALE
-      : 0,
-  );
+  const measuredHostedSeconds = usesHostedSplits
+    ? Math.max(
+        estimateCompactGroupSeconds(group, "github"),
+        observedSeconds > 0
+          ? runnerBackend === "github"
+            ? observedSeconds
+            : estimateCompactStripeSeconds(group, "github") ||
+              observedSeconds * COMPACT_GITHUB_GROUP_SECONDS_SCALE
+          : 0,
+      )
+    : 0;
   if (!canSplitWholeConfigGroup(group.shard_name)) {
     return [{ group, seconds: measuredProfileSeconds }];
   }
@@ -3944,18 +3947,20 @@ function splitOversizedCompactGroup(
     blacksmith: parallelGateway
       ? (readCompactGroupSeconds({ ...group, timing_key: splitTimingParent }, "blacksmith") ?? 0)
       : 0,
-    github: parallelGateway
-      ? (readCompactGroupSeconds({ ...group, timing_key: splitTimingParent }, "github") ?? 0)
-      : 0,
+    github:
+      usesHostedSplits && parallelGateway
+        ? (readCompactGroupSeconds({ ...group, timing_key: splitTimingParent }, "github") ?? 0)
+        : 0,
   };
   const hasSplitTimingHistory =
     !isTooling &&
     (["blacksmith", "github"] as const).some(
       (profile) =>
-        splitParentSeconds[profile] > 0 ||
-        Object.keys(readCompactGroupTimings(profile)).some((key) =>
-          splitTimingPrefixes.some((prefix) => key.startsWith(prefix)),
-        ),
+        (profile !== "github" || usesHostedSplits) &&
+        (splitParentSeconds[profile] > 0 ||
+          Object.keys(readCompactGroupTimings(profile)).some((key) =>
+            splitTimingPrefixes.some((prefix) => key.startsWith(prefix)),
+          )),
     );
   if (
     !isCliProcess &&
@@ -3997,10 +4002,12 @@ function splitOversizedCompactGroup(
       : undefined;
   const splitBuildSeconds = splitBuildMode ? VITEST_PRETEST_BUILD_SECONDS[splitBuildMode] : 0;
   const hostedProfileSeconds = Math.max(measuredHostedSeconds, isCliProcess ? totalWeight : 0);
-  const splitSeconds = Math.max(
-    profileSeconds + splitBuildSeconds,
-    hostedProfileSeconds + Math.round(splitBuildSeconds * COMPACT_GITHUB_GROUP_SECONDS_SCALE),
-  );
+  const splitSeconds = usesHostedSplits
+    ? Math.max(
+        profileSeconds + splitBuildSeconds,
+        hostedProfileSeconds + Math.round(splitBuildSeconds * COMPACT_GITHUB_GROUP_SECONDS_SCALE),
+      )
+    : profileSeconds + splitBuildSeconds;
   if (!includePatterns || includePatterns.length < 2 || totalWeight === 0) {
     return [
       {
@@ -4114,7 +4121,7 @@ function splitOversizedCompactGroup(
       // The fixed build stays with its runtime child; only remaining test
       // work benefits from more stripes. Empty include lists run the whole config.
       const remainingSeconds = isTooling
-        ? estimateParallelToolingSeconds(group, files, "github")
+        ? estimateParallelToolingSeconds(group, files, packTooling ? "github" : runnerBackend)
         : runtimePartition
           ? (seconds * files.reduce((sum, file) => sum + weightForFile(file), 0)) / totalWeight
           : seconds;
@@ -4212,13 +4219,15 @@ function splitOversizedCompactGroup(
         readCompleteSplitGenerationSeconds(readCompactGroupTimings("blacksmith"), selector) ?? 0,
     ),
   );
-  const completeHostedSeconds = Math.max(
-    splitParentSeconds.github,
-    ...selectors.map(
-      (selector) =>
-        readCompleteSplitGenerationSeconds(readCompactGroupTimings("github"), selector) ?? 0,
-    ),
-  );
+  const completeHostedSeconds = usesHostedSplits
+    ? Math.max(
+        splitParentSeconds.github,
+        ...selectors.map(
+          (selector) =>
+            readCompleteSplitGenerationSeconds(readCompactGroupTimings("github"), selector) ?? 0,
+        ),
+      )
+    : 0;
   const completeMeasuredSeconds =
     runnerBackend === "github"
       ? completeHostedSeconds
