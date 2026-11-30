@@ -76,6 +76,7 @@ type ProviderModelRouteAuthDecision =
       route?: ProviderModelRouteCandidate;
       /** Credential contracts cannot serve this route, independently of readiness. */
       authModeIncompatible?: true;
+      userMessage?: string;
     };
 
 export type ProviderModelRouteMaterializationAuthMode = "api_key" | "aws-sdk" | "oauth" | "token";
@@ -228,7 +229,10 @@ export function selectProviderModelAuthSources(params: {
 }
 
 function reject(
-  reason: Extract<ProviderModelRouteAuthDecision, { kind: "rejected" }>["reason"],
+  reason: Exclude<
+    Extract<ProviderModelRouteAuthDecision, { kind: "rejected" }>["reason"],
+    "required-profile"
+  >,
   message: string,
   facts: {
     source?: ProviderModelAuthProfileSource;
@@ -242,7 +246,7 @@ function reject(
     message,
     ...(facts.source ? { source: facts.source } : {}),
     ...(facts.route ? { route: facts.route } : {}),
-    ...(facts.authModeIncompatible ? { authModeIncompatible: true } : {}),
+    ...(facts.authModeIncompatible ? { authModeIncompatible: true, userMessage: message } : {}),
   };
 }
 
@@ -421,19 +425,27 @@ export function selectProviderModelRouteAuth(params: {
     ];
   }
   if (requiredProfile && routeProfileAttempts.length === 0) {
-    const accepted = params.resolution.routes
-      .map((candidate) => candidate.authRequirement)
-      .filter((value, index, values) => values.indexOf(value) === index)
-      .join(" or ");
-    return reject(
-      "required-profile",
-      `Auth profile "${requiredProfile.profileId}" is not compatible with ${params.provider}; the selected model route requires ${accepted} authentication.`,
-      {
-        source: requiredProfile,
-        authModeIncompatible:
-          resolveProviderModelRouteAuthRequirement(requiredProfile.mode) !== undefined,
-      },
+    const accepted = [...new Set(params.resolution.routes.map((route) => route.authRequirement))];
+    const offered = resolveProviderModelRouteAuthRequirement(
+      requiredProfile.mode,
+      requiredProfile.authRequirement,
     );
+    const account = { "api-key": "an API key", subscription: "a subscription account" };
+    const mismatch = offered
+      ? `this run requires ${account[offered]}`
+      : "the required account does not authorize model inference";
+    return {
+      kind: "rejected",
+      reason: "required-profile",
+      source: requiredProfile,
+      message: `Auth profile "${requiredProfile.profileId}" is not compatible with ${params.provider}; the selected model route requires ${accepted.join(" or ")} authentication.`,
+      ...(offered || requiredProfile.authRequirement === null
+        ? {
+            authModeIncompatible: true,
+            userMessage: `This model route requires ${accepted.map((mode) => account[mode]).join(" or ")}, but ${mismatch}. Choose a compatible model route or change the account for this run.`,
+          }
+        : {}),
+    };
   }
   if (
     effectiveSourcePlan.kind === "automatic" &&

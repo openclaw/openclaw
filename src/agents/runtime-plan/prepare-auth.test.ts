@@ -325,6 +325,32 @@ it.each([
   },
 );
 
+it.each([
+  [oauth(), "This model route requires an API key, but this run requires a subscription account."],
+  [
+    oauth({ authFlow: "chatgpt-identity" }),
+    "This model route requires an API key, but the required account does not authorize model inference.",
+  ],
+] as const)(
+  "keeps the required account private in route mismatch guidance",
+  (credential, reason) => {
+    const profileId = "openai:private-account";
+    expectAuthError({
+      ...platform,
+      modelId: "chat-latest",
+      requiredAuthProfileId: profileId,
+      profiles: oneProfile(profileId, credential),
+    }).toThrow(
+      expect.objectContaining({
+        message: expect.stringContaining(profileId),
+        reason: "auth",
+        status: 401,
+        userMessage: `${reason} Choose a compatible model route or change the account for this run.`,
+      }),
+    );
+  },
+);
+
 it("still forwards the selected OAuth profile on an observed subscription route", () => {
   expect(
     preparePlan({
