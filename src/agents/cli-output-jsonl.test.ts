@@ -349,6 +349,31 @@ describe("parseCliJsonl", () => {
     );
   });
 
+  it.each([false, true])(
+    "clears the final message at captured boundaries (buffered: %s)",
+    (buffered) => {
+      const parser = createClaudeParser({ onCommentaryText: buffered ? () => {} : undefined });
+      const finals: string[] = [];
+      const capture = readFileSync(
+        "test/fixtures/cli/claude-2.1-subagent-forwarding.jsonl",
+        "utf8",
+      );
+      for (const line of capture.trimEnd().split("\n")) {
+        parser.push(line + "\n");
+        const { event } = JSON.parse(line) as { event?: { type: string } };
+        if (event?.type === "message_start" || event?.type === "message_stop") {
+          const output = parser.getOutput();
+          finals.push(output?.rawFinalText ?? output?.text ?? "");
+        }
+      }
+      const first = "Agent is running. I'll let you know the count when it finishes.";
+      const last = "There are **7 .d.ts files** in the ./package directory.";
+      // A tool-only message, then two text messages, followed by both results.
+      expect(finals).toEqual(["", "", "", first, "", last]);
+      expect(parser.getOutput()).toMatchObject({ textParts: [first, last], rawFinalText: last });
+    },
+  );
+
   it("reports semantic subagent records without admitting them to the parent lane", () => {
     const progress: string[] = [];
     const toolStarts: string[] = [];

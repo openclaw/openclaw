@@ -58,7 +58,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let pendingClaudeText = "";
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
-  let pendingMessageSeparator = false;
+  let pendingBoundary: "tool" | "message" | "message-after-tool" | undefined;
+  let currentMessageHadToolUse = false;
   let currentMessageStart = 0;
   let segmentStart = 0;
   // Streamed text from this offset on is still a candidate to outrank the
@@ -67,9 +68,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   // Commentary-buffered text skips emitClaudeVisibleText's boundary handling;
   // this diagnostics-only offset marks where its current message starts.
   let flushedMessageStart = 0;
-  let sawToolUseSinceText = false;
-  let currentMessageHadToolUse = false;
-  let previousMessageHadToolUse = false;
   let sessionId: string | undefined;
   let resumeCheckpointId: string | undefined;
   let usage: CliUsage | undefined;
@@ -119,11 +117,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     if (kind === "assistant") {
       // A flushed assistant segment after a boundary starts a fresh
       // final-message segment; commentary routing never touches it.
-      if (pendingMessageSeparator || sawToolUseSinceText) {
+      if (pendingBoundary) {
         flushedMessageStart = assistantText.length;
       }
-      pendingMessageSeparator = false;
-      sawToolUseSinceText = false;
+      pendingBoundary = undefined;
       appendAssistantText(text);
     } else if (text) {
       params.onCommentaryText?.(text);
@@ -138,27 +135,16 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingClaudeText = `${pendingClaudeText}${delta}`;
       return;
     }
-    // A tool_use block starts a new post-tool segment even inside one assistant
-    // message; only tool-split boundaries may later outrank the result envelope.
-    // A message boundary is a tool split only when the PREVIOUS message used a
-    // tool: a tool-first fresh message must not connect an earlier draft, while
-    // a tool-using message keeps its text connected across its own boundary.
-    const boundaryPending = pendingMessageSeparator || sawToolUseSinceText;
-    const isToolSplitBoundary = pendingMessageSeparator
-      ? previousMessageHadToolUse
-      : sawToolUseSinceText;
-    const separator =
-      boundaryPending && assistantText ? missingMessageBoundarySeparator(assistantText, delta) : "";
-    if (boundaryPending && assistantText) {
+    const separator = pendingBoundary ? missingMessageBoundarySeparator(assistantText, delta) : "";
+    if (pendingBoundary && assistantText) {
       currentMessageStart = assistantText.length + separator.length;
       // Text before a non-tool boundary may be a superseded draft; only text
       // connected to the result through tool splits stays a candidate.
-      if (!isToolSplitBoundary) {
+      if (pendingBoundary === "message") {
         preserveFrom = currentMessageStart;
       }
     }
-    pendingMessageSeparator = false;
-    sawToolUseSinceText = false;
+    pendingBoundary = undefined;
     appendAssistantText(`${separator}${delta}`);
   };
 
@@ -184,12 +170,21 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     finishTaggedReasoningMessage();
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
-    pendingMessageSeparator = true;
+    pendingBoundary = currentMessageHadToolUse ? "message-after-tool" : "message";
     finalItemText = undefined;
-    previousMessageHadToolUse = currentMessageHadToolUse;
     currentMessageHadToolUse = false;
     currentClaudeMessageId = messageId;
     currentClaudeMessageText = "";
+  };
+
+  const beginClaudeTool = () => {
+    // A tool-first message keeps the boundary established by the previous message.
+    pendingBoundary ??= "tool";
+    currentMessageHadToolUse = true;
+    finalItemText = undefined;
+    if (classifyClaudeCommentary) {
+      flushPendingClaudeText("commentary");
+    }
   };
 
   // Diagnostics need the model's final message alone; `text` stays the
@@ -197,7 +192,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   // empty when a new message began or a tool call followed its last text.
   const finalStreamedMessageText = () =>
     finalItemText?.trim() ??
-    (pendingMessageSeparator || sawToolUseSinceText
+    (pendingBoundary
       ? ""
       : assistantText.slice(Math.max(currentMessageStart, flushedMessageStart)).trim());
 
@@ -319,10 +314,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     segmentStart = assistantText.length;
     currentMessageStart = segmentStart;
     preserveFrom = segmentStart;
-    pendingMessageSeparator = false;
-    sawToolUseSinceText = false;
+    pendingBoundary = undefined;
     currentMessageHadToolUse = false;
-    previousMessageHadToolUse = false;
   };
 
   const handleParsedRecord = (parsed: Record<string, unknown>) => {
@@ -386,7 +379,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     ) {
       sawGeminiStructuredOutput = true;
       // A Gemini tool call ends the message before it, like a tool_use block.
-      sawToolUseSinceText ||= parsed.type === "tool_use";
+      if (parsed.type === "tool_use") {
+        pendingBoundary ??= "tool";
+      }
     }
     if (geminiErrorText) {
       output = {
@@ -538,16 +533,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         isRecord(evt.content_block) &&
         isClaudeToolUseBlockType(evt.content_block.type);
       if (isToolUseBlockStart) {
-        sawToolUseSinceText = true;
-        finalItemText = undefined;
-        currentMessageHadToolUse = true;
-      }
-      if (classifyClaudeCommentary) {
-        if (isToolUseBlockStart) {
-          flushPendingClaudeText("commentary");
-        } else if (evt.type === "content_block_start" || evt.type === "message_stop") {
-          flushPendingClaudeText("assistant");
-        }
+        beginClaudeTool();
+      } else if (
+        classifyClaudeCommentary &&
+        (evt.type === "content_block_start" || evt.type === "message_stop")
+      ) {
+        flushPendingClaudeText("assistant");
       }
     }
 
@@ -599,19 +590,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
             ? parsed.message
             : undefined;
         if (snapshot) {
-          sawToolUseSinceText = true;
-          finalItemText = undefined;
-          currentMessageHadToolUse = true;
-          if (classifyClaudeCommentary) {
-            flushPendingClaudeText("commentary");
-          }
+          beginClaudeTool();
         }
         // A snapshot can introduce a call and later text together. In that case the
         // current wire offset is not the call's boundary; don't claim it.
         const followsText =
           claudeStreamJson &&
           !classifyClaudeCommentary &&
-          !pendingMessageSeparator &&
+          (!pendingBoundary || pendingBoundary === "tool") &&
           currentClaudeMessageText &&
           (!snapshot || claudeSnapshotEndsAtTool(snapshot.content, tool.toolCallId));
         params.onToolUseStart?.(followsText ? { ...tool, followsAssistantText: true } : tool);
@@ -635,9 +621,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       ) {
         // Tool output before this text starts a new final-message segment so
         // pre-tool narration is never the final message.
-        if (sawToolUseSinceText) {
+        if (pendingBoundary === "tool") {
           currentMessageStart = assistantText.length;
-          sawToolUseSinceText = false;
+          pendingBoundary = undefined;
         }
         appendAssistantText(parsed.content);
       } else if (parsed.type === "result" && parsed.status === "success") {
