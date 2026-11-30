@@ -42,6 +42,7 @@ import { getOptionalBrowserStateRuntime } from "../browser-runtime-state.js";
 import { applyBrowserTabToolBinding } from "../browser-tool-binding.js";
 import { createBrowserToolSessionTabs } from "../browser-tool-session-tabs.js";
 import { isOperatorOnlyBrowserPageUrl } from "../browser/cdp-target-filter.js";
+import type { BrowserTabsResult } from "../browser/client.types.js";
 import { persistBrowserProxyResultFiles } from "../browser/proxy-files.js";
 import {
   isBrowserHostLocalRoute,
@@ -51,11 +52,11 @@ import {
 } from "../browser/request-policy.js";
 import { createBrowserRouteDispatcher } from "../browser/routes/dispatcher.js";
 import type { BrowserRequest } from "../browser/routes/types.js";
-import { resolveBrowserSessionKey } from "../browser/session-tab-identity.js";
 import * as registry from "../browser/session-tab-registry.js";
 import { startBrowserControlServiceFromConfig } from "../control-service.js";
 import { describeBrowserControlUnavailable } from "../plugin-enabled.js";
 import { withTimeout } from "../sdk-node-runtime.js";
+import { browserTabScopeSchema, handoffBrowserTab } from "./browser-request-handoff.js";
 
 const logger = createSubsystemLogger("browser");
 const dashboardRequestSchema = z.object({
@@ -63,31 +64,6 @@ const dashboardRequestSchema = z.object({
   agentId: z.string().trim().min(1).optional(),
   name: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
   instanceId: z.string().min(1).optional(),
-});
-
-const browserTabScopeSchema = z.strictObject({
-  sessionKey: z
-    .string()
-    .trim()
-    .min(1)
-    .max(512)
-    .refine(
-      (value) => Boolean(resolveBrowserSessionKey(value)),
-      "Browser tab scope requires an agent-qualified session key",
-    ),
-  referencedTabs: z
-    .array(
-      z
-        .strictObject({
-          target: z.enum(["host", "node"]),
-          node: z.string().trim().min(1).max(256).optional(),
-          profile: z.string().trim().min(1).optional(),
-          targetId: z.string().trim().min(1),
-        })
-        .refine((tab) => tab.target === "node" || tab.node === undefined),
-    )
-    .max(64)
-    .optional(),
 });
 
 type BrowserRequestParams = {
@@ -163,6 +139,23 @@ export async function handleBrowserGatewayRequest({
     return;
   }
   const tabScope = parsedTabScope?.data;
+  const handoff = methodRaw === "POST" && path === "/tabs/handoff";
+  const handoffTarget = handoff
+    ? normalizeOptionalString(asNullableRecord(body)?.targetId)
+    : undefined;
+  const handoffSession = handoff
+    ? browserTabScopeSchema.shape.sessionKey.safeParse(asNullableRecord(body)?.sessionKey)
+    : undefined;
+  if (
+    handoff &&
+    (!handoffTarget || !handoffSession?.success || tabScope || typed.dashboard !== undefined)
+  ) {
+    reject(
+      ErrorCodes.INVALID_REQUEST,
+      "Tab handoff requires a tab reference and an agent-qualified session key",
+    );
+    return;
+  }
 
   // Apply session membership only after the execution owner has completed the route.
   const applyTabScope = async (scopeParams: {
@@ -401,11 +394,18 @@ export async function handleBrowserGatewayRequest({
   }
   const cfg = getRuntimeConfig();
   const configuredNode = normalizeOptionalString(cfg.gateway?.nodes?.browser?.node);
+  if (handoff && configuredNode && cfg.gateway?.nodes?.browser?.mode !== "off") {
+    reject(
+      ErrorCodes.INVALID_REQUEST,
+      "Tab handoff requires the chat panel to use the Gateway browser",
+    );
+    return;
+  }
   // System-profile listing and import can only run where the local Keychain and
   // Chrome profiles live, so they must never route to a browser node. Force
   // host-local dispatch even when gateway.nodes.browser auto-selects a node.
   const forceHostLocal =
-    Boolean(assertDashboardCurrent) || isBrowserHostLocalRoute(methodRaw, path);
+    handoff || Boolean(assertDashboardCurrent) || isBrowserHostLocalRoute(methodRaw, path);
   if (forceHostLocal && explicitNode) {
     reject(ErrorCodes.INVALID_REQUEST, "this browser route must run on the Gateway host");
     return;
@@ -650,10 +650,10 @@ export async function handleBrowserGatewayRequest({
   };
   const dispatch = (timeoutSignal?: AbortSignal) =>
     dispatcher.dispatch({
-      method: methodRaw,
-      path,
-      query,
-      body,
+      method: handoff ? "GET" : methodRaw,
+      path: handoff ? "/tabs" : path,
+      query: handoff ? { ...query, managedOnly: true } : query,
+      body: handoff ? undefined : body,
       signal:
         timeoutSignal && requestSignal
           ? AbortSignal.any([timeoutSignal, requestSignal])
@@ -679,6 +679,23 @@ export async function handleBrowserGatewayRequest({
         : `browser request failed (${result.status})`;
     const code = result.status >= 500 ? ErrorCodes.UNAVAILABLE : ErrorCodes.INVALID_REQUEST;
     reject(code, message, { details: result.body });
+    return;
+  }
+
+  if (handoffTarget && handoffSession?.success) {
+    try {
+      const receipt = await handoffBrowserTab({
+        target: handoffTarget,
+        sessionKey: handoffSession.data,
+        tabs: (result.body as BrowserTabsResult).tabs,
+        profile: resolvedProfile,
+        defaultProfile: ready.resolved.defaultProfile,
+        assertCurrent: assertRequesterCurrent,
+      });
+      respond(true, receipt);
+    } catch (error) {
+      reject(ErrorCodes.INVALID_REQUEST, String(error));
+    }
     return;
   }
 

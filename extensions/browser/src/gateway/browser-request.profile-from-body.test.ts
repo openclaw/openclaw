@@ -499,6 +499,67 @@ describe("session tab scope", () => {
     },
   );
 
+  it("hands off only the selected managed tab to the named session", async () => {
+    const ordinary = { targetId: "ordinary", tabId: "t1", url: "https://example.com" };
+    const unrelated = { targetId: "unrelated", tabId: "t2", url: "https://example.org" };
+    const listing = { running: true, tabs: [ordinary, unrelated] };
+    hostResponse(ordinary);
+    expect(
+      reply(
+        (
+          await runRequest("/tabs/open", {
+            target: "host",
+            method: "POST",
+            body: { url: ordinary.url },
+          })
+        ).respond,
+      ),
+    ).toEqual([true, ordinary]);
+
+    hostResponse(listing);
+    for (const scopedSession of [sessionKey, otherSessionKey]) {
+      expect(
+        reply(
+          (
+            await runRequest("/tabs", {
+              target: "host",
+              tabScope: { sessionKey: scopedSession },
+            })
+          ).respond,
+        ),
+      ).toEqual([true, { running: true, tabs: [] }]);
+    }
+
+    const { respond, nodeRegistry } = await runRequest("/tabs/handoff", {
+      method: "POST",
+      body: { targetId: "t1", sessionKey },
+    });
+    expect(reply(respond)).toEqual([true, { targetId: "ordinary", sessionKey }]);
+    expect(nodeRegistry.invoke).not.toHaveBeenCalled();
+    expect(m.dispatch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "GET",
+        path: "/tabs",
+        query: { managedOnly: true },
+      }),
+    );
+    for (const [scopedSession, tabs] of [
+      [sessionKey, [ordinary]],
+      [otherSessionKey, []],
+    ] as const) {
+      expect(
+        reply(
+          (
+            await runRequest("/tabs", {
+              target: "host",
+              tabScope: { sessionKey: scopedSession },
+            })
+          ).respond,
+        ),
+      ).toEqual([true, { running: true, tabs }]);
+    }
+  });
+
   it("closes a newly opened tab on its resolved profile when cleanup tracking fails", async () => {
     hostResponse({
       targetId: "opened/target",

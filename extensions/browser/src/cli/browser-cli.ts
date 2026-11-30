@@ -78,6 +78,7 @@ function browserCommandGroups(
         command("tabs", "List open tabs"),
         command("tab", "Tab shortcuts (index-based)"),
         command("open", "Open a URL in a new tab"),
+        command("handoff", "Associate one Gateway-managed tab with an explicit chat session"),
         command("focus", "Focus a tab by tab reference"),
         command("close", "Close a tab (tab reference optional)"),
         command("profiles", "List all browser profiles"),

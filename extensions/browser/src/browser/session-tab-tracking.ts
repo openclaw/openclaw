@@ -28,6 +28,7 @@ import {
   rememberColdNativeActivity,
   type SessionTabInteractionIdentity as InteractionIdentity,
   type VolatileSessionTab as VolatileTab,
+  volatileRegistrationsForTarget,
   volatileSessionTabTargetKey,
   volatileTabsBySession,
 } from "./session-tab-process-state.js";
@@ -348,6 +349,43 @@ export function withBrowserDashboardRegistration<T, Authority extends BrowserSes
     },
   };
   return withBrowserSessionTabOperation(registration, current, () => register(current));
+}
+
+/** Adds one process-local association without converting an existing durable record. */
+export async function handoffManagedSessionBrowserTab(
+  input: Pick<SessionTabParams, "aliases" | "authority"> & {
+    sessionKey: string;
+    targetId: string;
+    profile: string;
+  },
+): Promise<void> {
+  const params = captureSessionTabParams(input);
+  const identity = resolveInteractionIdentity(params);
+  if (!identity) {
+    throw new Error("Tab handoff requires a session and target");
+  }
+  const durable = await readDurableTabs(undefined, params.authority, { readOnly: true });
+  params.authority.assertCurrent?.();
+  const registrations = [
+    ...durable.filter(
+      (entry) =>
+        entry.nativeTargetId === identity.targetId &&
+        (entry.profile === identity.profile ||
+          (identity.profile !== undefined && entry.profileAliases?.includes(identity.profile))),
+    ),
+    ...volatileRegistrationsForTarget(volatileSessionTabTargetKey(identity)),
+  ];
+  if (
+    registrations.some(
+      (entry) =>
+        entry.sessionKey !== identity.sessionKey || ("dashboard" in entry && entry.dashboard),
+    )
+  ) {
+    throw new Error("Tab is already associated with another session or dashboard");
+  }
+  if (registrations.length === 0) {
+    upsertVolatile(identity, params.aliases ?? [], [], undefined, Date.now());
+  }
 }
 
 export async function trackSessionBrowserTab(

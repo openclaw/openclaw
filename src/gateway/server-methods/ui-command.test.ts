@@ -5,7 +5,7 @@ import {
   GATEWAY_CLIENT_IDS,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
-  type UiPortalPresentation,
+  type UiPresentation,
   validateUiCommandParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
@@ -364,7 +364,7 @@ describe("ui.command gateway method", () => {
   });
 });
 
-describe("portal presentation feedback", () => {
+describe("UI presentation feedback", () => {
   function fixture(id: string = GATEWAY_CLIENT_IDS.CONTROL_UI) {
     const requester = client("portal-requester", id);
     const connection = new AbortController();
@@ -391,11 +391,16 @@ describe("portal presentation feedback", () => {
         respond: reply,
         isWebchatConnect: () => false,
       });
-    const show = () =>
+    const show = (panel: "browser" | "portal" = "portal") =>
       invoke("ui.command", {
-        command: { kind: "panel", panel: "portal", portalId: "app", open: true },
+        command: {
+          kind: "panel",
+          panel,
+          ...(panel === "portal" ? { portalId: "app" } : {}),
+          open: true,
+        },
       });
-    const report = (presentation: UiPortalPresentation, source = requester) => {
+    const report = (presentation: UiPresentation, source = requester) => {
       const payload = dispatch.mock.calls[0]?.[1];
       if (!validateUiCommandParams(payload)) {
         throw new Error("Expected a valid UI command broadcast");
@@ -440,6 +445,46 @@ describe("portal presentation feedback", () => {
       expect(await f.report(blocked)).toHaveBeenCalledWith(true, { ok: false });
     },
   );
+
+  it.each([
+    { panel: "browser", status: "tab-displayed", targetId: "shown" },
+    { panel: "browser", status: "opened-empty" },
+  ] as const)("returns the requesting Browser renderer's $status receipt", async (presentation) => {
+    const f = fixture();
+    const finished = f.show("browser");
+    expect(await f.report(presentation, client("other-tab"))).toHaveBeenCalledWith(true, {
+      ok: false,
+    });
+    expect(await f.report({ status: "unverified", reason: "client-timeout" })).toHaveBeenCalledWith(
+      true,
+      { ok: false },
+    );
+    expect(f.respond).not.toHaveBeenCalled();
+    expect(await f.report(presentation)).toHaveBeenCalledWith(true, { ok: true });
+    await finished;
+    expect(f.respond).toHaveBeenCalledWith(true, {
+      ok: true,
+      delivery: "dispatched",
+      presentation,
+    });
+  });
+
+  it("returns a dispatch but no Browser confirmation on timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fixture();
+      const finished = f.show("browser");
+      await vi.advanceTimersByTimeAsync(8_000);
+      await finished;
+      expect(f.respond).toHaveBeenCalledWith(true, {
+        ok: true,
+        delivery: "dispatched",
+        presentation: { panel: "browser", status: "unverified", reason: "client-timeout" },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it.each(["timeout", "disconnect"] as const)(
     "never reports delivery verified after %s",
