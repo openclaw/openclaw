@@ -70,13 +70,13 @@ struct RootTabs: View {
     /// What a search result opens once the cover is gone, so a Settings sheet never races its dismissal.
     @State private var pendingSearchTarget: RootSearchTarget?
     @State private var sidebarNavigationPath: [SettingsRoute] = []
-    private struct SubagentChatRoute: Hashable {
-        let parent: String
+    private struct ChatVisit: Hashable {
+        let source: OpenClawChatSessionTarget
         let key: String
-        let name: String
+        let subagentName: String?
     }
 
-    @State private var subagentChat: SubagentChatRoute?
+    @State private var chatPath: [ChatVisit] = []
     @State private var isSidebarDetailRootVisible: Bool = true
     @State private var sidebarPresentation: RootSidebarPresentation
     @State private var initialSidebarVisibilityOverride: Bool?
@@ -355,43 +355,10 @@ struct RootTabs: View {
     private var sidebarDetail: some View {
         switch self.selectedSidebarDestination.rootScreen {
         case .chat:
-            // Agent identity pill owns the chat header (prototype parity).
-            ChatProTab(
-                selectLinkedSession: self.selectSidebarSession,
-                headerSidebarAction: self.sidebarHeaderAction,
-                startFirstGatewaySetup: self.hasNeverHadGateway
-                    ? { self.evaluateOnboardingPresentation(force: true) }
-                    : nil)
-                // Sidebar open/close rebuilds this branch with fresh closures; the gate keeps
-                // that from re-running the chat tab and its transcript (see `ChatProTab ==`).
-                    .equatable()
-                    .environment(\.openClawOpenChildChat) { key, name in
-                        guard let chat = self.appModel.chatPresentation.viewModel else { return }
-                        let parent = chat.sessionKey
-                        chat.switchSession(to: key)
-                        guard chat.sessionKey == key else { return }
-                        self.subagentChat = SubagentChatRoute(parent: parent, key: key, name: name)
-                    }
-                    .navigationDestination(item: self.$subagentChat) { child in
-                        ChatProTab(
-                            selectLinkedSession: self.selectSidebarSession,
-                            childKey: child.key,
-                            childName: child.name,
-                            headerSidebarAction: nil,
-                            startFirstGatewaySetup: nil)
-                            .tint(.primary)
-                    }
-                    .onChange(of: self.appModel.chatPresentation.viewModel?.sessionKey) { _, key in
-                        if let child = self.subagentChat, key != child.key { self.subagentChat = nil }
-                    }
-                    .onChange(of: self.subagentChat) { previous, current in
-                        guard current == nil, let previous, let chat = self.appModel.chatPresentation.viewModel,
-                              chat.sessionKey == previous.key else { return }
-                        chat.switchSession(to: previous.parent)
-                    }
-                    // The strip above the composer offers the same recovery as the top banner.
-                    .environment(\.gatewayProblemRecovery, GatewayProblemRecovery(
-                        perform: { self.handleGatewayProblemPrimaryAction($0, reportsRetryFailure: false) }))
+            self.chatTab(visit: nil)
+                .navigationDestination(for: ChatVisit.self) { visit in
+                    self.chatTab(visit: visit).tint(.primary)
+                }
         case .automations:
             AutomationsScreen(header: self.sidebarHeaderAction, gatewayID: self.appModel.chatTranscriptCacheGatewayID)
                 .id("automations:\(self.appModel.operatorAuthorityGeneration):\(self.appModel.chatViewModelIdentityID)")
@@ -424,10 +391,61 @@ struct RootTabs: View {
         }
     }
 
+    private func chatTab(visit: ChatVisit?) -> some View {
+        ChatProTab(
+            selectLinkedSession: { session in
+                if Self.sidebarPresentation(for: session) == .dashboard {
+                    self.selectSidebarSession(session)
+                } else {
+                    self.pushChat(key: session.key, agentID: session.agentId)
+                }
+            },
+            destinationKey: visit?.key,
+            childName: visit?.subagentName,
+            headerSidebarAction: visit == nil ? self.sidebarHeaderAction : nil,
+            startFirstGatewaySetup: visit == nil && self.hasNeverHadGateway
+                ? { self.evaluateOnboardingPresentation(force: true) }
+                : nil)
+            .equatable()
+            .environment(\.openClawOpenChildChat) { key, name in self.pushChat(key: key, subagentName: name) }
+            .environment(\.gatewayProblemRecovery, GatewayProblemRecovery(
+                perform: { self.handleGatewayProblemPrimaryAction($0, reportsRetryFailure: false) }))
+    }
+
+    private func pushChat(key: String, agentID: String? = nil, subagentName: String? = nil) {
+        guard let chat = self.appModel.chatPresentation.viewModel else { return }
+        let source = chat.currentSessionTarget
+        chat.switchSession(to: key, agentID: agentID)
+        guard chat.sessionKey == key, chat.currentSessionTarget != source else { return }
+        self.chatPath.append(ChatVisit(source: source, key: key, subagentName: subagentName))
+    }
+
+    /// Only a native pop restores the previous chat. Sidebar and Gateway changes discard the visits instead.
+    private var chatNavigationPath: Binding<[ChatVisit]> {
+        Binding(get: { self.chatPath }, set: { path in
+            let previous = self.chatPath
+            self.chatPath = path
+            guard path.count < previous.count, let chat = self.appModel.chatPresentation.viewModel,
+                  chat.sessionKey == previous.last?.key else { return }
+            let source = previous[path.count].source
+            // A bare main key normally uses the current transport, not an explicitly agent-scoped one.
+            let override = source.agentID == self.appModel.chatDeliveryAgentId ? nil : source.agentID
+            chat.switchSession(to: source.sessionKey, agentID: override)
+        })
+    }
+
     private var sidebarDetailNavigationShell: some View {
         Group {
             if case .dashboard = self.selectedSidebarDestination.rootScreen {
                 self.sidebarDetailShell
+            } else if self.selectedSidebarDestination == .chat {
+                NavigationStack(path: self.chatNavigationPath) {
+                    self.sidebarDetailShell.background(SidebarNavigationMarginAnchor())
+                }
+                .onChange(of: self.appModel.chatPresentation.viewModel?.sessionKey) { _, key in
+                    if let visit = self.chatPath.last, visit.key != key { self.chatPath.removeAll() }
+                }
+                .onChange(of: self.appModel.chatViewModelOwnerID) { self.chatPath.removeAll() }
             } else {
                 NavigationStack(path: self.$sidebarNavigationPath) {
                     self.sidebarDetailShell
@@ -841,6 +859,7 @@ extension RootTabs {
             self.showSettings(path: path)
             return
         }
+        self.chatPath.removeAll()
         self.sidebarNavigationPath.removeAll()
         self.selectedSidebarDestination = destination
         guard self.isSidebarDrawerLayout else { return }

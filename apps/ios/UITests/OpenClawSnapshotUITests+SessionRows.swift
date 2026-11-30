@@ -14,7 +14,14 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual(toast.label, "Couldn’t open this session.")
         XCTAssertTrue(missing.exists, "The source chat stays open")
         app.links["Launch plan"].tap()
-        XCTAssertTrue(app.staticTexts["The launch plan is ready for review."].waitForExistence(timeout: 8))
+        let reply = app.staticTexts["The launch plan is ready for review."]
+        XCTAssertTrue(reply.waitForExistence(timeout: 8))
+        let back = app.buttons["Back"].firstMatch
+        XCTAssertTrue(back.isHittable)
+        back.tap()
+        XCTAssertTrue(missing.waitForExistence(timeout: 8))
+        XCTAssertTrue(missing.isHittable)
+        XCTAssertFalse(reply.exists)
     }
 
     private static let sessionRowsTarget = ScreenshotTarget(

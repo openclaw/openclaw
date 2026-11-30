@@ -39,7 +39,7 @@ struct ChatProTab: View {
     @State private var checkoutChanges: (read: ChatInfoCheckoutRead, value: ChatInfoCheckoutChanges)?
 
     private var checkoutRead: ChatInfoCheckoutRead? {
-        guard self.childKey == nil, !self.isMainChat, !self.isGatewayTransitionPending,
+        guard self.childName == nil, !self.isMainChat, !self.isGatewayTransitionPending,
               self.appModel.chatPresentation.ownerID == self.appModel.chatViewModelOwnerID,
               let model = self.viewModel, !model.isNewChatDraft, let entry = model.currentSessionEntry(),
               entry.worktree != nil || entry.repository != nil else { return nil }
@@ -54,7 +54,7 @@ struct ChatProTab: View {
 
     @State private var showsNewSessionOptions = false
     @State private var speech: OpenClawChatSpeechController?
-    var childKey: String?
+    var destinationKey: String?
     var childName: String?
     let headerSidebarAction: OpenClawSidebarHeaderAction?
     /// Set only while no Gateway has ever been saved or connected on this device.
@@ -99,7 +99,7 @@ struct ChatProTab: View {
     private var content: some View {
         self.chatSurface
             .background {
-                if self.childKey != nil {
+                if self.destinationKey != nil {
                     ChatNativeEdgeBack(
                         usesFloatingHeader: !self.usesSideToolbar,
                         isBlocked: self.isAttachmentOwnerPinned)
@@ -119,7 +119,7 @@ struct ChatProTab: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(
-                self.childKey != nil && self.usesSideToolbar && self.isAttachmentOwnerPinned)
+                self.destinationKey != nil && self.usesSideToolbar && self.isAttachmentOwnerPinned)
             .toolbar(self.usesSideToolbar ? .visible : .hidden, for: .navigationBar)
             .toolbar {
                 if #available(iOS 27.1, *), self.usesSideToolbar {
@@ -192,7 +192,7 @@ struct ChatProTab: View {
     private var chatHeader: some View {
         GlassEffectContainer(spacing: 8) {
             HStack(alignment: self.isMainChat ? .top : .center, spacing: 8) {
-                if self.childKey != nil {
+                if self.destinationKey != nil {
                     OpenClawRoundNavigationButton(action: self.dismiss.callAsFunction) {
                         Image(systemName: "chevron.backward")
                             .font(.system(size: 18, weight: .semibold))
@@ -433,13 +433,13 @@ struct ChatProTab: View {
 
     @ViewBuilder
     private var headerAgentIdentity: some View {
-        if let childKey, let childName {
-            self.sessionHeaderText(title: childName, subtitle: self.viewModel?.subagentChatStatus(for: childKey))
+        if let destinationKey, let childName {
+            self.sessionHeaderText(title: childName, subtitle: self.viewModel?.subagentChatStatus(for: destinationKey))
         } else if self.viewModel?.isNewChatDraft == true {
             Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
         } else {
             Button {
-                guard let viewModel, self.childKey == nil else { return }
+                guard let viewModel, self.childName == nil else { return }
                 // Media and Automations load inside the page; opening never waits on the Gateway.
                 self.infoVisit = ChatInfoVisit(
                     model: viewModel,
@@ -458,7 +458,7 @@ struct ChatProTab: View {
                 }
             }
             .buttonStyle(.plain)
-            .disabled(self.viewModel == nil || self.childKey != nil || self.isGatewayTransitionPending ||
+            .disabled(self.viewModel == nil || self.childName != nil || self.isGatewayTransitionPending ||
                 self.isAttachmentOwnerPinned && self.appModel.chatPresentation.ownerID != self.appModel
                 .chatViewModelOwnerID)
             .accessibilityLabel(Text(verbatim: self.headerAgentAccessibilityLabel))
@@ -479,11 +479,11 @@ struct ChatProTab: View {
     private func sessionHeaderText(title: String, subtitle: String?) -> some View {
         let name = Text(verbatim: title).font(OpenClawType.subheadSemiBold)
         return ZStack(alignment: .leading) {
-            if self.childKey != nil, !self.usesSideToolbar {
+            if self.childName != nil, !self.usesSideToolbar {
                 // At large text sizes the two-line name can be taller than either glass control.
                 name.lineLimit(2, reservesSpace: true).hidden().accessibilityHidden(true)
             }
-            VStack(alignment: self.usesSideToolbar && self.childKey != nil ? .center : .leading, spacing: 0) {
+            VStack(alignment: self.usesSideToolbar && self.childName != nil ? .center : .leading, spacing: 0) {
                 name.lineLimit(self.usesSideToolbar || subtitle != nil ? 1 : 2)
                     .accessibilityIdentifier("chat-header-title")
                 if let subtitle {
@@ -619,7 +619,7 @@ struct ChatProTab: View {
         ChatActionsMenu(
             viewModel: self.viewModel,
             isMainChat: self.isMainChat,
-            hasInfoPage: self.childKey == nil && self.viewModel?.isNewChatDraft == false,
+            hasInfoPage: self.childName == nil && self.viewModel?.isNewChatDraft == false,
             isDisabled: self.areSessionActionsDisabled,
             newChat: {
                 guard !self.areSessionActionsDisabled else { return }
@@ -662,7 +662,7 @@ struct ChatProTab: View {
 
     /// The strip above the composer says why it can't send, so the field keeps its usual prompt.
     private var messagePlaceholder: String {
-        if self.childKey != nil { return String(localized: "Message subagent") }
+        if self.childName != nil { return String(localized: "Message subagent") }
         return String(format: String(localized: "Message %@"), self.agentDisplayName)
     }
 
@@ -856,7 +856,7 @@ struct ChatVoiceAvatar<Avatar: View>: View {
 /// The tab's own model, environment, and state reads still invalidate it directly.
 extension ChatProTab: @MainActor Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.childKey == rhs.childKey && lhs.childName == rhs.childName &&
+        lhs.destinationKey == rhs.destinationKey && lhs.childName == rhs.childName &&
             lhs.headerSidebarAction?.systemName == rhs.headerSidebarAction?.systemName &&
             lhs.headerSidebarAction?.accessibilityIdentifier == rhs.headerSidebarAction?.accessibilityIdentifier &&
             lhs.headerSidebarAction?.drawerPresentation === rhs.headerSidebarAction?.drawerPresentation &&
