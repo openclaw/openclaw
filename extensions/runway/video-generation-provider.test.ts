@@ -73,6 +73,13 @@ function providerConfig(apiKey: ApiKey): OpenClawConfig {
   return { models: { providers: { runway: { baseUrl: "", models: [], apiKey } } } };
 }
 
+it("lists only a reference video for Aleph edits", () => {
+  expect(provider.catalogByModel?.aleph2).toEqual({
+    modes: ["videoToVideo"],
+    capabilities: { videoToVideo: expect.objectContaining({ enabled: true, maxInputVideos: 1 }) },
+  });
+});
+
 it("registers media-only API-key onboarding alongside video generation", async () => {
   expect(captured.modelCatalogProviders).toEqual([]);
 

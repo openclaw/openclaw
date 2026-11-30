@@ -58,6 +58,15 @@ const GENERATE_CAPABILITIES = {
   aspectRatios: ["16:9", "9:16"],
   supportsAspectRatio: true,
 } as const;
+const ALEPH_CAPABILITIES = {
+  videoToVideo: {
+    enabled: true,
+    maxVideos: 1,
+    maxInputVideos: 1,
+    aspectRatios: [...RUNWAY_EDIT_ASPECT_RATIOS, "3:2", "2:3"],
+    supportsAspectRatio: true,
+  },
+} as const;
 const VEO_CAPABILITIES = {
   generate: GENERATE_CAPABILITIES,
   imageToVideo: { ...GENERATE_CAPABILITIES, enabled: true, maxInputImages: 1 },
@@ -225,7 +234,7 @@ export default definePluginEntry({
       models: [...IMAGE_MODELS, VIDEO_EDIT_MODEL],
       isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "runway", ...ctx }),
       catalogByModel: {
-        [VIDEO_EDIT_MODEL]: { modes: ["videoToVideo"] },
+        [VIDEO_EDIT_MODEL]: { modes: ["videoToVideo"], capabilities: ALEPH_CAPABILITIES },
         ...Object.fromEntries(
           Array.from(VEO_MODELS, (model) => [
             model,
@@ -238,13 +247,7 @@ export default definePluginEntry({
       capabilities: {
         generate: GENERATE_CAPABILITIES,
         imageToVideo: { ...VEO_CAPABILITIES.imageToVideo, aspectRatios: RUNWAY_EDIT_ASPECT_RATIOS },
-        videoToVideo: {
-          enabled: true,
-          maxVideos: 1,
-          maxInputVideos: 1,
-          aspectRatios: [...RUNWAY_EDIT_ASPECT_RATIOS, "3:2", "2:3"],
-          supportsAspectRatio: true,
-        },
+        ...ALEPH_CAPABILITIES,
       },
       async generateVideo(req): Promise<VideoGenerationResult> {
         const fetchFn = fetch;

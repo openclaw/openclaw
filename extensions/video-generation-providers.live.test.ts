@@ -479,7 +479,11 @@ async function runLiveVideoProviderCase(
     modelRef,
   });
   const modes = provider.catalogByModel?.[providerModel]?.modes;
-  if (acceptsVideoBuffer && modes?.length === 1 && modes[0] === "videoToVideo") {
+  if (modes?.length === 1 && modes[0] === "videoToVideo") {
+    if (testCase.providerId !== "runway" || !acceptsVideoBuffer) {
+      skip(`${modelRef}: not covered by the single local video fixture`);
+      return;
+    }
     if (RUN_FULL_VIDEO_MODES) {
       await runVideoEdit({
         buffer: await readFile(new URL("../ui/public/social-preview-v1.mp4", import.meta.url)),
