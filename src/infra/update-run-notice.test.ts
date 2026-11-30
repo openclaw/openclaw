@@ -43,6 +43,37 @@ describe("update conversation notices", () => {
   });
 
   it.each([
+    [undefined, true, true],
+    [undefined, false, false],
+    ["in_progress", true, true],
+    ["completed", true, false],
+    ["failed", true, false],
+    ["skipped", true, false],
+  ] as const)(
+    "names only scheduled, still-pending plugins in the single ready notice (%s, %s)",
+    (status, pluginWorkScheduled, pending) => {
+      const record = {
+        status: "succeeded" as const,
+        phase: "finished" as const,
+        reason: null,
+        steps: status ? [{ step: "plugins", status }] : [],
+      };
+      const text = renderUpdateRunNotice(record, "finished", pluginWorkScheduled)!;
+      expect(text).toBe(
+        pending
+          ? "✅ OpenClaw core updated; plugins are still refreshing. Check `openclaw update status` for the final plugin result."
+          : renderUpdateRunSummary(record),
+      );
+      expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+      expect(isUpdateRunTerminalNoticeText(`${text} Extra text.`)).toBe(false);
+      // Pending wording must not become an accepted failed-plugin recovery line.
+      expect(
+        isUpdateRunTerminalNoticeText(`✅ OpenClaw updated.\nFailed step: plugins.\n${text}`),
+      ).toBe(false);
+    },
+  );
+
+  it.each([
     ["Run `openclaw plugins update broken` to retry.", true],
     ["Run `openclaw plugins reload updated restored` to retry activation.", true],
     ["Download failed.\nRun `openclaw plugins update @scope/plugin other` to retry.", true],

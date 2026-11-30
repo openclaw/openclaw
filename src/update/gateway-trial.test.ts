@@ -233,10 +233,21 @@ it.each([false, true])(
     openOpenClawStateDatabase({ env: process.env });
     const run = await createUpdateRunAsync({ trigger: "control-ui" });
     await recordUpdateRunStepAsync(run.runId, { step: "notice:ack", status: "completed" });
+    let noticed: UpdateRunRecord | undefined;
     if (noticeFails) {
       vi.spyOn(UpdateNotices, "createUpdateRunNotifier").mockRejectedValueOnce(
         new Error("notice preparation failed"),
       );
+    } else {
+      vi.spyOn(UpdateNotices, "createUpdateRunNotifier").mockImplementationOnce(async () => {
+        // Routing can finish after the already scheduled plugin job.
+        await Promise.all(backgroundWork);
+        return async (current, kind) => {
+          noticed = current;
+          notices.push({ runId: current.runId, kind, status: current.status });
+          return { delivered: true, owned: true };
+        };
+      });
     }
     await writeTrial({
       v: 2,
@@ -259,6 +270,11 @@ it.each([false, true])(
     expect(notices).toEqual(
       noticeFails ? [] : [{ runId: run.runId, kind: "finished", status: "succeeded" }],
     );
+    if (!noticeFails) {
+      expect(noticed?.steps).toContainEqual(
+        expect.objectContaining({ step: "plugins", status: "completed" }),
+      );
+    }
 
     // A later ordinary boot must neither reuse that consent nor rewrite the settled result.
     await bootReady();

@@ -53,6 +53,8 @@ const FAILED_PHASE_DESCRIPTIONS = new Map<string, string>([
 const UNKNOWN_FAILED_PHASE = "before completion";
 const PLUGIN_FAILURE_DETAILS_GUIDANCE =
   "A plugin step failed; run `openclaw update status` for details.";
+const PLUGINS_REFRESHING_NOTICE =
+  "✅ OpenClaw core updated; plugins are still refreshing. Check `openclaw update status` for the final plugin result.";
 const PLUGIN_RETRY_COMMAND_PATTERN =
   /`(openclaw plugins (?:update|reload) (?:--all|[A-Za-z0-9@][A-Za-z0-9@/._-]*(?: [A-Za-z0-9@][A-Za-z0-9@/._-]*)*))`/u;
 
@@ -142,6 +144,9 @@ export function renderUpdateRunSummary(
 
 /** Only this renderer's terminal summaries may settle an earlier completion. */
 export function isUpdateRunTerminalNoticeText(text: string): boolean {
+  if (text === PLUGINS_REFRESHING_NOTICE) {
+    return true;
+  }
   const lines = text.split("\n");
   if (lines[0] === UPDATE_RUN_HEADLINES.get("failed") && lines.length >= 3 && lines.length <= 4) {
     const failure = (lines.length === 4 ? lines[2] : lines[1]) ?? "";
@@ -190,8 +195,17 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
 export function renderUpdateRunNotice(
   run: NoticeRun & Pick<UpdateRunRecord, "phase">,
   kind: UpdateRunNoticeKind,
+  pluginWorkScheduled = false,
 ): string | null {
   if (kind === "finished") {
+    const plugin = run.steps?.findLast((step) => step.step === "plugins");
+    if (
+      run.status === "succeeded" &&
+      pluginWorkScheduled &&
+      (!plugin || plugin.status === "in_progress")
+    ) {
+      return PLUGINS_REFRESHING_NOTICE;
+    }
     return run.status === "running" ? null : renderUpdateRunSummary(run);
   }
   // Managed parking precedes updater staging; its notice must not advance the ledger phase.

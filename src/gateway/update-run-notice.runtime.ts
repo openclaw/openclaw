@@ -80,7 +80,7 @@ export async function createUpdateRunNotifier(
     }));
   const { sessionKey } = initial.origin;
   // Update delivery belongs to the host and can outlive the requesting attempt.
-  return (run: UpdateRunRecord, kind: UpdateRunNoticeKind) =>
+  return (run: UpdateRunRecord, kind: UpdateRunNoticeKind, pluginWorkScheduled = false) =>
     runWithoutOwnedSessionTranscriptWrites(async () => {
       if (run.origin.noticeSurface === "app") {
         return { delivered: false, owned: false };
@@ -98,7 +98,7 @@ export async function createUpdateRunNotifier(
       if (recorded || noticeStep?.status === "skipped") {
         return { delivered: false, owned: recorded };
       }
-      const message = renderUpdateRunNotice(run, kind);
+      const message = renderUpdateRunNotice(run, kind, pluginWorkScheduled);
       if (!message) {
         return { delivered: false, owned: false };
       }

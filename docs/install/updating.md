@@ -508,6 +508,9 @@ behavior of the updater already shipped in beta.1 or beta.2.
 The previous Gateway no longer owns the shared state during post-ready maintenance,
 and plugin downloads and installs do not extend the restart outage. Core success
 is recorded first; final plugin results arrive later in the open details.
+If this run's plugins are still refreshing when its single completion notice is
+sent, that notice names core success and points to `openclaw update status` for the
+final plugin result. Already-finished plugin work keeps the existing notice text.
 
 After a healthy core update, `openclaw update status` and update history retain
 core success even if later plugin maintenance fails. The failed plugin step keeps
