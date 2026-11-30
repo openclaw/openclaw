@@ -1,0 +1,35 @@
+import { expect, it } from "vitest";
+import { userEvent } from "vitest/browser";
+import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import { bytesToBase64 } from "./bytes-base64.ts";
+import { GatewaySpeechPlayback } from "./speech-playback.ts";
+
+it("plays raw ElevenLabs PCM at the sample rate reported by Talk", async () => {
+  const client = createTestGatewayClient(async () => ({
+    provider: "elevenlabs",
+    outputFormat: "pcm_16000",
+    fileExtension: ".pcm",
+    audioBase64: bytesToBase64(new Uint8Array(3_200)),
+  }));
+  const playback = new GatewaySpeechPlayback();
+  const button = document.body.appendChild(document.createElement("button"));
+  let duration = 0;
+  button.addEventListener(
+    "click",
+    () => {
+      const audio = playback.prepare(client);
+      audio.addEventListener("ended", () => {
+        duration = audio.duration;
+      });
+    },
+    { once: true },
+  );
+  try {
+    await userEvent.click(button);
+    await playback.speak(client, "Reply", "talk.speak");
+    expect(duration).toBeCloseTo(0.1, 3);
+  } finally {
+    playback.stop();
+    button.remove();
+  }
+});

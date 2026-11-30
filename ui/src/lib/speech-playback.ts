@@ -14,6 +14,34 @@ export function resolveSpeechTextLimit(config: unknown): number {
   return typeof limit === "number" ? limit : DEFAULT_MAX_TEXT_LENGTH;
 }
 
+function speechPlaybackBlob(result: TtsSpeakResult): Blob {
+  const bytes = base64ToBytes(result.audioBase64);
+  const pcm =
+    result.provider === "elevenlabs" && /^pcm_([1-9]\d{3,5})$/i.exec(result.outputFormat ?? "");
+  if (!pcm) {
+    return new Blob([bytes], { type: result.mimeType });
+  }
+
+  // ElevenLabs pcm_<rate> is headerless mono S16LE. Keep the primed audio element.
+  const sampleRate = Number(pcm[1]);
+  const header = new Uint8Array(44);
+  const view = new DataView(header.buffer);
+  const ascii = new TextEncoder();
+  header.set(ascii.encode("RIFF"), 0);
+  view.setUint32(4, 36 + bytes.length, true);
+  header.set(ascii.encode("WAVEfmt "), 8);
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  header.set(ascii.encode("data"), 36);
+  view.setUint32(40, bytes.length, true);
+  return new Blob([header, bytes], { type: "audio/wav" });
+}
+
 /** Browser playback only; the Gateway owns provider selection and synthesis. */
 export class GatewaySpeechPlayback {
   private generation = 0;
@@ -129,9 +157,7 @@ export class GatewaySpeechPlayback {
   }
 
   private async play(audio: HTMLAudioElement, result: TtsSpeakResult): Promise<void> {
-    const url = URL.createObjectURL(
-      new Blob([base64ToBytes(result.audioBase64)], { type: result.mimeType }),
-    );
+    const url = URL.createObjectURL(speechPlaybackBlob(result));
     audio.src = url;
     audio.load();
     await new Promise<void>((resolve, reject) => {

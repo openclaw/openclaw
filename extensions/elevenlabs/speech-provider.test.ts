@@ -88,14 +88,18 @@ describe("elevenlabs speech provider", () => {
     expect(config).toHaveProperty("outputFormat", "mp3_44100_128");
   });
 
-  it("sends the saved Talk format when the request omits it", async () => {
+  it("uses the resolved provider format for audio files without a request override", async () => {
+    const config = provider.resolveConfig?.({
+      cfg: {},
+      rawConfig: {
+        providers: { elevenlabs: { ...request.providerConfig, outputFormat: "mp3_44100_96" } },
+      },
+      timeoutMs: request.timeoutMs,
+    });
     const result = await provider.synthesize({
       ...request,
       target: "audio-file",
-      providerOverrides: provider.resolveTalkOverrides?.({
-        talkProviderConfig: { outputFormat: "mp3_44100_96" },
-        params: { text: request.text },
-      }),
+      providerConfig: expectDefined(config, "resolved ElevenLabs config"),
     });
     expect(sentRequest().url.searchParams.get("output_format")).toBe("mp3_44100_96");
     expect(result.outputFormat).toBe("mp3_44100_96");
