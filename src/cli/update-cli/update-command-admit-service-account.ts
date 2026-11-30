@@ -127,6 +127,7 @@ export async function findSystemServiceAccountMismatch(params: {
     if (
       runsThisInstallation === true ||
       (runsThisInstallation === null &&
+        !skipped.includes(mismatch) &&
         process.geteuid?.() === 0 &&
         mismatch.serviceUser !== "" &&
         mismatch.serviceUser !== "root" &&
