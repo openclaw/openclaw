@@ -13,6 +13,7 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { isTerminalSessionStatus } from "../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { getAgentRunContext, isCronOwnedRestartRun } from "../infra/agent-run-registry.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { readAgentRunProviderReview } from "../sessions/provider-review-terminal.js";
 import {
@@ -56,7 +57,11 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
   if (!phase) {
     return async () => {};
   }
-  const gatewayShutdown = getGatewayRestartDrainSignal().aborted ? true : undefined;
+  const resumeOnShutdown =
+    getGatewayRestartDrainSignal().aborted &&
+    !(params.event.runId && isCronOwnedRestartRun(getAgentRunContext(params.event.runId)))
+      ? true
+      : undefined;
   const prepared = loadGatewaySessionEntryReadOnlyInWorker({
     cfg: getRuntimeConfig(),
     key: params.sessionKey,
@@ -72,7 +77,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         params,
         phase,
         sessionEntry,
-        gatewayShutdown,
+        resumeOnShutdown,
       );
     } catch (error) {
       // Drain settlement transfers the outcome to deletion, not to a successful write.
@@ -92,7 +97,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
                 { ...params, assertCommitAllowed },
                 phase,
                 sessionEntry,
-                gatewayShutdown,
+                resumeOnShutdown,
               ),
           },
         )
@@ -107,7 +112,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   params: GatewaySessionLifecycleEventParams,
   phase: LifecyclePhase,
   sessionEntry: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
-  gatewayShutdown?: true,
+  resumeOnShutdown?: true,
 ): Promise<void> {
   if (!sessionEntry.entry) {
     return;
@@ -186,7 +191,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         canonicalKey: sessionEntry.canonicalKey,
         lifecycleRevision,
         exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
-        gatewayShutdown,
+        resumeOnShutdown,
         visibleActivityAt,
         expectedWriter: params.expectedWriter,
         providerReview: providerReview
