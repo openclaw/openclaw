@@ -1450,9 +1450,28 @@ actor LocalFixtureChatStore {
                 transcriptMessageID: "fixture-step-answer"),
         ]
     }
+}
 
+extension LocalFixtureChatStore {
     /// Each chat is several screens tall; its first and latest rows carry markers.
     private static func chatSwitchTranscript(secondSession: Bool) -> [OpenClawChatMessage] {
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-session-links-fixture") {
+            let answer = secondSession
+                ? "The launch plan is ready for review."
+                : """
+                The schedule is in [Launch plan](/chat/main/~key/launch-plan).
+
+                The earlier draft was in [Previous plan](/chat/main/~key/previous-plan).
+                """
+            return [
+                Self.message(
+                    role: "user",
+                    text: "Where can I find the release schedule?",
+                    timestamp: 1,
+                    transcriptMessageID: "question"),
+                Self.message(role: "assistant", text: answer, timestamp: 2, transcriptMessageID: "answer"),
+            ]
+        }
         let id = secondSession ? "B" : "A"
         let topic = secondSession ? "launch plan" : "release checklist"
         let paragraph = String(repeating: "Notes for the \(topic), kept here for later review. ", count: 14)
