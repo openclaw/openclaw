@@ -21,7 +21,7 @@ import {
   type GitTreePath,
 } from "./git-path-inventory.js";
 import type { GitWorktreeOperations } from "./git-worktree-operations.js";
-import { commandError, requireGit, requireGitBuffer, runGit } from "./git.js";
+import { commandError, requireGit, requireGitBuffer, requireGitInventory, runGit } from "./git.js";
 import { snapshotProvisionedFiles } from "./provisioned-snapshot.js";
 import {
   captureExactState,
@@ -183,10 +183,10 @@ async function inspectOtherPaths(
 async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotInventory> {
   const head = await requireGit(input.checkoutPath, ["rev-parse", "--verify", "HEAD^{commit}"]);
   const headPaths = parseGitTreePaths(
-    await requireGitBuffer(input.checkoutPath, ["ls-tree", "-r", "-z", head]),
+    await requireGitInventory(input.checkoutPath, ["ls-tree", "-r", "-z", head]),
   );
   const index = parseGitIndexPaths(
-    await requireGitBuffer(input.checkoutPath, ["ls-files", "--stage", "-v", "-z"]),
+    await requireGitInventory(input.checkoutPath, ["ls-files", "--stage", "-v", "-z"]),
   );
   const provisioned = new Set(
     input.provisionedPaths.map((entry) => gitPathKey(Buffer.from(entry))),
@@ -506,7 +506,9 @@ export async function snapshotWorktree(
     : await requireGit(input.checkoutPath, [...snapshotIndexArgs, "write-tree"], { env });
   const treePaths = unchanged
     ? inventory.headPaths
-    : parseGitTreePaths(await requireGitBuffer(input.checkoutPath, ["ls-tree", "-r", "-z", tree]));
+    : parseGitTreePaths(
+        await requireGitInventory(input.checkoutPath, ["ls-tree", "-r", "-z", tree]),
+      );
   assertNoProvisionedTreePaths(treePaths, input.provisionedPaths);
   // Cached trees can bypass write-tree's object checks even in a dirty snapshot.
   // Verify the final tree before publishing a capture that must remain restorable.
@@ -594,7 +596,7 @@ export async function verifyExactStateSnapshot(
 
 export async function inspectNestedRepository(checkoutPath: string): Promise<boolean> {
   const index = parseGitIndexPaths(
-    await requireGitBuffer(checkoutPath, ["ls-files", "--stage", "-v", "-z"]),
+    await requireGitInventory(checkoutPath, ["ls-files", "--stage", "-v", "-z"]),
   );
   if (index.some((entry) => entry.mode === "160000")) {
     return true;

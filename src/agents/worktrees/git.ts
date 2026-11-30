@@ -313,6 +313,34 @@ export async function requireGitBuffer(
   return result.stdout;
 }
 
+/** Read complete path inventory, keeping the standard cap for unrelated Git data. */
+export async function requireGitInventory(cwd: string, args: string[]): Promise<Buffer> {
+  const maxInventoryBytes = 64 * 1024 * 1024;
+  let result = await runGitBuffered(cwd, args);
+  if (
+    result.termination === "output-limit" &&
+    result.outputLimitStream === "stdout" &&
+    !result.error
+  ) {
+    // Size a rare oversized listing without materializing it, then bound its byte-preserving reread.
+    const size = await runGit(cwd, args, {
+      maxOutputBytes: { stdout: 1 },
+      terminateOnOutputLimit: false,
+    });
+    if (size.termination !== "exit" || size.code !== 0 || size.error) {
+      throw createGitCommandError(`git ${args[0]}`, { ...size, stdout: "" });
+    }
+    const required = 1 + (size.stdoutTruncatedBytes ?? 0);
+    if (required <= maxInventoryBytes) {
+      result = await runGitBuffered(cwd, args, { maxOutputBytes: { stdout: required } });
+    }
+  }
+  if (result.termination !== "exit" || result.code !== 0 || result.error) {
+    throw createGitCommandError(`git ${args[0]}`, { ...result, stdout: Buffer.alloc(0) });
+  }
+  return result.stdout;
+}
+
 /** Git may return relative or Windows-native spellings for its administrative paths. */
 export async function resolveGitMetadataPath(
   cwd: string,

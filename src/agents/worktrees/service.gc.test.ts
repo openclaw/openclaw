@@ -12,6 +12,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import * as backoff from "../../infra/backoff.js";
+import * as gitExec from "../../infra/git-exec.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import {
@@ -301,7 +302,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
   });
 
-  it("garbage collects ignored dependency trees under the Git output cap and restores edits", async () => {
+  it("garbage collects oversized tracked inventory without restoring ignored dependencies", async () => {
     await fs.writeFile(path.join(repo, ".gitignore"), "dependencies/\n");
     await git(repo, "add", ".gitignore");
     await git(repo, "commit", "-m", "ignore generated dependencies");
@@ -313,15 +314,17 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
     await fs.writeFile(path.join(created.path, "README.md"), "preserve local edit\n");
     now += IDLE_GC_MS + 1;
-    const realRun = worktreeGit.runGitBuffered;
+    const realRun = gitExec.executeGitCommandBuffered;
     const capped = vi
-      .spyOn(worktreeGit, "runGitBuffered")
+      .spyOn(gitExec, "executeGitCommandBuffered")
       .mockImplementation(async (cwd, args, options) => {
         return await realRun(
           cwd,
           args,
-          cwd === created.path && args[0] === "ls-files" && args.includes("--ignored")
-            ? { ...options, maxOutputBytes: 256 }
+          cwd === created.path &&
+            !options?.maxOutputBytes &&
+            (args.includes("--stage") || args[0] === "ls-tree")
+            ? { ...options, maxOutputBytes: { stdout: 16 } }
             : options,
         );
       });
