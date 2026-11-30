@@ -197,11 +197,15 @@ export class AcpTranslatorDisconnects {
       if (!currentPending) {
         continue;
       }
-      const hasVisibleReply = result?.terminalReply?.disposition === "visible";
+      // Chat can finish before the same run publishes its reply. Give that reply
+      // the existing grace window, then recover from committed history.
+      const disposition = result?.terminalReply?.disposition;
       if (
         result?.status === "ok" ||
         result?.status === "error" ||
-        (result?.status === "timeout" && hasVisibleReply)
+        (result?.status === "timeout" &&
+          (disposition === "visible" ||
+            (result.endedAt !== undefined && (disposition !== undefined || deadlineExpired))))
       ) {
         await this.settleRecoveredPrompt(sessionId, currentPending, result);
         continue;

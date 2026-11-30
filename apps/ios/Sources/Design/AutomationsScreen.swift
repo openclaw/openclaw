@@ -1,4 +1,5 @@
 import SwiftUI
+import TipKit
 
 /// The same detail sheet serves both the sidebar and Chat Info.
 struct AutomationsScreen: View {
@@ -31,7 +32,7 @@ struct AutomationsScreen: View {
         .navigationTitle("Automations")
         .toolbar {
             if let header {
-                OpenClawSidebarToolbarItem(action: header, placement: .topBarLeading, glass: .regular.interactive())
+                OpenClawSidebarToolbarItem(action: header, placement: .topBarLeading)
             }
         }
         .task(id: self.retry) {
@@ -42,6 +43,52 @@ struct AutomationsScreen: View {
         }
         // Automations keeps the brand red for destructive actions and failures only.
         .tint(Color.primary)
+    }
+}
+
+/// Shown once above a list that already has automations; creating one also retires it.
+struct AutomationSchedulingTip: Tip {
+    var title: Text {
+        Text("Put a task on a schedule").font(OpenClawType.headline)
+    }
+
+    var message: Text? {
+        Text("Choose what your agent should do and when.").font(OpenClawType.body)
+    }
+
+    var image: Image? {
+        Image(systemName: RootTabs.SidebarDestination.cron.systemImage)
+    }
+}
+
+/// The system tip layout, with the row's quiet icon and a close button that keeps a 44 pt target.
+private struct AutomationTipStyle: TipViewStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            configuration.image?
+                .font(.title2)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                configuration.title
+                configuration.message?.foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Button { configuration.tip.invalidate(reason: .tipClosed) } label: {
+                Image(systemName: "xmark")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .background(.quaternary, in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Close"))
+            .padding(.top, -10)
+            .padding(.trailing, -10)
+        }
+        .padding(16)
     }
 }
 
@@ -65,16 +112,18 @@ private struct AutomationList: View {
         List {
             if !self.introduced, self.gateway.canManage, !self.jobs.isEmpty {
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Image(systemName: RootTabs.SidebarDestination.cron.systemImage).font(.title2)
-                            .foregroundStyle(Color.secondary)
-                            .accessibilityHidden(true)
-                        Text("Put a task on a schedule").font(OpenClawType.headline)
-                        Text("Choose what your agent should do and when.")
-                            .font(OpenClawType.body).foregroundStyle(.secondary)
-                        Button { self.introduced = true } label: { Text("Got it").font(OpenClawType.subheadMedium) }
-                            .buttonStyle(.borderless)
-                    }.padding(.vertical, 5)
+                    // The system tip view owns the layout and the close button; closing it is remembered.
+                    TipView(AutomationSchedulingTip())
+                        .tipViewStyle(AutomationTipStyle())
+                        .tipBackground(Color(.secondarySystemGroupedBackground))
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .accessibilityIdentifier("automation-scheduling-tip")
+                        .task {
+                            for await status in AutomationSchedulingTip().statusUpdates {
+                                if case .invalidated = status { self.introduced = true }
+                            }
+                        }
                 }
             }
             if let errorText {
@@ -91,16 +140,6 @@ private struct AutomationList: View {
                 ContentUnavailableView {
                     Label { Text("No automations yet").font(OpenClawType.headline) } icon: {
                         Image(systemName: RootTabs.SidebarDestination.cron.systemImage)
-                    }
-                } description: {
-                    if self.gateway.canManage {
-                        Text("Choose what your agent should do and when.").font(OpenClawType.body)
-                    }
-                } actions: {
-                    if self.gateway.canManage {
-                        Button { self.showingEditor = true } label: {
-                            Text("New automation").font(OpenClawType.headline)
-                        }
                     }
                 }
             }

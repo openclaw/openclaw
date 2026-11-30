@@ -124,20 +124,20 @@ describe("createConfiguredOllamaCompatStreamWrapper", () => {
     });
   });
 
-  it.each(["ollama", "ollama-spark"])(
-    "strips the %s prefix on native streaming requests",
-    async (provider) => {
-      const { body } = await successfulOllamaRequest({
-        model: { provider, id: provider + "/qwen3:32b" },
-      });
-      expect(body).toMatchObject({
-        model: "qwen3:32b",
-        stream: true,
-        messages: [{ role: "user", content: "hello" }],
-      });
-      expect(body.options).not.toHaveProperty("num_ctx");
-    },
-  );
+  it.each([
+    ["ollama", "ollama/qwen3:32b"],
+    ["ollama-spark", "qwen3:32b"],
+  ])("sends the expected native model ID for %s", async (provider, wireModel) => {
+    const { body } = await successfulOllamaRequest({
+      model: { provider, id: provider + "/qwen3:32b" },
+    });
+    expect(body).toMatchObject({
+      model: wireModel,
+      stream: true,
+      messages: [{ role: "user", content: "hello" }],
+    });
+    expect(body.options).not.toHaveProperty("num_ctx");
+  });
 });
 
 describe("convertToOllamaMessages", () => {
