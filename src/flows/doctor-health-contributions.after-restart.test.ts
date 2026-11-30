@@ -85,6 +85,54 @@ it("runs placed diagnostics in place without Doctor's own stop", async () => {
   expect(calls).toEqual(["diagnostic", "repair"]);
 });
 
+it.each(["Database engines", "Provider catalog projection"])(
+  "prints progress only for work still running after restart (slow: %s)",
+  async (slow) => {
+    const ctx = createDoctorHealthFlowContext({ env: {} });
+    const engine = Promise.withResolvers<void>();
+    const catalog = Promise.withResolvers<void>();
+    const collecting = Promise.withResolvers<void>();
+    const selected = resolveDoctorHealthContributions().filter((entry) =>
+      ["doctor:database-engine", "doctor:provider-catalog-projection"].includes(entry.id),
+    );
+    const [scan, projection] = selected;
+    assert(scan && projection);
+    using scanRun = vi.spyOn(scan, "run").mockImplementation(() => engine.promise);
+    using catalogDetect = vi
+      .spyOn(
+        CORE_HEALTH_CHECKS.find((check) => check.id === projection.healthCheckIds[0])!,
+        "detect",
+      )
+      .mockImplementation(async () => {
+        collecting.resolve();
+        await catalog.promise;
+        return [];
+      });
+    ctx.afterRestartContributions = selected;
+    using stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    vi.useFakeTimers();
+    const running = runDoctorAfterRestartContributions(ctx);
+    const lines = () => stderr.mock.calls.map(([chunk]) => String(chunk).trimEnd());
+    const starts = ["Doctor: Database engines", "Doctor: Provider catalog projection"];
+    const expected = [...starts, `Doctor: ${slow} (10s elapsed)`];
+    try {
+      await collecting.promise;
+      expect.soft(lines()).toEqual(starts);
+      (slow === "Database engines" ? catalog : engine).resolve();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(lines()).toEqual(expected);
+    } finally {
+      engine.resolve();
+      catalog.resolve();
+      await running;
+      vi.useRealTimers();
+    }
+    expect(scanRun).toHaveBeenCalledOnce();
+    expect(catalogDetect).toHaveBeenCalledOnce();
+    expect(lines()).toEqual(expected); // Publishing a prepared report is not a second check.
+  },
+);
+
 it.each([false, true])(
   "joins the physical scan and reports projections in order (cancel=%s)",
   async (cancel) => {

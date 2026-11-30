@@ -358,15 +358,20 @@ async function runDoctorHealthContributionList(
   const collectAhead =
     afterRestart && !ctx.updateBudget && !updateDoctorRun && !isDoctorRepairRefused(ctx);
   const preparedReports = new Map<DoctorHealthContribution, () => void | Promise<void>>();
-  const measureInScope = (contribution: DoctorHealthContribution, run: () => Promise<void>) =>
-    measureDoctorContribution(ctx, contribution, async () => {
+  const runWithProgress = (contribution: DoctorHealthContribution, run: () => Promise<void>) => {
+    const runInScope = () => {
       if (!runWithPluginMetadataSnapshot) {
-        await run();
-      } else {
-        const workspaceDir = resolveDoctorWorkspaceDir(ctx.cfg, ctx.env);
-        await runWithPluginMetadataSnapshot({ config: ctx.cfg, workspaceDir }, run);
+        return run();
       }
-    });
+      const workspaceDir = resolveDoctorWorkspaceDir(ctx.cfg, ctx.env);
+      return runWithPluginMetadataSnapshot({ config: ctx.cfg, workspaceDir }, run);
+    };
+    return withDoctorProgress(
+      contribution.label,
+      () => measureDoctorContribution(ctx, contribution, runInScope),
+      ctx.options.json !== true,
+    );
+  };
   // A physical scan owns its worker. Use its wait for one serial lane of independent
   // reports, and settle both lanes before continuing with the ordered interactive flow.
   const collectDuringScan = async (
@@ -388,7 +393,7 @@ async function runDoctorHealthContributionList(
         continue;
       }
       try {
-        await measureInScope(contribution, async () => {
+        await runWithProgress(contribution, async () => {
           signal?.throwIfAborted();
           preparedReports.set(contribution, await background.prepare(ctx));
         });
@@ -462,23 +467,17 @@ async function runDoctorHealthContributionList(
             await reportDeferredLegacyState(ctx);
           }
         };
-        await withDoctorProgress(
-          contribution.label,
-          () => {
-            if (report) {
-              return run();
-            }
-            const work = measureInScope(contribution, run);
-            if (
-              collectAhead &&
-              ordered.some((entry) => entry.backgroundReport?.during === contribution.id)
-            ) {
-              return collectDuringScan(work, ordered.slice(index + 1), contribution.id);
-            }
-            return work;
-          },
-          ctx.options.json !== true,
-        );
+        // A prepared report has already announced and timed its collection.
+        const work = report ? run() : runWithProgress(contribution, run);
+        if (
+          collectAhead &&
+          !report &&
+          ordered.some((entry) => entry.backgroundReport?.during === contribution.id)
+        ) {
+          await collectDuringScan(work, ordered.slice(index + 1), contribution.id);
+        } else {
+          await work;
+        }
         signal?.throwIfAborted();
         if (retirementOnly && (ctx.healthFindings?.length || ctx.updateWarnings?.length)) {
           ctx.retirementOnly = false;
