@@ -159,9 +159,6 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       host().sessionOrganizer.sectionDrag(event, "pinned", undefined, false, session().key);
     }
   };
-  const pinLabel = createMemo(() => {
-    return t(personallyPinned() ? "sessionsView.unpinSession" : "sessionsView.pinSession");
-  });
   const archiveLabel = createMemo(() => {
     const sessionValue = session();
     return t(sessionValue.archived ? "sessionsView.restoreSession" : "sessionsView.archiveSession");
@@ -177,9 +174,8 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       ? (row.snapshot?.childCount ?? row.childSessionKeys.length)
       : 0;
   });
-  const canWriteGroups = createMemo(() => canWriteSidebarGroups(host()));
   // Personal pins and rail shortcuts do not mutate shared session groups.
-  const rowDraggable = createMemo(() => pinnable() || canWriteGroups());
+  const rowDraggable = createMemo(() => pinnable() || canWriteSidebarGroups(host()));
   const marqueeLabelTemplate = () =>
     renderHoverMarquee(
       <>
@@ -385,9 +381,11 @@ function renderRecentSessionRow(params: RecentSessionParams) {
               ref={(element) => (controls.pin = element)}
               data-sidebar-session-pin="true"
               type="button"
-              aria-label={pinLabel()}
+              aria-label={t(
+                personallyPinned() ? "sessionsView.unpinSession" : "sessionsView.pinSession",
+              )}
               disabled={!canToggleSessionPin(session())}
-              onClick={() => host().toggleSessionPin(actionSession())}
+              onClick={() => host().sessionOrganizer.setPersonalSessionPin(actionSession().key)}
             >
               <Icon name="pin" />
             </button>
