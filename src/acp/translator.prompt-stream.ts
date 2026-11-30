@@ -636,8 +636,11 @@ export class AcpTranslatorPromptStream {
     result: AcpAgentWaitResult,
   ): Promise<void> {
     const disposition = result.terminalReply?.disposition;
-    if (result.status === "timeout" && (disposition === "empty" || disposition === "silent")) {
+    if (disposition) {
+      // The exact run confirms acceptance even if Stop or a read failure interrupts recovery.
       void pending.recordUserPrompt?.();
+    }
+    if (result.status === "timeout" && (disposition === "empty" || disposition === "silent")) {
       return this.finishPrompt(sessionId, pending, "cancelled", {
         interruption: result.error?.trim() || "The run timed out before replying.",
       });
@@ -647,8 +650,12 @@ export class AcpTranslatorPromptStream {
     if (!this.claimPendingPrompt(pending)) {
       return;
     }
-    const sentText = pending.sentText ?? "";
     const outputText = reply.outputText;
+    if (outputText !== undefined) {
+      // Committed history can confirm a run that had no terminal reply metadata.
+      void pending.recordUserPrompt?.();
+    }
+    const sentText = pending.sentText ?? "";
     const unavailable =
       reply.unavailable ??
       (outputText?.startsWith(sentText) === false ? "reply-rewritten" : undefined);
@@ -663,22 +670,26 @@ export class AcpTranslatorPromptStream {
       await this.rejectPendingPrompt(pending, new Error(message), { claimed: true });
       return;
     }
-    await pending.recordUserPrompt?.();
     const recoveredText = outputText?.slice(sentText.length);
-    if (recoveredText) {
-      await this.emitPromptChunk(pending, "agent_message_chunk", recoveredText, false);
-    }
+    const recording = recoveredText
+      ? this.emitPromptChunk(pending, "agent_message_chunk", recoveredText, false)
+      : undefined;
     if (result.status !== "error") {
+      await recording;
       await this.finishPrompt(sessionId, pending, "end_turn", { claimed: true });
       return;
     }
     const message = result.error?.trim() || "run failed";
-    await this.emitPromptChunk(
-      pending,
-      "agent_message_chunk",
-      `[OpenClaw interruption] ${message}`,
-      false,
-    );
+    // Queue both chunks under this turn before waiting for either ledger write.
+    await Promise.all([
+      recording,
+      this.emitPromptChunk(
+        pending,
+        "agent_message_chunk",
+        `[OpenClaw interruption] ${message}`,
+        false,
+      ),
+    ]);
     if (result.stopReason === "length" || result.stopReason === "max_tokens") {
       await this.finishPrompt(sessionId, pending, "max_tokens", { claimed: true });
       return;
