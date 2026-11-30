@@ -790,9 +790,10 @@ function applyChatEvent(payload) {
     return;
   }
   if (activeReply.terminalState) {
-    // A final needs the full text after a gap; an abort confirms the stop even without text.
-    const completeFinal = payload.state === "final" && assembleChatDelta(null, payload) !== null;
-    if (activeReply.terminalState !== "disconnected" || (!completeFinal && payload.state !== "aborted")) {
+    // After a gap, only a successful final needs the full reply text to confirm the outcome.
+    const confirmsOutcome = payload.state === "aborted" || payload.state === "error" ||
+      (payload.state === "final" && assembleChatDelta(null, payload) !== null);
+    if (activeReply.terminalState !== "disconnected" || !confirmsOutcome) {
       return;
     }
     elements.reply.classList.remove("has-error");

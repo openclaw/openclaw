@@ -513,7 +513,8 @@ If the connection drops mid-reply, Quick Chat shows **Interrupted** and keeps th
 partial text. If the same Gateway delivers the complete reply after reconnecting,
 it replaces the partial text without resending your message or changing your next draft.
 If the Gateway confirms that the reply was stopped, Quick Chat shows **Stopped**
-instead of the connection warning.
+instead of the connection warning. If the Gateway reports that the reply failed,
+Quick Chat shows the error in place of that warning and keeps your next draft.
 
 ## CLI and SSH alternative
 

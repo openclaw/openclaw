@@ -758,6 +758,24 @@ test("retrying an unchanged /stop after reconnect keeps the interrupted reply as
   await retry;
 });
 
+test("a matching error after reconnect replaces the connection warning", async () => {
+  const harness = readyHarness("First question");
+  await acknowledge(harness, "reply");
+  harness.event("reply", "delta", { message: { content: "Partial" } });
+  harness.emitGatewayState({ state: "down" });
+  harness.setGatewayUp();
+  await harness.advanceTime(450);
+  harness.setMessage("Follow-up");
+  harness.event("reply", "error", { errorMessage: "Inference stopped." });
+  expectState(harness, {
+    replyState: "Error",
+    replyError: "Inference stopped.",
+    replyText: "Partial",
+    draft: "Follow-up",
+    sendDisabled: false,
+  });
+});
+
 test("a reconnected reply accepts only its own complete final, once", async () => {
   const harness = readyHarness("answer");
   await acknowledge(harness, "reply");
