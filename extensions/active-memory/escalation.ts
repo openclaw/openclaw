@@ -194,9 +194,18 @@ export function resolveRecallEscalationDecision(params: {
     (explain &&
       (/^(?:一下)?\s*$/u.test(directive.slice(instruction[0].length)) ||
         comparison ||
-        CHINESE_RECALL.memoryQuestion.test(continuation) ||
+        /(?:差[異异別别]|[區区][別别]|不同(?:之[處处]|[點点])?)\s*$/u.test(directive) ||
         /^(?:[請请]\s*)?(?:[參参]考|依[據据照])/u.test(continuation)));
-  const historyEvidence = asksForContext ? unquoted : directive;
+  // Before a supplied payload, a comma can introduce the source to quote or transform.
+  const historyEvidence =
+    asksForContext || separator < 0
+      ? unquoted
+      : (unquoted.split(/[:：。！？?!；;]/u, 1)[0] ?? "")
+          .split(/[,，]/u)
+          .filter(
+            (clause, index) => index === 0 || /^\s*(?:[從从]|根[據据]|依[據据照])/u.test(clause),
+          )
+          .join("，");
   const otherLanguageEvidence = instruction ? historyEvidence : normalized;
   if (RECALL_INTENT_PATTERNS.some((pattern) => pattern.test(otherLanguageEvidence))) {
     return { decision: "recall" };
