@@ -103,22 +103,6 @@ export function KeyboardShortcut(
   );
 }
 
-export function MenuShortcut(props: { shortcut: string; alias?: KeyboardShortcutCombo }) {
-  return (
-    <span class="session-menu__shortcut" aria-hidden="true">
-      <Kbd keys={props.shortcut.toUpperCase()} inline />
-      <Show when={props.alias} keyed>
-        {(alias) => (
-          <>
-            {" "}
-            / <KeyboardShortcut combo={alias} inline />
-          </>
-        )}
-      </Show>
-    </span>
-  );
-}
-
 /** Label followed by a keycap chip; the separating space keeps announced text readable. */
 export function ShortcutHint(props: { label: string; combo: KeyboardShortcutCombo }) {
   return (

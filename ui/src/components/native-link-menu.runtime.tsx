@@ -6,8 +6,8 @@ import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.
 import { nativeListener } from "../lib/solid-native-listener.ts";
 import { showToast } from "../lib/toast.ts";
 import { activateMenuShortcut } from "./menu-shortcut-activation.ts";
+import { MenuShortcut } from "./menu-shortcut.tsx";
 import { Icon } from "./solid/icon.tsx";
-import { MenuShortcut } from "./solid/kbd.tsx";
 import { pointMenuTriggerAttributes } from "./solid/menu-trigger.tsx";
 import { Menu, type MenuEntry, type MenuHandle } from "./solid/menu.tsx";
 import { resolveTransientContainer } from "./transient-container.ts";

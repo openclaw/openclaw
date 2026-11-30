@@ -6,6 +6,7 @@ import { KEYBOARD_SHORTCUT_COMBOS } from "../lib/keyboard-shortcut-contract.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { formatSessionSnoozeWakeTime, isSessionSnoozed } from "../lib/sessions/session-snooze.ts";
 import { nativeListener } from "../lib/solid-native-listener.ts";
+import { MenuShortcut } from "./menu-shortcut.tsx";
 import { useSessionMenuAppearance } from "./session-icon-picker-solid.tsx";
 import type {
   SessionMenuActions,
@@ -17,7 +18,6 @@ import { useSessionMenuDetails } from "./session-menu-details-solid.tsx";
 import { useSessionSnoozeEntries } from "./session-menu-snooze.tsx";
 import { HeaderSearch } from "./solid/header-search.tsx";
 import { Icon, type IconName } from "./solid/icon.tsx";
-import { MenuShortcut } from "./solid/kbd.tsx";
 import type { MenuControls, MenuEntry, MenuItem } from "./solid/menu.tsx";
 
 registerSessionMenuEnglish();
