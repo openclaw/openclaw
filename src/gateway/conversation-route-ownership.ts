@@ -24,7 +24,7 @@ import {
   type inspectSessionBindingByConversation,
   prepareSessionBindingInspections,
 } from "../infra/outbound/session-binding-service.js";
-import { getGlobalPluginRegistry } from "../plugins/hook-runner-global.js";
+import { hasActivePluginClaimOwner } from "../plugins/hook-runner-global.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import { normalizeRouteBindingId } from "../routing/binding-scope.js";
@@ -45,14 +45,6 @@ type ConversationRouteCandidate = Pick<
 type ConversationRouteEligibility = "eligible" | "denied" | "unavailable";
 
 type RouteOwnerResolution = { kind: "available"; agentId?: string } | { kind: "unavailable" };
-
-function hasActivePluginClaimOwner(pluginId: string): boolean {
-  return (
-    getGlobalPluginRegistry()?.typedHooks.some(
-      (hook) => hook.pluginId === pluginId && hook.hookName === "inbound_claim",
-    ) === true
-  );
-}
 
 type PluginRouteOwnerResolver = NonNullable<
   ChannelMessagingAdapter["resolveConversationRouteOwner"]
