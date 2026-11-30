@@ -1,6 +1,8 @@
 package ai.openclaw.app.voice
 
+import android.media.AudioFormat
 import android.media.MediaPlayer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -14,6 +16,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -22,8 +25,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAudioTrack
 import org.robolectric.shadows.ShadowMediaPlayer
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
@@ -58,6 +64,34 @@ class TalkAudioPlayerTest {
 
     assertEquals(TalkPlaybackMode.Pcm(sampleRate = 24_000), mode)
   }
+
+  @Test
+  fun playsG711AsMonoPcmWithoutSendingRawBytesToMediaPlayer() =
+    runBlocking {
+      val codes = byteArrayOf(0, 0x80.toByte(), 0x55, 0xd5.toByte())
+      ShadowMediaPlayer.setMediaInfoProvider { error("G.711 reached the compressed player") }
+      val player = TalkAudioPlayer(context)
+      for ((law, expected) in listOf("ulaw" to shortArrayOf(-32124, 32124, -716, 716), "alaw" to shortArrayOf(-5504, 5504, -8, 8))) {
+        val written = CompletableDeferred<ShortArray>()
+        val listener =
+          ShadowAudioTrack.OnAudioDataWrittenListener { _, bytes, format ->
+            assertEquals(8_000, format.sampleRate)
+            assertEquals(1, format.channelCount)
+            assertEquals(AudioFormat.ENCODING_PCM_16BIT, format.encoding)
+            val samples = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            written.complete(ShortArray(samples.remaining()).also { samples.get(it) })
+          }
+        ShadowAudioTrack.addAudioDataListener(listener)
+        try {
+          withTimeout(5_000) {
+            player.play(TalkSpeakAudio(codes, "${law}_8000", null, ".$law"))
+            assertArrayEquals(expected, written.await())
+          }
+        } finally {
+          ShadowAudioTrack.removeAudioDataListener(listener)
+        }
+      }
+    }
 
   @Test
   fun resolvesCompressedPlaybackFromMimeType() {

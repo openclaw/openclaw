@@ -1,9 +1,7 @@
 import type { TtsSpeakResult } from "@openclaw/gateway-protocol";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { alawByteToLinear, mulawToLinear } from "../../../src/shared/g711.js";
 import { DEFAULT_MAX_TEXT_LENGTH } from "../../../src/tts/tts-limits.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
-import { base64ToBytes } from "./bytes-base64.ts";
 import { listen } from "./reactive/listener.ts";
 
 const AUDIO_PRIMER_TIMEOUT_MS = 1_000;
@@ -13,43 +11,6 @@ const activePlayback = new WeakMap<GatewayBrowserClient, GatewaySpeechPlayback>(
 export function resolveSpeechTextLimit(config: unknown): number {
   const limit = asOptionalRecord(asOptionalRecord(config)?.tts)?.maxTextLength;
   return typeof limit === "number" ? limit : DEFAULT_MAX_TEXT_LENGTH;
-}
-
-function speechPlaybackBlob(result: TtsSpeakResult): Blob {
-  const bytes = base64ToBytes(result.audioBase64);
-  const raw =
-    result.provider === "elevenlabs" &&
-    /^(pcm|ulaw|alaw)_([1-9]\d{3,5})$/.exec(result.outputFormat?.toLowerCase() ?? "");
-  if (!raw) {
-    return new Blob([bytes], { type: result.mimeType });
-  }
-
-  // Give the primed audio element mono S16LE WAV, independent of browser G.711 support.
-  const [, encoding, rate] = raw;
-  let pcm = bytes;
-  if (encoding !== "pcm") {
-    const decode = encoding === "ulaw" ? mulawToLinear : alawByteToLinear;
-    pcm = new Uint8Array(bytes.length * 2);
-    const samples = new DataView(pcm.buffer);
-    bytes.forEach((value, index) => samples.setInt16(index * 2, decode(value), true));
-  }
-  const sampleRate = Number(rate);
-  const header = new Uint8Array(44);
-  const view = new DataView(header.buffer);
-  const ascii = new TextEncoder();
-  header.set(ascii.encode("RIFF"), 0);
-  view.setUint32(4, 36 + pcm.length, true);
-  header.set(ascii.encode("WAVEfmt "), 8);
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  header.set(ascii.encode("data"), 36);
-  view.setUint32(40, pcm.length, true);
-  return new Blob([header, pcm], { type: "audio/wav" });
 }
 
 /** Browser playback only; the Gateway owns provider selection and synthesis. */
@@ -139,7 +100,7 @@ export class GatewaySpeechPlayback {
       this.cancel = () => resolve(undefined);
     });
     try {
-      const { chunkText } = await import("../../../packages/markdown-core/src/chunk-text.js");
+      const { chunkText, speechPlaybackBlob } = await import("./speech-playback.runtime.ts");
       for (const textChunk of chunkText(text, maxTextLength)) {
         if (generation !== this.generation || !isCurrent()) {
           return;
@@ -157,7 +118,7 @@ export class GatewaySpeechPlayback {
         if (generation !== this.generation || !isCurrent()) {
           return;
         }
-        await this.play(audio, response.result);
+        await this.play(audio, speechPlaybackBlob(response.result));
       }
     } finally {
       if (generation === this.generation) {
@@ -166,8 +127,8 @@ export class GatewaySpeechPlayback {
     }
   }
 
-  private async play(audio: HTMLAudioElement, result: TtsSpeakResult): Promise<void> {
-    const url = URL.createObjectURL(speechPlaybackBlob(result));
+  private async play(audio: HTMLAudioElement, blob: Blob): Promise<void> {
+    const url = URL.createObjectURL(blob);
     audio.src = url;
     audio.load();
     await new Promise<void>((resolve, reject) => {
