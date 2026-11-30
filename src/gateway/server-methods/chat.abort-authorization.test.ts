@@ -305,6 +305,8 @@ describe("chat.abort queued-turn contract", () => {
         handler: handleChatAbortRequestWithLifecycle,
         context,
         request: { sessionKey: "global", runId },
+        // Agent routing is under test; the run records no owner, which only an admin may stop.
+        client: { connect: { scopes: ["operator.admin"] } },
       });
       if (error) {
         expect(respond.mock.lastCall?.[2]).toMatchObject({

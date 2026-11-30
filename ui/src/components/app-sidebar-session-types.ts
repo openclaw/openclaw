@@ -21,6 +21,10 @@ import type { BoardFace } from "../lib/board/settings.ts";
 import type { SessionRowAttention } from "../lib/session-attention.ts";
 import type { SessionChannelPresentation } from "../lib/session-channel.ts";
 import type { SessionWorkContext } from "../lib/session-display.ts";
+import type {
+  SessionMethodAccess,
+  SessionMethodAccessRequest,
+} from "../lib/session-method-access.ts";
 import {
   normalizeCatalogProjectGrouping,
   type CatalogProjectGrouping,
@@ -630,6 +634,15 @@ function isVisibleSavedPin(row: SidebarRecentSession, now: number): boolean {
   // Snapshots preserve display eligibility but never restore mutation authority.
   const pinnable = row.snapshot ? row.snapshot.pinnable !== false : row.pinnable;
   return pinnable && row.archived !== true && !isSessionSnoozed(row, now);
+}
+
+export function canWriteSidebarGroups(host: {
+  readSessionMutationAccess(request: SessionMethodAccessRequest): SessionMethodAccess;
+}): boolean {
+  return host.readSessionMutationAccess({
+    method: "sessions.groups.put",
+    requiredScope: "operator.write",
+  }).allowed;
 }
 
 /** Suppress the ordinary row only while its saved pin is visible. */

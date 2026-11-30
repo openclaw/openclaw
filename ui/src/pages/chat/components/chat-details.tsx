@@ -22,7 +22,10 @@ import { resolveDetailsSession } from "../chat-details-snapshot.ts";
 import type { ChatMobileHost } from "../chat-mobile-host.ts";
 import { projectSessionPeople } from "../chat-mobile-people.ts";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
-import { DesktopDetailsContent } from "./chat-details-content-presence.ts";
+import {
+  DesktopDetailsContent,
+  hasDesktopDetailsMachine,
+} from "./chat-details-content-presence.ts";
 import { ChatDetailsDesktopContent } from "./chat-details-desktop-body.tsx";
 import { loadChatDetailsObservers } from "./chat-details-desktop-loader.ts";
 import {
@@ -150,7 +153,7 @@ export function ChatDetails(props: ChatDetailsViewProps) {
     const chat = props.chat;
     const environment = !chat?.sessionFactsReady && chat?.cachedDetails?.environment;
     return Boolean(
-      chat?.environment?.placement ||
+      hasDesktopDetailsMachine(chat) ||
       chat?.progressCard ||
       chat?.progressCardError === "access-denied" ||
       (chat?.displayPullRequests ?? chat?.pullRequests)?.length ||

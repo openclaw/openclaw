@@ -11,6 +11,7 @@ import {
   catalogSessionKeyFromSearch,
 } from "../lib/sessions/catalog-key.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
+import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
 import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { SidebarPluginSection } from "./app-sidebar-pages.tsx";
 import {
@@ -96,6 +97,17 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
   override get sidebarObserverDigests() {
     return this.narration?.read().observerDigests ?? this.emptyObserverDigests;
+  }
+
+  personalPinReturnsToOther(key: string): boolean {
+    // Use the roots before personal pins are lifted out. Home and catalog-only rows aren't in Other.
+    const row = this.selectedAgentSessionRows(this.getSessionNavigationState()).find(
+      (session) => session.key === key,
+    );
+    return (
+      row !== undefined &&
+      sidebarReturnSection(row, this.effectiveSessionsGrouping(), true) === "ungrouped"
+    );
   }
 
   override readonly sessionOrganizer = new SessionOrganizer(this, () => this.invalidate());

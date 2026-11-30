@@ -23,6 +23,7 @@ const dirs = useSessionStoreTempDirs(afterAll, "cli-history-owner-");
 afterAll(clearRuntimeConfigSnapshot);
 
 async function prepareHistoryRun(sessionId: string, runId: string) {
+  setRuntimeConfigSnapshot({});
   const root = dirs.make();
   const target = {
     agentId: "main",
@@ -47,6 +48,25 @@ async function prepareHistoryRun(sessionId: string, runId: string) {
   return { target, context };
 }
 
+it("anchors a silent Claude final without delivering its text", async () => {
+  const { target, context } = await prepareHistoryRun("silent", "silent-run");
+  context.params.messageChannel = "webchat";
+  execute.mockResolvedValue({
+    text: "NO_REPLY",
+    sessionId: "native",
+    resumeCheckpointId: "silent-uuid",
+  });
+  const result = await runPreparedCliAgent(context);
+  expect(result.meta.terminalReply).toEqual({ disposition: "silent" });
+  expect(result.payloads).toBeUndefined();
+  expect(await loadCliSessionHistoryMessages({ sessionTarget: target })).toMatchObject([
+    {
+      content: [{ type: "text", text: "NO_REPLY" }],
+      __openclaw: { importedFrom: "claude-cli", cliSessionId: "native", externalId: "silent-uuid" },
+    },
+  ]);
+});
+
 // Completed held answers are not narration: canonical consumers need both results.
 it.each([
   { transformed: false, finalInterim: false },
@@ -55,7 +75,6 @@ it.each([
 ])(
   "retains held answers and deduplicates the final interim result in canonical history (%j)",
   async ({ transformed, finalInterim }) => {
-    setRuntimeConfigSnapshot({});
     const { target, context } = await prepareHistoryRun("held-answer", "held-answer-run");
     const parser = createClaudeParser();
     for (const [index, text] of ["PARENT_COMPLETE", "CHILD_COMPLETE"].entries()) {

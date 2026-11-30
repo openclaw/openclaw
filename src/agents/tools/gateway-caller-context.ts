@@ -71,6 +71,8 @@ type GatewayToolCallerIdentity = {
   sessionEventToolsAllow?: readonly string[];
   /** The surface restates this caller session's own policy; follow-ups to that session skip it. */
   sessionEventToolsAllowSessionScoped?: true;
+  /** The surface is a host-prepared capture, so it travels the producer-policy trust rule. */
+  sessionEventToolsAllowHostPrepared?: true;
   /** An object with no mode retains the producer's default permission posture. */
   sessionEventSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
   /** Follow-ups cannot add automatic delivery to a message-tool-only source. */

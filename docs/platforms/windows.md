@@ -282,6 +282,11 @@ installations use Node or only the service arguments change. Status verifies
 the running process against the registered command; an older process with the
 same task name and port does not prove the replacement is running.
 
+If Task Scheduler still denies registration, reinstalling a Startup-folder
+Gateway replaces its running process and keeps the login item. For example,
+after `openclaw gateway install --force --port 28790`, the Gateway uses the new
+port without waiting for the next login.
+
 Installation preserves the existing service lock and runtime-pin checks. A
 changed task or launcher blocks replacement. Ordinary installation failures use
 the service owner's existing recovery to restore the previous definition and
