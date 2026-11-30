@@ -3,6 +3,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { format } from "node:util";
 import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
+import { clearAmbiguousMacReplacementMarker } from "../cli-invocation.mjs";
 import { watchCliRespawnParent } from "../node-runtime-recovery.mjs";
 import { resolveCliArgvInvocation } from "./cli/argv-invocation.js";
 import { isRootHelpInvocation } from "./cli/argv.js";
@@ -44,6 +45,7 @@ import {
 import { defaultRuntime, ExitError } from "./runtime.js";
 
 // Recovery must not select executables from workspace/global dotenv values.
+clearAmbiguousMacReplacementMarker();
 const inheritedRuntimeEnv = { ...process.env };
 
 const ENTRY_WRAPPER_PAIRS = [

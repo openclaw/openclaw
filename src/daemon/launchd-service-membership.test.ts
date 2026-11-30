@@ -1,9 +1,13 @@
 await vi.hoisted(() => import("./launchd-ancestry.test-support.js"));
+import { promises as hostFs } from "node:fs";
+import fs from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { withEnvAsync } from "../test-utils/env.js";
+import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { GATEWAY_SERVICE_KIND, GATEWAY_SERVICE_MARKER } from "./constants.js";
+import { execFileUtf8 } from "./exec-file.js";
 import {
   ENV,
   DOMAIN,
@@ -25,12 +29,16 @@ import {
   expectServiceCalls,
 } from "./launchd-ancestry.test-support.js";
 import {
+  captureTestLaunchAgentDefinition,
   defaultLaunchAgentFixture,
   launchAgentControlFixture,
 } from "./launchd-install.test-support.js";
 import { LAUNCH_AGENT_ENV_WRAPPER_SHELL } from "./launchd-plist.js";
 import { parseLaunchAgentEnabled } from "./launchd-runtime.js";
-import { resolveLaunchAgentPlistPath } from "./launchd-service-files.js";
+import {
+  resolveLaunchAgentEnvironmentReadOptions,
+  resolveLaunchAgentPlistPath,
+} from "./launchd-service-files.js";
 import { launchdTestState as state } from "./launchd-state.test-support.js";
 import {
   disableCurrentOpenClawUpdateLaunchdJob,
@@ -50,6 +58,121 @@ const {
 const install = () => installLaunchAgent(defaultLaunchAgentFixture(ENV));
 const control = (overrides?: Parameters<typeof launchAgentControlFixture>[1]) =>
   launchAgentControlFixture(ENV, overrides);
+
+it.each([
+  "matching",
+  "matching wrapped",
+  "other executable",
+  "other label",
+  "changed plist",
+  "changed environment",
+  "changed wrapper",
+  "plist-only wrapped digest",
+  "absent",
+])("stops only the captured app definition: %s", async (scenario) => {
+  mockProcessPlatform("darwin");
+  const native = vi.mocked(execFileUtf8);
+  native.mockClear();
+  const label = "ai.openclaw.gateway";
+  const env = {
+    ...ENV,
+    OPENCLAW_GATEWAY_PORT: "18789",
+    OPENCLAW_STATE_DIR: "/fixture/state",
+    OPENCLAW_LAUNCHD_LABEL: scenario === "other label" ? `${label}.other` : label,
+  };
+  const { expectedEnvironmentFilePath: environment, expectedEnvironmentWrapperPath: wrapper } =
+    resolveLaunchAgentEnvironmentReadOptions(env, label);
+  const lstat = hostFs.lstat;
+  using sidecarStat = vi.spyOn(hostFs, "lstat");
+  sidecarStat.mockImplementation((file, options) =>
+    file === environment || file === wrapper ? fs.lstat(file, options) : lstat(file, options),
+  );
+  const args = ["/fixture/bun", "/fixture/openclaw.mjs", "gateway"];
+  const changed = new Map([
+    ["changed environment", environment],
+    ["changed wrapper", wrapper],
+  ]).get(scenario);
+  const wrapped =
+    Boolean(changed) || ["matching wrapped", "plist-only wrapped digest"].includes(scenario);
+  if (wrapped) {
+    state.files.set(environment, "export OPENCLAW_STATE_DIR='/fixture/state'\n");
+    state.files.set(wrapper, '#!/bin/sh\n. "$1"\nshift\nexec "$@"\n');
+    args.unshift(LAUNCH_AGENT_ENV_WRAPPER_SHELL, wrapper, environment);
+  }
+  setGatewayPlist(args);
+  const plistPath = resolveLaunchAgentPlistPath(ENV);
+  using _ = vi.spyOn(fs, "realpath").mockImplementation(async (file) => {
+    const logicalPath = String(file);
+    if (!state.files.has(logicalPath)) {
+      throw new Error(`Unexpected fixture path: ${logicalPath}`);
+    }
+    return logicalPath;
+  });
+  const { plistDigest, replacementDigest } = await captureTestLaunchAgentDefinition(
+    plistPath,
+    wrapped ? environment : undefined,
+    wrapped ? wrapper : undefined,
+  );
+  const expectedLaunchdDefinition =
+    scenario === "plist-only wrapped digest" ? plistDigest : replacementDigest;
+  if (scenario === "other label" || scenario === "changed plist") {
+    setLaunchAgentPlist(env, env.OPENCLAW_LAUNCHD_LABEL, ["/fixture/operator-service"]);
+  }
+  state.printOutput = [
+    "state = waiting",
+    `path = ${plistPath}`,
+    `program = ${scenario === "other executable" ? "/fixture/operator-service" : args[0]}`,
+    "arguments = {",
+    ...args.map((arg) => `\t${arg}`),
+    "}",
+  ].join("\n");
+  if (scenario === "absent") {
+    state.printFailuresRemaining = Number.POSITIVE_INFINITY;
+    state.printCode = 113;
+    state.printError = `Could not find service "${label}" in domain for user ${DOMAIN.replace("/", ": ")}`;
+    state.serviceLoaded = false;
+  }
+  const onCapturedStop = vi.fn();
+  const stop = () =>
+    stopLaunchAgent(launchAgentControlFixture(env, { expectedLaunchdDefinition, onCapturedStop }));
+  const matching = scenario === "matching" || scenario === "matching wrapped";
+  if (matching || scenario === "absent") {
+    await stop();
+    expect(inspectPortUsage).toHaveBeenCalledExactlyOnceWith(18789, { probeHosts: ["127.0.0.1"] });
+    const idleStop = { unloadedByThisStop: matching, wasRunning: false };
+    expect(onCapturedStop).toHaveBeenCalledExactlyOnceWith(idleStop);
+  } else if (changed) {
+    const inspect = expectDefined(native.getMockImplementation(), "mock launchctl");
+    const editedContents = expectDefined(state.files.get(changed), "sidecar") + "# edit\n";
+    vi.mocked(fs.readFile).mockClear();
+    await native.withImplementation(
+      async (...params) => {
+        const printed = await inspect(...params);
+        const sidecarWasRead = vi.mocked(fs.readFile).mock.calls.some(([file]) => file === changed);
+        if (params[1][0] === "print" && sidecarWasRead) {
+          state.files.set(changed, editedContents);
+        }
+        return printed;
+      },
+      async () => {
+        await expect(stop()).rejects.toThrow("does not match the service captured by the app");
+      },
+    );
+    expect(state.files.get(changed)).toBe(editedContents);
+    expect(onCapturedStop).not.toHaveBeenCalled();
+  } else {
+    await expect(stop()).rejects.toThrow("does not match the service captured by the app");
+    expect(onCapturedStop).not.toHaveBeenCalled();
+  }
+  expect(state.launchctlCalls.filter(([action]) => action === "bootout")).toEqual(
+    matching ? [["bootout", SERVICE_ID]] : [],
+  );
+  const controlCalls = native.mock.calls.filter(
+    ([, [action]]) => action === "print" || action === "bootout",
+  );
+  expect([...new Set(controlCalls.map(([executable]) => executable))]).toEqual(["/bin/launchctl"]);
+  expect(cleanStaleGatewayProcessesSync).not.toHaveBeenCalled();
+});
 
 it("does not mistake a co-located Gateway port for the node-host port during restart", async () => {
   const env = {
@@ -110,30 +233,25 @@ describe("launchd runtime state", () => {
   it.runIf(process.platform === "darwin").each(["runtime", "enabled"] as const)(
     "bounds the %s read by the supplied deadline when launchctl blocks",
     async (read) => {
-      const realFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-      const tempDir = await realFs.mkdtemp(`${process.env.TMPDIR ?? "/tmp"}/openclaw-launchd-`);
-      await realFs.writeFile(`${tempDir}/launchctl`, "#!/bin/sh\nexec /bin/sleep 2\n", {
-        mode: 0o755,
-      });
-      state.realExecFile = true;
-
-      try {
-        await withEnvAsync({ PATH: `${tempDir}:${process.env.PATH ?? ""}` }, async () => {
+      const actual = await vi.importActual<typeof import("./exec-file.js")>("./exec-file.js");
+      await vi.mocked(execFileUtf8).withImplementation(
+        (file, _args, options) => {
+          expect(file).toBe("/bin/launchctl");
+          return actual.execFileUtf8("/bin/sleep", ["2"], options);
+        },
+        async () => {
           const startedAt = Date.now();
           if (read === "enabled") {
-            await expect(
-              isLaunchAgentEnabled({ env: { HOME: tempDir }, timeoutMs: 100 }),
-            ).rejects.toThrow("launchctl print-disabled failed");
+            await expect(isLaunchAgentEnabled({ env: ENV, timeoutMs: 100 })).rejects.toThrow(
+              "launchctl print-disabled failed",
+            );
           } else {
-            const runtime = await readLaunchAgentRuntime({ HOME: tempDir }, { timeoutMs: 100 });
+            const runtime = await readLaunchAgentRuntime(ENV, { timeoutMs: 100 });
             expect(runtime.status).toBe("unknown");
           }
           expect(Date.now() - startedAt).toBeLessThan(1_000);
-        });
-      } finally {
-        state.realExecFile = false;
-        await realFs.rm(tempDir, { recursive: true, force: true });
-      }
+        },
+      );
     },
   );
 

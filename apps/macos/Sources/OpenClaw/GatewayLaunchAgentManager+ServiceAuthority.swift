@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 extension GatewayLaunchAgentManager {
@@ -10,6 +11,15 @@ extension GatewayLaunchAgentManager {
         private(set) var definition: ServiceDefinitionDigest
         let isLocalGateway: Bool
         let updateSelection: CLIInstallPolicy.ManagedUpdateSelection
+
+        func registrationHome(for profile: AppProfile) -> URL? {
+            let home = LaunchAgentPlist.homeDirectoryURL
+            guard self.isLocalGateway,
+                  self.plist.path == GatewayLaunchAgentManager.plistURL(homeDirectory: home, profile: profile).path,
+                  !home.path.contains("\\"), home.path.last?.isWhitespace == false, !home.path.hasSuffix("\u{FEFF}")
+            else { return nil }
+            return home
+        }
 
         func currentError() -> String? {
             guard let current = try? GatewayLaunchAgentManager.serviceDefinitionDigest(
@@ -32,12 +42,24 @@ extension GatewayLaunchAgentManager {
         let wrapper: String?
 
         init(plist: Data?, environment: Data?, wrapper: Data?) {
-            func digest(_ data: Data) -> String {
-                SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-            }
-            self.plist = plist.map(digest)
-            self.environment = environment.map(digest)
-            self.wrapper = wrapper.map(digest)
+            self.plist = plist.map(Self.digest)
+            self.environment = environment.map(Self.digest)
+            self.wrapper = wrapper.map(Self.digest)
+        }
+
+        func activationDigest(usesGeneratedEnvironment: Bool) -> String? {
+            guard usesGeneratedEnvironment else { return self.plist }
+            guard self.environment != nil, self.wrapper != nil else { return nil }
+            return self.replacementDigest
+        }
+
+        var replacementDigest: String? {
+            guard let plist else { return nil }
+            return Self.digest(Data("\(plist):\(self.environment ?? "-"):\(self.wrapper ?? "-")".utf8))
+        }
+
+        private static func digest(_ data: Data) -> String {
+            SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         }
 
         var withoutPlist: Self {
@@ -54,6 +76,16 @@ extension GatewayLaunchAgentManager {
         var digestData: Data {
             Data((self.resolvedPath + "\0").utf8) + self.contents
         }
+    }
+
+    static func captureStartupPlist(at url: URL) throws -> ServiceFileCapture? {
+        var entry = stat()
+        guard lstat(url.path, &entry) == 0 else {
+            if errno == ENOENT { return nil }
+            throw CocoaError(.fileReadUnknown)
+        }
+        guard let capture = try self.captureServiceFile(at: url) else { throw CocoaError(.fileReadUnknown) }
+        return capture
     }
 
     static func captureServiceFile(at url: URL) throws -> ServiceFileCapture? {

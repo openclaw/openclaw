@@ -30,6 +30,7 @@ import {
 } from "./launchd-exec.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "./launchd-plist.js";
+import { verifyCapturedLaunchAgentForStop } from "./launchd-replacement.js";
 import { scheduleDetachedLaunchdMaintenancePark } from "./launchd-restart-handoff.js";
 import {
   probeLaunchAgentState,
@@ -134,6 +135,7 @@ async function assertGatewayPortReleasedAfterStop(
   env: GatewayServiceEnv,
   assertCurrent: () => Promise<void>,
   assertNativeCurrent: () => void,
+  cleanStaleListeners: boolean,
 ): Promise<void> {
   const { env: cleanupEnv, port, probeHosts } = await resolveLaunchAgentGatewayContext(env);
   if (port === null) {
@@ -141,10 +143,12 @@ async function assertGatewayPortReleasedAfterStop(
   }
   await assertCurrent();
   assertGatewayServiceUpdateCurrent();
-  await cleanStaleGatewayProcesses(port, {
-    env: cleanupEnv,
-    assertCurrent: assertNativeCurrent,
-  });
+  if (cleanStaleListeners) {
+    await cleanStaleGatewayProcesses(port, {
+      env: cleanupEnv,
+      assertCurrent: assertNativeCurrent,
+    });
+  }
   const diagnostics = await inspectPortUsage(port, {
     probeHosts,
   }).catch(() => null);
@@ -165,6 +169,8 @@ async function assertGatewayPortReleasedAfterStop(
 export async function stopLaunchAgent({
   stdout,
   env,
+  expectedLaunchdDefinition,
+  onCapturedStop,
   disable: persistDisable,
   onMutation,
   assertCurrent,
@@ -178,6 +184,11 @@ export async function stopLaunchAgent({
   const reportMutation = createGatewayLifecycleMutationReporter(onMutation);
 
   const updateOwned = isUpdateOwnedGatewayServiceCommand();
+  if (expectedLaunchdDefinition !== undefined && (persistDisable || updateOwned)) {
+    throw new Error(
+      "Stopping a captured LaunchAgent cannot disable it or perform an update handoff.",
+    );
+  }
   let intentEnv = serviceEnv;
   const assertNativeCurrent = () => {
     signal?.throwIfAborted();
@@ -229,6 +240,8 @@ export async function stopLaunchAgent({
   let clearIntent: (() => void) | undefined;
   let assertServingCurrent = async () => assertNativeCurrent();
   let warning: string | undefined;
+  let unloadedByThisStop = false;
+  let wasRunning = false;
   try {
     if (updateOwned) {
       const command = await readLaunchAgentProgramArguments(serviceEnv, { requireEffective: true });
@@ -330,19 +343,36 @@ export async function stopLaunchAgent({
     // --disable additionally preserves the operator's policy across login/reboot.
     await assertStopCurrent();
     await assertServingCurrent();
-    const bootout = await execLaunchctl(["bootout", serviceTarget], LAUNCH_AGENT_STOP_TIMEOUT_MS);
-    if (bootout.code !== 0 && !isLaunchctlNotLoaded(bootout)) {
-      throw launchAgentStopError(
-        serviceTarget,
-        `launchctl bootout failed: ${formatLaunchctlResultDetail(bootout)}`,
-      );
+    const captured =
+      expectedLaunchdDefinition === undefined
+        ? undefined
+        : await verifyCapturedLaunchAgentForStop(serviceEnv, expectedLaunchdDefinition);
+    assertNativeCurrent();
+    if (captured?.running) {
+      wasRunning = true;
+      if (!captured.runtime?.pid) {
+        throw new Error("Cannot verify the PID of the captured running LaunchAgent.");
+      }
+      stoppingPids.add(captured.runtime.pid);
+    }
+    if (captured?.loadState.status !== "not-loaded") {
+      const bootout = await execLaunchctl(["bootout", serviceTarget], LAUNCH_AGENT_STOP_TIMEOUT_MS);
+      if (bootout.code !== 0 && !isLaunchctlNotLoaded(bootout)) {
+        throw launchAgentStopError(
+          serviceTarget,
+          `launchctl bootout failed: ${formatLaunchctlResultDetail(bootout)}`,
+        );
+      }
+      unloadedByThisStop = bootout.code === 0;
+      if (unloadedByThisStop || !captured) {
+        reportMutation(persistDisable ? "disable-bootout" : "bootout");
+      }
     }
   } catch (error) {
     // Revocation can close native authority; compare-and-clear still owns only our row.
     clearIntent?.();
     throw error;
   }
-  reportMutation(persistDisable ? "disable-bootout" : "bootout");
   await waitForLaunchAgentUnloaded(serviceTarget, [...stoppingPids], assertCurrent, (pids) => {
     stdout.write(
       `${formatLine("Warning", `Waiting for Gateway PID ${pids.join(", ")} to exit and release its databases before continuing.`)}\n`,
@@ -351,8 +381,16 @@ export async function stopLaunchAgent({
   if (warning) {
     stdout.write(`${formatLine("Warning", warning)}\n`);
   }
-  await assertGatewayPortReleasedAfterStop(serviceEnv, assertStopCurrent, assertNativeCurrent);
+  await assertGatewayPortReleasedAfterStop(
+    serviceEnv,
+    assertStopCurrent,
+    assertNativeCurrent,
+    expectedLaunchdDefinition === undefined,
+  );
   assertCurrent?.();
+  if (expectedLaunchdDefinition !== undefined) {
+    onCapturedStop?.({ unloadedByThisStop, wasRunning });
+  }
   stdout.write(
     `${formatLine(warning ? "Stopped LaunchAgent (degraded)" : "Stopped LaunchAgent", serviceTarget)}\n`,
   );

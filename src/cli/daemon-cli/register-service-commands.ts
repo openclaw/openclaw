@@ -85,6 +85,11 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .option("--runtime <runtime>", "Daemon runtime (node|bun|standalone). Default: node")
     .option("--runtime-path <path>", "Pin an absolute Node/Bun executable path")
     .addOption(
+      new Option("--replace-stopped-launchd-definition <digest>")
+        .conflicts(["updateExecutor", "restoreServiceCli", "wrapper"])
+        .hideHelp(),
+    )
+    .addOption(
       new Option("--expected-runtime-pin <json>", "Require the observed runtime intent").hideHelp(),
     )
     .addOption(
@@ -124,18 +129,22 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     ["uninstall", "Uninstall", "runDaemonUninstall"],
     ["start", "Start", "runDaemonStart"],
   ] as const) {
-    parent
+    const serviceCommand = parent
       .command(name)
       .description(`${description} the Gateway service (launchd/systemd/schtasks)`)
-      .option("--json", "Output JSON", false)
-      .action(async (cmdOpts, command) => {
-        const lifecycle = await import("./lifecycle.js");
-        await lifecycle[action]({ ...cmdOpts, json: resolveJsonOption(cmdOpts, command) });
-      });
+      .option("--json", "Output JSON", false);
+    if (name === "start") {
+      serviceCommand.addOption(new Option("--expected-launchd-definition <digest>").hideHelp());
+    }
+    serviceCommand.action(async (cmdOpts, command) => {
+      const lifecycle = await import("./lifecycle.js");
+      await lifecycle[action]({ ...cmdOpts, json: resolveJsonOption(cmdOpts, command) });
+    });
   }
 
   parent
     .command("stop")
+    .addOption(new Option("--expected-launchd-definition <digest>").hideHelp())
     .addOption(updateExecutorOption())
     .description("Stop the Gateway service (launchd/systemd/schtasks)")
     .option("--force", "Allow stop from a non-interactive shell", false)

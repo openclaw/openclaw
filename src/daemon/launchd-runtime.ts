@@ -14,6 +14,7 @@ import {
 } from "../process/exec-result.js";
 import { sleep } from "../utils.js";
 import { GATEWAY_SERVICE_KIND } from "./constants.js";
+import { execFileUtf8 } from "./exec-file.js";
 import { resolveGatewayServiceProbeHosts } from "./gateway-service-probe-hosts.js";
 import { parseLaunchctlJob, type LaunchctlPrintInfo } from "./launchctl-job.js";
 import {
@@ -149,7 +150,7 @@ export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2
 /** Observe the discovered job's loaded command and runtime without granting lifecycle authority. */
 export async function readLoadedLaunchAgentState(
   env: GatewayServiceEnv,
-  options: { plistPath?: string; timeoutMs?: number } = {},
+  options: { plistPath?: string; timeoutMs?: number; requireExactAbsence?: boolean } = {},
 ): Promise<LoadedLaunchAgentState> {
   const label = resolveLaunchAgentLabel(env);
   const expectedPath = options.plistPath ?? resolveLaunchAgentPlistPath(env);
@@ -168,7 +169,11 @@ export async function readLoadedLaunchAgentState(
     command: null,
     runtime: { status: "stopped" },
   };
-  if (isLaunchctlNotLoaded(result)) {
+  if (
+    options.requireExactAbsence
+      ? isSelectedJobAbsent(result, domain, label)
+      : isLaunchctlNotLoaded(result)
+  ) {
     return empty;
   }
   if (result.code !== 0) {
@@ -232,20 +237,7 @@ export async function readCorrespondingLaunchAgentCommand(
     return null;
   }
   const plist = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath), timeoutMs);
-  const args = plist?.ProgramArguments;
-  const environment = plist?.EnvironmentVariables ?? {};
-  if (
-    !isStringArray(args) ||
-    !isStringRecord(environment) ||
-    (plist?.Program ?? args[0]) !== observation.program
-  ) {
-    return null;
-  }
-  if (
-    !isDeepStrictEqual(args, observation.programArguments) ||
-    (plist?.WorkingDirectory || undefined) !== observation.workingDirectory ||
-    !launchAgentEnvironmentMatches(environment, observation.environment, label)
-  ) {
+  if (!matchesLoadedLaunchAgentDefinition(plist, observation, label)) {
     return null;
   }
   return resolveLaunchAgentProgramArguments(plist, plistPath, {
@@ -253,6 +245,27 @@ export async function readCorrespondingLaunchAgentCommand(
     requireEffective: true,
     timeoutMs,
   });
+}
+
+export function matchesLoadedLaunchAgentDefinition(
+  plist: Awaited<ReturnType<typeof decodeLaunchdPlistMetadata>>,
+  observation: NonNullable<LoadedLaunchAgentState["launchAgent"]>,
+  label: string,
+): boolean {
+  const args = plist?.ProgramArguments;
+  const environment = plist?.EnvironmentVariables ?? {};
+  if (
+    !isStringArray(args) ||
+    !isStringRecord(environment) ||
+    (plist?.Program ?? args[0]) !== observation.program
+  ) {
+    return false;
+  }
+  return (
+    isDeepStrictEqual(args, observation.programArguments) &&
+    (plist?.WorkingDirectory || undefined) === observation.workingDirectory &&
+    launchAgentEnvironmentMatches(environment, observation.environment, label)
+  );
 }
 
 export async function readLaunchAgentProgramArguments(
@@ -505,6 +518,24 @@ export async function isLaunchAgentLoaded(args: GatewayServiceEnvArgs): Promise<
     throw new ServiceInspectionError(probe.inspectionReason);
   }
   throw new Error(`launchctl print failed: ${probe.detail ?? "unknown error"}`);
+}
+
+export async function isLaunchAgentBootedOutForReplacement(label: string): Promise<boolean> {
+  const domain = resolveLaunchAgentGuiDomain();
+  const result = await execFileUtf8("/bin/launchctl", ["print", `${domain}/${label}`], {
+    timeout: 2_000,
+    killSignal: "SIGKILL",
+  });
+  return isSelectedJobAbsent(result, domain, label);
+}
+
+function isSelectedJobAbsent(result: LaunchctlResult, domain: string, label: string): boolean {
+  const missingJob = `Could not find service "${label}" in domain for user ${domain.replace("/", ": ")}`;
+  return (
+    result.termination === "exit" &&
+    result.code === 113 &&
+    result.stderr.split("\n").includes(missingJob)
+  );
 }
 
 export async function launchAgentPlistExists(env: GatewayServiceEnv): Promise<boolean> {

@@ -31,6 +31,7 @@ export const LAUNCH_AGENT_ENV_WRAPPER_SHELL = "/bin/sh";
 type ReadLaunchAgentProgramArgumentsOptions = GatewayServiceReadOptions & {
   expectedEnvironmentWrapperPath?: string;
   expectedEnvironmentFilePath?: string;
+  capturedEnvironmentFile?: Buffer;
   generatedEnvironmentLabel?: string;
 };
 
@@ -138,7 +139,10 @@ async function readLaunchAgentEnvironmentFile(
   // sibling canonical env file before giving up so repair rewrites retain env.
   for (const candidate of candidateEnvFilePaths) {
     try {
-      content = await fs.readFile(candidate, "utf8");
+      content =
+        options?.capturedEnvironmentFile && candidate === options.expectedEnvironmentFilePath
+          ? options.capturedEnvironmentFile.toString("utf8")
+          : await fs.readFile(candidate, "utf8");
       break;
     } catch (error) {
       if (options?.requireEffective) {
@@ -319,6 +323,9 @@ export async function resolveLaunchAgentProgramArguments(
   }
   return {
     programArguments: effectiveProgramArguments,
+    ...(options?.inspectStateIdentity &&
+      program === args[0] &&
+      typeof plist?.Label === "string" && { launchdLabel: plist.Label }),
     ...(workingDirectory ? { workingDirectory } : {}),
     ...(Object.keys(environment).length > 0 ? { environment } : {}),
     ...(Object.keys(environmentValueSources).length > 0 ? { environmentValueSources } : {}),

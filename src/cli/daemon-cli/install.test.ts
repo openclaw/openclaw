@@ -3,11 +3,23 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as nativeExec from "../../daemon/exec-file.js";
+import {
+  captureTestLaunchAgentDefinition,
+  createTestLaunchAgentPlist,
+} from "../../daemon/launchd-install.test-support.js";
+import * as launchdSystem from "../../daemon/launchd-system.js";
 import { ServiceStartRefusalError } from "../../daemon/service-inspection-error.js";
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service.js";
 import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
+import { withMockedPlatform } from "../../test-utils/vitest-spies.js";
+import {
+  capturedLaunchAgentTarget,
+  mockLaunchAgentExec,
+  writeFixture,
+} from "./install.captured-launchd.test-support.js";
 import { nodeProbeOutput } from "./install.test-helpers.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
 import type { DaemonInstallOptions } from "./types.js";
@@ -89,6 +101,65 @@ function performServiceInstall() {
 describe("runDaemonInstall", () => {
   setupInstallTests();
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it("passes stopped replacement custody without dropping the runtime pin fence", async () => {
+    await withMockedPlatform("darwin", async () => {
+      const home = tempDirs.make("stopped-replacement-pin-");
+      const label = "ai.openclaw.fixture";
+      process.env.HOME = home;
+      process.env.OPENCLAW_STATE_DIR = path.join(home, ".openclaw");
+      process.env.OPENCLAW_LAUNCHD_LABEL = label;
+      const { plist, print, absent } = capturedLaunchAgentTarget(label);
+      const programArguments = ["/fixture/bun", "/fixture/openclaw.mjs", "gateway"];
+      await writeFixture(plist, createTestLaunchAgentPlist({ label, programArguments }));
+      const { replacementDigest: digest } = await captureTestLaunchAgentDefinition(plist);
+      mockLaunchAgentExec();
+      const actual =
+        await vi.importActual<typeof import("../../daemon/service.js")>("../../daemon/service.js");
+      const { readCommand } = actual.resolveGatewayService();
+      vi.mocked<typeof readCommand>(service.readCommand).mockImplementationOnce(readCommand);
+      const ownership = vi.spyOn(launchdSystem, "assertNoSystemLaunchDaemonOwnership");
+      ownership.mockResolvedValue(undefined);
+      const probe = vi.spyOn(nativeExec, "execFileUtf8").mockImplementation(async (file, args) => {
+        expect([file, ...args]).toEqual(["/bin/launchctl", ...print]);
+        return absent;
+      });
+      const pin = { revision: "current-pin", definition: "old-plist" };
+      const current = { ...pin, stored: true };
+      pinSnapshotMock.mockReturnValue(current);
+      performServiceInstall();
+      await runDaemonInstall({
+        json: true,
+        force: true,
+        runtime: "bun",
+        expectedRuntimePin: JSON.stringify(pin),
+        replaceStoppedLaunchdDefinition: digest,
+      });
+      expect(actionState.failed).toEqual([]);
+      expect(readFirstInstallPlanArg().existingCommand).toMatchObject({
+        programArguments,
+        sourcePath: plist,
+      });
+      expect(ownership).toHaveBeenCalledWith(label);
+      expect(probe).toHaveBeenCalledOnce();
+      expectPartialCall(service.install, {
+        replaceStoppedLaunchdDefinition: digest,
+        runtimePinUpdate: { expected: current, pin: undefined, requireDefinitionMatch: true },
+      });
+    });
+  });
+
+  it("refuses an imported stopped replacement on another platform", async () => {
+    await withMockedPlatform("linux", async () => {
+      await runDaemonInstall({
+        json: true,
+        force: true,
+        replaceStoppedLaunchdDefinition: "a".repeat(64),
+      });
+      expectFailure("requires macOS");
+      expectNoCalls(service.readCommand, service.install);
+    });
+  });
 
   it("returns without a readiness wait and names gateway start as the readiness step", async () => {
     installDaemonServiceAndEmitMock.mockImplementationOnce(async (params) => {

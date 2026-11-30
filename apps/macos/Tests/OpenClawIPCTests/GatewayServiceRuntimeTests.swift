@@ -104,6 +104,18 @@ struct GatewayServiceRuntimeTests {
             allowUnconfigured: false,
             runtime: nil,
             launchAgentExists: false) == ["install", "--force", "--port", "29871"])
+        let guarded = GatewayLaunchAgentManager.installArguments(
+            port: 29871,
+            allowUnconfigured: false,
+            runtime: runtime,
+            launchAgentExists: true,
+            replaceRuntime: true,
+            replaceStoppedDefinition: "captured")
+        #expect(guarded == [
+            "install", "--force", "--port", "29871", "--runtime", "bun", "--runtime-path",
+            "/profile/runtime/service/bun",
+            "--replace-stopped-launchd-definition", "captured",
+        ])
     }
 
     @Test func `service install carries the selected build SQLite library and profile`() {
@@ -125,6 +137,23 @@ struct GatewayServiceRuntimeTests {
         #expect(environment["OPENCLAW_STATE_DIR"] == directory.path)
         #expect(environment["OPENCLAW_CONFIG_PATH"] == directory.appendingPathComponent("openclaw.json").path)
         #expect(environment["OPENCLAW_GATEWAY_HOST_LIFELINE"] == nil)
+    }
+
+    @Test func `rollback CLI selects the registration after merging the stopped service environment`() {
+        let profile = AppProfile(environment: ["OPENCLAW_PROFILE": "work"])
+        let home = URL(fileURLWithPath: "/fixture/registered home")
+        let environment = GatewayLaunchAgentManager.daemonEnvironment(
+            installedCLI: .init(prefix: ["/fixture/bun", "/fixture/openclaw.mjs"], sqliteLibrary: nil, environment: [
+                "HOME": "/other/payload", "OPENCLAW_LAUNCHD_LABEL": "ai.openclaw.other", "OPENCLAW_CONTAINER": "other",
+            ]),
+            environment: ["HOME": "/other/caller"],
+            profile: profile,
+            registrationHome: home,
+            searchPaths: ["/bin"])
+        #expect(environment["HOME"] == home.path)
+        #expect(environment["OPENCLAW_LAUNCHD_LABEL"] == profile.gatewayLaunchAgentLabel)
+        #expect(environment["OPENCLAW_CONTAINER"]?.isEmpty == true)
+        #expect(environment["OPENCLAW_CLI_CONTAINER_BYPASS"] == "1")
     }
 
     @Test func `app updates replace only app owned runtime intent`() {

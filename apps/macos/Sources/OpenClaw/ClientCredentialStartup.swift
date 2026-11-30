@@ -32,6 +32,7 @@ enum ClientCredentialStartup {
         bundle: Bundle = .main,
         profile: AppProfile = .current,
         environment: [String: String] = ProcessInfo.processInfo.environment,
+        replacingService: StaleGatewayServiceReplacement.CredentialTarget? = nil,
         runCommand: CommandRunner = { command, cwd, environment in
             await ShellExecutor.runDetailed(
                 command: command,
@@ -46,6 +47,13 @@ enum ClientCredentialStartup {
         childEnvironment["OPENCLAW_PROFILE"] = profile.name ?? "default"
         childEnvironment["OPENCLAW_STATE_DIR"] = root.path
         childEnvironment["OPENCLAW_CONFIG_PATH"] = configURL.path
+        childEnvironment["OPENCLAW_REPLACING_GATEWAY_SERVICE_ENTRYPOINT"] = replacingService?.entrypoint
+        childEnvironment["OPENCLAW_REPLACING_GATEWAY_SERVICE_DEFINITION"] = replacingService?.definition
+        if let replacingService {
+            profile.pinLocalCLIExecution(in: &childEnvironment, registrationHome: replacingService.registrationHome)
+        } else if legacyIdentity {
+            AppProfile.bypassCLIContainer(in: &childEnvironment)
+        }
         let command = profile.localCLICommand(
             prefix: runtime.cliCommand,
             arguments: ["doctor", "--client-credentials"] + (legacyIdentity ? ["macos-identity"] : []) +
@@ -55,10 +63,22 @@ enum ClientCredentialStartup {
         guard result.success, !result.timedOut, result.exitCode == 0 else {
             let detail = [result.preflightError, result.stderr, result.errorMessage]
                 .compactMap { $0?.nonEmpty }.first ?? "Credential preparation did not complete."
+            let message = "Could not prepare local client credentials. " + detail.suffix(4000)
+            if replacingService != nil, self.doctorMayBeUnsettled(result) {
+                throw CLIInstaller.DoctorProcessesUnsettled(message: message)
+            }
+            if replacingService != nil, result.exitCode == Int(EX_TEMPFAIL) {
+                throw StaleGatewayServiceReplacement.ServiceFailure(detail: detail)
+            }
             if !result.timedOut, let mismatch = NewerStateSchemaError(diagnostic: detail) {
                 throw mismatch
             }
-            throw OpenClawNativeStateError("Could not prepare local client credentials. " + detail.suffix(4000))
+            throw OpenClawNativeStateError(message)
         }
+    }
+
+    private static func doctorMayBeUnsettled(_ result: ShellExecutor.ShellResult) -> Bool {
+        guard let code = result.exitCode, !result.timedOut, !result.signaled else { return true }
+        return [SIGHUP, SIGINT, SIGTERM].contains { code == 128 + Int($0) }
     }
 }

@@ -309,7 +309,10 @@ type LaunchAgentFileState = NonNullable<Awaited<ReturnType<typeof readServiceFil
 type LaunchAgentFilePublication = Awaited<ReturnType<typeof captureLaunchAgentInstallFiles>>;
 
 /** Captured file identities bound rollback to this install's actual publications. */
-export async function captureLaunchAgentInstallFiles(env: GatewayServiceEnv) {
+export async function captureLaunchAgentInstallFiles(
+  env: GatewayServiceEnv,
+  assertBootedOut?: () => Promise<void>,
+) {
   const label = resolveLaunchAgentLabel(env);
   const paths = [
     resolveLaunchAgentPlistPath(env),
@@ -374,7 +377,10 @@ export async function captureLaunchAgentInstallFiles(env: GatewayServiceEnv) {
   };
   const hooks: GatewayServiceDefinitionTransactionHooks = {
     assertCurrent: assertGatewayServiceUpdateCurrent,
-    beforeWrite,
+    beforeWrite: async () => {
+      await assertBootedOut?.();
+      await beforeWrite();
+    },
     filePrepared: async (file, temporary) => {
       if (!originals.has(file) || temporary === null) {
         throw new Error("Not a captured LaunchAgent publication target.");
@@ -383,6 +389,10 @@ export async function captureLaunchAgentInstallFiles(env: GatewayServiceEnv) {
       assertGatewayServiceUpdateCurrent();
       if (!pending) {
         throw new Error("Prepared LaunchAgent artifact disappeared before publication.");
+      }
+      if (assertBootedOut) {
+        await verify(file);
+        assertGatewayServiceUpdateCurrent();
       }
       prepared.set(file, pending);
     },
@@ -430,6 +440,9 @@ export async function captureLaunchAgentInstallFiles(env: GatewayServiceEnv) {
           });
           original.state = published.get(file)!;
         } else {
+          if (assertBootedOut) {
+            await assertBootedOut();
+          }
           await verify(file);
           assertGatewayServiceUpdateCurrent();
           await fs.unlink(file);

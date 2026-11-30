@@ -390,7 +390,7 @@ vi.mock("../config/config.js", () => ({ readConfigFileSnapshot: readConfigFileSn
 // mock-isolation: Dispatcher fixtures replace native startup; real CLI tests cover admission.
 vi.mock("./run-main-service-installation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./run-main-service-installation.js")>()),
-  inspectCliGatewayServiceInstallation: async () => undefined,
+  prepareCliServiceInstallation: async () => true,
 }));
 
 vi.mock("./database-engine-selection.js", async (importOriginal) => ({

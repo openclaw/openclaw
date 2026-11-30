@@ -9,7 +9,10 @@ import {
 } from "../daemon/service-layout.js";
 import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
 import { hasErrnoCode } from "../infra/errno.js";
-import type { GatewayServiceInstallation } from "../infra/gateway-service-installation-context.js";
+import type {
+  GatewayServiceInstallation,
+  GatewayServiceInstallationContext,
+} from "../infra/gateway-service-installation-context.js";
 import { compareOpenClawReleaseVersions } from "../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import {
@@ -110,10 +113,93 @@ export async function readOwnGatewayServiceCommand(
   }
 }
 
-/** Unknown service installations retain normal CLI behavior; only proven older installs restrict migration. */
+type CredentialPreparationLaunch = { argv: readonly string[]; inheritedEnv: NodeJS.ProcessEnv };
+
+const credentialPreparationArgs = ["doctor", "--client-credentials", "--fix", "--non-interactive"];
+
+export class ReplacementDoctorTargetError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "ReplacementDoctorTargetError";
+  }
+}
+
+async function assertReplacementDoctorTarget(
+  env: NodeJS.ProcessEnv,
+  replaced: string | undefined,
+  digest: string | undefined,
+) {
+  if (!replaced || !path.isAbsolute(replaced) || !digest) {
+    throw new Error(
+      "Replacement Doctor requires the app's captured LaunchAgent definition and entrypoint.",
+    );
+  }
+  const [replacement, plistReader, installation] = await Promise.all([
+    import("../daemon/launchd-replacement.js"),
+    import("../daemon/launchd-plist.js"),
+    import("./replacement-doctor-installation.js"),
+  ]);
+  const captured = await replacement.readCapturedLaunchAgentReplacement(env, digest);
+  const command = await plistReader.resolveLaunchAgentProgramArguments(
+    captured.plist,
+    captured.plistPath,
+    { ...captured.readOptions, inspectStateIdentity: true, requireEffective: true },
+  );
+  if (command.launchdLabel !== captured.label) {
+    throw new Error("Replacement Doctor cannot verify the captured LaunchAgent entrypoint.");
+  }
+  await captured.assertAbsentAndCurrent();
+  await installation.assertReplacementDoctorInstallation(command.programArguments, replaced, env);
+  // Comparing the Bun binaries can outlive the earlier launchd and file checks.
+  await captured.assertAbsentAndCurrent();
+}
+
+export async function prepareCliServiceInstallation(
+  argv: readonly string[],
+  options: {
+    serviceInstallation: GatewayServiceInstallationContext;
+    runtimeRecoveryEnv: NodeJS.ProcessEnv;
+  },
+): Promise<boolean> {
+  try {
+    options.serviceInstallation.installation = await inspectCliGatewayServiceInstallation(
+      process.env,
+      {
+        argv,
+        inheritedEnv: options.runtimeRecoveryEnv,
+      },
+    );
+    return true;
+  } catch (error) {
+    if (!(error instanceof ReplacementDoctorTargetError)) {
+      throw error;
+    }
+    console.error(error.message);
+    process.exitCode = 75;
+    return false;
+  }
+}
+
+/** Ordinary inspection is best effort; app-directed credential preparation must prove its target. */
 export async function inspectCliGatewayServiceInstallation(
   env: NodeJS.ProcessEnv,
+  launch?: CredentialPreparationLaunch,
 ): Promise<GatewayServiceInstallation | undefined> {
+  const replaced = launch?.inheritedEnv.OPENCLAW_REPLACING_GATEWAY_SERVICE_ENTRYPOINT;
+  const digest = launch?.inheritedEnv.OPENCLAW_REPLACING_GATEWAY_SERVICE_DEFINITION;
+  if (
+    process.platform === "darwin" &&
+    (replaced !== undefined || digest !== undefined) &&
+    launch?.argv.length === 2 + credentialPreparationArgs.length &&
+    credentialPreparationArgs.every((arg, index) => launch.argv[index + 2] === arg)
+  ) {
+    try {
+      await assertReplacementDoctorTarget(env, replaced, digest);
+    } catch (cause) {
+      throw new ReplacementDoctorTargetError(cause);
+    }
+    return undefined;
+  }
   try {
     const ownCommand = await readOwnGatewayServiceCommand(env);
     const command =

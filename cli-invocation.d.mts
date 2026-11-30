@@ -63,3 +63,9 @@ export function resolveOpenClawCliRespawn(params?: {
   execArgv?: readonly string[];
   env?: NodeJS.ProcessEnv;
 }): { command: string; args: string[]; env: NodeJS.ProcessEnv };
+export function clearAmbiguousMacReplacementMarker(options?: {
+  env?: NodeJS.ProcessEnv;
+  execArgv?: readonly string[];
+  bun?: boolean;
+  cwd?: string;
+}): void;

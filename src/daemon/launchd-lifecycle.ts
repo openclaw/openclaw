@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
+import { isGatewayExternallySupervised } from "../infra/gateway-supervision.js";
 import { formatPortDiagnostics } from "../infra/ports-format.js";
 import { inspectPortUsage } from "../infra/ports-inspect.js";
 import { cleanStaleGatewayProcesses } from "../infra/restart-stale-pids.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import { execFileUtf8 } from "./exec-file.js";
 import { parseLaunchctlJob } from "./launchctl-job.js";
 import { isCurrentProcessInsideLaunchdService } from "./launchd-current-service.js";
 import {
@@ -11,6 +13,7 @@ import {
   isLaunchctlNotLoaded,
 } from "./launchd-exec.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
+import { assertCapturedLaunchAgentStartable } from "./launchd-replacement.js";
 import { scheduleDetachedLaunchdRestartHandoff } from "./launchd-restart-handoff.js";
 import {
   bootstrapLaunchAgentOrThrow,
@@ -41,6 +44,7 @@ import type {
 } from "./service-types.js";
 import {
   assertGatewayServiceUpdateCurrent,
+  getGatewayServiceUpdateNativeCommand,
   isUpdateOwnedGatewayServiceCommand,
 } from "./service-update-authority.js";
 
@@ -350,6 +354,33 @@ async function prepareLaunchAgentActivation(
 
 export async function startLaunchAgent(params: GatewayServiceControlArgs): Promise<void> {
   const { stdout } = params;
+  if (params.expectedLaunchdDefinition !== undefined) {
+    const env = params.env ?? process.env;
+    if (
+      isGatewayExternallySupervised(env) ||
+      isGatewayExternallySupervised() ||
+      isUpdateOwnedGatewayServiceCommand() ||
+      getGatewayServiceUpdateNativeCommand()
+    ) {
+      throw new Error("Starting a captured LaunchAgent requires direct native service control.");
+    }
+    const domain = resolveLaunchAgentGuiDomain();
+    const { label, plistPath, verifyDemandStart } = await assertCapturedLaunchAgentStartable(
+      env,
+      params.expectedLaunchdDefinition,
+    );
+    params.assertCurrent?.();
+    const boot = await execFileUtf8("/bin/launchctl", ["bootstrap", domain, plistPath]);
+    if (boot.termination !== "exit" || boot.code !== 0) {
+      throw new Error(`launchctl bootstrap failed: ${formatLaunchctlResultDetail(boot)}`, {
+        cause: boot,
+      });
+    }
+    createGatewayLifecycleMutationReporter(params.onMutation)("launchd-bootstrap");
+    await verifyDemandStart();
+    writeLaunchAgentActionLine(stdout, "Bootstrapped LaunchAgent", `${domain}/${label}`);
+    return;
+  }
   const activation = await prepareLaunchAgentActivation(params, "start");
 
   // Enable is an independent mutation; audit it even if the later launch fails.

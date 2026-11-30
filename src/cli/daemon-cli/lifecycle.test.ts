@@ -617,6 +617,13 @@ describe("runDaemonRestart health checks", () => {
     expectNoCalls(service.readCommand, loadConfig, resolveGatewayPort);
   });
 
+  it("keeps app replacement on launchd even when the job is unloaded", async () => {
+    vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+    const opts = { expectedLaunchdDefinition: "a".repeat(64), force: true, json: true };
+    await runDaemonStop(opts);
+    expectPartialCall(runServiceStop, { opts, stopWhenNotLoaded: true });
+  });
+
   it("stops a running disabled systemd unit through the service manager", async () => {
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     service.readRuntime.mockResolvedValue({ status: "running" });

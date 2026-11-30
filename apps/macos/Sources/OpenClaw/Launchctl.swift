@@ -3,7 +3,10 @@ import Synchronization
 
 struct LaunchAgentPlistSnapshot: Equatable, Sendable {
     let programArguments: [String]
+    var label: String?
+    var programMatchesArguments = true
     let environment: [String: String]
+    var workingDirectory: String?
     let stdoutPath: String?
     let stderrPath: String?
 
@@ -31,6 +34,22 @@ enum LaunchAgentPlist {
     }
     #endif
 
+    static func startupCommand(from data: Data) throws -> (program: String, arguments: [String]) {
+        guard let root = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
+            as? [String: Any],
+            root["ProgramArguments"] == nil || root["ProgramArguments"] is [String]
+        else { throw CocoaError(.fileReadCorruptFile) }
+        let arguments = root["ProgramArguments"] as? [String] ?? []
+        if let declared = root["Program"] {
+            guard let program = declared as? String, program.hasPrefix("/") else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return (program, arguments)
+        }
+        guard let program = arguments.first, program.nonEmpty != nil else { throw CocoaError(.fileReadCorruptFile) }
+        return (program, arguments)
+    }
+
     static func snapshot(
         url: URL,
         generatedEnvironmentFileURL: URL? = nil,
@@ -41,6 +60,7 @@ enum LaunchAgentPlist {
                   from: data, options: [], format: nil) as? [String: Any]
         else { return nil }
         let programArguments = root["ProgramArguments"] as? [String] ?? []
+        let program = root["Program"] as? String
         let inlineEnvironment = root["EnvironmentVariables"] as? [String: String] ?? [:]
         let generatedEnvironment = self.readGeneratedEnvironment(
             programArguments: programArguments,
@@ -55,7 +75,10 @@ enum LaunchAgentPlist {
         let password = env["OPENCLAW_GATEWAY_PASSWORD"]?.nonEmpty
         return LaunchAgentPlistSnapshot(
             programArguments: programArguments,
+            label: root["Label"] as? String,
+            programMatchesArguments: root["Program"] == nil || (program != nil && program == programArguments.first),
             environment: env,
+            workingDirectory: root["WorkingDirectory"] as? String,
             stdoutPath: stdoutPath,
             stderrPath: stderrPath,
             port: port,

@@ -6,7 +6,11 @@ import module from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveOpenClawCliInvocation, resolveOpenClawCliRespawn } from "./cli-invocation.mjs";
+import {
+  clearAmbiguousMacReplacementMarker,
+  resolveOpenClawCliInvocation,
+  resolveOpenClawCliRespawn,
+} from "./cli-invocation.mjs";
 import { isForegroundGatewayRunArgv } from "./gateway-run-argv.mjs";
 import {
   enableOpenClawCompileCache,
@@ -31,6 +35,7 @@ import {
 } from "./node-version.mjs";
 import { forwardToReleaseLauncher } from "./release-launcher-forward.mjs";
 
+clearAmbiguousMacReplacementMarker();
 watchCliRespawnParent();
 
 const isSourceCheckoutLauncher = () =>

@@ -348,20 +348,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let root = DeviceIdentityStore.stateDirectoryURL
                 let executionRoot = OpenClawPaths.stateDirURL
                 if BundledRuntime.isBundledApp {
-                    let prepare = {
+                    let prepare = { (service: StaleGatewayServiceReplacement.CredentialTarget?) in
                         try await ClientCredentialStartup.prepare(
                             root: executionRoot,
-                            configURL: OpenClawPaths.configURL)
+                            configURL: OpenClawPaths.configURL,
+                            replacingService: service)
                     }
-                    if let replacement = await StaleGatewayServiceReplacement.detect() {
+                    if let replacement = try await StaleGatewayServiceReplacement.detect() {
                         self.credentialLogger
                             .info("Replacing the previous build's Gateway service before credential preparation")
-                        if let error = try await replacement.run(prepareCredentials: prepare) {
-                            self.credentialLogger
-                                .error("Stale Gateway service replacement failed: \(error, privacy: .public)")
-                        }
+                        try await replacement.run { try await prepare($0) }
                     } else {
-                        try await prepare()
+                        try await prepare(nil)
                     }
                 }
                 try Task.checkCancellation()
@@ -393,9 +391,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.pendingDashboardOpen = false
                 DeviceCredentialAccess.close()
                 guard !Task.isCancelled else { return }
-                self.credentialLogger
-                    .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
-                self.showCredentialStartupFailure(schemaMismatch: error as? NewerStateSchemaError)
+                if let failure = error as? StaleGatewayServiceReplacement.ServiceFailure {
+                    self.credentialLogger.error("Gateway replacement failed: \(failure.detail, privacy: .private)")
+                    self.showStartupFailure(
+                        title: "Gateway service update failed", message: failure.localizedDescription)
+                } else {
+                    self.credentialLogger
+                        .error("Credential startup failed: \(error.localizedDescription, privacy: .private)")
+                    self.showCredentialStartupFailure(schemaMismatch: error as? NewerStateSchemaError)
+                }
             }
         }
     }
@@ -407,13 +411,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let message = schemaMismatch?.localizedDescription ??
             ("Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
                 "If you restored a backup, restore its matching client credentials too.")
+        self.showStartupFailure(title: title, message: message, offerDownloads: schemaMismatch != nil)
+    }
+
+    private func showStartupFailure(title: String, message: String, offerDownloads: Bool = false) {
         self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
         if AppLaunchRuntimePlan.current.allowsActivation {
             let alert = NSAlert()
             alert.alertStyle = .critical
             alert.messageText = title
             alert.informativeText = message
-            if schemaMismatch != nil, let releases = URL(string: "https://github.com/openclaw/openclaw/releases") {
+            if offerDownloads, let releases = URL(string: "https://github.com/openclaw/openclaw/releases") {
                 // This path cannot depend on Sparkle or Gateway credentials having started.
                 alert.addButton(withTitle: "Open Downloads")
                 alert.addButton(withTitle: "Quit")

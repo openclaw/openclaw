@@ -488,6 +488,24 @@ a migration conflict stops startup and shows recovery guidance.
 
 After an in-place app update, the app stops a previous build's app-managed
 Gateway before preparing credentials and installing the updated service.
+If a different program has taken the Gateway's service label, the app stops
+the update. It does not stop the other program or signal a Gateway by port.
+If credential preparation fails, the app reports that error. It can restart
+the previous Gateway only if this update stopped it, its saved definition is
+unchanged, and the old build can still use the current config and databases.
+Before preparing credentials or restarting that service, the app checks that no
+user agent or system daemon has claimed its label. A Gateway that was already
+stopped stays stopped. If Doctor was interrupted or compatibility is unknown,
+the app does not restart the previous Gateway. The stop unloads the LaunchAgent
+for the current session; it does not change the service's launch-at-login setting.
+
+The app replaces only a service whose Bun executable and CLI belong to the same
+app-managed installation. Before stopping the old service, the app checks the
+saved LaunchAgent, environment file, and wrapper. Doctor and the installer
+check those same files again. If you edit or create one in the meantime, the update
+leaves it alone. Check `openclaw gateway status` before reopening the app;
+you do not need to reset credentials for a service change.
+
 If the app’s separate identity directory contains an older OpenClaw shared SQLite
 database, the bundled Doctor verifies and migrates that database before the app
 opens its control socket. Native credential-only databases keep their read-only

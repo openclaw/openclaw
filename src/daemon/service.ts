@@ -53,6 +53,7 @@ import type {
 } from "./service-types.js";
 import {
   getGatewayServiceUpdateNativeCommand,
+  isUpdateOwnedGatewayServiceCommand,
   withGatewayServiceUpdateAuthority,
 } from "./service-update-authority.js";
 import { readSystemdDefinitionMutationCapability } from "./systemd-definition-mutation.js";
@@ -363,8 +364,8 @@ function withGatewayServiceMutationGuards(
     action: string,
     mutate: GatewayService["install"],
     readCommand?: GatewayService["readCommand"],
-  ) =>
-    guardGatewayServiceMutation(
+  ) => {
+    const guardedWrite = guardGatewayServiceMutation(
       kind,
       action,
       true,
@@ -423,6 +424,24 @@ function withGatewayServiceMutationGuards(
       readCommand,
       (env) => readDaemonRuntimePinForInstall({ kind, env }, null, true).revision,
     );
+    return async (args: GatewayServiceInstallArgs) => {
+      if (
+        args.replaceStoppedLaunchdDefinition !== undefined &&
+        (process.platform !== "darwin" ||
+          kind !== "gateway" ||
+          mutate !== service.install ||
+          args.beforeMutation ||
+          args.beforeRecovery ||
+          args.preserveAutoStart ||
+          args.definitionTransaction ||
+          isUpdateOwnedGatewayServiceCommand() ||
+          getGatewayServiceUpdateNativeCommand())
+      ) {
+        throw new Error("Replacing a stopped LaunchAgent requires a direct macOS Gateway install.");
+      }
+      return guardedWrite(args);
+    };
+  };
   return {
     ...service,
     stage: write(`rewrite the ${kind} service`, service.stage),
@@ -446,9 +465,20 @@ function withGatewayServiceMutationGuards(
         commitDaemonRuntimePin(scope, { expected }, null);
       },
     ),
-    start: guardGatewayServiceMutation(kind, `start the ${kind} service`, false, service.start),
+    start: guardGatewayServiceMutation(kind, `start the ${kind} service`, false, async (args) => {
+      if (
+        args.expectedLaunchdDefinition !== undefined &&
+        (kind !== "gateway" || process.platform !== "darwin")
+      ) {
+        throw new Error("Starting a captured LaunchAgent requires a macOS Gateway service.");
+      }
+      await service.start(args);
+    }),
     stop: guardGatewayServiceMutation(kind, `stop the ${kind} service`, false, async (args) => {
-      const stalled = kind === "gateway" ? await captureStalledGatewayStartup(args.env) : undefined;
+      const stalled =
+        kind === "gateway" && args.expectedLaunchdDefinition === undefined
+          ? await captureStalledGatewayStartup(args.env)
+          : undefined;
       await service.stop(args);
       if (stalled) {
         await stopStalledGatewayStartup(stalled, args.assertCurrent);

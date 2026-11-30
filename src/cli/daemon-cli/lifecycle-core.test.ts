@@ -428,6 +428,35 @@ it("runs a requested managed stop even when the service is not loaded", async ()
   expect(onNotLoaded).not.toHaveBeenCalled();
 });
 
+function stopCaptured() {
+  return runServiceStop({
+    ...createServiceRunArgs(),
+    opts: { json: true, expectedLaunchdDefinition: "1".repeat(64) },
+    stopWhenNotLoaded: true,
+  });
+}
+
+it.each([true, false])("reports whether a captured stop unloaded the job: %s", async (unloaded) => {
+  service.isLoaded.mockResolvedValueOnce(unloaded).mockResolvedValue(false);
+  const receipt = { unloadedByThisStop: unloaded, wasRunning: false };
+  service.stop.mockImplementationOnce(async (args) => args.onCapturedStop?.(receipt));
+  await stopCaptured();
+  expect(readJsonLog()).toMatchObject({ ok: true, ...receipt });
+});
+
+it.each(["missing receipt", "occupied label"])(
+  "refuses a captured stop with %s",
+  async (reason) => {
+    if (reason === "occupied label") {
+      service.stop.mockImplementationOnce(async (args) =>
+        args.onCapturedStop?.({ unloadedByThisStop: true, wasRunning: true }),
+      );
+    }
+    await expect(stopCaptured()).rejects.toThrow("__exit__:1");
+    expect(readJsonLog()).toMatchObject({ ok: false });
+  },
+);
+
 it("skips restart health checks when restart is only scheduled", async () => {
   const postRestartCheck = vi.fn(async () => {});
   service.restart.mockResolvedValue({ outcome: "scheduled" });

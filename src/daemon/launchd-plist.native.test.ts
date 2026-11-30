@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { findExtraGatewayServices } from "./inspect.js";
 import { readLaunchAgentProgramArgumentsFromFile } from "./launchd-plist.js";
@@ -41,6 +41,62 @@ describe.skipIf(process.platform !== "darwin")("native LaunchAgent definitions",
         programArguments: ["/usr/bin/openclaw", "gateway"],
         environment: { Label: "nested-label", LITERAL: "<data>literal</data>" },
       });
+    },
+  );
+
+  const bun = "/old/runtime/bin/bun";
+  const wrapper = "/service-env/ai.openclaw.gateway-env-wrapper.sh";
+  const operatorWrapper = "/operator/wrapper";
+  it.each([
+    ["direct", undefined, true],
+    ["direct", bun, true],
+    ["direct", operatorWrapper, false],
+    ["wrapper", undefined, true],
+    ["wrapper", wrapper, true],
+    ["wrapper", bun, false],
+    ["shell wrapper", undefined, true],
+    ["shell wrapper", "/bin/sh", true],
+    ["shell wrapper", bun, false],
+  ] as const)(
+    "%s argv with Program=%s: replacement label=%s",
+    async (layout, program, eligible) => {
+      const home = dirs.make("native-plist-identity-");
+      const plistPath = path.join(home, "gateway.plist");
+      const envFile = path.join(home, "ai.openclaw.gateway.env");
+      await fs.writeFile(envFile, "");
+      const command = [bun, "/old/openclaw.mjs", "gateway"];
+      const prefix = layout === "direct" ? [] : [wrapper, envFile];
+      if (layout === "shell wrapper") {
+        prefix.unshift("/bin/sh");
+      }
+      const label = "ai.openclaw.gateway";
+      execFileSync("/usr/bin/plutil", ["-convert", "binary1", "-o", plistPath, "--", "-"], {
+        input: JSON.stringify({
+          Label: label,
+          Program: program,
+          ProgramArguments: [...prefix, ...command],
+        }),
+      });
+
+      const onEffectiveExecutable = vi.fn();
+      const options = {
+        expectedEnvironmentWrapperPath: wrapper,
+        expectedEnvironmentFilePath: envFile,
+        onEffectiveExecutable,
+      };
+      const ordinary = { sourcePath: plistPath, programArguments: command };
+      await expect(readLaunchAgentProgramArgumentsFromFile(plistPath, options)).resolves.toEqual(
+        ordinary,
+      );
+      expect(onEffectiveExecutable).toHaveBeenCalledWith(
+        program === operatorWrapper ? operatorWrapper : bun,
+      );
+      await expect(
+        readLaunchAgentProgramArgumentsFromFile(plistPath, {
+          ...options,
+          inspectStateIdentity: true,
+        }),
+      ).resolves.toEqual(eligible ? { ...ordinary, launchdLabel: label } : ordinary);
     },
   );
 

@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import Observation
@@ -447,18 +448,61 @@ struct GatewayProcessManagerTests {
     }
 
     private func writeManagedLaunchAgent(port: Int = 29871) throws {
-        let runtime = AppProfile.current.stateDirectoryURL().appendingPathComponent("runtime/build-one")
+        let state = AppProfile.current.stateDirectoryURL()
+        let runtime = BundledRuntime(root: state.appendingPathComponent("runtime/build-one"))
+        try self.writeLaunchAgent(command: runtime.cliCommand, port: port)
+    }
+
+    @discardableResult
+    private func writePreviousBuildLaunchAgent(
+        label: String? = AppProfile.current.gatewayLaunchAgentLabel,
+        serviceHome: String? = nil,
+        generatedEnvironment: Bool = false) throws -> BundledRuntime
+    {
+        let state = AppProfile.current.stateDirectoryURL(homeDirectory: LaunchAgentPlist.homeDirectoryURL)
+        let runtime = BundledRuntime(root: state.appendingPathComponent("runtime/build-one"))
+        let entrypoint = runtime.packageRoot.appendingPathComponent("openclaw.mjs")
+        try makeExecutableForTests(at: runtime.bun)
+        try FileManager.default.createDirectory(at: runtime.packageRoot, withIntermediateDirectories: true)
+        try Data().write(to: entrypoint)
+        try FileManager.default.createDirectory(
+            at: runtime.serviceBun.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: runtime.bun, to: runtime.serviceBun)
+        try self.writeLaunchAgent(
+            command: [runtime.serviceBun.path, entrypoint.path],
+            label: label,
+            serviceHome: serviceHome,
+            generatedEnvironment: generatedEnvironment)
+        return runtime
+    }
+
+    private func writeLaunchAgent(
+        command: [String],
+        port: Int = 29871,
+        label: String? = AppProfile.current.gatewayLaunchAgentLabel,
+        serviceHome: String? = nil,
+        generatedEnvironment: Bool = false) throws
+    {
         let plist = GatewayLaunchAgentManager.plistURL(
             homeDirectory: LaunchAgentPlist.homeDirectoryURL, profile: .current)
         try FileManager.default.createDirectory(
             at: plist.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let arguments = [
-            runtime.appendingPathComponent("bin/bun").path,
-            runtime.appendingPathComponent("lib/node_modules/openclaw/openclaw.mjs").path,
-            "gateway", "--port", String(port),
-        ]
-        try PropertyListSerialization.data(
-            fromPropertyList: ["ProgramArguments": arguments], format: .xml, options: 0).write(to: plist)
+        var arguments = command + ["gateway", "--port", String(port)]
+        if generatedEnvironment {
+            let state = OpenClawPaths.stateDirURL
+            let artifacts = GatewayLaunchAgentManager.generatedEnvironmentArtifacts(
+                directory: state.appendingPathComponent("service-env"), profile: .current)
+            try FileManager.default.createDirectory(
+                at: artifacts.environment.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let wrapper = StaleGatewayServiceReplacementTests.WrapperFixture.legacy.contents
+            try Data(wrapper.utf8).write(to: artifacts.wrapper)
+            try Data("export OPENCLAW_STATE_DIR='\(state.path)'\n".utf8).write(to: artifacts.environment)
+            arguments = ["/bin/sh", artifacts.wrapper.path, artifacts.environment.path] + arguments
+        }
+        var definition: [String: Any] = ["ProgramArguments": arguments]
+        definition["Label"] = label
+        if let serviceHome { definition["EnvironmentVariables"] = ["HOME": serviceHome] }
+        try PropertyListSerialization.data(fromPropertyList: definition, format: .xml, options: 0).write(to: plist)
     }
 
     private func makeGatewayReadinessFixture(
@@ -1378,27 +1422,139 @@ struct GatewayProcessManagerTests {
         }
     }
 
-    @Test(arguments: [false, true])
-    func `stale service replacement keeps the custody captured at detection`(operatorReplaced: Bool) async throws {
-        try await self.withLaunchAgentEnvironment {
-            try self.writeManagedLaunchAgent()
+    @Test(arguments: ["unchanged", "replaced-plist", "replaced-bun"], [false, true])
+    func `stale service replacement keeps the custody captured at detection`(
+        change: String, unloaded: Bool) async throws
+    {
+        let receipt = #"{"ok":true,"unloadedByThisStop":\#(unloaded),"wasRunning":false}"#
+        try await self.withLaunchAgentEnvironment(statusPayload: receipt) {
+            let installed = try self.writePreviousBuildLaunchAgent()
             let previous = try #require(GatewayLaunchAgentManager.installedServiceCLI())
             let runtime = BundledRuntime(root: URL(fileURLWithPath: "/fixture/runtime/current-build"))
             let replacement = try #require(StaleGatewayServiceReplacement.replacing(
                 previous, with: runtime, allowUnconfigured: false))
-            if operatorReplaced {
-                // The operator reassigns the service while this build seeds its runtime.
-                let plist = try #require(previous.serviceAuthority?.plist)
-                try Data("operator-owned replacement".utf8).write(to: plist)
+            let previousEntrypoint = try #require(previous.prefix.last)
+            #expect(replacement.credentialTarget.entrypoint == URL(fileURLWithPath: previousEntrypoint)
+                .resolvingSymlinksInPath().path)
+            #expect(replacement.credentialTarget.registrationHome == LaunchAgentPlist.homeDirectoryURL)
+            let authority = try #require(previous.serviceAuthority)
+            let digest = try #require(authority.definition.replacementDigest)
+            #expect(replacement.credentialTarget.definition == digest)
+            if change == "replaced-plist" {
+                try Data("operator-owned replacement".utf8).write(to: authority.plist)
+            } else if change == "replaced-bun" {
+                let handle = try FileHandle(forWritingTo: installed.serviceBun)
+                try handle.write(contentsOf: Data("other build".utf8))
+                try handle.close()
             }
-            let error = await replacement.stop()
-            if operatorReplaced {
-                #expect(error == "The Gateway service changed before dispatch; retry.")
+            if change != "unchanged" {
+                await #expect(throws: StaleGatewayServiceReplacement.ServiceFailure.self) {
+                    try await replacement.stop()
+                }
                 #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().isEmpty)
             } else {
-                #expect(error == nil)
-                #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == [["stop", "--force"]])
+                let observed = try await replacement.stop()
+                #expect(observed.unloadedByThisStop == unloaded)
+                #expect(!observed.wasRunning)
+                #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == [
+                    ["stop", "--force", "--expected-launchd-definition", digest],
+                ])
             }
+        }
+    }
+
+    @Test(arguments: ["unchanged", "replaced-plist", "replaced-bun"])
+    func `rollback uses only this build's guarded start while custody holds`(change: String) async throws {
+        let receipt = #"{"ok":true,"unloadedByThisStop":true,"wasRunning":true}"#
+        try await self.withLaunchAgentEnvironment(statusPayload: receipt) {
+            let installed = try self.writePreviousBuildLaunchAgent(generatedEnvironment: true)
+            let previous = try #require(GatewayLaunchAgentManager.installedServiceCLI())
+            let authority = try #require(previous.serviceAuthority)
+            let digest = try #require(authority.definition.plist)
+            let runtime = BundledRuntime(root: URL(fileURLWithPath: "/fixture/runtime/current-build"))
+            let replacement = try #require(StaleGatewayServiceReplacement.replacing(
+                previous, with: runtime, allowUnconfigured: false))
+            let admitted = StaleGatewayServiceReplacement(
+                stop: replacement.stop,
+                restore: replacement.restore,
+                install: replacement.install,
+                canRestore: { true },
+                credentialTarget: replacement.credentialTarget)
+            let doctorError = "credential preparation failed"
+            do {
+                try await admitted.run { _ in
+                    if change == "replaced-plist" { try Data("different service".utf8).write(to: authority.plist) }
+                    if change == "replaced-bun" { try Data("different runtime".utf8).write(to: installed.serviceBun) }
+                    GatewayLaunchAgentManager.setTestingDaemonStatusPayload(#"{"ok":false,"message":"start refused"}"#)
+                    throw GatewayHostingError(message: doctorError)
+                }
+                Issue.record("The Doctor error was lost")
+            } catch let error as GatewayHostingError {
+                #expect(error.message == doctorError)
+            }
+            let env = try #require(authority.definition.environment)
+            let wrapper = try #require(authority.definition.wrapper)
+            let combined = SHA256.hash(data: Data("\(digest):\(env):\(wrapper)".utf8))
+                .map { String(format: "%02x", $0) }.joined()
+            var expected = [["gateway", "stop", "--force", "--expected-launchd-definition", combined, "--json"]]
+            if change == "unchanged" {
+                expected.append(["gateway", "start", "--expected-launchd-definition", combined, "--json"])
+            }
+            let commands = expected.map {
+                AppProfile.current.localCLICommand(prefix: runtime.cliCommand, arguments: $0)
+            }
+            #expect(GatewayLaunchAgentManager.testingResolvedDaemonCommandsSnapshot() == commands)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func `stale service replacement leaves a different or unlabeled job alone`(hasLabel: Bool) async throws {
+        try await self.withLaunchAgentEnvironment {
+            let label = hasLabel ? AppProfile.current.gatewayLaunchAgentLabel + ".other" : nil
+            try self.writePreviousBuildLaunchAgent(label: label)
+            let previous = try #require(GatewayLaunchAgentManager.installedServiceCLI())
+            let runtime = BundledRuntime(root: URL(fileURLWithPath: "/fixture/runtime/current-build"))
+            let replacement = StaleGatewayServiceReplacement.replacing(
+                previous, with: runtime, allowUnconfigured: false)
+            #expect(replacement == nil)
+            _ = try await replacement?.stop()
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().isEmpty)
+            #expect(StaleGatewayServiceReplacement.capturedAdmissionService(for: previous) == nil)
+        }
+    }
+
+    @Test func `a different service HOME cannot authorize replacement or rollback`() async throws {
+        try await self.withLaunchAgentEnvironment {
+            let otherHome = LaunchAgentPlist.homeDirectoryURL.appendingPathComponent("other home")
+            try self.writePreviousBuildLaunchAgent(serviceHome: otherHome.path)
+            let previous = try #require(GatewayLaunchAgentManager.installedServiceCLI())
+            let runtime = BundledRuntime(root: URL(fileURLWithPath: "/fixture/runtime/current-build"))
+            #expect(StaleGatewayServiceReplacement.replacing(previous, with: runtime, allowUnconfigured: false) == nil)
+            #expect(StaleGatewayServiceReplacement.capturedAdmissionService(for: previous) == nil)
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().isEmpty)
+        }
+    }
+
+    @Test(arguments: [
+        #"{"ok":false,"message":"unknown option"}"#, #"{"ok":true}"#, #"{"ok":true,"unloadedByThisStop":null}"#,
+        #"{"ok":true,"unloadedByThisStop":true}"#, #"{"ok":true,"unloadedByThisStop":true,"wasRunning":0}"#,
+        #"{"ok":true,"unloadedByThisStop":0}"#, #"{"ok":true,"unloadedByThisStop":1}"#,
+        #"{"ok":true,"unloadedByThisStop":"false"}"#, #"{"ok":true,"service":{"unloadedByThisStop":true}}"#,
+    ])
+    func `unverified guarded stop never falls back or runs Doctor`(_ output: String) async throws {
+        try await self.withLaunchAgentEnvironment(statusPayload: output) {
+            try self.writePreviousBuildLaunchAgent()
+            let previous = try #require(GatewayLaunchAgentManager.installedServiceCLI())
+            let digest = try #require(previous.serviceAuthority?.definition.replacementDigest)
+            let runtime = BundledRuntime(root: URL(fileURLWithPath: "/fixture/runtime/current-build"))
+            let replacement = try #require(StaleGatewayServiceReplacement.replacing(
+                previous, with: runtime, allowUnconfigured: false))
+            await #expect(throws: StaleGatewayServiceReplacement.ServiceFailure.self) {
+                try await replacement.run { _ in Issue.record("Doctor ran after an unverified stop") }
+            }
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot() == [
+                ["stop", "--force", "--expected-launchd-definition", digest],
+            ])
         }
     }
 

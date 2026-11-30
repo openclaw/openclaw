@@ -71,6 +71,10 @@ import { omitSecretEgressProxyEnvironment } from "../../secrets/egress-proxy/env
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatInvalidConfigPort, formatInvalidPortOption } from "../error-format.js";
+import {
+  checkCapturedLaunchAgentBeforeInstall,
+  resolveLaunchAgentReplacementBlock,
+} from "./install-launchd-replacement.js";
 import { assertExpectedRuntimePin, resolveRestoreServiceCli } from "./install-restore-cli.js";
 import { buildDaemonServiceSnapshot, installDaemonServiceAndEmit } from "./response.js";
 import { createDaemonInstallActionContext, resolveDaemonInstallBlockMessage } from "./shared.js";
@@ -151,6 +155,14 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     fail(installBlock);
     return;
   }
+  const replacement = opts.replaceStoppedLaunchdDefinition;
+  if (replacement !== undefined) {
+    const block = resolveLaunchAgentReplacementBlock(opts, replacement);
+    if (block) {
+      fail(block);
+      return;
+    }
+  }
 
   const service = resolveGatewayService();
   let existingServiceCommand: GatewayServiceCommandConfig | null;
@@ -185,6 +197,13 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     env: process.env,
     existingServiceEnv,
   });
+  if (replacement !== undefined) {
+    const block = await checkCapturedLaunchAgentBeforeInstall(installEnv, replacement, loaded);
+    if (block) {
+      fail(block);
+      return;
+    }
+  }
   let pinSnapshot;
   try {
     pinSnapshot = await withDaemonRuntimePinMigration(installEnv, () =>
@@ -378,12 +397,12 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         () => false,
         (error: unknown) => isMissingPathError(error) || hasErrnoCode(error, "EACCES"),
       ));
-    const replacement = missingRuntime
+    const nodeReplacementReason = missingRuntime
       ? `missing Gateway service Node (${recordedRuntime.path})`
       : recordedRuntime.status === "unsupported"
         ? `unsupported Gateway service Node ${recordedRuntime.version} (${recordedRuntime.path})`
         : undefined;
-    if (replacement) {
+    if (nodeReplacementReason) {
       try {
         runtimePath = await resolvePreferredNodePath({
           env: installEnv,
@@ -400,7 +419,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         );
         return;
       }
-      autoRefreshMessage = `Replacing ${replacement} with ${runtimePath}; refreshing the install.`;
+      autoRefreshMessage = `Replacing ${nodeReplacementReason} with ${runtimePath}; refreshing the install.`;
     } else if (recordedRuntime.status === "probe-failed" && !opts.force) {
       fail(
         `${recordedRuntime.error.message} Reinstall with: ${formatCliCommand("openclaw gateway install --force")}.`,
@@ -607,12 +626,17 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     installDurableCli: true,
     warn,
   });
+  if (replacement !== undefined && durableCliReplacement) {
+    fail("Replacing a stopped LaunchAgent cannot swap a durable CLI installation.");
+    return;
+  }
   // The hooks carry the durable-copy swap into the service's own mutation boundary and put
   // the previous copy back before a failed install's native recovery restarts the old service.
   const install =
     (beforeMutation?: () => Promise<void>, beforeRecovery?: () => Promise<void>) =>
     async (definitionTransaction?: GatewayServiceDefinitionTransactionHooks) => {
       await service.install({
+        ...(replacement !== undefined ? { replaceStoppedLaunchdDefinition: replacement } : {}),
         beforeMutation,
         beforeRecovery,
         runtimePinUpdate: {
@@ -621,8 +645,9 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
           ...(opts.expectedRuntimePin !== undefined
             ? {
                 requireDefinitionMatch: true as const,
-                // Recovery replaces a failed service; definition and pin custody still fence changes.
-                ...(!restoreServiceCli && pinSnapshot.definition !== undefined
+                ...(!restoreServiceCli &&
+                replacement === undefined &&
+                pinSnapshot.definition !== undefined
                   ? { requireRunning: true as const }
                   : {}),
               }

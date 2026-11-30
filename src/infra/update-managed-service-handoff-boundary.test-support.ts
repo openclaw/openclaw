@@ -197,7 +197,7 @@ export function createManagedServiceManagerBoundary({
         ?.value as import("node:child_process").ChildProcess;
       mockedChild.emit("exit", 0, null);
       const paramsPath = path.join(root, "manager-helper.json");
-      const commandFixture = createManagedServiceCommandFixture({
+      const commandFixture = createManagedServiceCommandFixture(generated.recoveryCommandArgv, {
         kind,
         root,
         statePath,

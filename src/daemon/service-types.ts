@@ -41,6 +41,7 @@ export type GatewayService = {
 };
 
 export type GatewayServiceInstallArgs = {
+  replaceStoppedLaunchdDefinition?: string;
   /** Required by managed writers when explicit runtime intent is already stored. */
   runtimePinUpdate?: DaemonRuntimePinUpdate;
   /** Preserve the existing enable policy during an update-owned definition rebind. */
@@ -74,7 +75,11 @@ export type GatewayServiceManageArgs = {
   stdout: NodeJS.WritableStream;
 };
 
+export type CapturedLaunchAgentStop = { unloadedByThisStop: boolean; wasRunning: boolean };
+
 export type GatewayServiceControlArgs = {
+  expectedLaunchdDefinition?: string;
+  onCapturedStop?: (receipt: CapturedLaunchAgentStop) => void;
   /** One caller-owned budget for native activation and its recovery. */
   deadline?: { remainingMs: () => number; signal: AbortSignal };
   /** Retained POSIX recovery observes attempts before a native restart can accept writes. */
@@ -214,7 +219,7 @@ export type SystemdGatewayInstallation =
 
 /** Bounded service inspection; strict reads reject unverified commands/environments and return null only for proven absence. */
 export type GatewayServiceReadOptions = {
-  /** Inspect systemd environment sources and mount mappings before comparing state. */
+  /** Inspect service identity, including the launchd label or systemd environment and mounts. */
   inspectStateIdentity?: boolean;
   systemdReadTarget?: SystemdServiceReadTarget;
   systemdReadBinding?: SystemdServiceReadBinding;
@@ -325,6 +330,7 @@ export type GatewayServiceManagedOverrides = {
 /** Effective platform command with its authored base and inspected override metadata. */
 export type GatewayServiceCommandConfig = GatewayServiceCommandSnapshot & {
   sourcePath?: string;
+  launchdLabel?: string;
   definitionPaths?: string[];
   /** Selected login items observed with the Scheduled Task registration missing. */
   startupEntryPaths?: string[];

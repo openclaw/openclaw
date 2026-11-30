@@ -1,5 +1,5 @@
 // Bootstrap-safe ownership of OpenClaw executable identity and CLI invocation shape.
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { CLI_PARENT_BOUND_PRELOAD, CLI_RESPAWN_PARENT_ENV } from "./cli-parent-lifetime.mjs";
@@ -18,6 +18,33 @@ const windowsNativeRedirectStartup =
 
 export function getWindowsNativeRedirectStartup() {
   return windowsNativeRedirectStartup;
+}
+
+export function clearAmbiguousMacReplacementMarker({
+  env = process.env,
+  execArgv = process.execArgv,
+  bun = Boolean(process.versions.bun),
+  cwd,
+} = {}) {
+  const key = "OPENCLAW_REPLACING_GATEWAY_SERVICE_ENTRYPOINT";
+  if (process.platform !== "darwin" || !env[key]) {
+    return;
+  }
+  try {
+    if (
+      !execArgv.some((arg) => /^--env-file(?:-if-exists)?(?:=|$)/u.test(arg)) &&
+      (!bun ||
+        !readdirSync(cwd ?? process.cwd()).some((name) =>
+          /^\.env(?:\.(?:local|development|production|test)(?:\.local)?)?$/iu.test(name),
+        ))
+    ) {
+      return;
+    }
+  } catch {
+    // An unreadable cwd cannot establish where Bun got the marker.
+  }
+  // Bun reads dotenv before JS and forwards it to children. Empty, not deleted, survives respawn.
+  env[key] = "";
 }
 
 /** Packaging owns hashes; launch planning consumes only the artifact identity. */

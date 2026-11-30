@@ -38,7 +38,6 @@ const launchdTestState = vi.hoisted(() => ({
   fileModes: new Map<string, number>(),
   fileWrites: [] as Array<{ path: string }>,
   cleanupProtectedPids: [] as Array<number | undefined>,
-  realExecFile: false,
 }));
 
 export { launchdTestState };

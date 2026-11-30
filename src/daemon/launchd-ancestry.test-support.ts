@@ -251,16 +251,12 @@ vi.mock("node:child_process", async () => {
   );
 });
 
-vi.mock("./exec-file.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./exec-file.js")>();
-  return {
-    execFileUtf8: vi.fn(async (...args: Parameters<typeof actual.execFileUtf8>) =>
-      state.realExecFile
-        ? await actual.execFileUtf8(...args)
-        : { termination: "exit" as const, ...executeLaunchctlMock(args[0], args[1]) },
-    ),
-  };
-});
+vi.mock("./exec-file.js", () => ({
+  execFileUtf8: vi.fn(async (file: string, args: string[]) => ({
+    termination: "exit" as const,
+    ...executeLaunchctlMock(file, args),
+  })),
+}));
 
 // mock-isolation: Record restart handoffs without launching detached processes.
 vi.mock("./launchd-restart-handoff.js", () => launchdRestartHandoffState);

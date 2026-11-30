@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import type {
   installLaunchAgent as installLaunchAgentImpl,
@@ -6,6 +8,25 @@ import type {
 } from "./launchd.js";
 
 export const defaultProgramArguments = ["node", "-e", "process.exit(0)"];
+
+export async function captureTestLaunchAgentDefinition(
+  plist: string,
+  environment?: string,
+  wrapper?: string,
+) {
+  const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const fileDigest = async (file: string) =>
+    digest(
+      Buffer.concat([Buffer.from(`${await fs.realpath(file)}\0`, "utf8"), await fs.readFile(file)]),
+    );
+  const plistDigest = await fileDigest(plist);
+  const components = [
+    plistDigest,
+    environment === undefined ? "-" : await fileDigest(environment),
+    wrapper === undefined ? "-" : await fileDigest(wrapper),
+  ];
+  return { plistDigest, replacementDigest: digest(Buffer.from(components.join(":"), "utf8")) };
+}
 
 export function createDefaultLaunchdEnv(): Record<string, string | undefined> {
   return {

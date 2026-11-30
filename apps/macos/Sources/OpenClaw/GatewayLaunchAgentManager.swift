@@ -13,6 +13,8 @@ enum GatewayLaunchAgentManager {
         let sqliteLibrary: String?
         var environment: [String: String] = [:]
         var usesGeneratedEnvironment = false
+        var launchAgentLabel: String?
+        var programMatchesArguments = true
         var hadRuntimePin = false
         var isInferredLegacyInstall = false
         var sourcePrefix: [String]?
@@ -337,13 +339,17 @@ enum GatewayLaunchAgentManager {
         allowUnconfigured: Bool,
         runtime: BundledRuntime?,
         launchAgentExists: Bool,
-        replaceRuntime: Bool = false) -> [String]
+        replaceRuntime: Bool = false,
+        replaceStoppedDefinition: String? = nil) -> [String]
     {
         var arguments = ["install", "--force", "--port", "\(port)"]
         if allowUnconfigured { arguments.append("--allow-unconfigured") }
         // Existing services retain core's saved runtime intent unless the app update or migration owns replacement.
         if let runtime, !launchAgentExists || replaceRuntime {
             arguments += ["--runtime", "bun", "--runtime-path", runtime.serviceBun.path]
+        }
+        if let replaceStoppedDefinition {
+            arguments += ["--replace-stopped-launchd-definition", replaceStoppedDefinition]
         }
         return arguments
     }
@@ -399,12 +405,21 @@ enum GatewayLaunchAgentManager {
         allowUnconfigured: Bool = false,
         environment: [String: String]? = nil,
         expectedServiceAuthority: ServiceAuthority? = nil,
+        replacingStoppedService: InstalledServiceCLI? = nil,
         checkCurrent: (@MainActor @Sendable () async throws -> Void)? = nil) async -> String?
     {
         guard !self.isLaunchAgentWriteDisabled() else { return "Gateway service changes are disabled" }
         let custody: ServiceAuthority
         do { custody = try expectedServiceAuthority ?? self.gatewayServiceAuthority() } catch {
             return error.localizedDescription
+        }
+        let replaceStoppedDefinition: String?
+        if let replacingStoppedService {
+            guard replacingStoppedService.serviceAuthority == custody, let digest = custody.definition.replacementDigest
+            else { return "The stopped Gateway service registration could not be verified." }
+            replaceStoppedDefinition = digest
+        } else {
+            replaceStoppedDefinition = nil
         }
         let snapshot = self.launchdConfigSnapshot()
         let exists = FileManager.default.fileExists(atPath: self.plistURL.path)
@@ -451,7 +466,8 @@ enum GatewayLaunchAgentManager {
                 allowUnconfigured: allowUnconfigured,
                 runtime: runtime,
                 launchAgentExists: exists,
-                replaceRuntime: true),
+                replaceRuntime: true,
+                replaceStoppedDefinition: replaceStoppedDefinition),
             runtime: runtime,
             serviceRuntime: runtime,
             installedCLI: environment.map {
@@ -460,6 +476,7 @@ enum GatewayLaunchAgentManager {
                     sqliteLibrary: runtime.sqliteLibrary.path,
                     environment: $0)
             },
+            replacingStoppedService: replacingStoppedService,
             expectedServiceAuthority: custody,
             checkCurrent: checkCurrent)
     }
@@ -469,12 +486,22 @@ enum GatewayLaunchAgentManager {
         environmentFile: URL,
         environmentWrapper: URL) -> [String]?
     {
+        try? self.inspectGatewayCommand(
+            programArguments: programArguments,
+            environmentFile: environmentFile,
+            environmentWrapper: environmentWrapper)
+    }
+
+    private static func inspectGatewayCommand(
+        programArguments: [String], environmentFile: URL, environmentWrapper: URL) throws -> [String]?
+    {
         var command = programArguments[...]
         if command.first == "/bin/sh" { command = command.dropFirst() }
         if command.first == environmentWrapper.path {
             command = command.dropFirst()
             guard command.first == environmentFile.path else { return nil }
             command = command.dropFirst()
+            guard command.first?.nonEmpty != nil else { throw CocoaError(.fileReadCorruptFile) }
         } else if programArguments.first == "/bin/sh" {
             return nil
         }
@@ -491,6 +518,44 @@ enum GatewayLaunchAgentManager {
             environmentWrapper: artifacts.wrapper)
     }
 
+    static func startupServiceCLI(runtimes: URL, profile: AppProfile) throws -> InstalledServiceCLI? {
+        let plist = self.plistURL(homeDirectory: LaunchAgentPlist.homeDirectoryURL, profile: profile)
+        guard let captured = try self.captureStartupPlist(at: plist) else { return nil }
+        let artifacts = self.generatedEnvironmentArtifacts(
+            directory: self.generatedEnvironmentDirectoryURL, profile: profile)
+        func claimsRuntime(_ arguments: [String]) throws -> Bool {
+            guard let command = try self.inspectGatewayCommand(
+                programArguments: arguments,
+                environmentFile: artifacts.environment,
+                environmentWrapper: artifacts.wrapper),
+                let prefix = self.serviceCLIPrefix(command, subcommand: "gateway"),
+                let executable = prefix.first, executable.hasPrefix(runtimes.path + "/")
+            else { return false }
+            var options = command.dropFirst(prefix.count + 1)
+            if options.first == "run" { options = options.dropFirst() }
+            if options.first == "--port" {
+                guard let value = options.dropFirst().first, let port = UInt16(value), port > 0 else { return false }
+                options = options.dropFirst(2)
+            }
+            return options.isEmpty || options.elementsEqual(["--allow-unconfigured"])
+        }
+        let (program, arguments) = try LaunchAgentPlist.startupCommand(from: captured.contents)
+        if program != arguments.first {
+            let effective = [program] + Array(arguments.dropFirst())
+            if try claimsRuntime(effective) || (try? claimsRuntime(arguments)) == true {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return nil
+        }
+        guard try claimsRuntime(arguments) else { return nil }
+        let observed = ServiceDefinitionDigest(plist: captured.digestData, environment: nil, wrapper: nil)
+        guard let cli = self.captureServiceCLI(
+            plist: plist, environmentFile: artifacts.environment, environmentWrapper: artifacts.wrapper),
+            cli.programMatchesArguments, cli.serviceAuthority?.definition.plist == observed.plist
+        else { throw CocoaError(.fileReadCorruptFile) }
+        return cli
+    }
+
     static func installedServiceCLI(
         snapshot: LaunchAgentPlistSnapshot,
         environmentFile: URL,
@@ -501,17 +566,23 @@ enum GatewayLaunchAgentManager {
             programArguments: snapshot.programArguments,
             environmentFile: environmentFile,
             environmentWrapper: environmentWrapper),
-            let service = command.firstIndex(of: subcommand), service >= 2
+            let prefix = self.serviceCLIPrefix(command, subcommand: subcommand)
         else { return nil }
-        let prefix = Array(command[..<service])
-        guard self.serviceCLIEntrypoint(prefix) != nil else { return nil }
         return InstalledServiceCLI(
             prefix: self.concreteServicePrefix(prefix),
             sqliteLibrary: snapshot.environment["OPENCLAW_SQLITE_LIBRARY"],
             environment: snapshot.environment,
             usesGeneratedEnvironment: snapshot.programArguments.first == "/bin/sh" ||
                 snapshot.programArguments.first == environmentWrapper.path,
+            launchAgentLabel: snapshot.label,
+            programMatchesArguments: snapshot.programMatchesArguments,
             sourcePrefix: prefix)
+    }
+
+    private static func serviceCLIPrefix(_ command: [String], subcommand: String) -> [String]? {
+        guard let service = command.firstIndex(of: subcommand), service >= 2 else { return nil }
+        let prefix = Array(command[..<service])
+        return self.serviceCLIEntrypoint(prefix) != nil ? prefix : nil
     }
 
     private static func serviceCLIEntrypoint(_ prefix: [String]) -> URL? {
@@ -712,6 +783,36 @@ extension GatewayLaunchAgentManager {
         let supportsExpectedRuntimePin: Bool
     }
 
+    static func stopForReplacement(
+        runtime: BundledRuntime,
+        authority: ServiceAuthority,
+        definition: String,
+        checkCurrent: @escaping @MainActor @Sendable () async throws -> Void) async throws
+        -> StaleGatewayServiceReplacement.StopReceipt
+    {
+        let result = await self.runDaemonCommandResult(
+            ["stop", "--force", "--expected-launchd-definition", definition],
+            timeout: self.startupMigrationTolerance,
+            quiet: false,
+            runtime: runtime,
+            expectedServiceAuthority: authority,
+            checkCurrent: checkCurrent)
+        switch result {
+        case let .failure(message):
+            throw StaleGatewayServiceReplacement.ServiceFailure(detail: message ?? "Guarded Gateway stop failed.")
+        case let .success(payload):
+            guard let payload,
+                  let receipt = try? JSONDecoder().decode(
+                      StaleGatewayServiceReplacement.StopReceipt.self, from: payload),
+                  receipt.ok
+            else {
+                throw StaleGatewayServiceReplacement
+                    .ServiceFailure(detail: "Could not verify the guarded Gateway stop receipt.")
+            }
+            return receipt
+        }
+    }
+
     static func runDaemonCommand(
         _ args: [String],
         timeout: Double = Self.startupMigrationTolerance,
@@ -721,6 +822,7 @@ extension GatewayLaunchAgentManager {
         installedCLI: InstalledServiceCLI? = nil,
         restoring: InstalledServiceCLI? = nil,
         legacyAuthority: InstalledServiceCLI? = nil,
+        replacingStoppedService: InstalledServiceCLI? = nil,
         expectedServiceAuthority: ServiceAuthority? = nil,
         checkCurrent: (@MainActor @Sendable () async throws -> Void)? = nil) async -> String?
     {
@@ -733,6 +835,7 @@ extension GatewayLaunchAgentManager {
             installedCLI: installedCLI,
             restoring: restoring,
             legacyAuthority: legacyAuthority,
+            replacingStoppedService: replacingStoppedService,
             expectedServiceAuthority: expectedServiceAuthority,
             checkCurrent: checkCurrent)
         if case let .failure(message) = result { return message ?? "Gateway daemon command failed" }
@@ -748,6 +851,7 @@ extension GatewayLaunchAgentManager {
         installedCLI: InstalledServiceCLI? = nil,
         restoring: InstalledServiceCLI? = nil,
         legacyAuthority: InstalledServiceCLI? = nil,
+        replacingStoppedService: InstalledServiceCLI? = nil,
         expectedServiceAuthority: ServiceAuthority? = nil,
         checkCurrent: (@MainActor @Sendable () async throws -> Void)? = nil) async -> CommandResult
     {
@@ -802,7 +906,12 @@ extension GatewayLaunchAgentManager {
                 "Retry, or reinstall OpenClaw.app if it keeps failing.")
         }
         defer { prepared?.discard() }
-        let invocation = await self.daemonInvocation(runtime: runtime, installedCLI: selectedCLI)
+        let registrationHome = expectedServiceAuthority?.registrationHome(for: .current)
+        if expectedServiceAuthority != nil, registrationHome == nil {
+            return .failure("The Gateway service registration does not match this profile; retry.")
+        }
+        let invocation = await self.daemonInvocation(
+            runtime: runtime, installedCLI: selectedCLI, registrationHome: registrationHome)
         if args.first == "install", invocation.supportsExpectedRuntimePin {
             let intent: RuntimeIntent
             do { intent = try await self.inspectRuntimeIntent(invocation: invocation, timeout: timeout) } catch {
@@ -821,16 +930,12 @@ extension GatewayLaunchAgentManager {
         }
         let finishStaging: (@Sendable (Bool) -> Void)?
         do {
-            // Preparation and runtime-intent inspection can suspend. No live executable changes
-            // until cancellation, update selection, and the originally captured custody agree.
-            if let prepared {
-                try await checkCurrent?()
-                try Task.checkCancellation()
-                if let error = beforeSpawn?() { return .failure(error) }
-                finishStaging = try prepared.publish()
-            } else {
-                finishStaging = nil
-            }
+            finishStaging = try await self.publishPreparedServiceBun(
+                prepared,
+                replacingStoppedService: replacingStoppedService,
+                registrationHome: registrationHome,
+                checkCurrent: checkCurrent,
+                beforeSpawn: beforeSpawn)
         } catch {
             return .failure(error.localizedDescription)
         }
@@ -899,7 +1004,12 @@ extension GatewayLaunchAgentManager {
         let message = parsed?.message
         let payload = parsed?.text.data(using: .utf8)
             ?? (response.stdout.isEmpty ? response.stderr : response.stdout).data(using: .utf8)
-        if response.success, ok ?? true { return .success(payload) }
+        if response.success, ok ?? true {
+            if args.first == "stop", args.contains("--expected-launchd-definition") {
+                return .success(Data(response.stdout.utf8))
+            }
+            return .success(payload)
+        }
 
         let detail = message ?? TextSummarySupport.summarizeLastLine(response.stderr)
             ?? TextSummarySupport.summarizeLastLine(response.stdout)
@@ -915,6 +1025,7 @@ extension GatewayLaunchAgentManager {
     private static func daemonInvocation(
         runtime: BundledRuntime? = nil,
         installedCLI: InstalledServiceCLI? = nil,
+        registrationHome: URL? = nil,
         profile: AppProfile = .current,
         stateDirectory: URL? = nil) async -> DaemonInvocation
     {
@@ -929,7 +1040,8 @@ extension GatewayLaunchAgentManager {
         } else {
             await CommandResolver.localOpenclawCommand(subcommand: "gateway", profile: profile, resolveCLI: resolveCLI)
         }
-        var environment = self.daemonEnvironment(runtime: runtime, installedCLI: installedCLI, profile: profile)
+        var environment = self.daemonEnvironment(
+            runtime: runtime, installedCLI: installedCLI, profile: profile, registrationHome: registrationHome)
         if let stateDirectory {
             environment["OPENCLAW_STATE_DIR"] = stateDirectory.path
             environment["OPENCLAW_CONFIG_PATH"] = stateDirectory.appendingPathComponent("openclaw.json").path
@@ -948,6 +1060,7 @@ extension GatewayLaunchAgentManager {
         installedCLI: InstalledServiceCLI? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         profile: AppProfile = .current,
+        registrationHome: URL? = nil,
         searchPaths: [String] = CommandResolver.preferredPaths()) -> [String: String]
     {
         var result = environment.merging(installedCLI?.environment ?? [:]) { _, installed in installed }
@@ -970,6 +1083,10 @@ extension GatewayLaunchAgentManager {
             let directory = profile.stateDirectoryURL()
             result["OPENCLAW_STATE_DIR"] = directory.path
             result["OPENCLAW_CONFIG_PATH"] = directory.appendingPathComponent("openclaw.json").path
+        }
+        if let registrationHome {
+            profile.pinLocalCLIExecution(in: &result, registrationHome: registrationHome)
+            return result
         }
         return GatewayChildSupervisor.environmentWithoutSupervisorMarkers(result)
     }

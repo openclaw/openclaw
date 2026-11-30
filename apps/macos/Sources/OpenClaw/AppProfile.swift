@@ -68,6 +68,18 @@ struct AppProfile: Equatable, Sendable {
         prefix + self.cliRootArguments + arguments
     }
 
+    func pinLocalCLIExecution(in environment: inout [String: String], registrationHome: URL) {
+        environment = GatewayChildSupervisor.environmentWithoutSupervisorMarkers(environment)
+        environment["HOME"] = registrationHome.path
+        environment["OPENCLAW_LAUNCHD_LABEL"] = self.gatewayLaunchAgentLabel
+        Self.bypassCLIContainer(in: &environment)
+    }
+
+    static func bypassCLIContainer(in environment: inout [String: String]) {
+        environment["OPENCLAW_CONTAINER"] = ""
+        environment["OPENCLAW_CLI_CONTAINER_BYPASS"] = "1"
+    }
+
     var instanceLockName: String {
         self.name.map { "ai.openclaw.mac.profile.\($0)" } ?? "ai.openclaw.mac"
     }

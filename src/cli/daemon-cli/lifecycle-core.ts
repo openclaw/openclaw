@@ -33,6 +33,7 @@ import {
   createServiceLifecycleMutationAudit,
 } from "./lifecycle-audit.js";
 import { createServiceRestartIntent } from "./lifecycle-restart-intent.js";
+import { stopServiceWithUnloadReceipt } from "./lifecycle-service-control.js";
 import {
   buildDaemonServiceSnapshot,
   createDaemonActionContext,
@@ -392,10 +393,6 @@ export async function runServiceStop(params: {
     action: "stop",
     json,
   });
-  const gatewayStopAudit = createServiceLifecycleMutationAudit({
-    serviceNoun: params.serviceNoun,
-    action: "stop",
-  });
 
   const loaded = await resolveServiceLoadedOrFail(params, fail);
   if (loaded === null) {
@@ -431,30 +428,33 @@ export async function runServiceStop(params: {
     });
     return;
   }
+  const captured = params.opts?.expectedLaunchdDefinition !== undefined;
+  let receipt: Awaited<ReturnType<typeof stopServiceWithUnloadReceipt>>;
   try {
-    await params.service.stop({
-      env: process.env,
-      stdout,
-      disable: params.opts?.disable,
-      onMutation: gatewayStopAudit,
-    });
+    receipt = await stopServiceWithUnloadReceipt(params, stdout);
   } catch (err) {
     fail(`${params.serviceNoun} stop failed: ${String(err)}`, params.renderFailureHints());
     return;
   }
 
-  const finalLoaded = loaded
-    ? await resolveServiceLoadedOrFail(params, fail, {
-        inspectionFailureMessage: `${params.serviceNoun} stop verification failed because service status is unknown`,
-      })
-    : false;
+  const finalLoaded =
+    loaded || captured
+      ? await resolveServiceLoadedOrFail(params, fail, {
+          inspectionFailureMessage: `${params.serviceNoun} stop verification failed because service status is unknown`,
+        })
+      : false;
   if (finalLoaded === null) {
+    return;
+  }
+  if (captured && finalLoaded) {
+    fail(`${params.serviceNoun} stop verification failed: the captured label is still loaded.`, []);
     return;
   }
   warnServiceConfig(await getServiceActionPreflightFailure("stop"), { json, warnings });
   emit({
     ok: true,
     result: "stopped",
+    ...receipt,
     service: buildDaemonServiceSnapshot(params.service, finalLoaded),
   });
 }

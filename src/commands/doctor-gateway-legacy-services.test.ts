@@ -1,11 +1,10 @@
 import fs from "node:fs/promises";
-import path from "node:path";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as nativeExec from "../daemon/exec-file.js";
 import type { ExtraGatewayService, GatewayServiceInventory } from "../daemon/inspect.js";
 import type { LaunchctlResult } from "../daemon/launchd-exec.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import { withTempDir } from "../test-utils/temp-dir.js";
 import {
   makeDoctorIo,
   makeDoctorPrompts,
@@ -346,26 +345,34 @@ it.each<[string, LaunchctlResult[], ("absent" | "trash-denied" | keyof typeof re
 it.skipIf(process.platform === "win32").each([false, true])(
   "uses real command outcomes for legacy cleanup (signal=%s)",
   async (signal) => {
-    setupLegacyMacService();
+    inventory([fileService("darwin", LEGACY_MAC_LABEL, "user", true)]);
     const actual = await vi.importActual<typeof import("../daemon/launchd-exec.js")>(
       "../daemon/launchd-exec.js",
     );
     mocks.execLaunchctl.mockImplementation(actual.execLaunchctl);
-    await withTempDir("openclaw-doctor-launchctl-", async (dir) => {
-      await fs.writeFile(
-        path.join(dir, "launchctl"),
-        `#!/bin/sh\nif [ "$1" = print ]; then\n  printf 'Could not find service\\n' >&2\n  ${signal ? "kill -TERM $$" : "exit 113"}\nfi\nexit 0\n`,
-        { mode: 0o700 },
-      );
-      const { rename } = mockPlistFs();
-      await withEnvAsync({ PATH: dir }, async () => {
-        await scan();
-      });
-      expect(rename).toHaveBeenCalledTimes(signal ? 0 : 1);
-      expectNoteContaining(
-        LEGACY_MAC_LABEL,
-        signal ? "Legacy gateway cleanup skipped" : "Legacy gateway removed",
-      );
+    const script = `case "$1" in
+      bootout|unload) exit 0 ;;
+      print) printf 'Could not find service\\n' >&2; ${signal ? "kill -TERM $$" : "exit 113"} ;;
+      *) exit 2 ;;
+    esac`;
+    const exec = nativeExec.execFileUtf8;
+    vi.spyOn(nativeExec, "execFileUtf8").mockImplementation((file, args, options) => {
+      expect(file).toBe(originalPlatform === "darwin" ? "/bin/launchctl" : "launchctl");
+      return exec("/bin/sh", ["-c", script, "launchctl", ...args], options);
     });
+    const { rename, unlink } = mockPlistFs();
+    await scan();
+    expectBoundedLaunchctlCleanup();
+    expect(mocks.execLaunchctl).toHaveBeenCalledTimes(3);
+    await expect(mocks.execLaunchctl.mock.results[2]?.value).resolves.toMatchObject({
+      ...(signal ? { termination: "signal" } : { termination: "exit", code: 113 }),
+      stderr: expect.stringContaining("Could not find service"),
+    });
+    expect(rename).toHaveBeenCalledTimes(signal ? 0 : 1);
+    expect(unlink).not.toHaveBeenCalled();
+    expectNoteContaining(
+      LEGACY_MAC_LABEL,
+      signal ? "Legacy gateway cleanup skipped" : "Legacy gateway removed",
+    );
   },
 );

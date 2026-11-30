@@ -116,7 +116,7 @@ it.each([
         "Failed to connect to user scope bus via local transport: No such file or directory";
     } else if (command === "systemctl") {
       result.stdout = args.includes("show") ? "ActiveState=active\nMainPID=1234" : "enabled";
-    } else if (command === "launchctl") {
+    } else if (command === "/bin/launchctl") {
       const system = args[1]?.startsWith("system/");
       if (system && scenario.reason === "launchd-system-owned") {
         result.stdout = "state = running\npid = 1234";

@@ -14,6 +14,12 @@ import {
 import { ignoreNonCleanupCommandError } from "../../process/exec-result.js";
 import { releaseOpenClawStateDatabaseCustody } from "../../state/openclaw-state-db-cache.js";
 import { waitForGatewayHealthyRestart } from "./restart-health.js";
+import { assertGatewayServiceActionAllowed } from "./shared.js";
+
+export function prepareGatewayServiceMutation(action: "start" | "restart") {
+  assertGatewayServiceActionAllowed(action, `${action} the gateway`);
+  return releaseOpenClawStateDatabaseCustody();
+}
 
 export type GatewayLifecycleFacts = {
   command: GatewayServiceCommandConfig | null | undefined;

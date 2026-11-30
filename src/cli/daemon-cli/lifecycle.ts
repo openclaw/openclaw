@@ -41,7 +41,6 @@ import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { createNullWriter } from "../../shared/null-writer.js";
-import { releaseOpenClawStateDatabaseCustody } from "../../state/openclaw-state-db-cache.js";
 import {
   tryAdoptInstalledPackageForGateway,
   waitForReleaseUpdateFailure,
@@ -59,6 +58,7 @@ import {
 } from "./lifecycle-audit.js";
 import {
   createGatewayLifecycleContext,
+  prepareGatewayServiceMutation,
   resolveGatewayConfigPorts,
   resolveGatewayLifecycleContext,
 } from "./lifecycle-context.js";
@@ -73,6 +73,7 @@ import {
   runSafeGatewayRestart,
   resolveGatewayRestartIntentOptions,
 } from "./lifecycle-safe-restart.js";
+import { startCapturedLaunchAgent } from "./lifecycle-service-control.js";
 import {
   postRestartHealthAttempts,
   resolveRestartListenerHealthWait,
@@ -251,16 +252,17 @@ async function tryAdoptManagedGatewayPackage(
 export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
   assertGatewayServiceActionAllowed("start", "start the gateway");
   const service = resolveGatewayService();
+  const beforeServiceMutation = () => prepareGatewayServiceMutation("start");
+  const digest = opts.expectedLaunchdDefinition;
+  if (digest !== undefined) {
+    return startCapturedLaunchAgent(service, digest, Boolean(opts.json), beforeServiceMutation);
+  }
   const preparedRunId = await tryAdoptManagedGatewayPackage(service, "start", Boolean(opts.json));
   if (typeof preparedRunId === "boolean") {
     return false;
   }
   const expectedPort = (await resolveGatewayConfigPorts()).explicit;
   let context = await resolveGatewayLifecycleContext(service);
-  const beforeServiceMutation = () => {
-    assertGatewayServiceActionAllowed("start", "start the gateway");
-    return releaseOpenClawStateDatabaseCustody();
-  };
   await beforeServiceMutation();
   return await runServiceStart({
     serviceNoun: "Gateway",
@@ -389,18 +391,21 @@ export async function runDaemonStart(opts: DaemonLifecycleOptions = {}) {
 export async function runDaemonStop(opts: DaemonLifecycleOptions = {}) {
   if (!isTerminalInteractive() && !opts.force) {
     const { fail } = createDaemonActionContext({ action: "stop", json: Boolean(opts.json) });
-    fail(NON_INTERACTIVE_GATEWAY_STOP_MESSAGE);
-    return;
+    return fail(NON_INTERACTIVE_GATEWAY_STOP_MESSAGE);
   }
   assertGatewayServiceUpdateCurrent();
   assertGatewayServiceActionAllowed("stop", "stop the gateway");
+  const captured = opts.expectedLaunchdDefinition !== undefined;
+  if (captured && process.platform !== "darwin") {
+    throw new Error("Stopping a captured LaunchAgent requires macOS.");
+  }
   const service = resolveGatewayService();
   return await runServiceStop({
     serviceNoun: "Gateway",
     service,
     renderFailureHints: renderGatewayServiceStopHints,
     opts,
-    stopWhenNotLoaded: process.platform === "darwin" && Boolean(opts.disable),
+    stopWhenNotLoaded: captured || (process.platform === "darwin" && Boolean(opts.disable)),
     onNotLoaded: async ({ stdout }) => {
       if (process.platform === "linux") {
         const runtime = await service.readRuntime(process.env).catch(ignoreNonCleanupCommandError);
@@ -469,10 +474,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
   const restartWaitMs = restartHealthAttempts * DEFAULT_RESTART_HEALTH_DELAY_MS;
   const restartWaitSeconds = Math.round(restartWaitMs / 1000);
   let unmanagedRestartWait: ReturnType<typeof resolveRestartListenerHealthWait> | undefined;
-  const beforeServiceMutation = () => {
-    assertGatewayServiceActionAllowed("restart", "restart the gateway");
-    return releaseOpenClawStateDatabaseCustody();
-  };
+  const beforeServiceMutation = () => prepareGatewayServiceMutation("restart");
 
   return runServiceRestart({
     serviceNoun: "Gateway",

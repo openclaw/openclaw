@@ -19,7 +19,8 @@ export async function execLaunchctl(
   }
   deadline?.signal.throwIfAborted();
   const isWindows = process.platform === "win32";
-  const file = isWindows ? getWindowsCmdExePath() : "launchctl";
+  const launchctl = process.platform === "darwin" ? "/bin/launchctl" : "launchctl";
+  const file = isWindows ? getWindowsCmdExePath() : launchctl;
   const fileArgs = isWindows ? ["/d", "/s", "/c", "launchctl", ...args] : args;
   const result = await execFileUtf8(
     file,

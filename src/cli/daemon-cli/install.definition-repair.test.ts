@@ -2,17 +2,31 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as installPlans from "../../commands/daemon-install-helpers.js";
 import { maybeRepairGatewayServiceConfig } from "../../commands/doctor-gateway-services.js";
 import { restoreDoctorGatewayService } from "../../commands/doctor-maintenance-restoration.js";
 import { createDoctorPrompter } from "../../commands/doctor-prompter.js";
+import * as tokenGenerator from "../../commands/random-token.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import * as configIo from "../../config/io.js";
+import {
+  LAUNCH_AGENT_ENV_FILE_HEADER,
+  buildLaunchAgentEnvironmentWrapper,
+} from "../../daemon/launchd-env-wrapper.js";
+import {
+  captureTestLaunchAgentDefinition,
+  createTestLaunchAgentPlist,
+} from "../../daemon/launchd-install.test-support.js";
 import { buildLaunchAgentPlist } from "../../daemon/launchd-plist.js";
-import { decodeLaunchAgentPlistFixture } from "../../daemon/launchd-plist.test-support.js";
-import { resolveLaunchAgentPlistPath } from "../../daemon/launchd-service-files.js";
+import {
+  resolveLaunchAgentEnvFilePath,
+  resolveLaunchAgentPlistPath,
+} from "../../daemon/launchd-service-files.js";
 import { resolveGatewaySupervisorLogPaths } from "../../daemon/restart-logs.js";
+import { readDaemonRuntimePin } from "../../daemon/runtime-pin-state.js";
 import {
   GatewayServiceDefinitionBackupReceiptSchema,
   type GatewayServiceDefinitionBackupReceipt,
@@ -31,16 +45,26 @@ import {
   parseSystemdInlineEnvironment,
   parseSystemdExecStart,
 } from "../../daemon/systemd-unit.js";
-import { migrateDaemonRuntimePins } from "../../infra/state-migrations.daemon-runtime-pins.js";
+import {
+  initializeFreshDaemonRuntimePinMigration,
+  migrateDaemonRuntimePins,
+} from "../../infra/state-migrations.daemon-runtime-pins.js";
 import * as temporaryState from "../../infra/tmp-openclaw-dir.js";
 import { createUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js";
-import * as exec from "../../process/exec.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import { firstWrittenJsonArg } from "../test-runtime-capture.js";
 import { stubNodeRuntime } from "../update-cli/update-command-runtime-recovery.test-support.js";
 import { nativeResult } from "../update-cli/update-command-service-fixtures.test-support.js";
 import { inspectManagedGatewayServiceBeforeUpdate } from "../update-cli/update-command-service-plan.js";
+import {
+  launchAgentFixture,
+  mockLaunchAgentExec,
+  writeCapturedBunInstallation,
+  writeFixture,
+  writeJson,
+} from "./install.captured-launchd.test-support.js";
 import { runDaemonInstall } from "./install.js";
+import { addGatewayServiceCommands } from "./register-service-commands.js";
 
 const native = vi.hoisted(() => ({
   root: "",
@@ -48,6 +72,9 @@ const native = vi.hoisted(() => ({
   command: vi.fn<() => Promise<GatewayServiceCommandConfig | null>>(),
   systemctl: vi.fn<typeof import("../../daemon/systemd-exec.js").execSystemctlUser>(),
   launchctl: vi.fn<typeof import("../../daemon/launchd-exec.js").execLaunchctl>(),
+  directLaunchctl: vi.fn<typeof import("../../daemon/launchd-exec.js").execLaunchctl>(),
+  systemOwner:
+    vi.fn<typeof import("../../daemon/launchd-system.js").assertNoSystemLaunchDaemonOwnership>(),
   serviceRuntime:
     vi.fn<typeof import("../../daemon/systemd-runtime.js").readSystemdServiceRuntime>(),
   note: vi.fn<(message: string, title?: string) => void>(),
@@ -112,7 +139,7 @@ vi.mock("../../daemon/launchd-current-service.js", async (original) => ({
 }));
 vi.mock("../../daemon/launchd-system.js", async (original) => ({
   ...(await original<typeof import("../../daemon/launchd-system.js")>()),
-  assertNoSystemLaunchDaemonOwnership: async () => {},
+  assertNoSystemLaunchDaemonOwnership: native.systemOwner,
 }));
 vi.mock("../../daemon/systemd-exec.js", async (original) => ({
   ...(await original<typeof import("../../daemon/systemd-exec.js")>()),
@@ -133,6 +160,9 @@ vi.mock("../../daemon/exec-file.js", async (importOriginal) => ({
   execFileUtf8: async (
     ...[command, args, options]: Parameters<typeof import("../../daemon/exec-file.js").execFileUtf8>
   ) => {
+    if (command === "/bin/launchctl") {
+      return native.directLaunchctl(args);
+    }
     if (
       command !== "systemctl" ||
       args[0] !== "--user" ||
@@ -173,11 +203,6 @@ vi.mock("../../daemon/systemd-scope.js", async (original) => ({
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const read = (file: string) => fs.readFile(file, "utf8");
-async function writeFixture(file: string, contents: string, mode?: number) {
-  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  await fs.writeFile(file, contents, { mode });
-}
-const writeJson = (file: string, data: unknown) => writeFixture(file, JSON.stringify(data));
 const install = () => runDaemonInstall({ force: true, json: true });
 const systemctlCalls = (command: string) =>
   native.systemctl.mock.calls.filter(([, args]) => args[0] === command);
@@ -202,6 +227,8 @@ beforeEach(() => {
   originalEnv = process.env;
   originalArgv = process.argv;
   vi.clearAllMocks();
+  native.systemOwner.mockReset().mockResolvedValue(undefined);
+  native.directLaunchctl.mockReset().mockRejectedValue(new Error("Unexpected direct launchctl"));
   stubNodeRuntime();
 });
 afterEach(() => {
@@ -461,6 +488,211 @@ async function runStandaloneDoctor(
 }
 
 describe.skipIf(process.platform === "win32")("service definition repair", () => {
+  const directTitle = "rolls back through registered gateway start without adopting or repairing";
+  const wrappedTitle = "binds wrapped rollback through registered gateway start";
+  const rollbackCases = [
+    [directTitle, 0, false, ["changed", "system owner"]],
+    [directTitle, 1, false, ["loaded"]],
+    [directTitle, 2, true, ["absent", "demand running"]],
+    [directTitle, 2, false, ["collision", "timeout", "demand waiting", "demand reassigned"]],
+    [wrappedTitle, 2, true, ["unchanged shell wrapper", "unchanged direct wrapper"]],
+    [wrappedTitle, 1, false, ["changed state dir", "bare plist digest with changed state dir"]],
+    [wrappedTitle, 1, false, ["changed wrapper", "missing environment", "missing wrapper"]],
+  ] as const;
+  for (const [title, steps, started, cases] of rollbackCases) {
+    it.each([...cases])(`${title}: %s`, async (scenario) => {
+      const wrapped = title === wrappedTitle;
+      const demand = scenario.startsWith("demand ");
+      const home = await fs.realpath(dirs.make("app-gateway-rollback-"));
+      const label = wrapped ? "ai.openclaw.work" : "ai.openclaw.rollback-test";
+      const env = wrapped ? { OPENCLAW_PROFILE: "work" } : { OPENCLAW_LAUNCHD_LABEL: label };
+      const { plist, print, bootstrap, absent } = launchAgentFixture(home, label, env);
+      mockLaunchAgentExec();
+      const state = path.join(home, ".openclaw-work");
+      const prefix = path.join(state, "service-env", label);
+      const environment = `${prefix}.env`;
+      const wrapper = `${prefix}-env-wrapper.sh`;
+      const program = "/fixture/old-gateway";
+      const command = wrapped ? [wrapper, environment, program] : [program, "gateway"];
+      if (wrapped && scenario !== "unchanged direct wrapper") {
+        command.unshift("/bin/sh");
+      }
+      const definition = { label, programArguments: command };
+      const logs = { stdoutPath: "/dev/null", stderrPath: "/dev/null" };
+      const bytes = demand
+        ? createTestLaunchAgentPlist(definition)
+        : buildLaunchAgentPlist({ ...definition, ...logs });
+      await writeFixture(plist, bytes);
+      const envBytes = (dir: string) =>
+        `${LAUNCH_AGENT_ENV_FILE_HEADER}\nexport OPENCLAW_STATE_DIR='${dir}'\n`;
+      const script = buildLaunchAgentEnvironmentWrapper();
+      if (wrapped) {
+        await writeFixture(environment, envBytes(state), 0o600);
+        const target = path.join(home, "original-wrapper.sh");
+        await writeFixture(target, script, 0o700);
+        await fs.symlink(target, wrapper);
+      }
+      const sidecars = wrapped ? [environment, wrapper] : [];
+      const capture = await captureTestLaunchAgentDefinition(plist, sidecars[0], sidecars[1]);
+      const bare = !wrapped || scenario.startsWith("bare plist");
+      const digest = bare ? capture.plistDigest : capture.replacementDigest;
+      if (scenario === "changed") {
+        await fs.appendFile(plist, "\n");
+      }
+      if (scenario === "system owner") {
+        native.systemOwner.mockRejectedValueOnce(new Error("System LaunchDaemon owns this label"));
+      }
+      const changedState = scenario.includes("changed state dir");
+      const expectedEnv = envBytes(changedState ? path.join(home, "other-state") : state);
+      const expectedWrapper =
+        scenario === "changed wrapper" ? `${script}# operator edit\n` : script;
+      const removed = scenario === "missing environment" ? environment : wrapper;
+      const missing = scenario.startsWith("missing ");
+      native.directLaunchctl.mockImplementationOnce(async () => {
+        if (missing) {
+          await fs.unlink(removed);
+        } else if (changedState) {
+          await fs.writeFile(environment, expectedEnv);
+        } else if (scenario === "changed wrapper") {
+          await fs.writeFile(wrapper, expectedWrapper);
+        }
+        return scenario === "loaded" ? nativeResult("state = running") : absent;
+      });
+      const collision = nativeResult("", 130, "already exists in domain");
+      const termination = scenario === "timeout" ? "timeout" : "exit";
+      const boot =
+        scenario === "collision" ? collision : ({ ...nativeResult(), termination } as const);
+      native.directLaunchctl.mockResolvedValueOnce(boot);
+      if (demand) {
+        native.launchctl.mockImplementationOnce(async () => {
+          expect(native.directLaunchctl).toHaveBeenLastCalledWith(bootstrap);
+          const arg = scenario === "demand reassigned" ? "other" : "gateway";
+          const status = scenario === "demand waiting" ? "waiting" : "running\n\tpid = 4242";
+          const args = `\targuments = {\n\t\t${program}\n\t\t${arg}\n\t}`;
+          return nativeResult(
+            `${print[1]} = {\n\tpath = ${plist}\n\tprogram = ${program}\n${args}\n\tstate = ${status}\n}`,
+          );
+        });
+      }
+      const cli = new Command();
+      addGatewayServiceCommands(cli.command("gateway"));
+      const argv = ["gateway", "start", "--json", "--expected-launchd-definition", digest];
+      const result = cli.parseAsync(argv, { from: "user" });
+      if (started) {
+        await result;
+        expect(response()).toMatchObject({ ok: true, result: "started" });
+      } else {
+        await expect(result).rejects.toThrow("fixture-exit:1");
+        expect(response().ok).toBe(false);
+        expect(response()).not.toHaveProperty("result", "started");
+      }
+      if (demand && !started) {
+        const waiting =
+          "registered but not running. Verify the loaded definition and start it manually.";
+        const mismatch = `Cannot confirm the captured LaunchAgent ${label} is loaded`;
+        expect(response().error).toContain(scenario === "demand waiting" ? waiting : mismatch);
+      }
+      const calls = [print, bootstrap].slice(0, steps);
+      expect(native.directLaunchctl.mock.calls.map(([args]) => args)).toEqual(calls);
+      expect(native.launchctl.mock.calls.map(([args]) => args)).toEqual(demand ? [print] : []);
+      expect(native.systemctl).not.toHaveBeenCalled();
+      expect(await read(plist)).toBe(scenario === "changed" ? `${bytes}\n` : bytes);
+      for (const file of sidecars) {
+        if (missing && file === removed) {
+          await expect(fs.lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
+        } else {
+          expect(await read(file)).toBe(file === environment ? expectedEnv : expectedWrapper);
+        }
+      }
+    });
+  }
+
+  it.each(["current", "stale"])(
+    "checks stopped app capture before install: %s",
+    async (capture) => {
+      const home = await fs.realpath(dirs.make("app-gateway-install-"));
+      const state = path.join(home, ".openclaw");
+      const configPath = path.join(state, "openclaw.json");
+      const label = "ai.openclaw.gateway";
+      const env = {
+        PATH: path.dirname(process.execPath),
+        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+        OPENCLAW_STATE_DIR: state,
+        OPENCLAW_CONFIG_PATH: configPath,
+      };
+      const config = capture === "stale" ? { gateway: { auth: { mode: "token" } } } : native.config;
+      await writeJson(configPath, config);
+      initializeFreshDaemonRuntimePinMigration(env);
+      const { plist, print, bootstrap, absent } = launchAgentFixture(home, label, env);
+      if (capture === "stale") {
+        const actual = await vi.importActual<typeof configIo>("../../config/io.js");
+        vi.spyOn(configIo, "readConfigFileSnapshotForWrite").mockImplementation(
+          actual.readConfigFileSnapshotForWrite,
+        );
+      }
+      const candidate = await writeCapturedBunInstallation(state, label, plist);
+      const { stable, entry, bun, replacementDigest } = candidate;
+      native.root = candidate.root;
+      let bootstrapped = false;
+      const inspect = (args: string[]) => {
+        expect(args).toEqual(print);
+        return bootstrapped ? nativeResult(`${print[1]} = {\n\tstate = waiting\n}\n`) : absent;
+      };
+      native.launchctl.mockImplementation(async (args) => inspect(args));
+      native.directLaunchctl.mockImplementation(async (args) => {
+        if (args[0] === "print") {
+          const result = inspect(args);
+          if (capture === "stale") {
+            await writeFixture(
+              resolveLaunchAgentEnvFilePath(process.env, label),
+              "operator edit\n",
+            );
+          }
+          return result;
+        }
+        expect(args).toEqual(bootstrap);
+        expect(await read(plist)).toContain(entry);
+        expect((await fs.lstat(stable)).isFile()).toBe(true);
+        expect(await fs.readFile(stable)).toEqual(await fs.readFile(bun));
+        bootstrapped = true;
+        return nativeResult();
+      });
+      const service = resolveGatewayService();
+      const scope = { kind: "gateway" as const, env: process.env };
+      const { revision, definition } = readDaemonRuntimePin(
+        scope,
+        await service.readCommand(process.env),
+      );
+      expect(definition).toEqual(expect.any(String));
+      const generateToken = vi.spyOn(tokenGenerator, "randomToken");
+      const installResult = runDaemonInstall({
+        json: true,
+        force: true,
+        port: "19137",
+        runtime: "bun",
+        runtimePath: stable,
+        expectedRuntimePin: JSON.stringify({ revision, definition }),
+        replaceStoppedLaunchdDefinition: replacementDigest,
+      });
+      if (capture === "stale") {
+        await expect(installResult).rejects.toThrow("fixture-exit:1");
+        expect(response().error).toContain("definition does not match");
+        expect(await read(configPath)).toBe(JSON.stringify(config));
+        expect(generateToken).not.toHaveBeenCalled();
+        expect(bootstrapped).toBe(false);
+        return;
+      }
+      await installResult;
+      expect(response()).toMatchObject({ ok: true });
+      expect(native.directLaunchctl.mock.calls.filter(([args]) => args[0] !== "print")).toEqual([
+        [bootstrap],
+      ]);
+      const installed = await service.readCommand(process.env);
+      expect(installed?.programArguments[0]).toBe(stable);
+      expect(readDaemonRuntimePin(scope, installed).pin).toEqual({ runtime: "bun", path: stable });
+    },
+  );
+
   it.each([
     "published updater",
     "current updater",
@@ -704,12 +936,7 @@ describe.skipIf(process.platform === "win32")("service definition repair", () =>
     async ({ seconds, throttle, migrated, portDrift, updater }) => {
       await fixture();
       vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-      vi.spyOn(exec, "runExec").mockImplementation(async (file, args, options) => {
-        if (file !== "/usr/bin/plutil" || typeof options !== "object" || !options.input) {
-          throw new Error(`Unexpected fixture subprocess: ${file}`);
-        }
-        return decodeLaunchAgentPlistFixture(options.input, args[1]);
-      });
+      mockLaunchAgentExec();
       native.launchctl.mockImplementation(async (args) =>
         nativeResult(
           args[0] === "print" ? `${args[1]} = {\n\tstate = running\n\tpid = 4242\n}\n` : "",

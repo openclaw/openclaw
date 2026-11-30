@@ -1,6 +1,8 @@
 /** Transactional LaunchAgent installation, staging, rollback, and removal. */
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isGatewayExternallySupervised } from "../infra/gateway-supervision.js";
+import { execFileUtf8 } from "./exec-file.js";
 import { isCurrentProcessInsideLaunchdService } from "./launchd-current-service.js";
 import {
   execLaunchctl,
@@ -8,8 +10,10 @@ import {
   isLaunchctlNotLoaded,
 } from "./launchd-exec.js";
 import { assertValidLaunchAgentLabel, resolveLaunchAgentLabel } from "./launchd-label.js";
+import { readCapturedLaunchAgentReplacement } from "./launchd-replacement.js";
 import {
   bootstrapLaunchAgentOrThrow,
+  isLaunchAgentBootedOutForReplacement,
   isLaunchAgentEnabled,
   probeLaunchAgentState,
   resolveLaunchAgentGuiDomain,
@@ -28,6 +32,8 @@ import { resolveDaemonHomeDir } from "./paths.js";
 import type { GatewayServiceInstallArgs, GatewayServiceManageArgs } from "./service-types.js";
 import {
   assertGatewayServiceUpdateCurrent,
+  getGatewayServiceUpdateNativeCommand,
+  isUpdateOwnedGatewayServiceCommand,
   withGatewayServiceInstallationRecovery,
 } from "./service-update-authority.js";
 
@@ -107,6 +113,9 @@ async function assertExternalLaunchAgentMutation(
 export async function stageLaunchAgent(
   args: GatewayServiceInstallArgs,
 ): Promise<{ plistPath: string }> {
+  if (args.replaceStoppedLaunchdDefinition !== undefined) {
+    throw new Error("Replacing a stopped LaunchAgent requires install, not stage.");
+  }
   const { plistPath, stdoutPath } = await writeLaunchAgentPlist(args);
   writeFormattedLines(args.stdout, [
     { label: "Staged LaunchAgent", value: plistPath },
@@ -124,9 +133,66 @@ async function bootoutLaunchAgent(serviceTarget: string): Promise<void> {
   }
 }
 
+async function installStoppedLaunchAgent(args: GatewayServiceInstallArgs, digest: string) {
+  const { env } = args;
+  const label = resolveLaunchAgentLabel(env);
+  const domain = resolveLaunchAgentGuiDomain();
+  await assertExternalLaunchAgentMutation(env, "install");
+  const refused = `Cannot verify ${domain}/${label} is booted out; refusing replacement.`;
+  const assertBootedOut = async () => {
+    if (!(await isLaunchAgentBootedOutForReplacement(label))) {
+      throw new Error(refused);
+    }
+    assertGatewayServiceUpdateCurrent();
+  };
+  const files = await captureLaunchAgentInstallFiles(env, assertBootedOut);
+  const captured = await readCapturedLaunchAgentReplacement(env, digest, (file) => {
+    const original = files.originals.get(file);
+    if (!original) {
+      throw new Error("The captured LaunchAgent definition is incomplete; refusing replacement.");
+    }
+    return original.snapshot?.contents ?? null;
+  });
+  await captured.assertAbsentAndCurrent();
+  return withGatewayServiceInstallationRecovery(async () => {
+    const published = await writeLaunchAgentPlist(args, files);
+    await assertNoSystemLaunchDaemonOwnership(label);
+    await assertBootedOut();
+    await files.assertCurrent();
+    const boot = await execFileUtf8("/bin/launchctl", ["bootstrap", domain, published.plistPath]);
+    if (boot.termination !== "exit" || boot.code !== 0) {
+      throw new Error(`launchctl bootstrap failed: ${formatLaunchctlResultDetail(boot)}`, {
+        cause: boot,
+      });
+    }
+    return published;
+  }, files.restore);
+}
+
 export async function installLaunchAgent(
   args: GatewayServiceInstallArgs,
 ): Promise<{ plistPath: string }> {
+  if (args.replaceStoppedLaunchdDefinition !== undefined) {
+    if (
+      process.platform !== "darwin" ||
+      args.definitionTransaction ||
+      args.preserveAutoStart ||
+      args.beforeMutation ||
+      args.beforeRecovery ||
+      isGatewayExternallySupervised() ||
+      isGatewayExternallySupervised(args.env) ||
+      isUpdateOwnedGatewayServiceCommand() ||
+      getGatewayServiceUpdateNativeCommand()
+    ) {
+      throw new Error("Replacing a stopped LaunchAgent requires a direct native install.");
+    }
+    const published = await installStoppedLaunchAgent(args, args.replaceStoppedLaunchdDefinition);
+    writeFormattedLines(args.stdout, [
+      { label: "Installed LaunchAgent", value: published.plistPath },
+      { label: "Logs", value: published.stdoutPath },
+    ]);
+    return { plistPath: published.plistPath };
+  }
   const targetPlistPath = resolveLaunchAgentPlistPath(args.env);
   const label = resolveLaunchAgentLabel(args.env);
   const domain = resolveLaunchAgentGuiDomain();

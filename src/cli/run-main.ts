@@ -697,6 +697,7 @@ async function runCliWithPreparedOutputMode(
     serviceInstallation: GatewayServiceInstallationContext;
   },
 ) {
+  const { runtimeRecoveryEnv } = options;
   const startupTrace = createGatewayDispatchStartupTrace(originalArgv, "cli.main");
   const earlyProfile = parseCliProfileArgs(originalArgv);
   if (earlyProfile.ok && earlyProfile.profile) {
@@ -783,13 +784,7 @@ async function runCliWithPreparedOutputMode(
   // Enforce the minimum supported runtime before gateway selection can read or recover config.
   const { assertSupportedRuntime, isCurrentRuntimeSupported } =
     await import("../infra/runtime-guard.js");
-  await assertSupportedRuntime(
-    undefined,
-    undefined,
-    normalizedArgv,
-    true,
-    options.runtimeRecoveryEnv,
-  );
+  await assertSupportedRuntime(undefined, undefined, normalizedArgv, true, runtimeRecoveryEnv);
 
   if (await tryRunGatewayServiceUpdateCapabilityProbe(normalizedArgv)) {
     return;
@@ -825,10 +820,10 @@ async function runCliWithPreparedOutputMode(
   }
   if (!offlineSetup) {
     if (!isHelpOrVersionInvocation) {
-      const service = await import("./run-main-service-installation.js");
-      options.serviceInstallation.installation = await service.inspectCliGatewayServiceInstallation(
-        process.env,
-      );
+      const { prepareCliServiceInstallation } = await import("./run-main-service-installation.js");
+      if (!(await prepareCliServiceInstallation(parsedProfile.argv, options))) {
+        return;
+      }
     }
     const db = await import("./database-engine-selection.js");
     if (
@@ -1205,7 +1200,7 @@ async function runCliWithPreparedOutputMode(
         ]),
       );
       const program = await startupTrace.measure("build-program", () =>
-        buildProgram({ doctorDatabasePreflight, runtimeRecoveryEnv: options.runtimeRecoveryEnv }),
+        buildProgram({ doctorDatabasePreflight, runtimeRecoveryEnv }),
       );
       await options.harnessCleanup?.pluginResources?.waitForRegistrations();
 

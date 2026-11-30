@@ -15,6 +15,7 @@ export type DaemonStatusOptions = {
 } & FindExtraGatewayServicesOptions;
 
 export type DaemonInstallOptions = {
+  replaceStoppedLaunchdDefinition?: string;
   port?: string | number;
   runtime?: string;
   runtimePath?: string;
@@ -28,6 +29,7 @@ export type DaemonInstallOptions = {
 };
 
 export type DaemonLifecycleOptions = {
+  expectedLaunchdDefinition?: string;
   json?: boolean;
   force?: boolean;
   safe?: boolean;

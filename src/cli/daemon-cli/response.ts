@@ -25,6 +25,8 @@ type DaemonHintKind =
 
 export type DaemonActionResponse = {
   ok: boolean;
+  unloadedByThisStop?: boolean;
+  wasRunning?: boolean;
   action: DaemonAction;
   result?: string;
   message?: string;

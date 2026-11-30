@@ -5,7 +5,7 @@ import path from "node:path";
 import { PassThrough, type Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { vi } from "vitest";
+import { expect as expectFixture, vi } from "vitest";
 import { isPidAlive } from "../shared/pid-alive.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { readManagedHandoffArtifacts } from "./update-managed-service-handoff-artifacts.test-support.js";
@@ -21,7 +21,7 @@ const recoveryReadyMarker = "OPENCLAW_TEST_RECOVERY_DESCENDANT_READY";
 const failed = "managed-service-handoff-failed";
 const cancelled = "managed-service-handoff-cancelled";
 const restoreFailed = "managed-service-handoff-restore-failed";
-const restartArgs = ["gateway", "restart", "--preserve-definition", "--json"];
+const guardedRestartArgs = ["gateway", "restart", "--preserve-definition", "--json"];
 
 export function createManagedServiceChildMock(params?: { pid?: number }) {
   return Object.assign(new EventEmitter(), {
@@ -109,22 +109,34 @@ export async function awaitEmulatedRecoveryHandoffExit(statePath: string): Promi
   }
 }
 
-export function createManagedServiceCommandFixture(params: {
-  kind: "systemd" | "launchd";
-  root: string;
-  statePath: string;
-  stateDatabasePath: string;
-  options?: ManagedServiceManagerBoundaryOptions;
-}) {
+export function createManagedServiceCommandFixture(
+  recoveryCommandArgv: unknown,
+  params: {
+    kind: "systemd" | "launchd";
+    root: string;
+    statePath: string;
+    stateDatabasePath: string;
+    options?: ManagedServiceManagerBoundaryOptions;
+  },
+) {
   const { kind, root, statePath, options } = params;
+  if (options?.recoveryChecksServiceIdentity) {
+    expectFixture(
+      Array.isArray(recoveryCommandArgv) && recoveryCommandArgv.slice(-guardedRestartArgs.length),
+    ).toEqual(guardedRestartArgs);
+  }
   const update = (source: string) => managedServiceStateUpdateScript(statePath, source);
   const checksServiceIdentity = kind === "launchd" && options?.recoveryChecksServiceIdentity;
+  const uid = checksServiceIdentity ? (process.getuid?.() ?? 501) : 501;
+  const domain = `gui/${uid}`;
+  const target = `${domain}/ai.openclaw.gateway`;
+  const manager = path.join(root, kind === "launchd" ? "launchctl" : "systemctl");
   const recovery =
     kind === "systemd"
       ? { kind, unit: "openclaw-gateway.service" }
       : {
           kind,
-          uid: 501,
+          uid,
           label: "ai.openclaw.gateway",
           plistPath: path.join(root, "ai.openclaw.gateway.plist"),
         };
@@ -144,6 +156,15 @@ export function createManagedServiceCommandFixture(params: {
         `void (async () => {`,
         ...(checksServiceIdentity
           ? [
+              `const children = require("node:child_process"), spawn = children.spawn;`,
+              `let membershipProbeSeen = false;`,
+              `children.spawn = (file, args, options) => {`,
+              `  if (file !== "/bin/launchctl" && file !== "launchctl") return spawn(file, args, options);`,
+              `  if (args.length !== 2 || args[0] !== "print" || args[1] !== ${JSON.stringify(target)}) throw new Error("unexpected-membership-command");`,
+              `  membershipProbeSeen = true;`,
+              `  return spawn(${JSON.stringify(manager)}, args, options);`,
+              `};`,
+              `require("node:module").syncBuiltinESMExports();`,
               `const { register } = await import(${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm/api")).href)});`,
               // The recovery command runs from the helper's temp dir; name the repo tsconfig for path aliases.
               `register({ tsconfig: ${JSON.stringify(fileURLToPath(new URL("../../tsconfig.json", import.meta.url)))} });`,
@@ -156,6 +177,7 @@ export function createManagedServiceCommandFixture(params: {
         ...(checksServiceIdentity
           ? [
               `const recoveryInsideService = await isCurrentProcessInsideLaunchdService("ai.openclaw.gateway");`,
+              `if (!membershipProbeSeen) throw new Error("membership-probe-not-seen");`,
               `${update(
                 `state.recoveryInsideService = recoveryInsideService;
                 state.recoveryEnv = Object.fromEntries(["LAUNCH_JOB_LABEL", "LAUNCH_JOB_NAME", "XPC_SERVICE_NAME", "OPENCLAW_SERVICE_MARKER", "OPENCLAW_SERVICE_KIND", "OPENCLAW_LAUNCHD_LABEL"].map((key) => [key, process.env[key]]))`,
@@ -163,7 +185,7 @@ export function createManagedServiceCommandFixture(params: {
               // Reproduce the old CLI's early success while its detached restart waits for exit.
               `if (recoveryInsideService) {`,
               `  const { spawn } = require("node:child_process");`,
-              `  const child = spawn("/bin/sh", ["-c", ${JSON.stringify('attempts=0; while kill -0 "$1" 2>/dev/null && [ "$attempts" -lt 100 ]; do attempts=$((attempts + 1)); sleep 0.05; done; launchctl enable gui/501/ai.openclaw.gateway; launchctl bootstrap gui/501 "$2"')}, "openclaw-test-recovery", String(process.pid), ${JSON.stringify(path.join(root, "ai.openclaw.gateway.plist"))}], { detached: true, stdio: "ignore" });`,
+              `  const child = spawn("/bin/sh", ["-c", ${JSON.stringify('attempts=0; while kill -0 "$1" 2>/dev/null && [ "$attempts" -lt 100 ]; do attempts=$((attempts + 1)); sleep 0.05; done; "$3" enable "$4"; "$3" bootstrap "$5" "$2"')}, "openclaw-test-recovery", String(process.pid), ${JSON.stringify(path.join(root, "ai.openclaw.gateway.plist"))}, ${JSON.stringify(manager)}, ${JSON.stringify(target)}, ${JSON.stringify(domain)}], { detached: true, stdio: "ignore" });`,
               `  ${update("state.recoveryHandoffPid = child.pid")};`,
               `  child.unref();`,
               `  console.log(JSON.stringify({ action: "restart", ok: true, result: "scheduled" }));`,
@@ -207,13 +229,13 @@ export function createManagedServiceCommandFixture(params: {
                     ["--user", "show", recovery.unit],
                   ]
                 : [
-                    ["enable", `gui/501/ai.openclaw.gateway`],
-                    ["bootstrap", "gui/501", path.join(root, "ai.openclaw.gateway.plist")],
-                    ["print", "gui/501/ai.openclaw.gateway"],
+                    ["enable", target],
+                    ["bootstrap", domain, path.join(root, "ai.openclaw.gateway.plist")],
+                    ["print", target],
                   ]
               ).map(
                 (args) =>
-                  `if (spawnSync(${JSON.stringify(kind === "systemd" ? "systemctl" : "launchctl")}, ${JSON.stringify(args)}).status !== 0) process.exit(1);`,
+                  `if (spawnSync(${JSON.stringify(manager)}, ${JSON.stringify(args)}).status !== 0) process.exit(1);`,
               )
             : [`process.exit(${options.recoveryExitCode});`]),
         ...(checksServiceIdentity
@@ -222,10 +244,7 @@ export function createManagedServiceCommandFixture(params: {
         `})().catch((error) => { console.error(error); process.exitCode = 1; });`,
       ].join(""),
       "--",
-      "gateway",
-      "restart",
-      "--preserve-definition",
-      "--json",
+      ...guardedRestartArgs,
     ],
     triageCommandArgv: options?.triageMissing
       ? [path.join(root, "missing-triage")]
@@ -350,18 +369,20 @@ export function registerManagedRecoveryCommandTests(
   });
 
   itUnix("restores launchd synchronously outside the configured service", async () => {
-    const { state, sentinel, log } = await runBoundary("launchd", {
+    const { state, sentinel } = await runBoundary("launchd", {
       recoveryChecksServiceIdentity: true,
       updaterNotification: "published",
       updaterResult: failedUpdate("global update (omit optional)"),
     });
     // The guarded CLI sees the service identity without launchd's own labels or markers.
-    expect(state.recoveryEnv, log).toEqual({ OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gateway" });
-    expect(state.guardedRestart).toEqual(restartArgs);
-    expect(state.recoveryInsideService, log).toBe(false);
-    expect(state.restored).toBe(true);
+    expect(state.guardedRestart, "guarded-argv-mismatch").toEqual(guardedRestartArgs);
+    expect(state.recoveryInsideService, "membership-not-outside").toBe(false);
+    expect(state.recoveryEnv, "identity-env-mismatch").toEqual({
+      OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gateway",
+    });
+    expect(state.restored, "restore-not-observed").toBe(true);
     // The updater's published reason survives; only the restore step records recovery.
-    expect(sentinel).toMatchObject(
+    expect(sentinel, "sentinel-mismatch").toMatchObject(
       restoreOutcome(expect, "error", "global update (omit optional)", 0),
     );
   });
