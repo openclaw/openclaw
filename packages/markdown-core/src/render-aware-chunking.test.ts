@@ -211,6 +211,72 @@ it("preserves task-list fallback while coalescing semantic whitespace", () => {
   expect(renderedValues(chunks)).toEqual([`*${paragraph}*`, "\n\n[x] done"]);
 });
 
+it("keeps mixed task states in order across rendered chunks", () => {
+  const seed = 0xa9469a21;
+  let state = seed;
+  const next = (max: number) => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0;
+    return Math.floor((state / 2 ** 32) * max);
+  };
+  const labels = ["Review", "Pack", "Send", "File"];
+  const states = ["[x] ", "[ ] ", "[X] ", ""];
+
+  for (let sample = 0; sample < 12; sample++) {
+    const limit = 40 + next(12);
+    const profile = FormatCapabilityProfile.define({
+      mechanism: "markdown",
+      constructs: { taskList: "fallback" },
+      chunk: { limit, unit: "chars" },
+    });
+    // The blank line fits the source budget but the bold delimiters push it over.
+    const paragraph = "A".repeat(limit - 2);
+    const makeList = (ordered: boolean, offset: number) => {
+      const first = next(4) + 1;
+      const stateOffset = next(states.length);
+      const labelOffset = next(labels.length);
+      return labels.map((_, index) => {
+        const task = states[(index + stateOffset) % states.length];
+        const label = labels[(index + labelOffset) % labels.length];
+        const text = `${label} ${offset + index + 1}`;
+        const listPrefix = ordered ? `${first + index}. ` : "- ";
+        return {
+          markdown: `${listPrefix}${task}${text}`,
+          rendered: `${task || (ordered ? listPrefix : "• ")}${text}`,
+        };
+      });
+    };
+    const firstOrdered = sample % 2 === 0;
+    const first = makeList(firstOrdered, 0);
+    const second = makeList(!firstOrdered, first.length);
+    const markdown = [
+      `**${paragraph}**`,
+      first.map((item) => item.markdown).join("\n"),
+      second.map((item) => item.markdown).join("\n"),
+    ].join("\n\n");
+    const chunks = renderMarkdownIRChunksWithinLimit({
+      ir: markdownToIR(markdown, { enableTaskLists: true }),
+      limit,
+      renderChunk: (ir) =>
+        renderMarkdownWithMarkers(
+          ir,
+          { styleMarkers: { bold: { open: "*", close: "*" } }, escapeText: (text) => text },
+          profile,
+        ),
+      measureRendered: (rendered) => rendered.length,
+    });
+    const context = `seed=${seed} sample=${sample} limit=${limit} markdown=${JSON.stringify(markdown)}`;
+    expect(chunks.length, context).toBeGreaterThan(1);
+    expect(
+      chunks.every((chunk) => chunk.rendered.length <= limit),
+      context,
+    ).toBe(true);
+    expect(chunks.flatMap((chunk) => chunk.rendered.split("\n")).filter(Boolean), context).toEqual([
+      `*${paragraph}*`,
+      ...[...first, ...second].map((item) => item.rendered),
+    ]);
+  }
+});
+
 it("suppresses semantic whitespace when attributed rendering trims it away", () => {
   const ir = markdownToIR("```\n \n```");
   const renderChunk = (chunk: MarkdownIR) =>
