@@ -115,6 +115,10 @@ describe("UsagePage detail requests", () => {
   });
 
   it("retains accepted details while refreshes wait, fail, and retry", async () => {
+    const now = new Date(2026, 10, 29, 23, 59, 59, 500);
+    vi.setSystemTime(now);
+    // The timeline contains observed usage, not a future point beyond the selected day.
+    const points = usagePoints(now.getTime() - 1_000, 2, 0.1);
     const snapshot = cacheSnapshot("fresh");
     const session = {
       key: "agent:main:retained-details",
@@ -135,7 +139,7 @@ describe("UsagePage detail requests", () => {
         return hold && params?.key ? pending.context.promise : result;
       }
       if (method === "sessions.usage.timeseries") {
-        return hold ? pending.timeline.promise : { points: usagePoints(Date.now(), 2, 0.1) };
+        return hold ? pending.timeline.promise : { points };
       }
       if (method === "sessions.usage.logs") {
         return hold
