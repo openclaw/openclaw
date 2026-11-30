@@ -13,8 +13,7 @@ import {
   resolveJobLastRunStatus,
 } from "./jobs-scheduling.js";
 import {
-  isCronOneShotContinuationJob,
-  pendingOneShotRetryAtMs,
+  pendingOneShotFollowUpAtMs,
   resolveForcePreservedOneShotAtMs,
 } from "./one-shot-schedule.js";
 import { hasPendingCronTriggerInterval } from "./trigger-interval.js";
@@ -132,15 +131,12 @@ export function isRunnableJob(params: {
       typeof lastRun === "number" &&
       typeof nextRun === "number" &&
       nextRun > lastRun &&
-      (parseAbsoluteTimeMs(job.schedule.at) === nextRun ||
-        (isCronOneShotContinuationJob(job) && job.state.pacedNextRunAtMs === nextRun))
+      parseAbsoluteTimeMs(job.schedule.at) === nextRun
     ) {
       return nowMs >= nextRun;
     }
-    // Other terminal one-shots stay consumed unless their owner explicitly
-    // scheduled a failed retry (#24355).
-    const retry = pendingOneShotRetryAtMs(job, lastRunStatus);
-    return retry !== undefined && nowMs >= retry;
+    const followUp = pendingOneShotFollowUpAtMs(job, lastRunStatus);
+    return followUp !== undefined && nowMs >= followUp;
   }
   if (isErrorBackoffPending(job, nowMs, lastRunStatus)) {
     // Error retry windows are anchored at run end; persisted start-based

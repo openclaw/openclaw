@@ -458,7 +458,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
           method: "infer model run",
           params: {},
           target: "agent model credentials",
-          timeoutMs: null,
           requireLocalBackendSharedAuth: true,
           onlineAlternative: "Omit --local to run it through the Gateway.",
           onForeignOwner: opts.local

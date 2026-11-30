@@ -90,7 +90,7 @@ export async function runWithLocalStateOwner<T>(params: {
   databaseAccess?: "none";
   requiredCapabilities?: readonly string[];
   scopes?: readonly OperatorScope[];
-  timeoutMs?: number | null;
+  timeoutMs?: number;
   expectFinal?: boolean;
   requireLocalBackendSharedAuth?: boolean;
   onGatewayResponse?: (request: GatewayRequestFunction, signal: AbortSignal) => Promise<void>;
@@ -242,14 +242,19 @@ export async function runWithLocalStateOwner<T>(params: {
     ): Promise<R> => {
       const port = listenerPort();
       const { callGateway, isGatewayClientRequestError } = await import("../gateway/call.js");
+      const { isFinalModelRunRequest } = await import("../gateway/call-timeout.js");
+      const rpc = {
+        method: gatewayMethod,
+        params: primary ? { ...gatewayInput, expectedOwnerId: owner.ownerId } : gatewayInput,
+        expectFinal: requestOptions?.expectFinal ?? (primary ? params.expectFinal : undefined),
+      };
       let dispatched = false;
       try {
         assertTargetCurrent();
         // The transport owns reduced connection config; full runtime loading can write state.
         return await callGateway<R>({
-          method: gatewayMethod,
+          ...rpc,
           configPath: paths.configPath,
-          params: primary ? { ...gatewayInput, expectedOwnerId: owner.ownerId } : gatewayInput,
           localPortOverride: port,
           ignoreEnvUrlOverride: true,
           requireLocalBackendSharedAuth: params.requireLocalBackendSharedAuth,
@@ -259,8 +264,7 @@ export async function runWithLocalStateOwner<T>(params: {
             GATEWAY_SERVER_CAPS.LOCAL_STATE_OWNER_ROUTING,
             ...(params.requiredCapabilities ?? []),
           ],
-          timeoutMs: params.timeoutMs === undefined ? 600_000 : params.timeoutMs,
-          expectFinal: requestOptions?.expectFinal ?? (primary ? params.expectFinal : undefined),
+          timeoutMs: params.timeoutMs ?? (isFinalModelRunRequest(rpc) ? null : 600_000),
           signal: requestOptions?.signal
             ? AbortSignal.any([controller.signal, requestOptions.signal])
             : controller.signal,

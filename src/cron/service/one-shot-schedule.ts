@@ -16,19 +16,20 @@ export function isCronOneShotContinuationJob(
   );
 }
 
-/** Only a later slot armed after a failed occurrence is a pending retry. */
-export function pendingOneShotRetryAtMs(job: CronJob, lastRunStatus: CronRunStatus | undefined) {
-  const { lastRunAtMs, nextRunAtMs } = job.state;
+/** A finished one-shot can leave a separate retry or an explicit next check pending. */
+export function pendingOneShotFollowUpAtMs(job: CronJob, lastRunStatus: CronRunStatus | undefined) {
+  const { lastRunAtMs, nextRunAtMs, pacedNextRunAtMs } = job.state;
   return job.schedule.kind === "at" &&
-    lastRunStatus === "error" &&
     lastRunAtMs !== undefined &&
     nextRunAtMs !== undefined &&
-    nextRunAtMs > lastRunAtMs
+    nextRunAtMs > lastRunAtMs &&
+    (lastRunStatus === "error" ||
+      (pacedNextRunAtMs === nextRunAtMs && isCronOneShotContinuationJob(job)))
     ? nextRunAtMs
     : undefined;
 }
 
-/** A retained one-shot owns its authored or retry occurrence until consumption or a schedule edit. */
+/** A retained one-shot owns its occurrence until consumption or a schedule edit. */
 export function resolveForcePreservedOneShotAtMs(job: CronJob): number | undefined {
   if (job.schedule.kind !== "at") {
     return undefined;

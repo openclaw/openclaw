@@ -4,12 +4,18 @@ import { isVitestRuntimeEnv } from "../infra/env.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import type { CallGatewayBaseOptions } from "./call-options.js";
 
-export function resolveGatewayCallTimeout(input: CallGatewayBaseOptions) {
-  const waitForModelRunDeadline =
-    input.timeoutMs === null &&
+export function isFinalModelRunRequest(
+  input: Pick<CallGatewayBaseOptions, "method" | "params" | "expectFinal">,
+) {
+  return (
     input.method === "agent" &&
     input.expectFinal === true &&
-    asOptionalRecord(input.params)?.modelRun === true;
+    asOptionalRecord(input.params)?.modelRun === true
+  );
+}
+
+export function resolveGatewayCallTimeout(input: CallGatewayBaseOptions) {
+  const waitForModelRunDeadline = input.timeoutMs === null && isFinalModelRunRequest(input);
   // Keep the original caller budget through startup retries and legacy acceptance.
   const timeoutValue = waitForModelRunDeadline ? 120_000 : input.timeoutMs;
   const hasEnvHandshakeTimeout =
