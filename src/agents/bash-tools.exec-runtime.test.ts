@@ -653,35 +653,33 @@ it("preserves independent stdout and stderr parser state", async () => {
 });
 
 describe("formatExecFinalizationFailureWarning", () => {
-  it("names the session and command that held the process open", () => {
+  it("names the exec process and the optional agent session", () => {
     const line = formatExecFinalizationFailureWarning(
       "service child cleanup did not complete before its hard deadline",
-      {
-        sessionKey: "agent:main:cron:job-1",
-        command: "find /data -name '*.log' -newer marker.txt",
-      },
+      { processId: "exec-7f3a91", sessionKey: "agent:main:cron:job-1" },
     );
     expect(line).toBe(
-      "exec: finalization after process failure failed (service child cleanup did not complete before its hard deadline) session=agent:main:cron:job-1 command=\"find /data -name '*.log' -newer marker.txt\".",
+      "exec: finalization after process failure failed (service child cleanup did not complete before its hard deadline) process=exec-7f3a91 session=agent:main:cron:job-1.",
     );
   });
 
-  it("falls back to the process session id and collapses whitespace", () => {
+  it("keeps command text out of the warning", () => {
     const line = formatExecFinalizationFailureWarning("relay exit unconfirmed", {
-      sessionId: "proc-42",
-      command: "bash -lc \n  echo   hi\n",
+      processId: "exec-42",
     });
-    expect(line).toContain("session=proc-42");
-    expect(line).toContain('command="bash -lc echo hi"');
+    expect(line).toBe(
+      "exec: finalization after process failure failed (relay exit unconfirmed) process=exec-42.",
+    );
+    expect(line).not.toContain("command");
   });
 
-  it("omits unknown labels and clips very long commands", () => {
+  it("omits a blank session key instead of logging an empty label", () => {
     const line = formatExecFinalizationFailureWarning("extinction unconfirmed", {
-      command: "x".repeat(200),
+      processId: "exec-1",
+      sessionKey: "   ",
     });
-    expect(line).not.toContain("session=");
-    const command = line.slice(line.indexOf('command="') + 9, -2);
-    expect(command).toHaveLength(120);
-    expect(command.endsWith("...")).toBe(true);
+    expect(line).toBe(
+      "exec: finalization after process failure failed (extinction unconfirmed) process=exec-1.",
+    );
   });
 });

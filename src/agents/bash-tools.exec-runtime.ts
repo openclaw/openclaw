@@ -483,7 +483,8 @@ export async function runExecProcess({
           message: joinExecFailureOutput(outcome.message, detail),
           reason: joinExecFailureOutput(outcome.reason, detail),
         };
-        logWarn(formatExecFinalizationFailureWarning(detail, opts));
+        const failingExec = { processId: session.id, sessionKey: opts.sessionKey };
+        logWarn(formatExecFinalizationFailureWarning(detail, failingExec));
       }
       // Failed commands retain cleanup failures in the same bounded tool output.
       appendOutput(session, "stderr", `\n${detail}\n`);

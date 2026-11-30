@@ -1,34 +1,19 @@
-import { redactToolPayloadText } from "../logging/redact.js";
-
-const EXEC_FINALIZATION_FAILURE_COMMAND_LIMIT = 120;
-
-type ExecCallIdentity = {
-  sessionKey?: string;
-  sessionId?: string;
-  command?: string;
-};
-
 /**
- * Identify the exec call in a finalization-failure warning so an operator can
- * find the command that held the session open; PIDs and cleanup state alone go
- * stale by the time the log is read.
+ * Identify the exec process in a finalization-failure warning so an operator can
+ * find the record that held the session open; PIDs and cleanup state alone go
+ * stale by the time the log is read, and command text never belongs in logs.
  */
 export function formatExecFinalizationFailureWarning(
   detail: string,
-  identity: ExecCallIdentity,
+  identity: { processId: string; sessionKey?: string },
 ): string {
-  const labels = [`exec: finalization after process failure failed (${detail.trim()})`];
-  const session = identity.sessionKey?.trim() || identity.sessionId?.trim();
-  if (session) {
-    labels.push(`session=${session}`);
-  }
-  const command = identity.command?.replace(/\s+/g, " ").trim();
-  if (command) {
-    const clipped =
-      command.length > EXEC_FINALIZATION_FAILURE_COMMAND_LIMIT
-        ? `${command.slice(0, EXEC_FINALIZATION_FAILURE_COMMAND_LIMIT - 3)}...`
-        : command;
-    labels.push(`command="${redactToolPayloadText(clipped).replaceAll('"', "'")}"`);
+  const labels = [
+    `exec: finalization after process failure failed (${detail.trim()})`,
+    `process=${identity.processId}`,
+  ];
+  const sessionKey = identity.sessionKey?.trim();
+  if (sessionKey) {
+    labels.push(`session=${sessionKey}`);
   }
   return `${labels.join(" ")}.`;
 }
