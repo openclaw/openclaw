@@ -534,7 +534,8 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
     terminalError?.kind === "incomplete_turn" &&
     terminalError.message.startsWith(MISSING_REPLY_NOTICE_TEXT);
   const suppressMissingReplyNotice =
-    missingReplyNotice && !shouldDeliverMissingReplyNotice(params.run);
+    missingReplyNotice &&
+    !shouldDeliverMissingReplyNotice(params.run, params.result.meta?.terminalReplyExpectation);
   // A canonical provider refusal is the run's own failure notice, not generic copy.
   const ownedFailureNotice = params.result.payloads?.find(
     (payload) =>
@@ -557,7 +558,10 @@ export async function resolveTerminalAgentRunFailurePayload(params: {
   if (missingReplyNotice) {
     return markAgentRunFailureReplyPayload(createMissingReplyNotice(terminalError.message));
   }
-  const replyExpectation = resolveReplyExpectation(params.run);
+  const replyExpectation =
+    (params.run.inputProvenance?.kind === "internal_system"
+      ? params.result.meta?.terminalReplyExpectation
+      : undefined) ?? resolveReplyExpectation(params.run);
   return buildTerminalAgentRunFailureReplyPayload({
     replyExpectation,
     visibleReplyDelivered:

@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { assert, expect, it, vi } from "vitest";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import { MISSING_REPLY_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { GetReplyOptions } from "../types.js";
 import { setupExecutionSuite } from "./agent-runner-execution-suite.test-support.js";
@@ -159,6 +160,28 @@ it.each(["missing-answer", "provider-refusal", "blocked-tool"])(
     );
   },
 );
+
+it("retains the missing-answer card after a person steers an automatic run", async () => {
+  const followupRun = createFollowupRun({
+    inputProvenance: { kind: "internal_system", sourceTool: "session_goal_continue" },
+    terminalReplyExpectation: "optional",
+  });
+  state.runEmbeddedAgentMock.mockResolvedValueOnce({
+    payloads: [],
+    meta: {
+      terminalReplyExpectation: "result-required",
+      error: { kind: "incomplete_turn", message: MISSING_REPLY_NOTICE_TEXT },
+    },
+  });
+  const execute = await getRawExecuteAgentTurnForTest();
+  const execution = await execute(createMinimalRunAgentTurnParams({ followupRun }));
+  assert(execution.outcome.kind === "settled");
+  expect(execution.outcome.terminalFailurePayload).toMatchObject({
+    text: MISSING_REPLY_NOTICE_TEXT,
+    isError: true,
+    isStatusNotice: true,
+  });
+});
 
 it.each([{ mediaUrls: ["/tmp/generated.png"] }, { text: "NO_REPLYThe user is saying hello" }])(
   "forwards tool results without losing literal text or media: %j",

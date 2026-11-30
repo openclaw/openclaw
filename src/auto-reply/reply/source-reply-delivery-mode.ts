@@ -1,6 +1,7 @@
 import {
   isSyntheticSourceReplyTurn,
   resolveCommandReplyExpectation,
+  shouldDeliverMissingReplyNotice,
   type ReplyExpectation,
 } from "../../agents/reply-completion.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
@@ -15,6 +16,7 @@ import { isExplicitCommandTurnContext } from "../command-turn-detection.js";
 import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import type { MsgContext } from "../templating.js";
 import type { FollowupRun } from "./queue/types.js";
+import { isAutomaticTranscriptFollowup } from "./transcript-followup-run.js";
 
 export type SourceReplyDeliveryModeContext = Pick<
   MsgContext,
@@ -159,6 +161,31 @@ export function resolveFollowupReplyExpectation(queued: FollowupRun, cfg: OpenCl
       scheduledAutomation: queued.run.scheduledAutomation !== undefined,
     })
   );
+}
+
+/**
+ * A queued turn's reply expectation and missing-answer permission. An automatic transcript turn
+ * that accepted a person's message after admission answers with the expectation its run recorded;
+ * ordinary turns keep their queued expectation.
+ */
+export function resolveFollowupReplyPolicy(
+  queued: FollowupRun,
+  cfg: OpenClawConfig,
+  recordedExpectation: ReplyExpectation | undefined,
+) {
+  const recorded = isAutomaticTranscriptFollowup(queued) ? recordedExpectation : undefined;
+  const terminalReplyExpectation = recorded ?? resolveFollowupReplyExpectation(queued, cfg);
+  const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice(
+    {
+      ...queued.run,
+      scheduledAutomation: queued.run.scheduledAutomation !== undefined,
+      terminalReplyExpectation,
+      trigger: queued.run.internalEventExecution ? "event" : "user",
+      currentInboundEventKind: queued.currentInboundEventKind,
+    },
+    recorded,
+  );
+  return { terminalReplyExpectation, missingReplyNoticeAllowed };
 }
 
 export function resolveSourceReplyVisibilityPolicy(params: {

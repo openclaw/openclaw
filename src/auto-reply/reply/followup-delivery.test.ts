@@ -95,6 +95,42 @@ describe("resolveFollowupDeliveryDecision", () => {
   const progressTarget = { ...sourceReplyTarget, sourceReplyFinal: false };
   const finalTarget = { ...sourceReplyTarget, sourceReplyFinal: true };
 
+  it.each(
+    ["telegram", "webchat"].flatMap((channel) =>
+      ["", "NO_REPLY", "Here is the answer."].map((text) => ({ channel, text })),
+    ),
+  )(
+    "delivers a steered person's answer or missing-answer card on $channel ($text)",
+    async ({ channel, text }) => {
+      const turn = createTurn();
+      turn.queued.originatingChannel = turn.queued.run.messageProvider = channel;
+      turn.queued.run.inputProvenance = {
+        kind: "internal_system",
+        sourceTool: "session_goal_continue",
+      };
+      turn.queued.run.suppressNextUserMessagePersistence = true;
+      turn.queued.run.terminalReplyExpectation = "optional";
+      const execution = createSettledExecution(text);
+      // The runtime records the obligation accepted after this automatic run was queued.
+      expectDefined(execution.outcome.result.meta, "terminal metadata").terminalReplyExpectation =
+        "result-required";
+      const decision = await decide(
+        turn,
+        execution,
+        createAccounting(execution.outcome.result.payloads),
+      );
+      expect(decision).toMatchObject({
+        kind: "deliver",
+        payloads: [text && text !== "NO_REPLY" ? { text } : missingReply],
+      });
+      const onBlockReply = vi.fn(async () => {});
+      await deliverDecision({ turn, decision, defaults: createDefaults(onBlockReply) });
+      expect(onBlockReply).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining(text && text !== "NO_REPLY" ? { text } : missingReply),
+      );
+    },
+  );
+
   it("quotes the source of a coalesced WhatsApp follow-up, but not a standalone one", async () => {
     const turn = createTurn();
     turn.queued.originatingChannel = turn.queued.run.messageProvider = "whatsapp";

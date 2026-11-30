@@ -476,6 +476,7 @@ function prepareStream(
     runContext.acceptedUserReply = {
       operationalRunInstance: instance,
       expectation:
+        attempt.inputProvenance?.kind === "internal_system" ||
         options.terminalReplyExpectation === "result-required" ||
         runContext.acceptedUserReply?.expectation === "result-required"
           ? "result-required"

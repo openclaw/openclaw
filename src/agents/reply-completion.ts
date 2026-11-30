@@ -228,8 +228,15 @@ export function shouldDeliverMissingReplyNotice(
   params: Parameters<typeof resolveReplyExpectation>[0] & {
     currentInboundEventKind?: InboundEventKind;
   },
+  recordedExpectation?: ReplyExpectation,
 ): boolean {
-  if (readAcceptedUserReplyExpectation(params)) {
+  // Internal runs can accept a person's reply obligation after admission. The
+  // recorded terminal fact survives the live reply owner's cleanup.
+  if (
+    (params.inputProvenance?.kind === "internal_system" &&
+      recordedExpectation === "result-required") ||
+    readAcceptedUserReplyExpectation(params)
+  ) {
     return true;
   }
   return (

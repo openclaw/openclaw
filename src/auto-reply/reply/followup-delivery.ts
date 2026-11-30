@@ -15,7 +15,6 @@ import {
   isSyntheticSourceReplyTurn,
   resolveClaimedReplyExpectation,
   resolveReplyCompletion,
-  shouldDeliverMissingReplyNotice,
 } from "../../agents/reply-completion.js";
 import { buildAgentRuntimeDeliveryPlan } from "../../agents/runtime-plan/build.js";
 import { logVerbose } from "../../globals.js";
@@ -63,7 +62,7 @@ import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-t
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
 import { isRoutableChannel, routeReply } from "./route-reply.js";
 import {
-  resolveFollowupReplyExpectation,
+  resolveFollowupReplyPolicy,
   resolveSourceReplyVisibilityPolicy,
 } from "./source-reply-delivery-mode.js";
 import {
@@ -116,7 +115,13 @@ export async function resolveFollowupDeliveryDecision(params: {
     requested: turn.queued.run.sourceReplyDeliveryMode ?? opts?.sourceReplyDeliveryMode,
     sendPolicy: turn.sendPolicy,
   });
-  const terminalReplyExpectation = resolveFollowupReplyExpectation(turn.queued, turn.config);
+  const { terminalReplyExpectation, missingReplyNoticeAllowed } = resolveFollowupReplyPolicy(
+    turn.queued,
+    turn.config,
+    execution.outcome.kind === "settled"
+      ? execution.outcome.result.meta?.terminalReplyExpectation
+      : undefined,
+  );
   const isInteractive =
     isRequiredReplyExpectation(terminalReplyExpectation) ||
     (!isSyntheticSourceReplyTurn({
@@ -193,13 +198,6 @@ export async function resolveFollowupDeliveryDecision(params: {
   };
   const result = execution.outcome.result;
   const terminalRunFailed = execution.outcome.status === "failed";
-  const missingReplyNoticeAllowed = shouldDeliverMissingReplyNotice({
-    ...turn.queued.run,
-    scheduledAutomation: turn.queued.run.scheduledAutomation !== undefined,
-    terminalReplyExpectation,
-    trigger: turn.queued.run.internalEventExecution ? "event" : "user",
-    currentInboundEventKind: turn.queued.currentInboundEventKind,
-  });
   const {
     successfulTerminal,
     authoredSilence,
