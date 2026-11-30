@@ -20,6 +20,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
 
   return {
     workerThreadLoader: loaderFreeEntrypoint("infra/runtime-worker-loader"),
+    launchAgentOperatorDisable: runtimeProcessEntrypoint("daemon/launchd-operator-disable.worker"),
     daemonRuntimeProbe: runtimeProcessEntrypoint("infra/daemon-runtime-probe.entry"),
     pluginToolsServe: runtimeProcessEntrypoint("mcp/plugin-tools-serve"),
     openclawToolsServe: runtimeProcessEntrypoint("mcp/openclaw-tools-serve"),

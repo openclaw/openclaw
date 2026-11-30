@@ -86,9 +86,13 @@ OpenClaw does not download from skills.sh. These entries are shown as
 **Not scanned by ClawHub**, and that trust state is preserved through updates
 and verification. Claimed or ClawHub-scanned skills use `@owner/<slug>`.
 `install git:owner/repo[@ref]` clones an unmanaged Git skill, and `install
-./path` copies a local skill directory. Use `openclaw skills install .` from the
-skill directory, or `openclaw skills install ..` from a child directory. Both
-Git and local installs fail before copying when the root `SKILL.md` is not
+./path` copies a local skill directory. If the path is a directory symlink, the
+installer copies the target directory rather than installing the link. Use
+`openclaw skills install .` from the skill directory, or `openclaw skills install ..`
+from a child directory. The source folder must not contain the destination
+`skills/` directory. If your `SKILL.md` is at the workspace root, put the skill
+in its own folder and install from there.
+Both Git and local installs fail before copying when the root `SKILL.md` is not
 loadable under the same content rules: frontmatter with a description, within
 `skills.limits.maxSkillFileBytes`. A hardlinked source file
 is copied as a new file, so that link does not fail the check. By default, `install`,
@@ -152,7 +156,9 @@ install slug comes from `SKILL.md` frontmatter `name` when it is valid, then
 the source directory or repository name; use `--as <slug>` to override it.
 `--version` is ClawHub-only. Skill installs do not support npm package specs
 or zip/archive paths, and `openclaw skills update` updates ClawHub-tracked
-installs only.
+installs only. When an update reinstalls the same version, the CLI reports
+`Reinstalled` and requests an immediate rescan from the local Gateway, even
+with `skills.load.watch` disabled.
 
 Gateway-backed skill dependency installs triggered from onboarding or Skills
 settings use the separate `skills.install` request path instead.

@@ -141,7 +141,7 @@ const enModelSetup = {
       copyCode: "Copy code",
       copyLink: "Copy link",
       pasteDescription:
-        "Approve access in your browser. It then opens a page that may not load: copy that page’s address and paste it here.",
+        "Approve access in your browser. It then opens a page that may not load. That is expected: copy that page’s address and paste it here.",
       openSignInPage: "Open sign-in page",
       pasteLabel: "Address of the page your browser opened",
       finishSignIn: "Finish sign-in",

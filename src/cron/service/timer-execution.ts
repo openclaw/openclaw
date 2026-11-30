@@ -1,6 +1,6 @@
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
-import { isCronWithinActiveHours } from "../active-hours.js";
+import { isCronWithinActiveHours, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
 import { isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import {
@@ -141,7 +141,7 @@ export async function executeJobCore(
   ) {
     return {
       status: "skipped",
-      summary: "Outside this automation's active hours",
+      summary: OUTSIDE_CRON_ACTIVE_HOURS,
       admissionDeferred: job.schedule.kind === "at",
       admissionDeferredReason: "active-hours",
       executionStarted: false,
@@ -162,7 +162,7 @@ export async function executeJobCore(
       ) {
         return {
           status: "skipped",
-          summary: "Outside this automation's active hours",
+          summary: OUTSIDE_CRON_ACTIVE_HOURS,
           admissionDeferred: job.schedule.kind === "at",
           admissionDeferredReason: "active-hours",
           executionStarted: false,
@@ -354,7 +354,7 @@ export async function executeJobCore(
         // The condition already spent this occurrence; skip its payload without replaying it.
         return {
           status: "skipped",
-          summary: "Outside this automation's active hours",
+          summary: OUTSIDE_CRON_ACTIVE_HOURS,
           executionStarted: false,
           delivered: false,
           deliveryAttempted: false,

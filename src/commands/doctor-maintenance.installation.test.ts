@@ -7,6 +7,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { writeFixtureJson } from "../cli/cli-fixtures.test-support.js";
 import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
+import { recordLaunchAgentOperatorDisable } from "../daemon/launchd-operator-disable.js";
 import { resolveGatewayTaskScriptPath } from "../daemon/paths.js";
 import { withDaemonRuntimePinStore } from "../daemon/runtime-pin-store.js";
 import { captureGatewayServiceRebind } from "../daemon/service-rebind.js";
@@ -188,11 +189,13 @@ async function runInstallationCase(params: {
   mode: "maintenance" | "direct";
   bun?: boolean;
   launcherOverride?: boolean;
+  windowsStartupEntry?: boolean;
   installFails?: boolean;
   stopFailsWithPairedDevice?: boolean;
   tokenRecovery?: "success" | "writer-unavailable" | "no-consent";
   revoked?: "unchanged" | "restored" | "unclassified";
   initiallyStopped?: boolean;
+  operatorDisabled?: boolean;
   nativePolicy?:
     | "disabled-before"
     | "disabled-during"
@@ -262,6 +265,9 @@ async function runInstallationCase(params: {
         mockDoctorServicePlatform(params.platform);
       }
       mockSystemAccountHome();
+      if (params.operatorDisabled) {
+        await recordLaunchAgentOperatorDisable(process.env);
+      }
       const sourcePath =
         params.platform === "win32" ? resolveGatewayTaskScriptPath(process.env) : undefined;
       if (sourcePath) {
@@ -274,6 +280,9 @@ async function runInstallationCase(params: {
       }
       let command: GatewayServiceCommandConfig = {
         ...(sourcePath ? { sourcePath } : {}),
+        ...(params.windowsStartupEntry
+          ? { startupEntryPaths: [path.join(home, "Startup", "OpenClaw Gateway.vbs")] }
+          : {}),
         programArguments: [
           mocks.runtimePath,
           path.join(oldRoot, "dist/index.js"),
@@ -336,7 +345,7 @@ async function runInstallationCase(params: {
       const service = createMockGatewayService({
         isAbsent: async () => false,
         isEnabled: params.nativePolicy === "unavailable-before" ? undefined : async () => enabled,
-        isLoaded: async () => true,
+        isLoaded: async () => params.platform !== "darwin" || running,
         readDefinitionMutationCapability: async () =>
           params.definitionRepair === "blocked"
             ? { kind: "unknown", reason: "unsafe-permissions", path: "/fixture/service.d" }
@@ -465,6 +474,9 @@ async function runInstallationCase(params: {
           return { outcome: "completed" };
         },
       });
+      if (params.windowsStartupEntry) {
+        service.isEnabled = vi.fn().mockRejectedValue(new Error("Scheduled Task not found"));
+      }
       mocks.service.mockReturnValue(service);
       const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
       if (params.mode === "direct") {
@@ -686,7 +698,14 @@ async function runInstallationCase(params: {
             );
           } else if (params.nativePolicy === "disabled-before") {
             expect(finishError).toBeUndefined();
-            expectOriginal(["stop", "repair-state", "restart"], true);
+            expectOriginal(
+              [
+                ...(initiallyStopped ? [] : ["stop"]),
+                "repair-state",
+                ...(params.operatorDisabled ? [] : ["restart"]),
+              ],
+              !params.operatorDisabled,
+            );
           } else {
             expect(String(finishError)).toContain("autostart policy changed");
             expectOriginal(["stop", "repair-state"], false);
@@ -885,6 +904,7 @@ it.each<InstallationCase>([
   { platform: "linux", stopFailsWithPairedDevice: true },
   { platform: "linux", inspectionScenario: "competing-update" },
   { platform: "win32", installFails: true, releaseStateBeforeFinish: true },
+  { platform: "win32", definitionRepair: "not-needed", windowsStartupEntry: true },
   { platform: "linux", revoked: "unchanged" },
   { platform: "linux", revoked: "restored" },
   { platform: "linux", revoked: "unclassified" },
@@ -925,6 +945,19 @@ it("leaves a disabled Windows Scheduled Task stopped and names the start command
     definitionRepair: "not-needed",
     nativePolicy: "disabled-before",
   }));
+
+it.each([false, true])(
+  "recovers a disabled, unloaded LaunchAgent unless the operator requested the stop (operator disable: %s)",
+  async (operatorDisabled) =>
+    runInstallationCase({
+      platform: "darwin",
+      mode: "maintenance",
+      initiallyStopped: true,
+      definitionRepair: "not-needed",
+      nativePolicy: "disabled-before",
+      operatorDisabled,
+    }),
+);
 
 it.each([
   "disabled-before",

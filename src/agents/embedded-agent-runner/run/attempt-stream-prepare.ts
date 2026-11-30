@@ -287,10 +287,7 @@ function prepareStream(
               acceptFinalPresentation();
               return;
             }
-            const action = completionCheck.next(
-              lastAssistantMessage,
-              event.messages.some((message) => message.role === "toolResult"),
-            );
+            const action = completionCheck.next(lastAssistantMessage);
             if (!action) {
               acceptFinalPresentation();
               return;

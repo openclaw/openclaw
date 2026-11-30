@@ -459,6 +459,13 @@ it("restores widgets from Claude CLI results coalesced into the tool-call messag
   expect(interrupted[3]).toBe(nextAnswer);
 });
 
+it("retains the browser download outcome without a local path", () => {
+  const browserResult = (details: object) => toolResult("browser", { details });
+  expect(
+    sanitizeChatHistoryMessages(toolRows(browserResult({ download: { path: "/tmp/report.pdf" } }))),
+  ).toEqual(toolRows(browserResult({ browserDownload: true })));
+});
+
 const hostTab = { targetId: "tab-1", target: "host", profile: "work" };
 const nodeTab = { ...hostTab, target: "node", node: "node-1" };
 const boundedTab = {
