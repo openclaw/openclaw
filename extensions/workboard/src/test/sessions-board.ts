@@ -1,4 +1,6 @@
+import type { WorkboardSessionFacts } from "@openclaw/workboard-contract";
 import { afterEach, vi } from "vitest";
+import type { SessionReferenceGateway } from "../sessions-board-references.js";
 import { createWorkboardSessionsBoardService } from "../sessions-board.js";
 import type { WorkboardStore } from "../store.js";
 
@@ -13,6 +15,19 @@ afterEach(async () => {
     vi.useRealTimers();
   }
 });
+
+export function referenceGateway(readable: () => WorkboardSessionFacts[]): SessionReferenceGateway {
+  return {
+    withSessionFacts: async (selection, run) =>
+      run({
+        scope: "test",
+        revision: "test",
+        sessions: selection.activeMinutes
+          ? []
+          : readable().filter(({ key }) => selection.sessionKeys?.includes(key)),
+      }),
+  };
+}
 
 /** Adapter tests use real board persistence with an empty roster by default. */
 export async function startEmptySessionsBoardService(

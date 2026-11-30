@@ -15,8 +15,11 @@ import { registerDeflatedSegment } from "../server/ws-compression.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
 import { presentSessionPin, usesLegacySessionPins } from "../session-pin-compatibility.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
-import { withReadySessionRows, type SessionRowReadView } from "../session-row-prepared-read.js";
-import { prepareProjectedSessionPresentation } from "../session-row-presentation.js";
+import {
+  prepareSessionRowSharing,
+  withReadySessionRows,
+  type SessionRowReadView,
+} from "../session-row-prepared-read.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import {
   hiddenSessionNotFound,
@@ -211,7 +214,7 @@ export async function prepareChatHistorySessionRead({
   const authorizeSharing = (
     current: NonNullable<ReturnType<typeof selectSession>>,
     read: SessionRowReadView,
-  ) => authorizeSharingFacts(current, prepareProjectedSessionPresentation(read, client).sharing);
+  ) => authorizeSharingFacts(current, prepareSessionRowSharing(read, client).sharing);
   const selectedSession = await measureDiagnosticsTimelineSpan(
     `gateway.${method}.session_entry`,
     () =>

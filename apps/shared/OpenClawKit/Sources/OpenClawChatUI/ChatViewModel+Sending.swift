@@ -458,6 +458,12 @@ extension OpenClawChatViewModel {
         self.optimisticSendMessageID = nil
         self.heldAttachmentIDs = []
         self.removeMessage(id: messageID)
+        if !draft.isDraftStored, self.visibleComposerKey == draft.composerSessionKey,
+           let composer = self.composerDraftSync.replacementComposer?()
+        {
+            composer.input = OpenClawChatComposerDraft.appending(composer.input, to: draft.input)
+            return
+        }
         guard self.isCurrentSession(draft.session), self.visibleComposerKey == draft.composerSessionKey else {
             if !draft.isDraftStored {
                 self.draftsBySession[draft.composerSessionKey] = OpenClawChatComposerDraft.appending(

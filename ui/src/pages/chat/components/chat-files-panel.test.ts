@@ -112,12 +112,17 @@ async function readFile(state: SessionWorkspaceHost, path: string, line?: number
   await nextWorkspaceUpdate(state);
 }
 
-function mountWorkspacePanel(state: SessionWorkspaceHost) {
+function mountWorkspacePanel(state: SessionWorkspaceHost, presentation?: "desktop") {
   const panel = document.createElement("openclaw-chat-files-panel");
   const sync = () => {
     const workspace = getSessionWorkspace(state);
     panel.previews = workspace.previews;
     panel.activeId = workspace.activePreviewId;
+    if (presentation) {
+      panel.presentation = presentation;
+      panel.workspace = createSessionWorkspaceProps(state, { presentation });
+      panel.treeVisible = panel.workspace.navigation?.treeVisible ?? true;
+    }
   };
   onTestFinished(sessionWorkspaceForHost(state).subscribe(sync));
   sync();
@@ -127,6 +132,75 @@ function mountWorkspacePanel(state: SessionWorkspaceHost) {
 beforeEach(installResizeObserverStub);
 afterEach(() => document.body.replaceChildren());
 describe("workspace file tabs", () => {
+  it.each([12, 200])(
+    "projects %i held siblings only when a new folder listing arrives",
+    async (count) => {
+      const path = "reports/current.txt";
+      const { state, workspace, getFile } = fileFixture(path, "current report", true);
+      let visited = 0;
+      const entries = Array.from({ length: count }, (_, i) => ({
+        kind: "file" as const,
+        path: `item-${i}.txt`,
+        get name() {
+          visited++;
+          return this.path;
+        },
+      }));
+      const listing = {
+        sessionKey: state.sessionKey,
+        root: "/workspace",
+        files: [],
+        browser: {
+          path: "",
+          entries: [...entries, { kind: "directory" as const, name: "reports", path: "reports" }],
+        },
+      };
+      const pending = createDeferred<NonNullable<typeof workspace.list>>();
+      const listFiles = vi.fn().mockResolvedValueOnce(listing).mockReturnValue(pending.promise);
+      state.sessions.listFiles = listFiles;
+      loadSessionWorkspace(state, workspace);
+      await workspace.readResult;
+      const panel = mountWorkspacePanel(state, "desktop");
+      panel.renderDetail = ({ content }) => (content.kind === "file" ? content.content : null);
+      document.body.append(panel);
+      const button = (label: string) =>
+        panel.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      await waitForSolid(() => expect(button("reports")).not.toBeNull());
+      visited = 0;
+      button("reports")!.click();
+      await waitForSolid(() =>
+        expect(button("reports")?.getAttribute("aria-expanded")).toBe("true"),
+      );
+      const pendingVisits = visited;
+      pending.resolve({
+        ...listing,
+        browser: { path: "reports", entries: [{ name: "current.txt", path, kind: "file" }] },
+      });
+      await waitForSolid(() => expect(button(path)).not.toBeNull());
+      const settledVisits = visited;
+      button("reports")!.click();
+      await waitForSolid(() =>
+        expect(button("reports")?.getAttribute("aria-expanded")).toBe("false"),
+      );
+      button("reports")!.click();
+      await waitForSolid(() =>
+        expect(button("reports")?.getAttribute("aria-expanded")).toBe("true"),
+      );
+      button(path)!.click();
+      // Let the lazy preview modules load before waiting for the DOM update.
+      await vi.dynamicImportSettled();
+      await waitForSolid(() => expect(panel.textContent).toContain("current report"));
+      expect(button(path)?.getAttribute("aria-current")).toBe("true");
+      expect(getFile).toHaveBeenCalledExactlyOnceWith(state.sessionKey, `/workspace/${path}`, {
+        agentId: "main",
+      });
+      expect(listFiles.mock.calls.map(([, options]) => options.path)).toEqual(["", "reports"]);
+      expect(pendingVisits).toBe(0);
+      expect(settledVisits).toBeLessThanOrEqual(count);
+      expect(visited).toBe(settledVisits);
+    },
+  );
+
   it("opens a file while the catalog refresh is pending", async () => {
     const { state, workspace } = fileFixture("inventory.csv", "notebooks");
     workspace.list = {
@@ -137,20 +211,11 @@ describe("workspace file tabs", () => {
     };
     const pending = createDeferred<NonNullable<typeof workspace.list>>();
     state.sessions.listFiles = vi.fn().mockReturnValue(pending.promise);
-    const panel = mountWorkspacePanel(state);
+    const panel = mountWorkspacePanel(state, "desktop");
     panel.tabsInHeader = false;
-    panel.presentation = "desktop";
     panel.renderDetail = ({ content }) =>
       content.kind === "file" ? content.content : content.kind;
-    const sync = () => {
-      panel.workspace = createSessionWorkspaceProps(state, { presentation: "desktop" });
-    };
-    const stop = sessionWorkspaceForHost(state).subscribe(sync);
-    onTestFinished(() => {
-      stop();
-      pending.resolve(workspace.list!);
-    });
-    sync();
+    onTestFinished(() => pending.resolve(workspace.list!));
     document.body.append(panel);
     await waitForSolid(() => expect(panel.textContent).toContain("reports"));
     loadSessionWorkspace(state, workspace);

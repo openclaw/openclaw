@@ -212,7 +212,7 @@ describe("scribes catalog", () => {
     // A changed digest means existing scribes' run messages no longer read as generated, so the
     // Scribes page can't read or change their settings. Add the replaced wording to RUN_WORDINGS
     // in scribes-catalog.ts (unless only new choices were added), then update this digest.
-    expect(digest).toBe("3c52404a08278ee140ebbc10c03e2eb09cb420abbd3532d10aeed43e3b5427e1");
+    expect(digest).toBe("99594f4913f9a95a6043db03a03328e51e5dc1de6782b2e27ac8d266370d758c");
   });
 
   it("recognizes run messages earlier versions generated and keeps edited ones", () => {
