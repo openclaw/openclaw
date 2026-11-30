@@ -6,8 +6,6 @@
   min-height: 48px;
   padding: 8px 12px;
   border: 0;
-  border-radius: var(--radius-lg);
-  background: var(--mobile-list-surface, color-mix(in srgb, var(--popover) 95%, var(--text) 5%));
   color: var(--text);
   font-family: var(--font-body);
   text-align: start;
@@ -78,12 +76,6 @@
   font-size: 12px;
   font-weight: 500;
   line-height: 18px;
-}
-
-.chat-sharing-mobile__group {
-  overflow: hidden;
-  border-radius: var(--radius-lg);
-  background: var(--mobile-list-surface, color-mix(in srgb, var(--popover) 95%, var(--text) 5%));
 }
 
 .chat-sharing-mobile__mode {
