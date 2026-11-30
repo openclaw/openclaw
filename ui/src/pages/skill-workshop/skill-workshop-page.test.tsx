@@ -794,12 +794,21 @@ it("names the open page in the URL so Back returns to the list and a reload keep
   await waitForSolid(() => expect(summary(reloaded)).toBe(draft.summary));
 });
 
-it("shows the list for a page link whose skill is gone", async () => {
-  const context = createContext(gateway({ read: skillRead }), { search: "?skill=missing-skill" });
+it.each([
+  ["?skill=missing-skill", "The skill “missing-skill” is not available"],
+  ["?draft=missing-draft", "This draft is not available"],
+])("keeps an unavailable page %s instead of opening the next draft", async (search, message) => {
+  const waiting = draftFor("waiting");
+  const request = gateway({ list: { ...list, drafts: [waiting] }, read: skillRead });
+  const context = createContext(request, { search });
   const page = await mount(context);
-  await waitForSolid(() => expect(page.querySelector(".sw-library")).not.toBeNull());
-  expect(page.querySelector(".sw-detail")).toBeNull();
-  expect(context.replace).toHaveBeenCalledWith("skill-workshop", { search: "" });
+  await waitText(page, message);
+  expect(context.router.getState().location.search).toBe(search);
+  expect(request).not.toHaveBeenCalledWith("skills.workshop.read", expect.anything());
+  expect(button(page, "Apply")).toBeNull();
+  getByRole<HTMLAnchorElement>(page, "link", { name: "Back to workshop" }).click();
+  await click(page, "Open draft");
+  await waitForSolid(() => expect(summary(page)).toBe(waiting.summary));
 });
 
 it("keeps inline Apply in Drafts and rejects a discarded draft in history", async () => {
@@ -842,14 +851,7 @@ it("keeps inline Apply in Drafts and rejects a discarded draft in history", asyn
 
   context.navigate("skill-workshop", { search: draftSearch });
 
-  await waitForSolid(() => expect(context.router.getState().location.search).toBe(""));
-  expect(page.querySelector(".sw-detail")).toBeNull();
-});
-
-it("opens the default view when an Auto-mode draft link is missing", async () => {
-  const context = createContext(gateway({ read: skillRead }), { search: "?draft=missing-draft" });
-  const page = await mount(context);
-  await waitForSolid(() => expect(button(page, "History", true)).not.toBeNull());
-  expect(context.router.getState().location.search).toBe("");
+  await waitText(page, "This draft is not available");
+  expect(context.router.getState().location.search).toBe(draftSearch);
   expect(page.querySelector(".sw-detail")).toBeNull();
 });

@@ -40,6 +40,10 @@ type AccountTarget = {
 };
 type AccountAction = "request" | "answer" | "cancel";
 
+function onlyOption<T>(options: readonly T[] | undefined) {
+  return options?.length === 1 ? options[0] : undefined;
+}
+
 /** Model-account actions belong to the connection, not the profile editor's refresh cycle. */
 export class ModelAccountsState {
   links: UserProfileAuthLink[] = [];
@@ -289,8 +293,13 @@ export class ModelAccountsState {
         target.client.request<UsersAuthConnectCatalogResult>("users.authConnect.catalog", {
           profileId: target.profileId,
         }),
-      (result) => {
-        this.signIn = { providers: result.providers, provider: "", method: "" };
+      ({ providers }) => {
+        const provider = onlyOption(providers);
+        this.signIn = {
+          providers,
+          provider: provider?.methods.length ? provider.id : "",
+          method: onlyOption(provider?.methods)?.id ?? "",
+        };
       },
     );
     const generation = this.generation;
@@ -307,7 +316,7 @@ export class ModelAccountsState {
       this.signIn = {
         ...choice,
         provider,
-        method: entry.methods.length === 1 ? (entry.methods[0]?.id ?? "") : "",
+        method: onlyOption(entry.methods)?.id ?? "",
       };
       this.publish();
     }

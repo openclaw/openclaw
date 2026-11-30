@@ -1,14 +1,4 @@
-import {
-  For,
-  Loading,
-  action,
-  createMemo,
-  createOptimistic,
-  createSignal,
-  isPending,
-  latest,
-  onSettled,
-} from "solid-js";
+import { For, Loading, createMemo, createSignal, isPending, latest, onSettled } from "solid-js";
 import {
   validateApprovalHistoryResult,
   type ApprovalHistoryResult,
@@ -75,7 +65,8 @@ export function ApprovalsPage() {
     grants: ExecApprovalStandingGrant[];
     grantsLoaded: boolean;
     grantsError: string | null;
-    revokingGrantId: string | null;
+    // One entry per request target: null while pending, or its last failure.
+    revocations: Map<string, string | null>;
     nextCursor: string | null;
     loadKind: "reset" | "more" | null;
     error: string | null;
@@ -93,7 +84,7 @@ export function ApprovalsPage() {
     grants: [],
     grantsLoaded: false,
     grantsError: null,
-    revokingGrantId: null,
+    revocations: new Map(),
     nextCursor: null,
     loadKind: null,
     error: null,
@@ -163,22 +154,6 @@ export function ApprovalsPage() {
     return null;
   };
   const loadingMore = () => isPending(historyRead) && view().loadKind === "more";
-  const revokePresentation = createMemo(() => {
-    const generation = requestGeneration();
-    const [saving, setSaving] = createOptimistic(false);
-    return { generation, saving, setSaving };
-  });
-  const presentRevoke = action(function* (
-    presentation: ReturnType<typeof revokePresentation>,
-    completion: Promise<void>,
-    retired: Promise<void>,
-  ) {
-    if (!disposed && presentation.generation === state.requestGeneration) {
-      presentation.setSaving(true);
-    }
-    yield Promise.race([completion, retired]);
-  });
-  const revokeSaving = () => revokePresentation().saving();
   let stopEvents: (() => void) | undefined;
   useGatewayPage({
     getGateway: () => context.gateway,
@@ -221,7 +196,7 @@ export function ApprovalsPage() {
     state.requestGeneration += 1;
     state.loadKind = null;
     state.historyRefreshPending = false;
-    state.revokingGrantId = null;
+    state.revocations.clear();
     if (clearData) {
       state.grants = [];
       state.grantsLoaded = false;
@@ -392,43 +367,31 @@ export function ApprovalsPage() {
     if (
       !client ||
       !gateway ||
-      state.revokingGrantId !== null ||
+      state.revocations.get(grantId) === null ||
       !isCurrentRequest(client, gateway, generation)
     ) {
       return;
     }
-    const isCurrent = () => isCurrentRequest(client, gateway, generation);
-    const presentation = revokePresentation();
-    const retired = presentationLifetime.promise;
-    state.revokingGrantId = grantId;
-    const completion = applyRevoke(client);
-    await presentRevoke(presentation, completion, retired);
-
-    async function applyRevoke(admittedClient: GatewayBrowserClient) {
-      try {
-        await admittedClient.request("exec.approval.grants.revoke", { grantId });
-        if (!isCurrent()) {
-          return;
-        }
-        state.grantsGeneration += 1;
-        const nowMs = Date.now();
-        state.grants = state.grants.map((grant) =>
-          grant.grantId === grantId ? { ...grant, revokedAtMs: nowMs } : grant,
-        );
-        state.grantsError = null;
-        publish();
-      } catch (error) {
-        if (isCurrent()) {
-          state.grantsError = formatUiError(error);
-          publish();
-        }
-      } finally {
-        if (isCurrent()) {
-          state.revokingGrantId = null;
-          publish();
-        }
+    state.revocations.set(grantId, null);
+    publish();
+    try {
+      await client.request("exec.approval.grants.revoke", { grantId });
+      if (!isCurrentRequest(client, gateway, generation)) {
+        return;
       }
+      state.grantsGeneration += 1;
+      const nowMs = Date.now();
+      state.grants = state.grants.map((grant) =>
+        grant.grantId === grantId ? { ...grant, revokedAtMs: nowMs } : grant,
+      );
+      state.revocations.delete(grantId);
+    } catch (error) {
+      if (!isCurrentRequest(client, gateway, generation)) {
+        return;
+      }
+      state.revocations.set(grantId, formatUiError(error));
     }
+    publish();
   }
 
   return (
@@ -478,8 +441,9 @@ export function ApprovalsPage() {
                         {(grant) => (
                           <GrantRow
                             grant={grant()}
-                            revoking={revokeSaving() && view().revokingGrantId === grant().grantId}
-                            disabled={revokeSaving() || !view().connected}
+                            revoking={view().revocations.get(grant().grantId) === null}
+                            error={view().revocations.get(grant().grantId) ?? null}
+                            disabled={!view().connected}
                             onRevoke={() => void revokeGrant(grant().grantId)}
                           />
                         )}

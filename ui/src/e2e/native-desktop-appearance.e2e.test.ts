@@ -425,6 +425,7 @@ suite.define(() => {
         await page.getByRole("region", { name: "Agent reply", exact: true }).waitFor();
         await expectRequest(native, "quickchat_send", {
           message: "Please summarize the project notes.",
+          displayedAgentId: "writer",
         });
         expect(await message.inputValue()).toBe("");
         const reply = await startReply(native, "writer", "The project is ready.");

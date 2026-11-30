@@ -62,6 +62,7 @@ export function createCronViewProps(overrides: Partial<CronProps> = {}): CronPro
     cloning: false,
     createOpen: false,
     activityOpen: false,
+    unresolvedJob: false,
     detailTab: "settings",
     channels: [],
     channelLabels: {},

@@ -84,7 +84,6 @@ export function createCronRouteSelection() {
       }
     } catch (error) {
       if (ownsSelection()) {
-        selection.target = null;
         state.cronError =
           error instanceof GatewayProtocolRequestError && error.gatewayCode === "UNAVAILABLE"
             ? t("cron.linkUnavailable")

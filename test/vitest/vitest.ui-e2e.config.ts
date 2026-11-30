@@ -97,6 +97,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/model-provider-disconnect.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-provider-remove-in-use.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-provider-remove-offline.real-gateway.e2e.test.ts",
+  "ui/src/e2e/model-setup-agent.real-gateway.e2e.test.ts",
   "ui/src/e2e/model-setup-provider-errors.real-gateway.e2e.test.ts",
   "ui/src/e2e/mount-recovery.e2e.test.ts",
   "ui/src/e2e/native-notifications-loading.e2e.test.ts",

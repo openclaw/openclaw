@@ -646,7 +646,7 @@ function TokenRow(props: {
           <button
             class="btn btn--sm danger"
             disabled={disabled()}
-            onClick={() => props.devices.onDeviceRevoke(props.device.id, props.tokenSummary.role)}
+            onClick={() => props.devices.onDeviceRevoke(props.device, props.tokenSummary.role)}
           >
             {t("devices.inventory.revoke")}
           </button>

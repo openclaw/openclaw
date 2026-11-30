@@ -344,18 +344,22 @@ it.each([
   "preserves and clears a job-link %s failure when opening another link",
   async (code, message) => {
     const job = createCronViewJob("current-job", { state: {} });
+    const pending = createDeferred<CronJob>();
     const request = cronRpc({
-      "cron.get": (params) => {
-        if ((params as { id: string }).id === "removed-job") {
-          throw new GatewayRequestError({ code, message });
-        }
-        return job;
-      },
+      "cron.get": (params) =>
+        (params as { id: string }).id === "removed-job" ? pending.promise : job,
       "cron.list": () => harness.cronListResponse([job]),
     });
     const { page } = mountCronPage(request);
+    page.routeSearch = "?job=current-job";
+    await waitFor(() => expect(page.cron.cronEditingJob?.id).toBe(job.id));
     page.routeSearch = "?job=removed-job";
+    await expectRpc(request, "cron.get", { id: "removed-job" });
+    expect(page.cron.cronEditingJob).toBeNull();
+    expect(page.querySelector(dom.testId("cron-edit"))).toBeNull();
+    pending.reject(new GatewayRequestError({ code, message }));
     await waitFor(() => expect(page.textContent).toContain(message));
+    expect(page.querySelector(dom.testId("cron-edit"))).toBeNull();
     page.routeSearch = "?job=current-job";
     await waitFor(() => expect(page.cron.cronEditingJob?.id).toBe(job.id));
     expect(page.cron.cronError).toBeNull();
