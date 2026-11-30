@@ -124,6 +124,12 @@ type AnthropicInlineContentNormalizer = (
   content: readonly AiInlineContentBlock[],
 ) => Promise<AiInlineContentBlock[]>;
 
+export type ModelFetchOptions = {
+  sanitizeSse?: boolean;
+  onSseComment?: () => void;
+  formatJsonSseData?: (data: string) => string;
+};
+
 /** Narrow host ports consumed by the built-in provider adapters. */
 export interface AiTransportHost {
   /** Creates background resources outside the embedding application's request contexts. */
@@ -137,7 +143,7 @@ export interface AiTransportHost {
   buildModelFetch(
     model: Model,
     timeoutMs?: number,
-    options?: { sanitizeSse?: boolean; onSseComment?: () => void },
+    options?: ModelFetchOptions,
   ): typeof fetch | undefined;
   /** Resolves host-owned process-local secret sentinel substrings immediately before egress. */
   resolveSecretSentinel(value: string): string;

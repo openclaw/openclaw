@@ -1,9 +1,9 @@
+import type { ModelFetchOptions } from "@openclaw/ai";
 import {
   emitModelTransportDebug,
   emitModelTransportError,
   formatModelTransportDebugUrl,
 } from "@openclaw/ai/diagnostics";
-import { isOpenAIResponsesApi } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import { parseRetryAfterHeadersSeconds as parseRetryAfterSeconds } from "@openclaw/ai/internal/retry-after";
 import {
   asFiniteNumberInRange,
@@ -281,7 +281,7 @@ export function resolveModelRequestTimeoutMs(
 export function buildGuardedModelFetch(
   model: Model,
   timeoutMs?: number,
-  options?: { sanitizeSse?: boolean; onSseComment?: () => void },
+  options?: ModelFetchOptions,
 ): typeof fetch {
   const assertAuthCurrent = getProviderAuthAuthority(model);
   const requestConfig = resolveModelRequestPolicy(model);
@@ -473,7 +473,7 @@ export function buildGuardedModelFetch(
     return prepareOpenAISdkSseResponse(response, {
       sanitize: options?.sanitizeSse !== false && shouldSanitizeOpenAISdkSseResponse(model),
       synthesizeJsonAsSse,
-      responsesApi: isOpenAIResponsesApi(model.api),
+      formatJsonSseData: options?.formatJsonSseData,
       onSseComment: options?.onSseComment,
     });
   };

@@ -3,6 +3,7 @@ import { getEnvApiKey } from "../env-api-keys.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import { resolveOpenAICompletionsCompat } from "../transports/openai-completions-compat.js";
 import type { OpenAIResponsesRequestParams } from "../transports/openai-responses-contracts.js";
+import { formatResponsesJsonSseData } from "../transports/openai-responses-request-fetch.js";
 import { resolveProviderSimpleCompletionHeaders } from "../transports/provider-transport-turn-state.js";
 import type { SimpleStreamOptions, StreamFunction } from "../types.js";
 import { AssistantMessageEventStream } from "../utils/event-stream.js";
@@ -84,6 +85,7 @@ export const streamOpenAIResponses: StreamFunction<"openai-responses", OpenAIRes
         headers,
         resolveProviderSimpleCompletionHeaders(model, options),
         options?.onResponse,
+        { formatJsonSseData: formatResponsesJsonSseData },
       );
     },
     buildParams: (_requestModel, replayMode) => {

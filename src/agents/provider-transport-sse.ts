@@ -1,4 +1,4 @@
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import type { ModelFetchOptions } from "@openclaw/ai";
 
 /** Max bytes for an entire JSON body synthesized into SSE frames. Prevents OOM
  *  when a hostile streaming endpoint returns a never-ending JSON response
@@ -79,12 +79,7 @@ function capNonOkResponseBodyLazily(response: Response, maxBytes: number): Respo
 
 export function prepareOpenAISdkSseResponse(
   response: Response,
-  options: {
-    sanitize: boolean;
-    synthesizeJsonAsSse: boolean;
-    responsesApi?: boolean;
-    onSseComment?: () => void;
-  },
+  options: ModelFetchOptions & { sanitize: boolean; synthesizeJsonAsSse: boolean },
 ): Response {
   const contentType = response.headers.get("content-type") ?? "";
   if (!response.body) {
@@ -147,18 +142,9 @@ export function prepareOpenAISdkSseResponse(
           if (chunk.done) {
             buffer += decoder?.decode() ?? "";
             if (synthesizeJson) {
-              let data = buffer.trim();
-              if (data) {
-                const snapshot = options.responsesApi ? safeParseJsonRecord(data) : undefined;
-                // The SDK throws on a top-level error before the Responses parser can see completed output.
-                if (
-                  snapshot?.object === "response" &&
-                  snapshot.type === undefined &&
-                  snapshot.status === "failed" &&
-                  snapshot.error
-                ) {
-                  data = `{"type":"response.failed","response":${data}}`;
-                }
+              const json = buffer.trim();
+              if (json) {
+                const data = options.formatJsonSseData?.(json) ?? json;
                 // SSE consumers join data fields, not unprefixed JSON lines.
                 const fields = data.replace(/\r\n|\r|\n/g, "\ndata: ");
                 controller.enqueue(encoder.encode(`data: ${fields}\n\n`));
