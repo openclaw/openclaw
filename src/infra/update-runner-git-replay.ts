@@ -1,9 +1,16 @@
+import { gitCommandArgv } from "./git-exec.js";
 import { createUpdateFailureFact } from "./update-failure-facts.js";
+import { isFailedUpdateStep } from "./update-run-step.js";
 import { classifyPreflightFailure, type StepFactory } from "./update-runner-git-commands.js";
-import { abortGitPreflightRebase, isInterruptedGitStep } from "./update-runner-git-steps.js";
+import {
+  abortGitPreflightRebase,
+  isInterruptedGitStep,
+  runClassifiedGitStep,
+} from "./update-runner-git-steps.js";
 import type { CommandRunner } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
+const LOCAL_REPLAY_TIMEOUT_MS = 10 * 60_000;
 export const LOCAL_REPLAY_CONFLICT_REASON = "preflight-local-replay-conflict";
 // Bounds the object-name arguments of one comparison; larger conflicts are replayed.
 const REPLAY_CONFLICT_COMPARE_MAX_PATHS = 64;
@@ -102,15 +109,35 @@ export async function replayLocalCommits(
     rebaseFrom: string;
     referenceSource?: unknown;
     step: StepFactory;
-    runCandidateCheck: (name: string, argv: string[]) => Promise<UpdateStepResult | null>;
+    workStep: StepFactory;
   },
 ): Promise<{
   status: "failed" | "insufficient-space" | "stopped" | "replay-timeout";
   /** Paths Git left unmerged when replaying local commits onto this candidate. */
   replayConflictPaths?: string[];
 } | null> {
-  const git = ["git", "-C", params.worktreeDir];
-  const source = await params.runCandidateCheck("local-checkout", [
+  const git = gitCommandArgv(params.worktreeDir, []);
+  const replayStep = async (name: string, argv: string[]) => {
+    const check = params.workStep(`preflight-${name}`, argv, params.worktreeDir);
+    if (!params.referenceSource) {
+      check.timeoutMs = Math.min(check.timeoutMs ?? Infinity, LOCAL_REPLAY_TIMEOUT_MS);
+    }
+    return runClassifiedGitStep(check, (result) => {
+      const failed = isFailedUpdateStep(result);
+      if (
+        !params.referenceSource &&
+        (result.termination === "timeout" || result.termination === "no-output-timeout")
+      ) {
+        result.advisory = {
+          kind: "recoverable-maintenance",
+          message:
+            "Local commit replay exceeded its deadline; validating this candidate without replay.",
+        };
+      }
+      return failed ? result : null;
+    });
+  };
+  const source = await replayStep("local-checkout", [
     ...git,
     "checkout",
     "--detach",
@@ -118,8 +145,11 @@ export async function replayLocalCommits(
   ]);
   const rebase =
     source ??
-    (await params.runCandidateCheck("rebase", [
+    (await replayStep("rebase", [
       ...git,
+      // Detached candidate worktrees can share operator branches. Never move those refs.
+      "-c",
+      "rebase.updateRefs=false",
       "rebase",
       ...(params.referenceSource ? ["--rebase-merges"] : []),
       params.sha,

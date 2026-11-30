@@ -70,6 +70,93 @@ afterEach(async () => {
 });
 
 describe("preparing the selected Git release", () => {
+  it.each(["implicit", "pinned"] as const)(
+    "prepares the %s dev target without rewriting local branches",
+    async (selection) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const { checkout, source, sha: base } = await repository(false, ">=999", true);
+      const git = async (cwd: string, ...args: string[]) =>
+        (await exec("git", ["-C", cwd, ...args])).stdout.trim();
+      await fs.writeFile(path.join(source, "upstream.txt"), "upstream change");
+      await git(source, "add", ".");
+      await git(source, "commit", "-m", "upstream change");
+      await git(source, "push", path.join(root, "remote.git"), "HEAD:main");
+      const upstream = await git(source, "rev-parse", "HEAD");
+
+      await git(checkout, "config", "user.name", "Prepare Fixture");
+      await git(checkout, "config", "user.email", "prepare@example.invalid");
+      await git(checkout, "config", "rebase.updateRefs", "true");
+      const manifest = path.join(checkout, "package.json");
+      const metadata = JSON.parse(await fs.readFile(manifest, "utf8"));
+      await fs.writeFile(manifest, JSON.stringify({ ...metadata, engines: { node: ">=1" } }));
+      await fs.appendFile(
+        path.join(checkout, "build.cjs"),
+        ";fs.copyFileSync('upstream.txt', 'dist/combined');" +
+          "fs.writeFileSync('dist/build-info.json', JSON.stringify({buildId:'fixture-build'," +
+          "commit:process.env.GIT_COMMIT}));",
+      );
+      await git(checkout, "commit", "-am", "local main build");
+      await git(checkout, "switch", "-c", "private");
+      await fs.writeFile(path.join(checkout, "private.txt"), "not part of the update");
+      await git(checkout, "add", ".");
+      await git(checkout, "commit", "-m", "private work");
+      const ownerRefs = await git(checkout, "show-ref", "--heads");
+
+      // An upstream-only build is not current if local main adds a patch.
+      vi.stubEnv("GIT_COMMIT", selection === "implicit" ? upstream : base);
+      vi.stubEnv("GIT_COMMITTER_DATE", "2026-11-29T01:00:00Z");
+      openOpenClawStateDatabase({ env: process.env });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+      const update = {
+        runningRoot: checkout,
+        runningVersion: targetVersion,
+        channel: "dev" as const,
+        node,
+      };
+      const result = await prepareUpdate({
+        ...update,
+        runId: run.runId,
+        ...(selection === "pinned" ? { sha: upstream } : {}),
+      });
+      expect(await git(checkout, "show-ref", "--heads")).toBe(ownerRefs);
+      expect(await git(checkout, "status", "--porcelain")).toBe("");
+      if (selection === "pinned") {
+        // The exact target has the incompatible upstream engine, not the local override.
+        expect(result).toMatchObject({ status: "failed", reason: "node-engine-mismatch" });
+        expect((await getUpdateRunAsync(run.runId))?.target?.sha).toBe(upstream);
+        expect(await readTrial()).toBeNull();
+        return;
+      }
+      expect(result.status).toBe("pending");
+      if (result.status !== "pending") {
+        throw new Error("Expected a prepared Git release");
+      }
+      const release = result.releaseRoot;
+      expect(await fs.readFile(path.join(release, "dist", "combined"), "utf8")).toBe(
+        "upstream change",
+      );
+      await expect(fs.access(path.join(release, "private.txt"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      const head = await git(release, "rev-parse", "HEAD");
+      expect(await git(release, "rev-parse", "HEAD^")).toBe(upstream);
+      expect((await getUpdateRunAsync(run.runId))?.target?.sha).toBe(head);
+
+      // A later replay can assign a different commit ID to the very same built tree.
+      vi.stubEnv("GIT_COMMITTER_DATE", "2026-11-30T01:00:00Z");
+      const trial = (await readTrial())!;
+      await switchLink(trial.target);
+      await writeTrial({ ...trial, phase: "committed" });
+      const repeat = await createUpdateRunAsync({ trigger: "cli" });
+      expect(await prepareUpdate({ ...update, runId: repeat.runId })).toMatchObject({
+        status: "current",
+      });
+      const repeated = await getUpdateRunAsync(repeat.runId);
+      expect(repeated?.target.sha).not.toBe(head);
+      expect(repeated?.steps.some(({ step }) => step === "prepare:install")).toBe(false);
+    },
+  );
+
   it.each(["serving", "updater"] as const)(
     "preserves the dirty repository and running release when invoked by %s",
     async (invoker) => {

@@ -47,7 +47,6 @@ import type { CommandRunner, UpdateRunResult, UpdateRunnerOptions } from "./upda
 import type { UpdateStepResult } from "./update-step-result.js";
 
 const PREFLIGHT_MAX_COMMITS = 10;
-const LOCAL_REPLAY_TIMEOUT_MS = 10 * 60_000;
 const PREFLIGHT_WORKTREE_DIRNAME = process.platform === "win32" ? "wt" : "worktree";
 
 type GitCandidatePreflightResult =
@@ -90,25 +89,7 @@ async function testPreflightCandidate(
     factory = params.workStep,
   ) => {
     const check = factory(`preflight-${name}`, argv, params.worktreeDir, env);
-    const optionalReplay =
-      !params.referenceSource && (name === "local-checkout" || name === "rebase");
-    if (optionalReplay) {
-      check.timeoutMs = Math.min(check.timeoutMs ?? Infinity, LOCAL_REPLAY_TIMEOUT_MS);
-    }
-    return runClassifiedGitStep(check, (result) => {
-      const failed = isFailedUpdateStep(result);
-      if (
-        optionalReplay &&
-        (result.termination === "timeout" || result.termination === "no-output-timeout")
-      ) {
-        result.advisory = {
-          kind: "recoverable-maintenance",
-          message:
-            "Local commit replay exceeded its deadline; validating this candidate without replay. Excluded commits are preserved before main moves.",
-        };
-      }
-      return failed ? result : null;
-    });
+    return runClassifiedGitStep(check, (result) => (isFailedUpdateStep(result) ? result : null));
   };
   const checkout = await runCandidateCheck("checkout", [
     "git",
@@ -123,7 +104,7 @@ async function testPreflightCandidate(
   }
   if (params.rebaseFrom) {
     const rebaseFrom = params.rebaseFrom;
-    const replay = await replayLocalCommits({ ...params, rebaseFrom, runCandidateCheck });
+    const replay = await replayLocalCommits({ ...params, rebaseFrom });
     if (replay) {
       return replay;
     }
