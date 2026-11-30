@@ -45,7 +45,7 @@ type PublicSessionShareReadResult = {
 const PUBLIC_SESSION_MAX_MESSAGES = 100;
 
 function oversizedMessageSequence(message: unknown): number | undefined {
-  const metadata = asOptionalRecord(asOptionalRecord(message)?.__openclaw);
+  const metadata = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"]);
   return metadata?.truncated === true &&
     metadata.reason === "oversized" &&
     typeof metadata.seq === "number"
