@@ -65,7 +65,7 @@ In Memory's **Settings** tab, unfinished number text such as `1e` restores the l
 
 In **Models**, **Add account** offers the credential-only sign-in methods declared by installed provider plugins. Connecting saves the credential without selecting its starter model. If model restrictions hide every model of the provider, saving its API key or sign-in adds `<provider>/*` to them so its models appear in the model picker; restrictions that already name some of its models stay unchanged. Choose **Models → Add account → On this Gateway** to find existing connections or open [setup and explicit model activation](/start/onboarding). Saving credentials does not activate a model; testing and using a model remains a separate choice for the selected agent. If saving has already started, cancellation keeps the dialog open until the saved result arrives. Leaving the page closes pending sign-in input and lets an active save finish, so a later sign-in can start without losing saved accounts.
 
-Model pickers show the authentication methods available to the selected agent. In **Models** settings, this muted information appears on the right of each open option row; the closed control shows only the model name and icon. A single subscription or an explicitly selected account includes its email when available; multiple accounts and mixed API/subscription credentials are shown without guessing which account will run. **Utility Model → Auto** also shows the recommended small model derived from the global primary model, including an explicit account selection inherited from that model. Providers without a recommended small model say so. Agent-specific overrides still take precedence when the agent runs; **Utility Model** lists the agents with their own utility settings and links to each one.
+Model pickers show the authentication methods available to the selected agent. In **Models** settings, this muted information appears on the right of each open option row; the closed control shows only the model name and icon. A single subscription or an explicitly selected account includes its email when available; multiple accounts and mixed API/subscription credentials are shown without guessing which account will run. **Utility Model → Auto** also shows the recommended small model derived from the global primary model, including an explicit account selection inherited from that model. Providers without a recommended small model say so. Agent-specific overrides still take precedence when the agent runs; **Utility Model** lists each override by model name and links to the agent that uses it. If two models share a name, the list also shows the configured reference. If no exact catalog match has a name, the reference appears instead. If a linked agent is no longer available to you, its settings link does not open another agent. Choose **Open Agents settings** to return to the current selection.
 
 **Settings → Agents → Overview → Model selection** uses the same **Model**, **Effort**, and **Speed** rows as **Models**. Each choice applies only to the selected agent, including the default agent. **Inherit default** removes an override; selecting the same value as the shared default pins that value. **Off** is an explicit speed preference, not inheritance.
 
@@ -534,9 +534,10 @@ autosave for new edits; an offline reload keeps the pending draft.
 **Save**. They hold connection settings such as bot tokens, and writing a
 half-typed value can restart the channel against it, so they don't autosave.
 While a channel has edits, its dialog footer shows **Unsaved changes** with
-**Discard** and **Save**. Closing the dialog with Escape, a click outside it,
-or the close button asks whether to save, discard, or keep editing; **Run
-setup** asks the same before setup starts. Leaving the page keeps the edits
+**Discard** and **Save**. Close the dialog, press Escape, or click outside it to
+return to the list without saving. Reopen the channel to continue editing.
+If a Save needs attention, the dialog still asks what to do. **Run setup**
+also asks you to resolve pending edits before it starts. Leaving the page keeps the edits
 without saving them: a notice names every channel with edits, and each of those
 channels shows **Unsaved changes** in the list until you save or discard.
 If a field you edited was changed elsewhere in the meantime, Save writes
@@ -571,7 +572,8 @@ shows **Loading schema…** until a schema is available.
 In an agent's **Tools** tab, expand a tool group to browse its tools and policy
 details. Browser Find searches group summaries and tools in expanded groups.
 Selecting a tool in **Tool preview** opens its group and focuses its details.
-Collapsing a group closes its tool details.
+**Link to this tool** opens the same details in a new tab or from a saved URL,
+without changing the tool's access. Collapsing a group closes its tool details.
 
 In an agent's **Files** editor, **Add file** opens a missing optional workspace
 document. Saving creates it only if it is still missing. If another editor or

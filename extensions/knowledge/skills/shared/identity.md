@@ -37,7 +37,8 @@ assertion, an invite list. Keep ambiguous candidates separate.
 
 - A handle or mononym can be a complete identity. For a genuinely unresolved one,
   set `identity: {status: "partial", context: "..."}`. Candidates need an
-  observed page ID, basis and evidence; they do not merge pages.
+  observed page ID, basis and evidence, and are added to the saved page with
+  `knowledge_annotate`; they do not merge pages.
 - Add spelling variants and identity keys as aliases only after identity is
   confirmed. On an existing page, use `knowledge_annotate` with
   `aliases: {add: [...]}` and `addEvidence` citing the source; it keeps the other

@@ -228,8 +228,9 @@ In the tool activity, a subagent's launch row records the launch itself, such
 as **Launched Atlas**, using the label its launch gave it rather than its
 instructions. Consecutive launches share one row. A later row reports how each
 subagent ended: **Atlas finished**, **Atlas timed out**, **Atlas failed** or
-**Atlas stopped**, placed when that result arrived. Stopping a subagent and
-listing subagents read **Stopped** and **Listed subagents**. Selecting a name
+**Atlas stopped**, placed when that result arrived. When a stop call already
+shows **Stopped Atlas** for the same execution in that run, Chat skips the
+repeated stop notice. Listing subagents reads **Listed subagents**. Selecting a name
 opens that subagent in the **Subagents** panel; the rest of the row still
 expands the call's details. The panel labels elapsed
 work as **Duration** and shows **No subagents yet.** before any are listed. Collapsed activity counts subagents on
@@ -1031,7 +1032,7 @@ When a reply fails and its thread notice is unavailable, the card above the comp
 
 <AccordionGroup>
   <Accordion title="Send and history semantics">
-    - With the composer caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft. Each new traversal includes newly loaded history; an active traversal keeps its order. Recall keeps the latest 100 loaded user inputs; assistant replies and tool activity do not count toward that limit.
+    - With the composer caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft. Reloading a regular chat while browsing earlier prompts restores your unsent draft, not the prompt on display. Each new traversal includes newly loaded history; an active traversal keeps its order. Recall keeps the latest 100 loaded user inputs; assistant replies and tool activity do not count toward that limit.
     - `chat.send` is **non-blocking**: it acknowledges admission with `{ runId, status: "started" }` and the response streams via `chat` events. An optional `messageSeq` identifies an already committed transcript position; it is omitted when input remains only in accepted custody. Trusted Control UI clients may also receive optional ACK timing metadata for local diagnostics.
     - A submitted message stays pending until the Gateway acknowledges it or returns a duplicate response. While disconnected, it shows **Waiting for reconnect**, not a delivery-review state. After reconnecting with the same identity and recovery scope, attempted pending messages resend in queue order with their original submission keys, including the first message of a new session. A rejection shows **Not sent** with **Retry** and **Discard**. Discarding a pending copy does not undo or cancel accepted Gateway work. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
     - Chat uploads accept images, videos, and other files. Images keep the native image path; other files are stored as managed media and shown in history as attachment links. Files appear in their final composer slots as soon as preparation starts, with a per-file progress fill and an in-place error icon if reading fails. Before sending, use **Remove attachment** at the corner of a staged attachment, including one still being prepared; the control supports touch and keyboard input in both Chat and New session.

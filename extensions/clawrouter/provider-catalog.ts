@@ -84,6 +84,7 @@ type RouteMetadata = {
   baseUrl: string;
   upstreamModel?: string;
   serviceTiers?: string[];
+  permittedServiceTiers?: string[];
   hostedWebSearch?: true;
 };
 
@@ -471,6 +472,17 @@ function buildRoutedModel(
       thinkingLevelMap[level] = supported.has(effort) ? effort : null;
     }
   }
+  const permittedTiers =
+    provider.id === "openai" && api === "openai-responses"
+      ? provider.httpOffers.find(
+          (offer) =>
+            offer.model?.id === id &&
+            offer.routeKind === "unified" &&
+            offer.endpoint === endpoint &&
+            offer.requestFormat === "openai.responses" &&
+            offer.methods.includes("POST"),
+        )?.permittedServiceTiers
+      : undefined;
   const serviceTiers = Array.isArray(pricing?.serviceTiers)
     ? normalizeTrimmedStringList(pricing.serviceTiers.map((tier) => asOptionalRecord(tier)?.id))
     : undefined;
@@ -566,6 +578,7 @@ function buildRoutedModel(
         provider.hostedWebSearchModels.has(id)
           ? { hostedWebSearch: true }
           : {}),
+        ...(permittedTiers ? { permittedServiceTiers: permittedTiers } : {}),
         // Only this catalog provider/transport owns OpenAI scheduling tiers.
         ...(provider.id === "openai" && api === "openai-responses" && serviceTiers?.length
           ? { serviceTiers }

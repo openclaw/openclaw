@@ -247,7 +247,7 @@ src/acp/runtime/session-meta-source.worker.ts	4
 src/acp/runtime/session-meta-write.worker.ts	6
 src/acp/session-new-ordering.ts	2
 src/acp/translator.agent-events.ts	6
-src/acp/translator.disconnects.ts	3
+src/acp/translator.disconnects.ts	2
 src/acp/translator.prompt-stream.ts	5
 src/agents/admitted-run-context.ts	15
 src/agents/agent-bundle-mcp-manager-catalog.ts	7

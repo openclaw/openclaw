@@ -62,6 +62,8 @@ const enSettings = {
     setDefault: "Set default",
     accessRestricted:
       "You do not have access to this agent setting. Ask a Gateway operator for access.",
+    unavailableTarget: "You can’t open settings for “{id}”.",
+    openSettings: "Open Agents settings",
     selectTitle: "Select an agent",
     selectSubtitle: "Pick an agent to inspect its workspace and tools.",
     tabs: {
@@ -860,6 +862,8 @@ const enSettings = {
       },
       machines: "Cloud devices",
       repositories: "Repositories",
+      repositoryUnavailable:
+        "{repository} is no longer listed. Select another repository to view its details.",
       ready: "Ready",
       building: "Building",
       coldOnly: "Cold only",

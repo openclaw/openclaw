@@ -36,6 +36,7 @@ import {
   rebaseChannelConfigEdits,
 } from "./channel-config-draft.ts";
 import { createChannelConfigNavigation } from "./channel-config-navigation.ts";
+import { linkedChannel } from "./channel-link.ts";
 import { createChannelPluginPresentation } from "./plugin-presentation-loader.ts";
 import { ChannelsView, resolveChannelLabel, resolveChannelOrder } from "./view.tsx";
 import type { ChannelPairingPrompt, ChannelSaveFeedback, ChannelsProps } from "./view.types.ts";
@@ -51,7 +52,7 @@ export function ChannelsPage() {
   const channelCapability = context.acquireChannels(createChannelCapability);
   channelCapability.syncConfigEditsScope(gatewayPresentationScope(context.gateway).key);
   const [selectedChannel, setSelectedChannel] = createSignal<string | null>(
-    channelCapability.takeConfigReview(),
+    channelCapability.takeConfigReview() ?? linkedChannel(context),
   );
   const [savingChannel, setSavingChannel] = createSignal<string | null>(null);
   const [savedChannel, setSavedChannel] = createSignal<string | null>(null);
@@ -441,6 +442,7 @@ export function ChannelsPage() {
 
   async function discardChannelConfig(channelId: string, onDiscarded?: () => void) {
     channelCapability.discardConfigEdits(channelId);
+    pluginPresentation.details.reset(channelId);
     if (interruptedSave?.channelId === channelId) {
       interruptedSave = null;
     }
@@ -457,7 +459,8 @@ export function ChannelsPage() {
 
   const { closeChannelDetail, resolveUnsavedConfig } = createChannelConfigNavigation({
     selectedChannel,
-    hasUnsavedConfig,
+    needsSaveDecision: (id) =>
+      hasUnsavedConfig(id) && (savingChannel() === id || saveFeedback()?.channelId === id),
     saveChannelConfig,
     discardChannelConfig,
     clearChannelDetail,
@@ -472,7 +475,7 @@ export function ChannelsPage() {
     setSelectedChannel(null);
   }
 
-  /** Setup reloads the config when it finishes, so unsaved edits get the same choice as closing. */
+  /** Setup reloads config when it finishes, so resolve every channel’s edits first. */
   async function startChannelSetup(channelId: string | null) {
     const open = selectedChannel();
     const edited = Object.keys(channelCapability.state.configEdits).toSorted(
@@ -722,6 +725,10 @@ export function ChannelsPage() {
     // Navigation intent releases presentation before Solid parks the departing page.
     const stopNavigation = context.router.subscribe((state) => {
       if (state.location !== location) {
+        setSelectedChannel((open) => linkedChannel(context, state.location, location, open));
+        if (state.location.hash !== location.hash || state.location.search !== location.search) {
+          pluginPresentation.details.sync();
+        }
         location = state.location;
         retireMutation();
       }

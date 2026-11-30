@@ -49,14 +49,17 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents, projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { useGatewayPage } from "../../lib/reactive/gateway-page.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { createSettingsTargetId } from "../../lib/reactive/settings-target-arrival.ts";
 import { SettingsSelectRow } from "../config/settings-select-row.tsx";
 import { newSessionModelSearch } from "../new-session/model-location.ts";
 import { createCredentialPresentation } from "../plugins/credential-presentation.ts";
 import {
+  linkedSearchProvider,
   providerToOpen,
   readConfigValue,
   routeStatusKind,
   searchConfigRevision,
+  searchModelOptions,
   isSearchConfigSettled,
 } from "./search-config.ts";
 import {
@@ -96,7 +99,9 @@ export function SearchPage() {
   let disposed = false;
   const active = () => !disposed;
   // Accepted data keeps the editable controls mounted through refreshes and failures.
-  const [result, setResult] = createSignal<WebSearchStatusResult | null>(null);
+  const [result, setResult] = createSignal<
+    (WebSearchStatusResult & { defaultModelRef?: string }) | null
+  >(null);
   const [loadRequest, setLoadRequest] = createSignal<{ promise: Promise<void> } | null>(null);
   const loadCompletion = createMemo(() => loadRequest()?.promise.then(() => null) ?? null);
   const loading = () => isPending(loadCompletion);
@@ -107,15 +112,20 @@ export function SearchPage() {
   const testResult = createMemo(() => testRequest());
   const [models, setModels] = createSignal<ModelCatalogEntry[]>([]);
   const [model, setModel] = createSignal("");
-  const [setupProvider, setSetupProvider] = createSignal("");
-  // The first status opens a provider that needs attention; later refreshes keep the operator's choice.
-  let setupDecided = false;
+  // Null awaits the first status; an empty string is an explicit choice to close setup.
+  const [selectedProvider, setSelectedProvider] = createSignal<string | null>(null);
+  // A manual selection dismisses this link, not the next one on the same page.
+  const [setupTarget, setSetupTarget] = createSignal(createSettingsTargetId());
+  const setupProvider = createMemo(
+    () => linkedSearchProvider(result(), setupTarget()) ?? selectedProvider(),
+  );
   const credentialPresentation = createCredentialPresentation(context.router);
   function selectSetupProvider(provider: string) {
     if (provider !== setupProvider()) {
       credentialPresentation.retire();
     }
-    setSetupProvider(provider);
+    setSetupTarget(null);
+    setSelectedProvider(provider);
   }
   // The localized default seeds an editable draft; locale changes must not replace user input.
   const initialQuery = i18n.t("searchPage.queryDefault");
@@ -136,8 +146,7 @@ export function SearchPage() {
     onIdentityChange: () => {
       resetModelOnConnect = true;
       setModel("");
-      setupDecided = false;
-      selectSetupProvider("");
+      setSelectedProvider(null);
     },
     invalidateRequests: () => {
       if (active()) {
@@ -258,11 +267,14 @@ export function SearchPage() {
           if (!isSearchStatus(status)) {
             throw new UserFacingError(t("searchPage.statusNotReady"));
           }
-          setResult(status);
-          if (!setupDecided) {
-            setupDecided = true;
-            selectSetupProvider(providerToOpen(status));
-          }
+          // With an explicit model, status describes the override rather than the agent default.
+          setResult({
+            ...status,
+            defaultModelRef: selected.modelId
+              ? undefined
+              : `${status.model.provider}/${status.model.id}`,
+          });
+          setSelectedProvider((provider) => provider ?? providerToOpen(status));
         }
       } catch (cause) {
         if (current()) {
@@ -403,17 +415,6 @@ export function SearchPage() {
       ? [{ value: configuredProvider(), label: configuredProvider() }]
       : []),
   ];
-  const modelOptions = () => [
-    {
-      value: "",
-      label: `${t("searchPage.agentDefault")} · ${result()!.model.provider}/${result()!.model.id}`,
-    },
-    ...models().map((entry) => ({
-      value: `${entry.provider}/${entry.id}`,
-      label: entry.name || entry.id,
-      provider: entry.provider,
-    })),
-  ];
   const providerLabel = (id: string) =>
     providers().find((provider) => provider.id === id)?.label ?? id;
   /** The test outcome fills one part of one row, so the query and button never remount. */
@@ -496,6 +497,7 @@ export function SearchPage() {
                       }
                     >
                       <SettingsToggleRow
+                        setting="tools.web.search.enabled"
                         title={t("searchPage.enabled")}
                         description={t("searchPage.enabledHint")}
                         checked={enabled()}
@@ -505,6 +507,7 @@ export function SearchPage() {
                         }}
                       />
                       <SettingsSelectRow
+                        setting="tools.web.search.provider"
                         title={t("searchPage.provider")}
                         description={t("searchPage.automaticHint")}
                         value={configuredProvider()}
@@ -534,6 +537,7 @@ export function SearchPage() {
                       }
                     >
                       <SettingsSelectRow
+                        setting="search.agent"
                         title={t("searchPage.agent")}
                         value={selectionProjection.read().state.selectedId ?? ""}
                         options={agentOptions()}
@@ -541,13 +545,18 @@ export function SearchPage() {
                         disabled={!gateway.connected}
                       />
                       <SettingsRow
+                        setting="search.model"
                         title={t("searchPage.model")}
                         description={current().model.runtimeLabel}
                         control={
                           <ModelPicker
                             label={t("searchPage.model")}
                             value={model()}
-                            options={modelOptions()}
+                            options={searchModelOptions(
+                              models(),
+                              current().defaultModelRef,
+                              t("searchPage.agentDefault"),
+                            )}
                             disabled={!gateway.connected}
                             onChange={(value) => {
                               setModel(value);
@@ -557,6 +566,7 @@ export function SearchPage() {
                         }
                       />
                       <SettingsRow
+                        info
                         title={current().route.label}
                         description={current().route.reason}
                         control={
@@ -578,6 +588,7 @@ export function SearchPage() {
                       >
                         <Show when={canTestHere()}>
                           <SettingsRow
+                            setting="search.testQuery"
                             title={t("searchPage.query")}
                             description={
                               <Show when={queryTooLong()}>
@@ -616,6 +627,7 @@ export function SearchPage() {
                             }
                           />
                           <SettingsRow
+                            info
                             title={<TestOutcome part="status" />}
                             description={<TestOutcome part="detail" />}
                             control={
@@ -645,6 +657,7 @@ export function SearchPage() {
                         </Show>
                         <Show when={canTestInChat()}>
                           <SettingsNavRow
+                            info
                             title={t("searchPage.testInChat")}
                             description={t("searchPage.testInChatHint")}
                             onClick={() => {
@@ -692,6 +705,7 @@ export function SearchPage() {
                         )}
                       </For>
                       <SettingsNavRow
+                        setting="search.moreProviders"
                         title={t("searchPage.moreProviders")}
                         description={t("searchPage.moreProvidersHint")}
                         onClick={() => context.navigate("plugins")}
