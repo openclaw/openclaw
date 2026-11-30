@@ -1,7 +1,7 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
+import { jsonStringByteLengthUpToLimit, jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 
 export type TranscriptRecord = {
   byteLength: number;
@@ -317,8 +317,11 @@ export function oversizedTranscriptStandIn(identity: {
 }): Record<string, unknown> {
   // Four encoded identity fields share less than half the charged record budget.
   // Omit an oversized field whole; truncating it would invent a different identity.
+  const maxFieldBytes = MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES / 8;
   const bounded = (value: string | null | undefined) =>
-    value && jsonUtf8Bytes(value) <= MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES / 8 ? value : undefined;
+    value && jsonStringByteLengthUpToLimit(value, maxFieldBytes) <= maxFieldBytes
+      ? value
+      : undefined;
   const id = bounded(identity.id);
   const parentId = bounded(identity.parentId);
   const type = bounded(identity.type);
