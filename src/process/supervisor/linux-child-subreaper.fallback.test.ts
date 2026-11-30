@@ -21,24 +21,23 @@ const native = vi.hoisted(() => {
     world,
     becomeChildSubreaper: vi.fn(),
     isChildSubreaper: vi.fn(() => true),
-    inspectChildWaitState: vi.fn((pid?: number) => {
-      const retained = [...world.zombies].filter((candidate) => !world.reaped.has(candidate));
-      if (pid === undefined) {
-        return retained.length > 0 ? { kind: "exited" } : { kind: "none" };
+    collectOwnedChildExit: vi.fn((target: number | "all-owned") => {
+      const pid =
+        target === "all-owned"
+          ? [...world.zombies].find((child) => !world.reaped.has(child))
+          : target;
+      if (pid === undefined || !world.zombies.has(pid) || world.reaped.has(pid)) {
+        return { kind: "none" };
       }
-      return retained.includes(pid) ? { kind: "exited" } : { kind: "none" };
-    }),
-    reapChild: vi.fn((pid: number) => {
       world.reaped.add(pid);
-      return true;
+      return { kind: "reaped", pid };
     }),
   };
 });
 vi.mock("@openclaw/proc-safe/reaper", () => ({
   becomeChildSubreaper: native.becomeChildSubreaper,
   isChildSubreaper: native.isChildSubreaper,
-  inspectChildWaitState: native.inspectChildWaitState,
-  reapChild: native.reapChild,
+  collectOwnedChildExit: native.collectOwnedChildExit,
 }));
 
 const execArgv = process.execArgv;
@@ -99,7 +98,7 @@ it("drains adopted zombies when per-thread children files are unavailable", () =
   rows.set(1234, `1234 (esbuild --servi) Z ${SELF} 1234 1234 0 -1 0 0 0 0 0`);
   native.world.zombies.add(1234);
   expect(owner.drain()).toBe(true);
-  expect(native.reapChild).toHaveBeenCalledWith(1234);
+  expect(native.world.reaped.has(1234)).toBe(true);
 });
 
 it("enumerates by parent id from stat lines whose comm contains spaces and parentheses", () => {
@@ -118,9 +117,18 @@ it("keeps per-thread children files as the enumeration source when available", (
   fs.readFile.mockImplementationOnce(() => "").mockImplementation(() => "777");
   const owner = acquireLinuxChildSubreaper();
   native.world.zombies.add(777);
+  expect(owner.children()).toEqual([777]);
   expect(owner.drain()).toBe(true);
-  expect(native.reapChild).toHaveBeenCalledWith(777);
+  expect(native.world.reaped.has(777)).toBe(true);
   expect(fs.readFile.mock.calls.filter(([path]) => path.endsWith("/stat"))).toEqual([]);
+});
+
+it("keeps the owner open until the all-child wait reports no children", () => {
+  installProcWithoutChildrenFiles();
+  const owner = acquireLinuxChildSubreaper();
+  native.collectOwnedChildExit.mockReturnValueOnce({ kind: "running" });
+  expect(owner.drain()).toBe(false);
+  expect(owner.drain()).toBe(true);
 });
 
 it("refuses admission when a stat enumeration finds pre-existing children", () => {
@@ -154,8 +162,9 @@ it("tolerates an ESRCH stat read for a retiring foreign process before an adopte
   const owner = acquireLinuxChildSubreaper();
   rows.set(1234, `1234 (esbuild --servi) Z ${SELF} 1234 1234 0 -1 0 0 0 0 0`);
   native.world.zombies.add(1234);
+  expect(owner.children()).toEqual([1234]);
   expect(owner.drain()).toBe(true);
-  expect(native.reapChild).toHaveBeenCalledWith(1234);
+  expect(native.world.reaped.has(1234)).toBe(true);
 });
 
 it("still fails when the owner's own stat read reports ESRCH", () => {

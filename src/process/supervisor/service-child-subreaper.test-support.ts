@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
-import { inspectChildWaitState } from "@openclaw/proc-safe/reaper";
 import { installKillGroupSeccompFilter } from "@openclaw/proc-safe/test-support";
 import { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
 import { assertProcessGroupControl } from "./service-child-group-ownership.js";
@@ -12,7 +11,7 @@ function waitForAdoptedChildExit(pid: number) {
   return new Promise<void>((resolve) => {
     const observe = () => {
       // SIGCHLD can still be queued for another child, including the exited root.
-      if (inspectChildWaitState(pid).kind === "running") {
+      if (existsSync("/proc/" + pid)) {
         return;
       }
       process.off("SIGCHLD", observe);
@@ -89,7 +88,7 @@ receipts.push({
 });
 
 // The root exits first, leaving its child to the dedicated owner. Wait for this
-// child's native exit state before asserting that the drain proves extinction.
+// child's reaping before asserting that the drain proves extinction.
 const realtimeOwner = acquireLinuxChildSubreaper();
 const realtimeRoot = spawn(
   process.execPath,

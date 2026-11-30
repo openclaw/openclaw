@@ -5,8 +5,7 @@ import { acquireLinuxChildSubreaper } from "./linux-child-subreaper.js";
 const native = vi.hoisted(() => ({
   becomeChildSubreaper: vi.fn(),
   isChildSubreaper: vi.fn(() => true),
-  inspectChildWaitState: vi.fn(() => ({ kind: "none" })),
-  reapChild: vi.fn(),
+  collectOwnedChildExit: vi.fn(() => ({ kind: "none" })),
 }));
 vi.mock("@openclaw/proc-safe/reaper", () => native);
 vi.mock("node:fs", async (importOriginal) => ({

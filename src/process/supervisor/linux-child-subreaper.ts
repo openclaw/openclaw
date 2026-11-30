@@ -2,9 +2,8 @@ import type { ChildProcess } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import {
   becomeChildSubreaper,
-  inspectChildWaitState,
+  collectOwnedChildExit,
   isChildSubreaper,
-  reapChild,
 } from "@openclaw/proc-safe/reaper";
 import { runtimeHasSourceLoader } from "../../../cli-invocation.mjs";
 import { hasErrnoCode, ignoreMissingPath } from "../../infra/errno.js";
@@ -95,14 +94,14 @@ export function acquireLinuxChildSubreaper() {
   if (!isChildSubreaper()) {
     throw new Error("Linux child ownership admission verification failed");
   }
-  const spawnedChildren = new Set<number>();
+  const spawnedChildren = new Map<number, Pick<ChildProcess, "kill">>();
   const signaledChildren = new Map<number, "SIGTERM" | "SIGKILL">();
   let observingChildExits = false;
-  const retainSpawnedChild = (pid: number, child: Pick<ChildProcess, "pid" | "once">) => {
+  const retainSpawnedChild = (pid: number, child: Pick<ChildProcess, "pid" | "once" | "kill">) => {
     if (child.pid !== pid || !Number.isSafeInteger(pid) || pid <= 0) {
       throw new Error("Linux child ownership requires a spawned root");
     }
-    spawnedChildren.add(pid);
+    spawnedChildren.set(pid, child);
     if (!observingChildExits) {
       process.on("SIGCHLD", reapExitedChildren);
       observingChildExits = true;
@@ -125,27 +124,48 @@ export function acquireLinuxChildSubreaper() {
     retainSpawnedChild,
     /** Current direct and adopted children; observation only, never signal authority. */
     children: childPids,
-    /** Discovery selects candidates; a retained kernel wait pins every signal target. */
+    /** Signal a retained runtime handle or a child confirmed by its full-class wait. */
     drain(signal?: "SIGTERM" | "SIGKILL"): boolean {
       if (closed) {
         return true;
       }
+      if (spawnedChildren.size === 0) {
+        // Only this owner can consume the remaining exits. ECHILD also avoids a proc
+        // scan when the runtime has already reaped the last child during idle shutdown.
+        for (;;) {
+          const remaining = collectOwnedChildExit("all-owned");
+          if (remaining.kind === "none") {
+            closed = true;
+            process.off("SIGCHLD", reapExitedChildren);
+            return true;
+          }
+          if (remaining.kind === "running") {
+            if (!signal) {
+              return false;
+            }
+            break;
+          }
+          signaledChildren.delete(remaining.pid);
+        }
+      }
       for (const pid of childPids()) {
-        // WNOWAIT retains wait ownership until the synchronous signal/reap completes.
-        const state = inspectChildWaitState(pid);
-        if (state.kind === "none") {
+        const root = spawnedChildren.get(pid);
+        if (!root && collectOwnedChildExit(pid).kind !== "running") {
+          signaledChildren.delete(pid);
           continue;
         }
         const previousSignal = signaledChildren.get(pid);
-        if (
-          state.kind === "running" &&
-          signal &&
-          previousSignal !== signal &&
-          previousSignal !== "SIGKILL"
-        ) {
+        if (signal && previousSignal !== signal && previousSignal !== "SIGKILL") {
           try {
-            // No await, reap, or event-loop callback may cross this ownership/signal pair.
-            process.kill(pid, signal);
+            if (root) {
+              // The runtime owns this handle and must receive its exit status.
+              if (!root.kill(signal)) {
+                continue;
+              }
+            } else {
+              // The nonblocking wait retained this child; do not yield before signaling it.
+              process.kill(pid, signal);
+            }
           } catch (error) {
             if (!hasErrnoCode(error, "ESRCH")) {
               throw error;
@@ -153,17 +173,8 @@ export function acquireLinuxChildSubreaper() {
           }
           signaledChildren.set(pid, signal);
         }
-        if (state.kind === "exited" && !spawnedChildren.has(pid) && reapChild(pid)) {
-          signaledChildren.delete(pid);
-        }
       }
-      // Only ECHILD proves extinction; running and retained exit statuses do not.
-      if (inspectChildWaitState().kind !== "none") {
-        return false;
-      }
-      closed = true;
-      process.off("SIGCHLD", reapExitedChildren);
-      return true;
+      return false;
     },
   };
   // The live root can itself be waiting for an adopted child's process group to disappear.
