@@ -519,7 +519,9 @@ the post-ready maintenance call; the installed updater must contain the version-
 pre-restart decision. A Git target with the same version string but an older revision
 does not receive plugin maintenance; run `openclaw plugins update --all` in that case.
 The internal maintenance-command result carries exact install-record hashes into
-the existing batch reload check. A record changed again before reload is refused.
+the existing batch reload check. These hashes use the JSON-published record, so
+absent optional fields in memory do not invalidate the batch that installed it.
+A record changed again by another operation before reload is still refused.
 Removed records do not hot-unload a running plugin; the existing metadata-only
 removal policy takes effect at the next Gateway start.
 
