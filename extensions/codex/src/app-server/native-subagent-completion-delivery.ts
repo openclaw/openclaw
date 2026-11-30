@@ -45,10 +45,11 @@ export class CodexNativeSubagentCompletionDelivery {
     // Publish the shared attempt before releasing a client can synchronously close it.
     const attempt = Promise.resolve().then(() => this.deliverAttempt(state, childState));
     this.attempts.set(childState, attempt);
-    const release = () => {
-      this.attempts.delete(childState);
-    };
-    void attempt.then(release, release);
+    void attempt.catch(() => {
+      if (this.attempts.get(childState) === attempt) {
+        this.attempts.delete(childState);
+      }
+    });
     return attempt;
   }
 
@@ -58,10 +59,8 @@ export class CodexNativeSubagentCompletionDelivery {
 
   private async deliverAttempt(state: ParentState, childState: ChildState): Promise<void> {
     const completion = childState.pendingCompletion;
-    if (!completion || !this.isCurrent(state, childState)) {
-      return;
-    }
-    if (childState.completionDeliveryTimer) {
+    if (!completion || !this.isCurrent(state, childState) || childState.completionDeliveryTimer) {
+      this.attempts.delete(childState);
       return;
     }
     let deferred = false;
@@ -114,6 +113,7 @@ export class CodexNativeSubagentCompletionDelivery {
         : childState.nativeTurnId
           ? codexNativeSubagentRunId(completion.childThreadId, childState.nativeTurnId)
           : completion.childThreadId;
+      let admitted = false;
       const delivery = await this.dependencies.deliver({
         scope: state.completionScope,
         completionCustody: childState.completionCustody,
@@ -125,8 +125,19 @@ export class CodexNativeSubagentCompletionDelivery {
               },
             }
           : {}),
-        isSourceSessionAdmissionAllowed: () =>
-          this.isCurrent(state, childState) && this.claim(state, childState),
+        isSourceSessionAdmissionAllowed: () => {
+          // A native receipt during requester lookup suppresses a new wake,
+          // but does not revoke an already admitted handoff.
+          if (
+            (!admitted && childState.nativeCompletionDelivered) ||
+            !this.isCurrent(state, childState) ||
+            !this.claim(state, childState)
+          ) {
+            return false;
+          }
+          admitted = true;
+          return true;
+        },
         childSessionKey: childState.runId,
         childSessionId: completion.childThreadId,
         announceId: `codex-native:${childState.nativeParentThreadId}:${completionIdentity}:${completion.status}`,
@@ -176,6 +187,8 @@ export class CodexNativeSubagentCompletionDelivery {
         error: message,
       });
     } finally {
+      // The parent can detach after deferral but before the outer promise settles.
+      this.attempts.delete(childState);
       if (!deferred) {
         // Keep the root through the first handoff, including a foreground parent's
         // pending unregister. Once attempted, sleeping retries retain only delivery authority.
