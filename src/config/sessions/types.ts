@@ -139,6 +139,8 @@ export type CliSessionReseedReceipt = {
   promptHash: string;
   localSessionId: string;
   userTurnDisposition: "persisted" | "omitted";
+  /** Native assistant row produced only to initialize a fork for manual compaction. */
+  omittedAssistantId?: string;
 };
 
 export type SessionDiffBaseline = {

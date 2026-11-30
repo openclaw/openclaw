@@ -154,6 +154,7 @@ export async function runCliControlOperation<T>(
         promptHash: hashCliReseedPrompt(seed.finalPromptText ?? prompt),
         localSessionId: params.sessionId,
         userTurnDisposition: "omitted",
+        omittedAssistantId: seed.resumeCheckpointId,
       },
     });
     const attempt = await executeAttempt(seed.sessionId, {

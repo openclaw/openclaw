@@ -342,6 +342,13 @@ export function parseClaudeCliHistoryEntry(
 
   const timestamp = parseDateStringTimestampMs(entry.timestamp);
   const externalId = normalizeOptionalString(entry.uuid);
+  if (
+    type === "assistant" &&
+    externalId &&
+    externalId === options.reseedState?.receipt?.omittedAssistantId
+  ) {
+    return null;
+  }
   const baseMeta = {
     id: externalId ?? `${CLAUDE_CLI_PROVIDER}:${cliSessionId}:line:${sourceLineNumber}`,
     importedFrom: CLAUDE_CLI_PROVIDER,

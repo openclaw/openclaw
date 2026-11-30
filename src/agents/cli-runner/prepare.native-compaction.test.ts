@@ -214,7 +214,11 @@ it("recovers manual compaction from a fork checkpoint lost to parent compaction"
   const saved = loadPersistedSessionEntry(storePath, sessionKey)?.cliSessionBindings?.[
     "claude-cli"
   ];
-  expect(saved).toMatchObject({ sessionId: child, resumeCheckpointId: "child-summary" });
+  expect(saved).toMatchObject({
+    sessionId: child,
+    resumeCheckpointId: "child-summary",
+    reseedReceipt: { omittedAssistantId: "seed-row" },
+  });
   expect(saved?.forkNextResume).toBeUndefined();
   await compact();
   expect(supervisorSpawnMock).toHaveBeenCalledTimes(4);

@@ -21,6 +21,7 @@ export function normalizeCliSessionReseedReceipt(
   const promptHash = normalizeOptionalString(value?.promptHash);
   const localSessionId = normalizeOptionalString(value?.localSessionId);
   const userTurnDisposition = value?.userTurnDisposition;
+  const omittedAssistantId = normalizeOptionalString(value?.omittedAssistantId);
   if (
     value?.version !== 1 ||
     !promptHash ||
@@ -35,6 +36,7 @@ export function normalizeCliSessionReseedReceipt(
     promptHash,
     localSessionId,
     userTurnDisposition,
+    ...(omittedAssistantId ? { omittedAssistantId } : {}),
   };
 }
 

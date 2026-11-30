@@ -4,6 +4,7 @@ import path from "node:path";
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
 import { expect, it } from "vitest";
 import type { ChatHistoryParams } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { hashCliReseedPrompt } from "../../agents/cli-runner/reseed-envelope.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   appendTranscriptEvent,
@@ -150,6 +151,39 @@ it("keeps delivered replies and only omits the acknowledgement after a final sou
       expect.arrayContaining(["mirror", "human", "quoted", "progress-ack"]),
     );
     expect(ids(page)).not.toContain("sent-ack");
+  }));
+
+it("omits only the receipted fork recovery reply from chat.history", () =>
+  withCliHistory(async ({ scope, cliSessionId, timestamp, native, append, write }) => {
+    const prompt = "synthetic fork recovery prompt";
+    const acknowledgement = [{ type: "text", text: "OK" }];
+    await upsertSessionEntryCore(scope, {
+      cliSessionBindings: {
+        "claude-cli": {
+          sessionId: cliSessionId,
+          resumeCheckpointId: "summary",
+          reseedReceipt: {
+            version: 1,
+            localSessionId: scope.sessionId,
+            promptHash: hashCliReseedPrompt(prompt),
+            userTurnDisposition: "omitted",
+            omittedAssistantId: "seed-ack",
+          },
+        },
+      },
+    });
+    await append("user", "Original fork question", timestamp, {}, "original");
+    await write([
+      native("seed", "user", prompt, timestamp + 1),
+      native("seed-ack", "assistant", acknowledgement, timestamp + 2, "seed"),
+      native("question", "user", "Ready?", timestamp + 3),
+      native("ordinary-ack", "assistant", acknowledgement, timestamp + 4, "question"),
+    ]);
+    expect(ids(await (await historyReader(scope.sessionKey))({}))).toEqual([
+      "original",
+      "question",
+      "ordinary-ack",
+    ]);
   }));
 
 const foundMessage = (content: string) => ({
