@@ -464,6 +464,33 @@ it.each(
   },
 );
 
+it("restores the saved channel when update.run throws before creating a run", async () => {
+  const configPath = path.join(home.home, "openclaw.json");
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  await fs.writeFile(configPath, JSON.stringify({ update: { channel: "stable" } }));
+  const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
+  mutateConfig.mockImplementation(actual.mutateConfigFileWithRetry);
+  vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+  vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+  const failure = new Error("update.run failed before creating a run");
+  runsGet.push(() => ({ run: null }));
+  vi.spyOn(stateDatabaseCache, "releaseOpenClawStateDatabaseCustody").mockRejectedValueOnce(
+    failure,
+  );
+
+  await expect(
+    runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      runningRoot: root,
+      channel: "beta",
+      storedChannel: "stable",
+    }),
+  ).rejects.toThrow(failure);
+
+  expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe("stable");
+});
+
 it.each(["refused", "failed"] as const)(
   "surfaces a config restore write failure after a known %s update",
   async (outcome) => {

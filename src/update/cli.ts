@@ -363,10 +363,11 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       : undefined;
   // Explicit package targets stay local: update.run cannot carry them without a protocol change.
   // --no-restart prepares in this process; the release starts at the Gateway's next start.
-  let request =
-    opts.restart && !opts.tag ? await requestGatewayUpdate(target, opts, deadline) : null;
+  let request: { runId: string; supportsConsent: boolean; connection: RestartConnection } | null =
+    null;
   let record: UpdateRunRecord | undefined;
   try {
+    request = opts.restart && !opts.tag ? await requestGatewayUpdate(target, opts, deadline) : null;
     record = request
       ? await followRun(request.runId, request.connection, opts.json, deadline)
       : await updateWithoutGateway(opts, deadline);
@@ -408,6 +409,9 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       }
     }
   } catch (error) {
+    if (channel && !request && !record) {
+      await writeUpdateChannel(opts.storedChannel);
+    }
     recordCliGatewayRunFailure(error, request?.runId);
     throw error;
   }
@@ -518,9 +522,6 @@ async function requestGatewayUpdate(
       timeoutMs: 30_000,
     });
     if (!response.runId) {
-      if (opts.channel && !consentRetry) {
-        await writeUpdateChannel(opts.storedChannel);
-      }
       throw new Error(response.message ?? "The Gateway refused the update.");
     }
     if (!opts.json) {
