@@ -1545,24 +1545,28 @@
   }
 }
 
-/* Reserve the action row before voice capabilities arrive. */
+/* Mic, Talk and Send need their own row when a narrow composer cannot fit them
+   beside the model and effort chips; without Talk, the footer keeps one row. */
 @container chat-composer (max-width: 360px) {
-  .agent-chat__composer-footer {
+  .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live) {
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-start;
     column-gap: var(--chat-composer-chip-gap);
   }
 
-  .agent-chat__composer-trail {
+  .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live)
+    .agent-chat__composer-trail {
     display: contents;
   }
 
-  .agent-chat__composer-context {
+  .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live)
+    .agent-chat__composer-context {
     margin-inline-start: auto;
   }
 
-  .agent-chat__composer-actions {
+  .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live)
+    .agent-chat__composer-actions {
     flex-basis: 100%;
     justify-content: flex-end;
   }
