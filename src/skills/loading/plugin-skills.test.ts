@@ -333,7 +333,6 @@ describe("resolvePluginSkillRoots", () => {
       expect(warn.mock.calls.flat().join("\n")).toContain(
         "root has many entries, truncating discovery",
       );
-      expect(f.resolve().map(({ dir }) => path.basename(dir))).toEqual(names.slice(0, 300));
       const probed = stats.mock.calls.map(([file]) => String(file));
       expect(probed).toContain(path.join(f.s, "skill-299", "SKILL.md"));
       expect(probed).not.toContain(path.join(f.s, "skill-300", "SKILL.md"));
@@ -343,6 +342,20 @@ describe("resolvePluginSkillRoots", () => {
       loggingState.rawConsole = null;
       resetLogger();
     }
+    expect(
+      f
+        .resolve()
+        .map(({ dir }) => path.basename(dir))
+        .toSorted(),
+    ).toEqual(names);
+    expect((await fs.readdir(f.m)).toSorted()).toEqual(names);
+    const loaded = loadWorkspaceSkills(f.w, { config: f.config, pluginSkillsDir: f.m });
+    expect(
+      loaded
+        .map(({ skill }) => skill.name)
+        .filter((name) => names.includes(name))
+        .toSorted(),
+    ).toEqual(names);
     await expect(readPluginSkill(plugin, "skill-300")).rejects.toThrow("Plugin skill not found");
     const config = {
       skills: { limits: { maxCandidatesPerRoot: 301, maxSkillsLoadedPerSource: 1 } },
@@ -350,6 +363,29 @@ describe("resolvePluginSkillRoots", () => {
     expect(inspectSkills(plugin, config).skills).toEqual(names.slice(0, 301));
     const preview = await readPluginSkill(plugin, "skill-300", { config });
     expect(preview.rootPath).toBe("skills/skill-300");
+  });
+  it("keeps installed Agent Plugin skills inspectable below the audit floor", async () => {
+    const names = ["first", "second", "third"];
+    for (const name of names) {
+      await write(path.join(f.s, name), "---\ndescription: Direct\n---\n");
+    }
+    const plugin = agentPlugin(f.p);
+    register(plugin);
+    for (const active of [true, false]) {
+      const config: OpenClawConfig = {
+        plugins: { entries: { [plugin.id]: { enabled: active } } },
+        skills: { limits: { maxCandidatesPerRoot: 2 } },
+      };
+      expect(inspectSkills(plugin, config).skills).toEqual(names);
+      expect((await readPluginSkill(plugin, "third", { config })).rootPath).toBe("skills/third");
+      expect(
+        f
+          .resolve(config)
+          .map(({ dir }) => path.basename(dir))
+          .toSorted(),
+      ).toEqual(active ? names : []);
+      expect((await fs.readdir(f.m)).toSorted()).toEqual(active ? names : []);
+    }
   });
 });
 

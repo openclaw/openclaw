@@ -65,7 +65,6 @@ function resolveInputPlan(input: SkillsSourcePlanInput, cache: PluginCache = cre
       : input.pluginContributions
         ? resolvePluginSkillRootsFromContributions({
             contributions: input.pluginContributions,
-            config: options?.config,
             pluginSkillsDir: options?.pluginSkillsDir,
           })
         : resolvePluginSkillRoots({

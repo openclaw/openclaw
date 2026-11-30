@@ -20,7 +20,6 @@ import { iteratePluginRootContributions } from "../../plugins/plugin-root-contri
 import { isPathInside } from "../../security/scan-paths.js";
 import type { PluginSkillRoot } from "./plugin-skill-root.js";
 import { resolvePluginSkillsDir } from "./skill-paths.js";
-import { discoverSkillCandidates, resolveSkillDiscoveryLimits } from "./skill-root-discovery.js";
 import { loadSkillRootRecords } from "./skill-root-loader.js";
 
 export type { PluginSkillRoot } from "./plugin-skill-root.js";
@@ -86,7 +85,6 @@ function resolvePluginSkillRootsInOwner(
   }
   return resolvePluginSkillRootsFromContributions({
     contributions: capturePluginSkillContributions(params),
-    config: params.config,
     pluginSkillsDir: params.pluginSkillsDir,
   });
 }
@@ -149,17 +147,29 @@ export function resolvePluginAgentSkillsDirs(params: {
 /** Validate and publish selected roots on the filesystem-owning thread. */
 export function resolvePluginSkillRootsFromContributions(params: {
   contributions: readonly PluginSkillContribution[];
-  config?: OpenClawConfig;
   pluginSkillsDir?: string;
 }): PluginSkillRoot[] {
   const seen = new Set<string>();
   const resolved: PluginSkillRoot[] = [];
 
   for (const record of params.contributions) {
-    for (const root of resolveDeclaredPluginSkillRoots(record, record.roots, params.config)) {
-      if (!seen.has(root.dir)) {
-        seen.add(root.dir);
-        resolved.push(root);
+    for (const root of resolveDeclaredPluginSkillRoots(record, record.roots)) {
+      // Publish every valid immediate child. Inspection has a separate traversal budget.
+      const targets: PluginSkillRoot[] =
+        record.bundleFormat === "agent"
+          ? listSkillChildDirectories(root.dir)
+              .filter((child) => isAgentPluginSkillChild(root.dir, child.path))
+              .map((child) => ({
+                dir: child.path,
+                rejectHardlinks: root.rejectHardlinks,
+                terminal: true,
+              }))
+          : [root];
+      for (const target of targets) {
+        if (!seen.has(target.dir)) {
+          seen.add(target.dir);
+          resolved.push(target);
+        }
       }
     }
   }
@@ -184,9 +194,8 @@ function isPluginSkillPathInside(rootDir: string, candidate: string): boolean {
 }
 
 function* resolveDeclaredPluginSkillRoots(
-  record: Omit<PluginSkillContribution, "roots">,
+  record: Pick<PluginSkillContribution, "id" | "origin" | "rootDir">,
   roots: readonly string[],
-  config?: OpenClawConfig,
 ): Generator<PluginSkillRoot> {
   const rejectHardlinks = shouldRejectHardlinkedPluginFiles(record);
   for (const raw of roots) {
@@ -203,20 +212,7 @@ function* resolveDeclaredPluginSkillRoots(
       log.warn(`plugin skill path escapes plugin root (${record.id}): ${candidate}`);
       continue;
     }
-    if (record.bundleFormat !== "agent") {
-      yield { dir: candidate, rejectHardlinks };
-      continue;
-    }
-    const { candidates } = discoverSkillCandidates({
-      dir: candidate,
-      source: "plugin",
-      limits: resolveSkillDiscoveryLimits(config),
-      allowedSymlinkTargetRealPaths: [],
-      acceptDirectChild: isAgentPluginSkillChild,
-    });
-    for (const child of candidates) {
-      yield { dir: child.skillDir, rejectHardlinks, terminal: true };
-    }
+    yield { dir: candidate, rejectHardlinks };
   }
 }
 
@@ -228,11 +224,14 @@ type PluginSkillManifest = Pick<
 /** Inspect installed skills independently of activation and model-facing load limits. */
 function resolvePluginSkillRecords(record: PluginSkillManifest, config?: OpenClawConfig) {
   const records = new Map<string, ReturnType<typeof loadSkillRootRecords>[number]>();
-  for (const root of resolveDeclaredPluginSkillRoots(record, record.skills, config)) {
+  for (const root of resolveDeclaredPluginSkillRoots(record, record.skills)) {
     for (const loaded of loadSkillRootRecords({
       ...root,
       source: record.origin === "bundled" ? "bundled" : "plugin",
       mode: "audit",
+      ...(record.bundleFormat === "agent"
+        ? { config, acceptDirectChild: isAgentPluginSkillChild }
+        : {}),
     })) {
       records.set(loaded.skill.filePath, loaded);
     }
