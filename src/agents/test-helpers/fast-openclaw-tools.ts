@@ -65,7 +65,6 @@ vi.mock("../openclaw-tools.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../openclaw-tools.js")>();
   return {
     createOpenClawTools: createOpenClawToolsMock,
-    createOpenClawToolsWithListing: createOpenClawToolsMock,
     createOpenClawToolsAsync: async (...args: Parameters<typeof createOpenClawToolsMock>) =>
       createOpenClawToolsMock(...args),
     createOpenClawToolsWithPreparation: async (

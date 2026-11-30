@@ -147,15 +147,15 @@ export async function createOpenClawToolsWithPreparation(
   return next.value;
 }
 
-/** @deprecated Use createOpenClawToolsAsync for runtime construction. */
-export function createOpenClawTools(options?: OpenClawToolsOptions): AnyAgentTool[] {
-  const listingClientCaps =
-    options?.listingClientCaps ??
-    withLegacySessionCapabilityRead(() => resolveSessionToolListingClientCaps(options ?? {}));
-  return createOpenClawToolsWithListing({ ...options, listingClientCaps });
-}
+type LegacyToolArgs = [OpenClawToolsOptions?] | [OpenClawToolsWithListing, "prepared"];
 
-export function createOpenClawToolsWithListing(captured: OpenClawToolsWithListing): AnyAgentTool[] {
+/** @deprecated Use createOpenClawToolsAsync for runtime construction. */
+export function createOpenClawTools(...[options = {}, source]: LegacyToolArgs): AnyAgentTool[] {
+  const listingClientCaps =
+    source === "prepared" || options.listingClientCaps
+      ? options.listingClientCaps
+      : withLegacySessionCapabilityRead(() => resolveSessionToolListingClientCaps(options));
+  const captured = { ...options, listingClientCaps };
   const { sessionAgentId } = resolveSessionAgentIds({
     sessionKey: captured.runSessionKey ?? captured.agentSessionKey,
     config: captured.config,

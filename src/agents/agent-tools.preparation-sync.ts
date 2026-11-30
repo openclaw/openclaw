@@ -3,7 +3,7 @@ import type { AnyAgentTool } from "./agent-tools.types.js";
 import { listChannelAgentTools } from "./channel-tools.js";
 import { createCoreCodingTools } from "./core-coding-tools.js";
 import { resolveOpenClawPluginToolsForOptions } from "./openclaw-plugin-tools.js";
-import { createOpenClawToolsWithListing } from "./openclaw-tools.js";
+import { createOpenClawTools } from "./openclaw-tools.js";
 
 export function prepareCodingToolAssembly(assembly: CodingToolAssembly): AnyAgentTool[] {
   let step = assembly.next();
@@ -24,7 +24,7 @@ export function prepareCodingToolAssembly(assembly: CodingToolAssembly): AnyAgen
     step = assembly.next(
       "pluginTools" in step.value
         ? resolveOpenClawPluginToolsForOptions(step.value.pluginTools)
-        : createOpenClawToolsWithListing(step.value),
+        : createOpenClawTools(step.value, "prepared"),
     );
   }
   return step.value;
