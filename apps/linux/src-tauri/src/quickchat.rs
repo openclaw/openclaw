@@ -246,7 +246,7 @@ impl QuickChatState {
                 )
                 .await?;
             gateway.with_generation(generation, || {
-                if result.status == "ok" {
+                if result.completed_run() {
                     self.update_retry(&identity, |current| {
                         current.terminal = Some(result.clone());
                         Ok(())
@@ -256,7 +256,7 @@ impl QuickChatState {
             })?;
             (identity, result)
         };
-        let recovered_messages = if result.status == "ok" {
+        let recovered_messages = if result.completed_run() {
             let deadline = Instant::now() + RECOVERY_TIMEOUT;
             let recovered = tokio::time::timeout(
                 RECOVERY_TIMEOUT, self.recover_reply(gateway, &identity, &result, deadline),
@@ -1403,6 +1403,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_receipt_finishes_the_send_without_starting_a_reply() {
+        for (aborted, run_ids) in [(true, vec!["another-run"]), (false, vec![])] {
+            let mut fixture = RpcFixture::new().await;
+            let state = QuickChatState::new(true);
+            let sending = start_send(&state, &fixture, "/stop");
+            answer_catalog(&mut fixture).await;
+            let (_, reply) = fixture.request("chat.send").await;
+            reply
+                .send(Ok(
+                    json!({ "ok": true, "aborted": aborted, "runIds": run_ids }),
+                ))
+                .unwrap();
+            let receipt = serde_json::to_value(sending.await.unwrap().unwrap()).unwrap();
+            assert_eq!(receipt["aborted"], aborted);
+            assert!(receipt.get("runId").is_none());
+            fixture.no_request().await;
+        }
+    }
+
+    #[tokio::test]
     async fn old_history_completion_cannot_clear_a_newer_failed_draft() {
         let mut fixture = RpcFixture::new().await;
         let state = QuickChatState::new(true);
@@ -1820,7 +1840,7 @@ mod tests {
                     )))
                     .unwrap();
                 let recovered = retry.await.unwrap().unwrap();
-                assert_eq!(recovered.send.run_id, key);
+                assert_eq!(serde_json::to_value(&recovered).unwrap()["runId"], key);
                 assert_eq!(recovered.agent_name, "Research");
                 assert_eq!(recovered.send.target.agent_id.as_deref(), Some("work"));
                 assert_eq!(
