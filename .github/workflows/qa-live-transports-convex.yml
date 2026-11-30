@@ -366,12 +366,7 @@ jobs:
     name: Run live runtime token-efficiency lane
     needs: [authorize_actor, validate_selected_ref]
     if: github.event_name == 'schedule'
-    # On hosted runners, Codex needs Ubuntu 26.04's Bubblewrap AppArmor profile to create its sandbox.
-    runs-on: >-
-      ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
-      toJSON(inputs.runner_group), toJSON(contains(fromJSON('["github","boat"]'), vars.OPENCLAW_CI_RUNNER_BACKEND) && 'ubuntu-24.04' ||
-      'blacksmith-4vcpu-ubuntu-2404'))) || (contains(fromJSON('["github","boat"]'), vars.OPENCLAW_CI_RUNNER_BACKEND) && 'ubuntu-26.04'
-      || 'blacksmith-4vcpu-ubuntu-2404') }}
+    runs-on: *linux_runner_large
     timeout-minutes: 45
     environment: qa-live-shared
     env:
@@ -379,6 +374,18 @@ jobs:
       OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS: "180000"
       OPENCLAW_QA_REDACT_PUBLIC_METADATA: "1"
     steps:
+      - name: Prepare the Codex Bubblewrap sandbox
+        if: runner.environment == 'github-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo -n apt-get update
+          sudo -n apt-get install -y --no-install-recommends bubblewrap apparmor-profiles apparmor-utils
+          profile=/etc/apparmor.d/bwrap-userns-restrict
+          sudo -n install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict "$profile"
+          sudo -n apparmor_parser -r "$profile"
+          bwrap --unshare-user --unshare-net --ro-bind / / /usr/bin/true
+
       - name: Checkout selected ref
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
