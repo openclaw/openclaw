@@ -276,6 +276,18 @@ it("does not wait for a current header inside a completed legacy event", () => {
   );
 });
 
+it("does not wait for a current header inside an unfinished legacy event", () => {
+  const opening = [INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX, RUNTIME_CONTEXT_HEADER, "secret"].join(
+    "\n",
+  );
+  const projection = createLiveAssistantTextProjection();
+
+  expect(projection.append(opening).text).toBe("");
+  expect(projection.append("\n\nVisible.").text).toBe(
+    normalizeLiveAssistantBufferedText(`${opening}\n\nVisible.`, { streaming: true }),
+  );
+});
+
 it("primes the carrier probe across a replacement snapshot", () => {
   const preface = ["OpenClaw runtime event.", "This context is runtime-"].join("\n");
   const continuation = "generated, not user-authored. Keep internal details private.\nVisible.";

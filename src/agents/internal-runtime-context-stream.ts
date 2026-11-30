@@ -256,20 +256,20 @@ function openBoundary(text: string): WaitingBoundary | null {
     return "protected";
   }
   // Canonical stripping removes protected blocks, then completed legacy events, before
-  // current headers. An inner header from an removed block must not keep later text withheld.
+  // current headers. An inner header from a removed block must not keep later text withheld.
   const openable = stripCompletedLegacyRuntimeEvents(stripCompletedProtectedRuntimeContext(text));
-  if (
-    findLastDelimitedTokenIndex(openable, CURRENT_HEADER_LINE) >
-    findLastDelimitedTokenIndex(openable, CURRENT_FOOTER_LINE)
-  ) {
-    return "current";
-  }
   const event = openable.lastIndexOf(INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX);
   if (
     event >= 0 &&
     !openable.includes("\n\n", event + INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX.length)
   ) {
     return "event";
+  }
+  if (
+    findLastDelimitedTokenIndex(openable, CURRENT_HEADER_LINE) >
+    findLastDelimitedTokenIndex(openable, CURRENT_FOOTER_LINE)
+  ) {
+    return "current";
   }
   return null;
 }
