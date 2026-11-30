@@ -143,6 +143,14 @@ describe("installSkillFromSource", () => {
     },
   );
 
+  it("rejects a workspace-root source before creating the skills directory", async () => {
+    await writeSkill(workspaceDir, { name: "workspace-demo" });
+    await expect(install({ spec: workspaceDir })).rejects.toThrow(
+      "Put the skill in its own folder and install from there.",
+    );
+    expect(await fs.readdir(workspaceDir)).toEqual(["SKILL.md"]);
+  });
+
   it("rejects an invalid explicit slug before inspecting malformed source content", async () => {
     await fs.mkdir(sourceDir);
     await fs.writeFile(path.join(sourceDir, "SKILL.md"), "description: unfenced\n");

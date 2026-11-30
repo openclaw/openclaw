@@ -990,6 +990,10 @@ esac
     ["prefix", "resident-pinned-elsewhere"],
     ["prefix", "resident-foreign-release"],
     ["prefix", "resident-to-resident"],
+    ["prefix", "resident-git"],
+    ["prefix-other", "resident-git"],
+    ["prefix", "resident-git-other-checkout"],
+    ["prefix", "resident-git-kept-release"],
     ["prefix-other", "npm"],
     ["prefix", "unknown"],
     ["prefix", "git"],
@@ -1003,10 +1007,16 @@ esac
     const repo = join(home, "repo");
     mkdirSync(repo);
     const resident = layout.startsWith("resident");
+    const residentGit = layout.startsWith("resident-git");
+    const keptRelease = layout === "resident-git-kept-release";
     const runtimePrefix =
-      layout === "resident-pinned-elsewhere" ? "prefix-other" : resident ? "prefix" : servicePrefix;
+      layout === "resident-pinned-elsewhere"
+        ? "prefix-other"
+        : resident && !residentGit
+          ? "prefix"
+          : servicePrefix;
     const runtime = join(runtimePrefix, "tools/node-v22.23.1");
-    const gitCheckout = layout.startsWith("git");
+    const gitCheckout = layout.startsWith("git") || residentGit;
     const runner =
       layout === "git-missing-node"
         ? join(home, runtime, "bin/node")
@@ -1022,7 +1032,7 @@ esac
     let serviceEntry = join(pkg, "dist/index.js");
     let entrypoint = serviceEntry;
     if (resident) {
-      const stateDir = layout === "resident-custom" ? "separate-state" : "prefix";
+      const stateDir = layout === "resident-custom" || residentGit ? "separate-state" : "prefix";
       const state = join(home, stateDir, "git-install");
       const slot = join(state, "openclaw");
       const target = "releases/selected/openclaw";
@@ -1035,10 +1045,17 @@ esac
       symlinkSync(pkg, slot);
       serviceEntry = join(state, "openclaw-launcher.mjs");
       entrypoint = join(slot, "dist/index.js");
-      const previous =
+      let previous =
         layout === "resident-to-resident"
           ? join(state, "releases/previous/openclaw")
           : join(home, servicePrefix, "tools/node-v22.23.1/lib/node_modules/openclaw");
+      if (keptRelease) {
+        previous = join(state, "releases/previous/openclaw");
+        symlinkSync(previous, join(home, "selected-git-dir"));
+      } else if (residentGit) {
+        previous = layout === "resident-git-other-checkout" ? join(home, "other-checkout") : repo;
+        serviceEntry = join(previous, "dist/index.js");
+      }
       mkdirSync(previous, { recursive: true });
       f.write(
         join(stateDir, "git-install/releases/.trial"),
@@ -1079,7 +1096,7 @@ esac
       `,
     );
     const result = f.run(
-      'PREFIX="$ROOT/prefix"; GIT_DIR="$ROOT/repo"; refresh_gateway_service_if_loaded',
+      `PREFIX="$ROOT/prefix"; GIT_DIR="$ROOT/${keptRelease ? "selected-git-dir" : "repo"}"; refresh_gateway_service_if_loaded`,
     );
     expect(result.status).toBe(0);
     const calls = readFileSync(join(f.root, "commands"), "utf8").trim().split("\n");
@@ -1087,7 +1104,9 @@ esac
       servicePrefix !== "prefix" ||
       layout === "unknown" ||
       layout === "resident-foreign-release" ||
-      layout === "resident-to-resident"
+      layout === "resident-to-resident" ||
+      layout === "resident-git-other-checkout" ||
+      keptRelease
     ) {
       expect(calls).toEqual(["gateway status --json"]);
       return;

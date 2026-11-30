@@ -1326,24 +1326,30 @@ if (service?.loaded !== true) {
     if (fs.lstatSync(file, { throwIfNoEntry: false })) return fs.realpathSync(file);
     return path.join(resolveRecordedPath(path.dirname(file)), path.basename(file));
   }
-  function ownsConvertedPackage() {
-    const args = service.command?.programArguments ?? [];
-    const launcher = args.find(arg => path.isAbsolute(arg) && path.basename(arg) === "openclaw-launcher.mjs" &&
-      service.layout?.entrypoint === path.join(path.dirname(arg), "openclaw", "dist", "index.js"));
-    if (!root || !launcher) return false;
-    const dir = fs.realpathSync(path.dirname(launcher));
-    if (!/^releases\/[^./][^/]*\/openclaw$/.test(path.relative(dir, root)) || fs.realpathSync(path.join(dir, "openclaw")) !== root) return false;
-    // The first conversion switches from the serving private package to its release.
-    // A later release-to-release trial no longer identifies that original package.
-    const trial = JSON.parse(fs.readFileSync(path.join(dir, "releases", ".trial"), "utf8"));
-    return trial.v === 2 && trial.phase === "committed" && path.resolve(dir, trial.target) === root &&
-      ownsPackage(fs.realpathSync(path.resolve(dir, trial.previous)));
+  function ownsGitCheckout(file) {
+    // Multiple prefixes can point at the same Git checkout. Its runtime must match too.
+    return service.layout?.entrypointSourceCheckout === true && fs.existsSync(gitDir) &&
+      file === fs.realpathSync(gitDir) && runner && path.isAbsolute(runner) &&
+      /^node(?:-v[^/]+)?\/bin\/node$/.test(path.relative(tools, resolveRecordedPath(runner)));
   }
-  // Multiple prefixes can point at the same Git checkout. Its runtime must match too.
-  const gitOwned = service.layout?.entrypointSourceCheckout === true &&
-    fs.existsSync(gitDir) && root === fs.realpathSync(gitDir) && runner && path.isAbsolute(runner) &&
-    /^node(?:-v[^/]+)?\/bin\/node$/.test(path.relative(tools, resolveRecordedPath(runner)));
-  console.log(ownsPackage(root) || gitOwned || ownsConvertedPackage() ? "owned" : "unowned");
+  function ownsConvertedPackage() {
+    // Status follows the selected slot even when the unit still names the forwarding checkout.
+    const entry = service.layout?.entrypoint;
+    if (!root || !entry || !path.isAbsolute(entry)) return false;
+    const slot = path.dirname(path.dirname(entry));
+    if (path.basename(slot) !== "openclaw" || entry !== path.join(slot, "dist", "index.js")) return false;
+    const dir = fs.realpathSync(path.dirname(slot));
+    const isResidentRelease = file => /^releases\/[^./][^/]*\/openclaw$/.test(path.relative(dir, file));
+    if (!isResidentRelease(root) || fs.realpathSync(slot) !== root) return false;
+    // A later release-to-release trial no longer identifies the original installation.
+    const trial = JSON.parse(fs.readFileSync(path.join(dir, "releases", ".trial"), "utf8"));
+    if (trial.v !== 2 || trial.phase !== "committed" || path.resolve(dir, trial.target) !== root) return false;
+    const previous = fs.realpathSync(path.resolve(dir, trial.previous));
+    if (isResidentRelease(previous)) return false;
+    const usesLauncher = service.command?.programArguments?.includes(path.join(path.dirname(slot), "openclaw-launcher.mjs"));
+    return ownsGitCheckout(previous) || (usesLauncher && ownsPackage(previous));
+  }
+  console.log(ownsPackage(root) || ownsGitCheckout(root) || ownsConvertedPackage() ? "owned" : "unowned");
 }
 ' "$PREFIX" "$GIT_DIR" 2>/dev/null
 }
