@@ -18,7 +18,7 @@ import type {
   GitWorktreeOperationResult,
   GitWorktreeOperations,
 } from "./git-worktree-operations.js";
-import { lstatIfExists, requireGitBuffer, worktreePathExists } from "./git.js";
+import { lstatIfExists, requireGitBuffer, requireGitInventory, worktreePathExists } from "./git.js";
 import {
   hasSafeParentDirectories,
   hasUnsnapshotableProvisionedFiles,
@@ -100,7 +100,7 @@ async function inspectCleanup(
         : undefined,
     };
   }
-  const status = await requireGitBuffer(input.checkoutPath, ["status", "--porcelain"]);
+  const status = await requireGitInventory(input.checkoutPath, ["status", "--porcelain"]);
   const unpushed = await requireGitBuffer(input.checkoutPath, [
     "log",
     "HEAD",

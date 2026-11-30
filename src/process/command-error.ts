@@ -55,7 +55,12 @@ export function createCommandError(
   options: { timeoutMs: number },
 ): Error {
   const stderr = formatCommandOutput(result.stderr, 2_000);
-  const stdout = formatCommandOutput(result.stdout, 2_000);
+  // Partial stdout cut by the output limit is data, not a diagnostic.
+  const stdout =
+    ("outputLimitStream" in result && result.outputLimitStream === "stdout") ||
+    ("outputLimitExceeded" in result && result.outputLimitExceeded && result.stdoutTruncatedBytes)
+      ? ""
+      : formatCommandOutput(result.stdout, 2_000);
   let detail = stderr || stdout;
   if (stderr && stdout) {
     const budget = 2_000 - "stderr: \nstdout: ".length;

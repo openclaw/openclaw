@@ -372,6 +372,9 @@ describe("required Git output", () => {
         kind: "error",
         message: expect.stringContaining("output limit exceeded"),
       });
+      if (outcome.kind === "error") {
+        expect(outcome.message).not.toContain("xxxxxxxx");
+      }
     });
   });
 });
