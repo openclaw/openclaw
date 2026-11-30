@@ -2281,6 +2281,7 @@ class ChatComposerLayoutTest {
     val gateway = NodeRuntimeGatewayTestFixture(liveRuntime)
     val mounted = mutableStateOf(true)
     val pendingResponse = AtomicReference<CompletableDeferred<String>?>(null)
+    val releaseSessions = CompletableDeferred<Unit>()
     val otherSession = "agent:main:review-other"
     gateway.respond = { request ->
       when (request.method) {
@@ -2291,6 +2292,7 @@ class ChatComposerLayoutTest {
         }
 
         "sessions.list" -> {
+          releaseSessions.await()
           val key = liveController.sessionKey.value
           """{"sessions":[{"key":"$key","agentId":"main","displayName":"Current conversation"},{"key":"$otherSession","agentId":"main","displayName":"Other conversation"}]}"""
         }
@@ -2335,9 +2337,14 @@ class ChatComposerLayoutTest {
           }
         }
       }
-      composeRule.waitUntil(timeoutMillis = 5_000) {
-        model.isConnected.value && model.sessionDiffAvailable.value && !model.chatHistoryLoading.value &&
-          model.chatSessions.value.any { it.key == otherSession }
+      drainWithMainLooper { gateway.request("sessions.list") }
+      assertFalse(model.chatSessions.value.any { it.key == otherSession })
+      drainWithMainLooper {
+        gateway.await {
+          releaseSessions.complete(Unit)
+          model.isConnected.value && model.sessionDiffAvailable.value && !model.chatHistoryLoading.value &&
+            model.chatSessions.value.any { it.key == otherSession }
+        }
       }
       val owner = model.captureChatShareOwner()
       val sessionKey = liveController.sessionKey.value
@@ -2433,6 +2440,7 @@ class ChatComposerLayoutTest {
       drainWithMainLooper { gateway.awaitWire() }
       assertEquals("Retiring review must not reload it for the next conversation", 3, diffRequests().size)
     } finally {
+      releaseSessions.complete(Unit)
       pendingResponse.get()?.complete("{}")
       try {
         composeRule.runOnIdle { mounted.value = false }
