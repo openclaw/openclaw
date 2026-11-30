@@ -49,8 +49,6 @@ export function bindHandoff(
   const { config, workspaceDir, contextEngine } = input;
   const target = input.preparedSessionTarget?.target ?? input.sessionTarget;
   const { agentId, sessionId, sessionKey, storePath } = target ?? {};
-  const configuredBytes = resolveMaxActiveTranscriptBytes(config);
-  // Without an active-transcript limit, Codex keeps its prompt continuity projection.
   if (
     !target ||
     !agentId ||
@@ -58,12 +56,15 @@ export function bindHandoff(
     !sessionKey ||
     !storePath ||
     !workspaceDir ||
-    configuredBytes === undefined ||
     (contextEngine && contextEngine.info.id !== "legacy")
   ) {
     return undefined;
   }
-  const maxActiveBytes = Math.min(configuredBytes, HANDOFF_MAX_BYTES);
+  // The handoff has its own cap; a configured active-transcript limit only narrows it.
+  const maxActiveBytes = Math.min(
+    resolveMaxActiveTranscriptBytes(config) ?? HANDOFF_MAX_BYTES,
+    HANDOFF_MAX_BYTES,
+  );
   const hostTokens = floorPositiveFiniteNumber(input.contextTokenBudget) || DEFAULT_CONTEXT_TOKENS;
   const sessionTarget = { ...target, agentId, sessionId, sessionKey, storePath };
   const attemptSignal = combineSignals(hostSignal, input.abortSignal);

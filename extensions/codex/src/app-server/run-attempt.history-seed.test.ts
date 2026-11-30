@@ -671,3 +671,24 @@ it("seeds the host handoff pointer when the allowance fits no history", async ()
   const requests = await runTurn(params, selectedHarness(), "pointer-only");
   expect(JSON.stringify(selectedItems(requests))).toContain("POINTER_ONLY");
 });
+
+it("seeds a fresh thread through the host handoff before its window is known", async () => {
+  const { params } = seedParams();
+  delete params.contextEngine;
+  delete params.authoredContextTokenCap;
+  delete params.contextTokenBudget;
+  const prepareBoundedSeed = vi.fn<
+    NonNullable<EmbeddedRunAttemptParams["hostCapabilities"]["prepareBoundedSeed"]>
+  >(async () => [
+    { role: "user", content: "[OpenClaw context handoff] FRESH_POINTER", timestamp: 0 },
+    userMessage("GOAL_SELECTED_HISTORY", 1),
+  ]);
+  params.hostCapabilities = { ...params.hostCapabilities, prepareBoundedSeed };
+  const requests = await runTurn(params, selectedHarness(), "unknown-window");
+  expect(prepareBoundedSeed).toHaveBeenCalledOnce();
+  const seeded = JSON.stringify(selectedItems(requests));
+  expect(seeded.indexOf("FRESH_POINTER")).toBeGreaterThan(-1);
+  expect(seeded.indexOf("FRESH_POINTER")).toBeLessThan(seeded.indexOf("GOAL_SELECTED_HISTORY"));
+  const turnStart = requests.find(({ method }) => method === "turn/start");
+  expect(JSON.stringify(turnStart?.params)).not.toContain("<conversation_context>");
+});

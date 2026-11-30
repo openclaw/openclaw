@@ -642,7 +642,7 @@ The first turn on a different model or harness does not replay the whole transcr
 - A tool result longer than 4,000 characters stays in the view as a short stub that names its message id.
 - The first line is a pointer: the previous model, the session key, how many turns are included, the ids of up to 8 of the newest left-out messages, and how to read them with `sessions_history`. When `sessions_history` is not available, the pointer says that older turns cannot be read and to ask the user.
 - On a direct provider switch (both models run on the OpenClaw harness), the view is saved once as a compaction boundary. The current turn, including any tool loop already in progress on a fallback, stays whole after the boundary. Later turns replay from that boundary, so the new provider can cache the prompt from the next turn. Switching back to a model inside its cache window does not reuse that model's earlier cached prefix.
-- With `agents.defaults.compaction.maxActiveTranscriptBytes` set and the model window known, a fresh Codex thread receives the view as its first injected items, and a Codex thread that resumes after other models ran receives only the turns it missed, once, through the same selection. Otherwise Codex carries recent history in its turn prompt.
+- A fresh Codex thread receives the view as its first injected items, and the turn itself carries only the current request. A Codex thread that resumes after other models ran receives only the turns it missed, once, through the same selection. `agents.defaults.compaction.maxActiveTranscriptBytes`, when set lower, only narrows the cap.
 - A fresh CLI session receives the view inside its `<conversation_history>` block.
 
 The full transcript stays in the session.

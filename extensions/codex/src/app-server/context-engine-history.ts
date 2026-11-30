@@ -219,8 +219,12 @@ export async function prepareCodexContextEngineHistory(params: {
       ...(deltaThrough && historyDeltaItems
         ? { historyDeltaCoveredThrough: new Date(deltaThrough).toISOString() }
         : {}),
+      // With the host handoff, history arrives as injected items; the turn carries the
+      // request exactly as submitted.
       promptText:
-        configured || projectionDecision.project ? projection.promptText : projectionParams.prompt,
+        !prepareSeed && (configured || projectionDecision.project)
+          ? projection.promptText
+          : projectionParams.prompt,
       promptContextRange:
         !configured && projectionDecision.project ? projection.promptContextRange : undefined,
       developerInstructions: joinPresentSections(

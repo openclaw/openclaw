@@ -317,13 +317,21 @@ it("does not replay covered history on the same thread after local message-tool 
     const capture = vi.spyOn(settledTurnContext, "captureCodexSettledTurnFinalizationContext");
     const onSettledTurn = vi.fn(async () => {});
     params.onSettledTurn = onSettledTurn;
+    // Missed turns arrive once, as injected history ahead of the turn, on the same thread.
+    const deliveredFrom = (offset: number) =>
+      JSON.stringify(
+        harness.requests
+          .slice(offset)
+          .filter((item) => item.method === "thread/inject_items" || item.method === "turn/start"),
+      );
+    const terminalOffset = harness.requests.length;
     const terminal = runCodexAppServerAttempt(params);
     await terminal.waitForTurnAccepted();
     expect(turns()).toBe(2);
     const terminalRequest = harness.requests.findLast((item) => item.method === "turn/start");
     expect(terminalRequest?.params).toMatchObject({ threadId });
-    expect(JSON.stringify(terminalRequest?.params)).toContain("old user: cobalt");
-    expect(JSON.stringify(terminalRequest?.params)).toContain("old assistant: cobalt");
+    expect(deliveredFrom(terminalOffset)).toContain("old user: cobalt");
+    expect(deliveredFrom(terminalOffset)).toContain("old assistant: cobalt");
     const response = await harness.handleServerRequest({
       id: "local-source-reply",
       method: "item/tool/call",
@@ -363,6 +371,7 @@ it("does not replay covered history on the same thread after local message-tool 
     params.runId = "run-3";
     params.prompt = "Use the corrected inventory.";
     closeHostCapabilities = await bindProductionHarnessHostCapabilitiesForTest(params);
+    const nextOffset = harness.requests.length;
     const next = runCodexAppServerAttempt(params);
     await next.waitForTurnAccepted();
     expect(turns()).toBe(3);
@@ -371,7 +380,7 @@ it("does not replay covered history on the same thread after local message-tool 
     await nativeHookRelayUnregisterQueue.flush();
     const nextRequest = harness.requests.findLast((item) => item.method === "turn/start");
     expect(nextRequest?.params).toMatchObject({ threadId });
-    const nextInput = JSON.stringify(nextRequest?.params);
+    const nextInput = deliveredFrom(nextOffset);
     expect(nextInput).toContain("new user: amber");
     expect(nextInput).toContain("Use the corrected inventory.");
     expect(nextInput).not.toContain("old user: cobalt");

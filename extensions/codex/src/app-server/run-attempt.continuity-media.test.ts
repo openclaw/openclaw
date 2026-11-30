@@ -199,14 +199,17 @@ describe("Codex attachment continuity", () => {
       await run.waitForTurnAccepted();
       await harness.completeTurn({ threadId: "thread-existing", turnId: "turn-1" });
       expect(readAttemptTerminal(await run)).toMatchObject({ aborted: false, timedOut: false });
+      // The resumed thread receives the missed turn as injected history, attachments in order.
+      const injected = JSON.stringify(
+        harness.requests.filter((entry) => entry.method === "thread/inject_items"),
+      );
       const request = harness.requests.find((entry) => entry.method === "turn/start");
-      const prompt = JSON.stringify(request?.params);
       expect(harness.requests.some((entry) => entry.method === "thread/resume")).toBe(true);
-      expect(prompt).toContain(params.prompt);
+      expect(JSON.stringify(request?.params)).toContain(params.prompt);
       for (const token of tokens) {
-        expect(prompt).toContain(token);
+        expect(injected).toContain(token);
       }
-      expect(prompt.indexOf(tokens[0]!)).toBeLessThan(prompt.indexOf(tokens[1]!));
+      expect(injected.indexOf(tokens[0]!)).toBeLessThan(injected.indexOf(tokens[1]!));
       const saved = (await readSessionTranscriptEvents(target)).flatMap((event) => {
         const message = asOptionalRecord(asOptionalRecord(event)?.message);
         return message?.idempotencyKey === sourceMessage.idempotencyKey ? [message] : [];
@@ -404,46 +407,59 @@ describe("Codex attachment continuity", () => {
         const request = harness.requests.find((entry) => entry.method === "turn/start");
         const input = asOptionalRecord(request?.params)?.input;
         expect(Array.isArray(input)).toBe(true);
-        if (telegram) {
-          const parts = Array.isArray(input) ? input.map(asOptionalRecord) : [];
-          expect(parts.filter((part) => part?.type === "image")).toEqual([
-            ...(mode === "telegram-mixed"
-              ? [{ type: "image", url: `data:image/png;base64,${blue.toString("base64")}` }]
-              : []),
-            ...(mode === "telegram-missing" || currentPixelsOmitted
-              ? []
-              : [green, red].map((png) => ({
-                  type: "image",
-                  url: `data:image/png;base64,${png.toString("base64")}`,
-                }))),
-          ]);
+        const parts = Array.isArray(input) ? input.map(asOptionalRecord) : [];
+        const imageUrl = (png: Buffer) => `data:image/png;base64,${png.toString("base64")}`;
+        const currentImages = currentPixelsOmitted
+          ? []
+          : hasCurrentImage
+            ? telegram
+              ? [green, red]
+              : [green]
+            : [];
+        if (mode === "telegram-engine") {
+          // A non-legacy context engine keeps its own prompt projection.
+          expect(parts.filter((part) => part?.type === "image")).toEqual(
+            [green, red].map((png) => ({ type: "image", url: imageUrl(png) })),
+          );
           const text = parts.map((part) => readStringValue(part?.text) ?? "").join("\n");
-          expect(text).toContain("Read this image.");
           expect(text).toContain(saved.id);
           expect(text).toContain("Current user request:");
+        } else {
+          // The turn carries only the current request and its own pixels.
+          expect(parts.filter((part) => part?.type === "image")).toEqual(
+            currentImages.map((png) => ({ type: "image", url: imageUrl(png) })),
+          );
+          expect(parts.map((part) => readStringValue(part?.text) ?? "").join("")).toBe(
+            params.prompt,
+          );
+          // Missed history arrives as quoted items: each restored image follows its text.
+          const items = harness.requests
+            .filter((entry) => entry.method === "thread/inject_items")
+            .flatMap((entry) => {
+              const list = asOptionalRecord(entry.params)?.items;
+              return Array.isArray(list) ? list.map(asOptionalRecord) : [];
+            })
+            .filter((item) => item?.role === "user")
+            .flatMap((item) => (Array.isArray(item?.content) ? item.content : []))
+            .map(asOptionalRecord);
+          const injectedText = items.map((part) => readStringValue(part?.text) ?? "").join("");
+          const injectedImages = items.flatMap((part) =>
+            part?.type === "input_image" ? [part.image_url] : [],
+          );
+          expect(injectedText).toContain("Read this image.");
+          expect(injectedText).toContain(saved.id);
+          expect(injectedText).not.toContain("<conversation_context>");
+          expect(injectedImages).toEqual([
+            imageUrl(blue),
+            ...(mode === "telegram-history" ? [green, red].map(imageUrl) : []),
+          ]);
           if (mode === "telegram-history") {
-            expect(text).toContain("Latest album caption.");
-            expect(text).toContain("Text after album.");
+            expect(injectedText).toContain("Latest album caption.");
+            expect(injectedText).toContain("Text after album.");
           }
           if (mode === "telegram-mixed") {
-            expect(text).toContain("retained document");
+            expect(injectedText).toContain("retained document");
           }
-        } else {
-          expect(input).toEqual([
-            expect.objectContaining({
-              type: "text",
-              text: expect.stringContaining("<conversation_context>\n[user]\nRead this image."),
-            }),
-            { type: "image", url: `data:image/png;base64,${blue.toString("base64")}` },
-            {
-              type: "text",
-              text: expect.stringContaining(
-                `</conversation_context>\n\nCurrent user request:\n${params.prompt}`,
-              ),
-              text_elements: [],
-            },
-            { type: "image", url: `data:image/png;base64,${green.toString("base64")}` },
-          ]);
         }
       }
       const rows = (await readSessionTranscriptEvents(target)).flatMap((event) => {

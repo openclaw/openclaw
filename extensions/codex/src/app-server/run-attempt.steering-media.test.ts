@@ -31,6 +31,7 @@ import {
   setCodexAppServerClientFactoryForTest,
   setupRunAttemptTestHooks,
   tempDir,
+  threadStartResult,
 } from "./run-attempt-test-harness.js";
 import { createIsolatedCodexAppServerClient } from "./shared-client.js";
 import {
@@ -60,10 +61,19 @@ afterEach(async () => {
   );
 });
 
+const MEDIA_MODEL = "gpt-5.6-luna";
+
+// Codex confirms the selected model on thread/start; seeded history is checked against it.
+function createMediaThreadHarness() {
+  return createStartedThreadHarness(async (method) =>
+    method === "thread/start" ? { ...threadStartResult(), model: MEDIA_MODEL } : undefined,
+  );
+}
+
 async function createMediaFixture(scenario: Scenario, managed = false) {
   const root = await fs.realpath(tempDir);
   const params = createParams(path.join(root, "session.jsonl"), path.join(root, "workspace"));
-  params.modelId = "gpt-5.6-luna";
+  params.modelId = MEDIA_MODEL;
   params.model = {
     ...params.model,
     id: params.modelId,
@@ -321,7 +331,7 @@ describe("Codex active-run steering media", () => {
         tools: { ...fixture.params.config?.tools, fs: { workspaceOnly: false } },
       };
       const imageBytes = await relocateSteeringImage(fixture, source);
-      const harness = createStartedThreadHarness();
+      const harness = createMediaThreadHarness();
       await withActiveMediaTurn(fixture, harness, async () => {
         const accepted = vi.fn();
         expect(
@@ -517,7 +527,7 @@ describe("Codex active-run steering media", () => {
         },
       );
       const release = registerSteeringWorkspace(fixture, prepare);
-      const harness = createStartedThreadHarness();
+      const harness = createMediaThreadHarness();
       try {
         await withActiveMediaTurn(fixture, harness, async () => {
           const accepted = vi.fn();
@@ -562,7 +572,7 @@ describe("Codex active-run steering media", () => {
       );
       const release = registerSteeringWorkspace(fixture, prepare);
       let releaseReplacement: (() => void) | undefined;
-      const harness = createStartedThreadHarness();
+      const harness = createMediaThreadHarness();
       try {
         await withActiveMediaTurn(fixture, harness, async () => {
           const accepted = vi.fn();
@@ -600,7 +610,7 @@ describe("Codex active-run steering media", () => {
     const onAttemptTimeout = vi.fn();
     fixture.params.onAttemptTimeout = onAttemptTimeout;
     const closeHost = await bindProductionHarnessHostCapabilitiesForTest(fixture.params);
-    const harness = createStartedThreadHarness();
+    const harness = createMediaThreadHarness();
     await withActiveMediaTurn(fixture, harness, async (controller) => {
       const result = { status: "answered" as const, answers: { answers: { choice: ["yes"] } } };
       const answer = createDeferred<typeof result>();
@@ -664,7 +674,7 @@ describe("Codex active-run steering media", () => {
       fixture.options.imageOrder = ["offloaded"];
       fixture.message["__openclaw"] = { media: fixture.options.media };
       fixture.options.userTurnTranscriptRecorder = fixture.recorder;
-      const harness = createStartedThreadHarness();
+      const harness = createMediaThreadHarness();
       await withActiveMediaTurn(fixture, harness, async () => {
         const accepted = vi.fn();
         expect(
@@ -686,7 +696,7 @@ describe("Codex active-run steering media", () => {
     const closeHost = await bindProductionHarnessHostCapabilitiesForTest(fixture.params);
     const prepared = createDeferred<UserMessage>();
     fixture.recorder.resolveMessage.mockImplementation(() => prepared.promise);
-    const harness = createStartedThreadHarness();
+    const harness = createMediaThreadHarness();
     await withActiveMediaTurn(fixture, harness, async () => {
       const accepted = vi.fn();
       try {
@@ -720,7 +730,7 @@ describe("Codex active-run steering media", () => {
     const fixture = await createMediaFixture("resolved");
     const prepared = createDeferred<UserMessage>();
     fixture.recorder.resolveMessage.mockImplementation(() => prepared.promise);
-    const harness = createStartedThreadHarness();
+    const harness = createMediaThreadHarness();
     await withActiveMediaTurn(fixture, harness, async () => {
       const firstAccepted = vi.fn();
       const secondAccepted = vi.fn();
@@ -839,7 +849,7 @@ describe("Codex active-run steering media", () => {
   it("does not consume an offloaded image caption as a pending text-only answer", async () => {
     const fixture = await createMediaFixture("offloaded");
     fixture.params.onBlockReply = vi.fn();
-    const harness = createStartedThreadHarness();
+    const harness = createMediaThreadHarness();
     await withActiveMediaTurn(fixture, harness, async () => {
       const response = harness.handleServerRequest({
         id: "request-image-answer",
