@@ -32,6 +32,8 @@ const PARENT_READY = "QA-VISIBLE-CHILD-PARENT-READY";
 const PARENT_DONE = "QA-VISIBLE-CHILD-PARENT-DONE";
 const REPLY_STEP_MARKER = "Agent-to-agent reply step";
 const ANNOUNCE_STEP_MARKER = "Agent-to-agent announce step";
+const COMPLETION_CHECK =
+  "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.";
 
 type ProviderRequest = {
   model: string;
@@ -52,7 +54,7 @@ type ToolReceipt = {
   delivery?: { status: string };
 };
 type RequestEvidence = {
-  kind: "title" | "parent" | "child";
+  kind: "title" | "recap" | "completion-check" | "parent" | "child";
   replyStep: boolean;
   announceStep: boolean;
 };
@@ -107,9 +109,13 @@ async function startProofProvider() {
         userTexts.findLast((text) => !isInternalRuntimeContextCarrierText(text)) ?? "";
       const kind = developerText.includes("Generate a concise session title")
         ? "title"
-        : body.model === "qa-child"
-          ? "child"
-          : "parent";
+        : developerText.includes("Write an Activity recap for someone scanning their tasks")
+          ? "recap"
+          : userText === COMPLETION_CHECK
+            ? "completion-check"
+            : body.model === "qa-child"
+              ? "child"
+              : "parent";
       const evidence: RequestEvidence = {
         kind,
         replyStep: developerText.includes(REPLY_STEP_MARKER),
@@ -127,6 +133,11 @@ async function startProofProvider() {
         reply("Visible child send proof");
       } else if (evidence.replyStep || evidence.announceStep) {
         reply(evidence.replyStep ? "REPLY_SKIP" : "ANNOUNCE_SKIP");
+      } else if (kind === "recap") {
+        reply("Visible child send proof activity");
+      } else if (kind === "completion-check") {
+        // The same turn is checking for unfinished work, not receiving another child reply.
+        reply("NO_REPLY");
       } else if (kind === "child") {
         reply(CHILD_MARKER);
       } else {
