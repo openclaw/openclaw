@@ -1,12 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { reasoningTagTextPolicy } from "@openclaw/ai/internal/openai";
+import { defaultLlmRuntime } from "@openclaw/ai/internal/runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { findSourceImportBackedges } from "../../test/helpers/source-import-closure.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { hasInternalDiagnosticEventListeners } from "../infra/diagnostic-event-listener-presence.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
-import { bindModelCompletionOwner } from "../llm/model-runtime-binding.js";
+import { bindModelCompletionOwner, bindModelLlmRuntime } from "../llm/model-runtime-binding.js";
 import {
   getModelTransportContext,
   withModelTransportContext,
@@ -283,8 +284,16 @@ it("stops before transport preparation when its owner retires during host initia
 });
 
 it.each(["owner", "auth", "signal"] as const)(
-  "does not start observing a completion after its %s retires during diagnostic loading",
+  "retains the dispatch and timeline outcome when %s retires during diagnostic loading",
   async (boundary) => {
+    const { completeSimple } =
+      await vi.importActual<typeof import("../llm/stream.js")>("../llm/stream.js");
+    mocks.complete.mockImplementationOnce(completeSimple);
+    const dispatch = vi.fn();
+    const observedModel = bindModelLlmRuntime(baseModel, {
+      ...defaultLlmRuntime,
+      completeSimple: dispatch,
+    });
     const reason = new Error("Completion retired.");
     const controller = new AbortController();
     let current = true;
@@ -308,7 +317,7 @@ it.each(["owner", "auth", "signal"] as const)(
       async () => {
         await expect(
           complete({
-            model: baseModel,
+            model: observedModel,
             assertCurrent: boundary === "owner" ? assertActive : undefined,
             auth: attachProviderAuthAuthority(auth, boundary === "auth" ? assertActive : undefined),
             options: { signal: controller.signal },
@@ -317,8 +326,19 @@ it.each(["owner", "auth", "signal"] as const)(
         flushDiagnosticsTimeline();
       },
     );
-    expect(mocks.complete).not.toHaveBeenCalled();
-    expect(existsSync(file)).toBe(false);
+    expect(dispatch).not.toHaveBeenCalled();
+    if (boundary === "signal") {
+      expect(existsSync(file)).toBe(false);
+    } else {
+      const events = readFileSync(file, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(events.filter((event) => event.name === "provider.request.started")).toHaveLength(1);
+      expect(events.filter((event) => event.type === "provider.request")).toEqual([
+        expect.objectContaining({ ok: false }),
+      ]);
+    }
   },
 );
 

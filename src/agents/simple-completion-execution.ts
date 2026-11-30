@@ -148,9 +148,7 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
     import("./embedded-agent-runner/run/attempt.model-diagnostic-lifecycle.js"),
     import("./embedded-agent-runner/run/attempt.model-diagnostic-observation.js"),
   ]);
-  // Loading observers can outlive the request. Recheck before emitting model.call.started.
-  params.assertCurrent?.();
-  assertProviderAuthAuthority(completionModel);
+  // Observer loading can outlive cancellation. Skip starting that logical call.
   completionOptions.signal?.throwIfAborted();
 
   // The prepared completion boundary is shared by metadata and plugin requests.
