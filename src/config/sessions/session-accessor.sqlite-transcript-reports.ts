@@ -337,17 +337,17 @@ async function withReportWorker<T>(
               fence,
             },
           );
-        } catch (error) {
+        } catch (restoreError) {
           if (
-            error instanceof SessionTranscriptWriterClaimReboundError &&
+            restoreError instanceof SessionTranscriptWriterClaimReboundError &&
             fenced.expectedWriterRunId === undefined
           ) {
-            const refusal = parseTranscriptAppendRefusal(error.cause);
+            const refusal = parseTranscriptAppendRefusal(restoreError.cause);
             if (refusal) {
               return err(refusal);
             }
           }
-          throw error;
+          throw restoreError;
         }
         return enqueue();
       };
