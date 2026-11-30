@@ -3807,16 +3807,17 @@ server.listen(0, "127.0.0.1", () => {
       .steps as WorkflowStep[];
     const setup = requiredWorkflowStep(steps, "Setup Node environment");
     const install = requiredWorkflowStep(steps, "Install publisher dependencies");
-    for (const [runnerBackend, platform, dependencyCache, warmAssets] of [
-      ["boat", "linux", "false", false],
-      ["boat", "linux-hosted", "false", true],
-      ["hybrid", "linux", "true", true],
-      ["blacksmith", "linux", "true", true],
+    for (const [runnerBackend, platform, runnerOs, dependencyCache, warmAssets] of [
+      ["boat", "linux", "Linux", "false", false],
+      ["boat", "linux-hosted", "Linux", "false", true],
+      ["boat", "macos", "macOS", "false", false],
+      ["hybrid", "linux", "Linux", "true", true],
+      ["blacksmith", "linux", "Linux", "true", true],
     ] as const) {
       const context = {
         eventName: "schedule" as const,
         repository: "openclaw/openclaw",
-        runnerOs: "Linux" as const,
+        runnerOs,
         runnerBackend,
         runAttempt: 1,
         matrix: { platform },
@@ -4087,7 +4088,6 @@ server.listen(0, "127.0.0.1", () => {
       "Warm pinned Bun release assets",
     );
     expect(publish).toMatchObject({
-      if: "runner.os == 'Linux'",
       uses: "./.github/actions/setup-test-bun",
       with: { "cache-mode": "read-write" },
     });
