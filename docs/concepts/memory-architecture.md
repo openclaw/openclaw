@@ -132,6 +132,8 @@ remaining gap is declaration coverage: only tools that declare their results
 as network-sourced participate, so output from tools that do not — local file
 reads, for example — does not taint the turn, and assistant text derived from
 it keeps its normal turn-derived provenance (`agent` in an owner turn).
+See [Freeform edits and quarantine](/concepts/memory-provenance#freeform-edits-and-quarantine)
+for the tools that affect writes to `MEMORY.md` and `USER.md`.
 
 ## The write path
 

@@ -278,9 +278,20 @@ matching rules. It is not a certificate that no related information remains.
 Root `MEMORY.md`, `USER.md`, and personal `users/<profile-id>/USER.md` keep
 one trust record per file with the file hash, origin class, time, and session
 of the latest tracked write. Tracked writes are the agent `write`, `edit`, and
-`apply_patch` tools, dreaming promotion, and `memory forget` rewrites. A tool
-write records `untrusted` when the turn is not an owner turn or when the turn
-is tainted by network-sourced tool results.
+`apply_patch` tools, dreaming promotion, and `memory forget` rewrites.
+
+| What happened in the turn                                                                                        | When a tracked agent write records `untrusted` |
+| ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| A non-owner sent the current message, including in a group chat                                                  | From the start of the turn                     |
+| `web_search`, `web_fetch`, `browser`, or `decision_evaluate` returned a result                                   | After the result, even in an owner turn        |
+| A [bundle MCP tool](/plugins/bundles#mcp-for-embedded-openclaw) returned a result, including from a local server | After the result                               |
+| A [plugin tool](/plugins/tool-plugins#network-sourced-results) returned content marked as network-sourced        | After the result                               |
+
+Tool Search carries the called tool's marker. For provider-native search, the
+marker depends on what the provider integration reports. A local file read adds
+no marker. In a group, OpenClaw checks the current sender even if the history
+includes other participants. The next user message clears the turn marker.
+Existing file trust records still apply.
 
 A record applies only to the exact content it hashed. A Control UI save, a
 shell command, an editor, git, or a sync client changes the file without a
