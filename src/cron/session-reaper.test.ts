@@ -434,7 +434,6 @@ describe("sweepCronRunSessions", () => {
   it.each([
     { sessionRetention: "not-a-duration", ageHours: 25, swept: true, pruned: 1 },
     { sessionRetention: "1h", ageHours: 2, swept: true, pruned: 1 },
-    { sessionRetention: "0h", ageHours: 100, swept: false, pruned: 0 },
   ])(
     "applies retention $sessionRetention",
     async ({ sessionRetention, ageHours, swept, pruned }) => {
@@ -442,6 +441,33 @@ describe("sweepCronRunSessions", () => {
       await writeEntry(sessionKey, { sessionId: "run1", updatedAt: now - ageHours * 3_600_000 });
       await expectSweep(now, pruned, swept, { cronConfig: { sessionRetention } });
       expect(Object.hasOwn(readSessionEntries(storePath), sessionKey)).toBe(!pruned);
+    },
+  );
+
+  it.each<string | false>([
+    false,
+    "0h0m0s",
+    ...["0", "0.0"].flatMap((value) => ["", "ms", "s", "m", "h", "d"].map((unit) => value + unit)),
+  ])(
+    "retains every session with disabled retention %s, then resumes pruning",
+    async (sessionRetention) => {
+      const oldKey = "agent:main:cron:job:run:old";
+      const recentKey = "agent:main:cron:job:run:recent";
+      const baseKey = "agent:main:cron:job";
+      const interactiveKey = "agent:main:main";
+      const survivors = {
+        [recentKey]: expiredRun("recent", { updatedAt: now - 3_600_000 }),
+        [baseKey]: expiredRun("base"),
+        [interactiveKey]: expiredRun("interactive"),
+      };
+      const entries = { [oldKey]: expiredRun("old"), ...survivors };
+      await seedSessionEntries(storePath, entries);
+
+      await expectSweep(now, 0, false, { cronConfig: { sessionRetention } });
+      expect(readSessionEntries(storePath)).toEqual(entries);
+
+      await expectSweep(now, 1, true, { cronConfig: { sessionRetention: "24h" } });
+      expect(readSessionEntries(storePath)).toEqual(survivors);
     },
   );
 
