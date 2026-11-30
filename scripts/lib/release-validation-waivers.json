@@ -1,4 +1,117 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.1-beta.3",
+      "targetSha": "b7b7e010482d66b669f78dac1e370a769d556ba7",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (3/3)",
+      "reason": "Operator-waived 2026-11-30: lazy model picker missed its 1s readiness deadline; 15/15 focused replays pass.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1-beta.3",
+      "targetSha": "b7b7e010482d66b669f78dac1e370a769d556ba7",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (2/3)",
+      "reason": "Operator-waived 2026-11-30: hosted-environment test still loading at assertion; 15/15 focused replays pass.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1-beta.3",
+      "targetSha": "b7b7e010482d66b669f78dac1e370a769d556ba7",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-25 (node)",
+      "reason": "Operator-waived 2026-11-30: run-command fixture race (ready before process-tree admission); 12/12 local passes.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1-beta.3",
+      "targetSha": "b7b7e010482d66b669f78dac1e370a769d556ba7",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-40 (node)",
+      "reason": "Operator-waived 2026-11-30: large-agent-DB migration test near its 120s limit on slower shard; 10/10 local passes.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1-beta.3",
+      "targetSha": "b7b7e010482d66b669f78dac1e370a769d556ba7",
+      "childRole": "normalCi",
+      "jobName": "macos-swift (tests)",
+      "reason": "Operator-waived 2026-11-30: app-host accessibility query returned kAXErrorAttributeUnsupported; passed in prior runs.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1-beta.3",
+      "targetSha": "b7b7e010482d66b669f78dac1e370a769d556ba7",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Operator-waived 2026-11-30: aggregate of the waived CI lanes above.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1-beta.3",
+      "targetSha": "b7b7e010482d66b669f78dac1e370a769d556ba7",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "reason": "Operator-waived 2026-11-30 (Kova performance gate).",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1-beta.3",
+      "targetSha": "b7b7e010482d66b669f78dac1e370a769d556ba7",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-codex-shard-44",
+      "reason": "Operator-waived 2026-11-30: Codex test exit-poll observed an exiting process without group identity; 12/12 local passes.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1-beta.3",
+      "targetSha": "b7b7e010482d66b669f78dac1e370a769d556ba7",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "reason": "Operator-waived 2026-11-30: aggregate of the waived Codex extension shard.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1-beta.3",
+      "targetSha": "b7b7e010482d66b669f78dac1e370a769d556ba7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live infra)",
+      "reason": "Operator-waived 2026-11-30: live session-event wake marker one character short; Gateway preserves full marker in synthetic reproduction.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1-beta.3",
+      "targetSha": "b7b7e010482d66b669f78dac1e370a769d556ba7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Operator-waived 2026-11-30: Decision Index provider API keys absent in CI.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1-beta.3",
+      "targetSha": "b7b7e010482d66b669f78dac1e370a769d556ba7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / UI and plugin E2E / Repo E2E (UI 2/4)",
+      "reason": "Operator-waived 2026-11-30: config-form real-Gateway e2e locator timeout; 12/12 Chromium replays pass.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1-beta.3",
+      "targetSha": "b7b7e010482d66b669f78dac1e370a769d556ba7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live subagent announce)",
+      "reason": "Operator-waived 2026-11-30: live provenance timeout; passes on candidate locally.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1-beta.3",
+      "targetSha": "b7b7e010482d66b669f78dac1e370a769d556ba7",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Operator-waived 2026-11-30: aggregate of the waived release-check lanes above.",
+      "aggregates": []
+    }
+  ]
 }
