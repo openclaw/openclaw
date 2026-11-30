@@ -1,12 +1,16 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { describe, expect, it } from "vitest";
+import { nestedToolActivityFixture } from "../test/nested-tool-activity-fixture.js";
 import { createQaBusState } from "./bus-state.js";
-import { hasModelSwitchContinuitySignal } from "./model-switch-eval.js";
+import { hasModelSwitchReadEvidence, readModelSwitchMission } from "./model-switch-eval.js";
 import { normalizeModelRef, splitModelRef } from "./model-switch.test-support.js";
 import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
 
-const continuity = "the model handoff preserved the QA mission after rereading the scenario pack";
-const richContinuity = continuity.replace("model handoff", "**model handoff**");
+const mission = "Check the candidate workspace before running scenarios.";
+const continuity = `Model handoff 00000000: ${mission}`;
 const readError = "alternate-model run did not return exact owned successful read evidence";
 
 async function runToolContinuity(
@@ -17,6 +21,9 @@ async function runToolContinuity(
     rerouted?: boolean;
     effective?: { provider?: string; model?: string };
     laterText?: string;
+    savedToMemory?: boolean;
+    codeModeStored?: boolean;
+    alternateRead?: string;
   } = {},
 ) {
   const state = createQaBusState();
@@ -65,23 +72,77 @@ async function runToolContinuity(
         providerMode: "mock-openai",
         primaryModel: "openai/primary-model",
         alternateModel: "OPENAI/alternate-alias",
-        gateway: {},
+        gateway: { workspaceDir: "/qa" },
       },
+      path,
+      hasModelSwitchReadEvidence,
+      readSessionTranscriptSummary: async () => ({ eventCursor: 1 }),
+      readQaSessionTranscriptEvents: async () => ({
+        events: [
+          ...[mission, params.alternateRead ?? mission].map((text, i) =>
+            nestedToolActivityFixture({
+              toolName: "read",
+              toolCallId: `read-${i}`,
+              input: {
+                path: i === 0 ? "@repo/qa/scenarios/index.yaml" : "repo/qa/scenarios/index.yaml",
+              },
+              text,
+            }),
+          ),
+          ...(params.savedToMemory
+            ? [
+                nestedToolActivityFixture({
+                  toolName: "write",
+                  toolCallId: "save-label",
+                  input: { path: "memory/note.md" },
+                  text: "saved",
+                }),
+              ]
+            : []),
+          ...(params.codeModeStored
+            ? [
+                {
+                  type: "custom",
+                  customType: "openclaw.code-mode-store",
+                  data: { set: { label: continuity }, delete: [], networkContent: {} },
+                },
+              ]
+            : []),
+        ],
+      }),
       splitModelRef,
       normalizeModelRef,
       normalizeLowercaseStringOrEmpty,
       resolveQaLiveTurnTimeoutMs: (_env: unknown, timeoutMs: number) => timeoutMs,
-      hasModelSwitchContinuitySignal,
+      readModelSwitchMission: async () => ({ instruction: mission, line: 120, limit: 4 }),
       runAgentPrompt,
     },
   });
 }
 
 describe("model-switch tool continuity terminal evidence", () => {
+  it("locates the mission in the supplied candidate checkout", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "qa-candidate-mission-"));
+    try {
+      const pack = path.join(root, "qa/scenarios");
+      await fs.mkdir(pack, { recursive: true });
+      await fs.writeFile(
+        path.join(pack, "index.yaml"),
+        "# Candidate-only header\npack:\n  kickoffTask: |-\n    Candidate notes:\n    QA mission:\n\n\n    Read the candidate instructions.\n",
+      );
+      expect(await readModelSwitchMission(root)).toEqual({
+        instruction: "Read the candidate instructions.",
+        line: 5,
+        limit: 4,
+      });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
   it("invokes the canonical alias target and accepts run-owned delivery", async () => {
     const result = await runToolContinuity({
-      reply: richContinuity,
-      outbound: continuity,
+      reply: continuity,
+      outbound: `**${continuity}**`,
       responseModel: "alternate-model-concrete",
       rerouted: false,
     });
@@ -90,9 +151,9 @@ describe("model-switch tool continuity terminal evidence", () => {
     expect(result.modelSwitchEvidence).toMatchObject({
       primary: { runId: "run-1" },
       alternate: { runId: "run-2", successfulToolNames: ["read"] },
-      terminalReply: { disposition: "visible", text: richContinuity },
+      terminalReply: { disposition: "visible", text: continuity },
     });
-    expect(result.steps[0]?.details).toBe(richContinuity);
+    expect(result.steps[0]?.details).toBe(continuity);
   });
 
   it.each([
@@ -105,8 +166,35 @@ describe("model-switch tool continuity terminal evidence", () => {
     await expect(runToolContinuity({ effective, rerouted: false })).rejects.toThrow(readError);
   });
 
+  it.each([
+    { savedToMemory: true },
+    { codeModeStored: true },
+    { alternateRead: "title: OpenClaw QA Scenario Pack" },
+  ])(
+    "rejects a matching reply without conversation-only and fresh read evidence: %j",
+    async (fault) => {
+      await expect(runToolContinuity(fault)).rejects.toThrow(
+        "keep the handoff label in conversation history",
+      );
+    },
+  );
   it("rejects an unchanged alternate route reported as rerouted", async () => {
     await expect(runToolContinuity({ rerouted: true })).rejects.toThrow(readError);
+  });
+
+  it("rejects a mission summary that could be answered from the follow-up alone", async () => {
+    await expect(
+      runToolContinuity({
+        reply:
+          "Model handoff: Understand this OpenClaw repo from source + docs before acting. QA mission confirmed.",
+      }),
+    ).rejects.toThrow("alternate-model terminal reply missed kickoff continuity");
+  });
+
+  it("rejects a matching first-turn label without the reread mission", async () => {
+    await expect(
+      runToolContinuity({ reply: "Model handoff 00000000: QA mission complete." }),
+    ).rejects.toThrow("alternate-model terminal reply missed kickoff continuity");
   });
 
   it("rejects unrelated later continuity text when the alternate reply lacks it", async () => {

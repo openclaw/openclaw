@@ -13,7 +13,7 @@ scenario:
   successCriteria:
     - Alternate model is actually requested.
     - A tool call still happens after the model switch.
-    - Final answer acknowledges the handoff and reread QA mission.
+    - The alternate reply combines a fresh handoff label from the first turn with the mission instruction from the reread file.
   docsRefs:
     - docs/help/testing.md
     - docs/concepts/model-failover.md
@@ -24,8 +24,8 @@ scenario:
     kind: flow
     summary: Verify switching models preserves session context and tool use instead of dropping into plain-text only behavior.
     config:
-      initialPrompt: "Read repo/qa/scenarios/index.yaml and summarize the QA scenario pack mission in one clause before any model switch."
-      followupPrompt: "The harness has already requested the alternate model for this turn. Do not call session_status or change models yourself. Tool continuity check: use the read tool to reread repo/qa/scenarios/index.yaml, then mention the model handoff and QA mission in one short sentence."
+      initialPrompt: "Use only the read tool on repo/qa/scenarios/index.yaml and summarize its QA mission in one clause. Keep the answer in this chat."
+      followupPrompt: "The harness has already requested the alternate model for this turn. Do not call session_status or change models yourself. Tool continuity check: use the read tool to reread repo/qa/scenarios/index.yaml starting at line {missionLine} for {missionLimit} lines. Return one plain-text line consisting of the handoff label from my first message, a space, and the first instruction directly below the QA mission heading in pack.kickoffTask, copied verbatim."
       promptSnippet: "Tool continuity check"
 
 flow:
@@ -43,13 +43,24 @@ flow:
             - ref: env
             - 60000
         - call: reset
+        - set: sessionKey
+          value:
+            expr: "`agent:qa:model-switch-tools:${randomUUID()}`"
+        - call: readModelSwitchMission
+          saveAs: mission
+          args:
+            - expr: env.repoRoot
+        - set: handoffLabel
+          value:
+            expr: "`Model handoff ${randomUUID().slice(0, 8)}:`"
         - call: runAgentPrompt
           saveAs: primaryRun
           args:
             - ref: env
-            - sessionKey: agent:qa:model-switch-tools
+            - sessionKey:
+                ref: sessionKey
               message:
-                expr: config.initialPrompt
+                expr: "`${config.initialPrompt} Start your answer with this handoff label: ${handoffLabel}`"
               timeoutMs:
                 expr: liveTurnTimeoutMs(env, 30000)
         - set: modelSwitchEvidence
@@ -64,13 +75,19 @@ flow:
         - assert:
             expr: "primaryRun?.waited?.terminalDelivery?.status === 'sent' && typeof primaryRun.waited.terminalDelivery.resultCount === 'number' && primaryRun.waited.terminalDelivery.resultCount > 0"
             message: default-model run did not return owned sent delivery evidence
+        - call: readSessionTranscriptSummary
+          saveAs: primaryTranscript
+          args:
+            - ref: env
+            - ref: sessionKey
         - call: runAgentPrompt
           saveAs: alternateRun
           args:
             - ref: env
-            - sessionKey: agent:qa:model-switch-tools
+            - sessionKey:
+                ref: sessionKey
               message:
-                expr: config.followupPrompt
+                expr: "config.followupPrompt.replace('{missionLine}', String(mission.line)).replace('{missionLimit}', String(mission.limit))"
               provider:
                 expr: expectedAlternate.provider
               model:
@@ -93,9 +110,18 @@ flow:
             expr: "(() => { const receipt = alternateRun?.waited?.terminalReceipt; return receipt?.runId === alternateRun?.started?.runId && Boolean(receipt.sessionId) && Boolean(receipt.turnId) && normalizeLowercaseStringOrEmpty(receipt.requested?.provider) === expectedAlternate.provider && receipt.requested?.model === expectedAlternate.model && Boolean(receipt.effective?.provider) && Boolean(receipt.effective?.model) && Boolean(receipt.effective?.responseModel) && (receipt.effective.provider !== receipt.requested.provider || receipt.effective.model !== receipt.requested.model ? receipt.rerouted === true : receipt.effective.responseModel === receipt.requested.model ? receipt.rerouted === false : typeof receipt.rerouted === 'boolean') && receipt.successfulToolNames?.includes('read') && receipt.terminalDisposition === 'visible' && `${receipt.effective.provider}/${receipt.effective.responseModel}` !== `${primaryRun.waited.terminalReceipt.effective.provider}/${primaryRun.waited.terminalReceipt.effective.responseModel}`; })()"
             message: alternate-model run did not return exact owned successful read evidence
         - assert:
-            expr: "alternateRun?.waited?.terminalReply?.disposition === 'visible' && hasModelSwitchContinuitySignal(alternateRun.waited.terminalReply.text)"
+            expr: "alternateRun?.waited?.terminalReply?.disposition === 'visible' && alternateRun.waited.terminalReply.text.trim() === `${handoffLabel} ${mission.instruction}`"
             message: alternate-model terminal reply missed kickoff continuity
         - assert:
             expr: "alternateRun?.waited?.terminalDelivery?.status === 'sent' && typeof alternateRun.waited.terminalDelivery.resultCount === 'number' && alternateRun.waited.terminalDelivery.resultCount > 0"
             message: alternate-model run did not return owned sent delivery evidence
+        # A label saved in workspace memory can survive even when conversation history is lost.
+        - call: readQaSessionTranscriptEvents
+          saveAs: transcript
+          args:
+            - ref: env
+            - ref: sessionKey
+        - assert:
+            expr: "hasModelSwitchReadEvidence(transcript.events, primaryTranscript.eventCursor, env.gateway.workspaceDir, mission.instruction)"
+            message: model-switch turns must read only the scenario pack and keep the handoff label in conversation history
       detailsExpr: alternateRun.waited.terminalReply.text

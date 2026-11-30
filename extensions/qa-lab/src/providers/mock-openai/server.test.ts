@@ -2066,33 +2066,6 @@ describe("qa mock openai server", () => {
     expect((await readDebug(server)).imageInputCount).toBe(1);
   });
 
-  it("rereads the current model-switch turn before reporting continuity", async () => {
-    const server = await startMockServer();
-
-    const response = await streamResponse(
-      server,
-      userInputs(
-        "Read QA_KICKOFF_TASK.md first.",
-        makeToolOutput("QA mission: read source and docs first."),
-        "Switch models now. Tool continuity check: reread QA_KICKOFF_TASK.md and mention the handoff in one short sentence.",
-      ),
-    );
-    expect(await response.text()).toContain('"name":"read"');
-
-    expect(
-      await reply(
-        server,
-        userInputs(
-          "Switch models now. Tool continuity check: reread QA_KICKOFF_TASK.md and mention the handoff in one short sentence.",
-          makeToolOutput(
-            "QA mission: Understand this OpenClaw repo from source + docs before acting.",
-          ),
-        ),
-        { model: "gpt-5.6-luna-alt" },
-      ),
-    ).toContain("model switch handoff confirmed");
-  });
-
   it("returns the Codex remote-compaction-v2 response shape", async () => {
     const server = await startMockServer();
 

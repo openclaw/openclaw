@@ -25,7 +25,7 @@ import {
 } from "./gateway-log-sentinel.js";
 import { resolveQaLiveTurnTimeoutMs } from "./live-timeout.js";
 import { splitQaModelRef } from "./model-selection.js";
-import * as modelSwitchEval from "./model-switch-eval.js";
+import { hasModelSwitchReadEvidence, readModelSwitchMission } from "./model-switch-eval.js";
 import { runQaCli } from "./qa-cli-process.js";
 import * as runtimeToolFixture from "./runtime-tool-fixture.js";
 import {
@@ -100,7 +100,8 @@ const qaSuiteScenarioIdentityDeps = {
   hasDiscoveryLabels: discoveryEval.hasDiscoveryLabels,
   reportsDiscoveryScopeLeak: discoveryEval.reportsDiscoveryScopeLeak,
   reportsMissingDiscoveryFiles: discoveryEval.reportsMissingDiscoveryFiles,
-  hasModelSwitchContinuitySignal: modelSwitchEval.hasModelSwitchContinuitySignal,
+  readModelSwitchMission,
+  hasModelSwitchReadEvidence,
   formatMemoryDreamingDay,
   resolveSessionTranscriptsDirForAgent,
   buildAgentSessionKey,

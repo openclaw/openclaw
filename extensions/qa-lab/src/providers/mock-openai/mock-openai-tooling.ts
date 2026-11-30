@@ -78,6 +78,13 @@ export function readTargetFromPrompt(prompt: string) {
   return "repo/package.json";
 }
 
+export function readArgsFromPrompt(prompt: string) {
+  const path = readTargetFromPrompt(prompt);
+  // Keep the requested instruction within the mock Code Mode read preview.
+  const mission = /tool continuity check:.*?starting at line (\d+) for (\d+) lines/iu.exec(prompt);
+  return mission ? { path, offset: Number(mission[1]), limit: Number(mission[2]) } : { path };
+}
+
 export function execCommandFromToolProgressPrompt(prompt: string) {
   return (
     /call the exec tool exactly once with this exact command before answering:\s*`([^`]+)`/i

@@ -202,7 +202,7 @@ import {
 } from "./mock-openai-tool-routing.js";
 import {
   buildWhatsAppAgentActionArgs,
-  readTargetFromPrompt,
+  readArgsFromPrompt,
   execCommandFromToolProgressPrompt,
   buildToolCallEventsWithArgs as buildRawToolCallEventsWithArgs,
   extractOrbitCode,
@@ -379,6 +379,7 @@ async function buildResponsesPayload(
   const prompt = extractLastUserText(input);
   const hasCompletedToolOutput = hasToolOutput(input);
   const allInputText = extractAllRequestTexts(input, body);
+  const completion = readScenarioToolCompletion(toolDeclarationBody, input, allInputText);
   const {
     rawToolOutput,
     hasCodeModeControlOutput,
@@ -387,8 +388,7 @@ async function buildResponsesPayload(
     completedToolName,
     scenarioToolOutput,
     toolJson,
-    hasCompletedStructuredWrite,
-  } = readScenarioToolCompletion(toolDeclarationBody, input, allInputText);
+  } = completion;
   const buildToolCallEventsWithArgs = (name: string, args: Record<string, unknown>) =>
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
   const hasCompactionRetryDurableContext = allInputText.includes(
@@ -937,7 +937,7 @@ async function buildResponsesPayload(
     return buildAssistantEvents("");
   }
   if (/remember this fact/i.test(prompt)) {
-    return buildAssistantEvents(buildAssistantText(input, body));
+    return buildAssistantEvents(buildAssistantText(input, body, completion));
   }
   if (sideEffectKind) {
     if (isSettledToolContinuation) {
@@ -1184,9 +1184,7 @@ async function buildResponsesPayload(
         return pending;
       }
     } else if (!hasToolOutput(progressInput)) {
-      return buildToolCallEventsWithArgs("read", {
-        path: readTargetFromPrompt(scenarioFamilyPrompt),
-      });
+      return buildToolCallEventsWithArgs("read", readArgsFromPrompt(scenarioFamilyPrompt));
     }
     const output = extractToolOutput(progressInput);
     const reply =
@@ -1212,9 +1210,7 @@ async function buildResponsesPayload(
           text: blockStreamingMarkers.first,
         },
         "read",
-        {
-          path: readTargetFromPrompt(blockStreamingPrompt),
-        },
+        readArgsFromPrompt(blockStreamingPrompt),
       );
     }
     return buildStreamingFinalAnswerEvents("msg_mock_block_2", blockStreamingMarkers.second);
@@ -1429,7 +1425,7 @@ async function buildResponsesPayload(
       ? extractFollowthroughEvidenceText(input)
       : extractAllToolOutputText(input);
     if (
-      hasCompletedStructuredWrite ||
+      completion.hasCompletedStructuredWrite ||
       /successfully (?:wrote|created|updated|replaced)/i.test(evidence)
     ) {
       return buildAssistantEvents(fixture.reply);
@@ -1634,7 +1630,7 @@ async function buildResponsesPayload(
   }
   const forkTask = extractMockSubagentContext(input);
   if (forkTask && /^Report the visible code from the requester transcript\./i.test(forkTask.task)) {
-    return buildAssistantEvents(buildAssistantText(input, body));
+    return buildAssistantEvents(buildAssistantText(input, body, completion));
   }
   const forkCompletion = readForkedContextCompletion(input);
   if (
@@ -1672,15 +1668,15 @@ async function buildResponsesPayload(
         message: "Waiting for the forked child to recover the visible code.",
       });
     }
-    return buildAssistantEvents(buildAssistantText(input, body));
+    return buildAssistantEvents(buildAssistantText(input, body, completion));
   }
   if (/tool continuity check/i.test(prompt) && !hasCompletedToolOutput) {
-    return buildToolCallEventsWithArgs("read", { path: "QA_KICKOFF_TASK.md" });
+    return buildToolCallEventsWithArgs("read", readArgsFromPrompt(prompt));
   }
   if (/repo contract followthrough check/i.test(allInputText)) {
     const repoEvidenceText = extractFollowthroughEvidenceText(input);
     if (
-      hasCompletedStructuredWrite ||
+      completion.hasCompletedStructuredWrite ||
       /successfully (?:wrote|created|updated|replaced)/i.test(repoEvidenceText) ||
       /status:\s*complete/i.test(repoEvidenceText)
     ) {
@@ -1718,7 +1714,7 @@ async function buildResponsesPayload(
   if (/personal task followthrough check/i.test(allInputText)) {
     const taskEvidenceText = extractFollowthroughEvidenceText(input);
     if (
-      hasCompletedStructuredWrite ||
+      completion.hasCompletedStructuredWrite ||
       /successfully (?:wrote|created|updated|replaced)/i.test(taskEvidenceText)
     ) {
       return buildAssistantEvents(
@@ -1763,7 +1759,7 @@ async function buildResponsesPayload(
     });
   }
   if (!hasCompletedToolOutput && /\b(read|inspect|repo|docs|scenario|kickoff)\b/i.test(prompt)) {
-    return buildToolCallEventsWithArgs("read", { path: readTargetFromPrompt(prompt) });
+    return buildToolCallEventsWithArgs("read", readArgsFromPrompt(prompt));
   }
   if (/visible skill marker/i.test(prompt) && !hasCompletedToolOutput) {
     return buildAssistantEvents("VISIBLE-SKILL-OK");
@@ -1777,7 +1773,7 @@ async function buildResponsesPayload(
   if (QA_NATIVE_STOP_DELAY_PROMPT_RE.test(prompt)) {
     await sleep(QA_NATIVE_STOP_DELAY_MS);
   }
-  return buildAssistantEvents(buildAssistantText(input, body));
+  return buildAssistantEvents(buildAssistantText(input, body, completion));
 }
 
 export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions) {

@@ -1,5 +1,8 @@
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { parseDocument } from "yaml";
+import { extractGatewayMessageText } from "../../gateway-log-sentinel.js";
+import { findQaMissionInstruction } from "../../model-switch-mission.js";
 import {
   type ResponsesInputItem,
   QA_STRANDED_FINAL_RECOVERY_PROMPT_RE,
@@ -39,6 +42,11 @@ import {
   parseToolOutputJson,
 } from "./mock-openai-input.js";
 import { readMockSubagentCompletion } from "./mock-openai-subagent-completion.js";
+import {
+  readScenarioToolCompletion,
+  resolveCurrentToolDeclarationSurface,
+  unwrapScenarioCatalogOutput,
+} from "./mock-openai-tool-routing.js";
 import {
   extractRememberedFact,
   extractOrbitCode,
@@ -153,7 +161,11 @@ export function buildImageGenerationCompletionReply(input: ResponsesInputItem[])
     : `${reply}\nMEDIA:${completedImageMediaPath}`;
 }
 
-export function buildAssistantText(input: ResponsesInputItem[], body: Record<string, unknown>) {
+export function buildAssistantText(
+  input: ResponsesInputItem[],
+  body: Record<string, unknown>,
+  completion?: ReturnType<typeof readScenarioToolCompletion>,
+) {
   const prompt = extractLastUserText(input);
   const imageCompletionReply = buildImageGenerationCompletionReply(input);
   if (imageCompletionReply) {
@@ -283,7 +295,30 @@ export function buildAssistantText(input: ResponsesInputItem[], body: Record<str
       : buildStrandedFinalRecoveryText();
   }
   if (/tool continuity check/i.test(prompt) && toolOutput) {
-    return `Protocol note: model switch handoff confirmed on ${model || "the requested model"}. QA mission from QA_KICKOFF_TASK.md still applies: understand this OpenClaw repo from source + docs before acting.`;
+    const kickoff = userTexts.findLast((text) =>
+      text.includes("Start your answer with this handoff label"),
+    );
+    const label = kickoff?.match(/Model handoff [0-9a-f]{8}:/u)?.[0];
+    const read =
+      completion ??
+      readScenarioToolCompletion(
+        resolveCurrentToolDeclarationSurface(body, input),
+        input,
+        allInputText,
+      );
+    const output = read.hasCodeModeControlOutput
+      ? read.toolOutput
+      : unwrapScenarioCatalogOutput(input, toolOutput, "content");
+    const payload = parseToolOutputJson(output);
+    const readText = payload ? extractGatewayMessageText(payload) : output;
+    let mission = findQaMissionInstruction(readText)?.text;
+    if (!mission && readText.trimStart().startsWith("kickoffTask:")) {
+      const kickoffTask = parseDocument(readText.trimStart()).get("kickoffTask");
+      if (typeof kickoffTask === "string") {
+        mission = findQaMissionInstruction(kickoffTask)?.text;
+      }
+    }
+    return label && mission ? `${label} ${mission}` : "Missing the handoff label or mission.";
   }
   if (/repo contract followthrough check/i.test(allInputText)) {
     const repoEvidenceText = [scenarioToolOutput, allInputText].filter(Boolean).join("\n");
