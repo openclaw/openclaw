@@ -491,6 +491,31 @@ it("restores the saved channel when update.run throws before creating a run", as
   expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe("stable");
 });
 
+it("keeps the saved channel when local maintenance completes but restart throws", async () => {
+  const configPath = path.join(home.home, "openclaw.json");
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+  await fs.writeFile(configPath, JSON.stringify({ update: { channel: "stable" } }));
+  const actual = await vi.importActual<typeof ConfigMutate>("../config/mutate.js");
+  mutateConfig.mockImplementation(actual.mutateConfigFileWithRetry);
+  prepareReply.mockResolvedValueOnce({ status: "current", version: VERSION, pluginsChanged: true });
+  const failure = new Error("The requested restart failed");
+  restartReply.mockRejectedValueOnce(failure);
+
+  await expect(
+    runReleaseUpdateCli({
+      json: true,
+      restart: true,
+      runningRoot: root,
+      channel: "beta",
+      storedChannel: "stable",
+      yes: true,
+      tag: VERSION,
+    }),
+  ).rejects.toThrow(failure);
+
+  expect(JSON.parse(await fs.readFile(configPath, "utf8")).update.channel).toBe("beta");
+});
+
 it.each(["refused", "failed"] as const)(
   "surfaces a config restore write failure after a known %s update",
   async (outcome) => {
