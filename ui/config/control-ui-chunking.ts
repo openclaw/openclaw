@@ -95,6 +95,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
       // Catalogs load these together; shared category icons must not pull in either page.
       return "plugin-catalog-runtime";
     case "ui/src/components/sandbox-host.ts":
+    case "ui/src/components/mcp-app-security.ts":
     case "ui/src/lib/widget-sandbox-host.ts":
     case "ui/src/lib/reactive/window-message.ts":
       // Shared sandbox transport helpers otherwise add a separate HTTP wave to Board.
@@ -196,7 +197,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/app/native-editor-locality.runtime.ts":
     case "ui/src/app/native-gateways.runtime.ts":
     case "ui/src/pages/plugins/icon-loader.ts":
-    case "ui/src/pages/plugins/plugin-icon-owner.ts":
     case "ui/src/components/desktop/desktop-source.ts":
     case "ui/src/components/solid/panel-loading-skeleton.tsx":
     case "ui/src/components/solid/sanitized-html.tsx":
@@ -204,19 +204,23 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/session-progress-cards.ts":
     case "ui/src/pages/templates/creator-publication.ts":
     case "src/shared/plugin-inline-view.ts":
-    case "src/agents/core-tool-facts.ts":
     case "ui/src/components/terminal/terminal-controller-lifecycle.ts":
     case "ui/src/components/terminal/terminal-pending-actions.ts":
     case "ui/src/components/terminal/terminal-session-storage.ts":
     case "ui/src/components/terminal/terminal-tab-readiness.ts":
       // Shared owners load together without retaining Chat's renderers on other routes.
       return "deferred-ui-support";
+    case "src/agents/core-tool-facts.ts":
+    case "ui/src/pages/plugins/plugin-icon-owner.ts":
+    case "ui/src/pages/chat/chat-tool-icon-artwork.ts":
+      // Optional artwork loads alongside its metadata; the live row already has its semantic glyph.
+      return "plugin-tool-artwork";
     case "ui/src/styles/panel-loading-skeleton.css":
       // Keep the inline string with its renderer so recursive Chat grouping cannot capture it.
       return "deferred-ui-support";
     case "ui/src/components/mcp-app-catalog.tsx":
     case "ui/src/lib/mcp-app-catalog.ts":
-    case "ui/src/components/mcp-app-security.ts":
+    case "ui/src/components/mcp-app-pane-events.ts":
     case "ui/src/lib/mcp-app-message-content.ts":
     case "ui/src/lib/protocol-validators.generated/board.js":
     case "ui/src/lib/board/provider.ts":
@@ -290,8 +294,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "node_modules/typebox/build/guard/index.mjs":
     case "node_modules/typebox/build/guard/unicode/unicode.mjs":
     case "node_modules/typebox/build/guard/unicode/unicode_segment.mjs":
-      // Protocol consumers share guards without evaluating the Chat route.
-      return "deferred-ui-support";
+      // Schema consumers own these guards. Chat's bulk read limit is schema-independent.
+      return "protocol-guards";
     case "packages/markdown-core/src/assistant-transcript.ts":
     case "packages/markdown-core/src/assistant-transcript-headers.ts":
     case "packages/markdown-core/src/html-tags.ts":
