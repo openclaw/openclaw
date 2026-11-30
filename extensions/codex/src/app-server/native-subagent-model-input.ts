@@ -22,6 +22,8 @@ import type {
   ParentOwner,
   ParentState,
 } from "./native-subagent-monitor-types.js";
+import type { CodexThreadTurnsListResponse } from "./protocol.js";
+import { isCodexAppServerRequestTimeoutError, isCodexAppServerRpcError } from "./rpc-error.js";
 
 /** Equality joins input to one live source; it never grants another source's models. */
 export function assertNativeModelInputCompatible(sender: ParentOwner, receiver: ParentOwner): void {
@@ -490,6 +492,7 @@ export async function prepareNativeModelToolInput(
       // A sole terminal turn can anchor cold recovery. With older turns present,
       // require the last terminal assignment known to this monitor.
       const assertReceiverCurrent = () => {
+        signal?.throwIfAborted();
         assertCurrent();
         configurationQualification?.assertCurrent();
         state.submissionStore?.assertCurrent();
@@ -502,18 +505,28 @@ export async function prepareNativeModelToolInput(
         }
       };
       assertReceiverCurrent();
-      const page = await dependencies.client.request(
-        "thread/turns/list",
-        { threadId: thread.id, limit: 1, sortDirection: "desc", itemsView: "summary" },
-        { signal, timeoutMs: 3_000, assertCurrent: assertReceiverCurrent },
-      );
+      let page: CodexThreadTurnsListResponse | undefined;
+      try {
+        page = await dependencies.client.request(
+          "thread/turns/list",
+          { threadId: thread.id, limit: 1, sortDirection: "desc", itemsView: "summary" },
+          { signal, timeoutMs: 3_000, assertCurrent: assertReceiverCurrent },
+        );
+      } catch (error) {
+        if (
+          !isCodexAppServerRequestTimeoutError(error) &&
+          !(isCodexAppServerRpcError(error) && error.method === "thread/turns/list")
+        ) {
+          throw error;
+        }
+      }
       assertReceiverCurrent();
-      const turn = page.data.length === 1 ? page.data[0] : undefined;
+      const turn = page?.data.length === 1 ? page.data[0] : undefined;
       const completedAt = turn?.completedAt ?? 0;
       if (
         turn?.id.trim() &&
         (turn.threadId === undefined || turn.threadId === thread.id) &&
-        (page.nextCursor == null ||
+        (page?.nextCursor == null ||
           dependencies.retiredChildren.settledTurnId(request.threadId, thread.id) === turn.id) &&
         turn.status === "completed" &&
         turn.error == null &&

@@ -12,6 +12,12 @@ import {
   parentRegistration,
   threadRead,
 } from "./native-subagent-monitor.test-support.js";
+import { assertCodexTurnStartResponse } from "./protocol-validators.js";
+import {
+  CodexAppServerLocalRequestCancellationError,
+  CodexAppServerRpcError,
+  CodexAppServerScopedRequestRejectedError,
+} from "./rpc-error.js";
 
 const target = "00000000-0000-4000-8000-000000000042";
 
@@ -182,7 +188,10 @@ it.each(["matching", "different", "history-only completion", "rejected send"] as
 
     await prepare();
     if (scenario === "history-only completion") {
-      metadata.thread.turns = [first, second];
+      metadata.thread.turns = [
+        assertCodexTurnStartResponse({ turn: first }).turn,
+        assertCodexTurnStartResponse({ turn: second }).turn,
+      ];
     }
     await client.sendInputOutput({ callId: "input", submissionId: "second" });
     if (scenario !== "history-only completion") {
@@ -317,6 +326,57 @@ it.each(["fork", "multiple turns", "more pages", "commentary only", "failed turn
   },
 );
 
+it.each(["timeout", "RPC error"])(
+  "admits cold worker input after a %s from another copy of the shared client",
+  async (outcome) => {
+    const { client, prepare, parent, runtime } = await coldChild();
+    vi.resetModules();
+    const other = await import("./rpc-error.js");
+    const error =
+      outcome === "timeout"
+        ? new other.CodexAppServerLocalRequestCancellationError(
+            "thread/turns/list",
+            "timed out",
+            true,
+          )
+        : new other.CodexAppServerRpcError(
+            { code: -32603, message: "history unavailable" },
+            "thread/turns/list",
+          );
+    client.setThreadTurns(target, error);
+    await prepare();
+    await client.sendInputOutput({ callId: "input", submissionId: "second" });
+    await client.startTurn("second", { threadId: target });
+    expect(parent.listPendingChildren().map((child) => child.runId)).not.toContain(
+      `codex-thread:${target}:turn:second`,
+    );
+    await client.completeTurn({
+      threadId: target,
+      turnId: "second",
+      status: "completed",
+      items: [agentMessage("answer", "Second result", "final_answer")],
+    });
+    await parent.unregister();
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        announceId: `codex-native:parent-thread:codex-thread:${target}:turn:second:succeeded`,
+        result: "Second result",
+      }),
+    );
+  },
+);
+
+it.each([
+  new CodexAppServerLocalRequestCancellationError("thread/turns/list", "aborted", true),
+  new CodexAppServerScopedRequestRejectedError("receiver authority revoked"),
+  new CodexAppServerRpcError({ message: "unrelated RPC failure" }, "thread/read"),
+  new Error("client is closed"),
+])("rejects cold worker input when history lookup reports %s", async (error) => {
+  const { client, prepare } = await coldChild();
+  client.setThreadTurns(target, error);
+  await expect(prepare()).rejects.toBe(error);
+});
+
 it("does not read history for inputs without a native submission ID", async () => {
   const { client, prepare } = await coldChild();
   await prepare(false);
@@ -330,11 +390,21 @@ it("refuses active children without an admitted execution before reading turn me
   expect(client.request.mock.calls.map(([method]) => method)).not.toContain("thread/turns/list");
 });
 
-it("refuses stale metadata after a receiver appears during turn lookup", async () => {
-  const { client, first, metadata, prepare } = await coldChild();
-  client.request.mockResolvedValueOnce(metadata).mockImplementationOnce(async () => {
-    await notifyChildStarted(client, "parent-thread", target);
-    return { data: [first], nextCursor: null };
-  });
-  await expect(prepare()).rejects.toThrow("receiver changed during input preparation");
-});
+it.each(["success", "timeout"])(
+  "refuses stale metadata after a receiver appears during turn lookup (%s)",
+  async (outcome) => {
+    const { client, first, metadata, prepare } = await coldChild();
+    client.request.mockResolvedValueOnce(metadata).mockImplementationOnce(async () => {
+      await notifyChildStarted(client, "parent-thread", target);
+      if (outcome === "timeout") {
+        throw new CodexAppServerLocalRequestCancellationError(
+          "thread/turns/list",
+          "timed out",
+          true,
+        );
+      }
+      return { data: [first], nextCursor: null };
+    });
+    await expect(prepare()).rejects.toThrow("receiver changed during input preparation");
+  },
+);

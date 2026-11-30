@@ -1,4 +1,5 @@
 import { coerceErrorMessage, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { defineCodexBuildState } from "../build-state.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 
 export const CODEX_APP_SERVER_OVERLOADED_ERROR_CODE = -32_001;
@@ -36,6 +37,12 @@ export function codexPrewriteRejectionCause(error: unknown): unknown {
     : error;
 }
 
+// A shared physical client can reject a request from another copy of this plugin build.
+const rpcErrors = defineCodexBuildState(
+  "openclaw.codexAppServerRpcErrors",
+  () => new WeakSet<Error>(),
+)();
+
 /** RPC error wrapper that preserves app-server error code and data. */
 export class CodexAppServerRpcError extends Error {
   readonly code?: number;
@@ -50,7 +57,12 @@ export class CodexAppServerRpcError extends Error {
     this.code = error.code;
     this.data = error.data;
     this.method = method;
+    rpcErrors.add(this);
   }
+}
+
+export function isCodexAppServerRpcError(error: unknown): error is CodexAppServerRpcError {
+  return error instanceof Error && rpcErrors.has(error);
 }
 
 export function isCodexThreadReadMissingError(error: unknown, threadId: string): boolean {
@@ -105,6 +117,16 @@ export class CodexAppServerLocalRequestCancellationError extends Error {
     super(`${method} ${reason}${detail ? `: ${detail}` : ""}`, { cause });
     this.name = "CodexAppServerLocalRequestCancellationError";
   }
+}
+
+export function isCodexAppServerRequestTimeoutError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    error.code === "CODEX_APP_SERVER_LOCAL_REQUEST_CANCELLED" &&
+    "reason" in error &&
+    error.reason === "timed out"
+  );
 }
 
 /** Codex rejects this exact code before enqueueing, including mutating requests. */

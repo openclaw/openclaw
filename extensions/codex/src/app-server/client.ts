@@ -92,17 +92,7 @@ type RequestOptions = {
 
 export { CodexAppServerRpcError } from "./rpc-error.js";
 
-export { isCodexAppServerOverloadError } from "./rpc-error.js";
-
-export function isCodexAppServerRequestTimeoutError(error: unknown): boolean {
-  return (
-    error instanceof Error &&
-    "code" in error &&
-    error.code === "CODEX_APP_SERVER_LOCAL_REQUEST_CANCELLED" &&
-    "reason" in error &&
-    error.reason === "timed out"
-  );
-}
+export { isCodexAppServerOverloadError, isCodexAppServerRequestTimeoutError } from "./rpc-error.js";
 
 export { isCodexAppServerBrokenPipeError } from "./client-diagnostics.js";
 
