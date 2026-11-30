@@ -411,17 +411,13 @@ async function exerciseTabbedPanel(page: Page) {
           return icons.map((icon) => {
             const box = icon.getBoundingClientRect();
             const glyph = icon.querySelector("svg")?.getBoundingClientRect();
-            // Docked tabs extend below their label row, so icons center on the label.
-            const label = icon
-              .closest(".tabstrip-tab")
-              ?.querySelector(".tabstrip-tab__label")
-              ?.getBoundingClientRect();
+            const base = icon.closest(".tabstrip-tab")?.getBoundingClientRect();
             return [
               box.width,
               box.height,
               glyph?.width,
               glyph?.height,
-              Math.abs(center(box) - center(label)),
+              Math.abs(center(box) - center(base)),
               center(box) - firstCenter,
             ];
           });
