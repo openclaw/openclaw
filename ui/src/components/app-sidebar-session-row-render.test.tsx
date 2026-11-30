@@ -296,6 +296,8 @@ it.each(["owner", "icon"] as const)(
     const initialGraphic = graphic?.style.maskImage;
     const archive = dom.query("[data-sidebar-session-archive]")!;
     const archiveIcon = archive.querySelector("svg");
+    const pin = dom.query<HTMLButtonElement>("[data-sidebar-session-pin]")!;
+    expect(pin.disabled).toBe(false);
     const row = dom.query(".sidebar-recent-session")!;
     const observer = new MutationObserver(() => {});
     observer.observe(content, { childList: true });
@@ -321,6 +323,7 @@ it.each(["owner", "icon"] as const)(
       owner: { actor: { type: "human", id: "ada", label: "Ada renamed" } },
     });
     flush();
+    expect(pin.disabled).toBe(true);
     expect(archive.getAttribute("aria-label")).toBe("Restore session: Research");
     expect(archive.querySelector("svg")).toBe(archiveIcon);
     expect(content.firstElementChild).toBe(artwork);
