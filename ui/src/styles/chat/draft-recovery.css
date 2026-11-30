@@ -1,0 +1,10 @@
+.private-composer-recovery__attachment {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.private-composer-recovery__attachment .btn,
+.file-draft-recovery__actions .btn {
+  max-width: 100%;
+  white-space: normal;
+}

@@ -5,6 +5,7 @@ import { downloadBlobFile } from "../../../lib/download.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { getChatAttachmentBlob } from "../attachment-payload-store.ts";
 import type { PrivateComposerDraft } from "./private-composer-recovery-dialog.tsx";
+import "../../../styles/chat/draft-recovery.css";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
@@ -57,7 +58,7 @@ export function PrivateComposerRecoveryDialog(
         {props.pendingReads > 0 && <p>{t("chat.privateDraftReload.reading")}</p>}
         <For each={props.attachments} keyed={(attachment) => attachment.id}>
           {(attachment) => (
-            <div class="field">
+            <div class="field private-composer-recovery__attachment">
               <span>{attachment().fileName ?? attachment().mimeType}</span>
               <button
                 type="button"

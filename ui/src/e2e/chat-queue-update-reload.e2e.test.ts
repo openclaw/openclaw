@@ -1,12 +1,17 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
+import { readControlUiE2eDownload } from "../test-helpers/control-ui-e2e-download.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   installMockGateway,
   createControlUiMockSameOriginGatewayScript,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
+import { selectFileAction } from "./chat-file-actions.test-support.ts";
 import { exactButton, newChatPage } from "./chat-flow.test-support.ts";
 import {
   createControlUiE2eSuite,
@@ -73,7 +78,12 @@ function expectSession(pane: Locator, sessionKey: string) {
     .toBe(sessionKey);
 }
 
-async function reviewStaleBuild(page: Page, gateway: Gateway, build: string) {
+async function reviewStaleBuild(
+  page: Page,
+  gateway: Gateway,
+  build: string,
+  review = { title: "Unsent Incognito draft", action: "Review private draft" },
+) {
   const automaticReload = page.waitForEvent("domcontentloaded");
   await disconnectGateway(page, gateway);
   await gateway.deferNext("connect");
@@ -87,12 +97,14 @@ async function reviewStaleBuild(page: Page, gateway: Gateway, build: string) {
     retryable: false,
   });
   const refresh = page.getByRole("button", { name: /OpenClaw was updated/u });
-  const dialog = page.locator('openclaw-modal-dialog[label="Unsent Incognito draft"]');
+  const dialog = page
+    .locator("openclaw-modal-dialog")
+    .filter({ has: page.getByText(review.title, { exact: true }) });
   const outcome = await Promise.race([
     automaticReload.then(() => "reloaded" as const),
     (async () => {
       await refresh.click();
-      await exactButton(page, "Review private draft").click();
+      await exactButton(page, review.action).click();
       await dialog.waitFor();
       return "held" as const;
     })(),
@@ -108,6 +120,206 @@ async function visitSession(page: Page, name: string) {
 }
 
 suite.define(() => {
+  it.each([390, 1280])("keeps file draft recovery actions readable at %s pixels", async (width) => {
+    const page = await newChatPage(suite, {
+      viewport: { width, height: width === 390 ? 844 : 900 },
+      reducedMotion: "reduce",
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
+    await page.clock.install();
+    await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
+    const name = "regional-release-compatibility-and-validation-checklist.txt";
+    const original = "Synthetic release evidence.";
+    const edited = original + " Keep these unsaved regional findings.";
+    const gateway = await installMockGateway(page, {
+      operatorScopes: ["operator.admin"],
+      featureMethods: ["chat.startup", "chat.metadata", "sessions.files.get", "sessions.files.set"],
+      historyMessages: [{ role: "assistant", content: `Review \`${name}\`.` }],
+      methodResponses: {
+        "sessions.files.get": {
+          sessionKey: "agent:main:main",
+          root: "/workspace",
+          file: {
+            hash: "original",
+            kind: "read",
+            missing: false,
+            name,
+            path: name,
+            workspacePath: name,
+            content: original,
+            previewKind: "text",
+            contentEncoding: "utf8",
+          },
+        },
+      },
+    });
+    await page.goto(suite.server.baseUrl + "chat");
+    await page.locator("a.markdown-file-link").click();
+    if (width === 390) {
+      await exactButton(page, "Edit file").click();
+    } else {
+      await selectFileAction(page.locator(".sidebar-file-view:visible"), "Edit file");
+    }
+    const editor = page.locator(".cm-content:visible");
+    await editor.click();
+    await editor.press("ControlOrMeta+End");
+    await page.keyboard.type(" Keep these unsaved regional findings.");
+    const { dialog, outcome } = await reviewStaleBuild(page, gateway, "file-recovery-replacement", {
+      title: "Review file drafts",
+      action: "Review file drafts",
+    });
+    expect(outcome).toBe("held");
+    const panel = dialog.locator(".exec-approval-card");
+    const actions = ["Copy ", "Download ", "Discard "].map((prefix) =>
+      exactButton(dialog, prefix + name),
+    );
+    const geometry = [];
+    for (const button of actions) {
+      await button.scrollIntoViewIfNeeded();
+      geometry.push(
+        await button.evaluate((element) => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const box = element.getBoundingClientRect();
+          return {
+            button: box.toJSON(),
+            glyphs: [...range.getClientRects()].map((rect) => rect.toJSON()),
+            hit: element.contains(
+              document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2),
+            ),
+          };
+        }),
+      );
+    }
+    if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+      const frame = await takeControlUiScreenshotFrame(page, panel, actions, {
+        animations: "disabled",
+      });
+      await writeFile(path.join(suite.artifactDir, `file-recovery-${width}.png`), frame.png);
+      await writeFile(
+        path.join(suite.artifactDir, `file-recovery-${width}.json`),
+        JSON.stringify(geometry, null, 2),
+      );
+    }
+    for (const item of geometry) {
+      expect(item.button.left).toBeGreaterThanOrEqual(0);
+      expect(item.button.right).toBeLessThanOrEqual(width);
+      expect(item.hit).toBe(true);
+      for (const rect of item.glyphs) {
+        expect(rect.left, "action text must remain inside its button").toBeGreaterThanOrEqual(
+          item.button.left - 0.5,
+        );
+        expect(rect.right, "action text must remain inside its button").toBeLessThanOrEqual(
+          item.button.right + 0.5,
+        );
+      }
+    }
+    await actions[0]!.click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(edited);
+    const download = page.waitForEvent("download");
+    await actions[1]!.click();
+    expect(await readControlUiE2eDownload(await download)).toEqual(Buffer.from(edited));
+    await exactButton(dialog, "Keep drafts").click();
+    expect(await gateway.getRequests("sessions.files.set")).toHaveLength(0);
+  });
+
+  it.each([390, 1280])("keeps private draft downloads readable at %s pixels", async (width) => {
+    const page = await newChatPage(suite, {
+      viewport: { width, height: width === 390 ? 844 : 900 },
+      reducedMotion: "reduce",
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
+    await page.clock.install();
+    await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
+    const key = "agent:main:dashboard:incognito-recovery-files";
+    const text = "Keep the regional compatibility review and its original attachments.";
+    const files = [
+      "regional-release-compatibility-and-validation-checklist.txt",
+      "releaseEvidenceForRegionalCompatibilityAndRollbackValidation.txt",
+      "notes.txt",
+    ].map((name) => ({
+      name,
+      mimeType: "text/plain",
+      buffer: Buffer.from("Synthetic bytes: " + name),
+    }));
+    const gateway = await installMockGateway(page, {
+      sessions: [
+        { key, label: "Private release evidence", incognito: true, kind: "direct", updatedAt: 1 },
+      ],
+      sessionTranscripts: {
+        [key]: { messages: [{ role: "assistant", content: "Review the release evidence." }] },
+      },
+    });
+    await page.goto(suite.server.baseUrl + "chat/main/dashboard/incognito-recovery-files");
+    const composer = page.locator(composerSelector);
+    await composer.fill(text);
+    await page.locator(".agent-chat__file-input").setInputFiles(files);
+    await page.getByText("notes.txt", { exact: true }).first().waitFor();
+    const { dialog, outcome } = await reviewStaleBuild(page, gateway, "recovery-file-replacement");
+    expect(outcome).toBe("held");
+    const panel = dialog.locator(".exec-approval-card");
+    for (const [index, file] of files.entries()) {
+      const download = exactButton(dialog, "Download " + file.name);
+      await download.scrollIntoViewIfNeeded();
+      const geometry = await download.evaluate((button) => {
+        const field = button.parentElement!;
+        const bounds = field.getBoundingClientRect();
+        const rect = button.getBoundingClientRect();
+        const ranges = [...field.childNodes].flatMap((child) => {
+          const range = document.createRange();
+          range.selectNodeContents(child);
+          return [...range.getClientRects()].map((glyph) => glyph.toJSON());
+        });
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return {
+          field: bounds.toJSON(),
+          button: rect.toJSON(),
+          ranges,
+          hit: button.contains(hit),
+          scrollWidth: field.scrollWidth,
+          clientWidth: field.clientWidth,
+          viewport: { width: innerWidth, height: innerHeight },
+          documentWidth: document.documentElement.scrollWidth,
+        };
+      });
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        const frame = await takeControlUiScreenshotFrame(page, panel, [download], {
+          animations: "disabled",
+        });
+        const name = `private-download-${width}-${index}`;
+        await writeFile(path.join(suite.artifactDir, name + ".png"), frame.png);
+        await writeFile(
+          path.join(suite.artifactDir, name + ".json"),
+          JSON.stringify(geometry, null, 2),
+        );
+      }
+      expect(geometry.documentWidth).toBe(width);
+      expect(
+        geometry.scrollWidth - geometry.clientWidth,
+        "attachment rows must not require horizontal scrolling",
+      ).toBeLessThanOrEqual(1);
+      expect(geometry.button.right).toBeLessThanOrEqual(geometry.field.right + 0.5);
+      expect(geometry.button.bottom).toBeLessThanOrEqual(geometry.viewport.height);
+      for (const glyph of geometry.ranges) {
+        expect(
+          glyph.right,
+          "the complete filename and download label must fit",
+        ).toBeLessThanOrEqual(geometry.field.right + 0.5);
+      }
+      expect(geometry.hit).toBe(true);
+      const downloaded = page.waitForEvent("download");
+      await download.click();
+      const result = await downloaded;
+      expect(result.suggestedFilename()).toBe(file.name);
+      expect(await readControlUiE2eDownload(result)).toEqual(file.buffer);
+    }
+    await exactButton(dialog, "Copy text").click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(text);
+    await exactButton(dialog, "Keep in this tab").click();
+    expect(await composer.inputValue()).toBe(text);
+    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+  });
+
   it.each([
     { resolution: "save", split: false, cachedSplit: false, narrow: false, otherPage: false },
     { resolution: "cancel", split: false, cachedSplit: false, narrow: false, otherPage: false },

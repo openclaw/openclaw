@@ -4,6 +4,7 @@ import { copyToClipboard } from "../../../lib/clipboard.ts";
 import { downloadTextFile } from "../../../lib/download.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { FileSidebarContent } from "./chat-sidebar-content-types.ts";
+import "../../../styles/chat/draft-recovery.css";
 
 registerFilePreviewEnglish();
 
@@ -91,7 +92,7 @@ export function FileDraftRecoveryDialog(props: {
                   <span>{entry.path}</span>
                   <textarea readonly rows="6" value={entry.content} />
                 </label>
-                <div class="exec-approval-actions">
+                <div class="exec-approval-actions file-draft-recovery__actions">
                   <button type="button" class="btn" onClick={() => void copyDraft(entry)}>
                     {copied() === entry
                       ? t("common.copied")
