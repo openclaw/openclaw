@@ -276,6 +276,12 @@ that input. Telegram also records this origin for a single directly authored
 text request; a forwarded message is not proof of such a request. Origin does
 not grant owner permissions, and a missing origin does not prove human input.
 
+On Claude CLI, another participant can steer an owner’s active turn without
+changing its execution permissions. Once the turn accepts input it cannot
+attribute directly to that same owner, its tool factories no longer report a
+direct user origin and its `before_tool_call` hooks no longer attest owner
+authorship. A run ID alone is not proof that the owner asked for a later action.
+
 A background exec completion wake carries
 `{ kind: "internal_system", sourceTool: "exec", runId }`, where `runId` names
 the run whose `exec` call started the command. Compare it with the `runId` the

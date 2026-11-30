@@ -133,6 +133,7 @@ function createPluginToolPermissionHandler(params: {
         ...(run.sessionKey ? { sessionKey: run.sessionKey } : {}),
         sessionId: run.sessionId,
         runId: run.runId,
+        operationalRunInstance: run.admittedRunContext?.operationalRunInstance,
         ...(run.trigger ? { trigger: run.trigger } : {}),
         ...(run.approvalReviewerDeviceId
           ? { approvalReviewerDeviceId: run.approvalReviewerDeviceId }

@@ -954,7 +954,7 @@ describe("gateway agent handler", () => {
         },
         idempotencyKey: "test-inter-session-marker",
       },
-      { reqId: "inter-session-marker" },
+      { reqId: "inter-session-marker", client: createSyntheticPluginRuntimeClient() },
     );
 
     const callArgs = await waitForAgentCommandCall<

@@ -1,0 +1,2 @@
+# Prove mixed-author steering from native stdin through the MCP factory cache and tool hook, plus the real RPC scope boundary.
+107

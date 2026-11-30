@@ -17,8 +17,10 @@ import type {
   ReplyBackendQueueMessageOptions,
   ReplyBackendQueueMessageResult,
 } from "../../sessions/session-controller.contracts.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { loadCliPromptImages } from "./helpers.js";
+import { recordCliSubmittedInput } from "./input-attribution.js";
 import { cliBackendLog } from "./log.js";
 import { readCliPromptContext, toCliModelRequestPayload } from "./model-request-hook.js";
 import type { PreparedCliRunContext } from "./types.js";
@@ -29,7 +31,16 @@ export function createSteeredCliMessageInjection(params: {
   signal: AbortSignal;
   /** Owning run: its working directory, media roots, and before_model_request gate. */
   context: {
-    params: Pick<PreparedCliRunContext["params"], "cwd" | "workspaceDir" | "config" | "agentId">;
+    params: Pick<
+      PreparedCliRunContext["params"],
+      | "cwd"
+      | "workspaceDir"
+      | "config"
+      | "agentId"
+      | "admittedRunContext"
+      | "replyOperation"
+      | "senderIsOwner"
+    >;
     backendResolved: Pick<PreparedCliRunContext["backendResolved"], "id">;
     beforeModelRequest?: PreparedCliRunContext["beforeModelRequest"];
   };
@@ -100,6 +111,16 @@ export function createSteeredCliMessageInjection(params: {
               assertInjectionCurrent();
               submit();
               submitted = true;
+              const run = params.context.params;
+              if (run.senderIsOwner) {
+                recordCliSubmittedInput(
+                  run.admittedRunContext?.operationalRunInstance,
+                  run.replyOperation?.requesterPrincipalKey,
+                  recorder && (options?.isInboundUserMessage || options?.isInboundUserReply)
+                    ? getUserTurnTranscriptAdmissionOwner(recorder)
+                    : undefined,
+                );
+              }
               params.onInputSubmitted?.();
             });
           } catch (cause) {

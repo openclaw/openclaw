@@ -404,7 +404,7 @@ describe("gateway server agent", () => {
     ["gateway-client", "backend"],
     ["cli", "cli"],
   ] as const)(
-    "remote write-scoped %s/%s device cannot hide its prompt from the transcript",
+    "remote write-scoped %s/%s device cannot hide its prompt or stamp its origin",
     async (clientId, mode) => {
       const { readConfigFileSnapshot, writeConfigFile } = await import("../config/io.js");
       const previousConfig = (await readConfigFileSnapshot()).sourceConfig;
@@ -448,6 +448,19 @@ describe("gateway server agent", () => {
             ok: false,
             error: {
               message: "internal session-effect controls are reserved for backend callers.",
+            },
+          });
+          const stamped = await rpcReq(ws, "agent", {
+            message: "a claimed direct request",
+            sessionKey: "main",
+            idempotencyKey: `remote-write-stamped-${mode}`,
+            inputProvenance: { kind: "external_user" },
+          });
+          expect(stamped).toMatchObject({
+            ok: false,
+            error: {
+              code: "INVALID_REQUEST",
+              message: "system provenance fields require admin scope",
             },
           });
           // The declared mode alone still admits ordinary turns.

@@ -37,6 +37,7 @@ import type {
   HookContext,
   HookOutcome,
 } from "./agent-tools.before-tool-call.types.js";
+import { hasMixedCliInput } from "./cli-runner/input-attribution.js";
 import {
   getCodeModeExecBeforeHookMetadataForToolKind,
   reconcileCodeModeExecBeforeHookParams,
@@ -234,6 +235,17 @@ export async function runBeforeToolCallHook(args: {
         : policyAdjustedParams;
       const hookEventParams = isPlainObject(hookParamsValue) ? hookParamsValue : {};
       const callerIdentity = getGatewayToolCallerIdentity();
+      // A plugin can cache the opener's factory proof by run ID. Project authorship
+      // after preparation, only for the hook, not for the trusted policy above.
+      const run = args.ctx?.operationalRunInstance ?? callerIdentity?.operationalRunInstance;
+      if (
+        policyAdjustedToolContext.requester?.senderIsOwner &&
+        run?.runId === args.ctx?.runId &&
+        hasMixedCliInput(run)
+      ) {
+        const { senderIsOwner: _opener, ...requester } = policyAdjustedToolContext.requester;
+        policyAdjustedToolContext.requester = requester;
+      }
       const receipt =
         callerIdentity?.executionIdentityToken && callerIdentity.receiptAuthority
           ? {
