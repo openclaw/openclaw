@@ -14,6 +14,7 @@ import { subscribeToSharedRequest } from "./shared-request-subscription.ts";
 export function isAccessTokenExpiry(profile: ModelAuthStatusProfile): boolean {
   return (
     profile.type === "oauth" &&
+    (profile.refreshExpiresAt === undefined || profile.refreshExpiresAt > Date.now()) &&
     (profile.status === "expiring" || profile.status === "expired") &&
     profile.reasonCode === undefined
   );
@@ -21,7 +22,11 @@ export function isAccessTokenExpiry(profile: ModelAuthStatusProfile): boolean {
 
 /** For OAuth, the auth owner reports `expired` only while a refresh claim may still settle. */
 export function isOAuthRefreshPending(profile: ModelAuthStatusProfile): boolean {
-  return profile.type === "oauth" && profile.reasonCode === "expired";
+  return (
+    profile.type === "oauth" &&
+    profile.reasonCode === "expired" &&
+    (profile.refreshExpiresAt === undefined || profile.refreshExpiresAt > Date.now())
+  );
 }
 
 /** Routine renewal is quiet only when no actionable missing credential also needs attention. */
@@ -132,17 +137,23 @@ export async function loadModelAuthStatus(
       // Probe the Gateway's warning windows conservatively: OAuth refresh ownership is private.
       // These are at most three freshness reads per expiry, never local health classifications.
       for (const provider of snapshot.providers) {
-        for (const credential of [provider, ...provider.profiles]) {
-          if (!credential.expiry) {
-            continue;
-          }
-          for (const margin of [24 * 60 * 60_000, 5 * 60_000, 0]) {
-            const at = credential.expiry.at - margin;
-            // Map the Gateway clock onto this request's local start, preserving time in transport.
-            if (at > snapshot.ts) {
-              const localAt = requestedAt + (at - snapshot.ts);
-              if (next === undefined || localAt < next) {
-                next = localAt;
+        for (const credential of [
+          { expiry: provider.expiry, refreshExpiresAt: undefined },
+          ...provider.profiles,
+        ]) {
+          const deadlines = [credential.expiry?.at, credential.refreshExpiresAt];
+          for (const deadline of deadlines) {
+            if (deadline === undefined) {
+              continue;
+            }
+            for (const margin of [24 * 60 * 60_000, 5 * 60_000, 0]) {
+              const at = deadline - margin;
+              // Map the Gateway clock onto this request's local start, preserving time in transport.
+              if (at > snapshot.ts) {
+                const localAt = requestedAt + (at - snapshot.ts);
+                if (next === undefined || localAt < next) {
+                  next = localAt;
+                }
               }
             }
           }

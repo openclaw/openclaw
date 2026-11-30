@@ -61,6 +61,8 @@ const enSidebarAttention = {
     signInRequired: "Sign-in required",
     apiKeyRequired: "API key needs attention",
     signIn: "Sign in",
+    signInEnds:
+      "Your {provider} sign-in for {account} ends {time}. Sign in again to keep using it.",
     updateApiKey: "Update API key",
     modelAuthExpiredState: "{status} · {time}",
     modelAuthExpiredWithScope: "{scope} · {status} · {time}",

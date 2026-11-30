@@ -18,7 +18,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function setup(expiresInMs?: number) {
+async function setup(expiresInMs?: number, refreshGrant = false) {
   vi.useFakeTimers();
   vi.setSystemTime(Date.UTC(2026, 8, 17));
   let visibility: DocumentVisibilityState = "visible";
@@ -34,11 +34,22 @@ async function setup(expiresInMs?: number) {
           displayName: "Test",
           status: expired ? "expired" : expiresInMs === 60_000 ? "expiring" : "ok",
           expiry:
-            expiresAt === undefined
+            expiresAt === undefined || refreshGrant
               ? undefined
               : { at: expiresAt, remainingMs: expiresAt - Date.now(), label: "remaining" },
           profiles: [
-            { profileId: "test:token", type: "token", status: expired ? "expired" : "ok" },
+            {
+              profileId: "test:token",
+              type: refreshGrant ? "oauth" : "token",
+              status: expired ? "expired" : "ok",
+              ...(refreshGrant
+                ? {
+                    refreshExpiresAt: expiresAt,
+                    email: "person@example.com",
+                    planLabel: "Google AI Ultra plan",
+                  }
+                : {}),
+            },
           ],
         },
       ],
@@ -63,6 +74,24 @@ async function setup(expiresInMs?: number) {
     },
   };
 }
+
+it("shows one non-blocking grant notice only in the last 24 hours", async () => {
+  const h = await setup(25 * 60 * 60_000, true);
+  expect(store?.entries).toEqual([]);
+  await vi.advanceTimersByTimeAsync(60 * 60_000 - 1);
+  expect(store?.entries).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(h.authRequest).toHaveBeenCalledTimes(2);
+  expect(store?.entries).toMatchObject([
+    {
+      severity: "warning",
+      requiresAction: false,
+      detail:
+        "Your Google AI Ultra plan sign-in for person@example.com ends in 24h. Sign in again to keep using it.",
+      inlineAction: { label: "Sign in", routeId: "model-providers" },
+    },
+  ]);
+});
 
 it.each(["visible", "hidden"] as const)(
   "refreshes expired credentials once after a %s deadline",
