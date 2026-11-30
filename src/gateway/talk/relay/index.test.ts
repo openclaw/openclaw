@@ -1009,7 +1009,7 @@ describe("talk realtime gateway relay", () => {
   }
 
   async function createRunRelay(
-    overrides: Partial<RealtimeVoiceBridge> = {},
+    overrides: Partial<RealtimeVoiceBridge>,
     options: Parameters<typeof createAbortableRelayRunFixture>[1] = {},
   ) {
     const bridge = makeRelayTransport(overrides);

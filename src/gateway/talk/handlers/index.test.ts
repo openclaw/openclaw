@@ -1901,7 +1901,7 @@ describe("talk.client.toolCall handler", () => {
 });
 
 describe("talk.client.steer handler", () => {
-  const createSteerContext = async (ownerConnId = "conn-1") => {
+  const createSteerContext = async (ownerConnId: string) => {
     const target = await prepareTalkSessionTarget({}, "agent:main:main");
     const source = createRpcSourceForTest(
       {

@@ -89,7 +89,7 @@ const otherCreator = { type: "human", source: "profile", id: "another-person" } 
 
 function writeSession(
   sessionId: string,
-  overrides: Partial<Parameters<typeof replaceSessionEntry>[1]> = {},
+  overrides: Partial<Parameters<typeof replaceSessionEntry>[1]>,
   scope: Parameters<typeof replaceSessionEntry>[0] = voiceScope,
 ) {
   return replaceSessionEntry(scope, {
