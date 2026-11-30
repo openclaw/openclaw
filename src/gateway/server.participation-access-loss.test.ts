@@ -608,7 +608,7 @@ it("refuses a queued message when access is downgraded before its turn", async (
   );
 });
 
-it("stops nothing on an equal access write or a role upgrade, and every session on a role downgrade", async ({
+it("stops nothing on an equal access write or a role upgrade, the lowered session's run on an access downgrade, and the rest on a role downgrade", async ({
   signal,
 }) => {
   await withInvitedGuestGateway(
@@ -619,6 +619,9 @@ it("stops nothing on an equal access write or a role upgrade, and every session 
       const second = await sharedSession(fixture, signal, "Second");
       await startHeld(fixture, signal, "invited", first, "hold-first");
       await startHeld(fixture, signal, "invited", second, "hold-second");
+      // A streaming run passed admission, which recorded Carol as its requester. Accepted edge
+      // (chat-abort-stop-work.ts): a run admitted in the same instant as a write is not recorded
+      // yet and finishes; no test pins that window.
       await until(() => replies.held("hold-first") && replies.held("hold-second"), "runs");
 
       await fixture.sender.request(
@@ -635,13 +638,19 @@ it("stops nothing on an equal access write or a role upgrade, and every session 
       expect(aborted(fixture, "hold-second")).toBeUndefined();
 
       await fixture.sender.request(
+        "session.members.setAccess",
+        { agentId: "main", sessionKey: first, identityId: fixture.carol.id, access: "read" },
+        { signal },
+      );
+      expect(aborted(fixture, "hold-first")).toMatchObject({ stopReason: "access-reduced" });
+      expect(aborted(fixture, "hold-second")).toBeUndefined();
+
+      await fixture.sender.request(
         "users.setRole",
         { profileId: fixture.carol.id, role: "guest" },
         { signal },
       );
-      for (const runId of ["hold-first", "hold-second"]) {
-        expect(aborted(fixture, runId)).toMatchObject({ stopReason: "access-reduced" });
-      }
+      expect(aborted(fixture, "hold-second")).toMatchObject({ stopReason: "access-reduced" });
     },
     { maxInvitedAccess: "send" },
   );
