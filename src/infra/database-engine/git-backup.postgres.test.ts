@@ -95,7 +95,7 @@ describe.skipIf(!connection)("PostgreSQL Git backup discovery and verification",
     requireGitCommand(repository, args, { env: gitEnv });
   const backup = (
     repositoryPath: string,
-    options: Partial<Parameters<typeof createGitBackup>[0]> = {},
+    options: Partial<Parameters<typeof createGitBackup>[0]>,
   ) => createGitBackup({ repositoryPath, stateDir, databases, ...options });
   async function commitFixture(repository: string, message: string) {
     await git(repository, ["add", "."]);

@@ -230,7 +230,7 @@ export function waitFor<T>(params: {
   });
 }
 
-function readPositiveIntegerEnv(name: string, env: NodeJS.ProcessEnv = process.env): number | null {
+function readPositiveIntegerEnv(name: string, env: NodeJS.ProcessEnv): number | null {
   const value = Number.parseInt(env[name] ?? "", 10);
   return Number.isFinite(value) && value > 0 ? value : null;
 }
