@@ -138,6 +138,7 @@ it("prints only its accepted run's Gateway warnings on stderr without changing t
     return reply;
   });
   await agentCliCommand({ message: "hi", sessionKey: main, json: true }, jsonRuntime);
+  expect(runtime.error).toHaveBeenCalledTimes(1);
   expect(jsonRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(reply, 2);
 });
 
