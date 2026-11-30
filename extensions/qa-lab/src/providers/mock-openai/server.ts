@@ -22,6 +22,7 @@ import { resolveAfterToolHttpFailure } from "./mock-openai-after-tool-failures.j
 import {
   buildAssistantText,
   buildImageGenerationCompletionReply,
+  buildQaImageGenerationArgs,
   buildImageInspectionReply,
   readForkedContextCompletion,
   isCanonicalCompactionRetryWriteResult,
@@ -1618,11 +1619,10 @@ async function buildResponsesPayload(
     !hasCompletedToolOutput &&
     canCallScenarioTool(toolDeclarationBody, "image_generate")
   ) {
-    return buildToolCallEventsWithArgs("image_generate", {
-      prompt: "A QA lighthouse on a dark sea with a tiny protocol droid silhouette.",
-      filename: "qa-lighthouse.png",
-      size: "1024x1024",
-    });
+    const args = buildQaImageGenerationArgs(currentPrompt);
+    return args
+      ? buildToolCallEventsWithArgs("image_generate", args)
+      : buildAssistantEvents("NO_REPLY");
   }
   const subagentFanout = planSubagentFanoutTurn(subagentFanoutRequest);
   if (subagentFanout) {
