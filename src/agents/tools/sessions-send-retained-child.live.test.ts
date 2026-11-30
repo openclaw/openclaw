@@ -275,9 +275,18 @@ describeLive("retained native child continuation", () => {
                   { agentId: "main", sessionKey: foreign },
                   { sessionId: randomUUID(), updatedAt: Date.now() },
                 );
-                // The real model execution supplies liveness; its existing registry owner records control.
                 const running = await start(child, gateTask(held.url));
                 foreignRunId = running.runId;
+                await until("foreign child executor is actually live", () =>
+                  observeHeldExecutor({
+                    isHeldAndLive: () =>
+                      isSubagentRunLive(subagentRuns.get(running.runId)) &&
+                      held.snapshot().waiting > 0,
+                    waitForRun: () =>
+                      gateway.request("agent.wait", { runId: running.runId, timeoutMs: 100 }),
+                  }),
+                );
+                // Acceptance precedes reactivation. The held exec proves its owner writes have settled.
                 await registerSubagentRun({
                   runId: running.runId,
                   childSessionKey: child,
@@ -291,15 +300,6 @@ describeLive("retained native child continuation", () => {
                   cleanup: "keep",
                   expectsCompletionMessage: false,
                 });
-                await until("foreign child executor is actually live", () =>
-                  observeHeldExecutor({
-                    isHeldAndLive: () =>
-                      isSubagentRunLive(subagentRuns.get(running.runId)) &&
-                      held.snapshot().waiting > 0,
-                    waitForRun: () =>
-                      gateway.request("agent.wait", { runId: running.runId, timeoutMs: 100 }),
-                  }),
-                );
                 const current = await gateway.request<{
                   session: { controlOwnerSessionKey?: string };
                 }>("sessions.describe", { key: child });

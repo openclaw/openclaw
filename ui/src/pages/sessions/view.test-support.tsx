@@ -60,7 +60,7 @@ export function buildProps(result: SessionsListResult): SessionsProps {
     sortDir: "desc",
     groupBy: "none",
     personGroupingAvailable: true,
-    knownCategories: [],
+    categoryCatalog: [],
     page: 0,
     pageSize: 10,
     selectedKeys: new Set<string>(),

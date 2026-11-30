@@ -4,7 +4,7 @@ import path from "node:path";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
-import { BatchInput } from "./ingestion-contract.js";
+import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
 import { SavePage, ClaimInput, RelationshipInput, type Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
 import {
@@ -40,9 +40,12 @@ export class StorageIngestion extends StorageLifecycle {
     intentOverride?: string,
     conversationWindow?: Plan["conversationWindow"],
   ): Promise<Receipt> {
-    if (!Check(BatchInput, input) || Buffer.byteLength(canonical(input)) > 1024 * 1024) {
+    if (!Check(BatchInput, input)) {
+      throw new Error(`Invalid batch input: ${batchInputErrors(input).slice(0, 5).join("; ")}`);
+    }
+    if (Buffer.byteLength(canonical(input)) > 1024 * 1024) {
       throw new Error(
-        "Invalid batch input or batch exceeds 1 MiB. Use at most 25 records; retain originals with knowledge_attach.",
+        "Batch exceeds 1 MiB. Use at most 25 records; retain originals with knowledge_attach.",
       );
     }
     access.assertCurrent();
