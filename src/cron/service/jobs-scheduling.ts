@@ -5,6 +5,7 @@ import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion"
 import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { isCronJobActive } from "../active-jobs.js";
+import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { coerceFiniteScheduleNumber } from "../schedule-number.js";
 import { computeNextRunAtMs, computePreviousRunAtMs } from "../schedule.js";
 import {
@@ -162,6 +163,15 @@ export function resolveJobErrorBackoffUntilMs(
   scheduleMs = DEFAULT_ERROR_BACKOFF_SCHEDULE_MS,
 ): number | undefined {
   if (resolveJobLastRunStatus(job) !== "error") {
+    return undefined;
+  }
+  // Recovery already chose this slot: retries include their floor, edited intervals do not.
+  if (
+    job.schedule.kind === "every" &&
+    job.state.lastError === STARTUP_INTERRUPTED_ERROR &&
+    job.state.startupCatchupAtMs !== undefined &&
+    job.state.startupCatchupAtMs === job.state.nextRunAtMs
+  ) {
     return undefined;
   }
   const lastEndedAtMs = resolveJobLastRunEndedAtMs(job);

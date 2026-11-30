@@ -339,6 +339,23 @@ describe("CronService restart catch-up", () => {
     expect(stored?.state.nextRunAtMs).toBeGreaterThan(Date.now());
   });
 
+  it("catches up a distinct interval slot edited during an interrupted run", async () => {
+    const anchorMs = Date.now() - 310_000;
+    await using h = await restartFixture({
+      schedule: { kind: "every", everyMs: 300_000, anchorMs },
+      sessionTarget: "isolated",
+      payload: { kind: "command", argv: ["echo", "replacement"] },
+      state: {
+        runningAtMs: anchorMs - 1_000,
+        runningScheduleChangeId: "interval-edit",
+        scheduleActivatedAtMs: anchorMs,
+        nextRunAtMs: anchorMs + 300_000,
+      },
+    });
+    expectInterrupted(h.deps, anchorMs - 1_000);
+    expect(h.deps.runCommandJob).toHaveBeenCalledOnce();
+  });
+
   it("releases queued reservations and runs due jobs after restart", async () => {
     const dueAt = time("2025-12-13T16:30:00Z");
     const persistedState = { nextRunAtMs: dueAt, queuedAtMs: time("2025-12-13T16:45:00Z") };
