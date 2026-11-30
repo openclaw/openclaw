@@ -59,11 +59,8 @@ STREAM CONSENT: creation, source changes and reactivation require current creato
   const resultRoute = params.defaultDestinationConfigured
     ? "the configured default destination when the job names no route, else this conversation"
     : "this conversation by default";
-  const reminderRoute = params.defaultDestinationConfigured
-    ? " A reminder the user should receive at a saved time needs no delivery route: the configured default destination delivers it, not this conversation."
-    : "";
   const deliveryDefault = params.defaultDestinationConfigured
-    ? ' This Gateway configures a default destination: an announce job with no channel (or "last"), to, threadId, accountId, or owner target goes there. Naming any route field, even channel alone, opts out of it; set one only when the user asks for a specific destination.'
+    ? " Route-less announce jobs use the configured default destination; any route field, even channel alone, opts out."
     : "";
   const silentWatcherCue = params.triggersEnabled ? ' Silent watcher=>mode:"none".' : "";
   const scriptCue = params.triggersEnabled
@@ -89,7 +86,7 @@ TARGET+PAYLOAD:
 - "current" (agentTurn default) = this conversation's context, for watchers and delayed work. For user-requested standalone recurring duties, prefer a dedicated named session targeting "session:<key>", not Main/Home, unless requested otherwise. Current runs are detached with bounded chat context and their own identity, not resumed parent turns. While this conversation is current, the run works at this conversation's saved workspace root with its sandbox (otherwise the scheduled agent workspace); resetting the conversation ends the run. Cloud worker placement is not inherited. Reassigning the stable cron key cancels its in-flight turns. Verify checkout/tool access for repository work. Results go to the resolved destination (${resultRoute}); delivery does not resume the original agent.
 - "isolated" = fresh detached session; standalone background work recorded in cron run history.
 - "main" = heartbeat lane; payload {kind:"systemEvent",text} (systemEvent default target).
-- "session:<key>" + agentTurn runs a turn inside that existing conversation (same history, saved workspace/worktree). To resume a conversation at a saved time (a reminder, or follow-up from another session), add an at + agentTurn job with sessionTarget "session:<your session key from Runtime>" and message = instructions for your next turn. If that one-shot turn still needs to wait, call next_check in:"5m" to rearm this same job after successful run completion (minimum 2s); target, payload, and tool cap stay unchanged. Without a proposal it completes normally.${reminderRoute}
+- "session:<key>" + agentTurn runs a turn inside that existing conversation (same history, saved workspace/worktree). To resume a conversation at a saved time (a reminder, or follow-up from another session), add an at + agentTurn job with sessionTarget "session:<your session key from Runtime>" and message = instructions for your next turn. If that one-shot turn still needs to wait, call next_check in:"5m" to rearm this same job after successful run completion (minimum 2s); target, payload, and tool cap stay unchanged. Without a proposal it completes normally.
 - {kind:"agentTurn",message,includeReasoning?}; includeReasoning includes reasoning only alongside a meaningful delivered result; timeoutSeconds 0=none.
 - Inherited MCP authority covers model-callable tools, not interactive app-view-only capabilities.${scriptPayloadLine}
 

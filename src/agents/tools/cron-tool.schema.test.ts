@@ -265,8 +265,7 @@ describe("cron model schema regressions", () => {
       const { description } = createCronTool({ config, agentSessionKey });
       const defaultCopy = [
         "the configured default destination when the job names no route",
-        "needs no delivery route: the configured default destination delivers it",
-        "even channel alone, opts out of it",
+        "Route-less announce jobs use the configured default destination; any route field, even channel alone, opts out.",
       ];
       for (const copy of defaultCopy) {
         expect(description.includes(copy)).toBe(configured);
