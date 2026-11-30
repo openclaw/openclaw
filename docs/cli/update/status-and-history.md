@@ -17,6 +17,12 @@ While an update is active, the table shows its phase instead of advertising anot
 update, and the final line points to `openclaw update status`. JSON still includes
 registry/Git `availability` separately from `activeRun`.
 
+When offline SQLite maintenance prevents status from reading update history, JSON
+reports `runStatusPending: "offline-maintenance"`. The diagnostic includes the holder
+PID when available. A missing `activeRun` then means progress is unknown, not that
+the update finished. Status still identifies the selected resident release. Leave
+maintenance running and retry after it finishes to see available update commands.
+
 A failed or interrupted attempt becomes history only when its saved observation
 of a running Gateway differs in version or build ID from the live serving
 Gateway. Text status then shows a past-failure note without recovery advice.

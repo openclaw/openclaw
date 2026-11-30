@@ -46,6 +46,12 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["src/plugins/provider-replay-helpers.ts"],
   },
   {
+    // bash32Sources discovers every .sh helper under these roots via git ls-files.
+    testFile: "test/scripts/build-and-run-mac.test.ts",
+    watchGlobs: ["scripts/{lib,pr-lib,e2e/lib,docker/install-sh-common}/**/*.sh"],
+    includeDotPaths: true,
+  },
+  {
     // Match the native scanner's source roots, not all Apple/Android build inputs.
     testFile: "test/scripts/native-app-i18n.test.ts",
     watchGlobs: [
