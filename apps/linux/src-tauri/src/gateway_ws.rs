@@ -786,13 +786,14 @@ impl GatewayClient {
             .map_err(|error| format!("Could not report Gateway connectivity: {error}"))
     }
 
-    pub async fn agents_list(&self) -> Result<AgentsListResult, String> {
+    pub async fn agents_list(&self, refresh: bool) -> Result<AgentsListResult, String> {
         let generation = self.generation();
         if !self.is_connected() {
             return Err("Gateway unreachable — retrying".to_string());
         }
-        let cached = {
-            self.inner
+        if !refresh {
+            let cached = self
+                .inner
                 .agents_cache
                 .lock()
                 .map_err(|_| "Gateway agent cache is unavailable.".to_string())?
@@ -801,10 +802,10 @@ impl GatewayClient {
                     cached.generation == generation
                         && cached.fetched_at.elapsed() < AGENTS_CACHE_TTL
                 })
-                .map(|cached| cached.result.clone())
-        };
-        if let Some(result) = cached {
-            return self.with_generation(generation, || Ok(result));
+                .map(|cached| cached.result.clone());
+            if let Some(result) = cached {
+                return self.with_generation(generation, || Ok(result));
+            }
         }
         let result: AgentsListResult = self.request(GatewayRequest::AgentsList).await?;
         self.cache_agents(generation, result.clone())?;
@@ -2587,7 +2588,7 @@ pub(crate) mod tests {
         for replace in [false, true] {
             let mut fixture = RpcFixture::new().await;
             let client = fixture.client.clone();
-            let blocking = tokio::spawn(async move { client.agents_list().await });
+            let blocking = tokio::spawn(async move { client.agents_list(false).await });
             let (_, release) = fixture.request("agents.list").await;
             let client = fixture.client.clone();
             let generation = client.generation();

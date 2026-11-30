@@ -251,6 +251,7 @@ let activeIdentity;
 let selectingAgent = false;
 let identityRequestSequence = 0;
 let sending = false;
+let draftStopTarget = null;
 let accepted = false;
 let hiding = false;
 let hideTimer = null;
@@ -1261,14 +1262,17 @@ async function send(openDashboard) {
   renderStatus();
   updateSendButton();
   try {
-    const result = await invoke("quickchat_send", {
-      message,
-      displayedAgentId: activeIdentity?.id,
-      expectedReply: activeReply && !activeReply.terminalState ? {
+    if (!draftStopTarget && activeReply && !activeReply.terminalState) {
+      draftStopTarget = {
         gatewayGeneration: activeReply.gatewayGeneration,
         sessionKey: activeReply.sessionKey,
         agentId: activeReply.agentId,
-      } : null,
+      };
+    }
+    const result = await invoke("quickchat_send", {
+      message,
+      displayedAgentId: activeIdentity?.id,
+      expectedReply: draftStopTarget,
     });
     if (!result || typeof result.sessionKey !== "string") {
       throw new Error("Gateway accepted the message without a routing target.");
@@ -1286,6 +1290,7 @@ async function send(openDashboard) {
     sending = false;
     sendError = "";
     elements.input.value = "";
+    draftStopTarget = null;
     if (visibilitySequence !== sendVisibilitySequence || hiding) {
       clearPendingChat();
       updateSendButton();
@@ -1341,6 +1346,7 @@ async function showDashboard() {
 
 window.addEventListener("resize", scheduleWidgetSync);
 elements.input.addEventListener("input", () => {
+  draftStopTarget = null;
   sendError = "";
   renderStatus();
   updateSendButton();

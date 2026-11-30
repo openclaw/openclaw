@@ -228,7 +228,9 @@ impl QuickChatState {
             let result = identity.terminal.clone().expect("terminal retry");
             (identity, result)
         } else {
-            let (agent, catalog) = self.selected_agent(gateway, MissingSelection::Fail).await?;
+            let (agent, catalog) = self
+                .selected_agent(gateway, MissingSelection::Fail, expected_reply.is_some())
+                .await?;
             let agent = agent.ok_or("Choose an agent before sending.")?;
             if displayed_agent_id != Some(agent.id.as_str()) {
                 return Err(format!(
@@ -379,9 +381,10 @@ impl QuickChatState {
     async fn agent_catalog(
         &self,
         gateway: &GatewayClient,
+        refresh: bool,
     ) -> Result<(AgentsListResult, Vec<QuickChatAgent>), String> {
         let generation = gateway.generation();
-        let catalog = gateway.agents_list().await?;
+        let catalog = gateway.agents_list(refresh).await?;
         let agents = build_agents(&catalog)?;
         gateway.with_generation(generation, || {
             let mut selection = self
@@ -403,6 +406,7 @@ impl QuickChatState {
         &self,
         gateway: &GatewayClient,
         on_missing: MissingSelection,
+        refresh: bool,
     ) -> Result<(Option<QuickChatAgent>, AgentsListResult), String> {
         // Snapshot the pin before refreshing the catalog: a refresh clears a
         // stale pin, and the send path must see that the pin existed so it can fail
@@ -412,7 +416,7 @@ impl QuickChatState {
             .lock()
             .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())?
             .clone();
-        let (catalog, agents) = self.agent_catalog(gateway).await?;
+        let (catalog, agents) = self.agent_catalog(gateway, refresh).await?;
         resolve_selected_agent(pinned.as_deref(), &agents, on_missing).map(|agent| (agent, catalog))
     }
 
@@ -423,7 +427,7 @@ impl QuickChatState {
     ) -> Result<QuickChatAgent, String> {
         let agent_id = agent_id.trim();
         let generation = gateway.generation();
-        let (_, agents) = self.agent_catalog(gateway).await?;
+        let (_, agents) = self.agent_catalog(gateway, false).await?;
         let selected = agents
             .iter()
             .find(|agent| agent.id == agent_id)
@@ -1092,7 +1096,7 @@ pub async fn quickchat_agents(
 ) -> Result<Vec<QuickChatAgent>, String> {
     require_quickchat_webview(&webview)?;
     state
-        .agent_catalog(gateway.inner())
+        .agent_catalog(gateway.inner(), false)
         .await
         .map(|(_, agents)| agents)
 }
@@ -1105,7 +1109,7 @@ pub async fn quickchat_identity(
 ) -> Result<Option<QuickChatAgent>, String> {
     require_quickchat_webview(&webview)?;
     state
-        .selected_agent(gateway.inner(), MissingSelection::FallBackToDefault)
+        .selected_agent(gateway.inner(), MissingSelection::FallBackToDefault, false)
         .await
         .map(|(agent, _)| agent)
 }
@@ -1378,31 +1382,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refreshed_recipient_cannot_redirect_a_stop_from_the_streaming_reply() {
-        let mut fixture = RpcFixture::new().await;
-        let state = QuickChatState::new(true);
-        let gateway = fixture.client.clone();
-        let expected = ExpectedReply {
-            target: routing_target("global", "work", "main"),
-            gateway_generation: gateway.generation(),
-        };
-        let sending = tokio::spawn(async move {
-            state
-                .send(&gateway, "/stop".into(), Some("writer"), Some(expected))
+    async fn refreshed_catalog_cannot_redirect_a_stop_from_the_streaming_reply() {
+        for (displayed, scope) in [("writer", "global"), ("work", "per-sender")] {
+            let mut fixture = RpcFixture::new().await;
+            let state = QuickChatState::new(true);
+            let gateway = fixture.client.clone();
+            let warming = tokio::spawn(async move { gateway.agents_list(false).await });
+            answer_catalog(&mut fixture).await;
+            warming.await.unwrap().unwrap();
+
+            let gateway = fixture.client.clone();
+            let expected = ExpectedReply {
+                target: routing_target("global", "work", "main"),
+                gateway_generation: gateway.generation(),
+            };
+            let sending = tokio::spawn(async move {
+                state
+                    .send(&gateway, "/stop".into(), Some(displayed), Some(expected))
+                    .await
+            });
+            fixture
+                .request("agents.list")
                 .await
-        });
-        fixture
-            .request("agents.list")
-            .await
-            .1
-            .send(Ok(json!({
-                "defaultId": "writer", "mainKey": "main", "scope": "global",
-                "agents": [{"id": "writer"}],
-            })))
-            .unwrap();
-        tokio::select! {
-            result = sending => assert!(result.unwrap().unwrap_err().contains("Stop not sent")),
-            _ = fixture.request("chat.send") => panic!("redirected /stop to Writer"),
+                .1
+                .send(Ok(json!({
+                    "defaultId": displayed, "mainKey": "main", "scope": scope,
+                    "agents": [{"id": displayed}],
+                })))
+                .unwrap();
+            tokio::select! {
+                result = sending => assert!(result.unwrap().unwrap_err().contains("Stop not sent")),
+                _ = fixture.request("chat.send") => panic!("redirected /stop"),
+            }
         }
     }
 
@@ -1627,7 +1638,7 @@ mod tests {
             .unwrap_err()
             .contains("without sending again"));
         // A method-level recovery failure must not mark the connection broken.
-        assert!(fixture.client.agents_list().await.is_ok());
+        assert!(fixture.client.agents_list(false).await.is_ok());
 
         let retry = start_send(&state, &fixture, "hello");
         let (_, reply) = fixture.request("chat.history").await;
@@ -1789,7 +1800,7 @@ mod tests {
                     let refreshing = {
                         let state = state.clone();
                         let gateway = fixture.client.clone();
-                        tokio::spawn(async move { state.agent_catalog(&gateway).await })
+                        tokio::spawn(async move { state.agent_catalog(&gateway, false).await })
                     };
                     fixture
                         .request("agents.list")
