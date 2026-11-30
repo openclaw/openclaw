@@ -11,11 +11,11 @@ import {
 } from "openclaw/plugin-sdk/media-runtime";
 import type { ChunkMode, ReplyPayload } from "openclaw/plugin-sdk/reply-chunking";
 import {
-  hasExplicitReplyTarget,
   isReasoningReplyPayload,
   resolveTextChunksWithFallback,
   sendMediaWithLeadingCaption,
 } from "openclaw/plugin-sdk/reply-payload";
+import { hasExplicitReplyTarget } from "openclaw/plugin-sdk/reply-reference";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import {
   listWhatsAppSendResultMessageIds,
