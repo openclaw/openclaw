@@ -45,7 +45,13 @@ export function registerPretrialPluginMaintenanceTests() {
       maintained: false,
     },
     { version: VERSION, state: undefined, agent: undefined, maintained: false },
-    { version: "2026.11.6", runningVersion: "2026.11.5", state: undefined, agent: undefined, maintained: false },
+    {
+      version: "2026.11.6",
+      runningVersion: "2026.11.5",
+      state: undefined,
+      agent: undefined,
+      maintained: false,
+    },
   ])(
     "maintains downgrade plugins before a trial only without a newer schema ($version, state=$state, agent=$agent)",
     async ({ version, runningVersion = VERSION, state, agent, maintained }) => {
@@ -61,7 +67,10 @@ export function registerPretrialPluginMaintenanceTests() {
         version,
       );
       try {
-        const run = await createUpdateRunAsync({ trigger: "cli", before: { version: runningVersion } });
+        const run = await createUpdateRunAsync({
+          trigger: "cli",
+          before: { version: runningVersion },
+        });
         const database = openOpenClawStateDatabase({ env: process.env });
         // An older candidate must be readable; keep its fixture's live schema at its version.
         if (state !== undefined && state < OPENCLAW_STATE_SCHEMA_VERSION) {

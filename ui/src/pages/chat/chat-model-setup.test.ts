@@ -176,7 +176,7 @@ it("does not treat an unsupported runtime as a configured model route", () => {
   expect(
     requiresChatModelSetup({
       ...loaded,
-      agentModel: "example/model",
+      selectedAgent: agentWithModel("example/model"),
       chatModelCatalog: [
         {
           id: "model",

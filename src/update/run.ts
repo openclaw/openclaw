@@ -36,9 +36,7 @@ import {
 import { SystemPackageOwnershipError } from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { formatUpdatePluginRetryLine } from "../shared/update-plugin-retry-line.js";
-import {
-  parsePackageOpenClawSchemaVersions,
-} from "../state/openclaw-schema-versions.js";
+import { parsePackageOpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { checkRelease } from "./check-release.js";
 import { stageReleaseService } from "./convert-service.js";
