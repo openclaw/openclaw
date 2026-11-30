@@ -13260,7 +13260,7 @@ describe("ci workflow guards", () => {
     const fullInventory = {
       count: targets.length,
       digest: createHash("sha256")
-        .update(JSON.stringify([...new Set(targets)].sort()))
+        .update(JSON.stringify([...new Set(targets)].toSorted()))
         .digest("hex"),
     };
     const planner = pathToFileURL(path.resolve("scripts/lib/ci-changed-node-test-plan.mts")).href;
