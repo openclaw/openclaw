@@ -520,11 +520,15 @@ export function createAgentEventHandler({
               return;
             }
             const publicNotice = resolvePublicLifecycleErrorNotice(evt.data);
-            const errorDetail = publicNotice
-              ? undefined
-              : projectChatErrorDetail(terminalErrorObservation);
+            const errorDetail =
+              publicNotice?.source === "policy"
+                ? undefined
+                : projectChatErrorDetail(terminalErrorObservation);
+            if (publicNotice?.source === "host" && errorDetail) {
+              delete errorDetail.providerErrorMessagePreview;
+            }
             const errorMessage =
-              publicNotice ?? (terminalError ? formatForLog(terminalError) : undefined);
+              publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
             const payload = {
               ...terminalPayload,
               state: "error" as const,

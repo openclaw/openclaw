@@ -77,15 +77,22 @@ export function resolvePublicLifecycleErrorNotice(
         errorNotice?: unknown;
         errorObservation?: unknown;
         summaryAsTitle?: unknown;
+        providerAuthoredErrorNotice?: unknown;
       }
     | undefined,
-): string | undefined {
-  return (
-    formatProviderCyberPolicyText(asOptionalRecord(data?.errorObservation)?.providerErrorCode) ??
-    (data?.summaryAsTitle === true && typeof data.errorNotice === "string"
-      ? data.errorNotice
-      : undefined)
+): { text: string; source: "policy" | "provider" | "host" } | undefined {
+  const policy = formatProviderCyberPolicyText(
+    asOptionalRecord(data?.errorObservation)?.providerErrorCode,
   );
+  if (policy) {
+    return { text: policy, source: "policy" };
+  }
+  return data?.summaryAsTitle === true && typeof data.errorNotice === "string" && data.errorNotice
+    ? {
+        text: data.errorNotice,
+        source: data.providerAuthoredErrorNotice === true ? "provider" : "host",
+      }
+    : undefined;
 }
 
 export function formatProviderRefusalText(message: {

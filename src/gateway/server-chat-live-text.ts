@@ -201,14 +201,20 @@ export function prepareAgentWirePayload(
     const notice = resolvePublicLifecycleErrorNotice(event.data);
     if (notice) {
       // The runtime event still carries the private diagnostic for the failure receipt.
-      const { providerErrorMessagePreview: _preview, ...facts } =
-        projectChatErrorDetail(observation) ?? {};
-      const { error: _diagnostic, ...data } = payload.data;
+      const facts = projectChatErrorDetail(observation) ?? {};
+      if (notice.source !== "provider") {
+        delete facts.providerErrorMessagePreview;
+      }
+      const {
+        error: _diagnostic,
+        providerAuthoredErrorNotice: _noticeSource,
+        ...data
+      } = payload.data;
       return {
         ...payload,
         data: {
           ...data,
-          ...(phase === "finishing" ? {} : { error: notice }),
+          ...(phase === "finishing" ? {} : { error: notice.text }),
           errorObservation: facts,
         },
       };
