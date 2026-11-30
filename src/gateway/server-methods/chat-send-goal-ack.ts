@@ -21,7 +21,10 @@ export async function acknowledgeRuntimeGoal(params: {
     if (!result || !persisted?.sessionEntry || !request.goalOperation) {
       throw new Error("Goal input was not committed; inspect the run before retrying.");
     }
-    if (request.goalOperation.action === "start") {
+    if (
+      request.goalOperation.action === "start" &&
+      !persisted.sessionTurnMutationResult?.replayed
+    ) {
       const { sessionId, goalId } = result;
       const starter = admission.sourceRef.adapter.initiatingPersonalOperator;
       recordGoalStarter({ sessionKey: session.sessionKey, sessionId, goalId }, starter);

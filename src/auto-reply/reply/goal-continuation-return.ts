@@ -98,9 +98,9 @@ export function readGoalStarter(goal: GoalIdentity): AdmittedRunOperatorAuthorit
     : undefined;
 }
 
-/** A completed, cleared or replaced Goal keeps no starter. */
-export function forgetGoalStarter(sessionKey: string, goalId?: string): void {
-  if (!goalId || goalStarters.get(sessionKey)?.goalId === goalId) {
+/** A completed Goal keeps no starter; a newer Goal's starter is never touched. */
+export function forgetGoalStarter(sessionKey: string, goalId: string): void {
+  if (goalStarters.get(sessionKey)?.goalId === goalId) {
     goalStarters.delete(sessionKey);
   }
 }

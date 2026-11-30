@@ -216,15 +216,15 @@ export const handleGoalCommand: CommandHandler = defineAuthorizedTextCommand(
       const sessionId = params.sessionEntry?.sessionId;
       if (result.startedGoalId && sessionId) {
         // A collected batch runs as its last source, so the starter is whoever that turn is
-        // admitted as. Accepted: a /goal start collected behind another message has that sender's.
+        // admitted as. Accepted: a /goal start collected behind another message transfers it.
         const starter = readReplySourceInput(params.opts)?.sourceAdapter
           ?.initiatingPersonalOperator;
         recordGoalStarter(
           { sessionKey: params.sessionKey, sessionId, goalId: result.startedGoalId },
           starter,
         );
-      } else if (result.changed && ["complete", "done", "clear"].includes(parsed.action)) {
-        forgetGoalStarter(params.sessionKey);
+      } else if (result.changed && params.sessionEntry?.goal?.status === "complete") {
+        forgetGoalStarter(params.sessionKey, params.sessionEntry.goal.id);
       }
       if (result.continuationPrompt) {
         applyCommandTextToParams(params, result.continuationPrompt);

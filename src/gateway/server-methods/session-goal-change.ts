@@ -9,8 +9,8 @@ export async function publishCommittedSessionGoalChange(
   change: Parameters<typeof recordSessionGoalChanged>[0],
 ): Promise<void> {
   const { goal } = change.entry;
-  if (!goal || goal.status === "complete") {
-    forgetGoalStarter(change.sessionKey);
+  if (goal?.status === "complete") {
+    forgetGoalStarter(change.sessionKey, goal.id);
   }
   try {
     const goalChanged = recordSessionGoalChanged(change);

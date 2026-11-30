@@ -52,14 +52,8 @@ import { createSessionAbortPersistence } from "./session-abort-persistence.js";
 /** A Goal turn's starter is recorded per Goal; any other input carries its own on its adapter. */
 function startedBy(input: SessionControllerInput, adapter = input.sourceAdapter) {
   const goal = input.source?.goalContinuation;
-  return (
-    adapter?.initiatingPersonalOperator ??
-    (goal &&
-      readGoalStarter({
-        sessionKey: getSessionControllerSourceIdentity(input).sessionKey,
-        ...goal,
-      }))
-  );
+  const sessionKey = getSessionControllerSourceIdentity(input).sessionKey;
+  return goal ? readGoalStarter({ sessionKey, ...goal }) : adapter?.initiatingPersonalOperator;
 }
 
 /** Resolve once at the cancellation boundary; persist captured partials only after Stop. */
