@@ -582,15 +582,15 @@ async function buildResponsesPayload(
     return toolRepeatTurn;
   }
   if (
-    QA_TOOL_SEARCH_PROMPT_RE.test(allInputText) ||
-    QA_TOOL_SEARCH_FAILURE_PROMPT_RE.test(allInputText)
+    QA_TOOL_SEARCH_PROMPT_RE.test(currentPrompt) ||
+    QA_TOOL_SEARCH_FAILURE_PROMPT_RE.test(currentPrompt)
   ) {
-    const targetTool = extractToolSearchTarget(allInputText);
+    const targetTool = extractToolSearchTarget(currentPrompt);
     const plannedArgs = targetTool
       ? buildQaToolSearchArgs(
           targetTool,
-          QA_TOOL_SEARCH_FAILURE_PROMPT_RE.test(allInputText),
-          allInputText,
+          QA_TOOL_SEARCH_FAILURE_PROMPT_RE.test(currentPrompt),
+          currentPrompt,
         )
       : {};
     if (
