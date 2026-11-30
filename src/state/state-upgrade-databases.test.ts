@@ -359,3 +359,30 @@ it.each(["legacy-main", "state-db"])(
     expect(targets.some((target) => target.version === 0)).toBe(location === "legacy-main");
   },
 );
+
+it("inventories a state database reached through a file symlink under its locator", async () => {
+  const root = dirs.make("state-boundary-db-symlink-");
+  const targetDir = dirs.make("state-boundary-db-symlink-target-");
+  const realDb = path.join(targetDir, "real-openclaw.sqlite");
+  {
+    using database = new DatabaseSync(realDb);
+    database.exec(OPENCLAW_STATE_SCHEMA_SQL);
+    database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+  }
+  const shared = path.join(root, "state", "openclaw.sqlite");
+  fs.mkdirSync(path.dirname(shared), { recursive: true });
+  fs.symlinkSync(realDb, shared);
+
+  const { targets } = await withArtifactPreservingStateReads(() =>
+    discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root }),
+  );
+  expect(targets).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: "state",
+        path: shared,
+        version: OPENCLAW_STATE_SCHEMA_VERSION,
+      }),
+    ]),
+  );
+});
