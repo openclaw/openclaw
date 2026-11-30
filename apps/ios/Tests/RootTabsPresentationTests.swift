@@ -23,7 +23,7 @@ struct RootTabsPresentationTests {
         let expected: [RootTabs.SidebarDestination: RootTabs.SidebarScreen] = [
             .chat: .chat, .sessions: .sessions,
             .files: .files, .desktop: .desktop, .terminal: .terminal,
-            .settings: .settings, .gateway: .gateway,
+            .settings: .chat, .gateway: .chat,
             .activity: .dashboard("/activity"), .workboard: .dashboard("/workboard"),
             .systems: .dashboard("/systems"),
             .skillWorkshop: .dashboard("/skills/workshop"), .instances: .dashboard("/settings/devices"),
@@ -31,9 +31,11 @@ struct RootTabsPresentationTests {
             .cron: .automations,
         ]
         #expect(Set(expected.keys) == Set(RootTabs.SidebarDestination.allCases))
+        let sheetPaths: [RootTabs.SidebarDestination: [SettingsRoute]] = [.settings: [], .gateway: [.gateway]]
         for destination in RootTabs.SidebarDestination.allCases {
-            #expect(expected[destination] == destination.screen)
-            if case let .dashboard(path) = destination.screen {
+            #expect(destination.settingsSheetPath == sheetPaths[destination])
+            #expect(expected[destination] == destination.rootScreen)
+            if case let .dashboard(path) = destination.rootScreen {
                 #expect(DashboardRouteMap.isValidSameAppPath(path))
             }
         }
@@ -405,21 +407,6 @@ struct RootTabsPresentationTests {
         #expect(!SettingsProTab.localizedFormat(
             "qr loaded. connecting to %1$@:%2$@...",
             matches: "qr loaded. connecting to gateway.local..."))
-    }
-
-    @Test func `settings sidebar route follows navigation top then direct base`() {
-        #expect(RootTabs.visibleSettingsRoute(
-            navigationPath: [.approvals],
-            baseRoute: nil) == .approvals)
-        #expect(RootTabs.visibleSettingsRoute(
-            navigationPath: [.approvals, .licenses],
-            baseRoute: .gateway) == .licenses)
-        #expect(RootTabs.visibleSettingsRoute(
-            navigationPath: [],
-            baseRoute: .approvals) == .approvals)
-        #expect(RootTabs.visibleSettingsRoute(
-            navigationPath: [],
-            baseRoute: nil) == nil)
     }
 
     @Test func `wide i pad portrait uses persistent sidebar`() {

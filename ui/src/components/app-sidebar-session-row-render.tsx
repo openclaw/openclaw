@@ -254,7 +254,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         }
         if (event.dataTransfer) {
           writeSessionDragData(event.dataTransfer, session().key);
-          host().sessionOrganizer.startSessionDrag(actionSession());
+          host().sessionOrganizer.startSessionDrag(actionSession(), params.pinReorder);
         }
       }}
       onDragEnd={() => host().sessionOrganizer.finishSessionDrag()}

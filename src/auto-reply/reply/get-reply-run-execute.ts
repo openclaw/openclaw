@@ -53,6 +53,7 @@ import {
   suppressUnresolvedPromptMedia,
   updateRoomEventAmbientTranscriptWatermark,
 } from "./get-reply-run-helpers.js";
+import { prepareQueuedOriginDelivery } from "./get-reply-run-queue.js";
 import {
   createReplyCronAuthorityFactory,
   logReplyCronOwnerWithoutAuthority,
@@ -448,8 +449,7 @@ export async function executePreparedReplyRun(
     currentInboundContext,
     explicitSkillSelections: params.explicitSkillSelections,
     ...(queuedFollowupAbortSignal ? { abortSignal: queuedFollowupAbortSignal } : {}),
-    deliveryCorrelations: opts?.queuedDeliveryCorrelations,
-    prepareQueuedOriginReply: opts?.prepareQueuedOriginReply,
+    ...prepareQueuedOriginDelivery(opts),
     [replyCallbackCustody]: opts?.[replyCallbackCustody],
     turnAdoptionLifecycle: opts?.turnAdoptionLifecycle,
     runObservers: {
@@ -465,13 +465,6 @@ export async function executePreparedReplyRun(
     },
     ...(opts?.onFollowupQueueDisposition
       ? { onQueueDisposition: opts.onFollowupQueueDisposition }
-      : {}),
-    ...(opts && "onQueuedFollowupReplyBatch" in opts
-      ? {
-          queuedFollowupReplyDisposition: opts.onQueuedFollowupReplyBatch
-            ? { kind: "deliver" as const, deliver: opts.onQueuedFollowupReplyBatch }
-            : { kind: "drop" as const, reason: "source-unavailable" as const },
-        }
       : {}),
     messageId:
       groupTurn && groupTurn.round > 1
