@@ -23,6 +23,21 @@ export function createSessionRowProjectionArchive(params: {
 }) {
   const materialized = new Set<string>();
   const readPins = new Set<ReadonlySet<string>>();
+  // A trim checks each materialized row once, independent of concurrent reader count.
+  const pinCounts = new Map<string, number>();
+  const unpin = (pins: ReadonlySet<string>) => {
+    if (!readPins.delete(pins)) {
+      return;
+    }
+    for (const id of pins) {
+      const count = pinCounts.get(id) ?? 0;
+      if (count <= 1) {
+        pinCounts.delete(id);
+      } else {
+        pinCounts.set(id, count - 1);
+      }
+    }
+  };
   let limit = DEFAULT_ARCHIVED_MATERIALIZED_ROWS;
   function demote(row: records.Row): records.Row {
     const id = records.identity(row);
@@ -41,7 +56,7 @@ export function createSessionRowProjectionArchive(params: {
       if (materialized.size <= limit) {
         break;
       }
-      if (![...readPins].some((pins) => pins.has(id))) {
+      if (!pinCounts.has(id)) {
         demote(params.rows.get(id)!);
       }
     }
@@ -161,14 +176,17 @@ export function createSessionRowProjectionArchive(params: {
       readPins.add(pins);
       return {
         update(ids: readonly string[]) {
-          readPins.delete(pins);
+          unpin(pins);
           pins = new Set(ids);
           readPins.add(pins);
+          for (const id of pins) {
+            pinCounts.set(id, (pinCounts.get(id) ?? 0) + 1);
+          }
           limit = Math.max(limit, pins.size);
           trim();
         },
         release() {
-          readPins.delete(pins);
+          unpin(pins);
           limit = Math.max(
             DEFAULT_ARCHIVED_MATERIALIZED_ROWS,
             ...Array.from(readPins, (heldPins) => heldPins.size),
@@ -181,6 +199,7 @@ export function createSessionRowProjectionArchive(params: {
     clear() {
       materialized.clear();
       readPins.clear();
+      pinCounts.clear();
     },
     describe(row: records.Row | undefined) {
       if (row?.entry?.archivedAt === undefined) {
