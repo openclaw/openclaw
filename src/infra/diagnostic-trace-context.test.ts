@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
-import { randomBytes } from "node:crypto";
+import crypto from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import { expect, it, vi } from "vitest";
 import {
   createChildDiagnosticTraceContext as child,
@@ -18,11 +19,6 @@ const TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736";
 const SPAN_ID = "00f067aa0ba902b7";
 const CHILD_SPAN_ID = "7ad6b9a982deb2c9";
 const ROOT = { traceId: TRACE_ID, spanId: SPAN_ID, traceFlags: "01" };
-
-vi.mock("node:crypto", async (importOriginal) => {
-  const crypto = await importOriginal<typeof import("node:crypto")>();
-  return { ...crypto, randomBytes: vi.fn((size: number) => crypto.randomBytes(size)) };
-});
 
 it("rejects malformed traceparent values", () => {
   expect(parse(undefined)).toBeUndefined();
@@ -54,7 +50,7 @@ it("generates valid non-zero ids for fallback contexts", () => {
   expect(format(context)).toBe(`00-${context.traceId}-${context.spanId}-01`);
 });
 
-it.each(["trace", "span"])("redraws a zero %s ID and keeps the other root ID", async (zero) => {
+it.each(["trace", "span"])("redraws a zero %s ID and keeps the other root ID", (zero) => {
   const trace = Buffer.from(TRACE_ID, "hex");
   const span = Buffer.from(SPAN_ID, "hex");
   const entropy = Buffer.concat([
@@ -63,18 +59,18 @@ it.each(["trace", "span"])("redraws a zero %s ID and keeps the other root ID", a
     zero === "trace" ? trace : span,
   ]);
   let offset = 0;
-  const draw: (size: number) => Buffer = randomBytes;
-  await vi.mocked(draw).withImplementation(
-    (size) => {
-      const bytes = entropy.subarray(offset, offset + size);
-      expect(bytes).toHaveLength(size);
-      offset += size;
-      return bytes;
-    },
-    () => {
-      expect(create()).toEqual(ROOT);
-    },
-  );
+  const draw = vi.spyOn(crypto, "randomBytes").mockImplementation((size) => {
+    const bytes = entropy.subarray(offset, offset + size);
+    offset += size;
+    return bytes;
+  });
+  try {
+    syncBuiltinESMExports();
+    expect(create()).toEqual(ROOT);
+  } finally {
+    draw.mockRestore();
+    syncBuiltinESMExports();
+  }
 });
 
 it("freezes a defensive trace context copy", () => {
