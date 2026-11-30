@@ -9,7 +9,7 @@ export type ComposerEditorBridge = {
   isAtomicRange: (from: number, to: number) => boolean;
   sync: () => void;
   requestSync: () => void;
-  focus: (options?: FocusOptions) => void;
+  focus: () => void;
   select: (start: number, end: number, direction?: "forward" | "backward" | "none") => void;
   replace: (text: string, start: number, end: number) => void;
   /** Replace the whole draft as one isolated history step. */
@@ -56,7 +56,7 @@ export function focusComposerInput(
   const editor = editors.get(input);
   if (editor) {
     editor.sync();
-    editor.focus(options);
+    editor.focus();
   } else {
     input.focus(options);
   }

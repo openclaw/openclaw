@@ -25,6 +25,9 @@ function normalizeOperatorInputs(value: unknown): BrowserOperatorInput[] {
   }
   return value.map((entry): BrowserOperatorInput => {
     const record = isRecord(entry) ? entry : undefined;
+    if (record?.kind === "dismissPasskey") {
+      return { kind: "dismissPasskey" };
+    }
     if (!record || !["press", "insertText", "clickCoords"].includes(String(record.kind))) {
       throw new Error("each input must be press, insertText or clickCoords");
     }

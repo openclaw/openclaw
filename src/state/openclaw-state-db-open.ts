@@ -25,7 +25,10 @@ import {
 import { quarantineOrphanedSqliteSidecars } from "../infra/sqlite-files.js";
 import { isTerminalSqliteIntegrityError } from "../infra/sqlite-integrity.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
+import { requireNodeSqlite } from "../infra/sqlite-native-runtime.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
+import { installSqliteRowWatch } from "../infra/sqlite-row-watch.js";
+import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import { isSqliteSchemaVersionError } from "../infra/sqlite-user-version.js";
 import { prepareSqliteDatabaseDirectory } from "../infra/sqlite-wal-filesystem.js";
 import { createSqliteWalReclamationResult } from "../infra/sqlite-wal-reclamation.js";
@@ -510,6 +513,7 @@ function* openNativeStateDatabase(
       },
     };
     if (sqlite) {
+      installSqliteRowWatch(db, requireNodeSqlite(), getAdmittedSqliteSchemaFacts);
       return sqlite;
     }
     assertOpenClawStateWriteAllowed({

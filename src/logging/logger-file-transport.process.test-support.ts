@@ -60,7 +60,7 @@ async function proveDefaultTargets(): Promise<void> {
   const child = getChildLogger({ subsystem: "session-sqlite" });
   let initialFile = "";
   await withoutSyncFs(async () => {
-    initialFile = (await getResolvedLoggerSettings()).file;
+    initialFile = (await getResolvedLoggerSettings()).file!;
   });
   assert.equal(path.dirname(initialFile), preferred);
   const old = path.join(preferred, "openclaw-2000-01-01.log");
@@ -93,7 +93,7 @@ async function proveDefaultTargets(): Promise<void> {
   await withoutSyncFs(async () => {
     child.warn("captured default fallback");
     process.env.OPENCLAW_STATE_DIR = path.join(directory, "later-state");
-    fallbackFile = (await getResolvedLoggerSettings()).file;
+    fallbackFile = (await getResolvedLoggerSettings()).file!;
     await fileLogTransport.flush();
   });
   assert.equal(path.dirname(path.dirname(fallbackFile)), path.join(state, "tmp"));
@@ -106,7 +106,7 @@ async function proveDefaultTargets(): Promise<void> {
   let rolledFile = "";
   try {
     await withoutSyncFs(async () => {
-      rolledFile = (await getResolvedLoggerSettings()).file;
+      rolledFile = (await getResolvedLoggerSettings()).file!;
       assert.notEqual(path.basename(rolledFile), path.basename(fallbackFile));
       assert.equal(path.dirname(rolledFile), path.dirname(fallbackFile));
       child.warn("next day same directory");
@@ -122,10 +122,8 @@ async function proveDefaultTargets(): Promise<void> {
   process.env.OPENCLAW_STATE_DIR = path.join(unsafe, "rejected-state");
   applyLoggingConfig(undefined);
   await withoutSyncFs(async () => {
-    await assert.rejects(
-      getResolvedLoggerSettings(),
-      /is writable by group or others and has no sticky bit/,
-    );
+    // An unsafe default directory drops file logs; reporting the path must not fail the caller.
+    assert.equal((await getResolvedLoggerSettings()).file, undefined);
     child.warn("refused default target");
     await fileLogTransport.flush();
   });
@@ -145,7 +143,7 @@ async function proveDefaultTargets(): Promise<void> {
   child.warn("forced default rescue");
   fileLogTransport.drainSync();
   assert.match(
-    fs.readFileSync((await getResolvedLoggerSettings()).file, "utf8"),
+    fs.readFileSync((await getResolvedLoggerSettings()).file!, "utf8"),
     /forced default rescue/,
   );
   assert.equal(starts.length, 1);
@@ -268,7 +266,7 @@ await runWithWorkerStartObserver(
       const reloaded = await getResolvedLoggerSettings();
       assert.equal(reloaded.file, initial.file);
       assert.equal(reloaded.level, "debug");
-      assert.ok(path.isAbsolute(reloaded.file));
+      assert.ok(path.isAbsolute(reloaded.file!));
       setLoggerOverride({ level: "info", file, maxFileBytes: 1024 });
       for (let index = 0; index < 23; index++) {
         logger.info({ index }, "synthetic file transport record");

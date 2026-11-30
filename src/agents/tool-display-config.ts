@@ -5,6 +5,7 @@
  * icons, and detail keys without embedding presentation data in tool handlers.
  */
 import type { ToolDisplaySpec as ToolDisplaySpecBase } from "./tool-display-common.js";
+import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 
 type ToolDisplaySpec = ToolDisplaySpecBase & {
   icon: string;
@@ -82,6 +83,7 @@ export const TOOL_DISPLAY_BASE = {
     dashboard: displayTool("layoutDashboard", "Dashboard", ["action", "tabId", "name", "title"]),
     nodes: displayTool("monitorSmartphone", "Nodes"),
     cron: displayTool("calendarClock", "Cron"),
+    [AUTOMATIONS_TOOL_NAME]: displayTool("calendarClock", "Automations"),
     get_goal: displayTool("target", "Get Goal", []),
     create_goal: displayTool("target", "Create Goal", ["objective", "token_budget"]),
     update_goal: displayTool("target", "Update Goal", ["status"]),
