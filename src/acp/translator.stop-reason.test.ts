@@ -153,6 +153,36 @@ it("keeps accepted prompts pending when the deadline recheck times out", async (
   expect(prompt.settlement).not.toHaveBeenCalled();
 });
 
+it.each([true, false])(
+  "recovers the ended run's late history at the deadline (reply metadata arrives: %s)",
+  async (withMetadata) => {
+    const ended = { status: "timeout", endedAt: 1_000 } as const;
+    const text = "The answer saved after the first probe.";
+    const wait = vi
+      .fn()
+      .mockReturnValueOnce(ended)
+      .mockReturnValue(
+        withMetadata ? { ...ended, terminalReply: { disposition: "visible", text } } : ended,
+      );
+    const h = timedHarness({
+      send: () => ({}),
+      wait,
+      history: () => ({
+        messages: [{ role: "assistant", content: text, __openclaw: { runId: h.runIds[0] } }],
+      }),
+    });
+    const prompt = await start(h);
+    await h.recorded;
+    reconnect(h.agent);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(wait).toHaveBeenCalledTimes(1);
+    expect(prompt.settlement).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(prompt.result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual([text]);
+  },
+);
+
 it("keeps live delivery when resubscribe succeeds after the deadline probe", async () => {
   const restored = createDeferred();
   const subscribe = vi.fn().mockResolvedValueOnce({}).mockReturnValueOnce(restored.promise);
@@ -347,6 +377,23 @@ async function recoveryHarness(
       }),
   };
 }
+
+it.each(["empty", "silent"] as const)(
+  "reports an explicitly %s terminal timeout to the editor after reconnect",
+  async (disposition) => {
+    const error = "Request timed out before a response was generated.";
+    const h = await recoveryHarness({
+      status: "timeout",
+      endedAt: 1_000,
+      error,
+      terminalReply: { disposition },
+    });
+    h.reconnect();
+    await expect(h.promptPromise).resolves.toEqual({ stopReason: "cancelled" });
+    expect(h.chunks()).toEqual([`[OpenClaw interruption] ${error}`]);
+    expect(await h.replay()).toEqual(h.chunks());
+  },
+);
 
 it("recovers the full indented timeout reply once despite a racing final event", async () => {
   const prefix = "    " + "A".repeat(5_000);
