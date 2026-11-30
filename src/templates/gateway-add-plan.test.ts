@@ -1,4 +1,11 @@
-import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -274,24 +281,73 @@ describe("Gateway Template Add plan", () => {
     expect(readFileSync(path.join(retained, "USER.md"), "utf8")).toBe("retained operator note");
   });
 
-  it("accepts its own admitted workspace when the state directory path is a symlink", async () => {
-    const realRoot = tempDirs.make("openclaw-templates-gateway-admitted-real-");
-    const linkRoot = `${tempDirs.make("openclaw-templates-gateway-admitted-link-")}/state`;
-    symlinkSync(realRoot, linkRoot, "dir");
-    vi.stubEnv("OPENCLAW_STATE_DIR", linkRoot);
-    const admittedWorkspace = path.join(linkRoot, "workspace-workflow-operator");
-    mkdirSync(admittedWorkspace);
+  it.each(
+    (["physical", "parent", "chain", "direct"] as const).flatMap((alias) =>
+      ["none", "same", "parent", "child"].map((owner) => ({ alias, owner })),
+    ),
+  )(
+    "preserves admitted workspace identity through $alias with $owner ownership",
+    async ({ alias, owner }) => {
+      const root = realpathSync(tempDirs.make("openclaw-templates-gateway-admitted-"));
+      const physicalRoot = path.join(root, "physical");
+      const workspace = path.join(physicalRoot, "workspace");
+      mkdirSync(workspace, { recursive: true });
+      const parentAlias = path.join(root, "parent");
+      const chainAlias = path.join(root, "chain");
+      const directAlias = path.join(root, "direct");
+      symlinkSync(physicalRoot, parentAlias, "dir");
+      symlinkSync(parentAlias, chainAlias, "dir");
+      symlinkSync(workspace, directAlias, "dir");
+      const aliases = {
+        physical: workspace,
+        parent: path.join(parentAlias, "workspace"),
+        chain: path.join(chainAlias, "workspace"),
+        direct: directAlias,
+      };
+      const marker = Buffer.from("keep this operator note unchanged\n");
+      const markerPath = path.join(workspace, "operator-note.txt");
+      writeFileSync(markerPath, marker);
+      const foreignWorkspace =
+        owner === "same"
+          ? workspace
+          : owner === "parent"
+            ? physicalRoot
+            : path.join(workspace, "owned");
+      const source = await readGatewayPackageFixture();
+      const config = {
+        agents: { entries: owner === "none" ? {} : { other: { workspace: foreignWorkspace } } },
+      };
+      const build = (admittedWorkspace: string) =>
+        buildGatewayTemplateAddPlan(source, {
+          config,
+          agentId: "workflow-operator",
+          admittedWorkspace,
+          sourceMcpServers: {},
+        });
+      const canonical = await build(workspace);
+      const plan = alias === "physical" ? canonical : await build(aliases[alias]);
 
-    const plan = await buildGatewayTemplateAddPlan(await readGatewayPackageFixture(), {
-      config: { agents: { entries: {} } },
-      agentId: "workflow-operator",
-      admittedWorkspace,
-      sourceMcpServers: {},
-    });
-
-    expect(plan.blockers.map((blocker) => blocker.code)).not.toContain("workspace_collision");
-    expect(plan.actions.filter((action) => action.blocked)).toEqual([]);
-  });
+      expect(plan.agent.workspace).toBe(workspace);
+      expect(plan.blockers.map((blocker) => blocker.code)).toEqual(
+        owner === "none" ? [] : ["workspace_collision"],
+      );
+      const writes = plan.actions.filter(
+        (action) => action.kind === "workspace" || action.kind === "workspaceFile",
+      );
+      expect(writes.length).toBeGreaterThan(1);
+      for (const action of writes) {
+        expect(action.blocked).toBe(owner !== "none");
+      }
+      if (owner === "none") {
+        expect(plan.actions.filter((action) => action.blocked)).toEqual([]);
+      }
+      if (alias !== "physical") {
+        expect(plan.planIntegrity).toBe(canonical.planIntegrity);
+      }
+      expect(readdirSync(workspace)).toEqual(["operator-note.txt"]);
+      expect(readFileSync(markerPath)).toEqual(marker);
+    },
+  );
 
   it.each([
     [2, 3],
