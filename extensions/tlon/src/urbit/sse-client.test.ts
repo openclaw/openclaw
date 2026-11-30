@@ -138,9 +138,11 @@ describe("UrbitSSEClient", () => {
       expect(mockUrbitFetch).toHaveBeenCalledOnce();
       const request = mockUrbitFetch.mock.calls[0]?.[0];
       expect(request?.init?.method).toBe("PUT");
-      expect(JSON.parse(String(request?.init?.body))).toEqual([
-        { id: expect.any(Number), action: "ack", "event-id": 20 },
-      ]);
+      const body = request?.init?.body;
+      if (typeof body !== "string") {
+        throw new Error("Expected string ACK request body");
+      }
+      expect(JSON.parse(body)).toEqual([{ id: expect.any(Number), action: "ack", "event-id": 20 }]);
       expect(guarded.release).toHaveBeenCalledOnce();
     },
   );
