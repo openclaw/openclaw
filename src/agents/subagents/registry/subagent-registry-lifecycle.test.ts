@@ -60,7 +60,6 @@ import {
   consumeRequesterCronAuthorityAdmission,
   revokeRequesterCronAuthority,
 } from "../requester-cron-authority.js";
-import { SUBAGENT_KILL_TASK_ERROR } from "./subagent-control.types.js";
 import { loadPendingFinalDeliveryPayload } from "./subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
@@ -1306,73 +1305,6 @@ describe("subagent registry lifecycle hardening", () => {
     markSubagentRunPausedAfterYield({ entry, endedAt: 4_000 });
     expect(entry).toEqual(paused);
   });
-
-  it.each([undefined, "steer-restart"] as const)(
-    "records a killed lifecycle (suppression=%s)",
-    async (suppressAnnounceReason) => {
-      const entry = createRunEntry({ suppressAnnounceReason });
-      const controller = createLifecycleController({ entry });
-      await controller.completeSubagentRun(makeKilledSubagentCompletion(entry));
-      expect(readLifecycleRun(entry)).toMatchObject({
-        endedReason: SUBAGENT_ENDED_REASON_KILLED,
-        execution: { endedAt: 4_000 },
-      });
-      if (!suppressAnnounceReason) {
-        expect(resolveSubagentKillTargetState(readLifecycleRun(entry))).toMatchObject({
-          state: "terminal",
-          task: { status: "cancelled", error: SUBAGENT_KILL_TASK_ERROR },
-        });
-      }
-    },
-  );
-
-  it.each([undefined, "steer-restart"] as const)(
-    "normalizes an overdue abort without a kill tombstone (suppression=%s)",
-    async (suppressAnnounceReason) => {
-      const entry = createRunEntry({ runTimeoutSeconds: 3, suppressAnnounceReason });
-      const text = suppressAnnounceReason
-        ? "final completion reply"
-        : "Partial result before timeout.";
-      const captureSubagentCompletionReply = vi.fn(async () => text);
-      const controller = createLifecycleController({ entry, captureSubagentCompletionReply });
-      await controller.completeSubagentRun(
-        makeKilledSubagentCompletion(entry, {
-          startedAt: 2_000,
-          endedAt: 6_000,
-        }),
-      );
-
-      // The clamp to the 5,000 ms deadline rewrites the reason to `complete`,
-      // which is what the cancellation normalization keys off — so this run
-      // used to publish no disposition at all, and the total read of an absent
-      // disposition is `exited`. The clamped `timeout` status and deadline end
-      // are the intended report; only who stopped the child is restored.
-      const outcome = {
-        status: "timeout",
-        disposition: "killed",
-        startedAt: 2_000,
-        endedAt: 5_000,
-        elapsedMs: 3_000,
-      };
-      expect(readLifecycleRun(entry)).toMatchObject({
-        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-        execution: { endedAt: 5_000, outcome },
-        completion: { resultText: text },
-        suppressAnnounceReason,
-      });
-      expect(readLifecycleRun(entry).killReconciliation).toBeUndefined();
-      expect(resolveSubagentKillTargetState(readLifecycleRun(entry))).toMatchObject({
-        state: "terminal",
-        task: { status: "timed_out" },
-      });
-      // The preimage the result capture was prepared against must carry the
-      // same fact, or the committed plan and its capture disagree.
-      expect(captureSubagentCompletionReply).toHaveBeenCalledWith(
-        entry.childSessionKey,
-        expect.objectContaining({ outcome }),
-      );
-    },
-  );
 
   it("reprepares a captured result when admission changes its effective terminal outcome", async () => {
     const entry = createRunEntry({ expectsCompletionMessage: false });

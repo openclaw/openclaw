@@ -19,6 +19,7 @@ import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
+import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.js";
 import {
   loadSubagentRegistryFromSqlite,
   saveSubagentRegistryChangesToSqlite,
@@ -408,7 +409,7 @@ export function registerPendingAbortSettlementTests({
   );
 }
 
-export function registerTimeoutSuccessAnnouncementTest({
+export function registerNativeCompletionAnnouncementTests({
   getRegistry,
   mocks,
   findRequesterRun,
@@ -416,9 +417,13 @@ export function registerTimeoutSuccessAnnouncementTest({
   holdChildExecution,
   getLifecycleHandler,
   settleLifecycle,
-}: RegistryTestContext<"persistRegistryRows" | "runSubagentAnnounceFlow"> &
+  mockEndedHooks,
+}: RegistryTestContext<
+  "persistRegistryRows" | "runSubagentAnnounceFlow" | "entries" | "runSubagentEnded"
+> &
   RequesterLookup & {
     mockPendingAgentWait: () => void;
+    mockEndedHooks: () => void;
     holdChildExecution: (
       runId: string,
       sessionKey: string,
@@ -507,6 +512,81 @@ export function registerTimeoutSuccessAnnouncementTest({
 
       await mod.testing.sweepOnceForTests();
       expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalledTimes(1);
+    } finally {
+      releaseExecution();
+      operation.complete();
+      await operation.ownerSettlement;
+      await settleRootWork();
+    }
+  });
+
+  it("defers the killed hook until the provisional result reconciles", async () => {
+    const mod = getRegistry();
+    mockPendingAgentWait();
+    mockEndedHooks();
+    const sessionEntry = createSessionEntry({
+      sessionId: "sess-killed",
+      lifecycleRevision: "revision-killed",
+    });
+    mocks.entries["agent:main:subagent:killed"] = sessionEntry;
+
+    const { operation, releaseExecution } = holdChildExecution(
+      "run-killed-init",
+      "agent:main:subagent:killed",
+      "sess-killed",
+    );
+    const settleRootWork = observeRootWork();
+    try {
+      await mod.registerSubagentRun({
+        runId: "run-killed-init",
+        childSessionKey: "agent:main:subagent:killed",
+        sessionEntry,
+        requesterOrigin: { channel: "quietchat", accountId: "acct-1" },
+        expectsCompletionMessage: false,
+        workspaceDir: "/tmp/killed-workspace",
+      });
+
+      const updated = await mod.markSubagentRunTerminated({
+        runId: "run-killed-init",
+        reason: "manual kill",
+      });
+
+      expect(updated).toBe(1);
+      const killedRun = findRequesterRun("run-killed-init");
+      const killedAt = Date.parse("2026-03-24T12:00:00Z");
+      expect(killedRun?.execution.outcome).toEqual({
+        status: "error",
+        disposition: "killed",
+        error: "manual kill",
+        startedAt: killedAt,
+        endedAt: killedAt,
+        elapsedMs: 0,
+      });
+      expect(mocks.runSubagentEnded).not.toHaveBeenCalled();
+      operation.complete();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.runSubagentEnded).not.toHaveBeenCalled();
+      releaseExecution();
+      await operation.ownerSettlement;
+      vi.setSystemTime(killedAt + PROVISIONAL_KILL_RECONCILIATION_MS);
+      await mod.testing.sweepOnceForTests();
+      await waitForFast(() => expect(mocks.runSubagentEnded).toHaveBeenCalled());
+      expect(mocks.runSubagentEnded).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          targetSessionKey: "agent:main:subagent:killed",
+          reason: "subagent-killed",
+          accountId: "acct-1",
+          runId: "run-killed-init",
+          outcome: "killed",
+          error: "manual kill",
+        }),
+        expect.objectContaining({
+          runId: "run-killed-init",
+          childSessionKey: "agent:main:subagent:killed",
+          requesterSessionKey: "agent:main:main",
+        }),
+      );
     } finally {
       releaseExecution();
       operation.complete();

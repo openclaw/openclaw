@@ -3,10 +3,12 @@
 // is allowed to claim.
 import { expect, it, vi } from "vitest";
 import { resolveSubagentRunDisposition } from "../announce/subagent-announce-output.js";
+import { SUBAGENT_KILL_TASK_ERROR } from "./subagent-control.types.js";
 import {
   SUBAGENT_ENDED_REASON_COMPLETE,
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
+import { resolveSubagentKillTargetState } from "./subagent-registry-completion.js";
 import { makeKilledSubagentCompletion } from "./subagent-registry-lifecycle-completion.test-support.js";
 import {
   createRunEntry,
@@ -29,6 +31,73 @@ export function registerLifecycleDispositionTests(params: {
   ) => Promise<void>;
 }) {
   const { createLifecycleController, completeAndJoinCleanup } = params;
+  it.each([undefined, "steer-restart"] as const)(
+    "records a killed lifecycle (suppression=%s)",
+    async (suppressAnnounceReason) => {
+      const entry = createRunEntry({ suppressAnnounceReason });
+      const controller = createLifecycleController({ entry });
+      await controller.completeSubagentRun(makeKilledSubagentCompletion(entry));
+      expect(readLifecycleRun(entry)).toMatchObject({
+        endedReason: SUBAGENT_ENDED_REASON_KILLED,
+        execution: { endedAt: 4_000 },
+      });
+      if (!suppressAnnounceReason) {
+        expect(resolveSubagentKillTargetState(readLifecycleRun(entry))).toMatchObject({
+          state: "terminal",
+          task: { status: "cancelled", error: SUBAGENT_KILL_TASK_ERROR },
+        });
+      }
+    },
+  );
+
+  it.each([undefined, "steer-restart"] as const)(
+    "normalizes an overdue abort without a kill tombstone (suppression=%s)",
+    async (suppressAnnounceReason) => {
+      const entry = createRunEntry({ runTimeoutSeconds: 3, suppressAnnounceReason });
+      const text = suppressAnnounceReason
+        ? "final completion reply"
+        : "Partial result before timeout.";
+      const captureSubagentCompletionReply = vi.fn(async () => text);
+      const controller = createLifecycleController({ entry, captureSubagentCompletionReply });
+      await controller.completeSubagentRun(
+        makeKilledSubagentCompletion(entry, {
+          startedAt: 2_000,
+          endedAt: 6_000,
+        }),
+      );
+
+      // The clamp to the 5,000 ms deadline rewrites the reason to `complete`,
+      // which is what the cancellation normalization keys off — so this run
+      // used to publish no disposition at all, and the total read of an absent
+      // disposition is `exited`. The clamped `timeout` status and deadline end
+      // are the intended report; only who stopped the child is restored.
+      const outcome = {
+        status: "timeout",
+        disposition: "killed",
+        startedAt: 2_000,
+        endedAt: 5_000,
+        elapsedMs: 3_000,
+      };
+      expect(readLifecycleRun(entry)).toMatchObject({
+        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+        execution: { endedAt: 5_000, outcome },
+        completion: { resultText: text },
+        suppressAnnounceReason,
+      });
+      expect(readLifecycleRun(entry).killReconciliation).toBeUndefined();
+      expect(resolveSubagentKillTargetState(readLifecycleRun(entry))).toMatchObject({
+        state: "terminal",
+        task: { status: "timed_out" },
+      });
+      // The preimage the result capture was prepared against must carry the
+      // same fact, or the committed plan and its capture disagree.
+      expect(captureSubagentCompletionReply).toHaveBeenCalledWith(
+        entry.childSessionKey,
+        expect.objectContaining({ outcome }),
+      );
+    },
+  );
+
   // Every cancellation producer other than the entry.killIntent path reaches
   // this boundary with the killed reason and no disposition. The default read
   // of an absent disposition is `exited`, and announcement does not wait for
