@@ -7,6 +7,7 @@ import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gatewa
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import type { GatewaySchedulerClock } from "../../infra/gateway-scheduler.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { admitScheduledOccurrence } from "../execution-context-admission.js";
 import { createCronServiceWithStateForTest, createNoopLogger } from "../service.test-harness.js";
 import type { CronServiceDeps } from "../service/state.js";
 import { runCronSessionTurn } from "../session-run.js";
@@ -33,6 +34,8 @@ export function createOperatorContinuationService(params: {
     defaultAgentId: "main",
     log: createNoopLogger(),
     enqueueSystemEvent: vi.fn(),
+    admitScheduledOccurrence: ({ job }) =>
+      admitScheduledOccurrence({ cfg: params.config, job, agentId: "main", trigger: "cron" }),
     runSchedulerOwned: createScheduledGatewayRunner(params.resolveGatewayContext),
     runSessionEvent: (request) =>
       runCronSessionTurn({
