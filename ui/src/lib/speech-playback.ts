@@ -107,79 +107,22 @@ export class GatewaySpeechPlayback {
         resolve(undefined);
       };
     });
-    const reader = typeof text === "string" ? undefined : text.getReader();
     try {
-      const { chunkText } = await import("../../../packages/markdown-core/src/chunk-text.js");
-      const chunks: Array<{ text: string; signal?: AbortSignal }> =
-        typeof text === "string"
-          ? chunkText(text, maxTextLength).map((chunk) => ({ text: chunk }))
-          : [];
-      const current = () => generation === this.generation && isCurrent();
-      const synthesizeNext = async () => {
-        while (current()) {
-          const chunk = chunks.shift();
-          if (chunk !== undefined) {
-            if (chunk.signal?.aborted) {
-              continue; // The producer withdrew this segment.
-            }
-            const signal = chunk.signal
-              ? AbortSignal.any([controller.signal, chunk.signal])
-              : controller.signal;
-            try {
-              const result = await (reader
-                ? client.request<TtsSpeakResult>(method, { text: chunk.text }, { signal })
-                : client.request<TtsSpeakResult>(method, { text: chunk.text }));
-              return { result, signal: chunk.signal };
-            } catch (error) {
-              if (chunk.signal?.aborted && !controller.signal.aborted) {
-                continue;
-              }
-              throw error;
-            }
-          }
-          const next = reader && (await Promise.race([reader.read(), cancelled]));
-          if (!next || next.done) {
-            return undefined;
-          }
-          for (const part of chunkText(next.value.text, maxTextLength)) {
-            chunks.push({ text: part, signal: next.value.signal });
-          }
-        }
-        return undefined;
-      };
-      let pending = synthesizeNext();
-      while (current()) {
-        const response = await Promise.race([pending, cancelled]);
-        if (!response) {
-          return;
-        }
-        await Promise.race([this.ready, cancelled]);
-        if (!current()) {
-          return;
-        }
-        if (response.signal?.aborted) {
-          // The producer withdrew this clip while it waited behind the one playing.
-          pending = synthesizeNext();
-          void pending.catch(() => undefined);
-          continue;
-        }
-        const playing = this.play(audio, response.result);
-        if (reader) {
-          pending = synthesizeNext();
-          // A prefetched result can reject before the current clip finishes.
-          void pending.catch(() => undefined);
-        }
-        await playing;
-        if (!reader && current()) {
-          pending = synthesizeNext();
-        }
-      }
+      // Lazy so the synthesis loop stays out of the boot bundle; this class is imported at boot.
+      const { synthesizeAndPlay } = await import("./speech-playback-queue.ts");
+      await synthesizeAndPlay({
+        client,
+        method,
+        text,
+        maxTextLength,
+        signal: controller.signal,
+        cancelled,
+        ready: this.ready,
+        current: () => generation === this.generation && isCurrent(),
+        play: (result) => this.play(audio, result),
+      });
     } finally {
       controller.abort();
-      if (reader) {
-        // Unblock an outstanding read without cancelling the producer's stream.
-        reader.releaseLock();
-      }
       if (generation === this.generation) {
         this.cancel = undefined;
       }
