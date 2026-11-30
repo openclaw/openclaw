@@ -2,6 +2,7 @@ import path from "node:path";
 import { text as readBody } from "node:stream/consumers";
 import { assert, expect, it } from "vitest";
 import { slackPlugin } from "../extensions/slack/api.js";
+import type { SlackDmReplyTestApi } from "../extensions/slack/test-api.js";
 import {
   extractMessagingToolSend,
   extractMessagingToolSendResult,
@@ -52,9 +53,10 @@ import {
   type OpenClawTestState,
 } from "../src/test-utils/openclaw-test-state.js";
 
-const { createSlackDmReplyFixture } = await loadBundledPluginFacade<
-  typeof import("../extensions/slack/dm-reply.test-api.js")
->({ pluginId: "slack", artifactBasename: "dm-reply.test-api.js" });
+const { createSlackDmReplyFixture } = await loadBundledPluginFacade<SlackDmReplyTestApi>({
+  pluginId: "slack",
+  artifactBasename: "dm-reply.test-api.js",
+});
 
 async function deliverQueuedAnswer(drained: FollowupRun) {
   const turn = createTurn({ config: drained.run.config, queued: drained });
