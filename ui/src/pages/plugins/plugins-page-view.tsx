@@ -265,12 +265,14 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
 
   function InstalledDetail(detailProps: { pluginId: string }) {
     const selection = createMemo(() => page().routeData?.selectedPlugin);
-    const agent = projectAgentSelection(props.page.context.agentSelection);
+    const agent = createMemo(
+      () => selection() && projectAgentSelection(props.page.context.agentSelection),
+    );
     const preview = () => {
       const row = selection();
       return row &&
         row.plugin.id === detailProps.pluginId &&
-        row.agentRevision === agent.read().intentRevision &&
+        row.agentRevision === agent()?.read().intentRevision &&
         row.current()
         ? row
         : undefined;
