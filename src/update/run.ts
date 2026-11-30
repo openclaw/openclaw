@@ -34,6 +34,11 @@ import {
 } from "../infra/update-run-write.async.js";
 import { SystemPackageOwnershipError } from "../infra/update-system-package-ownership.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import {
+  OPENCLAW_AGENT_SCHEMA_VERSION,
+  OPENCLAW_STATE_SCHEMA_VERSION,
+  parsePackageOpenClawSchemaVersions,
+} from "../state/openclaw-schema-versions.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { VERSION } from "../version.js";
 import { checkRelease } from "./check-release.js";
@@ -483,18 +488,27 @@ export async function prepareUpdate(params: {
         }
       }
       await markForwarding(params.runningRoot, launcher, prefix);
-      // Older releases do not have post-ready maintenance. A downgrade does not migrate
-      // state forward, so retain their pre-trial maintenance and warning recording.
+      // Older releases lack post-ready maintenance, but a lower semver can still have
+      // newer schemas. Never let that candidate migrate live state before the trial.
       if ((compareSemverStrings(VERSION, prepared.version) ?? 0) > 0) {
-        const { step } = await runPluginMaintenance({
-          root: releaseRoot,
-          node,
-          env,
-          channel: params.channel,
-          timeoutMs: Math.max(1, deadline - Date.now()),
-          acceptCapabilities: params.acceptCapabilities,
-        });
-        await recordUpdateRunStepAsync(params.runId, step, { env });
+        const schemas = parsePackageOpenClawSchemaVersions(
+          JSON.parse(await fs.readFile(path.join(releaseRoot, "package.json"), "utf8")),
+        );
+        if (
+          !schemas ||
+          (schemas.state <= OPENCLAW_STATE_SCHEMA_VERSION &&
+            schemas.agent <= OPENCLAW_AGENT_SCHEMA_VERSION)
+        ) {
+          const { step } = await runPluginMaintenance({
+            root: releaseRoot,
+            node,
+            env,
+            channel: params.channel,
+            timeoutMs: Math.max(1, deadline - Date.now()),
+            acceptCapabilities: params.acceptCapabilities,
+          });
+          await recordUpdateRunStepAsync(params.runId, step, { env });
+        }
       }
       // Only an admitted global frontend is attached; arbitrary local artifacts stay independent.
       if (frontend) {
