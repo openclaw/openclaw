@@ -323,6 +323,30 @@ describe("buildStatusReply subagent summary", () => {
     );
   });
 
+  it("uses the first turn's automatic Claude account when status is the first command", async () => {
+    await withTempHome(async (dir) => {
+      const profileId = "anthropic:work";
+      const agentDir = path.join(dir, ".openclaw", "agents", "main", "agent");
+      saveAuthProfileStore(
+        {
+          version: 1,
+          profiles: { [profileId]: { type: "token", provider: "anthropic", token: "fixture-b" } },
+        },
+        agentDir,
+      );
+      const text = await renderStatus({
+        cfg: { auth: { order: { anthropic: [profileId] } } },
+        provider: "anthropic",
+        model: "claude-sonnet-5",
+        resolvedHarness: "claude-cli",
+      });
+      expectText(text, ["token (anthropic:work)", "quota unavailable for the selected account"]);
+      expect(providerUsageMock.loadProviderUsageSummary).toHaveBeenCalledWith(
+        expect.objectContaining({ requiredAuthProfileId: profileId }),
+      );
+    });
+  });
+
   it("reports the resumed native Claude account despite an automatic saved-token preference", async () => {
     providerUsageMock.loadProviderUsageSummary.mockImplementation(async (options) => ({
       updatedAt: Date.now(),

@@ -68,7 +68,7 @@ import {
 import { resolveActiveFallbackState } from "./fallback-notice-state.js";
 import { readSessionFallbackModelAsync } from "./session-fallback-model.js";
 import type { StatusMessageParts } from "./status-message.js";
-import { createStatusModelResolver, resolveClaudeCliStatusProfileId } from "./status-model-auth.js";
+import { createStatusModelResolver } from "./status-model-auth.js";
 import { formatCompactPluginHealthLine } from "./status-plugin-health.js";
 import type { BuildStatusTextParams } from "./status-text.types.js";
 
@@ -227,14 +227,12 @@ export async function buildStatusReplyParts(
   });
   const owner = preparedOwner ? materializePreparedModelCatalogOwner(preparedOwner) : undefined;
   // This lookup borrows existing facts; status never starts inventory discovery.
-  const claudeCliProfileId = resolveClaudeCliStatusProfileId(sessionEntry);
   const resolveModel = createStatusModelResolver({
     cfg,
     agentId: statusAgentId,
     agentDir: statusAgentDir,
     workspaceDir: statusWorkspaceDir,
     sessionEntry,
-    claudeCliProfileId,
     owner,
   });
   const resolveStatusRuntimeProvider = (inputProvider: string): string => {
@@ -276,18 +274,20 @@ export async function buildStatusReplyParts(
       ? "not sent"
       : undefined;
   let selectedModelAuth = selectedResolution.authLabel;
+  const activeResolution = modelRefs.activeDiffers
+    ? await resolveModel({
+        provider: activeStatusProvider,
+        model: modelRefs.active.model || model,
+        runtimeId: effectiveHarness,
+        acceptedProviderIds: [activeProvider],
+        ...(Object.hasOwn(params, "activeModelAuthOverride")
+          ? { authLabelOverride: params.activeModelAuthOverride }
+          : {}),
+      })
+    : selectedResolution;
   const activeModelAuth = Object.hasOwn(params, "activeModelAuthOverride")
     ? params.activeModelAuthOverride
-    : modelRefs.activeDiffers
-      ? (
-          await resolveModel({
-            provider: activeStatusProvider,
-            model: modelRefs.active.model || model,
-            runtimeId: effectiveHarness,
-            acceptedProviderIds: [activeProvider],
-          })
-        ).authLabel
-      : selectedModelAuth;
+    : activeResolution.authLabel;
   const runtimeAliasModelEquivalent = areRuntimeModelRefsEquivalent(
     modelRefs.selected.label,
     modelRefs.active.label,
@@ -361,11 +361,13 @@ export async function buildStatusReplyParts(
     resolveUsageProviderId(usageProvider, { credentialType: usageCredentialType });
   let usageLine: string | null = null;
   const normalizedUsageAuth = normalizeOptionalLowercaseString(usageAuthLabel);
-  const requiredAuthProfileId =
-    usageStatusProvider === "claude-cli" ? claudeCliProfileId : undefined;
+  const { requiredAuthProfileId } = activeRuntimeIsAuthoritative
+    ? activeResolution
+    : selectedResolution;
   // OAuth-only endpoints cannot report usage for API-key sessions.
   if (
     currentUsageProvider &&
+    (usageStatusProvider !== "claude-cli" || requiredAuthProfileId) &&
     (!USAGE_OAUTH_ONLY_PROVIDERS.has(currentUsageProvider) ||
       requiredAuthProfileId === CLAUDE_CLI_PROFILE_ID ||
       usageCredentialType === "oauth" ||

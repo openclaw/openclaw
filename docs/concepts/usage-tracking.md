@@ -21,7 +21,9 @@ unknown** instead of guessing. Model pickers and account summaries likewise do
 not borrow a plan name measured for another account.
 
 In a Claude CLI chat, `/status` follows an explicit account pin. Otherwise,
-it uses the account recorded for the conversation. Saving another account
+it uses the account recorded for the conversation. Before the first turn, it
+uses the same account selection as Claude CLI, without binding the chat or
+sending an inference request. Saving another account
 does not change the quota shown for a chat that keeps using the native Claude
 login. A chat running on a setup token reports quota as unavailable rather
 than borrowing the native login’s quota. Host-wide `openclaw status --usage`
