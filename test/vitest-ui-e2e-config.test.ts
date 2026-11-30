@@ -34,15 +34,9 @@ const qaLabFiles = [
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
 ] as const;
 const serialGatewayFiles =
-  `browser-pair-code chat-github-tool-surface chat-provider-failure-cause chat-send-leaf-ancestor chat-steer-deferred-custody chat-steer-send-now chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter labs-graduation plugin-inline-view session-management.new-nested theme-startup template-upload`
+  `chat-github-tool-surface chat-send-leaf-ancestor chat-steer-deferred-custody chat-steer-send-now chat-yield-pending-reply deepseek-search desktop-resize guest-owner-filter plugin-inline-view session-management.new-nested theme-startup template-upload`
     .split(/\s+/u)
-    .concat(
-      "required-human-action",
-      "model-provider-remove-offline",
-      "model-setup-agent",
-      "provider-browser-login-first-model",
-      "provider-browser-login-leave",
-    )
+    .concat("model-provider-remove-offline", "model-setup-agent", "provider-browser-login-leave")
     .map((name) => `ui/src/e2e/${name}.real-gateway.e2e.test.ts`)
     .concat("ui/src/e2e/mcp-app-conformance.e2e.test.ts");
 const sharedSerialGatewayFiles = [
@@ -51,7 +45,10 @@ const sharedSerialGatewayFiles = [
   "ui/src/e2e/guest-typing.real-gateway.e2e.test.ts",
   "ui/src/e2e/slack-inline-identity.e2e.test.ts",
 ];
-const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecycle.real-gateway
+const realGatewayFiles = `browser-pair-code.real-gateway chat-provider-failure-cause.real-gateway
+  gateway-fresh-visit.real-gateway labs-graduation.real-gateway
+  provider-browser-login-first-model.real-gateway required-human-action.real-gateway
+  activity-run-inspector.real-gateway agent-file-lifecycle.real-gateway
   background-work.real-gateway chat-collaborator-scroll.real-gateway chat-html-publication.real-gateway
   chat-completed-assistant.real-gateway chat-daybreak.real-gateway chat-html-csp.real-gateway
   chat-session-companion-private.real-gateway config-form.real-gateway quiet-automations.real-gateway
@@ -546,7 +543,7 @@ describe("Control UI E2E resource ownership", () => {
         ].toSorted((left, right) => left.file.localeCompare(right.file)),
       );
       const parallel = result.files.filter((entry) => entry.phase === 2);
-      expect(parallel).toHaveLength(64);
+      expect(parallel).toHaveLength(70);
       expect(parallel.every((entry) => entry.fileParallelism)).toBe(true);
       expect(parallel.every((entry) => entry.workers === result.rootWorkers)).toBe(true);
       for (const entry of parallel) {

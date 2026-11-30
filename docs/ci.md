@@ -200,9 +200,11 @@ retain their ordinary preparation path.
 Real protocol-mismatch recovery runs in the prebuilt real-Gateway pool, sharing
 that job's Gateway and current UI artifacts while retaining its incompatible
 protocol UI build. It no longer makes a mocked browser shard prepare a Gateway.
-Isolated child-Gateway fixtures share the existing two-worker parallel pool;
-in-process global Gateway fixtures remain serial. Both parallel phases start
-their longest measured files first without crossing the serial phase barrier.
+Isolated child-Gateway fixtures, including pairing-code, first-visit, browser
+provider login, provider-failure, Labs, and human-action flows, share the existing
+two-worker parallel pool; in-process global Gateway fixtures remain serial. Both
+parallel phases start their longest measured files first without crossing the
+serial phase barrier.
 
 The exact Doctor plugin-index and SQLite sessions/transcripts built-CLI proofs
 use the runtime-only compiled-worker registry. The local TUI file does the same
