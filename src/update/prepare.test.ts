@@ -942,7 +942,12 @@ describe("update preflight", () => {
     ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
   });
 
-  it("uses an artifact target's engine metadata without querying it as a registry version", async () => {
+  it.each([
+    ["v26.12.1-rc.1", ">=26.12.0", false],
+    ["v26.12.0", ">=26.12.1", false],
+    ["v24.22.1", "^24.20.0", true],
+    ["v27.0.0-head", ">=26.12.0", true],
+  ] as const)("checks %s against the artifact engine %s", async (version, engine, ok) => {
     await executable(
       "npm",
       "if (process.argv[2] !== '--version') process.exit(91); console.log('11.0.0');",
@@ -955,12 +960,12 @@ describe("update preflight", () => {
           kind: "package",
           spec: path.join(root, "release.tgz"),
           version: "2026.11.21",
-          engines: { node: ">=999" },
+          engines: { node: engine },
         },
         prefix: root,
-        node,
+        node: await executable("service-node", `console.log(${JSON.stringify(version)})`),
       }),
-    ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
+    ).toMatchObject(ok ? { ok: true } : { ok: false, reason: "node-engine-mismatch" });
   });
 
   it("refuses a missing required tool", async () => {

@@ -3549,14 +3549,14 @@ describe("install.sh macOS Homebrew Node behavior", () => {
     expect(result.stdout).not.toContain("ensure-called");
   });
 
-  it("reports a stale Homebrew node without PATH advice", () => {
+  it("reports the installer floor when a stale Homebrew Node satisfies the target package", () => {
     const result = runInstallShell(`
       set -euo pipefail
       source "${SCRIPT_PATH}"
       OS=macos
       stale_prefix="$(mktemp -d "$HOME/stale-node.XXXXXX")/node"
       mkdir -p "$stale_prefix/bin"
-      printf '#!/bin/sh\\necho v26.10.0\\n' > "$stale_prefix/bin/node"
+      printf '#!/bin/sh\\necho v24.22.1\\n' > "$stale_prefix/bin/node"
       chmod +x "$stale_prefix/bin/node"
       brew() {
         if [[ "$1" == "--prefix" ]]; then
@@ -3565,7 +3565,9 @@ describe("install.sh macOS Homebrew Node behavior", () => {
         fi
         return 0
       }
-      node_binary_is_supported() { return 1; }
+      INSTALL_METHOD=git
+      echo '{"engines":{"node":">=24.16.0 <25 || >=26.1.0"}}' > "$HOME/package.json"
+      resolve_node_package_engine "$HOME"
       if ensure_macos_default_node_active; then
         echo "ensure returned success"
       else
@@ -3576,7 +3578,9 @@ describe("install.sh macOS Homebrew Node behavior", () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("ensure returned failure");
     expect(result.stdout).toContain("brew update && brew upgrade node");
-    expect(`${result.stdout}${result.stderr}`).toContain("v26.10.0 does not meet");
+    expect(result.stdout).toContain("v24.22.1 does not meet");
+    expect(result.stdout).toContain("installer: >=24.22.3 <25 || >=26.12.0");
+    expect(result.stdout).toContain("target package: >=24.16.0 <25 || >=26.1.0");
   });
 
   it("does not print PATH advice when Homebrew node is missing at runtime", () => {

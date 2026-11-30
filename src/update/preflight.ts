@@ -2,7 +2,6 @@ import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { satisfies } from "semver";
 import {
   captureTargetDatabaseSchemaContext,
   checkTargetDatabaseSchemasForContexts,
@@ -22,6 +21,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
+import { satisfiesTargetNodeEngine } from "./node-engine.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
@@ -164,7 +164,7 @@ export async function preflight(params: {
       });
       if (
         runtime.code !== 0 ||
-        (engine && !satisfies(runtime.stdout.trim(), engine, { includePrerelease: true }))
+        (engine && !satisfiesTargetNodeEngine(runtime.stdout.trim(), engine))
       ) {
         return refuse(
           "node-engine-mismatch",

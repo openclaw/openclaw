@@ -10,8 +10,13 @@ struct RuntimeLocatorTests {
         return path
     }
 
-    @Test(arguments: ["24.22.3", "26.12.0"])
-    func `resolve succeeds with valid node`(version: String) async throws {
+    @Test(arguments: [
+        ("24.22.3+vendor.01", "24.22.3"),
+        ("26.12.0", "26.12.0"),
+        ("27.0.0-HEAD", "27.0.0"),
+        ("27.0.0-nightly20261018f88a1d25e9+build.1", "27.0.0"),
+    ])
+    func `resolve succeeds with valid node`(version: String, expected: String) async throws {
         let script = """
         #!/bin/sh
         echo v\(version)
@@ -25,7 +30,7 @@ struct RuntimeLocatorTests {
             return
         }
         #expect(res.path == node.path)
-        #expect(res.version.description == version)
+        #expect(res.version.description == expected)
     }
 
     @Test func `runtime version probe tolerates loaded host delay`() async throws {
@@ -119,10 +124,11 @@ struct RuntimeLocatorTests {
         #expect(path == node.path)
     }
 
-    @Test func `resolve fails when version unparsable`() async throws {
+    @Test(arguments: ["node-version:unknown", "v24.22.3-rc.1", "v26.12.1-rc.1+build", "v27.0.0-dev.01"])
+    func `resolve rejects invalid Node release labels`(version: String) async throws {
         let script = """
         #!/bin/sh
-        echo node-version:unknown
+        echo \(version)
         """
         let root = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -132,7 +138,7 @@ struct RuntimeLocatorTests {
             Issue.record("Expected versionParse error, got \(result)")
             return
         }
-        #expect(raw.contains("unknown"))
+        #expect(raw == version)
         #expect(path == node.path)
     }
 
@@ -166,11 +172,5 @@ struct RuntimeLocatorTests {
                 path: "/usr/local/bin/node",
                 searchPaths: ["/usr/local/bin"]))
         #expect(parseMsg.contains("Node >=24.22.3 <25, or >=26.12.0"))
-    }
-
-    @Test func `runtime version parses with leading V and metadata`() {
-        #expect(RuntimeLocator.parseVersion("v22.1.3") == Semver(major: 22, minor: 1, patch: 3))
-        #expect(RuntimeLocator.parseVersion("node 22.3.0-alpha.1") == Semver(major: 22, minor: 3, patch: 0))
-        #expect(RuntimeLocator.parseVersion("bogus") == nil)
     }
 }

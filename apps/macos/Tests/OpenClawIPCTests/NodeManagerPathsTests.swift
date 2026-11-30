@@ -31,7 +31,7 @@ struct NodeManagerPathsTests {
     {
         let home = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: home) }
-        let versions = ["v26.0.0", "v24.22.3", "v25.9.0", "v22.23.2"]
+        let versions = ["v26.12.1-rc.1", "v26.0.0", "v24.22.3", "v25.9.0", "v22.23.2"]
 
         for version in versions {
             let node = home

@@ -24,9 +24,22 @@ enum RuntimeLocator {
     private static let supportedNodeRange = ">=24.22.3 <25, or >=26.12.0"
 
     static func parseVersion(_ output: String) -> Semver? {
-        // Node probes and manager directory names may include a prefix or trailing metadata.
-        guard let match = output.range(of: #"(\d+)\.(\d+)\.(\d+)"#, options: .regularExpression) else { return nil }
-        return Semver.parse(String(output[match]))
+        // Match node-version.mjs: build metadata is allowed, prereleases only on future majors.
+        let releaseLabel = #/
+        v? (?<core> (?:0|[1-9][0-9]*) (?: \. (?:0|[1-9][0-9]*) ){2} )
+        (?: - (?<prerelease>
+            (?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)
+            (?: \. (?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*) )*
+        ) )?
+        (?: \+ [0-9A-Za-z-]+ (?: \. [0-9A-Za-z-]+ )* )?
+        /#
+        let label = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let match = label.wholeMatch(of: releaseLabel),
+              let version = Semver.parse(String(match.core)),
+              max(version.major, version.minor, version.patch) <= 9_007_199_254_740_991,
+              match.prerelease == nil || version.major > self.minNode26.major
+        else { return nil }
+        return version
     }
 
     static func isSupportedNodeVersion(_ version: Semver) -> Bool {

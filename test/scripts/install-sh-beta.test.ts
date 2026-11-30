@@ -109,7 +109,7 @@ it.each([
       });
       expect(code, output).toBe(testCase.strict ? 1 : 86);
       if (testCase.strict) {
-        expect(output).toContain(`Active Node.js must be ${strictEngine}`);
+        expect(output).toContain(`target package: ${strictEngine}`);
         expect(output).not.toContain("ACTUAL_INSTALL_SPEC=");
       } else {
         expect(output).toContain(`ACTUAL_INSTALL_SPEC=openclaw@${testCase.beta ? beta : "latest"}`);

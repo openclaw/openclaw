@@ -53,6 +53,8 @@ the updater rechecks prefix and service ownership before installation; follow th
 
 On Windows, an older SQLite build can fail to reopen a database if another process still has its write-ahead log (WAL) index, the `-shm` file, mapped into memory. [SQLite fixed recovery with a mapped index](https://github.com/sqlite/sqlite/commit/5ee733befea57e6a12943273fe98b4f3d722b8f6). Official [Node 24.22.3](https://nodejs.org/en/blog/release/v24.22.3) and [Node 26.12.0](https://nodejs.org/en/blog/release/v26.12.0) include the fix. OpenClaw applies these Node minimums on every platform. No database repair or sidecar deletion is needed for this change.
 
+A future-major Node development build can bundle an older SQLite. The in-memory startup check does not exercise recovery with a mapped index. On Windows, use a build that includes the upstream fix.
+
 The separate **SQLite WAL-reset corruption bug** requires a safe loaded library: SQLite **3.51.3+**, **3.50.7+ within 3.50.x**, or **3.44.6+ within 3.44.x**. OpenClaw validates the library actually loaded because Node builds linked to shared system SQLite can use a different version from Node's own metadata.
 
 Separately, the **`node:sqlite` TEXT decoder** in Node 22.23.x, 24.15.0, 25.9.0, and 26.0.0 silently truncates values at embedded NUL characters. The first fixed releases are Node 24.16.0 and 26.1.0; a WAL-safe SQLite library does not fix this decoder. Node 23 was excluded earlier for incompatible `node:sqlite` behavior.

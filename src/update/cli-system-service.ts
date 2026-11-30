@@ -1,5 +1,4 @@
 import path from "node:path";
-import { satisfies } from "semver";
 import {
   assertGlobalUpdateOwner,
   normalizeTag,
@@ -31,6 +30,7 @@ import {
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { VERSION } from "../version.js";
+import { satisfiesTargetNodeEngine } from "./node-engine.js";
 import { PREPARE_DEADLINE_MS } from "./run.js";
 import { resolveTarget } from "./target.js";
 
@@ -146,7 +146,7 @@ export async function updateSystemServicePackage(
   const version = probe.stdout.trim();
   if (
     (bun && !isSupportedBunVersion(version)) ||
-    (!bun && !satisfies(version, nodeEngine, { includePrerelease: true }))
+    (!bun && !satisfiesTargetNodeEngine(version, nodeEngine))
   ) {
     throw new Error(
       `Service runtime ${version} cannot run this package (${bun ? "supported Bun required" : `Node ${nodeEngine} required`}). ${nextStep}`,

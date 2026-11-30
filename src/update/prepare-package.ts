@@ -1,11 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { satisfies } from "semver";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { extractArchive } from "../infra/archive.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { satisfiesTargetNodeEngine } from "./node-engine.js";
 import type { PrepareResult } from "./prepare-git.js";
 
 const PROJECT_ONLY_INSTALL_SCRIPTS = [
@@ -104,7 +104,7 @@ export async function preparePackage(params: {
         runtime.code !== 0 ||
         runtime.killed ||
         runtime.signal ||
-        !satisfies(runtime.stdout.trim(), manifest.engines.node, { includePrerelease: true })
+        !satisfiesTargetNodeEngine(runtime.stdout.trim(), manifest.engines.node)
       ) {
         reason = "node-engine-mismatch";
         throw new Error(

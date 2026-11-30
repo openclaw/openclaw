@@ -77,11 +77,7 @@ NODE_BREW_FORMULA="node"
 # Provision the supported LTS line there so a fresh install never receives a prerelease runtime.
 NODE_LINUX_DEFAULT_MAJOR=24
 # Compatibility floors mirror node-version.mjs; provisioning still selects patched releases.
-NODE_24_MIN_MINOR=22
-NODE_24_MIN_PATCH=3
-NODE_26_MIN_MINOR=12
-NODE_26_MIN_PATCH=0
-NODE_SUPPORTED_VERSION_LABEL="24.22.3+ on 24.x or 26.12.0+"
+NODE_INSTALLER_ENGINE=">=24.22.3 <25 || >=26.12.0"
 
 ORIGINAL_PATH="${PATH:-}"
 
@@ -1582,26 +1578,6 @@ node_major_version() {
     return 1
 }
 
-node_version_components_are_supported() {
-    local major="$1"
-    local minor="$2"
-    local patch="$3"
-
-    case "$major" in
-        24)
-            ((minor > NODE_24_MIN_MINOR)) ||
-                ((minor == NODE_24_MIN_MINOR && patch >= NODE_24_MIN_PATCH))
-            ;;
-        26)
-            ((minor > NODE_26_MIN_MINOR)) ||
-                ((minor == NODE_26_MIN_MINOR && patch >= NODE_26_MIN_PATCH))
-            ;;
-        *)
-            ((major > 26))
-            ;;
-    esac
-}
-
 node_version_is_supported() {
     local version_components major minor patch
     version_components="$(parse_node_version_components_for_binary node || true)"
@@ -1609,13 +1585,20 @@ node_version_is_supported() {
     if [[ ! "$major" =~ ^[0-9]+$ || ! "$minor" =~ ^[0-9]+$ || ! "$patch" =~ ^[0-9]+$ ]]; then
         return 1
     fi
-    node_version_components_are_supported "$major" "$minor" "$patch"
+    node_components_satisfy_engine "$major" "$minor" "$patch" "$NODE_INSTALLER_ENGINE"
 }
 
 # Unknown package metadata must not trigger a download for a recommendation alone.
-NODE_PACKAGE_ENGINE=">=24.22.3 <25 || >=26.12.0"
+NODE_PACKAGE_ENGINE="$NODE_INSTALLER_ENGINE"
 
-node_components_satisfy_package_engine() {
+node_requirements_label() {
+    printf 'installer: %s' "$NODE_INSTALLER_ENGINE"
+    if [[ "$NODE_PACKAGE_ENGINE" != "$NODE_INSTALLER_ENGINE" ]]; then
+        printf '; target package: %s' "$NODE_PACKAGE_ENGINE"
+    fi
+}
+
+node_components_satisfy_engine() {
     local major="$1" minor="$2" patch="$3" range="$4"
     local clause lower_major lower_minor lower_patch upper_major upper_minor upper_patch matched=1
     # Match the same >=floor [<ceiling] alternatives as the package preinstall guard.
@@ -1667,10 +1650,9 @@ resolve_node_package_engine() {
         fi
     fi
     if [[ -n "$engine" ]]; then
-        node_components_satisfy_package_engine 0 0 0 "$engine" || verdict=$?
+        node_components_satisfy_engine 0 0 0 "$engine" || verdict=$?
         if [[ "$verdict" != 2 ]]; then
             NODE_PACKAGE_ENGINE="$engine"
-            NODE_SUPPORTED_VERSION_LABEL="$engine"
             return 0
         fi
     fi
@@ -1685,8 +1667,8 @@ node_binary_is_supported() {
     if [[ ! "$major" =~ ^[0-9]+$ || ! "$minor" =~ ^[0-9]+$ || ! "$patch" =~ ^[0-9]+$ ]]; then
         return 1
     fi
-    node_version_components_are_supported "$major" "$minor" "$patch" &&
-        node_components_satisfy_package_engine "$major" "$minor" "$patch" "$NODE_PACKAGE_ENGINE" &&
+    node_components_satisfy_engine "$major" "$minor" "$patch" "$NODE_INSTALLER_ENGINE" &&
+        { [[ "$NODE_PACKAGE_ENGINE" == "$NODE_INSTALLER_ENGINE" ]] || node_components_satisfy_engine "$major" "$minor" "$patch" "$NODE_PACKAGE_ENGINE"; } &&
         node_binary_has_safe_sqlite "$node_bin"
 }
 
@@ -2012,7 +1994,7 @@ ensure_macos_default_node_active() {
     fi
 
     # Homebrew's node is first on PATH here, so a rejected runtime is a stale keg, not a shadowing one.
-    ui_error "Homebrew ${NODE_BREW_FORMULA} $(node -v 2>/dev/null || echo "missing") does not meet OpenClaw's Node.js requirement (${NODE_PACKAGE_ENGINE})"
+    ui_error "Homebrew ${NODE_BREW_FORMULA} $(node -v 2>/dev/null || echo "missing") does not meet OpenClaw's runtime requirements ($(node_requirements_label))."
     echo "Run 'brew update && brew upgrade ${NODE_BREW_FORMULA}', then rerun the installer."
     return 1
 }
@@ -2026,10 +2008,10 @@ ensure_default_node_active_shell() {
     active_path="$(command -v node 2>/dev/null || echo "not found")"
     active_version="$(node -v 2>/dev/null || echo "missing")"
 
-    ui_error "Active Node.js must be ${NODE_SUPPORTED_VERSION_LABEL} but this shell is using ${active_version} (${active_path})"
+    ui_error "Active Node.js ${active_version} (${active_path}) does not meet OpenClaw's runtime requirements ($(node_requirements_label))."
     print_active_node_paths || true
 
-    echo "Install/select Node.js ${NODE_DEFAULT_MAJOR} and check that it is first on PATH, then rerun installer."
+    echo "Select a compatible Node.js release, check that it is first on PATH, then rerun the installer."
     return 1
 }
 
@@ -2146,7 +2128,7 @@ check_node() {
             return 0
         else
             if [[ -n "$NODE_VERSION" ]]; then
-                ui_info "Node.js $(node -v) found, upgrading to a supported version"
+                ui_info "Node.js $(node -v) found, upgrading to a supported runtime ($(node_requirements_label))."
             else
                 ui_info "Node.js found but version could not be parsed; reinstalling a supported version"
             fi
@@ -2166,8 +2148,8 @@ finish_linux_node_install() {
         local active_path active_version
         active_path="$(command -v node 2>/dev/null || echo "not found")"
         active_version="$(node -v 2>/dev/null || echo "missing")"
-        ui_error "Installed Node.js must be ${NODE_SUPPORTED_VERSION_LABEL} but this shell is using ${active_version} (${active_path})"
-        echo "Upgrade the system Node.js package or install Node.js ${NODE_DEFAULT_MAJOR} manually, then rerun the installer."
+        ui_error "Installed Node.js ${active_version} (${active_path}) does not meet OpenClaw's runtime requirements ($(node_requirements_label))."
+        echo "Upgrade the system Node.js package or select a compatible release on PATH, then rerun the installer."
         exit 1
     fi
 
