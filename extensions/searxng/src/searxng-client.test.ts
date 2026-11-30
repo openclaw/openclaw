@@ -1,7 +1,9 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
 import { afterEach, expect, it, vi } from "vitest";
 import { runSearxngSearch } from "./searxng-client.js";
+import { createSearxngWebSearchProvider } from "./searxng-search-provider.js";
 
 installPinnedHostnameTestHooks();
 afterEach(() => {
@@ -75,6 +77,48 @@ it.each([
     const fetch = mockFetch([]);
     await expect(search({ ...filter })).resolves.toMatchObject({ error });
     expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
+const filterSeed = 207_711;
+const dateAfter = new Date(Date.UTC(2025, 0, 1 + (filterSeed % 365))).toISOString().slice(0, 10);
+const dateBefore = new Date(Date.UTC(2025, 0, 31 + (filterSeed % 365))).toISOString().slice(0, 10);
+const countries = ["CA", "DE", "JP", "NZ"];
+
+it.each([
+  ["country", { country: countries[filterSeed % countries.length] }, "unsupported_country"],
+  ["lower date bound", { date_after: dateAfter }, "unsupported_date_filter"],
+  ["upper date bound", { date_before: dateBefore }, "unsupported_date_filter"],
+  ["date range", { date_after: dateAfter, date_before: dateBefore }, "unsupported_date_filter"],
+] as const)(
+  `does not reuse unfiltered results for a %s filter (seed ${filterSeed})`,
+  async (kind, filter, error) => {
+    const config: OpenClawConfig = {
+      ...searchConfig(baseUrl),
+      tools: { web: { search: { cacheTtlMinutes: 15 } } },
+    };
+    const tool = expectDefined(
+      createSearxngWebSearchProvider().createTool({ config }),
+      "SearXNG search tool",
+    );
+    const query = `openclaw filter cache ${filterSeed}: ${kind}`;
+    const resultRow = row("unfiltered");
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => Response.json({ results: [resultRow] }));
+    await expect(tool.execute({ query })).resolves.toMatchObject({
+      results: [{ url: resultRow.url }],
+    });
+
+    const filtered = await tool.execute({ query, ...filter });
+    expect(filtered).toMatchObject({ error, message: expect.stringContaining("searxng") });
+    expect(filtered).not.toHaveProperty("results");
+
+    await expect(tool.execute({ query })).resolves.toMatchObject({
+      cached: true,
+      results: [{ url: resultRow.url }],
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
   },
 );
 
