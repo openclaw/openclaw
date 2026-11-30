@@ -183,13 +183,18 @@ describe("existing PR preparation through the registered agent action", () => {
           return result;
         });
       }
+      const refusal = {
+        narrowed: "The original GitHub publication requester is no longer authorized.",
+        missing: "Only the person who started",
+        revoked: undefined,
+      }[condition];
       await expect(
         f.invoke({}, f.sandbox, undefined, {
           requester: "maintainer",
           caller:
-            condition === "missing" ? null : condition === "narrowed" ? "guest" : "maintainer",
+            condition === "missing" ? null : condition === "narrowed" ? "narrowed" : undefined,
         }),
-      ).rejects.toThrow(condition === "revoked" ? undefined : "Only the person who started");
+      ).rejects.toThrow(refusal);
       expect(revoked).toBe(condition === "revoked");
       expect(f.readSession().worktree).toEqual(before.worktree);
       expect(await f.git("rev-parse", "HEAD")).toBe(hostHead);

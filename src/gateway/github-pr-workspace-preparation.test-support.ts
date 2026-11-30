@@ -36,6 +36,7 @@ import { syncCanonicalGitHubIdentity } from "../state/user-profile-writes.js";
 import {
   createPublicationRepositories,
   createRequesterPublicationFixture,
+  guestScopes,
 } from "./github-publication-requester.test-support.js";
 import { commandResult, githubPublicationTestMocks } from "./github-publication.test-support.js";
 import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
@@ -348,15 +349,29 @@ export async function fixture(
     signal?: AbortSignal,
     invocation: {
       requester?: "guest" | "maintainer";
-      caller?: "guest" | "maintainer" | null;
+      caller?: "narrowed" | null;
     } = {},
   ) => {
     const principal = invocation.requester === "maintainer" ? f.maintainerSource : f.guestSource;
-    const caller = invocation.caller === undefined ? invocation.requester : invocation.caller;
-    const callerSource = caller === "maintainer" ? f.maintainerSource : f.guestSource;
+    // Narrow the admitted requester's scopes without switching to the conversation creator.
+    const callerClient =
+      invocation.caller === "narrowed"
+        ? { ...principal.client, connect: { ...principal.client.connect, scopes: guestScopes } }
+        : principal.client;
     const operator =
-      caller === null ? undefined : await captureGatewayOperatorRunAuthority(callerSource);
+      invocation.caller === null
+        ? undefined
+        : await captureGatewayOperatorRunAuthority({
+            client: callerClient,
+            context: principal.context,
+          });
     using _ = { [Symbol.dispose]: () => operator?.release() };
+    if (invocation.caller === "narrowed") {
+      expect(operator?.authority).toMatchObject({
+        profileId: principal.client.authenticatedUserProfile?.profileId,
+        scopes: guestScopes,
+      });
+    }
     const callGateway: InProcessGatewayCaller = async <T>(
       method: string,
       params: Record<string, unknown>,
