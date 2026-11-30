@@ -338,57 +338,87 @@ describe("managed attachment SQLite visibility", () => {
   );
 
   it.each(["active", "off-path", "archive"] as const)(
-    "selects recorded attachment messages without returning unrelated %s payloads",
+    "preserves exactly the referenced attachments in generated %s history",
     async (source) => {
-      const f = await fixture();
-      const second = await createFixture(stateDir, {
-        attachmentId: randomUUID(),
-        sessionKey: f.scope.sessionKey,
-        agentId: "main",
-        messageId: "second",
-        createdAt: timestamp,
-        body: Buffer.from("second managed original"),
-        filename: "second.png",
-      });
-      const secondBlock = {
-        type: "image",
-        url: `/api/chat/media/outgoing/${encodeURIComponent(f.scope.sessionKey)}/${second.attachmentId}/full`,
-      };
-      const events = [
-        message("root", null, "root"),
-        ...Array.from({ length: 129 }, (_, index) =>
-          message(
-            `unrelated-${index}`,
-            index ? `unrelated-${index - 1}` : "root",
-            "x".repeat(1024),
+      for (const mask of [0, 1, 2, 3]) {
+        const f = await fixture("message-a");
+        const secondBody = Buffer.from(`second managed original ${source}/${mask}`);
+        const second = await createFixture(stateDir, {
+          attachmentId: randomUUID(),
+          sessionKey: f.scope.sessionKey,
+          agentId: "main",
+          messageId: "message-b",
+          createdAt: timestamp,
+          body: secondBody,
+          filename: "second.png",
+        });
+        const secondBlock = {
+          type: "image",
+          url: `/api/chat/media/outgoing/${encodeURIComponent(f.scope.sessionKey)}/${second.attachmentId}/full`,
+        };
+        // A URL in another message must not keep the attachment's own record alive.
+        const misplaced = [f.block, secondBlock].filter((_, index) => !(mask & (1 << index)));
+        const events = [
+          message("root", null, "root"),
+          ...Array.from({ length: 129 }, (_, index) =>
+            message(
+              `unrelated-${index}`,
+              index ? `unrelated-${index - 1}` : "root",
+              index === 0
+                ? [{ type: "text", text: "x".repeat(1024) }, ...misplaced]
+                : "x".repeat(1024),
+            ),
           ),
-        ),
-        message(f.messageId, "unrelated-128", [f.block]),
-        message("second", source === "off-path" ? "root" : f.messageId, [secondBlock]),
-      ];
-      await seed(f, events, source === "archive" ? "archive" : "sqlite");
-      const selected: unknown[] = [];
-      for await (const page of iterateSessionTranscriptSourcePages(
-        readSessionMessagesWithSourceAsync,
-        f.scope,
-        {
-          allowResetArchiveFallback: true,
-          includeOffPathMessages: true,
-          messageIds: [f.messageId, "second"],
-        },
-      )) {
-        selected.push(...page.messages);
+          message(f.messageId, "unrelated-128", mask & 1 ? [f.block] : "no attachment"),
+          message("message-b", f.messageId, mask & 2 ? [secondBlock] : "no attachment"),
+          // The final leaf leaves both attachment messages on a preserved branch.
+          ...(source === "off-path" ? [message("active-tip", "root", "visible branch")] : []),
+        ];
+        await seed(f, events, source === "archive" ? "archive" : "sqlite");
+        const selected: string[] = [];
+        for await (const page of iterateSessionTranscriptSourcePages(
+          readSessionMessagesWithSourceAsync,
+          f.scope,
+          {
+            allowResetArchiveFallback: true,
+            includeOffPathMessages: true,
+            messageIds: [f.messageId, "message-b", "absent"],
+          },
+        )) {
+          selected.push(
+            ...page.messages.map((row) => (row as { __openclaw: { id: string } }).__openclaw.id),
+          );
+        }
+        expect(selected.sort()).toEqual(["message-a", "message-b"]);
+        await cleanup({ sessionKey: f.scope.sessionKey });
+        const artifacts = [
+          { ...f, body: Buffer.from("synthetic managed original\n") },
+          { ...second, body: secondBody },
+        ];
+        for (const [index, artifact] of artifacts.entries()) {
+          const retained = Boolean(mask & (1 << index));
+          const context = `${source}, mask=${mask}, attachment=${index}`;
+          expect(
+            Boolean(await readManagedImageRecord(artifact.attachmentId, stateDir)),
+            context,
+          ).toBe(retained);
+          if (retained) {
+            await expect(fsAsync.readFile(artifact.originalPath), context).resolves.toEqual(
+              artifact.body,
+            );
+          } else {
+            await expect(fsAsync.stat(artifact.originalPath), context).rejects.toMatchObject({
+              code: "ENOENT",
+            });
+          }
+          const download = await resolveManagedOutgoingMediaArtifactDownload({
+            ...f.scope,
+            stateDir,
+            artifactId: `${MANAGED_OUTGOING_IMAGE_ARTIFACT_ID_PREFIX}${artifact.attachmentId}`,
+          });
+          expect(download !== null, context).toBe(retained && source !== "off-path");
+        }
       }
-      expect(selected).toHaveLength(2);
-      expect(selected).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ __openclaw: expect.objectContaining({ id: f.messageId }) }),
-          expect.objectContaining({ __openclaw: expect.objectContaining({ id: "second" }) }),
-        ]),
-      );
-      await cleanup({ sessionKey: f.scope.sessionKey });
-      await expectRetained(f);
-      await expectRetained(second);
     },
   );
 
