@@ -62,8 +62,9 @@ export function planAdaptiveSelection(observations, request, recommendations = n
         Array.isArray(row.dependencies) && row.dependencies.every(isObservationPath)
           ? row.dependencies
           : null;
+      // The exporter already includes terminal-run checks in each file's completeness.
       rows.push({
-        complete: row.complete === true && invocation.complete === true,
+        complete: row.complete === true,
         outcome: row.outcome,
         dependencies,
       });

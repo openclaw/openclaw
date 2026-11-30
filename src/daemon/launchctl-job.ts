@@ -22,8 +22,24 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
     }
     fields.set(name!, value!);
   }
-  const block = (name: string) =>
-    output.match(new RegExp(`^\\t${name} = \\{\\n([\\s\\S]*?)^\\t\\}`, "m"))?.[1];
+  let argumentsBlock: string | undefined;
+  const environments = new Map<string, string>();
+  const headers = /^\t(arguments|(?:inherited |default )?environment) = \{$/gm;
+  for (const header of output.matchAll(headers)) {
+    const rest = output.slice(header.index + header[0].length);
+    // launchctl prints values verbatim. A tab-indented brace inside a value can
+    // end a line, but the block's brace precedes a root field or the end of the job.
+    const end = rest.search(/\n\t\}\n+(?:\t[^\t\n=]+ = |\}\s*$)/);
+    if (end === -1) {
+      continue;
+    }
+    const body = rest.slice(1, end + 1);
+    if (header[1] === "arguments") {
+      argumentsBlock = body;
+    } else {
+      environments.set(header[1]!, body);
+    }
+  }
   const runtime: LaunchctlPrintInfo = {};
   const state = fields.get("state")?.trim();
   if (state) {
@@ -44,15 +60,11 @@ export function parseLaunchctlJob(output: string, serviceTarget: string) {
   return {
     fields,
     runtime,
-    arguments: block("arguments")
+    arguments: argumentsBlock
       ?.split("\n")
       .filter((line) => line.startsWith("\t\t"))
       .map((line) => line.slice(2)),
-    environment: block("environment"),
-    environmentBlocks: [
-      ...output.matchAll(/^\t(?:inherited |default )?environment = \{\n([\s\S]*?)^\t\}/gm),
-    ]
-      .map((match) => match[1] ?? "")
-      .join("\n"),
+    environment: environments.get("environment"),
+    environmentBlocks: [...environments.values()].join("\n"),
   };
 }

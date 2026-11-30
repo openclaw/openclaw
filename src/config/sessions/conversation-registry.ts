@@ -18,7 +18,10 @@ import { resolveStateDir } from "../state-dir.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { retainConversationBindingFacts } from "./conversation-binding-facts.js";
 import type { ConversationIdentity } from "./conversation-identity.js";
-import { normalizeStoredConversationRef } from "./conversation-record-policy.js";
+import {
+  isUnobservedDirectParticipant,
+  normalizeStoredConversationRef,
+} from "./conversation-record-policy.js";
 import type { ConversationReadQuery, ConversationRecord } from "./conversation-registry.types.js";
 import { resolveSessionStorePathCore } from "./paths.js";
 import { withConversationPublication } from "./session-accessor.sqlite-conversation-publication.js";
@@ -590,7 +593,10 @@ export async function resolveCurrentConversationSessionAsync(
 export async function resolveCurrentConversationByDelivery(
   scope: ConversationRegistryScope,
   address: { channel: string; accountId: string; target: string; threadId?: string },
-): Promise<{ conversation?: ConversationRecord; ambiguous?: true }> {
+): Promise<
+  | { conversation?: ConversationRecord; ambiguous?: false }
+  | { ambiguous: true; primaryToConfirm?: ConversationRecord }
+> {
   const conversations = await readConversationsAsync(scope, {
     channel: address.channel,
     deliveryAddress: address,
@@ -605,6 +611,15 @@ export async function resolveCurrentConversationByDelivery(
         candidate.conversationRef !== conversation?.conversationRef,
     )
   ) {
+    // Only an exact channel route can distinguish a group or channel from a stale DM hint.
+    // Two primary bindings, two DMs, or an observed participant are genuinely ambiguous.
+    const primary = conversations.find((row) => row.role === "primary" && row.kind !== "direct");
+    if (
+      primary &&
+      conversations.every((row) => row === primary || isUnobservedDirectParticipant(row))
+    ) {
+      return { ambiguous: true, primaryToConfirm: primary };
+    }
     return { ambiguous: true };
   }
   return { conversation };

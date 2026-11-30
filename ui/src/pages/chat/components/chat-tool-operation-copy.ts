@@ -18,7 +18,6 @@ const catalog: Readonly<Record<string, object>> =
   registerChatToolOperationsEnglish.catalog.chat.toolCards.operationLabels;
 
 const operationIcons = new Map<string, IconName>([
-  [AUTOMATIONS_TOOL_NAME, "calendarClock"],
   ["openclaw", "settings"],
   ["structured_output", "braces"],
   ["dispatch_action", "zap"],

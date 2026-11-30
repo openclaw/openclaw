@@ -168,7 +168,44 @@ export function createChannelSettingsPresentation(
         formatUiError(error, i18n.t("channels.config.presentationLoadFailed")),
       );
     };
+    function mountConfig(container: HTMLElement) {
+      return render(() => {
+        const props = createParkedProjection(
+          () => ({
+            ...hooks.getProps(),
+            onConfigPatch(id: string, path: Array<string | number>, value: unknown) {
+              current();
+              hooks.getProps().onConfigPatch(id, path, value);
+            },
+            onConfigSave(id: string) {
+              current();
+              hooks.getProps().onConfigSave(id);
+            },
+            onConfigDiscard(id: string) {
+              current();
+              hooks.getProps().onConfigDiscard(id);
+            },
+            onShowAdvancedSettings(enabled: boolean) {
+              current();
+              hooks.getProps().onShowAdvancedSettings(enabled);
+            },
+          }),
+          () => presented[channelId] === true,
+        );
+        return <ChannelConfig channelId={channelId} props={props()} />;
+      }, container);
+    }
     entry.fail = fail;
+    if (!has(channelId)) {
+      // Native fields can hold text that is not yet a valid config edit. Keep their original
+      // controls in this page-owned entry, just as we do for plugin-provided editors.
+      queueMicrotask(() => {
+        if (!entry.abort.signal.aborted) {
+          entry.dispose = mountConfig(entry.node);
+        }
+      });
+      return entry;
+    }
     void plugins
       .loadSettingsView({ section: "channels", panel: "detail", channelId }, entry.abort.signal)
       .then((loaded) => {
@@ -330,31 +367,7 @@ export function createChannelSettingsPresentation(
           formatDuration: formatDurationHuman,
           mountConfig(container) {
             current();
-            const stopConfig = render(() => {
-              const props = createParkedProjection(
-                () => ({
-                  ...hooks.getProps(),
-                  onConfigPatch(id: string, path: Array<string | number>, value: unknown) {
-                    current();
-                    hooks.getProps().onConfigPatch(id, path, value);
-                  },
-                  onConfigSave(id: string) {
-                    current();
-                    hooks.getProps().onConfigSave(id);
-                  },
-                  onConfigDiscard(id: string) {
-                    current();
-                    hooks.getProps().onConfigDiscard(id);
-                  },
-                  onShowAdvancedSettings(enabled: boolean) {
-                    current();
-                    hooks.getProps().onShowAdvancedSettings(enabled);
-                  },
-                }),
-                () => presented[channelId] === true,
-              );
-              return <ChannelConfig channelId={channelId} props={props()} />;
-            }, container);
+            const stopConfig = mountConfig(container);
             let mounted = true;
             const dispose = () => {
               if (!mounted) {
@@ -424,7 +437,16 @@ export function createChannelSettingsPresentation(
       }
     }
   }
-  function reset() {
+  function reset(nativeEditor?: string) {
+    if (nativeEditor !== undefined) {
+      // Explicit Discard clears unfinished native controls too. A plugin's separate editor
+      // (such as a Nostr profile) is not part of that config draft.
+      if (!has(nativeEditor)) {
+        retire(nativeEditor);
+        sync();
+      }
+      return;
+    }
     for (const channelId of entries.keys()) {
       retire(channelId);
     }
