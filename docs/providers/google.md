@@ -1,5 +1,5 @@
 ---
-summary: "Google Gemini setup (AI Studio API key, Vertex AI, optional CLI runtime, and multimodal tools)"
+summary: "Google Gemini setup (Gemini API key, Vertex AI, optional CLI runtime, and multimodal tools)"
 title: "Google (Gemini)"
 read_when:
   - You want to use Google Gemini models with OpenClaw
@@ -9,7 +9,7 @@ read_when:
 The Google plugin provides access to Gemini models through Google AI Studio, plus image generation, media understanding (image/audio/video), text-to-speech, and web search via Gemini Grounding.
 
 - Provider: `google`
-- Auth: `GEMINI_API_KEY` or `GOOGLE_API_KEY`
+- Auth: Google AI Ultra plan sign-in, or `GEMINI_API_KEY` / `GOOGLE_API_KEY`
 - API: Google Gemini API
 - Default model: `google/gemini-4-argon`
 - Managed-cloud provider: `google-vertex` with Google Cloud Application Default Credentials
@@ -17,11 +17,11 @@ The Google plugin provides access to Gemini models through Google AI Studio, plu
 
 ## Getting started
 
-For most installations, use a Google AI Studio API key. Use `google-vertex` when
+For most installations, use a Gemini API key. Use `google-vertex` when
 the Gateway already runs inside a managed Google Cloud environment.
 
 <Tabs>
-  <Tab title="AI Studio API key">
+  <Tab title="Gemini API key">
     **Recommended for:** standard Gemini API access.
 
     <Steps>
@@ -82,17 +82,17 @@ the Gateway already runs inside a managed Google Cloud environment.
 
   <Tab title="Gemini CLI runtime">
     **Advanced use only:** run a standard `google/*` model through an installed
-    Gemini CLI while keeping authentication on the supported AI Studio API-key
+    Gemini CLI while keeping authentication on the supported Gemini API key
     path.
 
     OpenClaw does not offer new Gemini CLI OAuth or Antigravity OAuth setup.
     [Google ended consumer Gemini CLI Login with Google access on June 18, 2026](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals),
     and the [Antigravity terms](https://antigravity.google/terms) prohibit
     third-party tools from accessing the service through Antigravity OAuth. Use
-    an AI Studio API key or Vertex AI instead.
+    a Gemini API key or Vertex AI instead.
 
     <Steps>
-      <Step title="Configure Google AI Studio">
+      <Step title="Configure a Gemini API key">
         Complete the API-key setup in the first tab. OpenClaw must have a usable
         `google` API-key profile before the CLI runtime can be selected.
       </Step>
@@ -132,7 +132,7 @@ the Gateway already runs inside a managed Google Cloud environment.
     </Steps>
 
     - Runtime: `google-gemini-cli`
-    - Auth: selected Google AI Studio API-key profile
+    - Auth: selected Gemini API key profile
     - Model refs: `google/*`
 
     `google-gemini-cli` is the CLI backend the bundled Google plugin registers.
@@ -142,7 +142,7 @@ the Gateway already runs inside a managed Google Cloud environment.
 
     Existing valid Gemini CLI OAuth profiles remain executable for compatibility,
     but OpenClaw cannot create or repair them. If one breaks, replace it with a
-    Google AI Studio API-key profile.
+    Gemini API key profile.
 
     `google-gemini-cli/*` refs remain legacy compatibility aliases. New configs
     should use `google/*` model refs plus the explicit runtime selection above.
@@ -151,8 +151,43 @@ the Gateway already runs inside a managed Google Cloud environment.
 </Tabs>
 
 <Note>
-`google/gemini-3-pro-preview` was retired on 2026-03-09; use `google/gemini-4-argon` instead. Re-running Gemini API key setup (`openclaw onboard --auth-choice gemini-api-key` or `openclaw models auth login --provider google`) updates the configured primary model to `google/gemini-4-argon`.
+`google/gemini-3-pro-preview` was retired on 2026-03-09; use `google/gemini-4-argon` instead. Re-running Gemini API key setup (`openclaw onboard --auth-choice gemini-api-key` or `openclaw models auth login --provider google --method api-key`) updates the configured primary model to `google/gemini-4-argon`.
 </Note>
+
+## Google AI Ultra plan
+
+OpenClaw lets you sign in with your Google Account to run Gemini models from Google on your Google AI Ultra plan. The plan and a Gemini API key are two sign-in methods of the same `google` provider, and model refs stay `google/<model>`.
+
+- Sign in: **Models → Add a provider → Google (Google AI Ultra plan or Gemini API key) → Sign in with Google (AI Ultra)**, `/login google` in chat, or `openclaw models auth login --provider google`.
+- Models: `gemini-4-hydrogen` (default), `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite` and `gemini-flash-lite-latest`. Neon and Carbon are available only on the plan.
+- Billing: plan requests cost $0 in OpenClaw usage reports. Requests follow the [Unpaid Services Terms](https://aistudio.google.com/docs/terms#unpaid-services). For Paid Services data terms, use a Gemini API key.
+- Plan and API key together: OpenClaw uses the plan. A turn on the plan never moves to your Gemini API key, or back, when a daily limit, an expired sign-in or another failure occurs. To allow that, set an explicit auth order (`openclaw models auth order set --provider google <plan-profile> <key-profile>`). Configured model fallbacks still apply.
+- Daily limits: each model has its own daily pool. `gemini-flash-lite-latest` shares the `gemini-3.5-flash-lite` pool. Pools reset at midnight Pacific time. When a model reaches its limit, switch to another Gemini model or use a Gemini API key.
+- Accounts: you can sign in with more than one Google Account. Each account is one profile, keyed by its Google account ID and labeled with its email.
+
+### Sign in again every week
+
+Google ends each sign-in 7 days after you sign in. It does not renew it. Sign in again before that day. A run that starts after the sign-in ended, for example a cron job, fails with a sign-in error and then tries your configured model fallbacks. It never waits for a prompt.
+
+The account row in **Models → Providers** shows **Sign in again by** with the date. After the sign-in ends, it shows **Sign-in expired**.
+
+### Sign in from another computer
+
+Google sends the browser back to `127.0.0.1` on the computer that runs the browser. Sign-in finishes in one of these ways:
+
+1. **Same computer.** The browser returns to OpenClaw and sign-in finishes. This also works for the Control UI open at a loopback address, for example `http://127.0.0.1:18789` on the Gateway host or through `ssh -L 18789:127.0.0.1:18789 <host>`.
+2. **Paired computer.** If the computer with your browser runs a connected OpenClaw device host with the Google plugin enabled, it receives the browser's redirect and sends the sign-in code to your Gateway. Your account stays on the Gateway host.
+3. **SSH tunnel.** When you sign in from a terminal over SSH, OpenClaw prints a tunnel command with its port. On the computer with the browser, run `ssh -L 8787:127.0.0.1:8787 <host>`, then open the sign-in link there.
+4. **Paste.** Open the sign-in link in your normal browser. After you select **Continue** at Google, the browser opens a `127.0.0.1` page that can't load. That is expected. Copy the full address of that page and paste it into the sign-in prompt, or send it in the private chat where you ran `/login google`. The prompt also accepts the address in quotes, or only its `code=…&state=…` part.
+
+Do not copy a sign-in to another computer. Google binds each sign-in to a key on the computer that signed in.
+
+### Sign out and disconnect
+
+In **Models → Providers**, select the account:
+
+- **Sign out on this device** removes the sign-in from this Gateway only.
+- **Disconnect Google Account** also removes OpenClaw's access at Google. If Google cannot remove it, the sign-in stays saved and OpenClaw shows the error. You can also remove OpenClaw at [Google Account Connections](https://myaccount.google.com/connections).
 
 ## Gemini 4 Argon
 
@@ -165,16 +200,34 @@ calling, structured outputs, and search grounding. It uses implicit context
 caching only: explicit `cachedContents` handles and the Live API are not
 supported. See [Google's model documentation](https://ai.google.dev/gemini-api/docs/models/gemini-4-argon).
 
+## Gemini 4 Hydrogen
+
+`google/gemini-4-hydrogen` has a 1,048,576-token context window shared by input
+and output, and up to 65,536 output tokens by default. Google accepts text,
+image, video, audio, and PDF input. Thinking levels are low, medium, and high;
+xhigh currently sends high. Like Argon, it supports implicit context caching only.
+The catalog prices it at Google's paid-tier rates per million tokens: $1.50 input,
+$7.50 output (thinking tokens included), and $0.075 cached input. See
+[Google's model documentation](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen)
+and [pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-4-hydrogen).
+
 The bundled catalog also includes the stable `google/gemini-3.8-flash`, with a
 1,048,576-token context window and up to 65,536 output tokens. The built-in
 `gemini-flash` alias selects this model; `gemini-flash-lite` selects
 `google/gemini-3.5-flash-lite`.
+
+From December 1, 2026, Google serves `gemini-2.5-pro` requests with
+`gemini-3.8-flash` and `gemini-2.5-flash` requests with `gemini-3.5-flash-lite`,
+billed at the new model's rate ([Gemini API changelog](https://ai.google.dev/gemini-api/docs/changelog)).
+OpenClaw marks `google/gemini-2.5-pro` and `google/gemini-2.5-flash` as deprecated
+but keeps configured refs unchanged; choose a replacement model yourself.
 
 ## Capabilities
 
 | Capability             | Supported                     |
 | ---------------------- | ----------------------------- |
 | Chat completions       | Yes                           |
+| Decision models        | Yes (Gemini Decision)         |
 | Image generation       | Yes                           |
 | Music generation       | Yes                           |
 | Text-to-speech         | Yes                           |
@@ -197,6 +250,28 @@ candidate finish reason is still required for a successful result. First-frame
 quota errors participate in API-key rotation. For Gemini's first-response retry,
 usage metadata, response IDs, and empty or unspecified finish states do not count
 as generated output or disable the existing retry deadline.
+
+## Decision models
+
+The `google` plugin serves `google/gemini-decision-1` through the Gemini
+Decisions API as a [Decision model](/concepts/decision-models). With a Gemini
+API key configured, select it in the Decision picker or set:
+
+```json5
+{
+  agents: { defaults: { decisionModel: "google/gemini-decision-1" } },
+}
+```
+
+It is typed-only: it stays out of the chat model pickers and runs only on the
+Gemini Developer API, not Vertex AI. It accepts text, JSON (sent as text), or
+one inline PNG, JPEG, or WebP image up to 4 MiB, with Boolean, Choice, and
+Score questions of 2 to 255 options. Question keys must match `[A-Za-z0-9_-]`,
+up to 64 characters. Gemini requires instructions, so Choice and Score questions
+without them ask which option or level best fits the input; Boolean questions
+need instructions or true/false criteria. Gemini's HTTP 400 limit and safety
+rejections return `unsupported-input`. Usage is priced at $0.10 per million
+input tokens, with no output-token charge.
 
 ## Web search
 
@@ -263,12 +338,12 @@ remain omitted.
 ## Image generation
 
 The bundled `google` image-generation provider defaults to
-`google/gemini-3.1-flash-image`.
+`google/gemini-nano-banana-2.1`.
 
-- Also supports `google/gemini-3-pro-image`
+- Also supports `google/gemini-3.1-flash-image` and `google/gemini-3-pro-image`
 - Generate: up to 4 images per request
-- Edit mode: enabled, up to 5 input images
-- Geometry controls: `size`, `aspectRatio`, and `resolution`
+- Edit mode: enabled, up to 5 input images (up to 14 reference images on `google/gemini-nano-banana-2.1`)
+- Geometry controls: `size`, `aspectRatio` (including `1:4`, `4:1`, `1:8`, and `8:1` on `google/gemini-nano-banana-2.1`), and `resolution` (`1K`, `2K`, `4K`)
 
 To use Google as the default image provider:
 
@@ -278,7 +353,7 @@ To use Google as the default image provider:
     defaults: {
       mediaModels: {
         image: {
-          primary: "google/gemini-3.1-flash-image",
+          primary: "google/gemini-nano-banana-2.1",
         },
       },
     },
@@ -659,7 +734,7 @@ roundtrip; pass `--openai-audio-cycles 3` for a short repeated lifecycle soak.
       agents: {
         defaults: {
           models: {
-            "google/gemini-2.5-pro": {
+            "google/gemini-3.8-flash": {
               params: {
                 cachedContent: "cachedContents/prebuilt-context",
               },

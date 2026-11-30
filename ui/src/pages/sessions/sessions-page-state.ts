@@ -2,7 +2,7 @@ import { createMemo, onSettled } from "solid-js";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { selectApplicationSession } from "../../app/agent-selection.ts";
-import type { ApplicationContext } from "../../app/context.ts";
+import type { ApplicationContext, ApplicationNavigationOptions } from "../../app/context.ts";
 import { createSessionDetails } from "../../components/session-details.ts";
 import {
   captureSessionMutationScope,
@@ -13,23 +13,22 @@ import { watchAgentScope } from "../../lib/agents/index.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { observeState } from "../../lib/reactive/observe-state.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
-import { normalizeSessionsGroupBy } from "../../lib/sessions/grouping.ts";
 import type { SessionArchivedFilter, SessionListSnapshot } from "../../lib/sessions/index.ts";
 import { filterSessionRows } from "../../lib/sessions/navigation.ts";
 import type { SessionPatch } from "../../lib/sessions/patch.ts";
 import {
   resolveSessionPreferredFaceForKey,
-  resolveSessionNavigationAgentId,
   sessionNavigationTarget,
 } from "../../lib/sessions/route-navigation.ts";
-import { resolveUiConfiguredMainKey } from "../../lib/sessions/session-key.ts";
 import { SESSIONS_PAGE_DEFAULT_LIMIT } from "../../lib/sessions/session-requests.ts";
+import { normalizeSessionsGroupBy } from "../../lib/sessions/table-grouping.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";
 import {
   sessionAgentId,
   sessionAgentIds,
   sessionAgentIdentityById,
   sessionPathAgentId,
+  sessionTableNavigation,
 } from "./agent-scope.ts";
 import { createSessionsArchive } from "./archive-actions.ts";
 import { createSessionGroups } from "./custom-groups.ts";
@@ -120,6 +119,7 @@ export function createSessionsPage(
   let listRequest: Promise<void> | undefined;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   let appliedListResult: SessionsListResult | null | undefined;
+  let appliedArchiving = "";
   const rosterReadiness = createSessionsRosterReadiness(state);
   const details = createSessionDetails({
     captureScope: captureRequestScope,
@@ -251,12 +251,16 @@ export function createSessionsPage(
     publishError: publishRequestError,
     refresh: refreshSessionList,
     agentId: sessionAgentId,
-    patch: patchSession,
   });
 
+  const categoryCatalog = projectOwner(
+    application.sessions,
+    (source) => source.state.groups,
+    Object.is,
+  );
   const groups = createSessionGroups({
     state,
-    customGroups: () => application.sessions.state.groups ?? [],
+    customGroups: categoryCatalog.read,
     captureScope: captureRequestScope,
     isCurrent: isRequestScopeCurrent,
     accessError: (scope) =>
@@ -388,7 +392,13 @@ export function createSessionsPage(
     const apply = (snapshot: SessionListSnapshot) => {
       applyListSnapshot(binding, snapshot);
     };
-    unsubscribeList = sessions.subscribeList(query, apply);
+    const stopList = sessions.subscribeList(query, apply);
+    // A held archive changes row visibility without publishing a new list result.
+    const stopArchiveVisibility = sessions.subscribe(() => apply(sessions.listSnapshot(query)));
+    unsubscribeList = () => {
+      stopList();
+      stopArchiveVisibility();
+    };
     const snapshot = sessions.listSnapshot(query);
     apply(snapshot);
     if (refreshMissing && (!snapshot.result || snapshot.loading)) {
@@ -406,9 +416,17 @@ export function createSessionsPage(
     if (!result) {
       return;
     }
-    if (result !== appliedListResult) {
+    // Archives held behind their Undo window leave the table as they do the sidebar.
+    const isArchiving = (row: GatewaySessionRow) =>
+      binding.sessions.archiveVisibility(row.key) === "pending";
+    const archiving = String(result.sessions.filter(isArchiving).map(({ key }) => key));
+    if (result !== appliedListResult || archiving !== appliedArchiving) {
       appliedListResult = result;
-      state.result = filterSessionRows(result, { archivedFilter: state.statusFilter });
+      appliedArchiving = archiving;
+      state.result = filterSessionRows(result, {
+        archivedFilter: state.statusFilter,
+        isHidden: isArchiving,
+      });
       void application.agentIdentity.ensure(sessionAgentIds(state.result.sessions));
     }
     if (!snapshot.loading && !snapshot.error && state.result && state.selectedSessions.size > 0) {
@@ -540,19 +558,14 @@ export function createSessionsPage(
       onRetryDetails: details.retry,
       refreshDisabled: application.gateway.snapshot.phase !== "connected",
       basePath: application.basePath,
-      agentId: resolveSessionNavigationAgentId(application),
-      allAgentsScope: application.agentSelection.state.scopeId === null,
-      mainKey: resolveUiConfiguredMainKey({
-        agentsList: application.agents.state.agentsList,
-        hello: application.gateway.snapshot.hello,
-      }),
+      ...sessionTableNavigation(application),
       transcriptSearchAvailable: application.gateway.snapshot.phase === "connected",
       agentIdentityById: agentIdentityById(),
       personGroupingAvailable,
       // Keep the stored Person preference while the owner roster is unavailable.
       groupBy:
         personGroupingAvailable || state.groupBy !== "person" ? state.groupBy : ("none" as const),
-      knownCategories: groups.known(),
+      categoryCatalog: categoryCatalog.read(),
       selectedKeys: new Set(selectedSessions.keys()),
       labelDisabledReason: (row: GatewaySessionRow) =>
         mutationDisabledReason({
@@ -648,6 +661,8 @@ export function createSessionsPage(
         state.selectedSessions = new Map();
       },
       onDeleteSelected: () => actions.deleteSelected(),
+      onNavigateToMessage: (options: ApplicationNavigationOptions) =>
+        application.navigate("chat", options),
       onNavigateToChat: (sessionKey: string) => {
         const face = resolveSessionPreferredFaceForKey(application, sessionKey);
         const target = sessionNavigationTarget({
@@ -714,7 +729,6 @@ export function createSessionsPage(
       pluginActionLifetime.abort();
       clearSearchTimer();
       inputDialog.abort();
-      menu.dispose();
       gatewayLifecycle.dispose();
     };
   });

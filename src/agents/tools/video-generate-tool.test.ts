@@ -28,8 +28,8 @@ import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-m
 import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../../secrets/provider-env-vars.js";
+import type { VideoGenerationProvider } from "../../video-generation/provider-types.js";
 import * as videoGenerationRuntime from "../../video-generation/runtime.js";
-import type { VideoGenerationProvider } from "../../video-generation/types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { createEmptyPreparedModelRuntimeFixture } from "../embedded-agent-runner/model.fixture.test-support.js";
 import { formatAgentInternalEventsForPrompt } from "../internal-events.js";
@@ -659,7 +659,6 @@ describe("createVideoGenerateTool", () => {
     createTool: createTaskTool,
     requesterOrigin: { channel: "discord", to: "channel:1" },
     references: ["./first.png", "./second.png"],
-    referenceSignal: "caller",
     loadMedia: () => vi.spyOn(webMedia, "loadWebMedia"),
     setup: (phase) => {
       if (phase === "reference") {
@@ -739,6 +738,14 @@ describe("createVideoGenerateTool", () => {
       },
       absent: [],
       message: "Duration normalized: requested 5s; used 6s.",
+    },
+    {
+      name: "changed aspect ratio",
+      output: { normalization: { aspectRatio: { requested: "1:1", applied: "16:9" } } },
+      args: { aspectRatio: "1:1" },
+      details: { aspectRatio: "16:9" },
+      absent: [],
+      message: "Used 16:9 instead of the requested 1:1.",
     },
     {
       name: "normalized geometry",

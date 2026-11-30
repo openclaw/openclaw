@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { makeCronJob } from "../../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../../cron/scheduled-occurrence.test-support.js";
 import {
@@ -35,7 +35,6 @@ async function clearOwnedQueues() {
     const sources = [
       ...queue.entries.flatMap((input) => (input.source ? [input.source] : [])),
       ...queue.summarySources,
-      ...queue.summaryElisions.flatMap((part) => part.sources),
     ];
     // Bind synthetic summaries to their exact owner before retiring them.
     for (const source of sources.filter((candidate) => !candidate.controllerInput)) {
@@ -80,16 +79,6 @@ function makeSource(run = makeRun(), prompt = "queued message", enqueuedAt = 1):
   return { prompt, enqueuedAt, run };
 }
 
-function elision(sources: FollowupRun[], contextKey = "context", count = sources.length) {
-  return {
-    contextKey,
-    count,
-    sources,
-    summaryLines: sources.map((item) => item.prompt),
-    sourceRefs: new Map<FollowupRun, FollowupRun>(),
-  };
-}
-
 function populateRepresentations(
   queue: SessionControllerMailbox,
   overrides: Partial<FollowupRun["run"]> = {},
@@ -98,8 +87,7 @@ function populateRepresentations(
   const runs = [run(), run(), run(), run()] as const;
   queue.lastRun = runs[0];
   addSources(queue, makeSource(runs[1]!));
-  queue.summarySources.push(makeSource(runs[2]!));
-  queue.summaryElisions.push(elision([makeSource(runs[3]!)]));
+  queue.summarySources.push(makeSource(runs[2]!), makeSource(runs[3]!));
   return runs;
 }
 
@@ -323,33 +311,6 @@ describe("getFollowupQueue", () => {
     );
   });
 
-  it("settles evicted summary sources and retains surviving delivery correlations", () => {
-    const sources = Array.from({ length: 4 }, (_, index) => ({
-      prompt: `queued message ${index}`,
-      enqueuedAt: index,
-      run: makeRun(),
-      onQueueDisposition: vi.fn(),
-      deliveryCorrelations: [{ begin: () => undefined }],
-    }));
-    for (const source of sources) {
-      expect(
-        enqueueFollowupRun(QUEUE_KEY, source, {
-          mode: "followup",
-          cap: 1,
-          dropPolicy: "summarize",
-        }),
-      ).toBe(true);
-    }
-    const queue = getFollowupQueue(QUEUE_KEY, { mode: "followup", cap: 1 });
-    expect(sources[0]?.onQueueDisposition).toHaveBeenCalledExactlyOnceWith("queue-cap-old");
-    for (const source of sources.slice(1)) {
-      expect(source.onQueueDisposition).not.toHaveBeenCalled();
-    }
-    expect(queue.summaryElisions[0]?.sources[0]?.deliveryCorrelations).toBe(
-      sources[1]?.deliveryCorrelations,
-    );
-  });
-
   it("aborts work owned by a cleared queue", () => {
     const queuedRun = makeSource();
     enqueueFollowupRun(QUEUE_KEY, queuedRun, { mode: "followup" });
@@ -357,28 +318,6 @@ describe("getFollowupQueue", () => {
     expect(queuedRun.queueAbortSignal?.aborted).toBe(false);
     clearFollowupQueue(QUEUE_KEY);
     expect(queuedRun.queueAbortSignal?.aborted).toBe(true);
-  });
-
-  it("trims overflow metadata when a live queue cap shrinks", () => {
-    const queue = getFollowupQueue(QUEUE_KEY, { mode: "followup", cap: 3 });
-    for (const [contextKey, count] of [
-      ["oldest", 2],
-      ["middle", 3],
-      ["newest", 4],
-    ] as const) {
-      queue.summaryElisions.push(
-        elision(
-          Array.from({ length: count }, () => makeSource(makeRun(), contextKey)),
-          contextKey,
-        ),
-      );
-    }
-
-    const updated = getFollowupQueue(QUEUE_KEY, { mode: "followup", cap: 1 });
-
-    expect(updated.summaryElisions.map((entry) => entry.contextKey)).toEqual(["newest"]);
-    expect(updated.summaryElisions[0]?.sources).toHaveLength(1);
-    expect(updated.summaryElisions[0]?.summaryLines).toEqual(["newest"]);
   });
 });
 

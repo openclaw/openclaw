@@ -45,26 +45,34 @@ it("keeps agent navigation and Escape inside the nested menu", async () => {
   await waitForSolid(() =>
     expect(host.querySelector(".palette-session-settings__workspace")).not.toBeNull(),
   );
-  const workspace = get(host, ".palette-session-settings__workspace");
+  expect(settings.querySelector(".palette-session-settings__workspace")).toBeNull();
   const trigger = get(host, ".agent-select__trigger");
   const remember = expectDefined(
     host.querySelector<HTMLInputElement>(".palette-session-settings__remember input"),
     "remember checkbox",
   );
   expect(remember.disabled).toBe(true);
-  expectArrow(workspace, "ArrowDown", trigger);
 
   trigger.click();
   const menu = get(host, ".agent-select__menu");
   await waitForSolid(() => expect(menu.matches(":popover-open")).toBe(true));
-  const first = get(menu, '[data-value="option:main"]');
-  const last = get(menu, '[data-value="option:other"]');
-  expectArrow(workspace, "ArrowUp", last);
-  pressKey(last, "ArrowDown");
-  await waitForSolid(() => expect(document.activeElement).toBe(first));
+  const list = get(menu, '[role="listbox"]');
+  const first = get(menu, '[data-value="main"]');
+  const last = get(menu, '[data-value="other"]');
+  await waitForSolid(() => {
+    expect(document.activeElement).toBe(list);
+    expect(list.getAttribute("aria-activedescendant")).toBe(first.id);
+  });
+  pressKey(list, "ArrowUp");
+  await waitForSolid(() => expect(list.getAttribute("aria-activedescendant")).toBe(last.id));
+  pressKey(list, "ArrowDown");
+  await waitForSolid(() => {
+    expect(document.activeElement).toBe(list);
+    expect(list.getAttribute("aria-activedescendant")).toBe(first.id);
+  });
   expect(menu.matches(":popover-open")).toBe(true);
   expect(settings.matches(":popover-open")).toBe(true);
-  pressKey(first, "Escape");
+  pressKey(list, "Escape");
   await waitForSolid(() => expect(menu.matches(":popover-open")).toBe(false));
   expect(settings.matches(":popover-open")).toBe(true);
   expect(document.activeElement).toBe(trigger);
@@ -97,8 +105,10 @@ it("uses current placement and preference retry controls after their branches ch
   await host.updateComplete;
   const placementRetry = get(host, "[data-required-placement] button");
   const preferenceRetry = get(host, ".palette-session-settings__error button");
-  const trigger = get(host, ".agent-select__trigger");
-  expectArrow(placementRetry, "ArrowDown", preferenceRetry);
+  expect(get(host, ".palette-session-project").contains(placementRetry)).toBe(true);
+  expect(get(host, ".palette-session-settings").contains(preferenceRetry)).toBe(true);
+  get(host, ".palette-session-settings__workspace").click();
+  expectArrow(placementRetry, "ArrowDown", placementRetry);
 
   available = true;
   await context.agents.refreshList();
@@ -111,12 +121,12 @@ it("uses current placement and preference retry controls after their branches ch
     expect(host.querySelector("[data-required-placement] button")).not.toBeNull(),
   );
   const replacementRetry = get(host, "[data-required-placement] button");
-  expectArrow(replacementRetry, "ArrowDown", preferenceRetry);
+  expectArrow(replacementRetry, "ArrowDown", replacementRetry);
 
   options.preferences.failed = false;
   options.onChange();
   await host.updateComplete;
-  expectArrow(replacementRetry, "ArrowDown", trigger);
+  expect(host.querySelector(".palette-session-settings__error button")).toBeNull();
   required = false;
   await context.agents.refreshList();
   await waitForSolid(() =>
@@ -124,7 +134,7 @@ it("uses current placement and preference retry controls after their branches ch
   );
 });
 
-it("keeps filtered choices and unavailable rows in DOM order before the existing footer", async () => {
+it("keeps filtered choices and unavailable rows in DOM order within the project picker", async () => {
   const { host } = await mount({
     scopes: ["operator.admin", "operator.read", "operator.write"],
     agents: [{ id: "main", workspace: "/workspace", model: { primary: "example/local" } }],
@@ -165,7 +175,7 @@ it("keeps filtered choices and unavailable rows in DOM order before the existing
   options.preferences.failed = true;
   options.onChange();
   await openSettings(host);
-  const retry = get(host, ".palette-session-settings__error button");
+  expect(get(host, ".palette-session-settings__error button")).toBeDefined();
   await waitForSolid(() =>
     expect(host.querySelector(".palette-session-settings__workspace")).not.toBeNull(),
   );
@@ -176,9 +186,8 @@ it("keeps filtered choices and unavailable rows in DOM order before the existing
   await waitForSolid(() =>
     expect(host.querySelector('[data-machine="runtime:hosted"]')).not.toBeNull(),
   );
-  const content = get(host, ".palette-session-settings__content");
-  const back = get(content, ".palette-session-settings__back");
-  get(content, ".header-search__toggle").click();
+  const content = get(host, ".palette-session-project .palette-session-settings__content");
+  expect(content.querySelector(".palette-session-settings__remember")).toBeNull();
   await waitForSolid(() =>
     expect(content.querySelector(".palette-session-settings__search")).not.toBeNull(),
   );
@@ -187,6 +196,7 @@ it("keeps filtered choices and unavailable rows in DOM order before the existing
     "settings search",
   );
   const connect = get(content, ":scope > .palette-session-settings__row");
+  expect(connect.textContent).toContain("Connect a device");
   const unavailable = expectDefined(
     content.querySelector<HTMLButtonElement>('[data-machine="runtime:hosted"]'),
     "unavailable machine",
@@ -198,8 +208,7 @@ it("keeps filtered choices and unavailable rows in DOM order before the existing
   expectArrow(search, "ArrowDown", unavailable);
   expectArrow(alpha, "ArrowDown", beta);
   expectArrow(beta, "ArrowDown", connect);
-  expectArrow(connect, "ArrowDown", retry);
-  expectArrow(retry, "ArrowDown", back);
+  expectArrow(connect, "ArrowDown", search);
 
   search.value = "BÉTA";
   search.dispatchEvent(new Event("input", { bubbles: true }));
@@ -235,8 +244,6 @@ it("retains focused place choices through a quiet cloud catalog refresh failure"
   const draft = expectDefined(host.draft.settingsView(), "palette settings").options.draft;
   await draft.gateway.refreshCloudProfiles();
   get(host, ".palette-session-settings__workspace").click();
-  await waitForSolid(() => expect(host.querySelector(".header-search__toggle")).not.toBeNull());
-  get(host, ".header-search__toggle").click();
   await waitForSolid(() =>
     expect(host.querySelector(".palette-session-settings__search")).not.toBeNull(),
   );

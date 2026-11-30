@@ -89,7 +89,7 @@ openclaw tui --local
 - Session picker: shows up to 50 sessions for the current agent updated in the last 7 days. Use `/session <key>` to jump to an older known session.
 - Settings (`/settings`): toggle tool output expansion and thinking visibility. This panel does not control delivery.
 
-Esc or Ctrl+C closes a picker. In the session picker, the first press clears a nonempty filter. Press again to close it.
+Esc or Ctrl+C closes a picker. You can dismiss the agent or session picker while its list loads without stopping a running reply. In the session picker, the first press clears a nonempty filter. Press again to close it.
 
 Picker searches and [`openclaw resume`](/cli/resume) match canonically equivalent
 Unicode text, so composed and decomposed names can find the same entries.
@@ -135,7 +135,7 @@ prompt, never in the composer.
 
 - Enter: send message
 - Shift+Enter or Ctrl+J: insert a newline without sending
-- Esc: collapse an open question prompt, or abort the active run from the composer
+- Esc: collapse an open question prompt, or abort the active run from the composer. When connected to a Gateway, Esc also stops the subagents that run started; if subagents from earlier turns are still running, the chat log says how many, and `/stop` stops them
 - Ctrl+C: clear input and show an exit hint in the chat log (press twice to exit); the active run status stays visible
 - Ctrl+D: exit
 - Ctrl+L: model picker
@@ -175,6 +175,8 @@ Session controls:
 - `/usage <off|tokens|full|cost|reset>` (`cost` shows session, today, and 30-day costs). `reset`/`inherit`/`clear`/`default` clears the session override.
 - `/goal <objective> | /goal [status] | /goal start <objective> | /goal edit <objective> | /goal pause|resume|complete|block|clear`
 - `/btw <side question>` (alias: `/side`) asks without changing future session context.
+  Multiline questions follow the same ephemeral path in local mode; neither the
+  question nor its answer is added to the main session transcript.
 - `/elevated <on|off|ask|full>` (alias: `/elev`)
 - `/activation <mention|always>`
 - `/queue <steer|followup|collect|interrupt> [debounce:<duration>] [cap:<n>] [drop:<summarize|old|new>]`
@@ -185,7 +187,7 @@ Session lifecycle:
 - `/new` (spawn a fresh, isolated session under a new key). It does not affect other TUI clients on the old session.
 - `/reset` (reset the current session key in place). `/reset soft [message]` is forwarded to the Gateway, which keeps the transcript and reruns startup; it is not available in local mode.
 - `/abort` (abort the active run)
-- `/stop` (stop the active or queued run)
+- `/stop` (stop all work in the session: the active or queued run, background subagents from earlier turns and `/btw` side answers. A participant who is not the session's creator or an admin stops only the current turn, and the chat log says so. In local mode `/stop` stops the current turn, like Esc)
 - `/settings`
 - `/exit` (or `/quit`)
 
@@ -200,6 +202,8 @@ When the current session is reset, the TUI reports it after refreshing the trans
 Local mode only:
 
 - `/auth [provider]` opens the provider auth/login flow inside the TUI.
+  After sign-in, the TUI resumes and uses the saved credentials for subsequent
+  messages without changing the selected model. Canceling sign-in returns to the TUI.
 
 Local mode implements the same queue modes inside the embedded runtime. A
 mid-run prompt follows the session's `/queue` policy: `steer` injects when the

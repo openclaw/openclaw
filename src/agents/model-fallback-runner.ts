@@ -69,6 +69,7 @@ import {
 } from "./model-fallback-cooldown.js";
 import {
   isModelFallbackDecisionLogEnabled,
+  logModelFallbackChainStopped,
   logModelFallbackDecision,
   type ModelFallbackDecisionParams,
 } from "./model-fallback-observation.js";
@@ -160,7 +161,6 @@ async function runWithModelFallbackInternal<T>(
   const operatorAuthority = params.operatorAuthority;
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
-    operatorAuthority.assertCurrent();
   }
   const plannedCandidates = resolveModelCandidateChain({
     cfg: params.cfg,
@@ -276,7 +276,6 @@ async function runWithModelFallbackInternal<T>(
       continue;
     }
     const candidateRef = { provider: candidate.provider, model: candidate.model };
-    operatorAuthority?.assertCurrent();
     if (operatorAuthority?.modelPolicy?.allows(candidateRef) === false) {
       continue;
     }
@@ -314,14 +313,10 @@ async function runWithModelFallbackInternal<T>(
       decision: ModelFallbackDecisionParams["decision"],
       extra: Partial<ModelFallbackDecisionParams> = {},
     ) => observeDecision({ decision, ...candObs, ...extra });
-    const pushSkippedAttempt = (error: string, reason: FailoverReason, authMode?: string) =>
-      attempts.push({
-        ...candidateRef,
-        error,
-        reason,
-        code: MODEL_FALLBACK_SKIPPED_CODE,
-        authMode,
-      });
+    const pushSkippedAttempt = (
+      reason: FailoverReason,
+      details: Pick<FallbackAttempt, "error" | "authMode" | "rateLimitResetAt">,
+    ) => attempts.push({ ...candidateRef, ...details, reason, code: MODEL_FALLBACK_SKIPPED_CODE });
     const recordFailure = async (error: unknown, next: ModelFallbackCandidate | undefined) => {
       await observeFailedCandidate({ attempts, ...candObs, error, nextCandidate: next });
       await params.onError?.({ ...candidateRef, error, ...attemptContext });
@@ -388,7 +383,7 @@ async function runWithModelFallbackInternal<T>(
           ? `run \`${reauthCommand}\` to re-authenticate`
           : "re-authenticate that provider";
         const error = `Skipping ${candidate.provider}/${candidate.model}: recent ${skipReason} failure in this session (${reauthHint})`;
-        pushSkippedAttempt(error, skipReason as FailoverReason);
+        pushSkippedAttempt(skipReason as FailoverReason, { error });
         await observeCandidateDecision("skip_candidate", {
           reason: skipReason as FailoverReason,
           error,
@@ -439,7 +434,11 @@ async function runWithModelFallbackInternal<T>(
             decision.type === "skip"
               ? decision.error
               : `Provider ${candidate.provider} is in cooldown`;
-          pushSkippedAttempt(error, decision.reason, authMode);
+          const rateLimitResetAt =
+            !hasFallbackCandidates && decision.reason === "rate_limit"
+              ? authRuntime.getStoredRateLimitResetAt(authStore, profileIds, candidate.model)
+              : undefined;
+          pushSkippedAttempt(decision.reason, { error, authMode, rateLimitResetAt });
 
           // Only record terminal session suspension when no remaining candidate
           // can serve the turn. Provider cooldown state prevents repeat probes.
@@ -482,7 +481,7 @@ async function runWithModelFallbackInternal<T>(
           const isTransientCooldownReason = shouldUseTransientCooldownProbeSlot(decision.reason);
           if (isTransientCooldownReason && cooldownProbeUsedProviders.has(candidate.provider)) {
             const error = `Provider ${candidate.provider} is in cooldown (check already attempted this run)`;
-            pushSkippedAttempt(error, decision.reason, authMode);
+            pushSkippedAttempt(decision.reason, { error, authMode });
             await observeCandidateDecision("skip_candidate", {
               reason: decision.reason,
               error,
@@ -504,7 +503,6 @@ async function runWithModelFallbackInternal<T>(
       }
     }
 
-    operatorAuthority?.assertCurrent();
     if (operatorAuthority?.modelPolicy?.allows(candidateRef) === false) {
       continue;
     }
@@ -515,6 +513,9 @@ async function runWithModelFallbackInternal<T>(
       captureHarnessPreflight: true,
       options: {
         ...runOptions,
+        ...(candidate.configuredFallbackProfileId
+          ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
+          : {}),
         isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
         modelRoutingProvenance: {
           requestedProvider: params.provider,
@@ -591,7 +592,14 @@ async function runWithModelFallbackInternal<T>(
       exhaustionResult = attemptRun.exhaustionResult;
     }
     // Local coordination failures must not consume provider fallbacks (#83510).
-    if (isNonProviderRuntimeCoordinationError(err) || isTranscriptNotContinuableError(err)) {
+    const failoverContext = { ...candidateRef, ...runAttribution };
+    const transcriptStop = isTranscriptNotContinuableError(err);
+    if (isNonProviderRuntimeCoordinationError(err) || transcriptStop) {
+      logModelFallbackChainStopped({
+        reason: transcriptStop ? "transcript_not_continuable" : "local_runtime_coordination",
+        ...failoverContext,
+        error: err,
+      });
       throw err;
     }
     if (transientProbeProviderForAttempt) {
@@ -603,7 +611,6 @@ async function runWithModelFallbackInternal<T>(
     if (isMissingAgentHarnessError(err)) {
       throw err;
     }
-    const failoverContext = { ...candidateRef, ...runAttribution };
     const normalized =
       coerceToFailoverError(err, failoverContext) ??
       (isLikelyContextOverflowError(formatErrorMessage(err))
@@ -639,8 +646,7 @@ async function runWithModelFallbackInternal<T>(
       const switchMsg = err.message;
       const switchNormalized = new FailoverError(switchMsg, {
         reason: "unknown",
-        ...candidateRef,
-        ...runAttribution,
+        ...failoverContext,
       });
       lastError = switchNormalized;
       await observeFailedCandidate({
@@ -722,10 +728,8 @@ async function runWithModelFallbackInternal<T>(
     candidates,
     lastError,
     label: "models",
-    formatAttempt: (attempt) =>
-      `${attempt.provider}/${attempt.model}: ${attempt.error}${
-        attempt.reason ? ` (${attempt.reason})` : ""
-      }`,
+    formatAttempt: ({ provider, model, error, reason }) =>
+      `${provider}/${model}: ${error}${reason ? ` (${reason})` : ""}`,
     soonestCooldownExpiry: await resolveFallbackSoonestCooldownExpiry({
       authRuntime,
       userLockedAuthProfileId,

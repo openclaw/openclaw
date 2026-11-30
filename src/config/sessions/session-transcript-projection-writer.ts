@@ -13,7 +13,7 @@ import {
   type OpenClawAgentDatabaseOptions,
 } from "../../state/openclaw-agent-db.js";
 import {
-  captureOpenClawAgentDatabaseExecution,
+  captureOpenClawAgentDatabaseExecutionAsync,
   supportsOpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution.js";
 import {
@@ -131,6 +131,7 @@ export async function claimPreparedSessionTranscriptProjection(
   let deleteResult = { hasMore: true };
   while (deleteResult.hasMore) {
     const input = {
+      claimId,
       maxRowsPerTable: PROJECTION_WRITE_CHUNK_ROWS,
       sessionId: plan.sessionId,
     };
@@ -166,6 +167,7 @@ export async function appendPreparedProjectionChunk(
   publication?: ProjectionPublisher,
 ): Promise<void> {
   const input = {
+    claimId: active.claimId,
     ...("activeRows" in rows ? rows : { ftsRows: decodeFtsChunk(rows.ftsChunk) }),
     sessionId: active.plan.sessionId,
   };
@@ -263,10 +265,12 @@ export async function readSessionTranscriptIndexStatus(
     return false;
   }
   const execution = supportsOpenClawAgentDatabaseExecution(options)
-    ? captureOpenClawAgentDatabaseExecution(options)
+    ? await captureOpenClawAgentDatabaseExecutionAsync(options)
     : undefined;
   let client: OpenClawAgentSqliteWorkerStore<TranscriptProjectionPublicationOperations> | undefined;
   try {
+    signal?.throwIfAborted();
+    assertCurrent?.();
     if (execution) {
       client = await openOpenClawAgentSqliteWorkerStore<TranscriptProjectionPublicationOperations>(
         options,

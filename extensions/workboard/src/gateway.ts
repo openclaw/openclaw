@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   WorkboardCard,
   WorkboardSessionsBoardRead,
@@ -20,6 +21,12 @@ import { z } from "zod";
 import type { OpenClawPluginApi } from "../api.js";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
+import {
+  presentWorkboardBoard,
+  presentWorkboardBoards,
+  requireReadableSessionReferences,
+  sessionReferenceKeys,
+} from "./sessions-board-references.js";
 import type { WorkboardSessionsBoardService } from "./sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./sqlite-store-paths.js";
 import { registerWorkboardStoreLifecycle } from "./store-lifecycle.js";
@@ -180,6 +187,12 @@ function sessionsBoardView(input: Record<string, unknown>): WorkboardSessionsBoa
   const view: WorkboardSessionsBoardView = {};
   for (const [key, value] of Object.entries(input.view)) {
     switch (key) {
+      case "agentId":
+        if (typeof value !== "string" || !value.trim()) {
+          throw new Error("view.agentId must be a non-empty string.");
+        }
+        view.agentId = value.trim();
+        break;
       case "involvingMe":
       case "includePeople":
         if (typeof value !== "boolean") {
@@ -222,14 +235,12 @@ function sessionsBoardPage(
 }
 
 /**
- * Interactive Sessions-board writes wait in the store's mutation queue, so the
- * caller's full Gateway authority (transport, role/scope/profile authorization,
- * in-process lifetime) is rechecked immediately before the SQLite write.
+ * Interactive Sessions-board writes wait in the store's mutation queue. Keep
+ * the request lifetime and session fences immediately before the SQLite write.
  */
 function sessionsBoardCaller(
   context: Pick<
     GatewayMethodContext,
-    | "hasCurrentClientAuthority"
     | "sessionMutationAuthorization"
     | "sessionAccessAuthority"
     | "sessionMutationCommitGuard"
@@ -239,9 +250,6 @@ function sessionsBoardCaller(
   return {
     assertCurrent() {
       context.signal?.throwIfAborted();
-      if (context.hasCurrentClientAuthority?.() === false) {
-        throw new Error("Caller authority is no longer active.");
-      }
       context.sessionAccessAuthority?.assertCurrent();
       context.sessionMutationAuthorization?.assertCurrent();
       context.sessionMutationCommitGuard?.();
@@ -335,7 +343,7 @@ export function registerWorkboardGatewayMethods(params: {
     if (CLI_OWNER_METHODS.has(method)) {
       api.registerGatewayMethod(
         `${method}.owner`,
-        (request) => {
+        async (request) => {
           if (
             typeof request.params?.expectedOwnerId !== "string" ||
             !request.params.expectedOwnerId.trim()
@@ -347,7 +355,7 @@ export function registerWorkboardGatewayMethods(params: {
             });
             return;
           }
-          return requestHandler(request);
+          await requestHandler(request);
         },
         { scope },
       );
@@ -438,14 +446,26 @@ export function registerWorkboardGatewayMethods(params: {
     const { sessionKey, after } = cardsListFilterSchema.parse(input);
     const result = await store.listCards(input.boardId, sessionKey, after);
     const since = input.sinceRevision;
+    const boards = await presentWorkboardBoards(api.runtime.gateway, result.boards);
+    // Session grants can change independently of the card-store revision, so the
+    // revision also includes a hash of the caller's readable board references.
+    const references = boards.some((board) => sessionReferenceKeys(board).length)
+      ? createHash("sha256")
+          .update(JSON.stringify(boards.map(({ id, sessions }) => [id, sessions?.scope])))
+          .digest("base64url")
+      : undefined;
+    const revision = references ? { ...result.revision, references } : result.revision;
     return after === undefined &&
       isRecord(since) &&
-      since.epoch === result.revision.epoch &&
-      since.revision === result.revision.revision &&
-      since.boardId === result.revision.boardId &&
-      since.sessionKey === result.revision.sessionKey
-      ? { unchanged: true, revision: result.revision }
-      : result;
+      since.epoch === revision.epoch &&
+      since.revision === revision.revision &&
+      since.boardId === revision.boardId &&
+      since.sessionKey === revision.sessionKey &&
+      since.references === references
+      ? { unchanged: true, revision }
+      : boards === result.boards
+        ? result
+        : { ...result, boards, revision };
   });
   for (const method of ["create", "captureSession"] as const) {
     register(`workboard.cards.${method}`, WRITE_SCOPE, async (request) => {
@@ -521,10 +541,19 @@ export function registerWorkboardGatewayMethods(params: {
   register("workboard.cards.dispatchWithOptions", WRITE_SCOPE, (request) =>
     dispatchCards(request, { supportsMaxStarts: true }),
   );
-  register("workboard.boards.list", READ_SCOPE, () => store.listBoards());
+  register("workboard.boards.list", READ_SCOPE, async () => ({
+    boards: await presentWorkboardBoards(api.runtime.gateway, (await store.listBoards()).boards),
+  }));
   register("workboard.boards.upsert", WRITE_SCOPE, async (request) => {
     await resolveGatewayWorkspaceMutationAccess(request, request.params);
-    return { board: await store.upsertBoard(request.params) };
+    return {
+      board: await presentWorkboardBoard(
+        api.runtime.gateway,
+        await store.upsertBoard(request.params, (keys) =>
+          requireReadableSessionReferences(api.runtime.gateway, keys),
+        ),
+      ),
+    };
   });
   const sessionsBoard = () => {
     if (!params.sessionsBoard) {
@@ -563,18 +592,24 @@ export function registerWorkboardGatewayMethods(params: {
       board: await sessionsBoard().update(boardId, input.patch, sessionsBoardCaller(request)),
     };
   });
-  register("workboard.sessionsBoard.move", WRITE_SCOPE, async (request) =>
-    sessionsBoardPage(
-      await sessionsBoard().move(
-        readStringParam(request.params, "boardId", { required: true }),
-        readStringParam(request.params, "sessionKey", { required: true }),
-        readStringParam(request.params, "columnId", { required: true }),
-        sessionsBoardCaller(request),
-      ),
-    ),
-  );
+  register("workboard.sessionsBoard.move", WRITE_SCOPE, async (request) => {
+    const boardId = readStringParam(request.params, "boardId", { required: true });
+    const sessionKey = readStringParam(request.params, "sessionKey", { required: true });
+    const columnId = readStringParam(request.params, "columnId", { required: true });
+    const { placement, ...result } = await sessionsBoard().move(
+      boardId,
+      sessionKey,
+      columnId,
+      sessionsBoardCaller(request),
+    );
+    const page = sessionsBoardPage(result);
+    return placement ? { ...page, placement } : page;
+  });
   register("workboard.boards.archive", WRITE_SCOPE, async ({ params: input }) => ({
-    board: await store.archiveBoard(input.id, input.archived),
+    board: await presentWorkboardBoard(
+      api.runtime.gateway,
+      await store.archiveBoard(input.id, input.archived),
+    ),
   }));
   register("workboard.boards.delete", WRITE_SCOPE, ({ params: input }) =>
     store.deleteBoard(input.id),

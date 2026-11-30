@@ -6,11 +6,10 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "Control UI Stop response ownership" });
 
-const scenarios = ["current", "replacement", "button", "command", "deferred save"] as const;
+const scenarios = ["current", "replacement", "button", "command"] as const;
 
 async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[number]) {
-  const saveWarning =
-    scenario === "button" || scenario === "command" || scenario === "deferred save";
+  const saveWarning = scenario === "button" || scenario === "command";
   const sessionKey = "agent:main:main";
   const gateway = await installMockGateway(page, { sessionKey });
   const emitReply = (runId: string, state: "delta" | "aborted", text: string) =>
@@ -24,7 +23,7 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
   const composer = page.locator(".agent-chat__input textarea");
   const send = page.getByRole("button", { name: "Send message", exact: true });
-  const stop = page.getByRole("button", { name: "Stop generating" });
+  const stop = page.getByRole("button", { name: "Stop", exact: true });
   const start = async (prompt: string, reply: string, after = 0) => {
     await composer.fill(prompt);
     await send.click();
@@ -47,7 +46,9 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
   }
   const abort = await gateway.waitForRequest(abortMethod);
   expect(abort.params).toEqual(
-    scenario === "command" ? { key: sessionKey, clearQueued: true } : { sessionKey, runId },
+    scenario === "command"
+      ? { key: sessionKey, clearQueued: true, userInitiated: true }
+      : { sessionKey, runId, userInitiated: true },
   );
 
   if (scenario !== "current") {
@@ -66,21 +67,20 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
     ? "Stopped, but a reply could not be saved to history. Copy any visible text before leaving this chat."
     : "The original Stop acknowledgement failed.";
   if (saveWarning) {
-    await gateway.resolveDeferred(abortMethod, {
-      ...(scenario === "command"
+    await gateway.resolveDeferred(
+      abortMethod,
+      scenario === "command"
         ? { status: "aborted", abortedRunId: runId }
-        : { aborted: true, runIds: [runId] }),
-      ...(scenario === "deferred save" ? {} : { warning: notice }),
+        : { aborted: true, runIds: [runId] },
+    );
+    // The stopped run's producer reports a failed partial save as a chat error event.
+    await gateway.emitGatewayEvent("chat", {
+      sessionKey,
+      runId,
+      state: "error",
+      errorMessage: notice,
+      stopReason: "aborted-partial-persistence-failed",
     });
-    if (scenario === "deferred save") {
-      await gateway.emitGatewayEvent("chat", {
-        sessionKey,
-        runId,
-        state: "error",
-        errorMessage: notice,
-        stopReason: "aborted-partial-persistence-failed",
-      });
-    }
   } else {
     await gateway.rejectDeferred(abortMethod, { code: "UNAVAILABLE", message: notice });
   }

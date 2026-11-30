@@ -99,6 +99,7 @@ it.each(["replacement", "reset"])(
     const keys = ["agent:main:first", changedKey];
     const projection = createSessionRowProjectionFixture({
       cfg,
+      storePath: "/synthetic/lifecycle-publication.sqlite",
       store: Object.fromEntries(keys.map((key) => [key, { sessionId: key, updatedAt: 1 }])),
     });
     const broadcastToConnIds = vi.fn(() => {
@@ -147,6 +148,7 @@ it("publishes lifecycle rows after their producer drains and before publication 
   const sessionKey = "agent:main:lifecycle-publication";
   const projection = createSessionRowProjectionFixture({
     cfg,
+    storePath: "/synthetic/lifecycle-publication.sqlite",
     store: { [sessionKey]: { sessionId: "lifecycle-session", updatedAt: 1, label: "Collector A" } },
   });
   const entered = createDeferredCore();

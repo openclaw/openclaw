@@ -31,7 +31,11 @@ import {
   resolveConfiguredChannelAutoEnableCandidates,
   type ConfiguredPluginAutoEnableParams,
 } from "./plugin-auto-enable.channels.js";
-import { hasMaterialPluginEntryConfig } from "./plugin-auto-enable.materialize.js";
+import {
+  hasMaterialPluginEntryConfig,
+  needsPluginAllowlistRepair,
+  resolveAutoEnablePreferOverIds,
+} from "./plugin-auto-enable.materialize.js";
 import type { PluginAutoEnableCandidate } from "./plugin-auto-enable.types.js";
 import { resolveConfiguredTalkRealtimeProviderId } from "./talk.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -55,36 +59,25 @@ function resolveAutoEnableProviderPluginIds(
   return Object.fromEntries(entries);
 }
 
-function isProviderConfigured(cfg: OpenClawConfig, providerId: string): boolean {
-  const normalized = normalizeProviderId(providerId);
-  const profiles = cfg.auth?.profiles;
-  if (
-    profiles &&
-    typeof profiles === "object" &&
-    Object.values(profiles).some(
-      (profile) => isRecord(profile) && normalizeProviderId(profile.provider ?? "") === normalized,
-    )
-  ) {
-    return true;
-  }
-
-  const providerConfig = cfg.models?.providers;
-  if (
-    providerConfig &&
-    typeof providerConfig === "object" &&
-    Object.keys(providerConfig).some((key) => normalizeProviderId(key) === normalized)
-  ) {
-    return true;
-  }
-
-  return collectConfiguredModelRefs(cfg, { includeChannelModelOverrides: false }).some(
-    ({ value: ref }) => {
-      const trimmed = ref.trim();
-      const slash = trimmed.indexOf("/");
-      const provider = slash > 0 ? normalizeProviderId(trimmed.slice(0, slash)) : null;
-      return Boolean(provider) && provider === normalized;
-    },
+function collectConfiguredProviderIds(cfg: OpenClawConfig, modelRefs: ReadonlySet<string>) {
+  const ids = new Set(
+    Object.keys(asOptionalObjectRecord(cfg.models?.providers) ?? {}).map(normalizeProviderId),
   );
+  const profiles = cfg.auth?.profiles;
+  if (profiles && typeof profiles === "object") {
+    for (const profile of Object.values(profiles)) {
+      if (isRecord(profile)) {
+        ids.add(normalizeProviderId(profile.provider ?? ""));
+      }
+    }
+  }
+  for (const ref of modelRefs) {
+    const slash = ref.indexOf("/");
+    if (slash > 0) {
+      ids.add(normalizeProviderId(ref.slice(0, slash)));
+    }
+  }
+  return ids;
 }
 
 function hasPluginOwnedToolConfig(cfg: OpenClawConfig, plugin: PluginManifestRecord): boolean {
@@ -166,18 +159,11 @@ function hasAcpxSetupAutoEnableRelevantConfig(cfg: OpenClawConfig): boolean {
   return configured && (!backend || backend === "acpx");
 }
 
-function hasXaiSetupAutoEnableRelevantConfig(cfg: OpenClawConfig): boolean {
-  if (cfg.plugins?.entries?.xai?.enabled === false) {
-    return false;
-  }
-  const pluginConfig = cfg.plugins?.entries?.xai?.config;
-  return (
-    isRecord(pluginConfig) &&
-    (isRecord(pluginConfig.xSearch) || isRecord(pluginConfig.codeExecution))
-  );
-}
-
-function resolveRelevantSetupAutoEnablePluginIds(cfg: OpenClawConfig): string[] {
+function resolveRelevantSetupAutoEnablePluginIds(
+  cfg: OpenClawConfig,
+  registry: PluginManifestRegistry,
+  env: NodeJS.ProcessEnv,
+): string[] {
   const pluginIds = new Set(
     Object.keys(asOptionalObjectRecord(cfg.plugins?.entries) ?? {})
       .map((pluginId) => pluginId.trim())
@@ -189,22 +175,32 @@ function resolveRelevantSetupAutoEnablePluginIds(cfg: OpenClawConfig): string[] 
   if (hasAcpxSetupAutoEnableRelevantConfig(cfg)) {
     pluginIds.add("acpx");
   }
-  if (hasXaiSetupAutoEnableRelevantConfig(cfg)) {
-    pluginIds.add("xai");
-  }
-  return [...pluginIds].toSorted((left, right) => left.localeCompare(right));
+  const policy = normalizePluginsConfig(cfg.plugins);
+  return [...pluginIds]
+    .filter((pluginId) => {
+      const plugin = registry.plugins.find((record) => record.id === pluginId);
+      // Bundled channels can still need channels.<id>.enabled. An already enabled
+      // external setup candidate can only repair the allowlist or displace another owner.
+      return (
+        policy.entries[pluginId]?.enabled !== true ||
+        needsPluginAllowlistRepair(cfg, policy, pluginId) ||
+        !plugin ||
+        (plugin.origin === "bundled" && plugin.channels.length > 0) ||
+        resolveAutoEnablePreferOverIds(plugin, pluginId, env).length > 0
+      );
+    })
+    .toSorted((left, right) => left.localeCompare(right));
 }
 
-function hasSetupAutoEnableRelevantConfig(cfg: OpenClawConfig): boolean {
+export function hasSetupAutoEnableRelevantConfig(cfg: OpenClawConfig): boolean {
   return (
+    hasConfiguredPluginConfigEntry(cfg) ||
     hasBrowserSetupAutoEnableRelevantConfig(cfg) ||
-    hasAcpxSetupAutoEnableRelevantConfig(cfg) ||
-    hasXaiSetupAutoEnableRelevantConfig(cfg) ||
-    hasConfiguredPluginConfigEntry(cfg)
+    hasAcpxSetupAutoEnableRelevantConfig(cfg)
   );
 }
 
-/** Prepare the same setup owners consulted by readiness and auto-enable probes. */
+/** Prepare only the setup owners whose probes can affect auto-enable selection. */
 export async function preparePluginAutoEnableSetup(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -217,9 +213,12 @@ export async function preparePluginAutoEnableSetup(params: {
   ) {
     return;
   }
+  const env = params.env ?? process.env;
+  const registry = resolvePluginAutoEnableManifestRegistry({ ...params, env });
   await resolvePluginSetupRegistryAsync({
     ...params,
-    pluginIds: resolveRelevantSetupAutoEnablePluginIds(params.config),
+    manifestRegistry: registry,
+    pluginIds: resolveRelevantSetupAutoEnablePluginIds(params.config, registry, env),
   });
 }
 
@@ -255,7 +254,7 @@ function configMayNeedPluginManifestRegistry(cfg: OpenClawConfig): boolean {
   }
   if (
     hasPluginAllowlistWithMaterialEntries(cfg) ||
-    hasConfiguredPluginConfigEntry(cfg) ||
+    hasSetupAutoEnableRelevantConfig(cfg) ||
     hasConfiguredPluginProviders(cfg)
   ) {
     return true;
@@ -287,15 +286,9 @@ export function resolvePluginAutoEnableReadiness(
   return {
     mayNeedAutoEnable:
       hasPluginAllowlistWithMaterialEntries(cfg) ||
-      hasConfiguredPluginConfigEntry(cfg) ||
+      hasSetupAutoEnableRelevantConfig(cfg) ||
       configuredChannelIds.length > 0 ||
-      hasConfiguredPluginProviders(cfg) ||
-      (hasSetupAutoEnableRelevantConfig(cfg) &&
-        resolvePluginSetupAutoEnableReasons({
-          config: cfg,
-          env,
-          pluginIds: resolveRelevantSetupAutoEnablePluginIds(cfg),
-        }).length > 0),
+      hasConfiguredPluginProviders(cfg),
     configuredChannelIds,
   };
 }
@@ -321,20 +314,23 @@ export function resolveConfiguredPluginAutoEnableCandidates(
       : [];
   };
 
-  for (const [providerId, pluginId] of Object.entries(
-    resolveAutoEnableProviderPluginIds(params.registry),
-  )) {
-    if (isProviderConfigured(params.config, providerId)) {
-      changes.push({ pluginId, kind: "provider-auth-configured", providerId });
+  const modelRefs = new Set(
+    collectConfiguredModelRefs(params.config, { includeChannelModelOverrides: false }).map(
+      ({ value }) => value,
+    ),
+  );
+  const providerClaims = Object.entries(resolveAutoEnableProviderPluginIds(params.registry));
+  if (providerClaims.length > 0) {
+    const configuredProviders = collectConfiguredProviderIds(params.config, modelRefs);
+    for (const [providerId, pluginId] of providerClaims) {
+      if (configuredProviders.has(normalizeProviderId(providerId))) {
+        changes.push({ pluginId, kind: "provider-auth-configured", providerId });
+      }
     }
   }
 
   const configuredModelPluginIds = new Set<string>();
-  for (const modelRef of new Set(
-    collectConfiguredModelRefs(params.config, { includeChannelModelOverrides: false }).map(
-      ({ value }) => value,
-    ),
-  )) {
+  for (const modelRef of modelRefs) {
     const owningPluginIds = resolveOwningPluginIdsForModelRef({
       model: modelRef,
       config: params.config,
@@ -386,10 +382,12 @@ export function resolveConfiguredPluginAutoEnableCandidates(
   }
 
   const decisionProviderIds = new Set(getConfiguredDecisionProviderIds(params.config));
-  for (const plugin of params.registry.plugins) {
-    for (const providerId of plugin.contracts?.decisionProviders ?? []) {
-      if (decisionProviderIds.has(providerId)) {
-        changes.push({ pluginId: plugin.id, kind: "decision-provider-selected", providerId });
+  if (decisionProviderIds.size > 0) {
+    for (const plugin of params.registry.plugins) {
+      for (const providerId of plugin.contracts?.decisionProviders ?? []) {
+        if (decisionProviderIds.has(providerId)) {
+          changes.push({ pluginId: plugin.id, kind: "decision-provider-selected", providerId });
+        }
       }
     }
   }
@@ -423,33 +421,35 @@ export function resolveConfiguredPluginAutoEnableCandidates(
     }
   }
 
-  for (const [contract, configKey, kind] of [
-    ["webSearchProviders", "webSearch", "plugin-web-search-configured"],
-    ["tools", null, "plugin-tool-configured"],
-    ["webFetchProviders", "webFetch", "plugin-web-fetch-configured"],
-  ] as const) {
-    for (const plugin of params.registry.plugins) {
-      if (
-        (plugin.contracts?.[contract]?.length ?? 0) === 0 ||
-        (contract === "webSearchProviders" && (plugin.providers?.length ?? 0) === 0)
-      ) {
-        continue;
-      }
-      const config = params.config.plugins?.entries?.[plugin.id]?.config;
-      const configured = configKey
-        ? isRecord(config) && isRecord(config[configKey])
-        : hasPluginOwnedToolConfig(params.config, plugin);
-      if (configured) {
-        changes.push({ pluginId: plugin.id, kind });
+  if (hasSetupAutoEnableRelevantConfig(params.config)) {
+    for (const [contract, configKey, kind] of [
+      ["webSearchProviders", "webSearch", "plugin-web-search-configured"],
+      ["tools", null, "plugin-tool-configured"],
+      ["webFetchProviders", "webFetch", "plugin-web-fetch-configured"],
+    ] as const) {
+      for (const plugin of params.registry.plugins) {
+        if (
+          (plugin.contracts?.[contract]?.length ?? 0) === 0 ||
+          (contract === "webSearchProviders" && (plugin.providers?.length ?? 0) === 0)
+        ) {
+          continue;
+        }
+        const config = params.config.plugins?.entries?.[plugin.id]?.config;
+        const configured = configKey
+          ? isRecord(config) && isRecord(config[configKey])
+          : hasPluginOwnedToolConfig(params.config, plugin);
+        if (configured) {
+          changes.push({ pluginId: plugin.id, kind });
+        }
       }
     }
-  }
 
-  if (hasSetupAutoEnableRelevantConfig(params.config)) {
     const manifestMatchedPluginIds = new Set(changes.map((entry) => entry.pluginId));
-    const setupPluginIds = resolveRelevantSetupAutoEnablePluginIds(params.config).filter(
-      (pluginId) => !manifestMatchedPluginIds.has(pluginId),
-    );
+    const setupPluginIds = resolveRelevantSetupAutoEnablePluginIds(
+      params.config,
+      params.registry,
+      params.env,
+    ).filter((pluginId) => !manifestMatchedPluginIds.has(pluginId));
     for (const entry of resolvePluginSetupAutoEnableReasons({
       config: params.config,
       env: params.env,

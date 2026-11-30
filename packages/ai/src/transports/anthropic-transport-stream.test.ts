@@ -1645,18 +1645,20 @@ describe("anthropic transport stream", () => {
     responseModel?: string;
   }>([
     {
-      name: "does not infer adaptive thinking from forward-compatible effort maps",
+      // Unknown Claude ids take the strict contract: manual budgets are rejected by every
+      // Claude model released since Opus 5, so a new model starts on adaptive thinking.
+      name: "uses adaptive thinking for an unknown Claude model",
       model: {
-        id: "claude-future",
+        id: "claude-zzz-9-9",
         name: "Future Claude",
         provider: "github-copilot",
         reasoning: true,
         thinkingLevelMap: { xhigh: null, max: "max" },
       },
       message: "Think as much as supported.",
-      options: { apiKey: "copilot-token", reasoning: "max" },
-      expected: { thinking: { type: "enabled", budget_tokens: 7168 } },
-      absent: ["output_config"],
+      options: { apiKey: "copilot-token", reasoning: "max", temperature: 0.2 },
+      expected: { thinking: { type: "adaptive" }, output_config: { effort: "max" } },
+      absent: ["temperature"],
     },
     {
       name: "resolves thinking as disabled when the legacy budget is positive but sub-minimum",
@@ -1852,12 +1854,17 @@ describe("anthropic transport stream", () => {
       }
       return { server, baseUrl: `http://127.0.0.1:${address.port}` };
     }
-    function repairEvents(blocks: Array<{ id: string; name: string; partialJson: string }>) {
+    function repairEvents(
+      blocks: Array<{ id: string; name: string; partialJson: string }>,
+      chunking = "whole",
+    ) {
       return [
         startMessage("msg_loopback", 4, "claude-opus-5"),
         ...blocks.flatMap(({ id, name, partialJson }, index) => [
           anthropicContentBlockStart(index, { type: "tool_use", id, name, input: {} }),
-          jsonDelta(index, partialJson),
+          ...(chunking === "characters" ? Array.from(partialJson) : [partialJson]).map((fragment) =>
+            jsonDelta(index, fragment),
+          ),
           blockStop(index),
         ]),
         anthropicMessageDelta({ stop_reason: "tool_use" }, { output_tokens: 8 }),
@@ -1869,32 +1876,76 @@ describe("anthropic transport stream", () => {
         makeAnthropicTransportModel({ id: "claude-opus-5", baseUrl }),
       );
       const eventTypes: string[] = [];
-      const toolCallEnds: Record<string, unknown>[] = [];
+      const toolCallEnds: Array<
+        Extract<AssistantMessage["content"][number], { type: "toolCall" }>
+      > = [];
       for await (const event of stream) {
         eventTypes.push(event.type);
         if (event.type === "toolcall_end") {
-          toolCallEnds.push(event.toolCall.arguments);
+          toolCallEnds.push(event.toolCall);
         }
       }
       return { eventTypes, toolCallEnds, result: await stream.result() };
     }
-    it.each([
-      {
-        name: "repairs a raw newline while preserving a valid escape in its sibling",
-        block: {
+    const repairCases = [
+      { name: "raw LF", malformed: "x = 1\ny = 2", expected: "x = 1\ny = 2" },
+      { name: "raw CR", malformed: "x = 1\ry = 2", expected: "x = 1\ry = 2" },
+      { name: "raw NUL", malformed: "before\0after", expected: "before\0after" },
+      { name: "invalid escape", malformed: "pattern\\d+", expected: "pattern\\d+" },
+    ].flatMap(({ name, malformed, expected }) =>
+      ["C:\nnext", "C:\tnext", "C:\rnext", "C:\bnext"].flatMap((oldText) =>
+        ["first", "last"].flatMap((order) =>
+          ["whole", "characters"].map((chunking) => ({
+            name,
+            malformed,
+            expected,
+            oldText,
+            order,
+            chunking,
+          })),
+        ),
+      ),
+    );
+
+    it.each(repairCases)(
+      "repairs $name with exact $oldText ($order call, $chunking fragments)",
+      async ({ malformed, expected, oldText, order, chunking }) => {
+        const edit = {
           id: "call_edit",
           name: "edit",
-          // oldText has a valid escape; newText has a raw newline.
-          partialJson: '{"path":"a.py","oldText":"C:\\nnext","newText":"x = 1\ny = 2"}',
-        },
-        repaired: true,
+          partialJson:
+            '{"path":"a.py","oldText":' +
+            JSON.stringify(oldText) +
+            ',"newText":"' +
+            malformed +
+            '"}',
+        };
+        const read = { id: "call_read", name: "read", partialJson: '{"path":"README.md"}' };
+        const calls = order === "first" ? [edit, read] : [read, edit];
+        const expectedEdit = toolBlock("call_edit", "edit", {
+          path: "a.py",
+          oldText,
+          newText: expected,
+        });
+        const expectedRead = toolBlock("call_read", "read", { path: "README.md" });
+        const expectedCalls =
+          order === "first" ? [expectedEdit, expectedRead] : [expectedRead, expectedEdit];
+        const started = await startRepairServer(repairEvents(calls, chunking));
+        const { eventTypes, toolCallEnds, result } = await runRepairStream(started.baseUrl);
+
+        expect(result.stopReason).toBe("toolUse");
+        expect(result.errorMessage).toBeUndefined();
+        expect(result.errorCode).toBeUndefined();
+        expect(result.errorBody).toBeUndefined();
+        expect(eventTypes).not.toContain("error");
+        expect(eventTypes.at(-1)).toBe("done");
+        expect(toolCallEnds).toEqual(expectedCalls);
+        expect(result.content).toEqual(expectedCalls);
       },
-      {
-        name: "fails closed on a truncated sibling with bounded diagnostics",
-        block: { id: "call_truncated", name: "read", partialJson: '{"path":"SECRET.md"' },
-        repaired: false,
-      },
-    ])("$name", async ({ block, repaired }) => {
+    );
+
+    it("fails closed on a truncated sibling with bounded diagnostics", async () => {
+      const block = { id: "call_truncated", name: "read", partialJson: '{"path":"SECRET.md"' };
       const started = await startRepairServer(
         repairEvents([
           { id: "call_read", name: "read", partialJson: '{"path":"README.md"}' },
@@ -1903,31 +1954,20 @@ describe("anthropic transport stream", () => {
       );
       server = started.server;
       const { eventTypes, toolCallEnds, result } = await runRepairStream(started.baseUrl);
-      if (repaired) {
-        expect(result.stopReason).toBe("toolUse");
-        expect(result.errorMessage).toBeUndefined();
-        expect(eventTypes.filter((type) => type === "toolcall_end")).toHaveLength(2);
-        expect(eventTypes.at(-1)).toBe("done");
-        expect(toolCallEnds).toEqual([
-          { path: "README.md" },
-          { path: "a.py", oldText: "C:\nnext", newText: "x = 1\ny = 2" },
-        ]);
-      } else {
-        expect(result.stopReason).toBe("error");
-        expect(result.errorMessage).toBe(
-          "Provider completed tool call with malformed JSON arguments",
-        );
-        expect(result.errorCode).toBe("malformed_tool_call_arguments");
-        expect(JSON.parse(result.errorBody ?? "{}")).toMatchObject({
-          code: "malformed_tool_call_arguments",
-          argumentChars: block.partialJson.length,
-          repairAttempted: true,
-        });
-        expect(`${result.errorMessage}${result.errorBody}`).not.toContain("SECRET.md");
-        expect(toolCallEnds).toEqual([]);
-        expect(eventTypes).not.toContain("toolcall_end");
-        expect(eventTypes).not.toContain("done");
-      }
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toBe(
+        "Provider completed tool call with malformed JSON arguments",
+      );
+      expect(result.errorCode).toBe("malformed_tool_call_arguments");
+      expect(JSON.parse(result.errorBody ?? "{}")).toMatchObject({
+        code: "malformed_tool_call_arguments",
+        argumentChars: block.partialJson.length,
+        repairAttempted: true,
+      });
+      expect(`${result.errorMessage}${result.errorBody}`).not.toContain("SECRET.md");
+      expect(toolCallEnds).toEqual([]);
+      expect(eventTypes).not.toContain("toolcall_end");
+      expect(eventTypes).not.toContain("done");
     });
   });
 });

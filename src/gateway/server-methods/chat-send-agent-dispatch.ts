@@ -1,4 +1,3 @@
-// Detached chat.send dispatch owns runtime delivery, post-dispatch persistence, and terminalization.
 import { performance } from "node:perf_hooks";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
@@ -23,6 +22,7 @@ import {
 } from "../../infra/diagnostics-timeline.js";
 import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
+import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import {
   getRpcSourceIdentity,
@@ -33,13 +33,16 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { updateChatRunProvider } from "../chat-abort.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
+import { recordSessionOperatorSource } from "../session-operator-sources.js";
 import { prepareGatewaySkillLibraryTurn } from "../skill-library-authoring.js";
 import { formatForLog } from "../ws-log.js";
 import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
+import { armAbortedPartialFallback } from "./chat-aborted-partial.js";
 import { broadcastChatDelta } from "./chat-broadcast.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
 import { readChatSendReplyPayload } from "./chat-send-command-replies.js";
+import { createChatSendDashboardReadAdmission } from "./chat-send-dashboard-authority.js";
 import {
   createChatSendDispatchErrorLifecycle,
   resolveChatSendReturnedOutcome,
@@ -53,6 +56,7 @@ import {
 import { applyChatSendReplyContextFields } from "./chat-send-reply-context.js";
 import { createChatSendReplyDispatch } from "./chat-send-reply-dispatch.js";
 import { finalizeChatSendDispatchedReplies } from "./chat-send-reply-finalization.js";
+// Detached chat.send dispatch owns runtime delivery, post-dispatch persistence, and terminalization.
 import { createAcceptedChatSendRetry, waitForAcceptedChatSendRetry } from "./chat-send-retry.js";
 import { finalizeChatSendSourceReplies } from "./chat-send-source-finalization.js";
 import { registerChatSendToolEventRecipients } from "./chat-send-tool-event-recipients.js";
@@ -74,6 +78,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     client,
     context,
     toolsAllow,
+    deferWorkspaceBootstrap,
     skillLibrary,
     cronCreatorAuthority,
     assertDashboardReadCurrent,
@@ -130,17 +135,16 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     isAgentRunStarted: () => agentRunStarted,
     isRunCurrent,
     abortSignal: activeRunAbort.controller.signal,
-    onCommandBlock: isInternalTextSlashCommandTurn
-      ? (text) =>
-          broadcastChatDelta({
-            context,
-            runId: clientRunId,
-            sessionKey,
-            agentId,
-            text,
-            isCurrent: isRunCurrent,
-          })
-      : undefined,
+    commandTurn: isInternalTextSlashCommandTurn,
+    onCommandBlock: (text) =>
+      broadcastChatDelta({
+        context,
+        runId: clientRunId,
+        sessionKey,
+        agentId,
+        text,
+        isCurrent: isRunCurrent,
+      }),
     getReplyDispatchRun: () => replyDispatchRun,
     logGateway: context.logGateway,
     session,
@@ -214,8 +218,10 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   } = createOperatorChatSendServerTiming(params);
   emitServerTiming("dispatch-started");
   const dispatchAdmission = {
-    run: <T>(operation: () => Promise<T>) =>
-      gatewayWorkAdmission.run(async () => {
+    run: async <T>(operation: () => Promise<T>) => {
+      using admissionWait = diagnostics.scope("detail.dispatch.admission_wait");
+      return await gatewayWorkAdmission.run(async () => {
+        admissionWait?.finish();
         // Durable input custody owns the ACK. Steering may wait behind an older
         // queued turn, so only detached dispatch joins that ordered admission.
         phase?.mark("replyContext");
@@ -235,20 +241,14 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
         return await (acceptedMessageInjection
           ? operation()
           : withCurrentUserTurnInput(userTurnRecorder, operation));
-      }),
+      });
+    },
   };
-  const dashboardReadAdmission = assertDashboardReadCurrent
-    ? {
-        agentId,
-        runId: clientRunId,
-        sessionKey,
-        // Fresh-session initialization updates this original registration's SID.
-        get sessionId() {
-          return getRpcSourceIdentity(admission.sourceRef).sessionId;
-        },
-        assertCurrent: assertDashboardReadCurrent,
-      }
-    : undefined;
+  const dashboardReadAdmission = createChatSendDashboardReadAdmission({
+    admission,
+    session,
+    assertDashboardReadCurrent,
+  });
   const phase = diagnostics.scope("dispatch");
   // Naming needs only the accepted message, not a ready workspace or reply progress.
   scheduleChatDashboardSessionTitle(
@@ -264,6 +264,11 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           if (!acceptedMessageInjection) {
             admission.assertWorkAdmissionCurrent();
           }
+          if (request.humanAddressed) {
+            // Finalization commits the human turn, which notifies the selected people
+            // and leaves the message in the transcript as context for the next turn.
+            return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+          }
           let workspacePreparation: ReturnType<typeof prepareSessionWorkspace> | undefined;
           if (
             !acceptedMessageInjection &&
@@ -278,7 +283,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               context,
               session,
             });
+            using promptReadyWait = diagnostics.scope("detail.dispatch.workspace_prompt_ready");
             await workspacePreparation.promptReady;
+            promptReadyWait?.finish();
             workspacePreparation.assertCurrent();
           }
           const assertWorkspaceRunOwnership = workspacePreparation?.assertCurrent;
@@ -326,6 +333,12 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             replyDispatchRun = options;
             if (activeRunAbort.markExecutionStarted()) {
               admission.armOperatorRunCancellation();
+              const source = activeRunAbort.entry;
+              const producer =
+                source && resolveActiveReplyRunOwnerForSignal(source.input.abortSignal)?.producer;
+              if (source && producer) {
+                armAbortedPartialFallback({ context, runId: clientRunId, entry: source, producer });
+              }
             }
             // A bound runtime can start on a different transcript than the source chat.
             agentRunStarted = true;
@@ -336,7 +349,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               dispatchStartedAtMs,
             );
             registerChatSendToolEventRecipients(
-              { client, context, cfg, sessionKey, selectedAgent, storePath },
+              { client, context, sessionKey, selectedAgent, storePath },
               runId,
             );
             return options?.completionSource;
@@ -366,6 +379,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                     : {}),
                   runId: clientRunId,
                   operatorAuthority: admission.operatorAuthority,
+                  deferWorkspaceBootstrap,
                   providerReviewAcknowledgment: request.providerReviewAcknowledgment,
                   dashboardReadAdmission,
                   skillLibraryAuthoring,
@@ -381,19 +395,18 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                     phase?.mark("preparation");
                     admission.onSessionPrepared(binding);
                     replyDispatch.notePreparedSession(binding);
+                    // A first send creates its entry during preparation, after input dispatch.
+                    void recordSessionOperatorSource({
+                      agentId,
+                      sessionKey,
+                      storePath: binding.storePath ?? storePath,
+                      authority: admission.operatorAuthority,
+                      log: context.logGateway,
+                    });
                   },
                   onTranscriptStartPreparation: () => diagnostics.scope("snapshot")?.finish,
                   abortSignal: activeRunAbort.controller.signal,
                   getProviderLoginConfig: context.getRuntimeConfig,
-                  assertProviderLoginAuthority: () => {
-                    client?.connectionSignal?.throwIfAborted();
-                    if (
-                      client?.invalidated ||
-                      !client?.connect.scopes?.includes("operator.admin")
-                    ) {
-                      throw new Error("Provider login authority is no longer active.");
-                    }
-                  },
                   // Retain this input identity while followup/collect owns its execution.
                   onFollowupQueueDisposition: queuedFollowup.onQueueDisposition,
                   onQueuedFollowupReplyBatch: queuedFollowup.onQueuedFollowupReplyBatch,
@@ -403,14 +416,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   media: replyOptionMedia,
                   ...(p.timeoutMs !== undefined ? { timeoutOverrideMs: p.timeoutMs } : {}),
                   thinkingLevelOverride: p.thinking,
+                  normalizeThinkingLevelOverride: request.normalizeThinkingLevelOverride,
                   fastModeOverride: p.fastMode,
-                  queueModeOverride: p.queueMode,
+                  queueModeOverride: admission.operatorAuthority?.participationCeiling
+                    ? "followup"
+                    : p.queueMode,
                   userTurnTranscriptRecorder: userTurnRecorder,
-                  ...(injectionDisposition.isCollaborationBlocked()
-                    ? { messageInjectionDisposition: "collaborative-steering-disabled" as const }
-                    : p.queueMode === "steer" && messageInjectionTarget
-                      ? { messageInjectionDisposition: "rejected" as const }
-                      : {}),
+                  ...injectionDisposition.replyOptions(Boolean(messageInjectionTarget)),
                   fastModeAutoOnSecondsOverride: p.fastAutoOnSeconds,
                   onAgentRunStart,
                   onPreparedAgentRunStart: ({
@@ -465,7 +477,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   ),
                 ),
             );
-          const runDispatch = () => runChatSendExternalDispatch(params, dispatchWithRetry);
+          const runDispatch = async () => {
+            using handoff = diagnostics.scope("detail.dispatch.external_handoff");
+            return await runChatSendExternalDispatch(params, () => {
+              handoff?.finish();
+              return dispatchWithRetry();
+            });
+          };
           // A ready workspace still needs a fresh scope: internal continuations may retain
           // the previous chat run's preparation even after its ownership has ended.
           const dispatchResult = await runWithAgentWorkspaceReadiness(
@@ -474,7 +492,12 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               try {
                 return await runDispatch();
               } finally {
-                await workspacePreparation?.waitUntilReady();
+                if (workspacePreparation) {
+                  // Preparation overlaps execution; charge only the remaining readiness wait.
+                  using readinessWait = diagnostics.scope("detail.dispatch.workspace_readiness");
+                  await workspacePreparation.waitUntilReady();
+                  readinessWait?.finish();
+                }
               }
             },
           );
@@ -488,7 +511,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           config: cfg,
           attributes: chatSendTraceAttributes,
         },
-      ),
+      ).catch(dispatchErrorLifecycle.captureUnstartedFailure),
     )
     .then(async (dispatchResult) => {
       diagnostics.finish(dispatchDisposition);
@@ -585,6 +608,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           const hasTerminalAgentError =
             dispatchResult.collaborativeSteeringRefused ||
             (hasReturnedAgentError && (runtimeFailed || !finalizedSourceReply));
+          await dispatchErrorLifecycle.settleTerminalPersistence();
           if (!context.chatRunState.hasAbortMarker(clientRunId)) {
             if (hasTerminalAgentError && !dispatchResult.collaborativeSteeringRefused) {
               await dispatchErrorLifecycle.recordUnstartedFailure({

@@ -20,34 +20,32 @@ import {
   chatHeaderSharingSnapshotSchema,
   chatHeaderViewersSnapshotSchema,
 } from "./chat-header-viewers-snapshot.ts";
-import { trimmedChatHistoryPagination } from "./chat-history-pagination.ts";
+import { chatHistoryTrimOrder, trimmedChatHistoryPagination } from "./chat-history-pagination.ts";
 import { projectChatMessageReactions } from "./chat-message-reactions-snapshot.ts";
 import { chatSessionStateSnapshotSchema } from "./chat-session-state-snapshot.ts";
-import { detailsSnapshotSchema } from "./session-details-snapshot-schema.ts";
-import type { ChatSessionSnapshot } from "./session-message-cache.ts";
 import {
   loadChatHistoryStateValidator,
   prewarmedHistoryStateValidator,
-} from "./session-snapshot-prewarm.ts";
+} from "./chat-snapshot-prewarm.ts";
+import { detailsSnapshotSchema } from "./session-details-snapshot-schema.ts";
+import type { ChatSessionSnapshot } from "./session-message-cache.ts";
 import { readLiveTerminalRunId } from "./terminal-message-identity.ts";
 
-const nonnegative = json.refine(json.number, (value) => value >= 0);
-const sessionKeySchema = json.refine(json.text, (value) => value.length > 0);
 const completePaginationSchema = json.object(
   {
-    completeSnapshot: json.optional(json.literal(true)),
+    completeSnapshot: json.optionalTrue,
     hasMore: json.literal(false),
-    totalMessages: json.optional(nonnegative),
+    totalMessages: json.optionalNonnegative,
   },
   true,
 );
 const morePaginationSchema = json.object(
   {
     hasMore: json.literal(true),
-    nextOffset: json.optional(nonnegative),
-    olderCursor: json.optional(json.refine(json.text, (value) => value.length > 0)),
-    needsBoundary: json.optional(json.literal(true)),
-    totalMessages: json.optional(nonnegative),
+    nextOffset: json.optionalNonnegative,
+    olderCursor: json.optional(json.nonemptyText),
+    needsBoundary: json.optionalTrue,
+    totalMessages: json.optionalNonnegative,
   },
   true,
 );
@@ -73,7 +71,7 @@ const snapshotSchema = json.object(
           id: json.text,
           provider: json.text,
           name: json.text,
-          reasoning: json.optional(json.boolean),
+          reasoning: json.optionalBoolean,
           speed: json.optional(
             json.object({
               active: json.boolean,
@@ -82,18 +80,30 @@ const snapshotSchema = json.object(
               supported: json.boolean,
             }),
           ),
-          thinkingLevel: json.optional(json.text),
-          thinkingDefault: json.optional(json.text),
+          thinkingLevel: json.optionalText,
+          thinkingDefault: json.optionalText,
           thinkingLevels: json.optional(
             json.array(json.object({ id: json.text, label: json.text }), 30),
           ),
           permissionMode: json.optional(permissionModeSchema),
           defaultPermissionMode: json.optional(permissionModeSchema),
+          contextWindowDisplay: json.optional(
+            json.object({
+              contextWindow: json.optionalText,
+              contextWindowDefault: json.optionalText,
+              contextWindows: json.optional(
+                json.array(
+                  json.object({ id: json.text, label: json.text, contextWindow: json.nonnegative }),
+                  30,
+                ),
+              ),
+            }),
+          ),
         }),
       ),
     ),
     board: json.optional(
-      json.nullable(json.object({ snapshot: json.unknown, receivedAtMs: nonnegative }, true)),
+      json.nullable(json.object({ snapshot: json.unknown, receivedAtMs: json.nonnegative }, true)),
     ),
     widgetHeights: json.optional(
       json.refine(
@@ -106,7 +116,7 @@ const snapshotSchema = json.object(
       json.record(json.array(json.checked(isMessageReactionSummary))),
     ),
     progressCard: json.optional(json.nullable(json.checked(isProgressCard))),
-    deltaCursor: json.optional(json.text),
+    deltaCursor: json.optionalText,
     // Only persisted warm metadata needs its full validator; read admission loads it below.
     historyState: json.optional(json.unknown),
     displayedLeafEntryId: json.optional(json.nullable(json.text)),
@@ -124,9 +134,9 @@ export const recordSchema = json.refine(
         json.number,
         (value) => Number.isSafeInteger(value) && value > 0,
       ),
-      savedAt: nonnegative,
+      savedAt: json.nonnegative,
       sessionId: json.nullable(json.text),
-      sessionKey: sessionKeySchema,
+      sessionKey: json.nonemptyText,
       snapshot: snapshotSchema,
     },
     true,
@@ -146,11 +156,11 @@ export type SessionSnapshotRecord = Omit<json.SnapshotValue<typeof recordSchema>
 };
 const metadataSchema = json.object(
   {
-    savedAt: nonnegative,
-    sessionKey: sessionKeySchema,
-    weight: nonnegative,
-    thumbnailCount: json.defaulted(nonnegative, () => 0),
-    thumbnailBytes: json.defaulted(nonnegative, () => 0),
+    savedAt: json.nonnegative,
+    sessionKey: json.nonemptyText,
+    weight: json.nonnegative,
+    thumbnailCount: json.defaulted(json.nonnegative, () => 0),
+    thumbnailBytes: json.defaulted(json.nonnegative, () => 0),
   },
   true,
 );
@@ -181,8 +191,8 @@ export async function parseSnapshotRecord(
   return { ...parsed, snapshot: { ...parsed.snapshot, historyState } };
 }
 
-// Refill history whose completed-row projection omitted reasoning and commentary.
-export const CHAT_SNAPSHOT_PROJECTION_VERSION = 13;
+// Older caches retained reduced-width image previews as row display thumbnails.
+export const CHAT_SNAPSHOT_PROJECTION_VERSION = 18;
 const CHAT_SNAPSHOT_MESSAGE_LIMIT = 80;
 
 export async function createSnapshotRecord(
@@ -194,8 +204,9 @@ export async function createSnapshotRecord(
   try {
     const source = pending.snapshot;
     const changes: Partial<ChatSessionSnapshot> = {};
-    const messages = source.messages;
-    let start = Math.max(0, messages.length - CHAT_SNAPSHOT_MESSAGE_LIMIT);
+    let start = Math.max(0, source.messages.length - CHAT_SNAPSHOT_MESSAGE_LIMIT);
+    const order = start > 0 ? chatHistoryTrimOrder(source.messages) : undefined;
+    const messages = order ? Array.from(order, (index) => source.messages[index]) : source.messages;
     // A history entry can project multiple rows; retain its whole sequence group.
     while (start > 0) {
       const seq = readSessionMessageSequence(messages[start]);
@@ -211,7 +222,7 @@ export async function createSnapshotRecord(
       changes.pagination = trimmedChatHistoryPagination(source.pagination);
     }
     let historyChanged = false;
-    const retainedMessages = changes.messages ?? messages;
+    const retainedMessages = changes.messages ?? source.messages;
     if (retainedMessages.some((message) => readLiveTerminalRunId(message))) {
       const { reconcileTerminalCanvasMessages } = await import("./chat-thread-canvas.ts");
       const projectedMessages = reconcileTerminalCanvasMessages(retainedMessages);
@@ -222,13 +233,12 @@ export async function createSnapshotRecord(
     }
     if (source.messageReactions) {
       changes.messageReactions = projectChatMessageReactions(
-        changes.messages ?? messages,
+        changes.messages ?? source.messages,
         new Map(Object.entries(source.messageReactions)),
       );
     }
     const rowDisplay = projectChatRowDisplay(
-      historyChanged ? { ...source, ...changes } : source,
-      historyChanged ? 0 : start,
+      changes.messages ? { ...source, messages: changes.messages } : source,
     );
     if (rowDisplay !== source.rowDisplay) {
       changes.rowDisplay = rowDisplay;

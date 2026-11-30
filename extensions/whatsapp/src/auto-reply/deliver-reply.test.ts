@@ -3,6 +3,7 @@ import {
   isChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -294,8 +295,11 @@ describe("deliverWebReply", () => {
     expect(msg.platform.reply).toHaveBeenCalled();
   });
 
-  it("keeps quote threading on media and trailing text chunks for a threaded reply", async () => {
+  it("keeps an explicit target on media and trailing text in first mode", async () => {
     const { msg, params } = createImageDelivery("captiontrail", { textLimit: 7 }, "reply-2");
+    msg.admission.account.replyToMode = "first";
+    params.transport = createWhatsAppReplyTransportContext(msg);
+    setReplyPayloadMetadata(params.replyResult, { replyToIdExplicit: true });
     cacheInboundMessageMeta("work", "15551234567@s.whatsapp.net", "reply-2", {
       participant: "111@s.whatsapp.net",
       body: "quoted media body",
@@ -318,6 +322,18 @@ describe("deliverWebReply", () => {
       });
       expect(sentOptions?.quoted?.message).toEqual({ conversation: "quoted media body" });
     }
+  });
+
+  it("quotes only the image when first-mode delivery splits its caption", async () => {
+    const { msg, params } = createImageDelivery("captiontrail", { textLimit: 7 }, "reply-2");
+    msg.admission.account.replyToMode = "first";
+    params.transport = createWhatsAppReplyTransportContext(msg);
+    cacheInboundMessageMeta("work", msg.platform.chatJid, "reply-2", { body: "original message" });
+
+    await deliverWebReply(params);
+
+    expect(expectMedia(msg, { caption: "caption" }).options?.quoted?.key.id).toBe("reply-2");
+    expect(msg.platform.reply).toHaveBeenCalledWith("trail", undefined);
   });
 
   it("still attempts later media after the first media fails", async () => {
@@ -376,7 +392,7 @@ describe("deliverWebReply", () => {
       msg,
       audio
         ? {
-            audio: Buffer.from(ext === "mp3" ? "opus-output" : "ogg"),
+            audio: Buffer.from("opus-output"),
             ptt: true,
             mimetype: "audio/ogg; codecs=opus",
           }

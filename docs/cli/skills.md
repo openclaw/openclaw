@@ -74,6 +74,11 @@ openclaw skills workshop archive <name> --reason "Superseded"
 openclaw skills workshop restore <name>
 ```
 
+Read-only browsing (`skills`, `skills list`, `skills check`, and `skills info`)
+remains available with unrelated invalid configuration so you can inspect skills
+while repairing it. These commands do not repair or rewrite the configuration;
+installation and other mutations still require valid configuration.
+
 `search`, `update`, and `verify` use ClawHub directly. `install @owner/<slug>`
 installs a native ClawHub skill. `install skills-sh:<owner>/<repo>/<slug>` asks
 ClawHub to resolve an external listing to its exact synchronized GitHub commit;
@@ -81,14 +86,21 @@ OpenClaw does not download from skills.sh. These entries are shown as
 **Not scanned by ClawHub**, and that trust state is preserved through updates
 and verification. Claimed or ClawHub-scanned skills use `@owner/<slug>`.
 `install git:owner/repo[@ref]` clones an unmanaged Git skill, and `install
-./path` copies a local skill directory. Both fail before copying when the root
-`SKILL.md` is not loadable under the same content rules: frontmatter with a
-description, within `skills.limits.maxSkillFileBytes`. A hardlinked source file
+./path` copies a local skill directory. If the path is a directory symlink, the
+installer copies the target directory rather than installing the link. Use
+`openclaw skills install .` from the skill directory, or `openclaw skills install ..`
+from a child directory. Both
+Git and local installs fail before copying when the root `SKILL.md` is not
+loadable under the same content rules: frontmatter with a description, within
+`skills.limits.maxSkillFileBytes`. A hardlinked source file
 is copied as a new file, so that link does not fail the check. By default, `install`,
 `update`, and `verify` target the active workspace `skills/` directory; with
 `--global`, they target the shared managed skills directory. `list`/`info`/`check`
 and bare `openclaw skills` request the selected Gateway's authoritative skill
-inventory. A configured remote Gateway or an explicit `OPENCLAW_GATEWAY_URL`
+inventory. With a remote Gateway, omit `--agent` to use the Gateway's default
+agent. Use `--agent <id>` to select another agent configured on that Gateway;
+it does not need to be configured on the client.
+A configured remote Gateway or an explicit `OPENCLAW_GATEWAY_URL`
 never falls back to client-local skills: missing URLs, connection failures, and
 authentication errors remain visible. Only an implicitly selected local Gateway
 can fall back to local inventory when it is unavailable. Workspace-backed
@@ -164,6 +176,7 @@ nor the acknowledgement overrides `block` or a policy failure.
 Notes:
 
 Press Ctrl-C to cancel a pending search or Trending request without printing results afterward.
+The same cancellation applies to pending `verify` and `verify --card` reads.
 
 | Flag/behavior                    | Description                                                                                                                                                                                                                                                                                                                       |
 | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -371,10 +384,14 @@ openclaw skills workshop restore release-notes --version <version-id>
 | `archive <name> [--reason <text>]`             | Hides the skill from its agent. The skill stays restorable.                                                                      |
 | `restore <name> [--version <id>]`              | Restores the newest saved version, or the named one. The current live copy is saved first, so restore is undoable.               |
 
-Every Workshop command accepts `--agent <id>` and `--json`. `archive` and
-`restore` act as `user` in the change feed. The printed archive Undo command
-includes the archived agent's `--agent <id>`, so it restores that agent even
-when your current directory selects a different agent.
+Every Workshop command accepts `--agent <id>` and `--json`. With a remote Gateway,
+`--agent <id>` selects an agent on that Gateway; it does not need to exist on the client.
+
+`archive` and `restore` act as `user` in the change feed. When an archive returns a saved version,
+its printed Undo command includes `--agent <id>` and `--version <id>`. It restores that snapshot
+even if your current directory selects another agent or the skill has newer
+versions. If the snapshot has expired, the command reports an error. Running
+`restore` without `--version` still selects the newest saved version.
 
 The human-readable `workshop list` root path neutralizes terminal controls and
 shows embedded line breaks and tabs as visible escapes. `--json` retains the

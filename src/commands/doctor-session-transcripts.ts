@@ -254,12 +254,12 @@ export async function noteSessionTranscriptHealth(options?: {
       targets: previewTargets ?? listExistingAgentDatabaseTargets(repairParams.cfg, params.env),
     };
     // Canonical-key ties compare complete entry JSON, so select their winner before stripping it.
-    const resolvedSkillsReport = repairCanonicalSessionResolvedSkills(rowRepairParams);
+    const resolvedSkillsReport = await repairCanonicalSessionResolvedSkills(rowRepairParams);
     // Import may create the first durable SQLite row for a colliding legacy key.
     const reservedKeyReport = await repairReservedIncognitoSessionKeys(rowRepairParams);
-    const deliveryReport = repairCanonicalSessionDeliveryStates(rowRepairParams);
-    repairLegacySessionExecPolicy(rowRepairParams);
-    repairLegacyDashboardChatTypes(rowRepairParams);
+    const deliveryReport = await repairCanonicalSessionDeliveryStates(rowRepairParams);
+    await repairLegacySessionExecPolicy(rowRepairParams);
+    await repairLegacyDashboardChatTypes(rowRepairParams);
     const acpKeyReport = await repairAcpSessionMetaKeysForDoctor({
       ...rowRepairParams,
       authority: maintenanceAuthority,
@@ -439,6 +439,11 @@ export async function noteSessionTranscriptHealth(options?: {
     params.shouldRepair
       ? `- Renamed ${reservedKeyReport.repaired} durable session key(s) that collided with the reserved incognito namespace.`
       : `- Found ${reservedKeyReport.found} durable session key(s) that collide with the reserved incognito namespace. Run "openclaw doctor --fix" to rename them.`,
+  );
+  noteRepair(canonicalKeyReport.localPlacementKeys, "Session SQLite", () =>
+    params.shouldRepair
+      ? `- Updated the local placement for ${canonicalKeyReport.localPlacementKeys} Matrix thread session(s) to use the original thread key.`
+      : `- Found ${canonicalKeyReport.localPlacementKeys} Matrix thread session(s) with an outdated local placement key. Run "openclaw doctor --fix" to repair them.`,
   );
   noteRepair(canonicalKeyReport.foundGroups, "Session SQLite", () =>
     params.shouldRepair

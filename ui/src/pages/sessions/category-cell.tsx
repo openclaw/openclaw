@@ -10,7 +10,7 @@ registerSessionOrganizationEnglish();
 
 type CategoryCellProps = {
   loading: boolean;
-  knownCategories: string[];
+  categoryOptions: string[];
   groupWriteDisabledReason?: string;
   onAssignCategory: (key: string, category: string | null) => void;
   onRequestNewCategory: (sessionKey?: string) => void;
@@ -18,18 +18,13 @@ type CategoryCellProps = {
 
 export function CategoryCell(props: CategoryCellProps & { row: GatewaySessionRow }) {
   const current = createMemo(() => normalizeOptionalString(props.row.category) ?? "");
-  const options = createMemo(() =>
-    current() && !props.knownCategories.includes(current())
-      ? [...props.knownCategories, current()]
-      : props.knownCategories,
-  );
   return (
     <td>
       <select
         disabled={props.loading || Boolean(props.groupWriteDisabledReason)}
-        title={props.groupWriteDisabledReason ?? undefined}
+        title={props.groupWriteDisabledReason ?? (current() || undefined)}
         aria-label={t("sessionsView.moveToGroup")}
-        class="session-group-select"
+        class="settings-select session-group-select"
         onChange={(e) => {
           if (props.groupWriteDisabledReason) {
             return;
@@ -47,9 +42,9 @@ export function CategoryCell(props: CategoryCellProps & { row: GatewaySessionRow
         <option value="" selected={!current()}>
           {t("sessionsView.ungrouped")}
         </option>
-        <For each={options()}>
+        <For each={props.categoryOptions}>
           {(name) => (
-            <option value={name} selected={current() === name}>
+            <option value={name} title={name} selected={current() === name}>
               {name}
             </option>
           )}

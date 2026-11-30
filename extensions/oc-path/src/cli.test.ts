@@ -73,9 +73,7 @@ describe("openclaw path CLI", () => {
     it("CLI-V02 rejects a malformed path with code 1", async () => {
       const rt = createTestRuntime();
       await pathValidateCommand("oc://X/a\x00b", { json: true }, rt);
-      expect(rt.exitCode).toBe(1);
-      const out = JSON.parse(stdoutText(rt));
-      expect(out.valid).toBe(false);
+      expect([rt.exitCode, JSON.parse(stdoutText(rt)).valid]).toEqual([1, false]);
     });
   });
 
@@ -190,23 +188,23 @@ describe("openclaw path CLI", () => {
     },
   );
 
-  describe("resolve", () => {
-    it("CLI-R04 finds a leaf in yaml and prints it", async () => {
-      const { workspaceDir, filePath } = fileFixture("workflow.yaml");
-      writeFileSync(filePath, "name: inbox-triage\nsteps:\n  - id: fetch\n", "utf-8");
-      const rt = createTestRuntime();
-      await pathResolveCommand(
-        "oc://workflow.yaml/steps/0/id",
-        { cwd: workspaceDir, json: true },
-        rt,
-      );
-      expect(rt.exitCode).toBe(0);
-      const out = JSON.parse(stdoutText(rt));
-      expect(out.resolved).toBe(true);
-      expect(out.match.kind).toBe("leaf");
-      expect(out.match.valueText).toBe("fetch");
-    });
+  it.each([
+    ["oc://alias", "settings.json"],
+    ["oc://settings.json", "snapshot.md"],
+  ])("resolves, finds and sets %s/count in a JSON --file named %s", async (address, name) => {
+    const { filePath: file } = fileFixture(name);
+    writeFileSync(file, '{"count":1}');
+    const rts = [createTestRuntime(), createTestRuntime(), createTestRuntime()] as const;
+    await pathResolveCommand(`${address}/count`, { file, json: true }, rts[0]);
+    await pathFindCommand(`${address}/*`, { file, json: true }, rts[1]);
+    await pathSetCommand(`${address}/count`, "2", { file, json: true, valueJson: true }, rts[2]);
+    expect(rts.map((rt) => rt.exitCode)).toEqual([0, 0, 0]);
+    expect(JSON.parse(stdoutText(rts[0])).match.valueText).toBe("1");
+    expect(JSON.parse(stdoutText(rts[1])).matches).toMatchObject([{ path: `${address}/count` }]);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ count: 2 });
+  });
 
+  describe("resolve", () => {
     it("CLI-R02 returns 1 for not-found path", async () => {
       const { workspaceDir, filePath } = fileFixture("gateway.jsonc");
       writeFileSync(filePath, '{ "version": "1.0" }', "utf-8");
@@ -563,6 +561,18 @@ describe("openclaw path CLI", () => {
           ok: false,
           reason: "wildcard-not-allowed",
           detail: "setOcPath requires a concrete path; use findOcPaths to enumerate matches first",
+        },
+      },
+      {
+        label: "an existing quoted Markdown frontmatter key",
+        file: "note.md",
+        before: '---\r\n"title": original\r\n---\r\nBody\r\n',
+        path: "oc://note.md/[frontmatter]/+title",
+        value: "new",
+        expected: {
+          ok: false,
+          reason: "type-mismatch",
+          detail: "frontmatter key 'title' already exists; use set, not insert",
         },
       },
       {
@@ -945,44 +955,35 @@ describe("openclaw path CLI", () => {
       );
     });
 
-    it.each([true])(
-      "refuses sentinel-bearing Markdown insertion in the CLI (dry-run=%s)",
-      async (dryRun) => {
-        const { workspaceDir, filePath } = fileFixture("AGENTS.md");
-        const before = "---\nname: x\n---\n";
-        writeFileSync(filePath, before, "utf-8");
-        const rt = createTestRuntime();
-
-        await pathSetCommand(
-          "oc://AGENTS.md/[frontmatter]/+note",
-          "before__OPENCLAW_REDACTED__after",
-          { cwd: workspaceDir, json: true, dryRun },
-          rt,
-        );
-
-        expect(rt.exitCode).toBe(1);
-        expect(stdoutText(rt)).toContain("OC_EMIT_SENTINEL");
-        expect(stdoutText(rt)).toContain("oc://AGENTS.md/[frontmatter]/+note");
-        expect(readFileSync(filePath, "utf-8")).toBe(before);
-      },
-    );
-
-    it("CLI-S03 sentinel-bearing value is refused at emit", async () => {
-      const { workspaceDir, filePath } = fileFixture("gateway.jsonc");
-      writeFileSync(filePath, '{ "token": "x" }', "utf-8");
+    it.each([
+      [
+        "AGENTS.md",
+        "---\nname: x\n---\n",
+        "[frontmatter]/+note",
+        "before__OPENCLAW_REDACTED__after",
+      ],
+      ["gateway.jsonc", '{ "token": "x" }', "token", "__OPENCLAW_REDACTED__"],
+      ["data.jsonc", '{"items":[]}', "items/+", '{"__OPENCLAW_REDACTED__":1}'],
+      ["data.jsonc", '{"items":{}}', "items/+__OPENCLAW_REDACTED__", "1"],
+      ["data.jsonc", '{"items":{}}', "items/+pre__OPENCLAW_REDACTED__post", "1"],
+      ["data.jsonl", '{"old":1}\n', "+", '{"__OPENCLAW_REDACTED__":1}'],
+      ["data.yaml", "items: []\n", "items/+", '{"__OPENCLAW_REDACTED__":1}'],
+    ])("CLI-S03 refuses sentinel content for %s at %s", async (file, before, suffix, value) => {
+      const { workspaceDir, filePath } = fileFixture(file);
+      writeFileSync(filePath, before, "utf-8");
       const rt = createTestRuntime();
-      // Sentinel values can enter the AST, but emit must reject them through
-      // the structured CLI error boundary instead of escaping Commander.
       await pathSetCommand(
-        "oc://gateway.jsonc/token",
-        "__OPENCLAW_REDACTED__",
-        { cwd: workspaceDir, json: true },
+        `oc://${file}/${suffix}`,
+        value,
+        { cwd: workspaceDir, json: true, dryRun: file === "AGENTS.md" },
         rt,
       );
       expect(rt.exitCode).toBe(1);
       expect(stdoutText(rt)).toContain("OC_EMIT_SENTINEL");
-      // Include the actual file in the sentinel error so operators can locate it.
-      expect(stdoutText(rt)).toContain("gateway.jsonc");
+      expect(stdoutText(rt)).toContain(
+        file === "data.jsonl" ? "oc:///L2" : file === "AGENTS.md" ? `oc://${file}/${suffix}` : file,
+      );
+      expect(readFileSync(filePath, "utf-8")).toBe(before);
     });
 
     it("CLI-S05 malformed yaml returns structured parse-error", async () => {
@@ -1004,39 +1005,38 @@ describe("openclaw path CLI", () => {
   });
 
   describe("find", () => {
-    it.each(["jsonc", "yaml", "jsonl"])("CLI-F01 finds array indexes in %s", async (kind) => {
+    const findFiles = ["config.jsonc", "config.yaml", "config.jsonl"];
+    if (process.platform !== "win32") {
+      findFiles.push("report?.jsonc");
+    }
+    it.each(findFiles)("CLI-F01 finds and round-trips indexes in %s", async (filename) => {
       const options = { cwd: tempDirs.make("oc-path-cli-"), json: true };
       const before = '{ "items": [ { "id": "a" }, { "id": "b" } ] }\n';
-      writeFileSync(join(options.cwd, `config.${kind}`), before, "utf-8");
-      const prefix = `oc://config.${kind}/${kind === "jsonl" ? "L1/" : ""}items`;
+      writeFileSync(join(options.cwd, filename), before, "utf-8");
+      const file = filename.includes("?") ? JSON.stringify(filename) : filename;
+      const prefix = `oc://${file}/${filename.endsWith(".jsonl") ? "L1/" : ""}`;
       for (const [suffix, expected] of [
-        [".*/id", ["a", "b"]],
-        ['."1"/*', ["b"]],
-        ['.""/*', []],
-        ['."$first"/*', []],
-        ['."2"/*', []],
+        ["items.*/id", ["a", "b"]],
+        ['items."1"/*', ["b"]],
+        ['items.""/*', []],
+        ['items."$first"/*', []],
+        ['items."2"/*', []],
+        ["nope/*", []],
       ] as const) {
         const rt = createTestRuntime();
-        await pathFindCommand(prefix + suffix, options, rt);
-        expect(rt.exitCode).toBe(expected.length ? 0 : 1);
+        await pathFindCommand(prefix + suffix + "?session=proof", options, rt);
         const out = JSON.parse(stdoutText(rt));
-        expect(out.count).toBe(expected.length);
+        expect([rt.exitCode, out.count]).toEqual([expected.length ? 0 : 1, expected.length]);
         expect(out.matches).toMatchObject(expected.map((valueText) => ({ match: { valueText } })));
         for (const { path, match } of out.matches) {
+          expect(path).toMatch(/\?session=proof$/);
           const resolved = createTestRuntime();
           await pathResolveCommand(path, options, resolved);
+          expect(resolved.exitCode).toBe(0);
           expect(JSON.parse(stdoutText(resolved))).toMatchObject({ resolved: true, match });
         }
       }
-      expect(readFileSync(join(options.cwd, `config.${kind}`), "utf-8")).toBe(before);
-    });
-
-    it("CLI-F02 returns 1 when zero matches", async () => {
-      const { workspaceDir, filePath } = fileFixture("gateway.jsonc");
-      writeFileSync(filePath, "{}", "utf-8");
-      const rt = createTestRuntime();
-      await pathFindCommand("oc://gateway.jsonc/nope/*", { cwd: workspaceDir, json: true }, rt);
-      expect(rt.exitCode).toBe(1);
+      expect(readFileSync(join(options.cwd, filename), "utf-8")).toBe(before);
     });
 
     it("CLI-F03 file-slot wildcard rejected with clear error (no ENOENT)", async () => {
@@ -1052,31 +1052,18 @@ describe("openclaw path CLI", () => {
 
   describe("emit", () => {
     it.each([
-      ["comments", '// keep this comment\n{\n  "v": 1\n}\n'],
-      ["empty file", ""],
-    ])("CLI-E01 round-trips jsonc bytes verbatim: %s", async (_label, before) => {
-      const { filePath } = fileFixture("gateway.jsonc");
-      writeFileSync(filePath, before, "utf-8");
+      ["gateway.jsonc", undefined, "jsonc", '// keep this comment\n{\n  "v": 1\n}\n'],
+      ["empty.jsonc", undefined, "jsonc", ""],
+      ["AGENTS.md", undefined, "md", "## Tools\n- gh\n## Boundaries\n- never rm -rf\n"],
+      ["snapshot.tmp", "original.json", "jsonc", '{"count":7}\n'],
+      ["snapshot.yaml", "original.json", "yaml", '{"count":7}\n'],
+    ] as const)("round-trips %s with the expected kind", async (name, declared, kind, bytes) => {
+      const { filePath } = fileFixture(name);
+      writeFileSync(filePath, bytes, "utf-8");
       const rt = createTestRuntime();
-      await pathEmitCommand(filePath, { json: true }, rt);
+      await pathEmitCommand(declared ?? filePath, { json: true, file: declared && filePath }, rt);
       expect(rt.exitCode).toBe(0);
-      const out = JSON.parse(stdoutText(rt));
-      expect(out.kind).toBe("jsonc");
-      expect(out.bytes).toBe(before);
+      expect(JSON.parse(stdoutText(rt))).toMatchObject({ kind, bytes });
     });
-
-    it.each([["sections", "## Tools\n- gh\n## Boundaries\n- never rm -rf\n"]])(
-      "CLI-E02 round-trips md verbatim: %s",
-      async (_label, before) => {
-        const { filePath } = fileFixture("AGENTS.md");
-        writeFileSync(filePath, before, "utf-8");
-        const rt = createTestRuntime();
-        await pathEmitCommand(filePath, { json: true }, rt);
-        expect(rt.exitCode).toBe(0);
-        const out = JSON.parse(stdoutText(rt));
-        expect(out.kind).toBe("md");
-        expect(out.bytes).toBe(before);
-      },
-    );
   });
 });
