@@ -265,7 +265,7 @@ export function createSessionsPage(
     isCurrent: isRequestScopeCurrent,
     accessError: (scope) =>
       mutationAccessError(scope, {
-        method: "sessions.groups.put",
+        method: "sessions.groups.create",
         requiredScope: "operator.write",
       }),
     patch: patchSession,
@@ -579,7 +579,11 @@ export function createSessionsPage(
         params: { key: "", thinkingLevel: null },
       }),
       groupWriteDisabledReason: mutationDisabledReason({
-        method: "sessions.groups.put",
+        method: "sessions.patch",
+        requiredScope: "operator.write",
+      }),
+      groupCreateDisabledReason: mutationDisabledReason({
+        method: "sessions.groups.create",
         requiredScope: "operator.write",
       }),
       deleteArchivedDisabledReason: mutationDisabledReason({

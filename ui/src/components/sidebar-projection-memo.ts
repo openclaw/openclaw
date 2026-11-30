@@ -63,7 +63,10 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   readonly sidebarObserverDigests: ReadonlyMap<string, SessionObserverDigest>;
   readonly collapsedSessionSections: ReadonlySet<string>;
   readonly sessionOwnershipVisibility: { readonly filters: boolean };
-  readonly sessionOrganizer: { readonly draggingSession: SidebarRecentSession | null };
+  readonly sessionOrganizer: {
+    readonly draggingSession: SidebarRecentSession | null;
+    readonly draggingPinToOther: boolean;
+  };
   readonly hiddenSessionCatalogIds: ReadonlySet<string>;
   readonly sessionOwnerFilterId: string | null;
   readonly sessionOwnerFilterActive: boolean;
@@ -142,7 +145,9 @@ export function memoizedSidebarSections(
     host.sessionData.sessionsResult?.hasMore === true ||
     host.sessionOwnershipVisibility.filters ||
     host.sessionsStatusFilter !== "active" ||
-    (dragged !== null && dragged.kind !== "group" && canWriteSidebarGroups(host));
+    (dragged !== null &&
+      dragged.kind !== "group" &&
+      (canWriteSidebarGroups(host) || host.sessionOrganizer.draggingPinToOther));
   return memo.read(
     () => [
       rows,

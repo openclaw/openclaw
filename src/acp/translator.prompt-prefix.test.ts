@@ -22,6 +22,14 @@ function fixture(provenanceMode?: "meta+receipt") {
     cwd: path.join(os.homedir(), "openclaw-test"),
   });
   const request = vi.fn(async (method: string, _params?: unknown) => {
+    if (method === "commands.list") {
+      return {
+        commands: [
+          { name: "compact", textAliases: ["/compact"], source: "native", acceptsArgs: true },
+          { name: "pair", textAliases: ["/pair"], source: "plugin", acceptsArgs: true },
+        ],
+      };
+    }
     if (method === "chat.send") {
       throw new Error("stop-after-send");
     }
@@ -35,7 +43,7 @@ function fixture(provenanceMode?: "meta+receipt") {
   return { agent, request };
 }
 function payload(request: { mock: { calls: unknown[][] } }, index = 0) {
-  const call = request.mock.calls[index];
+  const call = request.mock.calls.filter(([method]) => method === "chat.send")[index];
   expect(call?.[0]).toBe("chat.send");
   expect(call?.[2]).toEqual({ timeoutMs: null });
   return requireAcpObject(call?.[1], `chat.send payload ${index}`);
@@ -50,6 +58,30 @@ describe("acp prompt metadata", () => {
       );
       expect(payload(request).message).toMatch(/\[Working directory: ~[\\/]openclaw-test\]/);
     });
+  });
+
+  it("passes through typed commands but not embedded commands", async () => {
+    const { agent, request } = fixture();
+    const command = "/compact keep the project notes";
+    for (const [index, input] of [command, "/pair qr", "/ pair qr", "/pair: status"].entries()) {
+      await expect(agent.prompt(createPromptRequest(sessionId, input))).rejects.toThrow(
+        "stop-after-send",
+      );
+      expect(payload(request, index).message).toBe(input);
+    }
+    const pathPrompt = "/etc contains defaults";
+    await expect(agent.prompt(createPromptRequest(sessionId, pathPrompt))).rejects.toThrow(
+      "stop-after-send",
+    );
+    expect(payload(request, 4).message).toContain("\n\n" + pathPrompt);
+
+    await expect(
+      agent.prompt({
+        sessionId,
+        prompt: [{ type: "resource", resource: { uri: "file:///notes.txt", text: command } }],
+      }),
+    ).rejects.toThrow("stop-after-send");
+    expect(payload(request, 5).message).toMatch(/^\[Working directory: .*\]\n\n\/compact keep/);
   });
 
   it("does not forward malformed prompt timeout metadata", async () => {

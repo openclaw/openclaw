@@ -46,6 +46,7 @@ import { reviewPrivateComposerDraft } from "./components/private-composer-recove
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { chatComposerDraftStorageError } from "./composer-persistence-feedback.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
+import { chatDraftForPersistence, handleChatInputHistoryKey } from "./input-history.ts";
 import {
   activeQueuedMessageEdit,
   beginQueuedMessageEdit,
@@ -115,6 +116,7 @@ describe("cross-region Home composer ownership", () => {
     region: "page" | "dock",
     sessionKey = "global",
     agentId = "main",
+    sessionScope: "global" | "per-sender" = "per-sender",
   ) {
     if (!context.chatAttachmentHandoff) {
       const stagedHandoff = createChatAttachmentHandoff(createApplicationGateway().gateway);
@@ -123,6 +125,7 @@ describe("cross-region Home composer ownership", () => {
     }
     const current = state([], sessionKey);
     current.assistantAgentId = agentId;
+    current.agentsList!.scope = sessionScope;
     current.client = owner;
     current.connected = false;
     const persistence = new ChatComposerPersistence(() => current);
@@ -222,6 +225,41 @@ describe("cross-region Home composer ownership", () => {
     expect(owner.notify).toHaveBeenCalledOnce();
     expect(other.notify).not.toHaveBeenCalled();
   }
+
+  it("keeps the unsent draft when the global Home dock and page use different keys", () => {
+    const context = {} as ApplicationContext;
+    const owner = { recoveryScope: "profile-a" } as GatewayBrowserClient;
+    const page = presentation(context, owner, "page", "agent:work:main", "work", "global");
+    const dock = presentation(context, owner, "dock", "global", "work", "global");
+    page.view.presented = false;
+    dock.handoff.claim();
+    const draft = "Ask @Sam tomorrow";
+    const mentions = [{ profileId: "sam", start: 4, end: 8 }];
+    dock.current.chatMentions = mentions;
+    dock.edit(draft);
+    dock.current.chatMessages = [{ role: "user", content: "Earlier prompt" }];
+    dock.current.chatLocalInputHistoryBySession = {};
+    const caret = {
+      selectionStart: 0,
+      selectionEnd: 0,
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      isComposing: false,
+      keyCode: 0,
+    };
+    handleChatInputHistoryKey(dock.current, { ...caret, key: "ArrowUp" });
+    dock.view.presented = false;
+    page.view.presented = true;
+    page.handoff.claim();
+    expect(page.current.chatMessage).toBe("Earlier prompt");
+    expect(chatDraftForPersistence(page.current).chatMessage).toBe(draft);
+    handleChatInputHistoryKey(page.current, { ...caret, key: "ArrowDown" });
+    expect(page.current.chatMessage).toBe(draft);
+    expect(page.current.chatMentions).toEqual(mentions);
+    expect(dock.current.chatInputRecall).toBeUndefined();
+  });
 
   it.each(["complete", "remove"] as const)(
     "retains pending file custody through handoffs and source disposal (%s)",

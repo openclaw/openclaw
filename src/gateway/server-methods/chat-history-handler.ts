@@ -1,7 +1,11 @@
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
+import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+  isControlUiClient,
+} from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -199,6 +203,10 @@ export async function handleChatHistoryRequest({
           encodeResponse,
           deflateResponse,
           includePluginSteering,
+          includeCommentaryLineRanges: hasGatewayClientCap(
+            client?.connect.caps,
+            GATEWAY_CLIENT_CAPS.SESSION_SEARCH_MATCH_LINES,
+          ),
           entry: historyEntry,
           provider: resolvedSessionModel?.provider,
           sessionId,
@@ -223,7 +231,6 @@ export async function handleChatHistoryRequest({
       captureEventSeq: (group) => context.captureChatHistoryEventSeq?.(client, group),
       requestedSessionKey: sessionKey,
       canonicalSessionKey: canonicalKey,
-      sessionId,
       agentId: sessionAgentId,
       defaultAgentId: compatibilityOwnerAgentId,
     });

@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import os from "node:os";
 import type {
   AgentContext,
   CancelNotification,
@@ -10,6 +9,10 @@ import type {
 import { readBool, readMetadataString, readNonNegativeInteger } from "@openclaw/acp-core/meta";
 import type { AcpSessionStore } from "@openclaw/acp-core/session";
 import type { AcpServerOptions } from "@openclaw/acp-core/types";
+import {
+  classifyAgentRunTerminalOutcome,
+  resolveAgentRunWaitTerminalFacts,
+} from "@openclaw/normalization-core/agent-run-terminal-outcome";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mergeChatStreamMessage } from "../../packages/gateway-client/src/chat-stream-message.js";
 import { recoverTerminalReply } from "../../packages/gateway-client/src/run-recovery-text.js";
@@ -17,11 +20,9 @@ import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
 import type { GatewayClient } from "../gateway/client.js";
 import { normalizeTerminalChatSendAckStatus } from "../shared/chat-send-ack-status.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
-import { shortenHomePath } from "../utils.js";
-import { extractAttachmentsFromPrompt, extractTextFromPrompt } from "./event-mapper.js";
-import { parseSessionMeta } from "./session-mapper.js";
 import { AcpTranslatorAgentEvents } from "./translator.agent-events.js";
 import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disconnects.js";
+import { prepareAcpPromptInput } from "./translator.prompt-input.js";
 import type {
   AcpAgentWaitResult,
   AcpPendingApprovalRelay,
@@ -31,8 +32,6 @@ import type { GatewayChatContentBlock } from "./translator.replay.js";
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 
-// Maximum allowed prompt size (2MB) to prevent DoS via memory exhaustion (CWE-400, GHSA-cxpw-2g23-2vgw)
-const MAX_PROMPT_BYTES = 2 * 1024 * 1024;
 // Shutdown owns only a brief best-effort abort window so EOF and signals cannot
 // inherit the Gateway client's normal request timeout before process teardown.
 const ACP_SHUTDOWN_ABORT_TIMEOUT_MS = 1_000;
@@ -49,6 +48,10 @@ type AcpPendingPromptAdmission = {
   closure: Deferred;
   settled: Deferred;
 };
+
+function isTokenLimit(stopReason: unknown): boolean {
+  return stopReason === "length" || stopReason === "max_tokens";
+}
 
 function isAdminScopeProvenanceRejection(err: unknown): boolean {
   return (
@@ -197,7 +200,7 @@ export class AcpTranslatorPromptStream {
         }
       }
 
-      const atTokenLimit = payload.stopReason === "length" || payload.stopReason === "max_tokens";
+      const atTokenLimit = isTokenLimit(payload.stopReason);
       if (state === "final") {
         if (payload.message === undefined) {
           // Queued follow-up finals leave the reply text to the transcript.
@@ -277,41 +280,15 @@ export class AcpTranslatorPromptStream {
         // Closure traversal no longer needs a settled predecessor or its retained ancestors.
         admission.previous = undefined;
       }
-      const meta = parseSessionMeta(params["_meta"]);
-      const userText = extractTextFromPrompt(params.prompt, MAX_PROMPT_BYTES);
-      const attachments = extractAttachmentsFromPrompt(params.prompt);
-      const prefixCwd = meta.prefixCwd ?? this.opts.prefixCwd ?? true;
-      const displayCwd = shortenHomePath(session.cwd);
-      const message = prefixCwd ? `[Working directory: ${displayCwd}]\n\n${userText}` : userText;
-      const provenanceMode = this.opts.provenanceMode ?? "off";
-      const systemInputProvenance =
-        provenanceMode === "off"
-          ? undefined
-          : {
-              kind: "external_user" as const,
-              originSessionId: params.sessionId,
-              sourceChannel: "acp",
-              sourceTool: "openclaw_acp",
-            };
-      const systemProvenanceReceipt =
-        provenanceMode === "meta+receipt"
-          ? [
-              "[Source Receipt]",
-              "bridge=openclaw-acp",
-              `originHost=${os.hostname()}`,
-              `originCwd=${displayCwd}`,
-              `acpSessionId=${params.sessionId}`,
-              `originSessionId=${params.sessionId}`,
-              `targetSession=${session.sessionKey}`,
-              "[/Source Receipt]",
-            ].join("\n")
-          : undefined;
-
-      // The cwd prefix also counts against the prompt budget.
-      if (Buffer.byteLength(message, "utf-8") > MAX_PROMPT_BYTES) {
-        throw new Error(`Prompt exceeds maximum allowed size of ${MAX_PROMPT_BYTES} bytes`);
+      const prepared = prepareAcpPromptInput(params, session, this.opts, this.gateway);
+      const input =
+        prepared instanceof Promise
+          ? await Promise.race([prepared, admission.closure.promise])
+          : prepared;
+      if (!input || !this.ownsPromptAdmission(admission)) {
+        return { stopReason: "cancelled" };
       }
-
+      const { message, attachments, systemInputProvenance, systemProvenanceReceipt } = input;
       const deliver = readBool(params["_meta"], ["deliver"]);
       const restoreSubscription = () =>
         this.subscribeSessionMessages(session.sessionId, session.sessionKey);
@@ -547,12 +524,7 @@ export class AcpTranslatorPromptStream {
     }
     if (options.interruption) {
       // Persist the visible reason before settlement without waiting for client delivery.
-      await this.emitPromptChunk(
-        pending,
-        "agent_message_chunk",
-        `[OpenClaw interruption] ${options.interruption}`,
-        false,
-      );
+      await this.emitInterruption(pending, options.interruption);
     }
     const promptKey = this.pendingPromptKey(sessionId, pending.idempotencyKey);
     this.settlingPromptKeys.add(promptKey);
@@ -579,6 +551,15 @@ export class AcpTranslatorPromptStream {
     } finally {
       this.settlingPromptKeys.delete(promptKey);
     }
+  }
+
+  private emitInterruption(pending: AcpPendingPrompt, message: string): Promise<void> {
+    return this.emitPromptChunk(
+      pending,
+      "agent_message_chunk",
+      `[OpenClaw interruption] ${message}`,
+      false,
+    );
   }
 
   private async emitPromptChunk(
@@ -636,7 +617,9 @@ export class AcpTranslatorPromptStream {
     result: AcpAgentWaitResult,
   ): Promise<void> {
     const disposition = result.terminalReply?.disposition;
-    if (disposition) {
+    const terminal = resolveAgentRunWaitTerminalFacts(result);
+    const cancelled = terminal && classifyAgentRunTerminalOutcome(terminal) === "cancellation";
+    if (disposition || cancelled) {
       // The exact run confirms acceptance even if Stop or a read failure interrupts recovery.
       void pending.confirmAcceptance?.();
     }
@@ -659,14 +642,10 @@ export class AcpTranslatorPromptStream {
     const unavailable =
       reply.unavailable ??
       (outputText?.startsWith(sentText) === false ? "reply-rewritten" : undefined);
-    if (unavailable) {
+    // A Stop can leave a saved partial without reply metadata, or no answer at all.
+    if (unavailable && !(cancelled && !disposition && unavailable === "reply-not-found")) {
       const message = `Full reply recovery unavailable (${unavailable}). Check the session history.`;
-      await this.emitPromptChunk(
-        pending,
-        "agent_message_chunk",
-        `[OpenClaw interruption] ${message}`,
-        false,
-      );
+      await this.emitInterruption(pending, message);
       await this.rejectPendingPrompt(pending, new Error(message), { claimed: true });
       return;
     }
@@ -674,27 +653,23 @@ export class AcpTranslatorPromptStream {
     const recording = recoveredText
       ? this.emitPromptChunk(pending, "agent_message_chunk", recoveredText, false)
       : undefined;
-    if (result.status !== "error") {
-      await recording;
-      await this.finishPrompt(sessionId, pending, "end_turn", { claimed: true });
-      return;
-    }
-    const message = result.error?.trim() || "run failed";
+    const message = result.error?.trim() || (cancelled ? "" : "run failed");
+    // A plain Stop replays the Gateway summary "aborted", not an interruption cause.
+    const showInterruption = cancelled
+      ? message && message !== "aborted"
+      : result.status === "error";
     // Queue both chunks under this turn before waiting for either ledger write.
-    await Promise.all([
-      recording,
-      this.emitPromptChunk(
-        pending,
-        "agent_message_chunk",
-        `[OpenClaw interruption] ${message}`,
-        false,
-      ),
-    ]);
-    if (result.stopReason === "length" || result.stopReason === "max_tokens") {
-      await this.finishPrompt(sessionId, pending, "max_tokens", { claimed: true });
-      return;
+    await Promise.all([recording, showInterruption && this.emitInterruption(pending, message)]);
+    if (cancelled) {
+      return this.finishPrompt(sessionId, pending, "cancelled", { claimed: true });
     }
-    await this.rejectPendingPrompt(pending, new Error(message), { claimed: true });
+    if ((result.status === "ok" || result.status === "error") && isTokenLimit(result.stopReason)) {
+      return this.finishPrompt(sessionId, pending, "max_tokens", { claimed: true });
+    }
+    if (result.status === "error") {
+      return this.rejectPendingPrompt(pending, new Error(message), { claimed: true });
+    }
+    return this.finishPrompt(sessionId, pending, "end_turn", { claimed: true });
   }
 
   private findPendingBySessionKey(
