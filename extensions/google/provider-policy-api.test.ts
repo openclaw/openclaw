@@ -201,7 +201,18 @@ describe("Google AI Ultra plan routes", () => {
       keepAuthRequirement: true,
     });
     expect(authRequirements("gemini-4-neon")).toEqual({ kind: "routes", routes: ["subscription"] });
-    expect(authRequirements("gemini-4-argon")).toBeNull();
+  });
+
+  it.each([
+    ["gemini-4-argon", "google-interactions"],
+    ["gemini-2.5-pro", "google-interactions"],
+    ["gemma-4-26b-a4b-it", "google-generative-ai"],
+  ])("serves non-plan model %s only with a Gemini API key", (modelId, api) => {
+    const resolution = resolveModelRoutes({ provider: "google", modelId });
+    expect(resolution).toEqual({
+      kind: "routes",
+      routes: [expect.objectContaining({ authRequirement: "api-key", api })],
+    });
   });
 
   it("leaves authored endpoints on their single configured route", () => {
