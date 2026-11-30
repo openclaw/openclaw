@@ -56,6 +56,7 @@ import {
   isPreparedCliInternalSourceReply,
 } from "./execute-messaging.js";
 import { createCliTurnInterruptRequest, createCliYieldTurnEnd } from "./execute-turn-interrupt.js";
+import { recordCliMcpSkillRead } from "./skills-prompt.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const CLI_LOOPBACK_CORRELATION_MAX_CALLS = 64;
@@ -442,6 +443,9 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
               : undefined;
         } else if (candidates.length > 1) {
           markCliLoopbackCallsAmbiguous(candidates);
+        }
+        if (call.toolName === "read" && call.outcome === "completed") {
+          recordCliMcpSkillRead(context, call);
         }
         const acceptedSessionSpawn =
           toolName === "sessions_spawn" && call.outcome === "completed"
