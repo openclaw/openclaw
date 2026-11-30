@@ -15,7 +15,7 @@ export const TemporalFilters = {
       minLength: 10,
       maxLength: 40,
       description:
-        "Inclusive lower date/time. YYYY-MM-DD or ISO timestamp with explicit timezone. Default timeField is occurred_at; no ingestion-time fallback.",
+        "Inclusive YYYY-MM-DD or zoned ISO timestamp. Defaults to occurred_at without ingestion fallback.",
     }),
   ),
   until: Type.Optional(
@@ -23,7 +23,7 @@ export const TemporalFilters = {
       minLength: 10,
       maxLength: 40,
       description:
-        "Inclusive upper date/time; a date includes its whole UTC day. Date-only records match overlapping query days, without asserting an exact time.",
+        "Inclusive upper bound. A date covers its whole UTC day. Date-only records match overlapping days.",
     }),
   ),
 };
@@ -34,7 +34,7 @@ const paging = {
 };
 const Eligibility = Type.Union([Type.Literal("current"), Type.Literal("include_inactive")], {
   description:
-    "Default current. include_inactive includes superseded/expired assertions, never withdrawn. Does not reconstruct past vault state.",
+    "Default current. include_inactive adds superseded/expired records. Withdrawn and past vault states are excluded.",
 });
 const common = {
   ...paging,
@@ -43,7 +43,7 @@ const common = {
     Type.String({
       maxLength: 64,
       description:
-        "Exact record.type filter, such as decision, event, or meeting; unlike search/lookup kind (page, claim, relationship). Omit to include all eligible dated types.",
+        "Exact record.type (e.g. decision or meeting). Omit for all dated types. Search/lookup kind uses page, claim or relationship.",
     }),
   ),
   eligibility: Type.Optional(Eligibility),

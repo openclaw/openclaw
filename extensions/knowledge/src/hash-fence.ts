@@ -11,7 +11,7 @@ export const HASH_PREFIX_CHARS = 16;
 /** Observed record hash for a write fence: the full hash or its leading 16+ characters. */
 export const ExpectedHash = Type.String({
   pattern: `^[a-f0-9]{${HASH_PREFIX_CHARS},64}$`,
-  description: `The record's current hash: the full 64-character value, or its first ${HASH_PREFIX_CHARS} or more characters as lists return it.`,
+  description: `Full current record hash or its ${HASH_PREFIX_CHARS}+ character prefix.`,
 });
 
 /** List-row form of a record hash. */

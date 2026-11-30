@@ -100,7 +100,7 @@ const empty = Type.Object({}, { additionalProperties: false });
 const issue = Type.Object({ path: text(500), code: text(80), message: text(1000) });
 const record = CardSummary;
 const chars = (n: number) => n.toLocaleString("en-US");
-const BUDGET_NOTE = ` Page bodies have a size budget: ${chars(HUB_PAGE_BUDGET_CHARS)} characters for hub pages (the most-linked pages), ${chars(PAGE_BUDGET_CHARS)} otherwise. Growth past it returns a receipt with state=rejected and budget (sizes, hub degree, largest sections, connected candidates) and saves nothing; same-size and shrinking edits always succeed. Extract sections with knowledge_extract_section; claims are never limited.`;
+const BUDGET_NOTE = ` Page growth beyond ${chars(HUB_PAGE_BUDGET_CHARS)} characters for hubs (most-linked pages) or ${chars(PAGE_BUDGET_CHARS)} otherwise rejects the write. See receipt.budget for sizes, hub degree, largest sections and connected candidates. Use knowledge_extract_section. Same-size edits, shrinking edits and claims are exempt.`;
 const issues = Type.Array(issue, { maxItems: 1000 });
 const MergeCandidate = Type.Object(
   {
@@ -238,7 +238,7 @@ export const contract = defineFeatureContract({
     verify: {
       kind: "query",
       description:
-        "Verify up to 100 published records in one bounded structural check: current eligibility, retained evidence, references, reconciled indexing and supplied expectations. Expected revision and owner/dates/source_page/from/to/label compare exactly, expectedHash as the full hash or a 16+ character prefix; null asserts absence, omitted skips. expectedEntities/expectedDependencies require membership, allowing extras. expectedLinks requires authored links resolving to supplied IDs, optionally at an exact resolver href; automatic backlinks do not count. Derive expectations from intended work, not saved output. Returns counts and exceptions only (20/page, max 50); follow nextOffset with unchanged records and snapshot. Does not evaluate meaning, speaker attribution, chronology, quote wording or source completeness.",
+        "Check up to 100 published records for eligibility, retained evidence, references, indexing and intended values. Supply expectations from the intended work. Scalars match exactly, expectedHash accepts a prefix, null requires absence and omission skips. expectedEntities/expectedDependencies allow extras. expectedLinks must be authored and resolve to the supplied IDs and optional href. Returns counts and structural exceptions (20/page, max 50). Follow nextOffset with the same records and snapshot. Review meaning, speaker, chronology, quotes and source completeness separately.",
       input: VerifyInput,
       output: Type.Union([LeanVerifyOutput, VerifyOutput]),
       tool: { name: "knowledge_verify", label: "Verify knowledge publication" },
@@ -271,7 +271,7 @@ export const contract = defineFeatureContract({
     annotate: {
       kind: "action",
       description:
-        "Revision-fenced, evidence-backed metadata annotation without changing assertion text or lifecycle. Set source-page association, identity uncertainty/candidates, speaker-attribution confidence, continuity links, or explicit fixture classification; replace a claim's linked entity pages (entities); append retained evidence to an unchanged assertion; add or remove a page's aliases (aliases.add, aliases.remove) without rewriting its body. entities, aliases and addEvidence are top-level siblings beside annotations, not inside it; omit annotations for entity-, alias- or evidence-only changes. An identity-key alias (email:<address>) already on another active page of the same type is rejected; merge those pages instead. Omitted fields are preserved; supplied arrays replace. Only fixture classification may change historical records. Similarity is not supersession, candidate identity is not a merge, and source grouping is not an ingestion batch. Inspect the target and evidence first; a reason and exact revision/hash are required.",
+        "Update evidence-backed metadata after inspecting the target and evidence. Set source page, identity candidates, attribution confidence, continuity or fixture class in annotations. Top-level entities replaces a claim's page links, addEvidence appends citations and aliases.add/remove edits page names. These can be sent without annotations. A same-type active page sharing an identity-key alias blocks the change. Merge confirmed duplicates only. Omitted fields persist, supplied arrays replace. Only fixture class can change historical records. Similarity, candidate identities and source grouping do not change lifecycle. Requires reason and current revision/hash. Leaves assertion text and lifecycle intact.",
       input: AnnotateInput,
       output: receipt,
       tool: { name: "knowledge_annotate", label: "Annotate knowledge context" },
@@ -286,7 +286,7 @@ export const contract = defineFeatureContract({
     attach: {
       kind: "action",
       description:
-        "Programmatic byte upload: prefer knowledge_attach_file for host-workspace originals. Otherwise chain authorized file-reading/encoding results directly into knowledge_attach; never regenerate, print or copy base64 through a model or child agent. This is upload, not knowledge_attachment (read). Retain an original source file in the authorized vault scope. Generate a distinct lowercase UUID requestId per file, never a filename/source ID and never shared by different files. Send base64 chunks of up to 48 KiB decoded, sequential byte offsets, the same requestId/filename/attribution for all chunks, and final=true on the last chunk. Retry identical chunks after interruption. No total file-size or evidence-count cap. A complete receipt returns evidence to append via save_page.attachments. Uploading alone does not create a page. No local filesystem path is accepted.",
+        "Upload original bytes from an authorized programmatic reader/encoder directly. Use knowledge_attach_file for workspace paths. Never generate, print or relay base64 through a model or child agent. Start at offset 0. For each chunk (up to 48 KiB decoded), use the same filename, attribution and lowercase UUID generated for this file. Use receivedBytes as the next offset. Set final=true on the last chunk. Retry identical chunks. No total file-size or evidence-count cap. Append the receipt's evidence to save_page.attachments to publish.",
       input: AttachInput,
       output: AttachOutput,
       tool: { name: "knowledge_attach", label: "Attach knowledge source file" },
@@ -294,7 +294,7 @@ export const contract = defineFeatureContract({
     attach_file: {
       kind: "action",
       description:
-        "Retain a host-workspace original without copying bytes through the model. Supply filePath within the host-selected workspace, observed sha256, fresh lowercase UUID requestId, filename and attribution; retain expectedVaultId from status. Streams bounded chunks internally and returns only the normal attachment receipt. Reuse identical arguments to resume/replay. Rejects aliases, workspace escapes and sandbox paths. For remote bytes use programmatic knowledge_attach, never model-generated base64. Upload alone does not publish a page; append returned evidence to save_page.attachments.",
+        "Retain an original from the host-selected workspace. Supply its filePath, observed sha256, filename, attribution, fresh lowercase UUID and expectedVaultId from status. Streams in chunks. Retry identical arguments. Rejects aliases, paths outside the workspace and sandbox paths. Use knowledge_attach for remote bytes. Append the receipt's evidence to save_page.attachments to publish.",
       input: AttachFileInput,
       output: AttachOutput,
       tool: { name: "knowledge_attach_file", label: "Attach workspace source file" },
@@ -310,7 +310,7 @@ export const contract = defineFeatureContract({
     attachment: {
       kind: "query",
       description:
-        "DOWNLOAD retained bytes: use knowledge_attachment, not knowledge_attach (upload). Read the original bytes of a file referenced by an authorized record. Supply the evidence path and sha256 from knowledge_record. Returns a base64 chunk; follow nextOffset until null. Binary files are preserved without text conversion. No arbitrary filesystem paths or unreferenced files are exposed.",
+        "Download an authorized record's original bytes. Use the evidence path and sha256 from knowledge_record. Decode each data chunk from base64 and append its bytes. Pass nextOffset as offset until null. For uploads use knowledge_attach.",
       input: AttachmentInput,
       output: AttachmentOutput,
       tool: { name: "knowledge_attachment", label: "Read knowledge source file" },
@@ -318,7 +318,7 @@ export const contract = defineFeatureContract({
     edit_body: {
       kind: "action",
       description:
-        "Edit one exact active-page body range without resending the record. Read the body with knowledge_record first; start inclusive/end exclusive are UTF-16 offsets in the full body (not raw Markdown/frontmatter). start=end inserts, empty replacement deletes. Maximum replacement 48,000 characters; complete request remains bounded. Mandatory observed vault/revision/hash/ontology fences reject stale edits. Preserves unrelated metadata/evidence; publishes a normal revision/history/receipt. The complete UTF-8 record including frontmatter must fit 5,000,000 bytes. Reuse identical requestId/payload after uncertainty; no implicit rebasing or fuzzy matching." +
+        "Edit an active page using UTF-16 offsets in the full body from knowledge_record. Replace [start,end), insert at start=end or delete with empty text. Limit 48,000 replacement characters and 5,000,000 UTF-8 bytes including frontmatter. Supply observed vault, revision, hash and ontology fences. Stale ranges reject. Preserves metadata and evidence and publishes a revision and receipt. Retry identical requestId/payload." +
         BUDGET_NOTE,
       input: EditBodyInput,
       output: receipt,
@@ -327,7 +327,7 @@ export const contract = defineFeatureContract({
     extract_section: {
       kind: "action",
       description:
-        "Move one heading section of an active page to a new page or an existing connected page (linked either way or by a typed relationship) in one fenced publication. Use it to shrink a page over its body budget instead of truncating. The section moves verbatim, links still resolve, and source evidence it quotes or names is carried. The source keeps the heading plus your one-line summary and a link to the destination. Claims the section links to that name the source as a subject get the destination as primary subject and keep their existing subjects; remove the source with knowledge_annotate entities when it no longer applies. Supply sectionStart (heading offset) from a budget rejection or fresh read and fresh source/destination fences. Nothing changes unless every record validates. Reuse identical requestId/payload after uncertainty.",
+        "Move a heading section verbatim to a new or connected page (link either way or typed relationship). Use sectionStart from a budget rejection or fresh read, plus current source/destination fences. The source keeps the heading, your one-line summary and a link. Links retain their targets. Cited source evidence is copied to the destination. Linked claims naming the source gain the destination as primary subject and keep other subjects. Remove obsolete subjects with knowledge_annotate entities. All records must validate together. Retry identical requestId/payload.",
       input: ExtractSectionInput,
       output: receipt,
       tool: { name: "knowledge_extract_section", label: "Extract knowledge section" },
@@ -335,7 +335,7 @@ export const contract = defineFeatureContract({
     save_page: {
       kind: "action",
       description:
-        "Create or edit a page in the authorized scope. requestId must be a generated lowercase UUID, never a source ID or slug; it may be omitted only during a host pre-compaction memory flush, when Knowledge derives it from the flush ID and normalized title. Creates omit id/expectedRevision/expectedHash; edits require all three from knowledge_record. Reuse requestId and identical payload for retries; inspect knowledge_mutation after an uncertain result. Calls share a serialized service lane, not a multi-record transaction. Aliases, tags, dependencies and fields replace their collections when supplied (empty clears); omission preserves on edit. To change only aliases, use knowledge_annotate aliases. Optional expectedOntologyFingerprint fences the observed schema. Append file evidence returned by knowledge_attach using attachments (no count cap). Legacy source text remains supported; saved pages are immediately available with no approval step. A published receipt is a completed save; accepted publication conflicts retain recovery material and block publication. Requests rejected before acceptance are not saved." +
+        "Create a page without id/expectedRevision/expectedHash. To edit, supply all three from knowledge_record. Generate a lowercase UUID per call, except during host pre-compaction flush. Retry identical requestId/payload and inspect knowledge_mutation after uncertainty. Each call writes one page. Supplied aliases, tags, dependencies and fields replace their collections (empty clears). Omitted collections persist. Use knowledge_annotate for alias-only edits. expectedOntologyFingerprint guards the observed schema. Append uploaded evidence via attachments without a count cap, or supply inline source text. Published pages are immediately available. Accepted conflicts retain recovery data and block publication. Pre-acceptance rejections save nothing." +
         BUDGET_NOTE,
       input: SavePage,
       output: receipt,
@@ -404,7 +404,7 @@ export const contract = defineFeatureContract({
     supersede: {
       kind: "action",
       description:
-        "Agent-only: mark 1–25 earlier active claims superseded by one existing current claim, such as status snapshots replaced by their outcome or a claim a later one explicitly corrects, without writing a new copy (knowledge_correct publishes a new replacement). Each earlier claim keeps its text, evidence and history and gets superseded_by plus the reason; the superseding claim is not rewritten. Every claim must share a linked page with the superseding one; link them first. No self-supersession; already superseded or withdrawn claims are rejected. Default reads exclude superseded claims; historical reads and knowledge_history keep them. undo=true restores claims this tool superseded by the same claim. Supply current revision/hash fences and a reason. Reuse identical request/payload for retries.",
+        "Mark 1–25 active claims superseded by one existing active claim, e.g. an outcome replacing status updates. Every claim must share a linked page with its replacement. Self-supersession is rejected. Earlier text, evidence and history persist with superseded_by and reason. The replacement stays intact. Use knowledge_correct to publish a new replacement. Superseded claims appear in historical reads and knowledge_history. undo=true restores only claims superseded by this tool and replacement. Supply current revision/hash fences and a reason. Retry identical requestId/payload.",
       input: SupersedeInput,
       output: receipt,
       tool: { name: "knowledge_supersede", label: "Supersede claims" },
@@ -412,7 +412,7 @@ export const contract = defineFeatureContract({
     merge: {
       kind: "action",
       description:
-        "Agent-only identity merge of two pages of the same type confirmed to be one entity (the user said so, or a source states it). The absorbed page becomes merged and its ID resolves to the survivor everywhere: claims, relationships, links, Timeline and lookups that name it count toward the survivor, and nothing is rewritten. The survivor gains the absorbed title and aliases, tags, missing fields and evidence; its own field values win (conflicts are reported). Supply both pages' current revision/hash from knowledge_record, a reason, optional retained identity evidence, and optionally a new title or a combined body (bodies are never merged automatically). Never merge on name similarity alone; see knowledge_diagnostics mergeCandidates. Undo with knowledge_unmerge. Reuse identical request/payload for retries. A combined body is subject to the page budget.",
+        "Merge two same-type pages only when the user or a source confirms one identity. The absorbed ID redirects to the survivor across claims, relationships, links, Timeline and lookups. Existing references persist. The survivor gains the absorbed title, aliases, tags, missing fields and evidence. Its field values win and conflicts are reported. Supply both revision/hash fences and a reason. Optionally supply identity evidence, a new title or a combined body within the page budget. Bodies stay separate by default. Inspect candidates with knowledge_diagnostics. Undo with knowledge_unmerge. Retry identical requestId/payload.",
       input: MergeInput,
       output: receipt,
       tool: { name: "knowledge_merge", label: "Merge duplicate pages" },
@@ -436,7 +436,7 @@ export const contract = defineFeatureContract({
     connections: {
       kind: "query",
       description:
-        "Inspect a record's connections: typed incoming/outgoing relationships, dependents, claims, authored Markdown links and derived backlinks. One row per connection: direction, id, revision and 16-character hash; pages add title/type, claims add kind, day, text (truncated past 4,000 characters), linked page titles and source, relationships add from/to. Lifecycle, assertion origin and uncertainty appear only when notable. A backlink is derived navigation, not an authored reverse link. Read knowledge_record for provenance. Default 20 rows, max 100, byte-bounded and may return fewer. Follow nextOffset with unchanged filters and compare snapshot (returned when paging). historical=true includes inactive/superseded, never withdrawn records.",
+        "List typed incoming/outgoing relationships, dependents, claims, authored links and derived backlinks for one record. Rows carry direction, ID, revision, hash prefix and kind-specific details. Claim text truncates at 4,000 characters. Inspect provenance with knowledge_record. Default 20 rows, max 100 within the byte limit. Follow nextOffset with identical filters and compare snapshot. historical=true includes inactive and superseded records and excludes withdrawn ones.",
       input: AgentConnectionsInput,
       output: LeanConnectionsOutput,
       tool: { name: "knowledge_connections", label: "Inspect knowledge connections" },
@@ -474,7 +474,7 @@ export const contract = defineFeatureContract({
     mutation: {
       kind: "query",
       description:
-        "Inspect publication recovery, not source uploads or record content. Use includeFiles=false for receipt-only checks; retained before/proposed/displaced files default to 3/page with nextOffset for batches. Each file has bounded before/proposed/displaced windows with content nextOffset/totalChars. Keep the file offset fixed and use contentField (default proposed) plus charOffset to continue one text field. Compare its content hash across pages; restart on change. A null receipt means no accepted page/assertion mutation was found in this scope; it is not an upload receipt. After an uncertain result, replay the original payload/ID, not a replacement request. Does not resolve or overwrite a conflict.",
+        "Inspect a publication by requestId. A null receipt means no accepted mutation in scope. Use includeFiles=false for the receipt alone. Page recovery files (default 3) with nextOffset. Within a file keep its offset fixed, select contentField (default proposed) and pass charOffset=file.content[contentField].nextOffset. Restart if its hash changes. After uncertainty replay the original ID and payload. Inspect uploads separately. Conflicts require explicit recovery.",
       input: Type.Object(
         {
           requestId,
@@ -549,7 +549,7 @@ export const contract = defineFeatureContract({
     lookup: {
       kind: "query",
       description:
-        "Resolve a known exact ID, full title or alias. This is not keyword search; use knowledge_grep for discovery and after a missing result. No keyword-search fallback. Resolve that exact identity in the trusted scope; returns found, ambiguous or missing without choosing an ambiguous identity. Names/aliases normalize Unicode, case and whitespace; IDs are case-sensitive. Active records by default, with no approval step; historical filters are explicit. Invalid, withdrawn and unavailable dependencies are excluded. Independent of keyword indexing. Agents get id, title, type, revision and 16-character hash per hit. Use knowledge_record for full inspection and knowledge_records for exhaustive listing.",
+        "Resolve an exact ID, title or alias within scope. IDs are case-sensitive. Names normalize Unicode, case and whitespace. Returns found, ambiguous or missing independently of the keyword index. Use knowledge_grep to discover or follow up a miss. Defaults to active records. Historical filters are explicit. Invalid, withdrawn and unavailable dependencies are excluded. Hits give ID, title, type, revision and hash prefix. Use knowledge_record for details or knowledge_records for inventory.",
       input: LookupInput,
       output: Type.Union([LeanLookupOutput, LookupOutput]),
       tool: { name: "knowledge_lookup", label: "Resolve knowledge identity" },
@@ -589,7 +589,7 @@ export const contract = defineFeatureContract({
     ontology: {
       kind: "query",
       description:
-        "Inspect authorized ontology with progressive detail. Default catalog lists types with kind and description (50/page) plus the full fingerprint writes need. Use view=definitions with name for structured authoring fields, endpoint constraints and provenance (10/page); no serialized duplicate. includeRecords adds up to 20 examples/type; use knowledge_records for exhaustive records. view=sources lists source paths; add sourcePath for YAML only when debugging/editing a source, bounded by maxChars (12,000 default). view=diagnostics pages issues. Follow nextOffset using the same view/filters; source offsets are characters, other offsets are items. Behavior flags describe definitions, not implemented workflows.",
+        "List authorized types and descriptions (50/page) and the fingerprint for writes. For fields, endpoint constraints and provenance use view=definitions with name (10/page). includeRecords adds up to 20 examples/type. Use knowledge_records for a full list. view=sources lists paths. Read YAML for debugging with sourcePath and maxChars (default 12,000). view=diagnostics lists issues. Follow nextOffset with the same view/filters. Source offsets count characters, others count items. Behavior flags describe definitions only.",
       input: OntologyInput,
       output: Type.Union([LeanOntologyOutput, OntologyOutput]),
       tool: { name: "knowledge_ontology", label: "Inspect ontology" },
