@@ -140,14 +140,15 @@ describe("OpenClaw state snapshot sanitizer", () => {
         });
         const restored = JSON.parse(row.raw_json);
         expect(restored.defaults).toEqual(defaults);
-        expect(Object.keys(restored.agents).sort()).toEqual(["main", "worker"]);
+        expect(Object.keys(restored.agents).toSorted()).toEqual(["main", "worker"]);
         expect(restored.agents.worker).toEqual(worker);
         expect(restored.agents.main).toEqual({
           ...defaults,
-          allowlist: fields.map((entry, index) => ({
-            ...(form === "string" ? { pattern: entry.pattern } : entry),
-            id: form === "string" || form === "missing id" ? expect.any(String) : `rule-${index}`,
-          })),
+          allowlist: fields.map((entry, index) =>
+            Object.assign({}, form === "string" ? { pattern: entry.pattern } : entry, {
+              id: form === "string" || form === "missing id" ? expect.any(String) : `rule-${index}`,
+            }),
+          ),
         });
         const ids = restored.agents.main.allowlist.map((entry: { id: string }) => entry.id);
         expect(ids.every((id: string) => id.trim().length > 0)).toBe(true);
