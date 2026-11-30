@@ -464,7 +464,8 @@ vi.mock("../agents/context.js", () => ({
   },
 }));
 
-vi.mock("../agents/agent-bundle-mcp-tools.js", () => ({
+vi.mock("../agents/agent-bundle-mcp-tools.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/agent-bundle-mcp-tools.js")>()),
   reloadSessionMcpRuntimes: vi.fn(async () => {}),
 }));
 
@@ -4004,8 +4005,7 @@ describe("gateway Gmail hot reload handlers", () => {
         await application;
         await signaled.promise;
 
-        expect(hoisted.refreshContextWindowCache).toHaveBeenCalledTimes(1);
-        expect(hoisted.refreshContextWindowCache).toHaveBeenCalledWith(nextConfig);
+        expect(hoisted.refreshContextWindowCache).toHaveBeenCalledExactlyOnceWith(nextConfig);
         expect(logReload.warn).toHaveBeenCalledWith(
           "gmail watcher reload failed after config commit: start failed; restarting gateway",
         );
