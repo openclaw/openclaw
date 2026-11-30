@@ -102,7 +102,7 @@ function boundLiveEvent(event: WorkerLiveEvent): WorkerLiveEvent {
       payload: {
         ...event.payload,
         ...(event.payload.phase === "start"
-          ? { args: boundLiveValue(event.payload.args) }
+          ? { args: boundLiveValue(event.payload.args), parentToolCallId: undefined }
           : event.payload.phase === "update"
             ? { partialResult: boundLiveValue(event.payload.partialResult) }
             : { result: boundLiveValue(event.payload.result) }),
@@ -254,7 +254,7 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
       emitAssistantSnapshot(message);
     }
   };
-  const handleSessionEvent = (event: AgentSessionEvent) => {
+  const handleSessionEvent = (event: AgentSessionEvent, parentToolCallId?: string) => {
     const updateType =
       event.type === "message_update" ? event.assistantMessageEvent.type : undefined;
     const isDelta = updateType === "text_delta" || updateType === "thinking_delta";
@@ -326,7 +326,12 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
         kind: "tool",
         payload: {
           ...(event.type === "tool_execution_start"
-            ? { phase: "start" as const, ...tool, args: redactAgentDiagnosticPayload(event.args) }
+            ? {
+                phase: "start" as const,
+                ...tool,
+                args: redactAgentDiagnosticPayload(event.args),
+                ...(parentToolCallId ? { parentToolCallId } : {}),
+              }
             : event.type === "tool_execution_update"
               ? {
                   phase: "update" as const,
@@ -373,7 +378,10 @@ export function createWorkerLiveRuntime(client: WorkerLiveClient) {
   // the watchdog does not need another copy of tool arguments or results.
   const executeTool: ToolSearchCatalogToolExecutor = async (call) => {
     const tool = { toolName: call.toolName, toolCallId: call.toolCallId };
-    handleSessionEvent({ type: "tool_execution_start", ...tool, args: null });
+    handleSessionEvent(
+      { type: "tool_execution_start", ...tool, args: null },
+      call.parentToolCallId,
+    );
     let isError = true;
     try {
       const result = await call.acceptResultBeforeProjection(

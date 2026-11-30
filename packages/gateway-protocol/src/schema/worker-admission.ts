@@ -422,6 +422,7 @@ const WorkerLiveToolPayloadSchema = Type.Union([
     ...WorkerLiveToolCommonProperties,
     phase: Type.Literal("start"),
     args: Type.Unknown(),
+    parentToolCallId: Type.Optional(WorkerProviderIdSchema),
   }),
   closedObject({
     ...WorkerLiveToolCommonProperties,
