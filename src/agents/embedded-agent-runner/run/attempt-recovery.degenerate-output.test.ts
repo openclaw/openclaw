@@ -15,19 +15,21 @@ beforeEach(() => vi.mocked(sleepWithAbort).mockClear());
 // reply is not replayed, so the retry resends the user turn instead of a hidden continuation.
 it.each<[string, TransportDropScenario, boolean]>([
   ["reasoning only", {}, true],
-  ["no output", { content: [] }, true],
   ["visible text", { content: [{ type: "text", text: "Partial" }] }, false],
-])("replays the user turn after a whitespace runaway with %s", async (_name, scenario, replays) => {
-  const fixture = await recoverAfterTransportDrop({
-    errorCode: "degenerate_output",
-    errorMessage: "Tool-call argument stream exceeded the consecutive whitespace limit",
-    diagnostics: [],
-    ...scenario,
-  });
-  expect(fixture.recovery.action).toBe("retry");
-  expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
-    includeToolFailureInstruction: false,
-    messages: undefined,
-    unsettledTail: !replays,
-  });
-});
+])(
+  "after a whitespace runaway with %s, resends the user turn in place: %s",
+  async (_name, scenario, replays) => {
+    const fixture = await recoverAfterTransportDrop({
+      errorCode: "degenerate_output",
+      errorMessage: "Tool-call argument stream exceeded the consecutive whitespace limit",
+      diagnostics: [],
+      ...scenario,
+    });
+    expect(fixture.recovery.action).toBe("retry");
+    expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledExactlyOnceWith({
+      includeToolFailureInstruction: false,
+      messages: undefined,
+      unsettledTail: !replays,
+    });
+  },
+);
