@@ -40,11 +40,11 @@ type ProjectedToolMessage = Record<string, unknown> & {
 
 /** Attach presentation only; a folded notice does not change the raw tool receipt. */
 export function withProjectedStopName(
-  message: Record<string, unknown>,
+  message: ProjectedToolMessage,
   callId: string,
   name: string,
 ): Record<string, unknown> {
-  const names = new Map((message as ProjectedToolMessage)[projectedStopNames]);
+  const names = new Map(message[projectedStopNames]);
   names.set(callId, name);
   return { ...message, [projectedStopNames]: names };
 }
