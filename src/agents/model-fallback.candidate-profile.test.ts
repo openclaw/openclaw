@@ -22,18 +22,18 @@ describe("fallback candidates with an explicit auth profile", () => {
       cfg: { plugins: { enabled: false } },
       provider: "anthropic",
       model: "claude-opus-5-5",
-      fallbacksOverride: ["anthropic/claude-opus-5-5@anthropic:katalyst", "openai/gpt-6.2-sol"],
+      fallbacksOverride: ["anthropic/claude-opus-5-5@anthropic:work", "openai/gpt-6.2-sol"],
       skipAuthProfileRuntime: true,
       manifestPlugins: [],
       run,
     });
 
-    expect(result.result).toBe("anthropic/claude-opus-5-5@anthropic:katalyst");
+    expect(result.result).toBe("anthropic/claude-opus-5-5@anthropic:work");
     expect(
       run.mock.calls.map(([provider, model, options]) => [provider, model, options?.authProfileId]),
     ).toEqual([
       ["anthropic", "claude-opus-5-5", undefined],
-      ["anthropic", "claude-opus-5-5", "anthropic:katalyst"],
+      ["anthropic", "claude-opus-5-5", "anthropic:work"],
     ]);
   });
 });

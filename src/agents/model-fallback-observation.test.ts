@@ -111,7 +111,7 @@ it("names the auth profile in the fallback step transition", () => {
     nextCandidate: {
       provider: "anthropic",
       model: "claude-opus-5-5",
-      profile: "anthropic:katalyst",
+      profile: "anthropic:work",
       routeOrigin: "configured-fallback",
       routeResolution: "resolved",
     },
@@ -119,6 +119,6 @@ it("names the auth profile in the fallback step transition", () => {
 
   expect(step).toMatchObject({
     fallbackStepFromModel: "anthropic/claude-opus-5-5@anthropic:personal",
-    fallbackStepToModel: "anthropic/claude-opus-5-5@anthropic:katalyst",
+    fallbackStepToModel: "anthropic/claude-opus-5-5@anthropic:work",
   });
 });
