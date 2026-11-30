@@ -134,6 +134,11 @@
   flex: 1;
 }
 
+.mcp-app-conversation
+  .sidebar-region--desktop:not(.sidebar-region--bottom, .sidebar-region--expanded) {
+  --desktop-panel-width: min(var(--side-panel-width), 100%);
+}
+
 /* A direct App workspace already owns its entrypoint; ordinary chats retain theirs. */
 .mcp-app-workspace .agent-chat__composer-lede openclaw-mcp-app-catalog,
 .mcp-app-workspace .agent-chat__composer-lede openclaw-mcp-app-resources {
