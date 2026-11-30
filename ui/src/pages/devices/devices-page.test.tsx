@@ -763,8 +763,9 @@ describe("DevicesPage gateway lifecycle", () => {
       button(page.container, t("devices.inventory.revoke")).click();
       const { dialog } = await waitForRenderedModalDialog(document.body);
       expect(dialog.getAttribute("aria-label")).toBe(
-        t("devices.inventory.revokePromptTitle", { role: "operator" }),
+        t("devices.inventory.revokeNamedPromptTitle", { name: "MacBook Pro" }),
       );
+      expect(dialog.textContent).toContain(t("devices.inventory.deviceId", { id: "device-1" }));
       request.mockClear();
       if (transition === "connection resets") {
         page.fixture.emitSnapshot(gatewaySnapshot(page.client, false));

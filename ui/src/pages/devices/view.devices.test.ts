@@ -682,7 +682,7 @@ describe("devices inventory rendering", () => {
 
   it("shows token rows with rotate and revoke inside the open row", () => {
     const rotations: Array<{ deviceId: string; name: string; role: string }> = [];
-    const revocations: Array<{ deviceId: string; role: string }> = [];
+    const revocations: Array<{ deviceId: string; name: string; role: string }> = [];
     const container = renderDevicesContainer({
       devicesList: {
         pending: [],
@@ -701,7 +701,8 @@ describe("devices inventory rendering", () => {
       },
       onDeviceRotate: (device, role) =>
         rotations.push({ deviceId: device.id, name: device.name, role }),
-      onDeviceRevoke: (deviceId, role) => revocations.push({ deviceId, role }),
+      onDeviceRevoke: (device, role) =>
+        revocations.push({ deviceId: device.id, name: device.name, role }),
     });
     const section = getInventorySection(container);
 
@@ -726,7 +727,7 @@ describe("devices inventory rendering", () => {
     // The rotate callback carries the row label, so the outcome dialog can name it.
     expect(rotations).toEqual([{ deviceId: "device-1", name: "Device One", role: "operator" }]);
     findButton(section, "Revoke").click();
-    expect(revocations).toEqual([{ deviceId: "device-1", role: "operator" }]);
+    expect(revocations).toEqual([{ deviceId: "device-1", name: "Device One", role: "operator" }]);
   });
 
   it("points an OpenClaw ID browser to the Access page instead of offering removal", () => {
