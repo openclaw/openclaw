@@ -41,6 +41,7 @@ import {
   captureMirrorBaseline,
   createMirrorShadowMatcher,
   DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
+  isExcludedMirrorPathPart,
   type MirrorBaselineCapture,
   removeDownloadedWorkspacePath,
   replaceDirectoryContents,
@@ -452,12 +453,7 @@ class OpenShellSandboxBackendImpl {
         return normalized;
       }
       const parts = relative.split("/");
-      if (
-        DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS.some(
-          (excluded) => excluded === normalizeLowercaseStringOrEmpty(parts[0]),
-        ) ||
-        parts.slice(1).some((part) => part.toLowerCase() === ".git")
-      ) {
+      if (parts.some(isExcludedMirrorPathPart)) {
         return null;
       }
       let local = root.local;

@@ -258,18 +258,24 @@ describe("replaceDirectoryContents", () => {
   });
 
   it.each(["replace", "stage"] as const)(
-    "%s excludes nested Git metadata while copying ordinary nested content",
+    "%s excludes nested repository metadata and mirror stages, not ordinary files",
     async (mode) => {
       await writeFiles(source, {
         "repo/.git/config": "sandbox",
+        "repo/.openclaw-mirror-aB12cD/previous": "sandbox",
+        "src/.openclaw-mirror-notes.txt": "ordinary",
         "fresh/.git": "gitdir: ../repo/.git\n",
         "src/hooks/use.ts": "ordinary source",
         "src/ .git /note.txt": "ordinary spaced name",
       });
       if (mode === "replace") {
-        await writeFiles(target, { "repo/.git/config": "host" });
+        const protectedFiles = {
+          "repo/.git/config": "host",
+          "repo/.openclaw-mirror-aB12cD/previous": "only host copy",
+        };
+        await writeFiles(target, protectedFiles);
         await replace(DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS);
-        await expectFiles(target, { "repo/.git/config": "host" });
+        await expectFiles(target, protectedFiles);
       } else {
         await stageDirectoryContents({
           sourceDir: source,
@@ -277,9 +283,11 @@ describe("replaceDirectoryContents", () => {
           excludeDirs: DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS,
         });
         await expectPathMissing(path.join(target, "repo/.git"));
+        await expectPathMissing(path.join(target, "repo/.openclaw-mirror-aB12cD"));
       }
       await expectPathMissing(path.join(target, "fresh/.git"));
       await expectFiles(target, {
+        "src/.openclaw-mirror-notes.txt": "ordinary",
         "src/hooks/use.ts": "ordinary source",
         "src/ .git /note.txt": "ordinary spaced name",
       });

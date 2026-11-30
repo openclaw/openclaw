@@ -12,14 +12,30 @@ import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coer
 import pLimit from "p-limit";
 
 export const DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS = ["hooks", "git-hooks", ".git"] as const;
+const MIRROR_STAGE_PREFIX = ".openclaw-mirror-";
 const NESTED_GIT_EXCLUDE_DIRS = [".git"] as const;
 const COPY_TREE_FS_CONCURRENCY = 16;
 type PreservedEntry = "none" | "other" | "metadata";
 
-function createExcludeMatcher(excludeDirs?: readonly string[], literalNames = false) {
+function isMirrorStageName(name: string): boolean {
+  return (
+    name.toLowerCase().startsWith(MIRROR_STAGE_PREFIX) &&
+    /^[a-zA-Z0-9]{6}$/u.test(name.slice(MIRROR_STAGE_PREFIX.length))
+  );
+}
+
+function createExcludeMatcher(excludeDirs?: readonly string[]) {
+  const literalNames = excludeDirs === NESTED_GIT_EXCLUDE_DIRS;
   const excluded = new Set((excludeDirs ?? []).map((d) => normalizeLowercaseStringOrEmpty(d)));
   return (name: string) =>
+    isMirrorStageName(name) ||
     excluded.has(literalNames ? name.toLowerCase() : normalizeLowercaseStringOrEmpty(name));
+}
+
+const excludedAtRoot = createExcludeMatcher(DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS);
+const excludedBelowRoot = createExcludeMatcher(NESTED_GIT_EXCLUDE_DIRS);
+export function isExcludedMirrorPathPart(name: string, index: number): boolean {
+  return index === 0 ? excludedAtRoot(name) : excludedBelowRoot(name);
 }
 
 const runLimitedFs = pLimit(COPY_TREE_FS_CONCURRENCY);
@@ -143,7 +159,7 @@ async function mirrorSignature(
     signature = await runLimitedFs(regularFileSignature, file, stat.mode);
   } else if (stat?.isDirectory()) {
     const hash = createHash("sha256");
-    const excluded = createExcludeMatcher(excludeDirs, excludeDirs === NESTED_GIT_EXCLUDE_DIRS);
+    const excluded = createExcludeMatcher(excludeDirs);
     const nested = excluded(".git") ? NESTED_GIT_EXCLUDE_DIRS : undefined;
     for (const name of (await runLimitedFs(() => fs.readdir(file))).toSorted()) {
       if (!excluded(name)) {
@@ -188,7 +204,7 @@ async function publishMirrorFile(params: {
   prepareDirectory?: () => Promise<PreservedEntry | "conflict">;
 }): Promise<PreservedEntry | "conflict"> {
   const stage = await runLimitedFs(() =>
-    fs.mkdtemp(path.join(path.dirname(params.target), ".openclaw-mirror-")),
+    fs.mkdtemp(path.join(path.dirname(params.target), MIRROR_STAGE_PREFIX)),
   );
   const incoming = path.join(stage, "incoming");
   const ready = path.join(stage, "ready");
@@ -207,6 +223,7 @@ async function publishMirrorFile(params: {
   };
   let restore = false;
   try {
+    await runLimitedFs(fs.writeFile, path.join(stage, ".gitignore"), "*\n", { flag: "wx" });
     await runLimitedFs(fs.copyFile, params.source, incoming);
     // Establish a working no-replace operation on this volume while the
     // workspace name is still untouched. A streaming fallback would re-open
@@ -383,7 +400,7 @@ async function reconcileMirrorPath(params: {
       // A remote file cannot replace a directory containing preserved host entries.
       if (sourceFile && preservedEntries === "metadata") {
         throw new Error(
-          `OpenShell mirror cannot replace ${JSON.stringify(params.relativePath)}: the host directory contains repository metadata; download the sandbox file directly with the OpenShell CLI before another mirrored command discards it.`,
+          `OpenShell mirror cannot replace ${JSON.stringify(params.relativePath)}: the host directory contains protected mirror or repository data; download the sandbox file directly with the OpenShell CLI before another mirrored command discards it.`,
         );
       }
       if (sourceDir || preservedEntries !== "none") {
@@ -457,10 +474,7 @@ async function reconcileMirrorDirectory(params: {
   excludeDirs?: readonly string[];
 }): Promise<PreservedEntry> {
   const { sourceDir } = params;
-  const isExcluded = createExcludeMatcher(
-    params.excludeDirs,
-    params.excludeDirs === NESTED_GIT_EXCLUDE_DIRS,
-  );
+  const isExcluded = createExcludeMatcher(params.excludeDirs);
   const nestedExcludeDirs = isExcluded(".git") ? NESTED_GIT_EXCLUDE_DIRS : undefined;
   await runLimitedFs(fs.mkdir, params.targetDir, { recursive: true });
   const sourceEntries = new Set(sourceDir ? await runLimitedFs(() => fs.readdir(sourceDir)) : []);
