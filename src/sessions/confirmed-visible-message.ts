@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveDefaultAgentId } from "../agents/agent-scope-config.js";
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
+import { isUnobservedDirectParticipant } from "../config/sessions/conversation-record-policy.js";
 import { resolveCurrentConversationByDelivery } from "../config/sessions/conversation-registry.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -16,6 +17,7 @@ import {
   type OutboundSessionRoute,
 } from "../infra/outbound/outbound-session.js";
 import type { OutboundSessionContext } from "../infra/outbound/session-context.js";
+import { isSharedMainDirectAlias } from "../infra/outbound/shared-main-direct-alias.js";
 import { hasReplyChannelData } from "../interactive/payload.js";
 import { logWarn } from "../logger.js";
 import { normalizeAccountId } from "../routing/account-id.js";
@@ -187,25 +189,11 @@ async function resolveConfirmedDestination(input: {
       threadId: params.threadId == null ? undefined : String(params.threadId),
     },
   );
-  if (selection.ambiguous) {
-    logWarn("Conversation context lookup is ambiguous: multiple current destinations match.");
-    return { skip: "Conversation context skipped: multiple current destinations match." };
-  }
-  const local = selection.conversation;
-  // Home retains each DM participant, including addresses recorded only as reply hints.
-  // An ingress observation belongs to that participant, not just to Home's latest DM.
-  const unobservedParticipant = local?.role === "participant" && !local.routeContextObserved;
-  if (local?.sessionKey && !unobservedParticipant) {
-    return {
-      destination: { sessionKey: local.sessionKey, peer: { kind: local.kind, id: local.peerId } },
-      route: params.route,
-    };
-  }
   // `null` means the caller already proved there is no channel route.
-  const route =
+  const discoverRoute = () =>
     params.route === null
       ? null
-      : await resolveOutboundSessionRoute({
+      : resolveOutboundSessionRoute({
           cfg: params.config,
           channel: params.channel,
           agentId,
@@ -214,8 +202,36 @@ async function resolveConfirmedDestination(input: {
           threadId: params.threadId,
           assertDirectAdapterHandoff: params.assertDirectAdapterHandoff,
         });
+  if (selection.ambiguous) {
+    const primary = selection.primaryToConfirm;
+    if (primary) {
+      const route = await discoverRoute();
+      if (
+        route?.recipientSessionExact === true &&
+        route.sessionKey === primary.sessionKey &&
+        route.chatType === primary.kind
+      ) {
+        return { destination: route, route, bindOnlyIfMissing: true };
+      }
+    }
+    logWarn("Conversation context lookup is ambiguous: multiple current destinations match.");
+    return { skip: "Conversation context skipped: multiple current destinations match." };
+  }
+  const local = selection.conversation;
+  const unobservedParticipant = local && isUnobservedDirectParticipant(local);
+  if (local?.sessionKey && !unobservedParticipant) {
+    return {
+      destination: { sessionKey: local.sessionKey, peer: { kind: local.kind, id: local.peerId } },
+      route: params.route,
+    };
+  }
+  const route = await discoverRoute();
   if (unobservedParticipant) {
-    if (route?.recipientSessionExact !== true) {
+    const confirmedAlias =
+      route &&
+      route.sessionKey === local.sessionKey &&
+      isSharedMainDirectAlias({ cfg: params.config, agentId, channel: params.channel, route });
+    if (!route || (route.recipientSessionExact !== true && !confirmedAlias)) {
       return {
         skip: "Conversation context skipped: the shared DM participant has no confirmed route.",
       };

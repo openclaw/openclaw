@@ -114,11 +114,14 @@ Destination lookup uses the carried route, then a caller-pinned session whose
 delivery address matches, then an exact current local binding, and finally the
 plugin resolver. The producer's delivery hint does not select the destination.
 The local query includes account, address, and thread before detecting ambiguous
-owners. A shared DM participant is a history owner only if an inbound message
-was observed for that address or the channel confirms the exact destination
-session. A saved reply address alone is not enough: a group topic can appear
-in Home’s delivery hints without ever belonging to Home. Conversation-reference
-lookups and deduplicated listings cannot answer that question.
+owners. A shared DM participant can own history when ingress observed that
+address. Otherwise, the saved reply address is only a hint. If it also matches
+a group or channel, the channel route must confirm that primary's session key
+and chat type. If the hint stands alone, the channel must still identify the
+destination session. A direct alias (such as an IRC nick) confirms Home only
+if its session key matches both the stored participant and the configured Home
+key, and no account on the channel can isolate DMs. Conflicting primary
+bindings or observed participants remain ambiguous.
 
 ## Considered options
 

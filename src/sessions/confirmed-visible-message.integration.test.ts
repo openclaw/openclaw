@@ -3,6 +3,9 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
+import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
+import { createRenderedMessageBatchPlan } from "../channels/message/rendered-batch.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
   commitReplySessionInitialization,
@@ -12,8 +15,12 @@ import {
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-state-context.js";
 import { deliverOutboundPayloads } from "../infra/outbound/deliver.js";
+import { commitRecoveredVisibleMessages } from "../infra/outbound/delivery-queue-transcript.js";
 import type { OutboundSessionRoute } from "../infra/outbound/outbound-session.js";
+import { createUnmodifiedPreparedOutboundBatch } from "../infra/outbound/prepared-batch.js";
 import {
   sendDurableMessageBatch,
   withDurableMessageSendContext,
@@ -23,6 +30,7 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
+import { resolveAgentRoute } from "../routing/resolve-route.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
@@ -327,6 +335,154 @@ describe("confirmed visible message ownership", () => {
           .map(readTranscriptEventMessage)
           .filter(Boolean),
       ).toHaveLength(1);
+    });
+  });
+
+  async function withRecoveryChannel(
+    plugin: ChannelPlugin,
+    run: (storePath: string) => Promise<void>,
+  ) {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const registry = captureActivePluginRegistrySnapshot();
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]),
+      );
+      try {
+        await run(path.join(state.sessionsDir(), "sessions.json"));
+      } finally {
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    });
+  }
+
+  async function recoverText(
+    cfg: OpenClawConfig,
+    target: { channel: string; to: string; threadId?: number },
+    id: string,
+  ) {
+    const payloads = [{ text: id }];
+    const warnings: string[] = [];
+    await commitRecoveredVisibleMessages(
+      {
+        cfg,
+        entry: {
+          ...target,
+          id,
+          enqueuedAt: 1,
+          attemptCount: 1,
+          retryCount: 0,
+          session: { agentId: "main", key: "agent:main:background-job" },
+          preparedBatch: {
+            ...createUnmodifiedPreparedOutboundBatch(payloads),
+            channelNormalized: true,
+          },
+          renderedBatchPlan: createRenderedMessageBatchPlan(payloads),
+        },
+        log: { warn: (message) => warnings.push(message) },
+      },
+      captureDeliveryQueueStateContext(),
+    );
+    return warnings;
+  }
+
+  async function expectHistory(
+    scope: { sessionKey: string; storePath: string },
+    ...texts: string[]
+  ) {
+    const entry = loadSessionEntryReadOnly(scope);
+    expect(entry).toBeDefined();
+    const events = await loadTranscriptEvents({ ...scope, sessionId: entry!.sessionId });
+    expect(events.map(readTranscriptEventMessage).filter(Boolean)).toEqual(
+      texts.map((text) =>
+        expect.objectContaining({ role: "assistant", content: [{ type: "text", text }] }),
+      ),
+    );
+  }
+
+  it("records confirmed recovery for an IRC nick only when all DMs share Home", async () => {
+    const { ircPlugin } = await loadBundledPluginFacade<{ ircPlugin: ChannelPlugin }>({
+      pluginId: "irc",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    await withRecoveryChannel(ircPlugin, async (storePath) => {
+      const cfg = { session: { store: storePath, dmScope: "main" as const } };
+      const home = { sessionKey: "agent:main:main", storePath };
+      const target = { channel: "irc", to: "irc:alice" };
+      const sender = "alice!ident@example.invalid";
+      const inboundRoute = resolveAgentRoute({
+        cfg,
+        channel: "irc",
+        accountId: "default",
+        peer: { kind: "direct", id: "alice" },
+      });
+      // IRC's admitted DM supplies a nick and hostmask, but no conversation.routePeer.
+      const ctx = buildChannelInboundEventContext({
+        channel: "irc",
+        accountId: inboundRoute.accountId,
+        from: `irc:${sender}`,
+        sender: { id: sender, name: "alice" },
+        conversation: { kind: "direct", id: "alice", label: sender },
+        route: {
+          agentId: inboundRoute.agentId,
+          dmScope: inboundRoute.dmScope,
+          routeSessionKey: inboundRoute.sessionKey,
+        },
+        reply: { to: target.to },
+        message: { rawBody: "Hello" },
+      });
+      expect(ctx.ConversationRouteContextObserved).toBeUndefined();
+      const { initSessionState } = await import("../auto-reply/reply/session.js");
+      await initSessionState({ cfg, ctx: finalizeInboundContext(ctx), commandAuthorized: false });
+      expect(await recoverText(cfg, target, "shared-main-dm")).toEqual([]);
+      await expectHistory(home, "shared-main-dm");
+
+      // An isolating binding anywhere on IRC rules out the best-effort alias, even if
+      // the current nick happens to route to Home (#101507).
+      const isolated: OpenClawConfig = {
+        ...cfg,
+        bindings: [
+          {
+            agentId: "main",
+            match: { channel: "irc", accountId: "other" },
+            session: { dmScope: "per-channel-peer" },
+          },
+        ],
+      };
+      expect(await recoverText(isolated, target, "unconfirmed-alias")).toEqual([
+        expect.any(String),
+      ]);
+      await expectHistory(home, "shared-main-dm");
+    });
+  });
+
+  it("appends a second confirmed recovery to newly created Telegram General, not Home", async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    await withRecoveryChannel(telegramPlugin, async (storePath) => {
+      const cfg = { session: { store: storePath } };
+      const home = { sessionKey: "agent:main:main", storePath };
+      const general = { sessionKey: "agent:main:telegram:group:-100123:topic:1", storePath };
+      const target = { channel: "telegram", to: "telegram:-100123:topic:1", threadId: 1 };
+      const delivery = normalizeSessionDeliveryState({ context: target });
+      await replaceSessionEntry(home, { ...sharedDmEntry(target.to), delivery });
+      await replaceSessionEntry(home, sharedDmEntry("telegram:67890"));
+      expect(loadSessionEntryReadOnly(general)).toBeUndefined();
+      expect(await recoverText(cfg, target, "first-general")).toEqual([]);
+      await expectHistory(general, "first-general");
+      expect(await recoverText(cfg, target, "second-general")).toEqual([]);
+      await expectHistory(general, "first-general", "second-general");
+      await expectHistory(home);
+
+      // Unlike a stale DM participant, a second primary (e.g. an earlier groupScope:
+      // main session) really does claim this group. Recovery must not pick either.
+      await replaceSessionEntry(home, { ...sharedDmEntry(target.to), chatType: "group", delivery });
+      expect(await recoverText(cfg, target, "ambiguous-group")).toEqual([
+        expect.stringMatching(/ambiguous|multiple current destinations/i),
+      ]);
+      await expectHistory(home);
+      await expectHistory(general, "first-general", "second-general");
     });
   });
 
