@@ -811,6 +811,8 @@ const startupEnglish = {
     default: "Default",
     setDefault: {},
     ...agentEn.pinning,
+    unavailableTarget: {},
+    openSettings: {},
     selectTitle: {},
     selectSubtitle: {},
     tabs: {},
