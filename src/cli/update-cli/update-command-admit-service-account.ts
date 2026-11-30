@@ -1,4 +1,5 @@
 import os from "node:os";
+import path from "node:path";
 import {
   findSystemdServiceAccountMismatch,
   type SystemdServiceAccountMismatch,
@@ -6,6 +7,12 @@ import {
 import { gatewayServiceCommandMatchesRoot } from "../../daemon/service-layout.js";
 import { findInstalledSystemdGatewayScope } from "../../daemon/systemd-scope.js";
 import { readSystemdServiceExecStart } from "../../daemon/systemd-service-files.js";
+import { parseRegistryNpmSpec } from "../../infra/npm-registry-spec.js";
+import type { UpdateAdmissionContext } from "../../infra/update-admission-contract.js";
+import { channelToNpmTag } from "../../infra/update-channels.js";
+import { globalInstallArgs } from "../../infra/update-global.js";
+import { resolveNativePackageProjectRoot } from "../../infra/update-native-package-owner.js";
+import { resolveNpmGlobalPrefixLayoutFromGlobalRoot } from "../../infra/update-npm-prefix.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { quoteCliArg } from "../quote-cli-arg.js";
 
@@ -18,13 +25,60 @@ const INSPECTION_TIMEOUT_MS = 10_000;
 export async function inspectSystemServiceAccountForAdmission(params: {
   env: NodeJS.ProcessEnv;
   root: string;
+  installation: UpdateAdmissionContext["installation"];
+  target: UpdateAdmissionContext["target"];
 }): Promise<{ message: string; nextAction: string } | undefined> {
   const mismatch = await findSystemServiceAccountMismatch(params);
   if (!mismatch) {
     return undefined;
   }
   const unit = quoteCliArg(mismatch.unitName);
-  const nextAction = `Run sudo systemctl stop ${unit} && sudo npm install -g openclaw@latest --allow-scripts=openclaw && sudo systemctl start ${unit}. Follow the backup and ownership-repair instructions at ${SYSTEM_SERVICE_UPDATE_DOCS}.`;
+  const requested = params.target.spec.trim();
+  const spec =
+    params.target.source === "artifact"
+      ? path.isAbsolute(requested)
+        ? requested
+        : undefined
+      : parseRegistryNpmSpec(
+          !requested || requested === "openclaw"
+            ? `openclaw@${params.target.tag?.trim() || channelToNpmTag(params.target.channel)}`
+            : requested.includes("@")
+              ? requested
+              : `openclaw@${requested}`,
+        )?.raw;
+  const manager = params.installation.packageManager;
+  const globalRoot = params.installation.globalRoot ?? path.dirname(params.root);
+  const destination = path.isAbsolute(globalRoot)
+    ? manager === "npm"
+      ? resolveNpmGlobalPrefixLayoutFromGlobalRoot(globalRoot)?.prefix
+      : resolveNativePackageProjectRoot({ manager, globalRoot, packageRoot: params.root }, {})
+    : undefined;
+  let install: string | undefined;
+  if (spec && destination) {
+    try {
+      const args = globalInstallArgs(
+        { manager, command: manager },
+        spec,
+        params.root,
+        manager === "npm" ? destination : undefined,
+      );
+      if (manager === "pnpm") {
+        args.push(`--config.global-dir=${destination}`);
+      }
+      install = [
+        "sudo",
+        ...(manager === "bun" ? ["env", `BUN_INSTALL_GLOBAL_DIR=${destination}`] : []),
+        ...args,
+      ]
+        .map(quoteCliArg)
+        .join(" ");
+    } catch {
+      // An unrepresentable artifact lifecycle identity keeps the docs-only install step.
+    }
+  }
+  const nextAction = install
+    ? `Run sudo systemctl stop ${unit} && ${install} && sudo systemctl start ${unit}. Follow the backup and ownership-repair instructions at ${SYSTEM_SERVICE_UPDATE_DOCS}.`
+    : `Run sudo systemctl stop ${unit}; follow ${SYSTEM_SERVICE_UPDATE_DOCS} to install the requested package with its owning package manager and prefix; then run sudo systemctl start ${unit}.`;
   return {
     message: `Gateway service ${mismatch.unitName} runs as ${mismatch.serviceUser || "root"}, but this update runs as ${os.userInfo().username}; the candidate cannot check that account's state. ${nextAction}`,
     nextAction,

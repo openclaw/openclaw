@@ -208,7 +208,7 @@ Replace the package manually:
 
    ```bash
    sudo systemctl stop openclaw-gateway.service &&
-     sudo npm install -g openclaw@latest --allow-scripts=openclaw &&
+     sudo npm install -g --prefix /usr/local openclaw@latest --allow-scripts=openclaw &&
      sudo systemctl start openclaw-gateway.service
    sudo systemctl status openclaw-gateway.service
    sudo journalctl -u openclaw-gateway.service
@@ -222,8 +222,9 @@ Replace the package manually:
    the duration depends on the package installation and the service's state.
    If the install is interrupted, run the same commands again.
 
-Substitute the actual account, paths, package manager, and unit name. Retain the
-verified backup until the updated service is healthy.
+Substitute the actual account, paths, package manager, global prefix or project,
+requested target, and unit name. Retain the verified backup until the updated
+service is healthy.
 
 Gateway startup migrates configuration and database schemas in the selected state
 directory, so no separate state copy, Doctor run, or account adoption is needed.
