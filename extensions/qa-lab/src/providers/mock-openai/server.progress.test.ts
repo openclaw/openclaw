@@ -115,6 +115,13 @@ it.each([
     result: "Telemetry QA bus probe.",
     answer: "TELEMETRY-QA-BUS-OK",
   },
+  {
+    prompt:
+      "tool search qa check target=llm-task. Call exactly that tool once, then reply with only this exact marker: `OTEL-PLUGIN-USAGE-OK`.",
+    tool: "llm-task",
+    result: '{"ok":true}',
+    answer: "OTEL-PLUGIN-USAGE-OK",
+  },
 ])(
   "does not repeat completed $tool work during the runtime completion check ($result)",
   async ({ prompt, tool, result, answer }) => {
@@ -134,6 +141,21 @@ it.each([
     expect(outputText(check)).toBe("NO_REPLY");
   },
 );
+
+it("does not generate another image from a previous turn’s assignment", async () => {
+  const server = await startMockServer();
+  const response = await respond(
+    server,
+    userInputs(
+      "Image generation check IMAGE_TASK_LIFECYCLE: generate the QA lighthouse image.",
+      { role: "assistant", content: [{ type: "output_text", text: "Image generated." }] },
+      "Reply exactly CURRENT_TURN_OK.",
+    ),
+    { tools: [{ type: "function", name: "image_generate" }] },
+  );
+  expect(outputItems(response).map((item) => item.type)).toEqual(["message"]);
+  expect(outputText(response)).toBe("CURRENT_TURN_OK");
+});
 
 it("honors the Matrix required failure after exit 0", async () => {
   const prompt = buildMatrixToolProgressMentionSafetyPrompt(

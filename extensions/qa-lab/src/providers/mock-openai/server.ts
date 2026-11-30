@@ -97,7 +97,7 @@ import {
   QA_SUBAGENT_TERMINAL_METADATA_SENTINEL,
   QA_NATIVE_STOP_DELAY_PROMPT_RE,
   QA_NATIVE_STOP_DELAY_MS,
-  QA_IMAGE_GENERATION_PROMPT_RE,
+  QA_IMAGE_GENERATION_PROMPT_RE as imageRe,
   QA_REASONING_ONLY_RETRY_NEEDLE,
   QA_EMPTY_RESPONSE_RETRY_NEEDLE,
   QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
@@ -459,9 +459,9 @@ async function buildResponsesPayload(
   ) {
     const assignment = extractUserTurnTexts(input).at(-2) ?? "";
     if (
-      QA_IMAGE_GENERATION_PROMPT_RE.test(assignment) ||
+      imageRe.test(assignment) ||
       QA_FAILED_TOOL_TERMINAL_RECOVERY_PROMPT_RE.test(assignment) ||
-      /\bQA_TELEMETRY_PROBE\.md\b/u.test(assignment)
+      /\b(?:QA_TELEMETRY_PROBE\.md|OTEL-PLUGIN-USAGE-OK)\b/u.test(assignment)
     ) {
       // These fixtures finished their scripted work before the hidden check.
       // Don't replay the tool or replace the original answer with a generic response.
@@ -1674,7 +1674,7 @@ async function buildResponsesPayload(
     return buildAssistantEvents(imageCompletionReply);
   }
   if (
-    QA_IMAGE_GENERATION_PROMPT_RE.test(allInputText) &&
+    extractLatestScenarioFamilyPrompt([...allUserTexts.slice(0, -1), currentPrompt], imageRe) &&
     !hasCompletedToolOutput &&
     canCallScenarioTool(toolDeclarationBody, "image_generate")
   ) {
