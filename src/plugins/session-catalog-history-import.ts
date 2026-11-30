@@ -189,6 +189,22 @@ export async function readBoundedSessionCatalogHistory(params: {
   return result(false);
 }
 
+// Catalog items without an id are identified by content. A retained-window index
+// moves whenever newer history arrives, so it cannot name the same message twice.
+function sessionCatalogContentIdentity(
+  item: SessionCatalogTranscriptItem,
+  occurrences: Map<string, number>,
+): (string | number)[] {
+  const hash = createHash("sha256")
+    .update(
+      JSON.stringify([item.type, item.text ?? null, item.timestamp ?? null, item.model ?? null]),
+    )
+    .digest("hex");
+  const ordinal = occurrences.get(hash) ?? 0;
+  occurrences.set(hash, ordinal + 1);
+  return ["content", hash, ordinal];
+}
+
 export async function importSessionCatalogHistory(params: {
   catalogId: string;
   threadId: string;
@@ -206,6 +222,7 @@ export async function importSessionCatalogHistory(params: {
     limits: SESSION_CATALOG_CONTINUATION_LIMITS,
   });
   const fallbackTimestamp = Date.now();
+  const occurrences = new Map<string, number>();
   await withSessionTranscriptWrite(params, async (transcript) => {
     for (const [index, item] of items.entries()) {
       const imported = importedSessionCatalogMessage({
@@ -216,9 +233,11 @@ export async function importSessionCatalogHistory(params: {
       if (!imported) {
         continue;
       }
+      const itemIdentity =
+        item.id ?? JSON.stringify(sessionCatalogContentIdentity(item, occurrences));
       const message = {
         ...imported,
-        idempotencyKey: `${params.catalogId}-catalog:${params.threadId}:${item.id ?? index}`,
+        idempotencyKey: `${params.catalogId}-catalog:${params.threadId}:${itemIdentity}`,
       };
       await transcript.appendMessage({
         message,
@@ -292,24 +311,7 @@ export async function preserveSessionCatalogHistory(params: {
       if (!imported) {
         continue;
       }
-      let identity: (string | number)[];
-      if (item.id) {
-        identity = ["id", item.id];
-      } else {
-        const hash = createHash("sha256")
-          .update(
-            JSON.stringify([
-              item.type,
-              item.text ?? null,
-              item.timestamp ?? null,
-              item.model ?? null,
-            ]),
-          )
-          .digest("hex");
-        const ordinal = occurrences.get(hash) ?? 0;
-        occurrences.set(hash, ordinal + 1);
-        identity = ["content", hash, ordinal];
-      }
+      const identity = item.id ? ["id", item.id] : sessionCatalogContentIdentity(item, occurrences);
       const idempotencyKey = `catalog-preservation:${JSON.stringify([params.catalogId, params.threadId, ...identity])}`;
       params.commitGuard?.();
       const appended = await transcript.appendMessage({
