@@ -20,7 +20,7 @@ import {
 import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveUiConfiguredMainKey } from "../../lib/sessions/session-key.ts";
-import { navigateToModelProvider } from "../model-providers/navigation.ts";
+import { modelPickerNavigation, navigateToModelProvider } from "../model-providers/navigation.ts";
 import { isChatBubbleMode } from "./chat-bubble-mode.ts";
 import { bindChatGoalActions, chatGoalRecovery, submitChatGoalDraft } from "./chat-goals.ts";
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
@@ -244,11 +244,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           contextWindowAccess: mutationAccess.contextWindow,
           permissionAccess: mutationAccess.permission,
           canSelectFull: hasOperatorAdminAccess(gatewaySnapshot.hello?.auth ?? null),
-          onModelSetup: (provider) =>
-            navigateToModelProvider(this.context, currentAgentId, provider, { connect: true }),
-          onProviderSettings: (provider) =>
-            navigateToModelProvider(this.context, currentAgentId, provider),
-          onModelAccounts: () => this.context.navigate("profile"),
+          ...modelPickerNavigation(this.context, currentAgentId),
         });
     const messages = catalog ? this.history.catalogMessages : state.chatMessages;
     const publicationScope = this.captureConnectionScope();

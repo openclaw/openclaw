@@ -3,6 +3,7 @@ import { INTERNAL_MEMORY_PATH_PARAM, pathForRoute } from "../../app-route-paths.
 import type { AgentSelectionCapability } from "../../app/agent-selection.ts";
 
 export const MODEL_SETTINGS_TARGET_IDS = { behavior: "settings-model-behavior" } as const;
+export const SAVED_ACCOUNTS_TARGET_ID = "settings-profile-model-accounts";
 
 export const APPEARANCE_SETTINGS_TARGET_IDS = {
   language: "settings-language",

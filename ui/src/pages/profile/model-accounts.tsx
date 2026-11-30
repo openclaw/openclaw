@@ -13,6 +13,7 @@ import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
+import { SAVED_ACCOUNTS_TARGET_ID } from "../config/route-data.ts";
 import { createModelAccountsActions } from "./model-accounts-actions.ts";
 import { ModelAccountInventory, ModelAccountsSection } from "./model-accounts-section.tsx";
 import { ModelAccountsState, type ModelAccountsProps } from "./model-accounts-state.ts";
@@ -63,7 +64,10 @@ export function ModelAccounts(props: ModelAccountsProps) {
     };
   });
   return (
-    <openclaw-model-accounts aria-busy={actions.saving() ? "true" : "false"}>
+    <openclaw-model-accounts
+      id={SAVED_ACCOUNTS_TARGET_ID}
+      aria-busy={actions.saving() ? "true" : "false"}
+    >
       <Show when={readState().target || readState().context.gateway.snapshot.phase === "connected"}>
         <ModelAccountsSection
           readState={readState}
