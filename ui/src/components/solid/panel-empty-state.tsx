@@ -6,7 +6,6 @@ export function PanelEmptyState(props: {
   heading: string;
   description: string;
   details?: JSX.Element;
-  statusRef?: (element: HTMLDivElement) => void;
   action?: JSX.Element;
   /** Explicit session presentation; omitted keeps existing consumers unchanged. */
   presentation?: "desktop" | "mobile";
@@ -14,12 +13,7 @@ export function PanelEmptyState(props: {
   return (
     <openclaw-panel-empty-state>
       <style>{panelStyles}</style>
-      <div
-        ref={props.statusRef}
-        class="empty-state"
-        data-presentation={props.presentation}
-        role="status"
-      >
+      <div class="empty-state" data-presentation={props.presentation} role="status">
         {(!props.presentation || props.icon) && (
           <div class="empty-state__icon" aria-hidden="true">
             {props.icon}

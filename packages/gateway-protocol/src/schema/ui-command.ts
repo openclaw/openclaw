@@ -109,35 +109,15 @@ export const UiPortalPresentationSchema = closedObject({
 });
 export type UiPortalPresentation = Static<typeof UiPortalPresentationSchema>;
 
-const UiBrowserPresentationFields = { panel: Type.Literal("browser") };
-export const UiBrowserPresentationSchema = Type.Union([
-  closedObject({
-    ...UiBrowserPresentationFields,
-    status: Type.Literal("tab-displayed"),
-    targetId: NonEmptyString,
-  }),
-  closedObject({
-    ...UiBrowserPresentationFields,
-    status: Type.Literal("opened-empty"),
-  }),
-  closedObject({
-    ...UiBrowserPresentationFields,
-    status: Type.Literal("unverified"),
-    reason: stringLiteralUnion(["client-timeout", "client-disconnected"]),
-  }),
-]);
-const UiPresentationSchema = Type.Union([UiPortalPresentationSchema, UiBrowserPresentationSchema]);
-export type UiPresentation = Static<typeof UiPresentationSchema>;
-
 export const UiCommandReportParamsSchema = closedObject({
   requestId: NonEmptyString,
-  presentation: UiPresentationSchema,
+  presentation: UiPortalPresentationSchema,
 });
 export type UiCommandReportParams = Static<typeof UiCommandReportParamsSchema>;
 
 export const UiCommandResultSchema = closedObject({
   ok: Type.Boolean(),
   delivery: Type.Optional(Type.Literal("dispatched")),
-  presentation: Type.Optional(UiPresentationSchema),
+  presentation: Type.Optional(UiPortalPresentationSchema),
 });
 export type UiCommandResult = Static<typeof UiCommandResultSchema>;

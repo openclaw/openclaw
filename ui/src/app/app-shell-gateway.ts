@@ -362,8 +362,7 @@ export class ShellGatewayOwner {
         {
           detail: {
             open: command.open,
-            ...((command.panel === "portal" || command.panel === "browser") &&
-            commandParams.requestId
+            ...(command.panel === "portal" && commandParams.requestId
               ? { requestId: commandParams.requestId }
               : {}),
             ...(command.panel === "plugin"

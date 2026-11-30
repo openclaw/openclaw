@@ -49,7 +49,6 @@ export type TerminalPanelToggleDetail = {
 };
 
 export type BrowserPanelToggleDetail = {
-  requestId?: string;
   dock?: "bottom" | "right";
   expanded?: boolean;
   newTab?: boolean;

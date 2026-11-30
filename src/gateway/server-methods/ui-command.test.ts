@@ -5,7 +5,7 @@ import {
   GATEWAY_CLIENT_IDS,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
-  type UiPresentation,
+  type UiPortalPresentation,
   validateUiCommandParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
@@ -364,7 +364,7 @@ describe("ui.command gateway method", () => {
   });
 });
 
-describe("UI presentation feedback", () => {
+describe("portal presentation feedback", () => {
   function fixture(id: string = GATEWAY_CLIENT_IDS.CONTROL_UI) {
     const requester = client("portal-requester", id);
     const connection = new AbortController();
@@ -391,16 +391,11 @@ describe("UI presentation feedback", () => {
         respond: reply,
         isWebchatConnect: () => false,
       });
-    const show = (panel: "browser" | "portal" = "portal") =>
+    const show = () =>
       invoke("ui.command", {
-        command: {
-          kind: "panel",
-          panel,
-          ...(panel === "portal" ? { portalId: "app" } : {}),
-          open: true,
-        },
+        command: { kind: "panel", panel: "portal", portalId: "app", open: true },
       });
-    const report = (presentation: UiPresentation, source = requester) => {
+    const report = (presentation: UiPortalPresentation, source = requester) => {
       const payload = dispatch.mock.calls[0]?.[1];
       if (!validateUiCommandParams(payload)) {
         throw new Error("Expected a valid UI command broadcast");
@@ -446,56 +441,31 @@ describe("UI presentation feedback", () => {
     },
   );
 
-  it.each([
-    { panel: "browser", status: "tab-displayed", targetId: "shown" },
-    { panel: "browser", status: "opened-empty" },
-  ] as const)("returns the requesting Browser renderer's $status receipt", async (presentation) => {
-    const f = fixture();
-    const finished = f.show("browser");
-    expect(await f.report(presentation, client("other-tab"))).toHaveBeenCalledWith(true, {
-      ok: false,
-    });
-    expect(await f.report({ status: "unverified", reason: "client-timeout" })).toHaveBeenCalledWith(
-      true,
-      { ok: false },
-    );
-    expect(f.respond).not.toHaveBeenCalled();
-    expect(await f.report(presentation)).toHaveBeenCalledWith(true, { ok: true });
-    await finished;
-    expect(f.respond).toHaveBeenCalledWith(true, {
-      ok: true,
-      delivery: "dispatched",
-      presentation,
-    });
-  });
-
-  it.each([
-    ["portal", "timeout"],
-    ["portal", "disconnect"],
-    ["browser", "timeout"],
-    ["browser", "disconnect"],
-  ] as const)("never reports %s delivery verified after %s", async (panel, end) => {
-    vi.useFakeTimers();
-    try {
-      const f = fixture();
-      const finished = f.show(panel);
-      if (end === "disconnect") {
-        f.connection.abort();
-      } else {
-        await vi.advanceTimersByTimeAsync(8_000);
+  it.each(["timeout", "disconnect"] as const)(
+    "never reports delivery verified after %s",
+    async (end) => {
+      vi.useFakeTimers();
+      try {
+        const f = fixture();
+        const finished = f.show();
+        if (end === "disconnect") {
+          f.connection.abort();
+        } else {
+          await vi.advanceTimersByTimeAsync(8_000);
+        }
+        await finished;
+        expect(f.respond).toHaveBeenCalledWith(true, {
+          ok: true,
+          delivery: "dispatched",
+          presentation: {
+            portalId: "app",
+            status: "unverified",
+            reason: end === "timeout" ? "client-timeout" : "client-disconnected",
+          },
+        });
+      } finally {
+        vi.useRealTimers();
       }
-      await finished;
-      expect(f.respond).toHaveBeenCalledWith(true, {
-        ok: true,
-        delivery: "dispatched",
-        presentation: {
-          ...(panel === "browser" ? { panel } : { portalId: "app" }),
-          status: "unverified",
-          reason: end === "timeout" ? "client-timeout" : "client-disconnected",
-        },
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+    },
+  );
 });
