@@ -413,10 +413,9 @@ export function isAutomaticSuccessorCurrent(
 
 /**
  * The turn's answer is already delivered. When its run left a saved plan unfinished, queue one
- * follow-up turn that checks the remaining steps. A Goal successor takes precedence: callers
- * enqueue this only when the session has no active Goal. The follow-up never queues another.
+ * follow-up turn that checks the remaining steps. The follow-up never queues another.
  */
-export async function enqueuePlanFollowup(
+async function enqueuePlanFollowup(
   params: Omit<GoalContinuationParams, "initialGoalId">,
 ): Promise<boolean> {
   const eligible = createSuccessorEligibility(params, () => false);
@@ -453,6 +452,13 @@ export async function enqueuePlanFollowup(
     summaryLine: "plan-followup",
     messageId: ["plan", followup.sessionId, params.sourceRunId].join(":"),
   });
+}
+
+/** The next automatic turn after a completed one: the active Goal's continuation, else a plan check. */
+export function enqueueTurnSuccessor(
+  params: GoalContinuationParams & { goalActive: boolean },
+): Promise<boolean> {
+  return params.goalActive ? enqueueGoalContinuation(params) : enqueuePlanFollowup(params);
 }
 
 /** Child results can carry Goal context. Automatic successors still require eligible placement. */

@@ -47,11 +47,7 @@ import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./foll
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
 import { executeFollowupTurn } from "./followup-turn-execution.js";
 import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
-import {
-  enqueueGoalContinuation,
-  enqueuePlanFollowup,
-  createGoalContinuationReturn,
-} from "./goal-continuation.js";
+import { enqueueTurnSuccessor, createGoalContinuationReturn } from "./goal-continuation.js";
 import { completeFollowupRunLifecycle, type FollowupRun } from "./queue.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { isFollowupRunAborted, type QueuedFollowupReplyBatch } from "./queue/types.js";
@@ -424,37 +420,29 @@ export function createFollowupRunner(
         turn.session.storePath
       ) {
         const { key: sessionKey, storePath } = turn.session;
-        const successor = {
-          base: turn.queued,
-          result: completedAccounting.runResult,
-          expectedSession: completedAccounting.expectedSession,
-          sessionKey,
-          storePath,
-          reader: getReplyOperationSessionReader(turn.operation),
-          queueKey: turn.queued.run.sessionKey ?? sessionKey,
-          settings: resolveQueueSettings({
-            cfg: turn.config,
-            sessionEntry: turn.session.current(),
-            channel: turn.queued.originatingChannel,
-          }),
-          sourceRunId: turn.runId,
-          operation: turn.operation,
-          runFollowup,
-        };
-        // An active Goal owns the next automatic turn; a plan follow-up never competes with it.
-        const goalActive = completedAccounting.activeSessionEntry?.goal?.status === "active";
         await withSessionControllerOwner(turn.operation, () =>
-          goalActive
-            ? enqueueGoalContinuation({
-                ...successor,
-                initialGoalId:
-                  runWithGoalReturn(() =>
-                    readCreatedGoalContinuationId(turn.runId, turn.operation),
-                  ) ??
-                  turn.queued.goalContinuation?.goalId ??
-                  initialGoalId,
-              })
-            : enqueuePlanFollowup(successor),
+          enqueueTurnSuccessor({
+            goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
+            base: turn.queued,
+            result: completedAccounting.runResult,
+            initialGoalId:
+              runWithGoalReturn(() => readCreatedGoalContinuationId(turn.runId, turn.operation)) ??
+              turn.queued.goalContinuation?.goalId ??
+              initialGoalId,
+            expectedSession: completedAccounting.expectedSession,
+            sessionKey,
+            storePath,
+            reader: getReplyOperationSessionReader(turn.operation),
+            queueKey: turn.queued.run.sessionKey ?? sessionKey,
+            settings: resolveQueueSettings({
+              cfg: turn.config,
+              sessionEntry: turn.session.current(),
+              channel: turn.queued.originatingChannel,
+            }),
+            sourceRunId: turn.runId,
+            operation: turn.operation,
+            runFollowup,
+          }),
         );
       }
     } catch (error) {

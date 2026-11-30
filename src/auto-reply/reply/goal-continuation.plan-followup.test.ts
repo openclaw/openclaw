@@ -7,7 +7,7 @@ import {
   sessionControllerMailboxes,
   retireSessionControllerInput,
 } from "../../sessions/session-controller.mailbox.js";
-import { enqueueGoalContinuation, enqueuePlanFollowup } from "./goal-continuation.js";
+import { enqueueGoalContinuation, enqueueTurnSuccessor } from "./goal-continuation.js";
 import { entry, fixture, identity, normal, operations } from "./goal-continuation.test-support.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
 
@@ -57,7 +57,7 @@ describe("Plan follow-up after a delivered answer", () => {
   it("queues one hidden follow-up turn for the same transcript", async () => {
     const f = planFixture();
     f.params.base.goalContinuation = identity;
-    expect(await enqueuePlanFollowup(f.params)).toBe(true);
+    expect(await enqueueTurnSuccessor({ ...f.params, goalActive: false })).toBe(true);
     const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
     expect(queued.planFollowup).toEqual({
       sessionId: identity.sessionId,
@@ -122,7 +122,7 @@ describe("Plan follow-up after a delivered answer", () => {
       f.reserveInput();
     }
     vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
-    expect(await enqueuePlanFollowup(f.params)).toBe(false);
+    expect(await enqueueTurnSuccessor({ ...f.params, goalActive: false })).toBe(false);
     expect(enqueueFollowupRun).not.toHaveBeenCalled();
   });
 
@@ -132,7 +132,7 @@ describe("Plan follow-up after a delivered answer", () => {
       ...withoutGoal(),
       sessionId: "compaction-successor",
     });
-    expect(await enqueuePlanFollowup(f.params)).toBe(true);
+    expect(await enqueueTurnSuccessor({ ...f.params, goalActive: false })).toBe(true);
   });
 
   it("does not let a Goal successor inherit a plan follow-up's admission marker", async () => {
