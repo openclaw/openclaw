@@ -461,7 +461,7 @@ describe("Search settings", () => {
   });
 
   it.each(["success", "provider error", "request error"] as const)(
-    "locks the query through %s and clears health on editing",
+    "shows %s for the submitted query and clears health on editing",
     async (outcome) => {
       const page = await mount();
       const query = page.input("Search query");
@@ -473,7 +473,7 @@ describe("Search settings", () => {
       page.click("Test search");
       expect(page.calls("webSearch.test")).toHaveLength(1);
       try {
-        await waitForSolid(() => expect(query).toMatchObject({ disabled: true, value: "Query A" }));
+        await waitForSolid(() => page.expectStatus("Searching…"));
       } finally {
         if (outcome === "request error") {
           pending.reject(new Error("Previous transport error"));
@@ -520,7 +520,7 @@ describe("Search settings", () => {
           page.expectNoText("Previous transport error");
           page.expectStatus("Searching…");
           expect(page.input("Search query")).toBe(query);
-          expect(query.disabled).toBe(true);
+          expect(query.disabled).toBe(false);
           expect(page.button("Searching…")).toBe(button);
         });
         retry.complete();
@@ -535,6 +535,42 @@ describe("Search settings", () => {
       page.expectText("Not tested");
       page.expectNoText("Previous");
       expect(page.element.querySelector('a[href="https://a.test/previous"]')).toBeNull();
+    },
+  );
+
+  it.each(["success", "failure"] as const)(
+    "keeps the next draft through a late %s",
+    async (outcome) => {
+      const page = await mount();
+      const query = page.edit("Search query", "Query A", false);
+      const pending = createDeferred<unknown>();
+      page.setTestResponse(pending.promise);
+      page.click("Test search");
+      try {
+        await waitForSolid(() => page.expectStatus("Searching…"));
+        await userEvent.fill(query, "Query B");
+        await userEvent.keyboard("{Enter}");
+        page.expectStatus("Not tested");
+        expect(page.button("Searching…").disabled).toBe(true);
+        expect(page.calls("webSearch.test").map(([, params]) => params)).toEqual([
+          expect.objectContaining({ query: "Query A" }),
+        ]);
+      } finally {
+        if (outcome === "success") {
+          pending.resolve(searchResult({ content: "Previous answer" }));
+        } else {
+          pending.reject(new Error("Previous transport error"));
+        }
+      }
+      await page.settle();
+      expect(query.value).toBe("Query B");
+      page.expectStatus("Not tested");
+      page.expectNoText("Previous transport error", "Search succeeded");
+      page.setTestResponse(Promise.resolve(searchResult({ content: "New answer" })));
+      page.click("Test search");
+      await page.settle();
+      expect(page.calls("webSearch.test")[1]?.[1]).toMatchObject({ query: "Query B" });
+      page.expectStatus("Search succeeded");
     },
   );
 
@@ -845,7 +881,7 @@ describe("Search configuration lifecycle", () => {
         await page.settle(true);
         page.expectStatus("Search succeeded");
       } else {
-        await waitForSolid(() => expect(page.input("Search query").disabled).toBe(true));
+        await waitForSolid(() => page.expectStatus("Searching…"));
       }
       page.runtime.patchForm(endpointPath, "https://draft.example.test");
       await waitForSolid(() => page.expectStatus("Not tested"));

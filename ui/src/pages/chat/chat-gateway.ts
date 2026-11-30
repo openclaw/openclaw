@@ -83,7 +83,11 @@ function resolveGatewayErrorText(
   return messageText || "chat error";
 }
 
-export function handleChatGatewayEvent(state: ChatState, incoming?: ChatEventPayload) {
+export function handleChatGatewayEvent(
+  state: ChatState,
+  incoming?: ChatEventPayload,
+  eventSeq?: number,
+) {
   if (!incoming) {
     return null;
   }
@@ -257,6 +261,7 @@ export function handleChatGatewayEvent(state: ChatState, incoming?: ChatEventPay
           getChatSessionProjection(state, scope),
           normalizedFinalMessage ? { ...payload, message: normalizedFinalMessage } : payload,
           scope,
+          eventSeq,
         )
       : null;
   if (projectedRun) {

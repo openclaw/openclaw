@@ -22,14 +22,8 @@ import {
 import { createChatAbortOps } from "./chat-abort-ops.js";
 import { accessLossStopText } from "./operator-refusal.js";
 import { stopExactClientRun } from "./server-methods/chat-abort-exact-run.js";
-import {
-  captureAbortedPartial,
-  deferAbortedPartialPersistence,
-  prepareChatAbortSessionSnapshot,
-  type AbortedPartialSnapshot,
-} from "./server-methods/chat-aborted-partial.js";
+import { prepareChatAbortSessionSnapshot } from "./server-methods/chat-aborted-partial.js";
 import { injectGatewayAssistantMessage } from "./server-methods/chat-inject.js";
-import { persistAbortedPartials } from "./server-methods/chat-transcript-persistence.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 
@@ -86,7 +80,7 @@ export async function stopWorkStartedBy(
     {
       agentId?: string;
       runs: number;
-      saves: Promise<void>[];
+      saves: Promise<unknown>[];
       conversation?: StoppedConversation;
     }
   >();
@@ -177,10 +171,10 @@ async function stopRun(
   active: RpcSourceRef,
   stopReason: AccessLossStopReason,
 ) {
-  const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
+  const { sessionKey, agentId } = getRpcSourceIdentity(active);
   const cfg = context.getRuntimeConfig();
+  // The notice pins the conversation the run was stopped in, read before the Stop.
   const session = await prepareChatAbortSessionSnapshot({ cfg, key: sessionKey, agentId });
-  let snapshot: AbortedPartialSnapshot | undefined;
   const { aborted, descendants, failure } = await stopExactClientRun({
     ops: createChatAbortOps(context),
     cfg,
@@ -189,29 +183,9 @@ async function stopRun(
     stopReason,
     hookContext: {},
     stoppedSession: { agentId, sessionKey },
-    onAbortPrepared: () => {
-      const text = context.chatRunState.resolveBuffer(runId, { final: true }).text;
-      if (active.adapter.controlUiVisible === false || !text?.trim()) {
-        return undefined;
-      }
-      snapshot = captureAbortedPartial({
-        runId,
-        sessionKey,
-        sessionId,
-        agentId,
-        text,
-        abortOrigin: "rpc",
-        resolveTerminalProducer: active.adapter.resolveTerminalProducer,
-        session,
-      });
-      return deferAbortedPartialPersistence(snapshot, context);
-    },
   });
   if (aborted) {
-    await Promise.all([
-      snapshot && persistAbortedPartials({ context, snapshots: [snapshot] }),
-      waitForChatAbortTerminalPersistence(active),
-    ]);
+    await waitForChatAbortTerminalPersistence(active);
   }
   if (failure) {
     throw failure.error;
@@ -234,12 +208,8 @@ async function stopRun(
           },
         }
       : undefined;
+  // The run's producer saves its partial; the notice orders after that save.
   return aborted
-    ? {
-        sessionKey,
-        agentId,
-        conversation,
-        deferredSave: snapshot?.ok ? snapshot.settlement.deferred : undefined,
-      }
+    ? { sessionKey, agentId, conversation, deferredSave: active.adapter.abortedPartialSave }
     : undefined;
 }

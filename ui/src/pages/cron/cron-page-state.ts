@@ -617,7 +617,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     // Synchronize the revision-bound catalog before validating a possibly replaced definition.
     eventSource.sync();
-    const eventErrors = validateCronEventSelection(cron.cronForm, eventSource.view);
+    const source = eventSource.view;
+    if (source.loading) {
+      return;
+    }
+    const eventErrors = validateCronEventSelection(cron.cronForm, source);
     const persistedPayload = cron.cronEditingJob?.payload;
     const modelErrors = validateCronModelThinkingSelection(
       cron.cronForm,

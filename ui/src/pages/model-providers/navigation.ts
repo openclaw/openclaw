@@ -6,27 +6,21 @@ export function openModelProviderSettings(
   provider?: string,
   options: { connect?: boolean } = {},
 ) {
-  context?.navigate(
-    "model-providers",
-    provider
-      ? {
-          search: `?provider=${encodeURIComponent(provider)}${options.connect ? "&connect=1" : ""}`,
-        }
-      : undefined,
-  );
+  const search = provider
+    ? `?provider=${encodeURIComponent(provider)}${options.connect ? "&connect=1" : ""}`
+    : options.connect
+      ? "?connect=1"
+      : undefined;
+  context?.navigate("model-providers", search ? { search } : undefined);
 }
 
 export function navigateToModelProvider(
   context: Pick<ApplicationContext, "navigate" | "settingsAgentSelection"> | undefined,
   agentId: string | null,
-  provider: string | undefined,
+  provider?: string,
   options: { connect?: boolean } = {},
 ) {
-  if (!provider) {
-    context?.navigate("model-setup");
-    return;
-  }
   // Settings owns a separate agent selection; preserve the composer's source agent.
   context?.settingsAgentSelection.set(agentId);
-  openModelProviderSettings(context, provider, options);
+  openModelProviderSettings(context, provider, provider ? options : { connect: true });
 }

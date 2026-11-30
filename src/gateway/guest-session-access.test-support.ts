@@ -33,6 +33,8 @@ type GuestGatewayOptions = {
   approvalOwnership?: boolean;
   invitedScopes?: OperatorScope[];
   maxInvitedAccess?: "read" | "suggest" | "send";
+  /** "creator" makes carol an uncapped non-admin writer instead of a capped invitee. */
+  carolRole?: "invited" | "creator";
   invitedTools?: string[];
   cronEnabled?: boolean;
   invitedAlsoAllow?: string[];
@@ -68,7 +70,7 @@ async function startInvitedGuestGateway(
   setDisplayName(bob.id, "Bob");
   setUserProfileRole(bob.id, "guest");
   setDisplayName(carol.id, "Carol");
-  setUserProfileRole(carol.id, "invited");
+  setUserProfileRole(carol.id, options.carolRole ?? "invited");
   const senderEmail = options.approvalOwnership
     ? "admin@committed-mention.example.test"
     : "alice@committed-mention.example.test";

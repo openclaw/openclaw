@@ -149,7 +149,7 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     runsSortDir: page.cron().cronRunsSortDir,
     eventSource,
     fieldErrors,
-    canSubmit: page.cron().connected && !hasCronFormErrors(fieldErrors),
+    canSubmit: page.cron().connected && !eventSource.loading && !hasCronFormErrors(fieldErrors),
     agentsList,
     models,
     timezoneSuggestions,

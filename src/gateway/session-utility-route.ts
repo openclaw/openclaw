@@ -8,12 +8,13 @@ export function resolveSessionUtilityPrimary(
   cfg: OpenClawConfig,
   agentId: string,
   entry?: Partial<SessionEntry>,
+  profileSource: "session" | "agent" = "session",
 ) {
   const model = resolveSessionModelRef(cfg, entry, agentId);
   if (!model) {
     return undefined;
   }
-  let profile = entry?.authProfileOverride?.trim();
+  let profile = profileSource === "session" ? entry?.authProfileOverride?.trim() : undefined;
   if (!profile) {
     const configured = resolveNativeModelPrimary(cfg, agentId);
     const configuredProfile = configured && splitTrailingAuthProfile(configured).profile;
