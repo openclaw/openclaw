@@ -409,9 +409,9 @@ it("resolves creator defaults with trusted creation attribution during planning"
   const planFor = (cronConfig: CronConfig) =>
     planCronJobMutation(
       { version: 1, jobs: [] },
-      { kind: "add", input: routeless(), options: { createdActor: alice } },
+      { kind: "add", input: routeless(), options: { captured: false, createdActor: alice } },
       {
-        now: NOW,
+        nowMs: NOW,
         defaultAgentId: "main",
         cronConfig,
         configuredChannels: options.configuredChannels,
