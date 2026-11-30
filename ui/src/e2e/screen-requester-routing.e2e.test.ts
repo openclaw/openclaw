@@ -462,16 +462,18 @@ suite.define(() => {
     await Promise.all(deliveries);
     expect(await requester.gateway.getRequests("ui.command.result")).toHaveLength(reportsBefore);
     expect(new URL(requester.page.url()).pathname).toBe(controlUiSessionPath(destination));
-    expect((await showBrowser(destination)).details).toEqual({
+    // Both browser contexts are open. Only a foreground document can attest to display.
+    await requester.page.bringToFront();
+    expect(await requester.page.evaluate(() => document.visibilityState)).toBe("visible");
+    const foreground = showBrowser(destination);
+    const panel = requester.page.locator("openclaw-browser-panel:visible");
+    await panel.getByText("A shared browser for you and the agent.", { exact: true }).waitFor();
+    expect((await foreground).details).toEqual({
       ok: true,
       delivery: "dispatched",
       presentation: { panel: "browser", status: "opened-empty" },
     });
     await Promise.all(deliveries);
-    await requester.page
-      .locator("openclaw-browser-panel:visible")
-      .getByText("A shared browser for you and the agent.", { exact: true })
-      .waitFor();
     expect(await other.gateway.getRequests("ui.command.result")).toHaveLength(0);
   });
 });
