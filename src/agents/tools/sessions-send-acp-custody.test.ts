@@ -251,29 +251,21 @@ it.each(["allowed", "revoked", "replaced"] as const)(
             expect(admissions).toEqual([expect.stringContaining(resultText)]);
           } else {
             expect(admissions).toEqual([]);
-          }
-          if (boundary === "revoked") {
             const target = {
               agentId: "main",
               sessionKey: parentKey,
               sessionId: parent.sessionId,
               storePath: (await loadSessionEntryAsync(parentKey, { agentId: "main" })).storePath,
             };
-            expect(
-              loadTranscriptEventsSync(target).filter((event) =>
-                JSON.stringify(event).includes("withheld:"),
-              ),
-            ).toHaveLength(1);
-            expect((await listSessionPendingInputs(target)).items).toEqual(
-              expect.arrayContaining([
-                expect.objectContaining({
-                  state: "cancelled",
-                  message: expect.objectContaining({
-                    content: expect.stringContaining(resultText),
-                  }),
-                }),
-              ]),
+            const transcript = loadTranscriptEventsSync(target).map((event) =>
+              JSON.stringify(event),
             );
+            if (boundary === "revoked") {
+              expect(transcript.filter((event) => event.includes("withheld:"))).toHaveLength(1);
+            }
+            expect(transcript.join("\n")).not.toContain(resultText);
+            // Admission refuses the returned turn before staging any input to cancel.
+            expect(await listSessionPendingInputs(target)).toEqual({ items: [], total: 0 });
           }
         } finally {
           releaseChild.resolve();
