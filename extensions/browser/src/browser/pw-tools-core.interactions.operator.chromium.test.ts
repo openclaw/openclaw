@@ -94,6 +94,17 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
       expect(await select.inputValue()).toBe("May");
       expect(await select.evaluate((node) => node.matches(":open"))).toBe(false);
       expect(await button.isVisible()).toBe(true);
+      const reopened = await send([{ kind: "clickCoords", x: field.x + 4, y: field.y + 4 }]);
+      await select
+        .locator("option")
+        .first()
+        .evaluate((option) => {
+          option.setAttribute("disabled", "");
+        });
+      await expect(
+        send([{ kind: "selectOption", menuId: reopened.selectMenu!.id, index: 0 }]),
+      ).rejects.toThrow("The dropdown changed");
+      expect(await select.evaluate((node) => node.matches(":open"))).toBe(false);
     },
   );
 

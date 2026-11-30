@@ -2,6 +2,7 @@ import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { CDPSession, Frame, Page } from "playwright-core";
 import { getPwAiModule } from "../pw-ai-module.js";
 import { watchPanelPasskeys } from "../pw-panel-passkeys.js";
+import { frameOwnsPanelSelect } from "../pw-panel-select.js";
 import { clearBrowserScreencastTokens, type BrowserScreencastTokenParams } from "./tokens.js";
 
 const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
@@ -143,6 +144,7 @@ class BrowserScreencastSession {
       this.page = page;
       page.on("close", this.onTargetClosed);
       page.on("framenavigated", this.onNavigation);
+      page.on("framedetached", this.onSelectFrameChanged);
       page.on("load", this.onLoad);
       await this.checkNavigation(page.url());
       if (this.params.observePasskeys && !this.closed) {
@@ -183,6 +185,14 @@ class BrowserScreencastSession {
   private readonly onNavigation = (frame: Frame): void => {
     if (frame === this.page?.mainFrame()) {
       void this.trackWork(this.checkNavigation(this.page.url()));
+    } else {
+      this.onSelectFrameChanged(frame);
+    }
+  };
+
+  private readonly onSelectFrameChanged = (frame: Frame): void => {
+    if (this.page && this.metadata && frameOwnsPanelSelect(this.page, frame)) {
+      this.publishMetadata(true);
     }
   };
 
@@ -404,6 +414,7 @@ class BrowserScreencastSession {
     this.params.lifecycleSignal.removeEventListener("abort", this.onTargetClosed);
     this.page?.off("close", this.onTargetClosed);
     this.page?.off("framenavigated", this.onNavigation);
+    this.page?.off("framedetached", this.onSelectFrameChanged);
     this.page?.off("load", this.onLoad);
     const viewers = [...this.viewers.keys()];
     const requesters = [...this.viewers.values()];

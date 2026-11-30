@@ -387,13 +387,17 @@ export function isBrowserScreencastUnsupportedError(error: unknown): boolean {
   );
 }
 
-export async function captureBrowserScreenshot(client: BrowserRequestClient, targetId: string) {
+export async function captureBrowserScreenshot(
+  client: BrowserRequestClient,
+  targetId: string,
+  selectMenuId?: string,
+) {
   const result = asRecord(
     await browserRequest(client, {
       method: "POST",
       path: "/screenshot",
       query: { operatorInput: false },
-      body: { targetId, type: "png" },
+      body: { targetId, type: "png", ...(selectMenuId && { selectMenuId }) },
     }),
   );
   const path = stringOrEmpty(result?.path);
@@ -402,6 +406,9 @@ export async function captureBrowserScreenshot(client: BrowserRequestClient, tar
   }
   return {
     path,
+    ...(typeof result?.closedSelectMenuId === "string" && {
+      closedSelectMenuId: result.closedSelectMenuId,
+    }),
     url: stringOrEmpty(result?.url),
   };
 }

@@ -13,10 +13,23 @@ const menus = new WeakMap<
   Page,
   {
     id: string;
+    frame: Frame;
     element: ElementHandle<SelectElement>;
     options: JSHandle<HTMLOptionElement[]>;
   }
 >();
+
+export function frameOwnsPanelSelect(page: Page, frame: Frame): boolean {
+  return menus.get(page)?.frame === frame;
+}
+
+export async function isPanelSelectOpen(page: Page, id: string): Promise<boolean> {
+  const menu = menus.get(page);
+  return (
+    menu?.id === id &&
+    (await menu.element.evaluate((node) => node.matches(":open")).catch(() => false))
+  );
+}
 
 // The focused frame chain follows the actual click through transformed and cross-origin frames.
 export async function readPanelSelect(page: Page): Promise<PanelSelectMenu | undefined> {
@@ -76,7 +89,7 @@ export async function readPanelSelect(page: Page): Promise<PanelSelectMenu | und
       }),
     );
     const id = randomUUID();
-    menus.set(page, { id, element, options });
+    menus.set(page, { id, frame, element, options });
     return { id, options: choices };
   }
 }
@@ -96,32 +109,7 @@ export async function finishPanelSelect(
     return false;
   }
   menus.delete(page);
-  try {
-    // Preserve the option the user actually saw if the site reorders or replaces its options.
-    if (index !== null) {
-      const option = await menu.options.evaluateHandle((items, i) => items[i] ?? null, index);
-      try {
-        const choice = option.asElement();
-        if (
-          !choice ||
-          !(await choice.evaluate(
-            (item, select) =>
-              select.matches(":open") &&
-              item.closest("select") === select &&
-              !item.matches(":disabled"),
-            menu.element,
-          ))
-        ) {
-          throw new Error("The dropdown changed. Open it again to choose an option.");
-        }
-        await menu.element.selectOption(choice, {
-          timeout: resolveActInteractionTimeoutMs(),
-          signal,
-        });
-      } finally {
-        await option.dispose();
-      }
-    }
+  const closeNativePopup = async () => {
     // CDP Escape does not close the macOS popup. Blurring the control dismisses it;
     // restore focus only if the page did not move it during the blur event.
     return await menu.element
@@ -147,6 +135,38 @@ export async function finishPanelSelect(
         }
         throw error;
       });
+  };
+  try {
+    // Preserve the option the user actually saw if the site reorders or replaces its options.
+    if (index !== null) {
+      const option = await menu.options.evaluateHandle((items, i) => items[i] ?? null, index);
+      try {
+        const choice = option.asElement();
+        if (
+          !choice ||
+          !(await choice.evaluate(
+            (item, select) =>
+              select.matches(":open") &&
+              item.closest("select") === select &&
+              !item.matches(":disabled"),
+            menu.element,
+          ))
+        ) {
+          throw new Error("The dropdown changed. Open it again to choose an option.");
+        }
+        await menu.element.selectOption(choice, {
+          timeout: resolveActInteractionTimeoutMs(),
+          signal,
+        });
+      } catch (error) {
+        // Preserve the choice error, including when the page disabled or removed the option.
+        await closeNativePopup().catch(() => {});
+        throw error;
+      } finally {
+        await option.dispose();
+      }
+    }
+    return await closeNativePopup();
   } finally {
     await Promise.all([menu.element.dispose(), menu.options.dispose()]);
   }

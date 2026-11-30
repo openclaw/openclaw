@@ -29,12 +29,12 @@ import {
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import { getLoadedPwAiModule, getPwAiModule } from "../pw-ai-module.js";
 import { finalizeRoleSnapshot } from "../pw-role-snapshot.js";
-import type { AnnotationItem } from "../screenshot-annotate.js";
 import { scaleAnnotations } from "../screenshot-annotate.js";
 import {
   DEFAULT_BROWSER_SCREENSHOT_MAX_BYTES,
   DEFAULT_BROWSER_SCREENSHOT_MAX_SIDE,
   normalizeBrowserScreenshot,
+  type ScreenshotCapture,
 } from "../screenshot.js";
 import { resolveProfileHeadless } from "../server-context.availability.js";
 import type { BrowserRouteContext } from "../server-context.js";
@@ -60,14 +60,6 @@ import { EXISTING_SESSION_LIMITS } from "./existing-session-limits.js";
 import { readRoutePositiveInteger, readRouteTimerTimeoutMs } from "./route-numeric.js";
 import type { BrowserRouteRegistrar } from "./types.js";
 import { jsonError, runProfileRouteOperation, toBoolean, toStringOrEmpty } from "./utils.js";
-
-type ScreenshotCapture = {
-  buffer: Buffer;
-  labels?: number;
-  skipped?: number;
-  truncated?: boolean;
-  annotations?: AnnotationItem[];
-};
 
 async function saveBrowserMedia(buffer: Buffer, contentType: string, maxBytes: number) {
   await ensureMediaDir();
@@ -106,6 +98,7 @@ async function saveBrowserScreenshot(capture: ScreenshotCapture, type: "png" | "
   );
   return {
     imagePath,
+    ...(capture.closedSelectMenuId && { closedSelectMenuId: capture.closedSelectMenuId }),
     imageType: normalized.contentType?.includes("jpeg") ? "jpeg" : type,
     ...(typeof capture.labels === "number" ? { labels: true, labelsCount: capture.labels } : {}),
     ...(typeof capture.skipped === "number" ? { labelsSkipped: capture.skipped } : {}),
@@ -338,6 +331,7 @@ export function registerBrowserAgentSnapshotRoutes(
                 })
               : undefined;
           const screenshotOptions: Parameters<typeof pw.takeScreenshotViaPlaywright>[0] = {
+            ...(typeof body.selectMenuId === "string" && { selectMenuId: body.selectMenuId }),
             cdpUrl,
             targetId: tab.targetId,
             ref,
