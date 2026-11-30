@@ -126,10 +126,10 @@ function pathFacts(targetPath: string) {
   const absolute = path.resolve(targetPath);
   const root = getPluginCacheRoot(path.dirname(absolute));
   const key = path.basename(absolute);
-  let facts = root.paths.get(key);
+  let facts = root.paths?.get(key);
   if (!facts) {
     facts = {};
-    root.paths.set(key, facts);
+    (root.paths ??= new Map()).set(key, facts);
   }
   return facts;
 }
@@ -248,7 +248,7 @@ export function checkPluginCacheEntry(params: {
 }): PluginEntryCheck {
   let root = getPluginCacheRoot(params.rootDir);
   const key = entryKey(params.relativePath, params.rejectHardlinks);
-  const cached = root.checkedEntries.get(key);
+  const cached = root.checkedEntries?.get(key);
   if (cached) {
     return cached;
   }
@@ -298,7 +298,7 @@ export function checkPluginCacheEntry(params: {
   if (!checked.ok) {
     materializeErrorStack(checked.error);
   }
-  root.checkedEntries.set(key, checked);
+  (root.checkedEntries ??= new Map()).set(key, checked);
   return checked;
 }
 
@@ -315,11 +315,11 @@ export function readPluginCacheFile(params: {
   const maxBytes =
     params.maxBytes === null ? undefined : (params.maxBytes ?? DEFAULT_PLUGIN_METADATA_MAX_BYTES);
   const key = entryKey(params.relativePath, params.rejectHardlinks);
-  let cached = root.files.get(key) ?? root.files.get(JSON.stringify([key, maxBytes]));
+  let cached = root.files?.get(key) ?? root.files?.get(JSON.stringify([key, maxBytes]));
   // A successful strict check also satisfies the bundled/raw-reader policy;
   // its failures never stand in for a more permissive read.
   if (!cached && !params.rejectHardlinks) {
-    const strict = root.files.get(entryKey(params.relativePath, true));
+    const strict = root.files?.get(entryKey(params.relativePath, true));
     cached = strict?.ok ? strict : undefined;
   }
   if (cached) {
@@ -327,17 +327,17 @@ export function readPluginCacheFile(params: {
   }
   const lexicalRoot = path.resolve(params.rootDir);
   const requestedPath = path.resolve(lexicalRoot, params.relativePath);
-  const checked = root.checkedEntries.get(key);
+  const checked = root.checkedEntries?.get(key);
   if (pathFacts(requestedPath).exists === false || (checked && (!checked.ok || !checked.exists))) {
     const entry: PluginFileCacheEntry = {
       ok: false,
       failure: checked && !checked.ok ? checked : { ok: false, reason: "path" },
     };
-    root.files.set(key, entry);
+    (root.files ??= new Map()).set(key, entry);
     return entry;
   }
   const canonicalRoot = params.rootRealPath ?? pluginCacheRealpathSync(lexicalRoot) ?? lexicalRoot;
-  const canonicalCached = getPluginCacheRoot(canonicalRoot).files.get(key);
+  const canonicalCached = getPluginCacheRoot(canonicalRoot).files?.get(key);
   if (canonicalCached?.ok) {
     bindPluginCacheRoot(lexicalRoot, canonicalRoot);
     return enforceFileSize(canonicalCached, maxBytes);
@@ -373,7 +373,7 @@ export function readPluginCacheFile(params: {
           : readFileDescriptorBoundedSync(opened.fd, maxBytes);
       entry = capturedPluginFile(opened.path, opened.rootRealPath, contents, opened.stat);
       Object.assign(pathFacts(absolutePath), { exists: true, stat: new CachedStat(opened.stat) });
-      root.checkedEntries.set(key, {
+      (root.checkedEntries ??= new Map()).set(key, {
         ok: true,
         path: opened.path,
         rootRealPath: opened.rootRealPath,
@@ -394,7 +394,7 @@ export function readPluginCacheFile(params: {
   if (!entry.ok) {
     materializeErrorStack(entry.failure.error);
   }
-  root.files.set(entry.ok ? key : JSON.stringify([key, maxBytes]), entry);
+  (root.files ??= new Map()).set(entry.ok ? key : JSON.stringify([key, maxBytes]), entry);
   return entry;
 }
 
@@ -410,11 +410,11 @@ function readPluginCacheRegularFile(params: {
   const filename = path.basename(absolutePath);
   const key = JSON.stringify(["regular", filename]);
   const limitKey = JSON.stringify(["regular", filename, params.maxBytes]);
-  let entry = root.files.get(key) ?? root.files.get(limitKey);
+  let entry = root.files?.get(key) ?? root.files?.get(limitKey);
   // Absence is shared across reader policies; successful reads still require each policy's checks.
   if (!entry && pathFacts(absolutePath).exists === false) {
     entry = { ok: false, failure: { ok: false, reason: "path" } };
-    root.files.set(key, entry);
+    (root.files ??= new Map()).set(key, entry);
   }
   if (!entry) {
     try {
@@ -424,12 +424,12 @@ function readPluginCacheRegularFile(params: {
       });
       entry = capturedPluginFile(path.join(canonicalRoot, filename), canonicalRoot, contents, stat);
       Object.assign(pathFacts(absolutePath), { exists: true, stat: new CachedStat(stat) });
-      root.files.set(key, entry);
+      (root.files ??= new Map()).set(key, entry);
     } catch (error) {
       materializeErrorStack(error);
       entry = { ok: false, failure: { ok: false, reason: "io", error } };
       // A size rejection cannot stand in for an uncapped reader's policy.
-      root.files.set(
+      (root.files ??= new Map()).set(
         error instanceof FsSafeError && error.code === "too-large" ? limitKey : key,
         entry,
       );

@@ -176,9 +176,9 @@ type BundledEntryBoundaryInfo = {
 
 function resolveBundledEntryBoundaryInfo(importMetaUrl: string): BundledEntryBoundaryInfo {
   const cacheKey = `${process.argv[1] ?? ""}\0${importMetaUrl}`;
-  const entryBoundaryInfoCache = getPluginCacheRoot(
+  const entryBoundaryInfoCache = (getPluginCacheRoot(
     resolveEntryBoundaryRoot(importMetaUrl),
-  ).entryBoundaries;
+  ).entryBoundaries ??= new Map());
   const cached = entryBoundaryInfoCache.get(cacheKey);
   if (cached) {
     return cached;
@@ -316,9 +316,9 @@ function createBundledEntryModulePathCacheKey(importMetaUrl: string, specifier: 
 
 function resolveBundledEntryModulePath(importMetaUrl: string, specifier: string): string {
   const cacheKey = createBundledEntryModulePathCacheKey(importMetaUrl, specifier);
-  const resolvedModulePaths = getPluginCacheRoot(
+  const resolvedModulePaths = (getPluginCacheRoot(
     resolveEntryBoundaryRoot(importMetaUrl),
-  ).entryPaths;
+  ).entryPaths ??= new Map());
   const cached = resolvedModulePaths.get(cacheKey);
   if (cached) {
     if ("error" in cached) {

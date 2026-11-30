@@ -69,7 +69,7 @@ export function resolvePluginRuntimeArtifactSelection(
     source: pluginCacheRealpathSync(params.source) ?? path.resolve(params.source),
     rootDir: pluginCacheRealpathSync(params.rootDir) ?? path.resolve(params.rootDir),
   });
-  const artifacts = getPluginCacheRoot(rootDir).runtimeArtifacts;
+  const artifacts = (getPluginCacheRoot(rootDir).runtimeArtifacts ??= new Map());
   const key = JSON.stringify([
     params.source,
     params.entryKind,
@@ -218,7 +218,7 @@ export function resolvePreferredBundledRootArtifact(params: {
   rootDir: string;
   packageManifest?: OpenClawPackageManifest;
 }): PluginRuntimeArtifact {
-  const artifacts = getPluginCacheRoot(params.rootDir).runtimeArtifacts;
+  const artifacts = (getPluginCacheRoot(params.rootDir).runtimeArtifacts ??= new Map());
   const key = JSON.stringify([
     "bundled-root",
     params.source,

@@ -64,7 +64,7 @@ function resolveFacadeModuleLocation(
     ...params,
     bundledPluginsDir: resolveBundledPluginsDir(params.env ?? process.env),
   })}`;
-  const artifacts = getPluginCacheRoot(OPENCLAW_PACKAGE_ROOT).artifacts;
+  const artifacts = (getPluginCacheRoot(OPENCLAW_PACKAGE_ROOT).artifacts ??= new Map());
   const cached = artifacts.get(resolutionKey);
   if (cached !== undefined) {
     return cached;

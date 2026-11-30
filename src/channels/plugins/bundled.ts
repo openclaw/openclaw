@@ -106,7 +106,7 @@ function resolveBundledChannelBoundaryRoot(params: {
     params.metadata.dirName,
     params.modulePath,
   ].join("\0");
-  const artifacts = getPluginCacheRoot(params.packageRoot).artifacts;
+  const artifacts = (getPluginCacheRoot(params.packageRoot).artifacts ??= new Map());
   const cached = artifacts.get(`bundled-channel-boundary:${cacheKey}`);
   if (cached) {
     return cached.boundaryRoot;

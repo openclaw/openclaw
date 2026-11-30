@@ -164,7 +164,7 @@ function resolveSetupApiPath(
   rootDir: string,
   options?: { includeBundledSourceFallback?: boolean },
 ): string | null {
-  const artifacts = getPluginCacheRoot(rootDir).artifacts;
+  const artifacts = (getPluginCacheRoot(rootDir).artifacts ??= new Map());
   const key = `setup-api:${options?.includeBundledSourceFallback !== false}:${RUNNING_FROM_BUILT_ARTIFACT}`;
   const cached = artifacts.get(key);
   if (cached !== undefined) {
