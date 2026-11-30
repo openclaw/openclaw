@@ -1870,6 +1870,7 @@ const startupEnglish = {
       discussionEmpty: "Open the shared discussion for this session.",
       dashboard: "Dashboard",
       dashboardOptions: "Dashboard options",
+      showDashboard: "Show dashboard",
       dashboardSize: "Size",
       dashboardEmpty: "This task does not have a dashboard yet.",
     },

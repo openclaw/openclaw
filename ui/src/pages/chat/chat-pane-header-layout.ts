@@ -88,6 +88,8 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     }
   };
 
+  private readonly showDashboardFromHeader = () => this.showDashboard(false);
+
   dashboardControls: Element | undefined = undefined;
   protected readonly setDashboardControls = (action: Element | undefined) => {
     if (this.dashboardControls === action) {
@@ -159,6 +161,8 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
       | "externalPanelsToggle"
       | "panelActionDestinations"
       | "setDashboardControls"
+      | "dashboardVisible"
+      | "onShowDashboard"
       | "mobilePeople"
       | "mobilePeopleMentions"
       | "branches"
@@ -204,15 +208,25 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         !isSidebarNewTabActive(sidebarLayout) &&
         Boolean(side),
     };
-    const showDashboardControls =
-      this.dashboardControls !== undefined &&
-      ((destinations.main && main?.slot === "dashboard") ||
-        (destinations.side && side?.slot === "dashboard") ||
-        (this.usesMobileHost && isSidebarSlotVisible(sidebarLayout, "dashboard")));
+    // The desktop header carries Dashboard controls beside Share; the mobile host keeps them in the panel.
+    const dashboardVisible =
+      (destinations.main && main?.slot === "dashboard") ||
+      (destinations.side && side?.slot === "dashboard");
+    const board = desktopFrame && !dashboardVisible ? this.resolveBoardView() : undefined;
+    nativeHeader.dashboardVisible = dashboardVisible;
+    nativeHeader.onShowDashboard =
+      board?.hasBoard && this.isBoardPanelAvailable(board)
+        ? this.showDashboardFromHeader
+        : undefined;
     nativeHeader.panelActionDestinations = destinations;
     nativeHeader.setDashboardControls = this.setDashboardControls;
     const dashboard = panelDefinitions.find((definition) => definition.slot === "dashboard");
-    if (dashboard?.view?.dashboard && showDashboardControls) {
+    if (
+      dashboard?.view?.dashboard &&
+      this.dashboardControls !== undefined &&
+      this.usesMobileHost &&
+      isSidebarSlotVisible(sidebarLayout, "dashboard")
+    ) {
       dashboard.view.dashboard.controls = this.dashboardControls;
     }
     if (headerDetails?.mobileBindings) {

@@ -61,6 +61,10 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   runningSubagentCount?: number;
   dashboardWidgetMenu?: Parameters<typeof ChatDashboardMenu>[0]["widgetMenu"];
   setDashboardControls?: (action: Element | undefined) => void;
+  /** Desktop frame: Dashboard occupies a visible surface, so the header carries its options menu. */
+  dashboardVisible?: boolean;
+  /** Desktop frame: shows the session's hidden Dashboard from the header. */
+  onShowDashboard?: () => void;
   panelActionDestinations?: { main: boolean; side: boolean };
   /** The surrounding desktop frame supplies the Panels toggle. */
   externalPanelsToggle?: boolean;

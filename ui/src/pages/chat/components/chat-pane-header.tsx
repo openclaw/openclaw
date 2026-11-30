@@ -71,7 +71,7 @@ function DetailsGlyph() {
 export function ChatPaneHeader(props: ChatPaneHeaderProps) {
   // Pane activation must not replace the pointer target before its click.
   const detailsGlyph = <DetailsGlyph />;
-  // One retained picker follows Dashboard between its side and main surfaces.
+  // One retained picker: beside Share on desktop, inside the mobile Dashboard panel.
   // Its facts come directly from this reactive native header projection.
   const dashboardControls = (
     <ChatDashboardMenu
@@ -130,6 +130,7 @@ export function ChatPaneHeader(props: ChatPaneHeaderProps) {
       fallback={(sessionMenu, machineName, mountedDetails) => (
         <ChatPaneHeaderChrome
           {...props}
+          dashboardControls={dashboardControls}
           details={mountedDetails}
           sessionMenu={sessionMenu}
           machineName={machineName()}
@@ -142,6 +143,7 @@ export function ChatPaneHeader(props: ChatPaneHeaderProps) {
 
 function ChatPaneHeaderChrome(
   props: ChatPaneHeaderProps & {
+    dashboardControls: Element;
     details: Element;
     sessionMenu: Element;
     machineName?: string;
@@ -401,6 +403,29 @@ function ChatPaneHeaderChrome(
           <Show when={!props.mergedChrome}>
             <Show when={props.presence}>
               {(presence) => <PaneHeaderPresence {...presence()} />}
+            </Show>
+          </Show>
+          <Show when={!props.mergedChrome}>
+            <Show
+              when={props.dashboardVisible}
+              fallback={
+                <Show when={props.onShowDashboard}>
+                  <button
+                    type="button"
+                    class="chat-dashboard-menu__trigger"
+                    aria-label={t("chat.sidePanel.showDashboard")}
+                    title={t("chat.sidePanel.showDashboard")}
+                    onClick={() => props.onShowDashboard?.()}
+                  >
+                    <span class="oc-menu-item__label">
+                      <Icon name="layoutDashboard" />
+                      <Icon name="chevronDown" class="chat-dashboard-menu__chevron" />
+                    </span>
+                  </button>
+                </Show>
+              }
+            >
+              {props.dashboardControls}
             </Show>
           </Show>
           <Show

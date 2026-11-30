@@ -675,8 +675,39 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   display: contents;
 }
 
+/* Desktop Dashboard sits beside Sharing and wears the same trigger. */
+.chat-pane__actions .chat-dashboard-menu {
+  display: flex;
+  flex: 0 0 auto;
+  align-self: auto;
+  margin: 0;
+}
+
+.chat-pane__actions .chat-dashboard-menu__trigger {
+  border: 1px solid transparent;
+  opacity: 1;
+  transition: background var(--duration-fast) var(--ease-out);
+}
+
+.chat-pane__actions .chat-dashboard-menu__trigger > .oc-menu-item__label {
+  display: contents;
+}
+
+.chat-pane__actions .chat-dashboard-menu__trigger svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: 1.5px;
+}
+
+/* Below the idle icon color, above the in-panel muted chevron. */
+.chat-pane__actions svg.chat-dashboard-menu__chevron {
+  color: inherit;
+  opacity: 1;
+}
+
 /* Desktop Sharing H/G; mobile bodies retain their own layout owner. */
-.chat-pane__sharing-menu--desktop > .btn.chat-pane__sharing-trigger {
+.chat-pane__sharing-menu--desktop > .btn.chat-pane__sharing-trigger,
+.chat-pane__actions .chat-dashboard-menu__trigger {
   height: 28px;
   min-height: 28px;
   gap: 0;
@@ -692,6 +723,9 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
 
 .chat-pane__sharing-menu--desktop
   > .btn.chat-pane__sharing-trigger:not(:hover, :focus-visible, [aria-expanded="true"])
+  svg,
+.chat-pane__actions
+  .chat-dashboard-menu__trigger:not(:hover, :focus-visible, [aria-expanded="true"])
   svg {
   color: var(--icon-interactive, inherit);
 }
@@ -704,13 +738,17 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
       :disabled,
       [aria-disabled="true"]
     )
+    svg,
+  .chat-pane__actions
+    .chat-dashboard-menu__trigger:not(:focus-visible, [aria-expanded="true"])
     svg {
     color: var(--icon-interactive, inherit);
   }
 }
 
 .chat-pane__sharing-menu--desktop
-  > .btn.chat-pane__sharing-trigger:is(:hover:not(:disabled), [aria-expanded="true"]) {
+  > .btn.chat-pane__sharing-trigger:is(:hover:not(:disabled), [aria-expanded="true"]),
+.chat-pane__actions .chat-dashboard-menu__trigger:is(:hover, [aria-expanded="true"]) {
   background: var(--session-header-control-hover-bg);
   color: var(--text);
 }
@@ -722,13 +760,15 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
 }
 
 /* Size the disclosure glyph without attenuating its shared foreground again. */
-.chat-pane__sharing-menu--desktop .chat-pane__sharing-trigger svg.chat-pane__sharing-chevron {
+.chat-pane__sharing-menu--desktop .chat-pane__sharing-trigger svg.chat-pane__sharing-chevron,
+.chat-pane__actions .chat-dashboard-menu__trigger svg.chat-dashboard-menu__chevron {
   width: 14px;
   height: 14px;
 }
 
 .chat-pane__sharing-menu--desktop
-  > .btn.chat-pane__sharing-trigger[aria-expanded="true"]:not(:disabled) {
+  > .btn.chat-pane__sharing-trigger[aria-expanded="true"]:not(:disabled),
+.chat-pane__actions .chat-dashboard-menu__trigger[aria-expanded="true"] {
   background: var(--session-header-control-surface);
   color: var(--session-header-control-active-color, var(--text));
 }
