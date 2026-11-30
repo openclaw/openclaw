@@ -106,6 +106,26 @@ struct SettingsHubScreen: View {
             Section {
                 self.link("About", icon: "info.circle", route: .about)
             }
+
+            Section {
+                EmptyView()
+            } footer: {
+                let metadata = DeviceInfoHelper.buildMetadata()
+                VStack(alignment: .leading, spacing: 2) {
+                    SettingsFootnote(verbatim: String(format: String(localized: "Version %@"), metadata.versionDisplay))
+                    let details = [
+                        metadata.shortCommit.map { String(format: String(localized: "Commit %@"), $0) },
+                        metadata.builtAt.map { date in
+                            String(
+                                format: String(localized: "Built %@"),
+                                date.formatted(.relative(presentation: .numeric)))
+                        },
+                    ].compactMap(\.self)
+                    if !details.isEmpty {
+                        SettingsFootnote(verbatim: details.joined(separator: " · "))
+                    }
+                }
+            }
         }
         .listStyle(.insetGrouped)
         .task(id: self.accountRequest) { await self.refreshAccount(self.accountRequest) }
