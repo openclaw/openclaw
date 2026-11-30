@@ -186,6 +186,73 @@ suite.define(() => {
     expect(await preview.count()).toBe(0);
   });
 
+  it.each([
+    { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true },
+    { viewport: { width: 1280, height: 900 }, isMobile: false, hasTouch: false },
+  ])(
+    "reveals the restored draft caret after canceling a recalled reply ($viewport.width px)",
+    async (options) => {
+      const prompt = "Which garden review items still need a final check?";
+      const quote = "The synthetic garden checklist is attached to the final review.";
+      const draft = [
+        ...Array.from(
+          { length: 16 },
+          (_, index) =>
+            `Review phase ${index + 1} against the regional garden checklist and retain the notes.`,
+        ),
+        "Final restored draft marker.",
+      ].join("\n");
+      const { page, gateway } = await chatFixture(
+        suite,
+        {
+          sessionKey: defaultSessionKey,
+          historyMessages: [
+            chatMessage("user", prompt, {
+              timestamp: 1,
+              __openclaw: { id: "prior-prompt", seq: 1 },
+            }),
+            chatMessage("assistant", quote, {
+              timestamp: 2,
+              __openclaw: { id: "reply-source", seq: 2 },
+            }),
+          ],
+        },
+        options,
+      );
+      await page.goto(`${suite.server.baseUrl}chat`);
+      await page.getByText(quote, { exact: true }).click({ button: "right" });
+      await page
+        .locator(".chat-reply-context-menu")
+        .getByRole("menuitem", { name: /^Reply/ })
+        .first()
+        .click();
+      const composer = page.locator(".agent-chat__composer-combobox textarea");
+      const cancel = page.getByRole("button", { name: "Cancel reply", exact: true });
+      await composer.fill(draft);
+      await composer.press("ControlOrMeta+Home");
+      await composer.press("ArrowUp");
+      await expect.poll(() => composer.inputValue()).toBe(prompt);
+      await cancel.click();
+      await cancel.waitFor({ state: "hidden" });
+      await composer.focus();
+      await composer.press("ArrowDown");
+      await expect.poll(() => composer.inputValue()).toBe(draft);
+      await expect.poll(() => composer.evaluate((input) => input.selectionEnd)).toBe(draft.length);
+      const scroll = () => composer.evaluate((input) => input.scrollHeight - input.clientHeight);
+      expect(await scroll()).toBeGreaterThan(25);
+      // Selecting the final offset alone does not make the native textarea reveal it.
+      await expect
+        .poll(() =>
+          composer.evaluate((input) => input.scrollHeight - input.clientHeight - input.scrollTop),
+        )
+        .toBeLessThanOrEqual(1);
+      expect(
+        await page.getByRole("button", { name: "Send message", exact: true }).isEnabled(),
+      ).toBe(true);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    },
+  );
+
   it("preserves IME reply before deliberate Escape abort", async () => {
     const quote = "Keep this persisted message as the reply source.";
     const { page, gateway, pane, composer, button } = await quotedChat(
