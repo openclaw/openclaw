@@ -1117,6 +1117,13 @@ AFTER_CD
     expect(steps.indexOf(refit)).toBeLessThan(steps.indexOf(admission));
     expect(steps.indexOf(admission)).toBeLessThan(steps.indexOf(report));
     expect(steps.indexOf(report)).toBeLessThan(steps.indexOf(publish));
+    expect(report.with?.path).toBe(
+      [
+        "${{ runner.temp }}/ci-test-timings-report.md",
+        "${{ runner.temp }}/ci-test-timings.json",
+        "",
+      ].join("\n"),
+    );
     expectIncludes(admission.run, [
       "test/scripts/ci-node-test-plan-hosted-tail.test.ts",
       "test/scripts/ci-node-test-plan.selection-capacity.test.ts",
@@ -1161,6 +1168,50 @@ AFTER_CD
       ).toBe(shouldReport);
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "retains exact generated timing bytes only after successful collection",
+    () => {
+      const steps = readWorkflow(".github/workflows/ci-test-timings-refit.yml").jobs.refit
+        .steps as WorkflowStep[];
+      const refit = requiredWorkflowStep(steps, "Refit measured test timings");
+      const generated = '{ "generated": true }\n';
+      for (const exit of [0, 17]) {
+        const root = tempDirs.make("openclaw-timing-capture-");
+        const runner = path.join(root, "runner");
+        mkdirSync(path.join(root, "config"));
+        mkdirSync(runner);
+        writeFileSync(path.join(root, "config/ci-test-timings.json"), "baseline\n");
+        writeExecutable(path.join(root, "pnpm"), [
+          "#!/usr/bin/env node",
+          'const fs = require("node:fs");',
+          'fs.writeFileSync("config/ci-test-timings.json", process.env.GENERATED_TIMINGS);',
+          'console.log("Sampled CI and release-check runs with successful timing jobs: 101, 102");',
+          "process.exit(Number(process.env.REFIT_EXIT));",
+        ]);
+        writeExecutable(path.join(root, "git"), ["#!/bin/sh", "exit 1"]);
+        const result = spawnSync("/bin/bash", ["-euo", "pipefail", "-c", refit.run!], {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: `${root}${path.delimiter}${process.env.PATH}`,
+            RUNNER_TEMP: runner,
+            GITHUB_OUTPUT: path.join(root, "outputs"),
+            GENERATED_TIMINGS: generated,
+            REFIT_EXIT: String(exit),
+          },
+          encoding: "utf8",
+        });
+        expect(result.status, result.stderr).toBe(exit);
+        const captured = path.join(runner, "ci-test-timings.json");
+        if (exit === 0) {
+          expect(readFileSync(captured, "utf8")).toBe(generated);
+        } else {
+          expect(existsSync(captured)).toBe(false);
+        }
+      }
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "rejects incomplete timing admission even when the test command succeeds",
