@@ -629,13 +629,7 @@ it("stops nothing on an equal access write or a role upgrade, the lowered sessio
         { agentId: "main", sessionKey: first, identityId: fixture.carol.id, access: "send" },
         { signal },
       );
-      await fixture.sender.request(
-        "users.setRole",
-        { profileId: fixture.carol.id, role: "administrator" },
-        { signal },
-      );
       expect(aborted(fixture, "hold-first")).toBeUndefined();
-      expect(aborted(fixture, "hold-second")).toBeUndefined();
 
       await fixture.sender.request(
         "session.members.setAccess",
@@ -643,6 +637,13 @@ it("stops nothing on an equal access write or a role upgrade, the lowered sessio
         { signal },
       );
       expect(aborted(fixture, "hold-first")).toMatchObject({ stopReason: "access-reduced" });
+      expect(aborted(fixture, "hold-second")).toBeUndefined();
+
+      await fixture.sender.request(
+        "users.setRole",
+        { profileId: fixture.carol.id, role: "administrator" },
+        { signal },
+      );
       expect(aborted(fixture, "hold-second")).toBeUndefined();
 
       await fixture.sender.request(
