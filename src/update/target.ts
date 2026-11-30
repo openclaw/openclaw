@@ -17,6 +17,8 @@ import {
   type StepFactory,
 } from "../infra/update-runner-git-commands.js";
 import {
+  DEV_UPDATE_CANDIDATE_LIMIT,
+  hasSameReplayConflictObjects,
   LOCAL_REPLAY_CONFLICT_REASON,
   replayLocalCommits,
 } from "../infra/update-runner-git-replay.js";
@@ -257,38 +259,69 @@ export async function resolveTarget(params: {
     }
     const worktreeDir = path.join(params.staging, "openclaw");
     await addGitCandidateWorktree(checkout, worktreeDir, upstream, step);
-    const replay = await replayLocalCommits({
-      worktreeDir,
-      sha: upstream,
-      rebaseFrom: main,
-      runCommand,
-      timeoutMs,
-      step,
-      workStep: step,
-    });
-    if (!replay) {
-      return {
-        sha: await git(["-C", worktreeDir, "rev-parse", "HEAD"]),
-        replayedRoot: worktreeDir,
-      };
-    }
-    if (replay.status === "replay-timeout") {
-      // A timed-out checkout may have left a partial worktree. Build upstream in a fresh one.
-      await git(["worktree", "remove", "--force", worktreeDir]);
-      await params.onReplaySkipped?.(
-        "Local commit replay timed out; preparing upstream. Local branches are unchanged.",
+    const candidates = (
+      await git(["rev-list", `--max-count=${DEV_UPDATE_CANDIDATE_LIMIT}`, upstream])
+    ).split("\n");
+    const replayGit = { worktreeDir, runCommand, timeoutMs };
+    let conflict: { sha: string; paths: string[]; base: string } | undefined;
+    let failure: UpdatePreMutationError | undefined;
+    for (const sha of candidates) {
+      const mergeLocalHistory = Boolean(
+        await git(["rev-list", "--merges", "-1", `${sha}..${main}`]),
       );
-      return { sha: upstream };
-    }
-    const failedStep = steps.findLast(isFailedUpdateStep);
-    throw new UpdatePreMutationError(
-      replay.replayConflictPaths?.length
-        ? LOCAL_REPLAY_CONFLICT_REASON
-        : "preflight-no-good-commit",
-      failedStep?.failureFacts?.[0]?.message ||
+      // Equal blobs only predict the same conflict when replay starts from the same local base.
+      const replayBase =
+        sha === upstream ? base : await git([...noLazyFetch, "merge-base", main, sha], true);
+      if (!replayBase) {
+        continue;
+      }
+      if (
+        !mergeLocalHistory &&
+        conflict?.base === replayBase &&
+        (await hasSameReplayConflictObjects(replayGit, conflict, sha))
+      ) {
+        continue;
+      }
+      const replay = await replayLocalCommits({
+        ...replayGit,
+        sha,
+        rebaseFrom: main,
+        mergeLocalHistory,
+        step,
+        workStep: step,
+      });
+      if (!replay) {
+        return {
+          sha: await git(["-C", worktreeDir, "rev-parse", "HEAD"]),
+          replayedRoot: worktreeDir,
+        };
+      }
+      if (replay.status === "replay-timeout") {
+        // A timed-out checkout may have left a partial worktree. Build this candidate in a fresh one.
+        await git(["worktree", "remove", "--force", worktreeDir]);
+        await params.onReplaySkipped?.(
+          "Local commit replay timed out; preparing upstream. Local branches are unchanged.",
+        );
+        return { sha };
+      }
+      const failedStep = steps.findLast(isFailedUpdateStep);
+      const paths = replay.replayConflictPaths;
+      const detail =
+        failedStep?.failureFacts?.[0]?.message ||
         failedStep?.stderrTail ||
-        "Could not replay local main. The current release and local branches are unchanged.",
-    );
+        "Could not replay local main. The current release and local branches are unchanged.";
+      if (replay.status !== "failed" || !paths?.length) {
+        throw new UpdatePreMutationError(
+          replay.status === "insufficient-space"
+            ? "preflight-insufficient-space"
+            : "preflight-no-good-commit",
+          detail,
+        );
+      }
+      failure = new UpdatePreMutationError(LOCAL_REPLAY_CONFLICT_REASON, detail);
+      conflict = mergeLocalHistory ? undefined : { sha, paths, base: replayBase };
+    }
+    throw failure ?? new Error("No Git update candidate could be replayed.");
   };
   const revision =
     !explicit && params.channel === "dev" ? await resolveLocalDevRevision() : { sha: upstream };

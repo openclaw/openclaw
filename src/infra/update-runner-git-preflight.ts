@@ -32,6 +32,7 @@ import {
 } from "./update-runner-git-commands.js";
 import { prepareGitCandidateNodeRuntime } from "./update-runner-git-node-preflight.js";
 import {
+  DEV_UPDATE_CANDIDATE_LIMIT,
   hasSameReplayConflictObjects,
   LOCAL_REPLAY_CONFLICT_REASON,
   replayLocalCommits,
@@ -46,7 +47,6 @@ import {
 import type { CommandRunner, UpdateRunResult, UpdateRunnerOptions } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
-const PREFLIGHT_MAX_COMMITS = 10;
 const PREFLIGHT_WORKTREE_DIRNAME = process.platform === "win32" ? "wt" : "worktree";
 
 type GitCandidatePreflightResult =
@@ -405,7 +405,7 @@ export async function runGitCandidatePreflight(params: {
       return { status: "error", reason: "no-upstream-sha" };
     }
     const revListStep = await runStep(
-      step("git-rev-list", "rev-list", `--max-count=${PREFLIGHT_MAX_COMMITS}`, upstreamSha),
+      step("git-rev-list", "rev-list", `--max-count=${DEV_UPDATE_CANDIDATE_LIMIT}`, upstreamSha),
     );
     if (isFailedUpdateStep(revListStep)) {
       return { status: "error", reason: "preflight-revlist-failed" };

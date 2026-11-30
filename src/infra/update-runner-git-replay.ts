@@ -10,6 +10,7 @@ import {
 import type { CommandRunner } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
+export const DEV_UPDATE_CANDIDATE_LIMIT = 10;
 const LOCAL_REPLAY_TIMEOUT_MS = 10 * 60_000;
 export const LOCAL_REPLAY_CONFLICT_REASON = "preflight-local-replay-conflict";
 // Bounds the object-name arguments of one comparison; larger conflicts are replayed.
@@ -32,6 +33,7 @@ const isInterruptedProbe = (result: ReplayProbeResult) =>
 async function readReplayConflictPaths(
   params: ReplayConflictGit,
   rebase: UpdateStepResult,
+  localHead: "REBASE_HEAD" | "MERGE_HEAD",
 ): Promise<string[] | null> {
   const git = ["git", "-C", params.worktreeDir];
   const options = { cwd: params.worktreeDir, timeoutMs: params.timeoutMs };
@@ -47,7 +49,7 @@ async function readReplayConflictPaths(
     return [];
   }
   const commit = await params.runCommand(
-    [...git, "rev-parse", "--short", "--verify", "--quiet", "REBASE_HEAD"],
+    [...git, "rev-parse", "--short", "--verify", "--quiet", localHead],
     options,
   );
   if (isInterruptedProbe(commit)) {
@@ -92,6 +94,9 @@ export async function hasSameReplayConflictObjects(
     ],
     { cwd: params.worktreeDir, timeoutMs: params.timeoutMs },
   );
+  if (isInterruptedProbe(result)) {
+    throw new Error("Git was interrupted while comparing the conflicted update candidates.");
+  }
   const objects = result.code === 0 ? result.stdout.trim().split(/\s+/u) : [];
   return (
     objects.length === paths.length * 2 &&
@@ -108,6 +113,7 @@ export async function replayLocalCommits(
     sha: string;
     rebaseFrom: string;
     referenceSource?: unknown;
+    mergeLocalHistory?: boolean;
     step: StepFactory;
     workStep: StepFactory;
   },
@@ -141,19 +147,22 @@ export async function replayLocalCommits(
     ...git,
     "checkout",
     "--detach",
-    params.rebaseFrom,
+    params.mergeLocalHistory ? params.sha : params.rebaseFrom,
   ]);
   const rebase =
     source ??
-    (await replayStep("rebase", [
-      ...git,
-      // Detached candidate worktrees can share operator branches. Never move those refs.
-      "-c",
-      "rebase.updateRefs=false",
-      "rebase",
-      ...(params.referenceSource ? ["--rebase-merges"] : []),
-      params.sha,
-    ]));
+    (params.mergeLocalHistory
+      ? // Recreating merges can discard edits made during the merge itself. Use its recorded tree.
+        await replayStep("merge", [...git, "merge", "--no-ff", "--no-edit", params.rebaseFrom])
+      : await replayStep("rebase", [
+          ...git,
+          // Detached candidate worktrees can share operator branches. Never move those refs.
+          "-c",
+          "rebase.updateRefs=false",
+          "rebase",
+          ...(params.referenceSource ? ["--rebase-merges"] : []),
+          params.sha,
+        ]));
   if (!rebase) {
     return null;
   }
@@ -165,15 +174,33 @@ export async function replayLocalCommits(
     !rebase.killed &&
     !rebase.outputLimitExceeded &&
     (!rebase.termination || rebase.termination === "exit")
-      ? await readReplayConflictPaths(params, rebase)
+      ? await readReplayConflictPaths(
+          params,
+          rebase,
+          params.mergeLocalHistory ? "MERGE_HEAD" : "REBASE_HEAD",
+        )
       : [];
   if (
     !replayConflictPaths ||
     isInterruptedGitStep(rebase) ||
     (!source &&
-      (await abortGitPreflightRebase(
-        params.step("preflight-rebase-abort", [...git, "rebase", "--abort"], params.worktreeDir),
-      )))
+      (params.mergeLocalHistory
+        ? // The candidate was clean before merge. Reset covers conflicts and early timeouts alike.
+          await runClassifiedGitStep(
+            params.step(
+              "preflight-merge-reset",
+              [...git, "reset", "--hard", params.sha],
+              params.worktreeDir,
+            ),
+            isFailedUpdateStep,
+          )
+        : await abortGitPreflightRebase(
+            params.step(
+              "preflight-rebase-abort",
+              [...git, "rebase", "--abort"],
+              params.worktreeDir,
+            ),
+          )))
   ) {
     return { status: "stopped" };
   }

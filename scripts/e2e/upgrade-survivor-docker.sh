@@ -451,7 +451,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     fi
     # The container shares this repository's objects read-only. A partial clone lacks
     # blobs it never checked out, which the container cannot fetch; fetch them here.
-    # src/infra/update-runner-git-preflight.ts:49 bounds legacy preflight to 10 commits.
+    # Match DEV_UPDATE_CANDIDATE_LIMIT in src/infra/update-runner-git-replay.ts.
     git_preflight_max_commits=10
     git_hydration_commits="$(
       {

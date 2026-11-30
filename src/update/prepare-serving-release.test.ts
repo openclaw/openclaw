@@ -70,7 +70,7 @@ afterEach(async () => {
 });
 
 describe("preparing the selected Git release", () => {
-  it.each(["implicit", "pinned"] as const)(
+  it.each(["implicit", "merge", "conflicting tip", "pinned"] as const)(
     "prepares the %s dev target without rewriting local branches",
     async (selection) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -80,11 +80,32 @@ describe("preparing the selected Git release", () => {
       await fs.writeFile(path.join(source, "upstream.txt"), "upstream change");
       await git(source, "add", ".");
       await git(source, "commit", "-m", "upstream change");
+      const candidate = await git(source, "rev-parse", "HEAD");
+      await git(checkout, "config", "user.name", "Prepare Fixture");
+      await git(checkout, "config", "user.email", "prepare@example.invalid");
+      if (selection === "conflicting tip") {
+        // Upstream recorded the first local commit as merged but kept its own manifest.
+        // The tip and its first parent have identical blobs but replay different patches.
+        const manifest = path.join(checkout, "package.json");
+        const metadata = JSON.parse(await fs.readFile(manifest, "utf8"));
+        await fs.writeFile(manifest, JSON.stringify({ ...metadata, engines: { node: ">=2" } }));
+        vi.stubEnv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z");
+        await git(checkout, "commit", "-am", "first local engine change");
+        await git(source, "fetch", checkout, "main");
+        await git(
+          source,
+          "merge",
+          "--no-ff",
+          "-s",
+          "ours",
+          "-m",
+          "keep upstream engine",
+          "FETCH_HEAD",
+        );
+      }
       await git(source, "push", path.join(root, "remote.git"), "HEAD:main");
       const upstream = await git(source, "rev-parse", "HEAD");
 
-      await git(checkout, "config", "user.name", "Prepare Fixture");
-      await git(checkout, "config", "user.email", "prepare@example.invalid");
       await git(checkout, "config", "rebase.updateRefs", "true");
       const manifest = path.join(checkout, "package.json");
       const metadata = JSON.parse(await fs.readFile(manifest, "utf8"));
@@ -96,6 +117,20 @@ describe("preparing the selected Git release", () => {
           "commit:process.env.GIT_COMMIT}));",
       );
       await git(checkout, "commit", "-am", "local main build");
+      if (selection === "merge") {
+        await git(checkout, "switch", "-c", "side", base);
+        await fs.writeFile(path.join(checkout, "side.txt"), " + side");
+        await git(checkout, "add", "side.txt");
+        await git(checkout, "commit", "-m", "side customization");
+        await git(checkout, "switch", "main");
+        await git(checkout, "merge", "--no-ff", "--no-commit", "side");
+        // Neither parent contains the build customization introduced by this merge.
+        await fs.appendFile(
+          path.join(checkout, "build.cjs"),
+          "fs.appendFileSync('dist/combined', fs.readFileSync('side.txt') + ' + merge only');",
+        );
+        await git(checkout, "commit", "-am", "integrate side customization into the build");
+      }
       await git(checkout, "switch", "-c", "private");
       await fs.writeFile(path.join(checkout, "private.txt"), "not part of the update");
       await git(checkout, "add", ".");
@@ -103,7 +138,7 @@ describe("preparing the selected Git release", () => {
       const ownerRefs = await git(checkout, "show-ref", "--heads");
 
       // An upstream-only build is not current if local main adds a patch.
-      vi.stubEnv("GIT_COMMIT", selection === "implicit" ? upstream : base);
+      vi.stubEnv("GIT_COMMIT", selection === "pinned" ? base : upstream);
       vi.stubEnv("GIT_COMMITTER_DATE", "2026-11-29T01:00:00Z");
       openOpenClawStateDatabase({ env: process.env });
       const run = await createUpdateRunAsync({ trigger: "cli" });
@@ -133,14 +168,28 @@ describe("preparing the selected Git release", () => {
       }
       const release = result.releaseRoot;
       expect(await fs.readFile(path.join(release, "dist", "combined"), "utf8")).toBe(
-        "upstream change",
+        selection === "merge" ? "upstream change + side + merge only" : "upstream change",
       );
       await expect(fs.access(path.join(release, "private.txt"))).rejects.toMatchObject({
         code: "ENOENT",
       });
       const head = await git(release, "rev-parse", "HEAD");
-      expect(await git(release, "rev-parse", "HEAD^")).toBe(upstream);
+      if (selection !== "conflicting tip") {
+        expect(await git(release, "rev-parse", "HEAD^1")).toBe(candidate);
+      }
+      if (selection === "merge") {
+        expect(await git(release, "rev-parse", "HEAD^2")).toBe(
+          await git(checkout, "rev-parse", "main"),
+        );
+      }
+      if (selection === "conflicting tip") {
+        expect(await git(release, "merge-base", upstream, head)).toBe(candidate);
+      }
       expect((await getUpdateRunAsync(run.runId))?.target?.sha).toBe(head);
+
+      if (selection !== "implicit") {
+        return;
+      }
 
       // A later replay can assign a different commit ID to the very same built tree.
       vi.stubEnv("GIT_COMMITTER_DATE", "2026-11-30T01:00:00Z");
