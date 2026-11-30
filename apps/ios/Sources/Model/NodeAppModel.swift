@@ -877,6 +877,8 @@ final class NodeAppModel {
 
     /// Chat and the persistent sidebar consume the same Gateway-scoped request lifecycle.
     let chatPresentation = IOSChatViewModelOwner()
+    var liveSettingsAccount: SettingsAccount?
+    @ObservationIgnored var settingsAccountDiskMemo: SettingsAccount?
     var agentAvatarImages: [String: UIImage] = [:]
     var loadedAgentAvatarRequest: IOSAgentAvatarRequest?
     var resolvedAgentAvatarIDs: Set<String> = []
@@ -1007,7 +1009,10 @@ final class NodeAppModel {
     }
 
     func clearLocalChatCache() async throws -> OpenClawClientDatabases.GatewayCacheUsage {
-        try await self.requireChatCacheDatabases().clearGatewayCache()
+        let usage = try await self.requireChatCacheDatabases().clearGatewayCache()
+        self.settingsAccountDiskMemo = nil
+        self.liveSettingsAccount = nil
+        return usage
     }
 
     private func requireChatCacheDatabases() throws -> OpenClawClientDatabases {
