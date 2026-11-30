@@ -12,6 +12,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import * as backoff from "../../infra/backoff.js";
+import * as gitExec from "../../infra/git-exec.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import {
@@ -390,7 +391,7 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
   });
 
-  it("garbage collects ignored dependency trees under the Git output cap and restores edits", async () => {
+  it("garbage collects oversized tracked inventories and ignored dependency trees and restores edits", async () => {
     await fs.writeFile(path.join(repo, ".gitignore"), "dependencies/\n");
     await git(repo, "add", ".gitignore");
     await git(repo, "commit", "-m", "ignore generated dependencies");
@@ -404,17 +405,19 @@ describe("ManagedWorktreeService garbage collection", () => {
     await updateRegistryWorktree(env, created.id, {
       lastActiveAt: Date.now() - IDLE_GC_MS - 3_600_001,
     });
-    const realRun = worktreeGit.runGitBuffered;
+    const realRun = gitExec.executeGitCommandBuffered;
     const capped = vi
-      .spyOn(worktreeGit, "runGitBuffered")
+      .spyOn(gitExec, "executeGitCommandBuffered")
       .mockImplementation(async (cwd, args, options) => {
-        return await realRun(
-          cwd,
-          args,
-          cwd === created.path && args[0] === "ls-files" && args.includes("--ignored")
-            ? { ...options, maxOutputBytes: 256 }
-            : options,
-        );
+        if (cwd === created.path && !options?.maxOutputBytes) {
+          if (args.includes("--stage") || args[0] === "ls-tree") {
+            return realRun(cwd, args, { ...options, maxOutputBytes: { stdout: 32 } });
+          }
+          if (args[0] === "ls-files" && args.includes("--ignored")) {
+            return realRun(cwd, args, { ...options, maxOutputBytes: 256 });
+          }
+        }
+        return realRun(cwd, args, options);
       });
     try {
       expect((await service.gc()).removed).toEqual([created.id]);
