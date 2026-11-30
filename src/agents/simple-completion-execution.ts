@@ -30,8 +30,6 @@ import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
 } from "../plugins/provider-auth-authority.js";
-import { createModelLifecycle } from "./embedded-agent-runner/run/attempt.model-diagnostic-lifecycle.js";
-import { createModelObserver } from "./embedded-agent-runner/run/attempt.model-diagnostic-observation.js";
 import type { ResolvedProviderAuth } from "./model-auth.js";
 
 /** Keep explicit one-shot off ahead of configured local-server thinking switches.
@@ -146,6 +144,15 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
       params.assertCurrent,
     );
   }
+  const [{ createModelLifecycle }, { createModelObserver }] = await Promise.all([
+    import("./embedded-agent-runner/run/attempt.model-diagnostic-lifecycle.js"),
+    import("./embedded-agent-runner/run/attempt.model-diagnostic-observation.js"),
+  ]);
+  // Loading observers can outlive the request. Recheck before emitting model.call.started.
+  params.assertCurrent?.();
+  assertProviderAuthAuthority(completionModel);
+  completionOptions.signal?.throwIfAborted();
+
   // The prepared completion boundary is shared by metadata and plugin requests.
   // Usage remains owned by their callers; this lifecycle records only the request.
   const callId = randomUUID();

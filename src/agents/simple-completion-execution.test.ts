@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { reasoningTagTextPolicy } from "@openclaw/ai/internal/openai";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ import {
   withModelTransportContext,
 } from "../llm/model-transport-context.js";
 import type { Model } from "../llm/types.js";
+import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { completionContext, completionModel } from "./simple-completion.test-support.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
@@ -204,8 +205,14 @@ it("preserves the caller's transport context when diagnostics are disabled", asy
 it.each([
   "src/agents/host-prepared-isolated-completion.ts",
   "src/plugin-sdk/simple-completion-runtime.ts",
-])("%s does not import model/auth preparation", (entry) => {
-  expect(findSourceImportBackedges(entry, ["src/agents/simple-completion-runtime.ts"])).toEqual([]);
+])("%s keeps model preparation and diagnostic observers out of its static imports", (entry) => {
+  expect(
+    findSourceImportBackedges(entry, [
+      "src/agents/simple-completion-runtime.ts",
+      "src/agents/embedded-agent-runner/run/attempt.model-diagnostic-lifecycle.ts",
+      "src/agents/embedded-agent-runner/run/attempt.model-diagnostic-observation.ts",
+    ]),
+  ).toEqual([]);
 });
 
 it.each<ReasoningCase>([
@@ -274,6 +281,46 @@ it("stops before transport preparation when its owner retires during host initia
   expect(mocks.prepareModel).not.toHaveBeenCalled();
   expect(mocks.complete).not.toHaveBeenCalled();
 });
+
+it.each(["owner", "auth", "signal"] as const)(
+  "does not start observing a completion after its %s retires during diagnostic loading",
+  async (boundary) => {
+    const reason = new Error("Completion retired.");
+    const controller = new AbortController();
+    let current = true;
+    const assertActive = () => {
+      if (!current) {
+        throw reason;
+      }
+    };
+    mocks.prepareModel.mockImplementationOnce(({ model }) => {
+      queueMicrotask(() => {
+        current = false;
+        if (boundary === "signal") {
+          controller.abort(reason);
+        }
+      });
+      return model;
+    });
+    const file = path.join(tempDirs.make("simple-completion-retired-"), "timeline.jsonl");
+    await withEnvAsync(
+      { OPENCLAW_DIAGNOSTICS: "timeline", OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: file },
+      async () => {
+        await expect(
+          complete({
+            model: baseModel,
+            assertCurrent: boundary === "owner" ? assertActive : undefined,
+            auth: attachProviderAuthAuthority(auth, boundary === "auth" ? assertActive : undefined),
+            options: { signal: controller.signal },
+          }),
+        ).rejects.toBe(reason);
+        flushDiagnosticsTimeline();
+      },
+    );
+    expect(mocks.complete).not.toHaveBeenCalled();
+    expect(existsSync(file)).toBe(false);
+  },
+);
 
 it("gives standalone OpenCode completions distinct routing identities", async () => {
   for (let index = 0; index < 2; index++) {
