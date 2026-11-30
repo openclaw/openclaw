@@ -174,10 +174,13 @@ attempt and actual checkout commit/tree; the reporter also freezes the bundle
 hash. Preflight obtains the exact prior-to-current comparison from GitHub once
 per prior revision, including removed paths and both ends of renames. It verifies
 the prior is an ancestor. When GitHub's comparison reaches its 300-file cap,
-preflight compares one recursive prior tree with the checked-out current tree.
-The tree response must be complete and fit within 32 MiB; comparisons with 600 or
-more changed paths remain ineligible. This uses the same ten-second restore
-deadline and includes removed paths, rename endpoints, and file-mode changes.
+preflight compares the prior root tree with the checked-out current tree.
+Identical top-level subtrees need no download. Only changed prior subtrees are
+expanded recursively, at most two requests at a time, avoiding the full-repository
+tree truncation limit. Every
+response must be complete, and the tree responses share a 32 MiB budget;
+comparisons with 600 or more changed paths remain ineligible. This uses the same
+ten-second restore deadline and includes removed paths, rename endpoints, and file-mode changes.
 The native inventory callback consumes this
 bound comparison; it does not substitute the launch record's comparison base.
 
