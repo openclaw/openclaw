@@ -979,8 +979,9 @@ for another active session on the same tab. After a confirmed leave, status repo
 the final audio state without searching for a replacement tab.
 
 Official plugins with a custom meeting entry can use `registerMeetingPluginRuntime`
-from `openclaw/plugin-sdk/meeting-runtime`. Gateway handlers and the registered
-live-caption source share one runtime and wait for its initial transcript policy.
+from the production-private `openclaw/plugin-sdk/meeting-config` subpath. Gateway
+handlers and the live-caption source share one runtime and wait for its initial
+transcript policy.
 
 `MeetingPlatformAdapter.createBrowserAdapterOptions` builds the `browser` and
 `parsing` options for `MeetingPlatformAdapter.create` from platform page scripts,

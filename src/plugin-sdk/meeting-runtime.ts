@@ -263,7 +263,6 @@ export type {
   MeetingManualActionCategory,
 } from "../meeting-bot/platform-adapter.js";
 export { MeetingPlatformAdapter } from "../meeting-bot/platform-adapter.js";
-export { registerMeetingPluginRuntime } from "../meeting-bot/plugin-registration.js";
 export { createMeetingRealtimeEngineBindings } from "../meeting-bot/agent-consult.js";
 export {
   addMeetingSetupCheck,
