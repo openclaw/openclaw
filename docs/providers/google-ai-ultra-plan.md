@@ -122,6 +122,7 @@ To make a plan model your default in `openclaw.json`:
 - `xhigh` is not offered. A request for `xhigh` runs at `high`.
 - Gemini 4 models cannot turn thinking off: `off` runs at the lowest level and hides the thinking.
 - `adaptive` lets Google choose the thinking level for each request.
+- The thinking level is a setting (`/think medium`), not part of the model ref. `google/gemini-4-neon-medium` is not a model; OpenClaw rejects it before sending and names `google/gemini-4-neon` with thinking `medium` instead.
 
 ## Plan and Gemini API key together
 
@@ -222,7 +223,7 @@ You can also remove OpenClaw at [Google Account Connections](https://myaccount.g
   </Accordion>
 
   <Accordion title="A Gemini model is missing on the plan">
-    A plan account lists only the five models above. Use a Gemini API key for other Gemini models, such as `google/gemini-4-argon`.
+    A plan account serves only the five models above. Without a Gemini API key, `openclaw models list` and the model picker show other Gemini models, such as `google/gemini-4-argon`, as unavailable. Add a Gemini API key to use them.
   </Accordion>
 </AccordionGroup>
 
