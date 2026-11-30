@@ -200,7 +200,7 @@ struct ChatComposerModelMenu: View {
     private var levelLabel: String? {
         guard self.viewModel.showsThinkingPicker, !self.viewModel.isWaitingForComposerModelName else { return nil }
         let current = self.currentLevelID
-        return self.viewModel.thinkingLevelOptions.first { $0.id == current }?.displayLabel
+        return self.viewModel.thinkingLevelOptions.first { $0.id == current }?.compactLabel
     }
 
     private var markAsset: String? {

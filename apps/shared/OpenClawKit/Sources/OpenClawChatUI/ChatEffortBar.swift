@@ -265,6 +265,17 @@ extension OpenClawChatThinkingLevelOption {
         Self.displayLabel(for: self.id, fallback: self.label)
     }
 
+    /// The shorter name the composer's model control shows after the model name, as the Android app writes it;
+    /// menus and the effort bar keep the full name.
+    @MainActor
+    var compactLabel: String {
+        switch OpenClawChatViewModel.normalizedThinkingLevel(self.id) {
+        case "xhigh": String(localized: "Xhigh")
+        case "max": String(localized: "Max")
+        default: self.displayLabel
+        }
+    }
+
     @MainActor
     static func displayLabel(for id: String, fallback: String? = nil) -> String {
         switch OpenClawChatViewModel.normalizedThinkingLevel(id) {

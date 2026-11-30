@@ -90,6 +90,12 @@ struct ChatModelPickerPhoneTests {
         #expect(model.composerInlineModelLabel == "Gemini 4 Neon")
     }
 
+    @Test func `the composer control shortens only Extra high and Maximum`() {
+        let labels = ["low", "medium", "high", "xhigh", "max", "ultra"]
+            .map { OpenClawChatThinkingLevelOption(id: $0, label: $0).compactLabel }
+        #expect(labels == ["Low", "Medium", "High", "Xhigh", "Max", "Ultra"])
+    }
+
     @Test func `effort levels read as the Control UI writes them`() {
         let labels = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "adaptive", "turbo"]
             .map { OpenClawChatThinkingLevelOption(id: $0, label: $0).displayLabel }

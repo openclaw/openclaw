@@ -3609,6 +3609,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatEffortBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.588f87adef90bc52","source":"Standard"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatEffortBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.3a5585406b4d33ae","source":"Ultra"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatEffortBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.2bf15c3ad05deb42","source":"Ultrafast"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatEffortBar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.561584c3c53b2eb2","source":"Xhigh"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/VoiceNoteRecorder.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a739cab6c00d6a74","source":"Another feature is using the microphone."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/VoiceNoteRecorder.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.51609995534c93cb","source":"Couldn’t start recording."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/VoiceNoteRecorder.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.13b114903dd8c736","source":"Microphone access is required. Enable it in Settings."},
