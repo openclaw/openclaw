@@ -1443,8 +1443,20 @@ describe("frozen admission workflow barriers", () => {
       ["scripts/e2e/lib"],
     );
     f.selection();
+    const gitCalls = join(f.root, "tooling-bootstrap-calls");
+    const countedGit = join(f.root, "counted-git");
+    mkdirSync(countedGit);
+    const priorPath = f.env.PATH;
+    writeExecutable(
+      join(countedGit, "git"),
+      `#!/bin/sh\ncase "$*" in *"ls-tree -z ${f.toolingSha} -- scripts/preflight-frozen-target-contracts.mjs") printf 'bootstrap\\n' >> ${shellEscape(gitCalls)};; esac\nexport PATH=${shellEscape(priorPath)}\nexec ${shellEscape(join(f.root, "git-bin", "git"))} "$@"\n`,
+    );
+    f.env.PATH = `${countedGit}:${priorPath}`;
     const result = f.admit();
+    f.env.PATH = priorPath;
     expect(result.status, result.stderr).toBe(0);
+    // The adapter bootstraps once; planning and evaluation share one verified tooling read.
+    expect(readFileSync(gitCalls, "utf8").trim().split("\n")).toHaveLength(2);
     const record = f.readJson();
     const children = reconstructAdmissionEvaluations(record);
     expect(children).toHaveLength(3);
