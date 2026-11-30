@@ -14,7 +14,7 @@ import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
   resolveToolResultBudget,
-  toolResultFitsDispatchBudget,
+  toolResultFitsDeliveryBudget,
   type ToolResultBudget,
 } from "../tool-result-limits.js";
 import {
@@ -54,7 +54,7 @@ function scratchReadResult(
   }
   if (offset === undefined && maxChars === undefined) {
     const text = JSON.stringify({ ...snapshot, totalChars: content.length });
-    if (toolResultFitsDispatchBudget(text, budget, maxBytes)) {
+    if (toolResultFitsDeliveryBudget(text, budget, maxBytes)) {
       return textResult(text, snapshot);
     }
   }
@@ -87,7 +87,7 @@ function scratchReadResult(
     const text = JSON.stringify(page);
     if (
       (end > start || end === content.length) &&
-      toolResultFitsDispatchBudget(text, budget, maxBytes)
+      toolResultFitsDeliveryBudget(text, budget, maxBytes)
     ) {
       return textResult(text, offset === undefined && maxChars === undefined ? snapshot : page);
     }
@@ -167,7 +167,7 @@ export function createCronAutomationActions(opts?: CronToolOptions) {
           });
           const text = JSON.stringify(result);
           return textResult(
-            result.ok && !toolResultFitsDispatchBudget(text, budget, maxBytes)
+            result.ok && !toolResultFitsDeliveryBudget(text, budget, maxBytes)
               ? JSON.stringify({ ok: true, currentRevision: result.currentRevision })
               : text,
             result,

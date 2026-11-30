@@ -7,10 +7,36 @@ import {
   toolResultFitsBudget,
   type ToolResultBudget,
 } from "./tool-result-limits.js";
+import type { ToolSearchRuntime } from "./tool-search-runtime.js";
+import type { ToolSearchCatalogEntry } from "./tool-search-types.js";
+
+export function toolSearchCallPayload<T>(
+  { id, name, source }: Pick<ToolSearchCatalogEntry, "id" | "name" | "source">,
+  result: T,
+) {
+  return { tool: { id, name, source }, result };
+}
 
 /** Shared by budget fitting and delivery so formatting cannot consume unreserved context. */
 export function serializeToolSearchControlResult(payload: unknown): string {
   return JSON.stringify(payload);
+}
+
+/** Supply the same projection as dispatch_action, including any network frame the target needs. */
+export function toolSearchDispatchDelivery(
+  runtime: Pick<ToolSearchRuntime, "hasNetworkContent" | "resultBudget">,
+  entry: ToolSearchCatalogEntry,
+  parentId: string,
+) {
+  return (text: string) => {
+    const payload = toolSearchCallPayload(entry, { content: [{ type: "text", text }] });
+    const rendered = renderToolSearchControlText(
+      serializeToolSearchControlResult(payload),
+      runtime.hasNetworkContent(parentId),
+      { budget: runtime.resultBudget },
+    );
+    return rendered.truncated ? undefined : rendered.text;
+  };
 }
 
 /** Shared by the source projector and final formatter; no terminal receipts are consumed here. */

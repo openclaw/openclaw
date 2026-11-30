@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   claimAgentRunContext,
@@ -8,6 +9,12 @@ import {
 } from "../../infra/agent-run-registry.js";
 import type { AgentRunContext } from "../../infra/agent-run-registry.types.js";
 import { createCatalogCodeModeHarness, resetCodeModeTestState } from "../code-mode.test-support.js";
+import {
+  createToolSearchCatalogRef,
+  createToolSearchTools,
+  registerHeadlessToolSearchCatalog,
+  TOOL_CALL_RAW_TOOL_NAME,
+} from "../tool-search.js";
 import {
   callGatewayMock,
   createTestCronTool,
@@ -255,7 +262,7 @@ describe("automation invocation tools", () => {
       if (block?.type !== "text") {
         throw new Error("Expected scratch text");
       }
-      expect(Buffer.byteLength(JSON.stringify(block.text))).toBeLessThanOrEqual(maxBytes);
+      expect(Buffer.byteLength(block.text)).toBeLessThanOrEqual(maxBytes);
       return JSON.parse(block.text) as {
         scratch: { content: string };
         totalChars: number;
@@ -278,6 +285,50 @@ describe("automation invocation tools", () => {
     const retry = await read({ offset: 0, expectedRevision: 1, maxChars: 128 });
     expect(retry.nextRead).toMatchObject({ offset: 128, expectedRevision: 1, maxChars: 128 });
     expect((await read(retry.nextRead ?? {})).scratch.content.length).toBe(128);
+  });
+
+  it("fits the actual direct or dispatched scratch envelope at 128 tokens", async () => {
+    const budget = 128 * 4;
+    const { tool } = createInvocation(false, () => budget);
+    const content = '"'.repeat(150);
+    callGatewayMock.mockResolvedValue({
+      scratch: { content, revision: 1, updatedAtMs: 1 },
+      currentRevision: 1,
+      maxBytes: 262144,
+    });
+    const first = { action: "scratch_get" };
+    const direct = await tool.execute("direct", first);
+    const block = direct.content[0];
+    if (block?.type !== "text") {
+      throw new Error("Expected direct scratch");
+    }
+    expect(Buffer.byteLength(block.text)).toBeLessThanOrEqual(budget);
+    expect(JSON.parse(block.text).scratch.content).toBe(content);
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+    const dispatch = expectDefined(
+      createToolSearchTools({ catalogRef }).find((t) => t.name === TOOL_CALL_RAW_TOOL_NAME),
+      "dispatch",
+    );
+    let args: Record<string, unknown> | undefined = first;
+    let received = "";
+    let pages = 0;
+    while (args) {
+      const call = await dispatch.execute("page-" + pages, { id: tool.name, args });
+      const envelope = call.content[0];
+      if (envelope?.type !== "text") {
+        throw new Error("Expected dispatched scratch");
+      }
+      expect(Buffer.byteLength(envelope.text)).toBeLessThanOrEqual(budget);
+      const page = JSON.parse(JSON.parse(envelope.text).result.content[0].text);
+      expect(page.offset).toBe(received.length);
+      expect(page.scratch.content.length).toBeGreaterThan(0);
+      received += page.scratch.content;
+      args = page.nextRead;
+      pages++;
+    }
+    expect(pages).toBeGreaterThan(1);
+    expect(received).toBe(content);
   });
 
   it("carries the exact invocation fence and caller revision to the scratch owner", async () => {
