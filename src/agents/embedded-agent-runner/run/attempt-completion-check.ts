@@ -55,11 +55,7 @@ export function prepareAttemptCompletionCheck(
   return {
     deferTerminalDelivery: scribe !== undefined,
     onAgentToolResult,
-    next(finalText: string, hasToolResults: boolean): CompletionAction | undefined {
-      const userToolWork =
-        (attempt.currentInboundEventKind === "user_request" ||
-          attempt.inputProvenance?.kind === "external_user") &&
-        hasToolResults;
+    next(finalText: string): CompletionAction | undefined {
       const finalStatus =
         scribe && finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
       const remaining =
@@ -70,7 +66,7 @@ export function prepareAttemptCompletionCheck(
         return { failure: scribe.failure };
       }
       if (!remaining) {
-        if (state.checked || (!state.unfinishedPlan && !settlingChildren && !userToolWork)) {
+        if (state.checked || (!state.unfinishedPlan && !settlingChildren)) {
           return undefined;
         }
         state.checked = true;
@@ -83,7 +79,7 @@ export function prepareAttemptCompletionCheck(
           display: false,
           content:
             remaining ??
-            "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+            "Continue unfinished work from the current results; do not repeat completed actions, and reconcile uncertain effects before retrying. If nothing can advance, don’t repeat the status.",
         },
       };
     },

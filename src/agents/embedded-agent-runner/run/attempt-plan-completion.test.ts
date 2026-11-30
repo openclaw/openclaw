@@ -203,7 +203,9 @@ it.each([
   },
 );
 
-it("advances tool work without requiring a plan or Goal", async () => {
+// A direct request that used tools and ended with an answer is finished: no hidden
+// completion check, no second model call, no repeated tool call.
+it("ends a direct tool turn at its final answer", async () => {
   const repair = vi.fn(async (_id: string) => ({
     content: [{ type: "text" as const, text: "ok" }],
     details: {},
@@ -218,20 +220,23 @@ it("advances tool work without requiring a plan or Goal", async () => {
       inputProvenance: { kind: "external_user" },
     },
   });
-  mockTurns(
+  const requests = mockTurns(
     [toolCall("first", "repair")],
-    "The deployment needs operator approval. I reported that blocker; the independent repair remains.",
-    (model, context) => {
-      const reminder = JSON.stringify(context.messages.at(-1)?.content);
-      expect(reminder).toContain("If nothing can advance");
-      return respond(model, [toolCall("independent-repair", "repair")], "toolUse");
-    },
-    "Verified.",
+    "Fixed the failing check.",
+    [toolCall("repeat", "repair")],
+    "Fixed it again.",
   );
-  await session.prompt("Check deployment approval and fix the independent failure.");
+  await session.prompt("Fix the failing check.");
   await prepared.subscription.waitForPendingEvents();
-  expect(repair.mock.calls.map(([id]) => id)).toEqual(["first", "independent-repair"]);
-  expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Verified."]);
+  expect(requests()).toBe(2);
+  expect(repair.mock.calls.map(([id]) => id)).toEqual(["first"]);
+  expect(
+    session.messages.filter(
+      (message) =>
+        message.role === "custom" && message.customType === "openclaw.plan-completion-check",
+    ),
+  ).toHaveLength(0);
+  expect(payloadsFor(prepared).map((p) => p.text)).toEqual(["Fixed the failing check."]);
 });
 
 it("checks the original assignment after a child settles", async () => {
@@ -256,6 +261,7 @@ it("checks the original assignment after a child settles", async () => {
     (model, context) => {
       const reminder = JSON.stringify(context.messages.at(-1)?.content);
       expect(reminder).toContain("If nothing can advance");
+      expect(reminder).toContain("do not repeat completed actions");
       return respond(model, [toolCall("independent-repair", "repair")], "toolUse");
     },
     "Verified.",

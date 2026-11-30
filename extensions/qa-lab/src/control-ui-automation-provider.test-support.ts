@@ -42,7 +42,7 @@ export async function startAutomationProvider() {
       const userText = extractLastUserText(input);
       const completionCheck =
         userText ===
-        "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.";
+        "Continue unfinished work from the current results; do not repeat completed actions, and reconcile uncertain effects before retrying. If nothing can advance, don’t repeat the status.";
       marker =
         /\[automation-proof:([a-z-]+)\]/u.exec(userText)?.[1] ??
         (restartHold && JSON.stringify(input).includes(`[automation-proof:${restartHold.marker}]`)
