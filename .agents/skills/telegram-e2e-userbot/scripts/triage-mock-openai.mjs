@@ -97,7 +97,11 @@ async function writePreviewToolBoundary(response, body) {
     });
     writeChunk({}, "tool_calls");
   } else {
-    writeChunk({ content: "PREVIEW_FINAL_25592" });
+    const last = body.messages.at(-1);
+    const completed =
+      last?.role === "user" &&
+      JSON.stringify(last.content).includes("Continue unfinished work from the current results");
+    writeChunk({ content: completed ? "NO_REPLY" : "PREVIEW_FINAL_25592" });
     writeChunk({}, "stop");
   }
   response.end("data: [DONE]\n\n");

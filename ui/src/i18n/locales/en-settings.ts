@@ -62,6 +62,8 @@ const enSettings = {
     setDefault: "Set default",
     accessRestricted:
       "You do not have access to this agent setting. Ask a Gateway operator for access.",
+    unavailableTarget: "You can’t open settings for “{id}”.",
+    openSettings: "Open Agents settings",
     selectTitle: "Select an agent",
     selectSubtitle: "Pick an agent to inspect its workspace and tools.",
     tabs: {

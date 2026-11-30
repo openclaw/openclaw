@@ -57,6 +57,7 @@ import {
   readConfigValue,
   routeStatusKind,
   searchConfigRevision,
+  searchModelOptions,
   isSearchConfigSettled,
 } from "./search-config.ts";
 import {
@@ -96,7 +97,9 @@ export function SearchPage() {
   let disposed = false;
   const active = () => !disposed;
   // Accepted data keeps the editable controls mounted through refreshes and failures.
-  const [result, setResult] = createSignal<WebSearchStatusResult | null>(null);
+  const [result, setResult] = createSignal<
+    (WebSearchStatusResult & { defaultModelRef?: string }) | null
+  >(null);
   const [loadRequest, setLoadRequest] = createSignal<{ promise: Promise<void> } | null>(null);
   const loadCompletion = createMemo(() => loadRequest()?.promise.then(() => null) ?? null);
   const loading = () => isPending(loadCompletion);
@@ -258,7 +261,13 @@ export function SearchPage() {
           if (!isSearchStatus(status)) {
             throw new UserFacingError(t("searchPage.statusNotReady"));
           }
-          setResult(status);
+          // With an explicit model, status describes the override rather than the agent default.
+          setResult({
+            ...status,
+            defaultModelRef: selected.modelId
+              ? undefined
+              : `${status.model.provider}/${status.model.id}`,
+          });
           if (!setupDecided) {
             setupDecided = true;
             selectSetupProvider(providerToOpen(status));
@@ -403,17 +412,6 @@ export function SearchPage() {
       ? [{ value: configuredProvider(), label: configuredProvider() }]
       : []),
   ];
-  const modelOptions = () => [
-    {
-      value: "",
-      label: `${t("searchPage.agentDefault")} · ${result()!.model.provider}/${result()!.model.id}`,
-    },
-    ...models().map((entry) => ({
-      value: `${entry.provider}/${entry.id}`,
-      label: entry.name || entry.id,
-      provider: entry.provider,
-    })),
-  ];
   const providerLabel = (id: string) =>
     providers().find((provider) => provider.id === id)?.label ?? id;
   /** The test outcome fills one part of one row, so the query and button never remount. */
@@ -422,7 +420,7 @@ export function SearchPage() {
       const Part = props.part === "status" ? SearchTestStatus : SearchTestDetail;
       return (
         <Part
-          pending={view.pending}
+          pending={Boolean(testRequest()) && view.pending}
           result={view.result}
           error={view.error}
           route={result()?.testProvider?.label ?? result()?.route.label ?? ""}
@@ -547,7 +545,11 @@ export function SearchPage() {
                           <ModelPicker
                             label={t("searchPage.model")}
                             value={model()}
-                            options={modelOptions()}
+                            options={searchModelOptions(
+                              models(),
+                              current().defaultModelRef,
+                              t("searchPage.agentDefault"),
+                            )}
                             disabled={!gateway.connected}
                             onChange={(value) => {
                               setModel(value);
@@ -599,14 +601,12 @@ export function SearchPage() {
                                 aria-describedby={
                                   queryTooLong() ? "search-query-length-error" : undefined
                                 }
-                                disabled={testing()}
                                 value={query()}
                                 placeholder={t("searchPage.queryPlaceholder")}
                                 onInput={(event) => {
-                                  if (!testing()) {
-                                    setQuery(event.currentTarget.value);
-                                    invalidateTest();
-                                  }
+                                  setQuery(event.currentTarget.value);
+                                  // The new draft has no result. The submitted test still owns its slot.
+                                  setTestRequest(null);
                                 }}
                                 onCompositionEnd={recordCompositionEnd}
                                 onKeyDown={(event) => {

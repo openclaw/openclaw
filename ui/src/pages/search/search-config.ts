@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WebSearchStatusResult } from "../../../../packages/gateway-protocol/src/schema/web-search.ts";
+import type { ModelCatalogEntry } from "../../api/types.ts";
 import type { RuntimeConfigState } from "../../lib/config/config-state-model.ts";
 
 export function readConfigValue(config: unknown, path: readonly (string | number)[]): unknown {
@@ -34,6 +35,22 @@ export function isSearchConfigSettled(state: Readonly<RuntimeConfigState>): bool
     !state.configRecoveryError &&
     (state.configAutoSaveStatus === "idle" || state.configAutoSaveStatus === "saved")
   );
+}
+
+export function searchModelOptions(
+  catalog: readonly ModelCatalogEntry[],
+  defaultRef: string | undefined,
+  defaultLabel: string,
+) {
+  const byName = Map.groupBy(catalog, (entry) => entry.name.trim());
+  const options = catalog.map((entry) => {
+    const value = `${entry.provider}/${entry.id}`;
+    const name = entry.name.trim();
+    const label = name && byName.get(name)!.length > 1 ? `${name} (${value})` : name || value;
+    return { value, label, provider: entry.provider };
+  });
+  const name = options.find((option) => option.value === defaultRef)?.label ?? defaultRef;
+  return [{ value: "", label: name ? `${defaultLabel} · ${name}` : defaultLabel }, ...options];
 }
 
 type SearchProvider = WebSearchStatusResult["providers"][number];
