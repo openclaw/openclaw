@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { prepareChatHistoryFixture } from "../test-helpers/chat-activity-fixtures.ts";
 import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -182,5 +184,118 @@ suite.define(() => {
       expect(await row.count()).toBe(1);
       expect(await row.locator(".text-shimmer").count()).toBe(0);
     }),
+  );
+  it.each([
+    { width: 390, height: 844, kind: "direct" },
+    { width: 1280, height: 900, kind: "direct" },
+    { width: 1280, height: 900, kind: "group" },
+  ] as const)(
+    "keeps a recorded tool label within its transcript row ($width, $kind)",
+    ({ width, height, kind }) =>
+      suite.withPage(
+        { viewport: { width, height }, isMobile: width === 390, hasTouch: width === 390 },
+        async ({ page }) => {
+          const now = Date.now();
+          const runId = "recorded-browser";
+          const key = "agent:main:main";
+          const recordedSession = {
+            key,
+            sessionId: "recorded-history",
+            kind,
+            visibility: "shared" as const,
+            sharingRole: "owner" as const,
+            updatedAt: now,
+          };
+          const messages = [
+            { role: "user", content: "Check the publication browser state." },
+            {
+              role: "assistant",
+              stopReason: "toolUse",
+              content: [
+                {
+                  type: "toolCall",
+                  id: "browser-check",
+                  name: "browser",
+                  arguments: { action: "status" },
+                },
+              ],
+            },
+            {
+              role: "toolResult",
+              toolCallId: "browser-check",
+              toolName: "browser",
+              isError: false,
+              content: [{ type: "text", text: "Synthetic browser check is ready." }],
+            },
+            { role: "assistant", content: final, stopReason: "stop" },
+          ];
+          messages.forEach((message, index) =>
+            Object.assign(message, {
+              timestamp: now - 4000 + index * 1000,
+              __openclaw: { id: "recorded-" + index, seq: index + 1, runId },
+            }),
+          );
+          const history = {
+            sessionId: recordedSession.sessionId,
+            ...prepareChatHistoryFixture(messages),
+          };
+          await installMockGateway(page, {
+            sessionKey: key,
+            sessions: [recordedSession],
+            sessionInfo: recordedSession,
+            historyMessages: messages,
+            presenceUsers: [{ id: "demo-reviewer", name: "Casey Morgan", self: true }],
+            methodResponses: { "chat.startup": history, "chat.history": history },
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+          const thread = page.locator(".chat-thread");
+          await thread.getByText(final, { exact: true }).waitFor();
+          await page.reload();
+          await thread.getByText(final, { exact: true }).waitFor();
+          const action = thread
+            .locator(".chat-virtual-row:not([data-prepared-row]) button.chat-tool-row")
+            .filter({ hasText: "Checked browser status" });
+          const measure = () =>
+            action.evaluateAll((buttons) => {
+              const button = buttons[0];
+              if (buttons.length !== 1 || !button?.isConnected) {
+                return null;
+              }
+              const rect = button.getBoundingClientRect();
+              const row = button.closest(".chat-virtual-row")?.getBoundingClientRect();
+              const label = button.querySelector(".chat-tool-row__title");
+              if (!row || !label || rect.height === 0) {
+                return null;
+              }
+              const range = document.createRange();
+              range.selectNodeContents(label);
+              const glyphs = range.getBoundingClientRect();
+              const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + 1);
+              return {
+                clearance: rect.top - row.top,
+                glyphClearance: glyphs.top - row.top,
+                hit: button.contains(hit),
+              };
+            });
+          await expect.poll(measure).not.toBeNull();
+          const sampled = await measure();
+          if (!sampled) {
+            throw new Error("Recorded action geometry missing");
+          }
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            const stem = join(suite.artifactDir, `recorded-activity-${width}-${kind}`);
+            await page.screenshot({ path: stem + ".png", animations: "disabled" });
+            await writeFile(stem + ".json", JSON.stringify(sampled));
+          }
+          expect(
+            sampled.clearance,
+            "recorded action starts above its painted transcript row",
+          ).toBeGreaterThanOrEqual(-0.5);
+          expect(sampled.glyphClearance).toBeGreaterThanOrEqual(-0.5);
+          expect(sampled.hit).toBe(true);
+          await action.click();
+          await thread.getByText("Synthetic browser check is ready.").waitFor();
+        },
+      ),
   );
 });

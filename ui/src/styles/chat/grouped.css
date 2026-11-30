@@ -132,7 +132,8 @@
   }
 }
 
-/* Without a reply line the avatar starts at the row's top edge. */
+/* Align with the leading avatar when present. An avatar-less row keeps the
+   ordinary activity inset instead of crossing its virtual row's paint edge. */
 :is(.chat-avatar, .chat-avatar-slot)
   + .chat-group-messages
   > .chat-agent-run-body:first-child
@@ -142,7 +143,7 @@
   ):first-child {
   margin-block-start: var(
     --chat-opening-activity-inset,
-    calc((var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2)
+    max(4px, (var(--chat-avatar-column) - var(--chat-text-size) * 1.5) / 2)
   );
 }
 
