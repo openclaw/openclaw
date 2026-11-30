@@ -4,6 +4,7 @@ export const agentChip = {
   agents: "Agents",
   showAll: "Show all",
   createAgent: "Create new agent",
+  prebuiltTemplates: "Prebuilt agent templates",
   newAgent: "New agent",
   creatingAgent: "Creating new agent",
   namedSettings: "{name} settings",
