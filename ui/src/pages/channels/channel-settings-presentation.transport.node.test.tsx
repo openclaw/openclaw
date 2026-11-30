@@ -22,8 +22,8 @@ import {
 } from "./channel-settings-presentation.tsx";
 import { createChannelsViewProps } from "./view.test-support.ts";
 
-vi.mock("../../plugins/control-ui-distribution.ts", () => ({
-  controlUiPluginDistributions: [
+vi.mock("../../plugins/control-ui-settings-distribution.ts", () => ({
+  controlUiSettingsDistributions: [
     {
       settingsViews: [{ section: "channels", panel: "detail", channelId: "profile-fixture" }],
     },
