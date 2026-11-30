@@ -24,7 +24,10 @@ import {
   resolveProfilesUnavailableReason,
 } from "../auth-profiles/usage-state.js";
 import { FailoverError, resolveFailoverStatus } from "../failover-error.js";
-import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../failover/error.js";
+import {
+  AUTH_PROFILE_COOLDOWN_ERROR_CODE,
+  MODEL_ROUTE_AUTH_INCOMPATIBLE_CODE,
+} from "../failover/error.js";
 import { renderAuthProfileFailoverCopy } from "../failover/user-copy.js";
 import { resolveProviderDirectAuthPlanningEvidence } from "../model-auth-env.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
@@ -650,9 +653,12 @@ export function prepareAgentRuntimeAuth(
       return fenceError;
     }
     if (decision.userMessage) {
+      // Signing in again cannot change the account's credential class; the code keeps
+      // exhausted-fallback and automation errors free of re-authentication advice.
       return new FailoverError(decision.message, {
         reason: "auth",
         status: resolveFailoverStatus("auth"),
+        code: MODEL_ROUTE_AUTH_INCOMPATIBLE_CODE,
         provider: params.provider,
         model: params.modelId,
         userMessage: decision.userMessage,

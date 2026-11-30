@@ -354,6 +354,8 @@ it.each([
         message: expect.stringContaining(profileId),
         reason: "auth",
         status: 401,
+        // Exhausted-fallback errors and automation repair briefs skip the sign-in hint for this code.
+        code: "model_route_auth_incompatible",
         userMessage,
       }),
     );
@@ -371,6 +373,7 @@ it.each(["chat-latest", "gpt-5.3-codex-spark"])(
     }).toThrow(
       expect.objectContaining({
         reason: "auth",
+        code: "model_route_auth_incompatible",
         userMessage: "This account can't run models. Choose another account.",
       }),
     );

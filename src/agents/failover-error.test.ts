@@ -19,7 +19,7 @@ import {
   resolveModelFallbackError,
 } from "./failover-error.js";
 import { isLikelyContextOverflowError } from "./failover/classify.js";
-import { getFailoverErrorCode } from "./failover/error.js";
+import { getFailoverErrorCode, MODEL_ROUTE_AUTH_INCOMPATIBLE_CODE } from "./failover/error.js";
 import { findLocalWorkerTaskFailure } from "./failover/local-preparation-error.js";
 import type { FailoverReason } from "./failover/signal.js";
 import { AgentHarnessPreflightError } from "./harness/errors.js";
@@ -588,6 +588,20 @@ describe("buildFailoverRemediationHint", () => {
 
   it("refuses control characters in rendered provider commands", () => {
     expect(buildProviderReauthCommand("custom\nprovider")).toBeUndefined();
+  });
+
+  it("does not suggest signing in again when the model route rejects the account's credential class", () => {
+    const mismatch = new FailoverError(
+      "Selected model route requires api-key authentication; the required account supports subscription authentication.",
+      { reason: "auth", code: MODEL_ROUTE_AUTH_INCOMPATIBLE_CODE, provider: "openai" },
+    );
+    expect(buildFailoverRemediationHint(mismatch)).toBeUndefined();
+    // A rejected credential on the same provider keeps the sign-in hint.
+    expect(
+      buildFailoverRemediationHint(
+        new FailoverError("invalid api key", { reason: "auth", provider: "openai" }),
+      ),
+    ).toBe("Re-authenticate with: openclaw models auth login --provider 'openai' --force");
   });
 
   it("returns undefined for non-auth reasons", () => {

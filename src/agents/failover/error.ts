@@ -20,6 +20,13 @@ export const MODEL_CHAT_REJECTED_TEXT =
   "The provider lists this model but rejected a chat request. It may not be a chat model, or it isn't enabled for this account. Choose another model.";
 /** Host-authored planner diagnostic that names a saved login; never provider reply copy. */
 export const AUTH_PROFILE_COOLDOWN_ERROR_CODE = "auth_profile_cooldown";
+/** The selected model route does not accept the account's credential class. */
+export const MODEL_ROUTE_AUTH_INCOMPATIBLE_CODE = "model_route_auth_incompatible";
+/** Auth failure codes that signing in again cannot fix, so they get no re-authentication hint. */
+export const NO_REAUTH_HINT_ERROR_CODES: ReadonlySet<unknown> = new Set([
+  "selected_auth_profile_unavailable",
+  MODEL_ROUTE_AUTH_INCOMPATIBLE_CODE,
+]);
 /** The host refused another warm CLI process because its free memory is low. */
 export const CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE = "cli_live_session_host_memory";
 /** The host refused another warm CLI process because every process slot is busy. */
