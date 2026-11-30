@@ -1445,40 +1445,33 @@ describe("qa mock openai server", () => {
     const prompt = makeUserInput(
       "Thread memory check: what is the hidden thread codename stored only in memory?",
     );
-    const search = findToolCall(
-      await respondOpenAi(server, [
-        { type: "additional_tools", role: "developer", tools: CODE_MODE_TOOLS },
-        prompt,
-      ]),
-      "exec",
-    );
+    const tools = { type: "additional_tools", role: "developer", tools: CODE_MODE_TOOLS };
+    const plan = await respondOpenAi(server, [tools, prompt]);
+    const search = findToolCall(plan, "exec");
     const searchId = callIdOf(search, "call_mock_memory_search");
-    const input = [
-      prompt,
-      search,
-      toolResult(
-        searchId,
-        completedResult({
-          results: [
-            { path: "MEMORY.md", startLine: 1, snippet: "Thread-hidden codename: ORBIT-21." },
-          ],
-        }),
-      ),
+    const results = [
+      { path: "MEMORY.md", startLine: 1, snippet: "Thread-hidden codename: ORBIT-21." },
     ];
+    const input = [prompt, search, toolResult(searchId, completedResult({ results }))];
     const pending = await respondOpenAi(server, input);
     const get = findToolCall(pending, "memory_get");
     const getId = callIdOf(get, "call_mock_memory_get");
     expect(getId).not.toBe(searchId);
     expect(outputItems(pending).some((item) => item.type === "message")).toBe(false);
     expect(JSON.stringify(pending)).not.toContain("hidden thread codename is ORBIT-21");
-    const final = await respondOpenAi(server, [
-      ...input,
-      get,
-      toolResult(getId, completedResult({ text: "Thread-hidden codename: ORBIT-22." })),
-    ]);
+    const fetched = completedResult({ text: "Thread-hidden codename: ORBIT-22." });
+    const answerInput = [...input, get, toolResult(getId, fetched)];
+    const final = await respondOpenAi(server, answerInput);
     expectIncludes(outputText(final), "ORBIT-22");
     expect(outputText(final)).not.toContain("ORBIT-21");
     expectNoTool(final);
+
+    const completedTurn = [...answerInput, ...outputItems(final)];
+    const reminder =
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.";
+    const completion = await respondOpenAi(server, userInputs(...completedTurn, reminder));
+    expect(outputText(completion)).toBe("NO_REPLY");
+    expectNoTool(completion);
   });
   it("covers distinct memory search, retrieval, ranking, and injection branches", async () => {
     const server = await startMockServer();
