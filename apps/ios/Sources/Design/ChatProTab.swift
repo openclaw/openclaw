@@ -138,7 +138,12 @@ struct ChatProTab: View {
                 }
             }
             .navigationDestination(item: self.$infoVisit) { visit in
+                let catalog = self.appModel.chatPresentation.infoCatalog(
+                    for: visit,
+                    profileID: self.appModel.sidebarProfileID)
                 ChatInfoPage(visit: visit, writesDisabled: self.areSessionActionsDisabled)
+                    .environment(catalog)
+                    .id(catalog.id)
             }
             .task(id: self.checkoutRead) {
                 self.checkoutChanges = nil
@@ -221,6 +226,7 @@ struct ChatProTab: View {
             OpenClawChatView(
                 viewModel: viewModel,
                 resolveComposerModel: owner.composerModelResolver(),
+                loadsOnAppear: false,
                 drawsBackground: true,
                 showsSessionSwitcher: false,
                 userAccent: self.chatUserAccent,
