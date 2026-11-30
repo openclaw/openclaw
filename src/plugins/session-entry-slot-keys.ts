@@ -81,6 +81,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "inheritedToolPolicyVersion",
   "inheritedToolPolicySource",
   "inheritedToolDeny",
+  "inheritedTelegramPostingRestrictions",
   "inheritedToolAllow",
   "delegatedToolPolicy",
   "lifecycleRunId",

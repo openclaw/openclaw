@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
 import type { SessionEntry } from "./types.js";
 
 /** True when this entry's transcript began as a copy of a parent (actual forkSource ancestry or the legacy/thread-settled marker). */
@@ -35,12 +37,29 @@ type SpawnAuthorityReceipt = Pick<
 
 type InheritedSessionToolPolicy = Pick<
   SessionEntry,
+  | "inheritedTelegramPostingRestrictions"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
   | "inheritedToolAllow"
   | "inheritedToolDeny"
   | "delegatedToolPolicy"
 >;
+
+/** Each inherited constraint still applies when a scheduled occurrence adds its own. */
+export function inheritTelegramPostingLimits(
+  parent: Pick<SessionEntry, "inheritedTelegramPostingRestrictions"> | undefined,
+  occurrence?: { telegramPostingRestrictions?: readonly TelegramPostingRestriction[] },
+) {
+  const inherited = parent?.inheritedTelegramPostingRestrictions;
+  const scheduled = occurrence?.telegramPostingRestrictions;
+  if (!inherited?.length || !scheduled?.length) {
+    return inherited?.length ? inherited : scheduled;
+  }
+  return [
+    ...inherited,
+    ...scheduled.filter((rule) => !inherited.some((prior) => isDeepStrictEqual(rule, prior))),
+  ];
+}
 
 /** Keep the frozen requester policy and its provenance together across session generations. */
 export function preserveSessionInheritedToolPolicy(
@@ -56,9 +75,25 @@ export function preserveSessionInheritedToolPolicy(
     ...(entry?.inheritedToolPolicySource
       ? { inheritedToolPolicySource: entry.inheritedToolPolicySource }
       : {}),
+    ...(entry?.inheritedTelegramPostingRestrictions
+      ? { inheritedTelegramPostingRestrictions: entry.inheritedTelegramPostingRestrictions }
+      : {}),
     ...(entry?.inheritedToolAllow ? { inheritedToolAllow: [...entry.inheritedToolAllow] } : {}),
     ...(entry?.inheritedToolDeny ? { inheritedToolDeny: [...entry.inheritedToolDeny] } : {}),
   };
+}
+
+/** A logical child retains its Telegram restrictions through reset and stale full-row writes. */
+export function preserveSessionDelegationConstraints<T extends SessionEntry>(
+  next: T,
+  previous: SessionEntry | undefined,
+): T {
+  return previous?.inheritedTelegramPostingRestrictions
+    ? {
+        ...next,
+        inheritedTelegramPostingRestrictions: previous.inheritedTelegramPostingRestrictions,
+      }
+    : next;
 }
 
 /**

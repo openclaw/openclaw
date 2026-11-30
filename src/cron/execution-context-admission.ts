@@ -12,6 +12,8 @@ import {
   prepareCommandOwnerAuthority,
   type PreparedCommandOwnerAuthority,
 } from "../auto-reply/command-auth.js";
+import { captureTelegramPostingRestrictions } from "../channels/telegram-posting-restrictions.js";
+import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -29,6 +31,7 @@ import {
 import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
+import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
   buildScheduledExecutionContext,
@@ -337,6 +340,7 @@ export async function admitScheduledOccurrence(
     ...(childParent ? { childParent } : {}),
     async mint(run) {
       let result: ScheduledExecutionContextResult;
+      let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       try {
         // Stored operator sources carry the owner decision frozen by their run admission.
         // Other requesters use current config because run settings can predate a slot wait.
@@ -361,6 +365,17 @@ export async function admitScheduledOccurrence(
             : requesterOwner?.owner,
         );
         result = buildScheduledExecutionContext(job, facts);
+        if (
+          result.status === "ready" &&
+          (params.trigger === "cron" ||
+            result.facts.placement !== "in-session" ||
+            !hasExternalDeliveryTarget(run.executionSessionDelivery))
+        ) {
+          telegramPostingRestrictions = await captureTelegramPostingRestrictions(
+            run.cfg,
+            run.agentId,
+          );
+        }
       } catch (error) {
         return failedScheduledExecution(error instanceof Error ? error.message : String(error));
       }
@@ -388,6 +403,7 @@ export async function admitScheduledOccurrence(
           };
           context = {
             ...result.facts,
+            telegramPostingRestrictions,
             assertCurrent,
             ...(result.facts.authority.owner ? { assertOwnerCurrent: assertCurrent } : {}),
           };

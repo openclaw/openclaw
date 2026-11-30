@@ -472,6 +472,19 @@ export type ChannelMessagingAdapter = {
       refs: readonly ConversationRef[],
     ) => Promise<() => readonly SessionBindingInspection[]>,
   ) => Promise<readonly NonNullable<ChannelMessagingAdapter["resolveConversationRouteOwner"]>[]>;
+  /** Capture explicit conversation ownership for a run and the sessions it spawns. */
+  captureBoundConversationPermissions?: (params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    agentId: string;
+    hasActivePluginClaimOwner: (pluginId: string) => boolean;
+  }) => Promise<Record<string, boolean>>;
+  /** Pin the native outbound destination in the action params and return its keys, most specific first. */
+  prepareOutboundConversationPermissionKeys?: (params: {
+    to: string;
+    params: Record<string, unknown>;
+    toolContext?: ChannelThreadingToolContext;
+  }) => readonly string[];
   /** DM targets rebuilt from session keys require an explicit `user:` kind prefix. */
   directTargetStyle?: "user-prefixed";
   /** Equality rule for ids carried by prefixed outbound targets. */
