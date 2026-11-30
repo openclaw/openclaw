@@ -24,6 +24,9 @@ import { loadSkillRootRecords } from "./skill-root-loader.js";
 
 export type { PluginSkillRoot } from "./plugin-skill-root.js";
 
+/** Gateway discovery keeps validated Agent Plugin children terminal. */
+type ResolvedPluginSkillRoot = PluginSkillRoot & { terminal?: true };
+
 const log = createSubsystemLogger("skills");
 
 /** Serializable active contributions; filesystem validation remains with the skill owner. */
@@ -49,7 +52,7 @@ export function resolvePluginSkillRoots(params: {
   /** Override the plugin skills directory for testing. */
   pluginSkillsDir?: string;
   acpRuntimeAvailable?: boolean;
-}): PluginSkillRoot[] {
+}): ResolvedPluginSkillRoot[] {
   const workspaceDir = (params.workspaceDir ?? "").trim();
   if (!workspaceDir || params.config?.plugins?.enabled === false) {
     publishPluginSkills([], params.pluginSkillsDir);
@@ -69,7 +72,7 @@ export function resolvePluginSkillRootsFromMetadata(params: {
   pluginSkillsDir?: string;
   metadataSnapshot: PluginMetadataSnapshot;
   acpRuntimeAvailable?: boolean;
-}): PluginSkillRoot[] {
+}): ResolvedPluginSkillRoot[] {
   return withPluginCache(getPluginMetadataSnapshotCache(params.metadataSnapshot), () =>
     resolvePluginSkillRootsInOwner(params),
   );
@@ -77,7 +80,7 @@ export function resolvePluginSkillRootsFromMetadata(params: {
 
 function resolvePluginSkillRootsInOwner(
   params: Parameters<typeof resolvePluginSkillRootsFromMetadata>[0],
-): PluginSkillRoot[] {
+): ResolvedPluginSkillRoot[] {
   const workspaceDir = (params.workspaceDir ?? "").trim();
   if (!workspaceDir) {
     publishPluginSkills([], params.pluginSkillsDir);
@@ -148,14 +151,14 @@ export function resolvePluginAgentSkillsDirs(params: {
 export function resolvePluginSkillRootsFromContributions(params: {
   contributions: readonly PluginSkillContribution[];
   pluginSkillsDir?: string;
-}): PluginSkillRoot[] {
+}): ResolvedPluginSkillRoot[] {
   const seen = new Set<string>();
-  const resolved: PluginSkillRoot[] = [];
+  const resolved: ResolvedPluginSkillRoot[] = [];
 
   for (const record of params.contributions) {
     for (const root of resolveDeclaredPluginSkillRoots(record, record.roots)) {
       // Publish every valid immediate child. Inspection has a separate traversal budget.
-      const targets: PluginSkillRoot[] =
+      const targets: ResolvedPluginSkillRoot[] =
         record.bundleFormat === "agent"
           ? listSkillChildDirectories(root.dir)
               .filter((child) => isAgentPluginSkillChild(root.dir, child.path))
