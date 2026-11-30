@@ -2178,22 +2178,21 @@ async function requestChatUpdate([file]) {
     }
     await delay(250);
   }
-  assert(
-    terminal?.status === "succeeded" && terminal.phase === "finished",
-    "conversation update did not finish",
-  );
   const status = spawnSync("openclaw", ["update", "status", "--json"], {
     timeout: 120_000,
     maxBuffer: 2 * 1024 * 1024,
     encoding: "utf8",
   });
+  fs.writeFileSync(`${file}.status`, status.stdout, { mode: 0o644 });
   assert(status.status === 0 && !status.error, "conversation update status was unavailable");
-  const run = JSON.parse(status.stdout.slice(status.stdout.indexOf("{"))).lastRun;
-  assert(
-    run?.runId === request.runId && run.status === "succeeded" && run.phase === "finished",
-    "conversation update status changed its run",
-  );
+  const snapshot = JSON.parse(status.stdout.slice(status.stdout.indexOf("{")));
+  const run = snapshot.activeRun?.runId === request.runId ? snapshot.activeRun : snapshot.lastRun;
+  assert(run?.runId === request.runId, "conversation update status changed its run");
   writeJson(file, run);
+  assert(
+    run.status === "succeeded" && run.phase === "finished",
+    "conversation update did not finish",
+  );
 }
 
 function assertUpdateNotice([requestFile, settledFile, outputFile]) {

@@ -42,25 +42,28 @@ function fixture() {
   return { root, response, execute };
 }
 
-it("keeps the actual terminal record returned by installed update status", () => {
-  const f = fixture();
-  fs.mkdirSync(path.join(f.root, "state"));
-  using db = new DatabaseSync(path.join(f.root, "state/openclaw.sqlite"));
-  db.exec("CREATE TABLE update_runs (run_id TEXT, phase TEXT, status TEXT)");
-  db.prepare("INSERT INTO update_runs VALUES (?, 'finished', 'succeeded')").run(runId);
-  const record = {
-    runId,
-    phase: "finished",
-    status: "succeeded",
-    finishedAtMs: 50,
-    original: "preserved",
-  };
-  fs.writeFileSync(f.response, JSON.stringify({ lastRun: record }));
-  const output = path.join(f.root, "update.json");
-  const result = f.execute("request-chat-update", output);
-  expect(result.status, result.stderr).toBe(0);
-  expect(JSON.parse(fs.readFileSync(output, "utf8"))).toEqual(record);
-});
+it.each(["succeeded", "failed", "skipped"])(
+  "keeps the actual %s terminal record before asserting",
+  (status) => {
+    const f = fixture();
+    fs.mkdirSync(path.join(f.root, "state"));
+    using db = new DatabaseSync(path.join(f.root, "state/openclaw.sqlite"));
+    db.exec("CREATE TABLE update_runs (run_id TEXT, phase TEXT, status TEXT)");
+    db.prepare("INSERT INTO update_runs VALUES (?, 'finished', ?)").run(runId, status);
+    const record = {
+      runId,
+      phase: "finished",
+      status,
+      finishedAtMs: 50,
+      original: "preserved",
+    };
+    fs.writeFileSync(f.response, JSON.stringify({ lastRun: record }));
+    const output = path.join(f.root, "update.json");
+    const result = f.execute("request-chat-update", output);
+    expect(result.status === 0, result.stderr).toBe(status === "succeeded");
+    expect(JSON.parse(fs.readFileSync(output, "utf8"))).toEqual(record);
+  },
+);
 
 it.each([
   [100, pending, true],
