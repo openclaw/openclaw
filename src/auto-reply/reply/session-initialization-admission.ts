@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
+import { copyChannelParticipantAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { assertAgentInitializationComplete } from "../../config/sessions/agent-initialization.js";
 import { canonicalizeMainSessionAlias } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -20,9 +21,10 @@ import { captureSessionTarget } from "../../sessions/session-controller.lifecycl
 import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { cancelSelfSnooze } from "../../sessions/session-self-snooze.js";
-import type { FinalizedRuntimeMsgContext } from "../templating.js";
+import type { FinalizedRuntimeMsgContext, FinalizedTemplateContext } from "../templating.js";
 import { shouldBypassAcpDispatchForCommand } from "./dispatch-acp-command-bypass.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
+import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import { resolveSessionConversationBinding } from "./session-conversation-binding.js";
 import type { resolveSessionConversationBindingContext } from "./session-conversation-binding.js";
 import { resolveSessionInputDeliveryKey } from "./session-delivery.js";
@@ -276,4 +278,28 @@ export async function resolveReplySessionPreprocessingState(
     sessionKey,
     storePath: attemptContext.storePath,
   };
+}
+
+/** Finalize the session payload without dropping its private channel admission carrier. */
+export function createReplySessionTemplateContext({
+  source,
+  bodyStripped,
+  sessionId,
+  isFirstSessionTurn,
+}: {
+  source: FinalizedRuntimeMsgContext;
+  bodyStripped: string | undefined;
+  sessionId: string;
+  isFirstSessionTurn: boolean;
+}): FinalizedTemplateContext {
+  const text = normalizeInboundTextNewlines(bodyStripped ?? source.agentText);
+  const context: FinalizedTemplateContext = {
+    ...source,
+    agentText: text,
+    BodyStripped: text,
+    SessionId: sessionId,
+    IsNewSession: isFirstSessionTurn ? "true" : "false",
+  };
+  copyChannelParticipantAdmissionEvidence(source, context);
+  return context;
 }

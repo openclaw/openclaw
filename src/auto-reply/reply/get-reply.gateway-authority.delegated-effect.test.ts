@@ -256,12 +256,14 @@ it.each([
 );
 
 it.each([
-  { lifecycle: "live" as const, applied: true },
-  { lifecycle: "retired" as const, applied: false },
-  { lifecycle: "replaced" as const, applied: false },
+  { lifecycle: "live" as const, beforeAdmission: false, applied: true },
+  { lifecycle: "retired" as const, beforeAdmission: true, applied: false },
+  { lifecycle: "replaced" as const, beforeAdmission: true, applied: false },
+  { lifecycle: "retired" as const, beforeAdmission: false, applied: true },
+  { lifecycle: "replaced" as const, beforeAdmission: false, applied: true },
 ])(
-  "fences the delegated system-agent apply owner when the channel is $lifecycle",
-  async ({ lifecycle, applied }) => {
+  "pins delegated system-agent admission when the channel is $lifecycle (before admission: $beforeAdmission)",
+  async ({ lifecycle, beforeAdmission, applied }) => {
     const { cfg, workspaceDir } = await createTestState("channel-gateway-delegated-approval");
     const gatewayContext = createLiveGateway();
     const successorGateway = createLiveGateway();
@@ -282,6 +284,7 @@ it.each([
     const proposal = { operation: { kind: "gateway-restart" as const }, hash: "d".repeat(64) };
     const session = {
       engine: {
+        getPendingOperatorProposal: () => null,
         resolveOperatorApproval: async (
           decision: ExecApprovalDecision | null,
           _hash: string,
@@ -292,7 +295,7 @@ it.each([
           }
           started.resolve();
           await release.promise;
-          // Production fence the real apply owner runs before its effect.
+          // The real apply owner checks cancellation/data custody, not fresh role authority.
           assertCurrent?.();
           applyEffect();
           return { text: "Applied", action: "none" as const, applied: true };
@@ -309,6 +312,9 @@ it.each([
     const operationalRunInstance = createOperationalRunInstanceRef("channel-delegated-run");
     const approvalAuthority = claimAgentRunDelegatedAuthority(operationalRunInstance);
 
+    if (beforeAdmission) {
+      bound.revoke();
+    }
     const pending = withGatewayToolCallerIdentity(
       {
         agentId: "main",
@@ -333,10 +339,12 @@ it.each([
       },
     );
 
-    await started.promise;
-    if (!applied) {
-      // Revocation lands while the apply owner is awaiting its queued work.
-      bound.revoke();
+    if (!beforeAdmission) {
+      await started.promise;
+      if (lifecycle !== "live") {
+        // A reload after admission applies to the next request, not this apply.
+        bound.revoke();
+      }
     }
     release.resolve();
 
@@ -344,7 +352,7 @@ it.each([
       await expect(pending).resolves.toMatchObject({ kind: "completed" });
       expect(applyEffect).toHaveBeenCalledTimes(1);
     } else {
-      await expect(pending).rejects.toThrow("system-agent approval authority is no longer active");
+      await expect(pending).rejects.toThrow("The system-agent approval ended.");
       expect(applyEffect).not.toHaveBeenCalled();
     }
     expect(bound.readSuccessorResolutions()).toBe(0);

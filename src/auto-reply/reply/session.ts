@@ -11,7 +11,6 @@ import { clearAllCliSessions } from "../../agents/cli-session.js";
 import { resetRegisteredAgentHarnessSessions } from "../../agents/harness/registry.js";
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../browser-lifecycle-cleanup.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
-import { copyChannelParticipantAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { resolveSessionParentSessionKey } from "../../channels/plugins/session-conversation.js";
 import { conversationIdentityFromSessionEntry } from "../../config/sessions/conversation-identity.js";
 import { conversationRouteContextFromMsgContext } from "../../config/sessions/conversation-route-context.js";
@@ -91,10 +90,8 @@ import {
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
-import type { FinalizedTemplateContext as TemplateContext } from "../templating.js";
 import { resolveEffectiveResetTargetSessionKey } from "./acp-reset-target.js";
 import { readBeforeResetMessages } from "./commands-reset-hooks.js";
-import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import {
   assertPreparedConversationBindingRouteCurrent,
@@ -127,6 +124,7 @@ import {
   loadReplySessionInitializationForAttempt,
   prepareReplySessionInitialization,
   resolveInitSessionStateAttemptContext,
+  createReplySessionTemplateContext,
   type InitSessionStateParams,
   type InitSessionStateAttemptContext,
 } from "./session-initialization-admission.js";
@@ -911,14 +909,12 @@ async function initSessionStateAttemptLocked(
     });
   }
 
-  const sessionCtx: TemplateContext = {
-    ...sessionCtxForState,
-    agentText: normalizeInboundTextNewlines(bodyStripped ?? sessionCtxForState.agentText),
-    BodyStripped: normalizeInboundTextNewlines(bodyStripped ?? sessionCtxForState.agentText),
-    SessionId: sessionId,
-    IsNewSession: isFirstSessionTurn ? "true" : "false",
-  };
-  copyChannelParticipantAdmissionEvidence(sessionCtxForState, sessionCtx);
+  const sessionCtx = createReplySessionTemplateContext({
+    source: sessionCtxForState,
+    bodyStripped,
+    sessionId,
+    isFirstSessionTurn,
+  });
 
   const hookRunner = getGlobalHookRunner();
   if (hookRunner && isFirstSessionTurn) {
