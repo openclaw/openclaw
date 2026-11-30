@@ -33,7 +33,10 @@ struct ChatActivitySheetView: View {
                 .onScrollGeometryChange(for: CGFloat.self) {
                     $0.contentSize.height + $0.contentInsets.top + $0.contentInsets.bottom
                 } action: { _, height in
-                    if self.path.isEmpty, height > 0, self.fittedHeight == nil {
+                    // The plan's rows settle after the first pass. Its floating actions cover whatever the resting
+                    // height leaves out, so that sheet keeps fitting its content until the reader expands it.
+                    let refits = self.sheet == .progress && self.detent == nil
+                    if self.path.isEmpty, height > 0, self.fittedHeight == nil || refits {
                         self.fittedHeight = height
                     }
                 }
@@ -255,7 +258,7 @@ private struct ChatActivityGoalPage: View {
                 } label: {
                     Image(systemName: "xmark").font(.body.weight(.semibold))
                 }
-                .modifier(ChatGoalButtonStyle(circle: true))
+                .modifier(ChatActivityButtonStyle(circle: true))
                 .accessibilityLabel(self.editing ? Text("Cancel") : Text("Close"))
                 .accessibilityIdentifier("chat-activity-sheet-close")
                 Spacer(minLength: 0)
@@ -265,7 +268,7 @@ private struct ChatActivityGoalPage: View {
                             .opacity(self.pending ? 0 : 1)
                             .overlay { if self.pending { ProgressView().controlSize(.small) } }
                     }
-                    .modifier(ChatGoalButtonStyle(circle: true, prominent: true))
+                    .modifier(ChatActivityButtonStyle(circle: true, prominent: true))
                     .disabled(self.disabled || self.changed(goal) || self.objective.isEmpty ||
                         self.objective == goal.objective || self.objective.utf16.count > 16000)
                     .accessibilityLabel(Text("Save"))
@@ -278,7 +281,7 @@ private struct ChatActivityGoalPage: View {
                         size: 17,
                         weight: .medium,
                         relativeTo: .body)) }
-                        .modifier(ChatGoalButtonStyle())
+                        .modifier(ChatActivityButtonStyle())
                         .disabled(self.disabled)
                         .accessibilityLabel(Text("Edit goal"))
                 }
@@ -325,7 +328,7 @@ private struct ChatActivityGoalPage: View {
                                               operation?.action == .clear { ProgressView().controlSize(.small) }
                                 }
                         }
-                        .modifier(ChatGoalButtonStyle(circle: true))
+                        .modifier(ChatActivityButtonStyle(circle: true))
                         .accessibilityLabel(Text("Delete goal"))
                         .accessibilityIdentifier("chat-goal-delete")
                         .confirmationDialog(
@@ -352,7 +355,7 @@ private struct ChatActivityGoalPage: View {
                                 .opacity(self.pending ? 0 : 1)
                                 .overlay { if self.pending { ProgressView().controlSize(.small) } }
                         }
-                        .modifier(ChatGoalButtonStyle())
+                        .modifier(ChatActivityButtonStyle())
                     } else if self.controls.update {
                         let active = goal.status == .active
                         let busy = self.pending && (operation?.action == .pause || operation?.action == .resume)
@@ -366,7 +369,7 @@ private struct ChatActivityGoalPage: View {
                             .opacity(busy ? 0 : 1)
                             .overlay { if busy { ProgressView().controlSize(.small) } }
                         }
-                        .modifier(ChatGoalButtonStyle(prominent: !active))
+                        .modifier(ChatActivityButtonStyle(prominent: !active))
                         .disabled(resumeBusy)
                         .accessibilityLabel(active ? Text("Pause goal") : Text("Resume goal"))
                     }
@@ -523,7 +526,19 @@ struct ChatGoalBudget {
     }
 }
 
-private struct ChatGoalButtonStyle: ViewModifier {
+/// Steps that scroll under the floating actions soften instead of running into them.
+private struct ChatActivitySoftBottomEdge: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) {
+            content.scrollEdgeEffectStyle(.soft, for: .bottom)
+        } else {
+            content
+        }
+    }
+}
+
+/// The floating glass actions of the Goal and Task progress sheets.
+private struct ChatActivityButtonStyle: ViewModifier {
     var circle = false
     var prominent = false
 
@@ -665,52 +680,80 @@ private struct ChatActivityProgressPage: View {
                         }
                     }
                 }
-                Section {
-                    if self.viewModel.progressCardRefreshAvailable {
-                        Button {
-                            self.viewModel.requestProgressCardRefresh()
-                        } label: {
-                            // Busy keeps the row's box: a spinner takes the label's place.
-                            Text("Refresh plan")
-                                .opacity(plan.refreshPending ? 0 : 1)
-                                .overlay(alignment: .leading) {
-                                    if plan.refreshPending { ProgressView() }
-                                }
-                        }
-                        .disabled(plan.refreshPending)
-                        .accessibilityIdentifier("chat-activity-progress-refresh")
-                    }
-                    Button(action: self.onHide) {
-                        Text("Dismiss plan")
-                    }
-                    .accessibilityIdentifier("chat-activity-progress-dismiss")
-                    if self.viewModel.progressCardStoreAvailable == true {
-                        Button(role: .destructive) {
-                            self.confirmsClear = true
-                        } label: {
-                            Text("Clear saved plan for everyone")
-                        }
-                        .accessibilityIdentifier("chat-activity-progress-clear")
-                    }
-                } footer: {
-                    Text("Dismiss hides the plan here until it changes.")
-                }
-                .font(OpenClawChatTypography.settingsBody)
             } else {
                 ChatActivityEmptyRow(text: String(localized: "No plan"))
             }
         }
         .navigationTitle(Text("Task progress"))
-        .confirmationDialog(
-            Text("Clear the saved plan for everyone in this chat?"),
-            isPresented: self.$confirmsClear,
-            titleVisibility: .visible)
-        {
-            Button(role: .destructive) {
-                self.viewModel.clearSavedProgressCard()
-            } label: {
-                Text("Clear saved plan")
+        // The Goal sheet's floating actions: the destructive one alone on the leading side, the rest trailing.
+        .modifier(ChatSafeAreaBar(edge: .bottom) {
+            if let plan { self.actions(plan) }
+        })
+        .modifier(ChatActivitySoftBottomEdge())
+    }
+
+    private func actions(_ plan: ChatActivityPlan) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                if self.viewModel.progressCardStoreAvailable == true {
+                    Button { self.confirmsClear = true } label: {
+                        Image(systemName: "trash").foregroundStyle(Color(uiColor: .systemRed))
+                    }
+                    .modifier(ChatActivityButtonStyle(circle: true))
+                    .accessibilityLabel(Text("Clear saved plan for everyone"))
+                    .accessibilityIdentifier("chat-activity-progress-clear")
+                    .confirmationDialog(
+                        Text("Clear the saved plan for everyone in this chat?"),
+                        isPresented: self.$confirmsClear,
+                        titleVisibility: .visible)
+                    {
+                        Button(role: .destructive) {
+                            self.viewModel.clearSavedProgressCard()
+                        } label: {
+                            Text("Clear saved plan")
+                        }
+                        Button(role: .cancel) {} label: { Text("Cancel") }
+                    }
+                }
+                Spacer(minLength: 0)
+                if self.viewModel.progressCardRefreshAvailable {
+                    Button {
+                        self.viewModel.requestProgressCardRefresh()
+                    } label: {
+                        // Busy keeps the button's size: a spinner takes the label's place.
+                        self.actionLabel("Refresh", symbol: "arrow.clockwise")
+                            .opacity(plan.refreshPending ? 0 : 1)
+                            .overlay { if plan.refreshPending { ProgressView().controlSize(.small) } }
+                    }
+                    .modifier(ChatActivityButtonStyle())
+                    .disabled(plan.refreshPending)
+                    .accessibilityLabel(Text("Refresh plan"))
+                    .accessibilityIdentifier("chat-activity-progress-refresh")
+                }
+                Button(action: self.onHide) {
+                    self.actionLabel("Hide", symbol: "eye.slash")
+                }
+                .modifier(ChatActivityButtonStyle())
+                .accessibilityLabel(Text("Hide plan"))
+                .accessibilityIdentifier("chat-activity-progress-dismiss")
             }
+            Text("Hides the plan here until it changes.")
+                .font(OpenClawChatTypography.settingsFootnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .multilineTextAlignment(.trailing)
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
+    }
+
+    private func actionLabel(_ title: LocalizedStringKey, symbol: String) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol).font(.subheadline.weight(.semibold))
+            Text(title).font(OpenClawChatTypography.body(size: 17, weight: .medium, relativeTo: .body))
         }
     }
 

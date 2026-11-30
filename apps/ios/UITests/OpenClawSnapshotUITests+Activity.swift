@@ -543,6 +543,41 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue((input.value as? String ?? "").contains("Parent draft"))
     }
 
+    func testTaskProgressActionsFloatInOneRow() throws {
+        launchApp(for: Self.activityTarget, additionalArguments: ["--openclaw-activity-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let pill = self.activityPill("progress", in: app)
+        XCTAssertTrue(pill.waitForExistence(timeout: 8))
+        pill.tap()
+        let clear = app.buttons["chat-activity-progress-clear"]
+        let refresh = app.buttons["chat-activity-progress-refresh"]
+        let dismiss = app.buttons["chat-activity-progress-dismiss"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
+        XCTAssertTrue(clear.exists && refresh.exists)
+        // One row as on the Goal sheet: the destructive action alone on the leading side.
+        XCTAssertLessThanOrEqual(abs(clear.frame.midY - dismiss.frame.midY), 1)
+        XCTAssertLessThanOrEqual(abs(refresh.frame.midY - dismiss.frame.midY), 1)
+        XCTAssertLessThan(clear.frame.maxX, app.frame.midX)
+        XCTAssertLessThan(refresh.frame.maxX, dismiss.frame.minX)
+        XCTAssertEqual(clear.label, "Clear saved plan for everyone")
+        XCTAssertEqual(refresh.label, "Refresh plan")
+        XCTAssertEqual(dismiss.label, "Hide plan")
+        assertMinimumTouchTarget(clear)
+        attachScreenshot(named: "activity-sheet-progress-actions")
+        clear.tap()
+        XCTAssertTrue(app.staticTexts["Clear the saved plan for everyone in this chat?"].waitForExistence(timeout: 5))
+        // A popover drops its Cancel button; a tap outside it does the same.
+        let cancel = app.buttons["Cancel"].firstMatch
+        if cancel.exists {
+            cancel.tap()
+        } else {
+            app.navigationBars.staticTexts["Task progress"].firstMatch.tap()
+        }
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 5))
+        dismiss.tap()
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 5))
+    }
+
     func testGoalControlsReflectConfirmedChanges() throws {
         let flags = [
             "--openclaw-activity-fixture",
