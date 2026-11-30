@@ -265,14 +265,24 @@ function readLibuvMemoryRlimit() {
   return limit;
 }
 
+function readCgroupV2Limit(
+  directory: string,
+  file: "memory.high" | "memory.max",
+  overmounts?: ReadonlySet<string>,
+): number | undefined {
+  const value = readCgroupV2File(directory, file, overmounts)?.trim();
+  return value === "max" ? Infinity : value && /^\d+$/u.test(value) ? Number(value) : undefined;
+}
+
 function readDelegatedCgroupMemory(view: ReturnType<typeof readCgroupV2View>) {
   const leaf =
     view?.verified && view.leaf && view.directories.includes(view.leaf) ? view.leaf : undefined;
-  const high = leaf && readCgroupV2File(leaf, "memory.high", view?.overmounts)?.trim();
-  const max = leaf && readCgroupV2File(leaf, "memory.max", view?.overmounts)?.trim();
-  const limits = [high, max].map((value) =>
-    value === "max" ? Infinity : value && /^\d+$/u.test(value) ? Number(value) : undefined,
-  );
+  const limits = leaf
+    ? [
+        readCgroupV2Limit(leaf, "memory.high", view?.overmounts),
+        readCgroupV2Limit(leaf, "memory.max", view?.overmounts),
+      ]
+    : [];
   const limitBytes = Math.min(...limits.map((limit) => limit ?? Infinity));
   let availableBytes: number | undefined;
   // Node counts raw charges, including file cache. An obscured counter gives no
@@ -358,6 +368,22 @@ export function captureCgroupV2WorkingSetReader(): (() => number | undefined) | 
       ? undefined
       : cgroupV2WorkingSetBytes(directory, current, view.overmounts);
   };
+}
+
+/** Adjust diagnostic pressure only when the visible leaf accounts for the sampled limit. */
+export function readCgroupV2PressureWorkingSetBytes(limitBytes: number): number | undefined {
+  const view = readCgroupV2View();
+  if (!view?.verified || !view.leaf || !view.directories.includes(view.leaf)) {
+    return undefined;
+  }
+  const { leaf, overmounts } = view;
+  const high = readCgroupV2Limit(leaf, "memory.high", overmounts);
+  const max = readCgroupV2Limit(leaf, "memory.max", overmounts);
+  if (high === undefined || max === undefined || Math.min(high, max) !== limitBytes) {
+    return undefined;
+  }
+  const current = readCgroupV2Number(leaf, "memory.current", overmounts);
+  return current === undefined ? undefined : cgroupV2WorkingSetBytes(leaf, current, overmounts);
 }
 
 // The process pressure reader covers the leaf. Sibling usage belongs to each shared ancestor,

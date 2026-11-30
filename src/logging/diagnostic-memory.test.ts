@@ -1,5 +1,6 @@
 // Diagnostic memory tests cover pressure events and diagnostic log output.
 import { channel } from "node:diagnostics_channel";
+import * as fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -9,6 +10,7 @@ import {
   resetDiagnosticEventsForTest,
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
+import { captureDelegatedMemoryPressureReader } from "../infra/host-memory.js";
 import * as workerMemory from "../infra/worker-cpu.js";
 import * as workerMessages from "../infra/worker-message-metrics.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -29,6 +31,11 @@ import {
   stopDiagnosticStabilityRecorder,
 } from "./diagnostic-stability.js";
 import { resetLogger, setLoggerOverride } from "./logger.js";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, readFileSync: vi.fn(actual.readFileSync) };
+});
 
 function flushDiagnosticEvents() {
   return vi.runAllTimersAsync();
@@ -403,6 +410,54 @@ describe("diagnostic memory", () => {
           ]
         : [],
     );
+  });
+
+  it.each(["/", "/pod"])("reports working-set pressure for cgroup v2 mount root %s", (root) => {
+    mockProcessPlatform("linux");
+    vi.spyOn(process, "availableMemory").mockReturnValue(50);
+    const leaf = "/sys/fs/cgroup/service";
+    const files = new Map([
+      ["/proc/self/cgroup", root === "/" ? "0::/service" : "0::/pod/service"],
+      ["/proc/self/mountinfo", `30 1 0:27 ${root} /sys/fs/cgroup rw - cgroup2 cgroup rw`],
+      [`${leaf}/memory.max`, "1000"],
+      [`${leaf}/memory.high`, "max"],
+      [`${leaf}/memory.current`, "950"],
+      [`${leaf}/memory.stat`, "inactive_file 945"],
+    ]);
+    const readFileSync = vi.mocked(fsSync.readFileSync).getMockImplementation()!;
+    vi.spyOn(fsSync, "readFileSync").mockImplementation((file, options) => {
+      return files.get(String(file)) ?? readFileSync(file, options);
+    });
+    const readDelegated = captureDelegatedMemoryPressureReader();
+    const options = {
+      emitSample: false,
+      isBunRuntime: false,
+      processMemoryLimitBytes: 1000,
+      physicalMemoryBytes: 4000,
+      heapSizeLimitBytes: 8000,
+      memoryUsage: memoryUsage({}),
+    };
+    const retire = vi.fn();
+    const pressure = channel("openclaw.memory.critical");
+    pressure.subscribe(retire);
+    try {
+      emitDiagnosticMemorySample(options, true, readDelegated);
+      expect(events).toEqual([]);
+      expect(retire).not.toHaveBeenCalled();
+
+      files.set(`${leaf}/memory.stat`, "inactive_file 50");
+      emitDiagnosticMemorySample(options, true, readDelegated);
+      expect(events).toEqual([
+        expect.objectContaining({
+          level: "critical",
+          reason: "process_memory_threshold",
+          usedBytes: 900,
+        }),
+      ]);
+      expect(retire).toHaveBeenCalledExactlyOnceWith(true);
+    } finally {
+      pressure.unsubscribe(retire);
+    }
   });
 
   it("publishes retirement from the delegated leaf even when native availability describes a decoy", () => {

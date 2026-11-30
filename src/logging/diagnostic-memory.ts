@@ -10,7 +10,10 @@ import {
 import { freezeOwnedDiagnosticSnapshot } from "../infra/diagnostic-value-snapshot.js";
 import { getSessionRowSelectionMetrics } from "../infra/gateway-work-metrics.js";
 import { getOldGenerationAfterGcBytes } from "../infra/gc-observer.js";
-import { captureDelegatedMemoryPressureReader } from "../infra/host-memory.js";
+import {
+  captureDelegatedMemoryPressureReader,
+  readCgroupV2PressureWorkingSetBytes,
+} from "../infra/host-memory.js";
 import { sampleTrackedWorkerMemory } from "../infra/worker-cpu.js";
 import { getWorkerMessageMetrics } from "../infra/worker-message-metrics.js";
 import { createSubsystemLogger } from "./subsystem.js";
@@ -370,13 +373,21 @@ export function emitDiagnosticMemorySample(
         ? delegated.availableBytes
         : process.availableMemory()
       : undefined;
-  const processMemory =
+  const rawUsedBytes =
     availableMemoryBytes !== undefined &&
     Number.isFinite(availableMemoryBytes) &&
     availableMemoryBytes >= 0 &&
     availableMemoryBytes <= processLimitBytes
-      ? { usedBytes: processLimitBytes - availableMemoryBytes, limitBytes: processLimitBytes }
+      ? processLimitBytes - availableMemoryBytes
       : undefined;
+  // Only inspect cgroup files when raw charges could trigger an alert or reclamation.
+  const workingSetBytes =
+    rawUsedBytes !== undefined && rawUsedBytes >= Math.floor(processLimitBytes * WARNING_RATIO)
+      ? readCgroupV2PressureWorkingSetBytes(processLimitBytes)
+      : undefined;
+  const usedBytes = workingSetBytes ?? rawUsedBytes;
+  const processMemory =
+    usedBytes === undefined ? undefined : { usedBytes, limitBytes: processLimitBytes };
   const rssLimitBytes = memoryLimits.length ? Math.min(...memoryLimits) : undefined;
   const shouldEmitSample = collectDiagnostics && options?.emitSample !== false;
   memory.heapSizeLimitBytes = heapLimitBytes;
