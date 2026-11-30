@@ -82,7 +82,6 @@ export function SessionsView(props: SessionsProps) {
   );
   const rows = createMemo(() => props.result?.sessions ?? []);
   const archivedCount = createMemo(() => rows().filter((row) => row.archived === true).length);
-  const transcriptSearch = createMemo(() => props.transcriptSearch);
   const receipt = createMemo(() => ({ promise: props.roster }), {
     equals: (previous, next) => previous.promise === next.promise,
   });
@@ -186,7 +185,7 @@ export function SessionsView(props: SessionsProps) {
         }
       >
         <Show when={props.transcriptSearch !== null}>
-          <TranscriptSearchResults {...props} readSearch={transcriptSearch} />
+          <TranscriptSearchResults {...props} />
         </Show>
         <SessionsTable {...props} readRoster={roster} phoneLayout={phoneLayout()} />
       </SettingsSection>
