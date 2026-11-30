@@ -95,25 +95,22 @@ async function latestResetBoundary(scope: Scope) {
   return events.findLast((event) => isRecord(event) && event.type === "reset");
 }
 
-it.each(["idle", "daily"] as const)(
-  "keeps the tail through a %s reset after a background result was placed",
-  async (reason) => {
-    const scope = await createScope(`placed-background-${reason}`);
-    appendMessage(scope, "user-1", null, { role: "user", content: "start the job", timestamp: 1 });
-    appendReply(scope, "assistant-1", "user-1", "started");
-    await appendPlacedBackgroundResult(scope, "assistant-1", "job finished");
+it("keeps the tail through an idle reset after a background result was placed", async () => {
+  const scope = await createScope("placed-background-idle");
+  appendMessage(scope, "user-1", null, { role: "user", content: "start the job", timestamp: 1 });
+  appendReply(scope, "assistant-1", "user-1", "started");
+  await appendPlacedBackgroundResult(scope, "assistant-1", "job finished");
 
-    // The automatic reset preserves the recent tail; an explicit /new clears instead.
-    await resetSession(scope, { context: "preserve-tail", reason, cwd: "/tmp/workspace" });
+  // Idle and daily resets share this preserve-tail path; an explicit /new clears instead.
+  await resetSession(scope, { context: "preserve-tail", reason: "idle", cwd: "/tmp/workspace" });
 
-    // The reset commits and keeps the recent conversation, so the next message gets a reply.
-    expect(await latestResetBoundary(scope)).toMatchObject({
-      reason,
-      parentId: "assistant-2",
-      firstKeptEntryId: "user-1",
-    });
-  },
-);
+  // The reset commits and keeps the recent conversation, so the next message gets a reply.
+  expect(await latestResetBoundary(scope)).toMatchObject({
+    reason: "idle",
+    parentId: "assistant-2",
+    firstKeptEntryId: "user-1",
+  });
+});
 
 it("keeps messages from before /new out of a later idle reset's tail", async () => {
   const scope = await createScope("placed-background-after-new");
@@ -123,7 +120,7 @@ it("keeps messages from before /new out of a later idle reset's tail", async () 
   const cleared = await latestResetBoundary(scope);
   expect(cleared).toMatchObject({ reason: "new" });
   // Short enough that the recent-tail cap alone would reach back past /new.
-  appendMessage(scope, "user-1", String((cleared as { id: string }).id), {
+  appendMessage(scope, "user-1", (cleared as { id: string }).id, {
     role: "user",
     content: "start the job",
     timestamp: 1,

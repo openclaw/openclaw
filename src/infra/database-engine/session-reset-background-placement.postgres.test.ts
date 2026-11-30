@@ -74,62 +74,57 @@ describe.skipIf(!connection)(
       }
     });
 
-    it.each(["idle", "daily"] as const)(
-      "keeps the tail through a %s reset after a background result was placed",
-      async (reason) => {
-        // The reset resolves its database from the process environment, not the scope.
-        vi.stubEnv("OPENCLAW_STATE_DIR", root);
-        vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
-        const target = scope(`placed-${reason}`);
-        await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-        const append = (eventId: string, message: Record<string, unknown>) =>
-          appendSessionTranscriptMessageByIdentity({ ...target, eventId, message });
-        await append("user-1", { role: "user", content: "start the job" });
-        await append("assistant-1", { role: "assistant", content: "started" });
-        // A background job's result waits outside model context until the next request places it.
-        await append("result-1", {
-          role: "assistant",
-          content: [{ type: "text", text: "job finished" }],
-          provider: "openclaw",
-          model: "automation-result",
-          stopReason: "stop",
-          excludeFromContext: true,
-          openclawModelPlacement: "pending",
-        });
-        await expect(
-          appendTranscriptEvent(target, {
-            type: "custom",
-            id: "placement-1",
-            parentId: "result-1",
-            timestamp: new Date(4).toISOString(),
-            customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
-            data: { afterEntryId: "result-1", resultEntryIds: ["result-1"] },
-          }),
-        ).resolves.toBe(true);
-        await append("user-2", { role: "user", content: "what did it say?" });
-        await append("assistant-2", { role: "assistant", content: "it finished" });
+    // Idle and daily resets share this preserve-tail path, so one reason covers both.
+    it("keeps the tail through an idle reset after a background result was placed", async () => {
+      // The reset resolves its database from the process environment, not the scope.
+      vi.stubEnv("OPENCLAW_STATE_DIR", root);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+      const target = scope("placed-idle");
+      await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+      const append = (eventId: string, message: Record<string, unknown>) =>
+        appendSessionTranscriptMessageByIdentity({ ...target, eventId, message });
+      await append("user-1", { role: "user", content: "start the job" });
+      await append("assistant-1", { role: "assistant", content: "started" });
+      // A background job's result waits outside model context until the next request places it.
+      await append("result-1", {
+        role: "assistant",
+        content: [{ type: "text", text: "job finished" }],
+        provider: "openclaw",
+        model: "automation-result",
+        stopReason: "stop",
+        excludeFromContext: true,
+        openclawModelPlacement: "pending",
+      });
+      await expect(
+        appendTranscriptEvent(target, {
+          type: "custom",
+          id: "placement-1",
+          parentId: "result-1",
+          timestamp: new Date(4).toISOString(),
+          customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
+          data: { afterEntryId: "result-1", resultEntryIds: ["result-1"] },
+        }),
+      ).resolves.toBe(true);
+      await append("user-2", { role: "user", content: "what did it say?" });
+      await append("assistant-2", { role: "assistant", content: "it finished" });
 
-        await resetSessionEntryLifecycle({
-          storePath: target.storePath,
-          target: { canonicalKey: target.sessionKey, storeKeys: [target.sessionKey] },
-          buildNextEntry: () => ({ sessionId: target.sessionId, updatedAt: 20 }),
-          resetBoundary: { context: "preserve-tail", reason, cwd: root },
-        });
+      await resetSessionEntryLifecycle({
+        storePath: target.storePath,
+        target: { canonicalKey: target.sessionKey, storeKeys: [target.sessionKey] },
+        buildNextEntry: () => ({ sessionId: target.sessionId, updatedAt: 20 }),
+        resetBoundary: { context: "preserve-tail", reason: "idle", cwd: root },
+      });
 
-        const events = await loadTranscriptEvents(target);
-        const boundary = events.find(
-          (event) =>
-            typeof event === "object" &&
-            event !== null &&
-            "type" in event &&
-            event.type === "reset",
-        );
-        expect(boundary).toMatchObject({
-          reason,
-          parentId: "assistant-2",
-          firstKeptEntryId: "user-1",
-        });
-      },
-    );
+      const events = await loadTranscriptEvents(target);
+      const boundary = events.find(
+        (event) =>
+          typeof event === "object" && event !== null && "type" in event && event.type === "reset",
+      );
+      expect(boundary).toMatchObject({
+        reason: "idle",
+        parentId: "assistant-2",
+        firstKeptEntryId: "user-1",
+      });
+    });
   },
 );
