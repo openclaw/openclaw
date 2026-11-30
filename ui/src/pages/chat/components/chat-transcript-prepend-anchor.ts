@@ -3,8 +3,15 @@ import { captureChatSessionScrollPosition } from "../scroll.ts";
 import { extractTranscriptRange } from "./chat-transcript-range.ts";
 import type { TranscriptProjectionSource } from "./chat-transcript-session.ts";
 
-type ChatTranscriptPrependAnchor = { messageKey: string; rowKey: string | null; top: number };
-const searchEnd = Symbol("search end");
+type ChatTranscriptPrependAnchor = {
+  messageKey: string;
+  rowKey: string | null;
+  top: number;
+  measured?: boolean;
+  prepended?: boolean;
+  fixed?: boolean;
+};
+const searchEnd = true;
 type TranscriptMessageKeys = Pick<ReadonlySet<string>, "keys" | "has">;
 
 /** Own the message anchor across projection capture, measurement, and restoration. */
@@ -18,13 +25,7 @@ export class TranscriptPrependAnchor {
   private committedToolVisibility?: boolean;
   #source?: TranscriptProjectionSource;
   private firstSourceMessage: unknown;
-  #pending:
-    | (ChatTranscriptPrependAnchor & {
-        measured: boolean;
-        prepended: boolean;
-        movesWithReader: boolean;
-      })
-    | null = null;
+  #pending: ChatTranscriptPrependAnchor | null = null;
 
   constructor(
     private readonly messageElements: ReadonlyMap<string, HTMLElement>,
@@ -95,7 +96,7 @@ export class TranscriptPrependAnchor {
         this.#searchPlacement = "end";
       } else if (position && this.messageKeys.has(position.messageKey)) {
         // The saved target belongs to the restored transcript, not the filtered viewport.
-        this.#pending = { ...position, measured: false, prepended: false, movesWithReader: false };
+        this.#pending = { ...position, fixed: true };
         this.#searchPlacement = "reader";
       }
     }
@@ -148,15 +149,11 @@ export class TranscriptPrependAnchor {
     }
     const anchor = retained ?? this.#capture(element, this.messageKeys);
     if (anchor) {
-      this.#pending = {
-        ...anchor,
-        measured: false,
-        prepended: this.hasPrepend || retained?.prepended === true,
-        movesWithReader: retained?.movesWithReader ?? true,
-      };
-      return true;
+      anchor.measured = false;
+      anchor.prepended ||= this.hasPrepend;
+      this.#pending = anchor;
     }
-    return false;
+    return anchor !== null;
   }
 
   /** Prefix insertion must land before paint; warm replacement joins the native batch. */
@@ -174,13 +171,7 @@ export class TranscriptPrependAnchor {
       return false;
     }
     const changed = anchor.prepended && this.measurePrependedRows();
-    const moved = restoreTranscriptPrependAnchor(
-      anchor,
-      virtualizer.scrollElement,
-      virtualizer,
-      this.messageElements.values(),
-      this.onLayoutCorrection,
-    );
+    const moved = this.#restore(anchor, virtualizer);
     // Committed geometry can move before all row receipts arrive; retain its target meanwhile.
     if (!ready) {
       return moved;
@@ -204,7 +195,7 @@ export class TranscriptPrependAnchor {
     if (nativeInput && this.#source?.search?.empty === false) {
       this.#searchReturn = null;
     }
-    if (this.#pending?.movesWithReader) {
+    if (this.#pending && !this.#pending.fixed) {
       this.#pending.top -= delta;
     }
   }
@@ -272,45 +263,55 @@ export class TranscriptPrependAnchor {
     }
     return anchor;
   }
-}
 
-/** Reconcile the inner-message anchor after the virtualizer commits its row anchor. */
-function restoreTranscriptPrependAnchor(
-  anchor: ChatTranscriptPrependAnchor,
-  scrollElement: HTMLDivElement | null,
-  virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
-  messageElements: Iterable<HTMLElement>,
-  onLayoutCorrection: (before: number, after: number) => void,
-): boolean {
-  if (!scrollElement) {
-    return false;
+  /** Reconcile the inner-message anchor after the virtualizer commits its row anchor. */
+  #restore(
+    anchor: ChatTranscriptPrependAnchor,
+    virtualizer: Virtualizer<HTMLDivElement, HTMLElement>,
+  ): boolean {
+    const element = virtualizer.scrollElement;
+    if (!element) {
+      return false;
+    }
+    // Group renderers may replace the bubble at an array index during prepend;
+    // resolve its stable render key in the committed DOM, not an old element.
+    let target = [...this.messageElements.values()].find(
+      (bubble) => bubble.dataset.messageId === anchor.messageKey && element.contains(bubble),
+    );
+    let top = anchor.top;
+    if (!target && anchor.fixed) {
+      // Search can fold a tall update whose top was above the viewport.
+      const rowKey = this.#committedMessageRows.get(anchor.messageKey);
+      if (rowKey) {
+        target = virtualizer.elementsCache.get(rowKey);
+        top = Math.max(top, element.getBoundingClientRect().top);
+      }
+    }
+    if (!target) {
+      return false;
+    }
+    const delta = target.getBoundingClientRect().top - top;
+    if (Math.abs(delta) <= 1) {
+      return false;
+    }
+    const before = element.scrollTop;
+    const offset = Math.max(
+      0,
+      Math.min(element.scrollHeight - element.clientHeight, before + delta),
+    );
+    // A retained message can become unreachable at an edge when provisional rows retire.
+    // Reissuing that clamped correction would keep the measurement loop alive forever.
+    if (Math.abs(offset - before) <= 1) {
+      return false;
+    }
+    // The scroll owner retires deferred row corrections represented by the DOM.
+    // An ignored native write must not keep the measurement loop alive.
+    virtualizer.scrollToOffset(offset, { behavior: "instant" });
+    // This anchor remeasures the bubble itself. A later exact-landing frame would replay
+    // the old offset if the reader scrolled before its native event was delivered.
+    virtualizer.cancelScroll();
+    const after = element.scrollTop;
+    this.onLayoutCorrection(before, after);
+    return after !== before;
   }
-  // Group renderers may replace the bubble at an array index during prepend;
-  // resolve its stable render key in the committed DOM, not an old element.
-  const bubble = [...messageElements].find(
-    (element) => scrollElement.contains(element) && element.dataset.messageId === anchor.messageKey,
-  );
-  if (!bubble) {
-    return false;
-  }
-  const delta = bubble.getBoundingClientRect().top - anchor.top;
-  if (Math.abs(delta) <= 1) {
-    return false;
-  }
-  const maxOffset = Math.max(0, scrollElement.scrollHeight - scrollElement.clientHeight);
-  const before = scrollElement.scrollTop;
-  const offset = Math.max(0, Math.min(maxOffset, before + delta));
-  // A retained message can become unreachable at an edge when provisional rows retire.
-  // Reissuing that clamped correction would keep the measurement loop alive forever.
-  if (Math.abs(offset - before) <= 1) {
-    return false;
-  }
-  // The scroll owner retires deferred row corrections represented by the DOM.
-  // An ignored native write must not keep the measurement loop alive.
-  virtualizer.scrollToOffset(offset, { behavior: "instant" });
-  // This anchor remeasures the bubble itself. A later exact-landing frame would replay
-  // the old offset if the reader scrolled before its native event was delivered.
-  virtualizer.cancelScroll();
-  onLayoutCorrection(before, scrollElement.scrollTop);
-  return scrollElement.scrollTop !== before;
 }
