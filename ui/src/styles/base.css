@@ -491,7 +491,8 @@
   --z-dropdown: 100;
   --z-toast: 2000;
 
-  --select-chevron-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>") center / contain no-repeat;
+  --select-chevron-mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>")
+    center / contain no-repeat;
   /* Two gradient strokes keep native select chevrons on the live muted ink. */
   --select-chevron:
     linear-gradient(45deg, transparent 40%, var(--muted) 40% 60%, transparent 60%),
