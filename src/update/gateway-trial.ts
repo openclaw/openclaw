@@ -208,10 +208,7 @@ export async function schedulePluginMaintenance(readiness?: GatewayReadyTrial): 
     try {
       const { createUpdateRunNotifier } = await import("../gateway/update-run-notice.runtime.js");
       const notify = await createUpdateRunNotifier(finished);
-      const current = await getUpdateRunAsync(finished.runId);
-      if (!current) {
-        throw new Error("Completed update not found while preparing its result notice");
-      }
+      const current = (await getUpdateRunAsync(finished.runId)) ?? finished;
       await notify(current, "finished", Boolean(trial && accepted));
     } catch (error) {
       // Notice failure cannot retry this boot's already scheduled plugin work.
