@@ -2727,6 +2727,28 @@ class WearChatEventFlowTest {
       assertTrue(flow.hasAppText("Error"))
     }
 
+  @Test
+  @Config(qualifiers = "w227dp-h227dp-round-hdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun dictateLaunchesStartOneRecognizerOnceTheSessionCanAcceptInput() =
+    withFlow { flow ->
+      flow.observeMainActivity(WearLaunchTarget.Dictate)
+      flow.completeInput(dictate = true, text = "Cold request")
+      assertEquals(listOf("Cold request"), flow.sentMessages)
+      flow.emit("delta", text = "Working")
+      flow.settleApp()
+      assertNull("A cold launch must start dictation only once", flow.nextInputLaunch())
+
+      flow.warmLaunch(WearLaunchTarget.Dictate)
+      assertNull("Dictation must wait while the previous run is busy", flow.nextInputLaunch())
+      flow.historyMessages = """[{"id":"cold","role":"assistant","content":"Cold reply","idempotencyKey":"${flow.runId}"}]"""
+      flow.emit("final")
+      flow.settleApp()
+      flow.completeInput(dictate = true, text = "Warm request")
+      assertEquals(listOf("Cold request", "Warm request"), flow.sentMessages)
+      assertNull(flow.nextInputLaunch())
+    }
+
   private class Flow {
     private val existingLoopers = ShadowLooper.getAllLoopers().toSet()
     private val app = RuntimeEnvironment.getApplication() as WearApplication
@@ -2861,6 +2883,8 @@ class WearChatEventFlowTest {
     }
 
     fun settleApp() = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(600))
+
+    fun nextInputLaunch() = shadowOf(checkNotNull(replyObserver).get()).nextStartedActivityForResult
 
     fun launchVoiceInput(dictate: Boolean) {
       if (!dictate) {
