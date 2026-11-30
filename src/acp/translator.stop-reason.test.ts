@@ -2,6 +2,7 @@ import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createTestAcpEventLedger } from "./event-ledger.test-support.js";
+import { createPromptRequest } from "./translator.bridge-test-helpers.js";
 import type { AcpAgentWaitResult } from "./translator.prompt-state.js";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
 
@@ -20,6 +21,7 @@ function harness(
   options: {
     send?: RequestHandler;
     wait?: RequestHandler;
+    subscribe?: RequestHandler;
     history?: () => unknown;
     sessionKey?: string;
   } = {},
@@ -40,7 +42,9 @@ function harness(
         ? (options.wait?.(params) ?? {})
         : method === "chat.history"
           ? (options.history?.() ?? {})
-          : {},
+          : method === "sessions.messages.subscribe"
+            ? (options.subscribe?.(params) ?? {})
+            : {},
   });
   return { ...h, eventLedger, recorded: recorded.promise };
 }
@@ -345,6 +349,27 @@ it("recovers the full indented timeout reply once despite a racing final event",
   expect(h.chunks().join("")).toBe(full);
   expect((await h.replay()).join("")).toBe(full);
   expect(h.chunks().filter((text) => text === suffix)).toHaveLength(1);
+});
+
+it("recovers the original reply once when the replacement subscription is busy", async () => {
+  const reply = "finished while disconnected";
+  const subscribe = vi
+    .fn()
+    .mockResolvedValueOnce({})
+    .mockRejectedValue(new Error("server is busy"));
+  const h = harness({
+    send: () => ({}),
+    subscribe,
+    wait: (params) => (params?.runId === h.runIds[0] ? visibleReply(reply) : timeout),
+    history: (): unknown => ({
+      messages: [{ role: "assistant", content: reply, __openclaw: { runId: h.runIds[0] } }],
+    }),
+  });
+  const prompt = h.agent.prompt(createPromptRequest(sessionId, "hello", { deliver: true }));
+  await h.recorded;
+  reconnect(h.agent);
+  await expect(prompt).resolves.toEqual({ stopReason: "end_turn" });
+  expect(textChunks(h.sessionUpdate.mock.calls.map(([n]) => n))).toEqual([reply]);
 });
 
 it("reports missing authoritative history instead of settling with the terminal summary", async () => {

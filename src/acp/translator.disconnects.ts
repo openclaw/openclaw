@@ -166,16 +166,17 @@ export class AcpTranslatorDisconnects {
       ) {
         continue;
       }
+      let subscriptionError: Error | undefined;
       if (!deadlineExpired && pending.restoreSubscription) {
         try {
           // Subscribe first: the snapshot then covers any final missed during setup.
           await pending.restoreSubscription();
         } catch (err) {
-          if (this.disconnectGeneration === observedDisconnectGeneration) {
-            const error = err instanceof Error ? err : new Error(String(err));
-            await this.rejectPendingPrompt(pending, error, { recordDisconnectNotice: true });
+          if (this.disconnectGeneration !== observedDisconnectGeneration) {
+            continue;
           }
-          continue;
+          // Losing live delivery says nothing about a run that finished while offline.
+          subscriptionError = err instanceof Error ? err : new Error(String(err));
         }
       }
       let result: AcpAgentWaitResult | undefined;
@@ -190,12 +191,6 @@ export class AcpTranslatorDisconnects {
         );
       } catch (err) {
         this.log(`agent.wait reconcile failed for ${pending.idempotencyKey}: ${String(err)}`);
-        if (deadlineExpired) {
-          await this.expirePendingPrompt(pending, disconnectContext);
-          continue;
-        }
-        keepDisconnectTimer = true;
-        continue;
       }
 
       const currentPending = this.getPendingPrompt(sessionId, pending.idempotencyKey);
@@ -209,6 +204,12 @@ export class AcpTranslatorDisconnects {
         (result?.status === "timeout" && hasVisibleReply)
       ) {
         await this.settleRecoveredPrompt(sessionId, currentPending, result);
+        continue;
+      }
+      if (subscriptionError && this.disconnectGeneration === observedDisconnectGeneration) {
+        await this.rejectPendingPrompt(currentPending, subscriptionError, {
+          recordDisconnectNotice: true,
+        });
         continue;
       }
       if (deadlineExpired) {
