@@ -124,6 +124,11 @@ export type OpenClawSharedToolsOptions = {
   recordToolPrepStage?: (name: string) => void;
 };
 
+/** A missing catalog is a prepared result, distinct from a recorded empty catalog. */
+export type OpenClawToolsWithListing = OpenClawToolsOptions & {
+  listingClientCaps: string[] | undefined;
+};
+
 export type OpenClawToolsOptions = {
   /** Host-owned admission policy, separate from model and tool-listing config. */
   readDelegationConfig?: () => OpenClawConfig;

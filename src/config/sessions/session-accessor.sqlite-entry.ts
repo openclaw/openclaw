@@ -352,6 +352,7 @@ async function patchSqliteSessionEntrySnapshot(
     }
     let contextEntry = existing;
     let contextEntryBorrowed = true;
+    const writeIntent: { authoringPresentationMutation?: true } = {};
     const next =
       typeof params.update !== "function"
         ? projectSessionEntryPatch({
@@ -360,6 +361,7 @@ async function patchSqliteSessionEntrySnapshot(
             writeBase,
             sessionKey,
             operation: params.update,
+            writeIntent,
             onLifecycleProjection: (effects) => {
               lifecycleEffects = effects;
             },
@@ -393,6 +395,7 @@ async function patchSqliteSessionEntrySnapshot(
       validateCanonicalKeys: params.validateCanonicalKeys,
       consumePendingReset: options.consumePendingReset,
       providerReviewMutation: options.providerReviewMutation,
+      ...writeIntent,
       shouldCommitIf: options.workerGuard?.shouldCommitIf,
       conversation: options.workerGuard?.conversation,
     };
@@ -527,6 +530,7 @@ async function patchSqliteSessionEntrySnapshot(
                   next,
                   options: {
                     ...options,
+                    authoringPresentationMutation: input.authoringPresentationMutation,
                     assertCommitAllowed: () => {
                       options.assertCommitAllowed?.();
                       options.workerGuard?.assertMutationAllowed?.();

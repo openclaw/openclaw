@@ -56,7 +56,10 @@ export function applySessionEntryPatchInDatabase(
     options: Pick<
       SessionEntryPatchOptions,
       "consumePendingReset" | "assertCommitAllowed" | "providerReviewMutation"
-    > & { workerGuard?: Pick<SessionEntryPatchGuard, "conversation"> };
+    > & {
+      authoringPresentationMutation?: boolean;
+      workerGuard?: Pick<SessionEntryPatchGuard, "conversation">;
+    };
   },
 ): SessionEntryPatchMutation {
   // Canonical validation belongs to the current connection, not the captured rows.
@@ -93,6 +96,7 @@ export function writeSessionEntryPatchInDatabase(
   const selectedPreviousEntry = fresh[0]?.entry ?? params.writeBase;
   const postimages: SessionEntryWritePostimages = new Map();
   const persisted = writeSessionEntry(database, params.sessionKey, params.next, {
+    authoringPresentationMutation: params.options.authoringPresentationMutation,
     ...(params.options.consumePendingReset ? { consumePendingReset: true } : {}),
     ...(params.options.providerReviewMutation ? { providerReviewMutation: true } : {}),
     previousEntry: selectedPreviousEntry,

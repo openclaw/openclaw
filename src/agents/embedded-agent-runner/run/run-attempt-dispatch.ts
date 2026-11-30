@@ -628,6 +628,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     skillLibraryAuthoring: resolveStableEmbeddedSkillAuthoring(
       params.sessionKey,
       params.skillLibraryAuthoring,
+      runInput.sessionAdmission?.sessionKey === resolvedSessionKey ? entry : undefined,
     ),
     promptMode: params.promptMode,
     ownerNumbers: params.ownerNumbers,

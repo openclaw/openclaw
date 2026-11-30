@@ -14,6 +14,7 @@ export function applySessionEntryWritePolicy(
   options: {
     allowStoredAliases?: boolean;
     providerReviewMutation?: boolean;
+    authoringPresentationMutation?: boolean;
     profileInvolvement?: SessionEntry["profileInvolvement"];
     previousEntry?: SessionEntry | null;
     consumePendingReset?: boolean;
@@ -63,11 +64,19 @@ export function applySessionEntryWritePolicy(
       };
     }
   }
-  if (
+  const sameSession =
     canonicalPreviousEntry?.sessionId === normalizedEntry.sessionId &&
-    canonicalPreviousEntry.lifecycleRevision === normalizedEntry.lifecycleRevision &&
-    canonicalPreviousEntry.compactionQualityDegraded
-  ) {
+    canonicalPreviousEntry.lifecycleRevision === normalizedEntry.lifecycleRevision;
+  // Archive keeps the catalog for restore. Only the admitted writer can change it.
+  if (!sameSession || normalizedEntry.incognito) {
+    delete normalizedEntry.skillLibraryAuthoringPresentation;
+  } else if (!options.authoringPresentationMutation || normalizedEntry.archivedAt !== undefined) {
+    const previous = canonicalPreviousEntry.skillLibraryAuthoringPresentation;
+    if (normalizedEntry.skillLibraryAuthoringPresentation !== previous) {
+      normalizedEntry = { ...normalizedEntry, skillLibraryAuthoringPresentation: previous };
+    }
+  }
+  if (sameSession && canonicalPreviousEntry.compactionQualityDegraded) {
     normalizedEntry = { ...normalizedEntry, compactionQualityDegraded: true };
   }
   if (!options.providerReviewMutation && !options.allowStoredAliases) {

@@ -51,6 +51,7 @@ export type SessionEntryPatchCommit = {
   };
   consumePendingReset?: boolean;
   providerReviewMutation?: boolean;
+  authoringPresentationMutation?: boolean;
   shouldCommitIf?: SessionEntryPatchGuard["shouldCommitIf"];
   conversation?: SessionEntryPatchGuard["conversation"];
   sources?: SessionSourcePredicate[];
