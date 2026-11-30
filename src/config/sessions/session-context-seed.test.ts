@@ -137,10 +137,12 @@ it("preserves full-fidelity seed selection, tool pairs, summary and admitted-tai
   });
 });
 
-it("keeps the first user goal ahead of the newest turns and names every omitted turn", async () => {
+it("keeps a large first user goal that fits ahead of the newest turns and names every omitted turn", async () => {
   await withSessionState("native-seed-goal", async ({ scope }) => {
     const manager = SessionManager.open(scope);
-    const goalId = manager.appendMessage(makeUserMessage("GOAL: build the CSV parser", 1));
+    // Over a quarter of the allowance, but it fits.
+    const goalText = `GOAL: build the CSV parser ${"g".repeat(1_200)}`;
+    const goalId = manager.appendMessage(makeUserMessage(goalText, 1));
     const middle = Array.from({ length: 8 }, (_, index) =>
       manager.appendMessage(makeUserMessage(`middle ${index} ${"x".repeat(1_000)}`, index + 2)),
     );
@@ -149,7 +151,7 @@ it("keeps the first user goal ahead of the newest turns and names every omitted 
       maxBytes: 3_000,
       beforeAdmittedUser: false,
     });
-    expect(result.messages[0]).toMatchObject({ content: "GOAL: build the CSV parser" });
+    expect(result.messages[0]).toMatchObject({ content: goalText });
     expect(result.messages.at(-1)).toMatchObject({ content: "recent request" });
     expect(result.seed?.messageIds[0]).toBe(goalId);
     expect(result.seed?.messageIds.at(-1)).toBe(recentId);

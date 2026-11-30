@@ -11,6 +11,7 @@ import { buildCliSessionHistoryPrompt } from "../cli-runner/session-history.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
+  handoffMessageBytes,
   renderHandoffText,
   selectHandoff,
   stubHandoffToolResult,
@@ -262,11 +263,8 @@ it("bounds a tool-heavy transcript without a model call and tolerates a failing 
     // Long tool bodies arrive as stubs, so the goal survives a tool-heavy session.
     expect(JSON.stringify(seeded)).toContain("Goal: fix Codex delta handoff");
     expect(JSON.stringify(seeded)).toContain("tool result elided");
-    // The delivered seed, pointer included, stays inside the byte allowance.
-    const delivered = seeded.reduce(
-      (sum, message) => sum + Buffer.byteLength(JSON.stringify(message)) + 1,
-      0,
-    );
+    // The delivered seed, pointer included, stays inside the byte allowance as rendered.
+    const delivered = seeded.reduce((sum, message) => sum + handoffMessageBytes(message), 0);
     expect(delivered).toBeLessThanOrEqual(1_500 * 4);
     const data = { phase: "context_bounded", message: BOUNDED_CONTEXT_NOTICE };
     expect(observer).toHaveBeenCalledWith({ stream: "compaction", data });
@@ -315,6 +313,46 @@ it("fits an active exchange against the delivery allowance, not the history cap"
     const seeded = await bound!.prepareBoundedSeed!({ assertCurrent: () => {} });
     expect(seeded.slice(-2)).toEqual(exchange);
     expect(JSON.stringify(seeded)).toContain("Goal: keep the refresh exchange");
+  });
+});
+
+it("charges the cap for what the model reads, not signatures and metadata", async () => {
+  await withOpenClawTestState({ label: "handoff-rendered" }, async (state) => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionId: "handoff-rendered",
+      sessionKey: "agent:main:handoff-rendered",
+      storePath: state.statePath("sessions.sqlite"),
+    };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const manager = await SessionManager.openAsync(target, state.workspaceDir);
+    for (let i = 0; i < 30; i += 1) {
+      await manager.appendMessageAsync(
+        makeUserMessage(i === 14 ? "DEPLOY_REGION QUARTZ" : `ask ${i}`, i),
+      );
+      // Reasoning signatures are large but never rendered into a native seed.
+      await manager.appendMessageAsync(
+        makeAssistantMessageFixture({
+          stopReason: "stop",
+          content: [
+            { type: "thinking", thinking: "", thinkingSignature: "s".repeat(4_000) },
+            { type: "text", text: `reply ${i}` },
+          ],
+        }),
+      );
+    }
+    const bound = bindHandoff(
+      { sessionTarget: target, workspaceDir: state.workspaceDir, contextTokenBudget: 200_000 },
+      () => {},
+      async (run) => run(),
+    );
+    const seeded = await bound!.prepareBoundedSeed!({
+      assertCurrent: () => {},
+      historyToolAvailable: true,
+    });
+    expect(JSON.stringify(seeded[0])).toContain("All 60 turns included.");
+    expect(JSON.stringify(seeded)).toContain("DEPLOY_REGION QUARTZ");
   });
 });
 

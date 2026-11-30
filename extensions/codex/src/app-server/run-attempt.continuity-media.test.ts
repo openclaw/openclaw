@@ -449,10 +449,15 @@ describe("Codex attachment continuity", () => {
           expect(injectedText).toContain("Read this image.");
           expect(injectedText).toContain(saved.id);
           expect(injectedText).not.toContain("<conversation_context>");
-          expect(injectedImages).toEqual([
-            imageUrl(blue),
-            ...(mode === "telegram-history" ? [green, red].map(imageUrl) : []),
-          ]);
+          // Telegram keeps only the newest image-only album's pixels, and none when the
+          // current turn carries its own photos (#192847); a mixed upload keeps its image.
+          expect(injectedImages).toEqual(
+            !telegram || mode === "telegram-mixed"
+              ? [imageUrl(blue)]
+              : mode === "telegram-history"
+                ? [green, red].map(imageUrl)
+                : [],
+          );
           if (mode === "telegram-history") {
             expect(injectedText).toContain("Latest album caption.");
             expect(injectedText).toContain("Text after album.");

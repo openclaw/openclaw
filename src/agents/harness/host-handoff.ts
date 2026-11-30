@@ -18,6 +18,7 @@ import { readSessionManagerContextAsync } from "../sessions/session-manager-inco
 import type { SessionManager } from "../sessions/session-manager.js";
 import {
   HANDOFF_MAX_BYTES,
+  handoffMessageBytes,
   previousHandoffModel,
   renderHandoffText,
   selectHandoff,
@@ -156,7 +157,7 @@ export function bindHandoff(
     const item = (message: AgentMessage): HandoffItem<AgentMessage> => ({
       value: message,
       role: message.role,
-      bytes: Buffer.byteLength(JSON.stringify(message)) + 1 + (extraBytes.get(message) ?? 0),
+      bytes: handoffMessageBytes(message) + (extraBytes.get(message) ?? 0),
       id: ids.get(message),
     });
     const activeBytes = active.reduce((sum, message) => sum + item(message).bytes, 0);

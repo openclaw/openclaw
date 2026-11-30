@@ -100,10 +100,26 @@ export async function buildCodexSelectedHistoryItems(params: {
   messages: AgentMessage[];
   tokenBudget: number | undefined;
   prepareFileContext?: ProjectionParams["prepareFileContext"];
+  /** Telegram photo policy, shared with the prompt projection (#192847). */
+  imageHistory?: ProjectionParams["imageHistory"];
 }): Promise<JsonValue[]> {
   const maxChars = Math.floor((params.tokenBudget ?? 0) * 4);
   if (!Number.isSafeInteger(maxChars) || maxChars <= 0) {
     throw new CodexContextAttachmentError("Preserved history requires a finite positive allowance");
+  }
+  // "latest-turn" keeps only the newest image-only album's pixels; "none" keeps none,
+  // because the current turn carries its own photos.
+  let keepImagesOf: AgentMessage | undefined;
+  if (params.imageHistory === "latest-turn" && params.prepareFileContext) {
+    for (const message of params.messages.toReversed()) {
+      if (
+        message.role === "user" &&
+        (await params.prepareFileContext(message, maxChars))?.imageOnly
+      ) {
+        keepImagesOf = message;
+        break;
+      }
+    }
   }
   const items: JsonValue[] = [];
   const pending: string[] = [];
@@ -122,10 +138,19 @@ export async function buildCodexSelectedHistoryItems(params: {
     if (body && remaining < 0) {
       throw new CodexContextAttachmentError(HISTORY_OVERFLOW);
     }
-    const files =
+    let files =
       message.role === "user"
         ? await params.prepareFileContext?.(message, Math.max(0, remaining - (body ? 2 : 0)) + 1)
         : undefined;
+    if (params.imageHistory && files?.imageOnly && message !== keepImagesOf) {
+      files = {
+        ...files,
+        images: [],
+        text: [files.text, "[Earlier image pixels omitted; retrieve the attachment if requested.]"]
+          .filter(Boolean)
+          .join("\n"),
+      };
+    }
     const text = [body, files?.text].filter(Boolean).join("\n\n");
     if (!text && !files?.images.length) {
       continue;

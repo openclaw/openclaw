@@ -50,6 +50,34 @@ export function previousHandoffModel(messages: readonly AgentMessage[]): string 
   return last?.provider && last.model ? `${last.provider}/${last.model}` : undefined;
 }
 
+// Room for the role and sender label and separators a native renderer adds per message.
+const RENDERED_MESSAGE_OVERHEAD_BYTES = 128;
+
+/**
+ * Delivered size of one history message: its text, tool-call names and arguments and
+ * tool-result text, as a native thread renders them. Signatures, usage and routing
+ * metadata never reach the model, so they must not spend the handoff cap.
+ */
+export function handoffMessageBytes(message: AgentMessage): number {
+  const summary = Reflect.get(message, "summary");
+  const content = Reflect.get(message, "content");
+  const parts = Array.isArray(content)
+    ? content.map((part) => {
+        const type = part && typeof part === "object" ? Reflect.get(part, "type") : undefined;
+        if (type === "toolCall" || type === "tool_use") {
+          return [
+            Reflect.get(part, "name"),
+            Reflect.get(part, "arguments") ?? Reflect.get(part, "input"),
+          ];
+        }
+        return type === "image" || type === "thinking" ? "" : (Reflect.get(part, "text") ?? part);
+      })
+    : content;
+  return (
+    Buffer.byteLength(JSON.stringify([summary, parts]) ?? "") + RENDERED_MESSAGE_OVERHEAD_BYTES
+  );
+}
+
 /** A tool-result body over 4,000 chars becomes a stub naming its messageId; the turn stays. */
 export function stubHandoffToolResult<M extends { role: string; content?: unknown }>(
   message: M,

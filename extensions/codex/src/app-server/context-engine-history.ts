@@ -155,6 +155,7 @@ export async function prepareCodexContextEngineHistory(params: {
           ? undefined
           : params.historyTokenBudget + pointerTokens,
       prepareFileContext: projectionParams.prepareFileContext,
+      imageHistory: projectionParams.imageHistory,
     });
   };
   const historyBootstrapItems = !configured

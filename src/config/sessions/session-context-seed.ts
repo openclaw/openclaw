@@ -3,7 +3,10 @@ import {
   iterateSessionContextEntries,
   projectSessionContextMessage,
 } from "../../../packages/agent-core/src/harness/session/session.js";
-import { stubHandoffToolResult } from "../../agents/harness/context-handoff.js";
+import {
+  handoffMessageBytes,
+  stubHandoffToolResult,
+} from "../../agents/harness/context-handoff.js";
 import { selectBoundedContextStart } from "./session-bounded-context-selection.js";
 import type {
   SessionContextSeedRequest,
@@ -51,7 +54,7 @@ export function readSessionContextSeed<T extends SessionTreeEntry>(
         after,
   );
   const measure = (index: number) => ({
-    bytes: Buffer.byteLength(JSON.stringify(read(history[index]!)), "utf8"),
+    bytes: handoffMessageBytes(read(history[index]!)),
     tokens: 0,
   });
   // At most the fitting suffix plus its first overflowing row is hydrated here.
@@ -67,7 +70,8 @@ export function readSessionContextSeed<T extends SessionTreeEntry>(
   const goal =
     after === undefined ? history.findIndex(({ message }) => message.role === "user") : -1;
   const goalBytes = goal >= 0 && cut > goal ? measure(goal).bytes : undefined;
-  const keepGoal = goalBytes !== undefined && goalBytes * 4 <= request.maxBytes;
+  // Reserved at its real size whenever it fits; the selector then ranks it first.
+  const keepGoal = goalBytes !== undefined && goalBytes + 1 < request.maxBytes;
   if (keepGoal) {
     cut = Math.max(goal + 1, cutFor(request.maxBytes - goalBytes - 1));
   }
