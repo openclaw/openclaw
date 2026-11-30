@@ -43,7 +43,7 @@ import {
   createAdmittedChatSendCleanup,
   finishAbortedChatSend as publishAbortedChatSend,
   prepareAdmittedChatSendDispatch,
-  releaseChatSendCallerAuthority,
+  releaseChatSendCaller,
 } from "./chat-send-admission-cleanup.js";
 import {
   prepareChatSendAdmissionContext,
@@ -592,13 +592,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     assertSessionTargetCurrent,
     runAbort: admittedRunAbort,
     admission: gatewayWorkAdmission,
-    releaseCaller: () => {
-      try {
-        releaseChatSendCallerAuthority({ operator: capturedOperator, request });
-      } finally {
-        session.releaseSessionStorage?.();
-      }
-    },
+    releaseCaller: () => releaseChatSendCaller({ operator: capturedOperator, request, session }),
   });
   if (!dispatchCustody) {
     return { ok: false as const };
