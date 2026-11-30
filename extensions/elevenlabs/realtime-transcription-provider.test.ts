@@ -4,6 +4,7 @@ import {
   createRealtimeTranscriptionWebSocketSession,
   type RealtimeTranscriptionSessionCreateRequest,
 } from "openclaw/plugin-sdk/realtime-transcription-session";
+import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
@@ -46,7 +47,7 @@ async function createSession(
   const apiKeys: unknown[] = [];
   let connectionCount = 0;
   wss.on("connection", (ws, request) => {
-    ws.on("message", (data) => chunks.push(JSON.parse(data.toString())));
+    ws.on("message", (data) => chunks.push(JSON.parse(rawDataToString(data))));
     requests.push(new URL(request.url ?? "/", "http://127.0.0.1"));
     apiKeys.push(request.headers["xi-api-key"]);
     for (const event of [initialEvent, ...(eventsByConnection[connectionCount++] ?? [])]) {
