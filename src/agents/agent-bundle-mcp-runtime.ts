@@ -627,6 +627,11 @@ function createServerMcpRuntime(
       catalogRetryAfterMs = nextCatalog.diagnostics?.length
         ? (startupRetryAfterMs ?? monotonicDeadlineAfter(BUNDLE_MCP_CATALOG_FAILURE_RETRY_MS))
         : undefined;
+      if (startsOnFirstUse && listedCatalogs && !calledBySession && currentSession) {
+        // Listing alone, first or retried, never keeps a stdio process; a call does.
+        // Disposal stays joined through disposals.pending; listing does not wait for exit.
+        void retireSessionIfCurrent(currentSession).catch(() => undefined);
+      }
       return nextCatalog;
     } finally {
       catalogInFlight = undefined;
@@ -658,14 +663,9 @@ function createServerMcpRuntime(
     if (!catalog && !currentSession && listedCatalogs && startsOnFirstUse) {
       // Sessions share one identity catalog and start their own process on first use.
       // A cold identity is listed once by a short-lived process that closes afterwards.
-      const shared = await listedCatalogs.discover(catalogIdentity, async () => {
-        const listed = await loadCatalog(discoveryContext);
-        if (!calledBySession && currentSession) {
-          // Disposal stays joined through disposals.pending; discovery does not wait for exit.
-          void retireSessionIfCurrent(currentSession).catch(() => undefined);
-        }
-        return listed;
-      });
+      const shared = await listedCatalogs.discover(catalogIdentity, () =>
+        loadCatalog(discoveryContext),
+      );
       failIfDisposed();
       // Adopt the shared result: peeks see it, and a failed first start keeps its schemas.
       lastListedCatalog = shared.diagnostics?.length ? lastListedCatalog : shared;
