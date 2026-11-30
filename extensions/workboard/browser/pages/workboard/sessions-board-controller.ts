@@ -361,6 +361,7 @@ export function createSessionsBoardController(host: BoardDockHost, notify: () =>
           notify();
           return moved;
         }
+        return undefined;
       }),
     drag(sessionKey?: string, columnId?: string) {
       draggedKey = sessionKey;
