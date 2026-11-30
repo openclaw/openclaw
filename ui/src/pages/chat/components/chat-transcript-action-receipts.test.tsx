@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { createMemo, createSignal, Loading, merge } from "solid-js";
+import { action, createMemo, createSignal, Loading, merge } from "solid-js";
 import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
 import { updateLinkReaderDisplay } from "../../../components/markdown-link-display.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
@@ -77,37 +77,37 @@ it.each(["same", "different"] as const)(
     const context = getTranscriptState(props.paneId).transcriptRenderContext;
     const held = Promise.withResolvers<null>();
     let publications = 0;
-    let replaceFrame: (() => void) | undefined;
+    let replaceFrame: (() => Promise<void>) | undefined;
+    let pending: Promise<void> | undefined;
     const staging = mountSolid(() => {
-      const [frame, setFrame] = createSignal({
-        props,
-        pending: null as Promise<null> | null,
-      });
-      replaceFrame = () =>
+      const [frame, setFrame] = createSignal(props);
+      replaceFrame = action(function* () {
         setFrame({
-          props: { ...props, displayFacts: createChatDisplayFacts(nextCache, nextHost, target) },
-          pending: held.promise,
+          ...props,
+          displayFacts: createChatDisplayFacts(nextCache, nextHost, target),
         });
+        yield held.promise;
+      });
       const publication = createMemo(() => {
         const next = frame();
         // A new view frame creates function-backed props before its render settles.
         createTranscriptActions(
           context,
-          merge(() => next.props),
+          merge(() => next),
         );
         publications++;
-        return next.pending;
+        return null;
       });
       return <Loading>{publication()}</Loading>;
     });
     onTestFinished(async () => {
       held.resolve(null);
-      await held.promise;
+      await pending;
       await Promise.resolve();
       flush();
       staging.unmount();
     });
-    replaceFrame!();
+    pending = replaceFrame!();
     flush();
     expect(publications).toBe(2);
     expect(requireElement(container, "a.markdown-github-item")).toBe(link);
@@ -124,7 +124,7 @@ it.each(["same", "different"] as const)(
     expect(badge(originalCache, host)).toBe("Open");
     expect(badge(nextCache, nextHost)).toBe(scope === "same" ? "Merged" : "Open");
     held.resolve(null);
-    await held.promise;
+    await pending;
     await Promise.resolve();
     flush();
     expect(requireElement(container, "a.markdown-github-item")).toBe(link);
