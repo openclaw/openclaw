@@ -1,6 +1,6 @@
 import { createMemo, For, Loading, Show } from "solid-js";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
-import { normalizeAgentTargetLabel } from "../../lib/agents/display.ts";
+import { normalizeAgentTargetLabel, qualifiedAgentLabels } from "../../lib/agents/display.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -196,23 +196,11 @@ function SessionRows(props: { state: TerminalSessionPickerState }) {
   const agentLabels = createMemo(() => {
     const roster = new Map(agents?.read().agentsList?.agents.map((agent) => [agent.id, agent]));
     const identity = identities?.read();
-    const labels = new Map<string, string>();
-    const seen = new Set<string>();
-    const duplicates = new Set<string>();
-    for (const id of new Set(props.state.sessions().map((session) => session.agentId))) {
-      const label = normalizeAgentTargetLabel(roster.get(id) ?? { id }, identity?.get(id));
-      labels.set(id, label);
-      if (seen.has(label)) {
-        duplicates.add(label);
-      }
-      seen.add(label);
-    }
-    for (const [id, label] of labels) {
-      if (duplicates.has(label) && id !== label) {
-        labels.set(id, `${label} (${id})`);
-      }
-    }
-    return labels;
+    return qualifiedAgentLabels(
+      new Set(props.state.sessions().map((session) => session.agentId)),
+      (id) => id,
+      (id) => normalizeAgentTargetLabel(roster.get(id) ?? { id }, identity?.get(id)),
+    );
   });
   return (
     <For each={props.state.sessions()} keyed={(session) => session.sessionId}>

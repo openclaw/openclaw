@@ -101,6 +101,22 @@ export function normalizeAgentTargetLabel(
   return resolvedName ?? normalizeAgentLabel(agent);
 }
 
+/** The caller chooses which agents can collide and where their names come from. */
+export function qualifiedAgentLabels<T>(
+  agents: Iterable<T>,
+  idOf: (agent: T) => string,
+  nameOf: (agent: T) => string,
+) {
+  const labels = new Map<string, string>();
+  for (const [name, group] of Map.groupBy(agents, (agent) => nameOf(agent))) {
+    for (const agent of group) {
+      const id = idOf(agent);
+      labels.set(id, group.length > 1 && name !== id ? `${name} (${id})` : name);
+    }
+  }
+  return labels;
+}
+
 export function resolveAgentTextAvatar(
   agent: { identity?: { emoji?: string; avatar?: string } },
   agentIdentity?: AgentIdentityResult | null,

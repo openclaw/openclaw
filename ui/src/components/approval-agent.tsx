@@ -1,5 +1,9 @@
 import { createMemo } from "solid-js";
-import { normalizeAgentLabel, resolveAgentTextAvatar } from "../lib/agents/display.ts";
+import {
+  normalizeAgentLabel,
+  qualifiedAgentLabels,
+  resolveAgentTextAvatar,
+} from "../lib/agents/display.ts";
 import { resolveAgentAvatarUrl } from "../lib/avatar.ts";
 import { projectAgentRowContext } from "../lib/reactive/agent-row-context.ts";
 import { useOptionalApplication } from "../lib/reactive/context.ts";
@@ -19,20 +23,11 @@ export function createApprovalAgentLabel() {
     for (const agent of app?.agents.state.agentsList?.agents ?? []) {
       names.set(agent.id, normalizeAgentLabel(agent, { name: names.get(agent.id) }));
     }
-    const seen = new Set<string>();
-    const duplicates = new Set<string>();
-    for (const name of names.values()) {
-      if (seen.has(name)) {
-        duplicates.add(name);
-      }
-      seen.add(name);
-    }
-    for (const [id, name] of names) {
-      if (name !== id && duplicates.has(name)) {
-        names.set(id, `${name} (${id})`);
-      }
-    }
-    return names;
+    return qualifiedAgentLabels(
+      names,
+      ([id]) => id,
+      ([, name]) => name,
+    );
   });
   return (id: string) => agentLabels().get(id) ?? id;
 }
