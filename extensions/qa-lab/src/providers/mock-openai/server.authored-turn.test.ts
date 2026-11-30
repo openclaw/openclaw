@@ -95,3 +95,19 @@ it("keeps the failed request's marker and records its tool continuation only onc
   expect(outputText(check)).toBe(expected);
   expect(await readDebugRequest(server)).not.toHaveProperty("toolOutputCallId");
 });
+
+it("does not revive a finished image request after a different authored task", async () => {
+  const server = await startMockServer();
+  const response = await respondOpenAi(
+    server,
+    userInputs(
+      "/tool image_generate action=generate prompt=lighthouse",
+      "Summarize the ferry timetable.",
+      "Continue with the QA scenario plan and report worked, failed, and blocked items.",
+    ),
+    { tools: [{ type: "function", name: "image_generate", parameters: { type: "object" } }] },
+  );
+  expect(outputItems(response)).not.toContainEqual(
+    expect.objectContaining({ type: "function_call" }),
+  );
+});

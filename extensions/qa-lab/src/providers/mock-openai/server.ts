@@ -1603,7 +1603,7 @@ async function buildResponsesPayload(
   }
   if (
     !hasCompletedToolOutput &&
-    isImageGenerationRequest(currentPrompt, allInputText) &&
+    isImageGenerationRequest(currentPrompt, allUserTexts) &&
     canCallScenarioTool(toolDeclarationBody, "image_generate")
   ) {
     return buildToolCallEventsWithArgs("image_generate", {

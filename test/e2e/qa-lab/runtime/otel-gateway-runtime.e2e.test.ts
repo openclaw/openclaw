@@ -32,6 +32,7 @@ async function waitFor<T>(
 }
 
 const levels = ["openclaw.harness.run", "openclaw.run", "openclaw.model.call"];
+const failedReadSpanCounts = [1, 1, 3];
 function traceLayers(spans: CapturedSpan[]) {
   const terminal = spans.find(
     (span) =>
@@ -148,7 +149,13 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
           const spans = activeReceiver.capturedSpans.filter(
             (span) => span.traceId === tool.traceId,
           );
-          return traceLayers(spans).terminal ? { spans, tool } : undefined;
+          const { terminal, layers } = traceLayers(spans);
+          return terminal &&
+            layers.every(
+              (group, index) => group.length >= (failed ? failedReadSpanCounts[index]! : 1),
+            )
+            ? { spans, tool }
+            : undefined;
         },
         45_000,
         () => ({
@@ -172,7 +179,7 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     expect(failedReply.text).toContain("The requested file could not be read: ENOENT.");
     const failure = await waitForReadTrace(true);
     expect(failure.tool.traceId).not.toBe(success.tool.traceId);
-    expectTraceParents(failure.spans, failure.tool, [1, 1, 3]);
+    expectTraceParents(failure.spans, failure.tool, failedReadSpanCounts);
 
     type ProviderRequest = {
       allInputText?: string;

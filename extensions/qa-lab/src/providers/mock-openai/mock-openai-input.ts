@@ -38,9 +38,23 @@ function isScenarioFamilyContinuationText(text: string) {
   );
 }
 
-export function isImageGenerationRequest(currentPrompt: string, allInputText: string) {
-  const directive = isScenarioFamilyContinuationText(currentPrompt) ? allInputText : currentPrompt;
-  return QA_IMAGE_GENERATION_PROMPT_RE.test(directive);
+function appendProjectedUserTexts(texts: string[], history: string) {
+  for (const match of history.matchAll(
+    /(?:^|\n\n)\[user\]\n([\s\S]*?)(?=\n\n\[[a-zA-Z]+\]\n|$)/g,
+  )) {
+    if (match[1]) {
+      texts.push(match[1]);
+    }
+  }
+}
+
+export function isImageGenerationRequest(currentPrompt: string, userTexts: string[]) {
+  if (!isScenarioFamilyContinuationText(currentPrompt)) {
+    return QA_IMAGE_GENERATION_PROMPT_RE.test(currentPrompt);
+  }
+  const prompts = userTexts.slice(0, -1).map((text) => splitMockConversationContext(text).current);
+  appendProjectedUserTexts(prompts, splitMockConversationContext(userTexts.at(-1) ?? "").history);
+  return Boolean(extractLatestScenarioFamilyPrompt(prompts, QA_IMAGE_GENERATION_PROMPT_RE));
 }
 
 function isSystemPromptUpdateText(text: string) {
@@ -303,13 +317,7 @@ export function extractMockSubagentContext(input: ResponsesInputItem[]) {
     return undefined;
   }
   const inheritedUserTexts = extractUserTurnTexts(input.slice(0, turn.index));
-  for (const match of history.matchAll(
-    /(?:^|\n\n)\[user\]\n([\s\S]*?)(?=\n\n\[[a-zA-Z]+\]\n|$)/g,
-  )) {
-    if (match[1]) {
-      inheritedUserTexts.push(match[1]);
-    }
-  }
+  appendProjectedUserTexts(inheritedUserTexts, history);
   return { task, inheritedUserTexts };
 }
 
