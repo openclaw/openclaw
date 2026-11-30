@@ -29,7 +29,7 @@ type ProviderFault =
   | { status: 200; text: string }
   | { status: 401 }
   | { status: 402 }
-  | { status: 413 }
+  | { status: 413; history: EmbeddedRunAttemptResult["messagesSnapshot"] }
   | { status: 429; window: "short" | "long" }
   // Anthropic's header-only session-window shape (#148558/#143274).
   | { status: 429; window: "header-floor"; retryAfterSeconds: number; maxRetryDelayMs: number }
@@ -229,8 +229,16 @@ function makeAttemptForFault(
               ? "429 Too Many Requests: rate limit exceeded"
               : "429 Too Many Requests: subscription usage limit reached"
             : "Prompt is too long for this model's context window";
+  const lastAssistant = assistant({ stopReason: "error", errorMessage });
   return makeEmbeddedRunnerAttempt({
-    lastAssistant: assistant({ stopReason: "error", errorMessage }),
+    lastAssistant,
+    ...(fault.status === 413 && {
+      messagesSnapshot: [
+        ...fault.history,
+        { role: "user", content: "hello", timestamp: 3 },
+        lastAssistant,
+      ],
+    }),
   });
 }
 
@@ -637,41 +645,61 @@ it.each([
   },
 );
 
-it.each([false, true])("surfaces blocked oversized input (request ceiling=%s)", async (ceiling) => {
-  const runId = ceiling ? "request-size-ceiling" : "context-overflow";
-  const fault: ProviderFault = ceiling ? { status: 413 } : { status: "context_overflow" };
-  await withFaults(
-    runId,
-    [fault],
-    { openai: 1, groq: ceiling },
-    ceiling ? ["groq/mock-2"] : [],
-    ({ outcome: raw, observations, usageStats }) => {
-      const outcome = expectResult(raw);
-      expect(observations).toHaveLength(1);
-      expect(outcome.result.meta.error).toMatchObject({ kind: "context_overflow" });
-      expect(outcome.result.payloads?.[0]).toMatchObject({
-        isError: true,
-        text: expect.stringContaining(
-          ceiling ? "Try /reset (or /new)" : "Context overflow: prompt too large for the model",
-        ),
-      });
-      if (ceiling) {
-        // Compaction cannot admit the request; the eligible fallback stays unspent.
-        expect(outcome.result.meta.livenessState).toBe("blocked");
-        expect(outcome.attempts).toEqual([]);
-      } else {
-        expect(outcome.attempts).toEqual([
-          expect.objectContaining({
-            provider: "openai",
-            model: "mock-1",
-            reason: "context_overflow",
-          }),
-        ]);
-      }
-      expect(usageStats["openai:p1"]?.cooldownUntil).toBeUndefined();
-    },
-  );
-});
+it.each(["context-overflow", "fresh-chat", "unanswered-chat", "established-chat"] as const)(
+  "surfaces blocked oversized input (%s)",
+  async (runId) => {
+    const ceiling = runId !== "context-overflow";
+    const history: EmbeddedRunAttemptResult["messagesSnapshot"] = [];
+    if (runId === "unanswered-chat" || runId === "established-chat") {
+      history.push({ role: "user", content: "What was decided?", timestamp: 1 });
+    }
+    if (runId === "established-chat") {
+      history.push(
+        buildEmbeddedRunnerAssistant({
+          content: [{ type: "text", text: "Keep the draft." }],
+          timestamp: 2,
+        }),
+      );
+    }
+    const fault: ProviderFault = ceiling
+      ? { status: 413, history }
+      : { status: "context_overflow" };
+    await withFaults(
+      runId,
+      [fault],
+      { openai: 1, groq: ceiling },
+      ceiling ? ["groq/mock-2"] : [],
+      ({ outcome: raw, observations, usageStats }) => {
+        const outcome = expectResult(raw);
+        expect(observations).toHaveLength(1);
+        expect(outcome.result.meta.error).toMatchObject({ kind: "context_overflow" });
+        expect(outcome.result.payloads?.[0]).toMatchObject({
+          isError: true,
+          text: ceiling
+            ? "This request needs 8,098 tokens. Your limit is 8,000. " +
+              (runId === "established-chat"
+                ? "Try /reset (or /new) to start a fresh session."
+                : "Try another model or provider.")
+            : expect.stringContaining("Context overflow: prompt too large for the model"),
+        });
+        if (ceiling) {
+          // Compaction cannot admit the request; the eligible fallback stays unspent.
+          expect(outcome.result.meta.livenessState).toBe("blocked");
+          expect(outcome.attempts).toEqual([]);
+        } else {
+          expect(outcome.attempts).toEqual([
+            expect.objectContaining({
+              provider: "openai",
+              model: "mock-1",
+              reason: "context_overflow",
+            }),
+          ]);
+        }
+        expect(usageStats["openai:p1"]?.cooldownUntil).toBeUndefined();
+      },
+    );
+  },
+);
 
 it("compacts a provider overflow after settled writes and continues their recorded results", async () => {
   await withScenarioWorkspace(async ({ agentDir, workspaceDir }) => {
