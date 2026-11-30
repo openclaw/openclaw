@@ -67,9 +67,9 @@ function searchHit(session: string, snippet: string, role = "assistant", score =
 
 async function openSearch(browserPage: Page) {
   await browserPage.goto(`${suite.server.baseUrl}sessions`);
-  const search = browserPage.getByRole("search", { name: "Search transcripts" });
-  await search.getByRole("button", { name: "Search transcripts" }).click();
-  return { search, input: search.getByRole("searchbox", { name: "Search session transcripts" }) };
+  const search = browserPage.getByRole("search", { name: "Search chats" });
+  await search.getByRole("button", { name: "Search chats" }).click();
+  return { search, input: search.getByRole("searchbox", { name: "Search chats" }) };
 }
 
 async function captureUiProof(fileName: string) {
@@ -178,6 +178,14 @@ suite.define(() => {
     await input.press("Enter");
     await result.waitFor({ state: "visible", timeout: 10_000 });
     await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(2);
+
+    const after = await gateway.deferNext("sessions.search");
+    await input.press("Enter");
+    await gateway.waitForRequest("sessions.search", { after });
+    await expect
+      .poll(() => search.getByRole("button", { name: "Search chats" }).isDisabled())
+      .toBe(true);
+    expect(await result.isVisible()).toBe(true);
     await result.click();
     await expect
       .poll(() => (page ? new URL(page.url()).pathname : ""))
@@ -297,7 +305,7 @@ suite.define(() => {
     });
 
     const { search, input } = await openSearch(page);
-    const submit = search.getByRole("button", { name: "Search transcripts" });
+    const submit = search.getByRole("button", { name: "Search chats" });
     const empty = page.getByText("No messages match your search.", { exact: true });
     const indexing = page.getByText("Results may be incomplete. Search again shortly.");
     const retry = page.getByRole("button", { name: "Retry" });
@@ -312,6 +320,12 @@ suite.define(() => {
     await expect.poll(() => submit.isEnabled()).toBe(true);
     await input.press("Enter");
     await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(1);
+    await input.press("Escape");
+    await input.waitFor({ state: "hidden" });
+    await submit.click();
+    expect(await input.inputValue()).toBe("old phrase");
+    await input.press("Enter");
+    expect(await gateway.getRequests("sessions.search")).toHaveLength(1);
     await input.fill("new phrase");
     await resolveDeferredAndDrain(page, "sessions.search", {
       results: [searchHit("stale", "stale result must stay hidden", "user")],
@@ -324,8 +338,11 @@ suite.define(() => {
     expect(await page.getByText("No messages match your search.").count()).toBe(0);
 
     await gateway.setMethodResponse("sessions.search", { results: [] });
+    await gateway.deferNext("sessions.search");
     await retry.click();
     await expect.poll(async () => gateway.getRequests("sessions.search")).toHaveLength(3);
+    expect(await retry.isDisabled()).toBe(true);
+    await gateway.resolveDeferred("sessions.search", { results: [] });
     await empty.waitFor({ state: "visible", timeout: 10_000 });
     expect(await indexing.count()).toBe(0);
 

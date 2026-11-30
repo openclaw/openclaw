@@ -166,6 +166,7 @@ export async function startGatewayCoreRuntime(input: {
             nodeRegistry,
             swapDiscovery: kernel.swapDiscovery,
             pluginRegistry: pluginRuntime.registry,
+            getPluginMetadataSnapshot: () => runtime.pluginMetadataSnapshot,
             broadcast,
             maintenance: {
               nodeSendToAllSubscribed,
@@ -249,6 +250,7 @@ export async function startGatewayCoreRuntime(input: {
     >
   >();
   const approvalSessionEvents = createOperatorApprovalSessionEventRuntime({
+    getSessionRowProjection: runtime.getSessionRowProjection,
     clients,
     sessionMessageSubscribers,
     broadcastToConnIds,
@@ -388,6 +390,14 @@ export async function startGatewayCoreRuntime(input: {
             descriptor.name !== "worker.desktop.observe" &&
             descriptor.name !== "worker.desktop.launch")),
     );
+    if (!runtime.baseMethods.includes("update.run")) {
+      const updateDescriptor = coreDescriptors.find(
+        (descriptor) => descriptor.name === "update.run",
+      );
+      if (updateDescriptor) {
+        updateDescriptor.advertise = false;
+      }
+    }
     return createGatewayMethodRegistry(
       [
         ...coreDescriptors,

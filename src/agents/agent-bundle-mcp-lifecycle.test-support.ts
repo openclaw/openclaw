@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { json } from "node:stream/consumers";
+import type { Tool } from "@modelcontextprotocol/client";
 import { startCompletionServer } from "./simple-completion.test-support.js";
 
 export type McpFixtureMessage<TParams = { protocolVersion?: string }> = {
@@ -34,6 +35,7 @@ export async function startMcpHttpFixture(
 
 export async function startMcpLifecycleServer(options: {
   toolName: string;
+  inputSchema?: Tool["inputSchema"];
   onDelete?: (endpoint: string) => Promise<void>;
   onList?: (endpoint: string) => Promise<void>;
   text: (endpoint: string, sessionId: number) => string;
@@ -61,7 +63,9 @@ export async function startMcpLifecycleServer(options: {
       };
     } else if (message.method === "tools/list") {
       await options.onList?.(endpoint);
-      result = { tools: [{ name: options.toolName, inputSchema: { type: "object" } }] };
+      result = {
+        tools: [{ name: options.toolName, inputSchema: options.inputSchema ?? { type: "object" } }],
+      };
     } else if (message.method === "tools/call") {
       const text = options.text(endpoint, Number(request.headers["mcp-session-id"]));
       result = { content: [{ type: "text", text }] };

@@ -16,6 +16,7 @@ import {
   resolveChannelStreamingBlockEnabled,
 } from "openclaw/plugin-sdk/channel-outbound";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-history";
 import type { FinalizedMsgContext, ReplyDispatchKind } from "openclaw/plugin-sdk/reply-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -402,6 +403,7 @@ export function createWhatsAppReplyPlan(params: {
     accountId: params.route.accountId,
   });
   const mediaLocalRoots = getAgentScopedMediaLocalRoots(params.cfg, params.route.agentId);
+  const mediaAccess = resolveOutboundMediaAccessForConfig(params.cfg);
   const sourceReplyDeliveryMode =
     params.context.ChatType === "group" || params.context.ChatType === "channel"
       ? resolveChannelMessageSourceReplyDeliveryMode({ cfg: params.cfg, ctx: params.context })
@@ -452,6 +454,7 @@ export function createWhatsAppReplyPlan(params: {
         normalizedReplyResult: normalizedDeliveryPayload,
         transport: params.transport,
         mediaLocalRoots,
+        mediaAccess,
         maxMediaBytes: params.maxMediaBytes,
         textLimit,
         chunkMode,
@@ -593,6 +596,11 @@ export function createWhatsAppReplyPlan(params: {
       const normalizedOutboundPayload = normalizeWhatsAppOutboundPayload(deliveryPayload, {
         normalizeText: normalizeWhatsAppPayloadTextPreservingIndentation,
       });
+      if (params.transport.suppressReplyQuotes) {
+        normalizedOutboundPayload.replyToId = undefined;
+        normalizedOutboundPayload.replyToTag = false;
+        normalizedOutboundPayload.replyToCurrent = false;
+      }
       const normalizedDeliveryPayload =
         deliveryPayload.text === undefined
           ? { ...normalizedOutboundPayload, text: undefined }
@@ -615,22 +623,16 @@ export function createWhatsAppReplyPlan(params: {
         return false;
       }
       const context = params.context;
-      const currentMessageId = params.transport.correlationId;
-      let replyToId: string | null = null;
-      if (payload.replyToId !== null) {
-        const explicitPayloadReplyToId = normalizeOptionalString(payload.replyToId);
-        if (explicitPayloadReplyToId) {
-          replyToId = explicitPayloadReplyToId;
-        } else {
-          const hasVisibleInboundReplyTarget =
-            Boolean(normalizeOptionalString(context.ReplyToId)) ||
-            Boolean(normalizeOptionalString(context.ReplyToIdFull));
-          const currentInboundMessageId = normalizeOptionalString(currentMessageId);
-          if (info.kind === "final" && hasVisibleInboundReplyTarget && currentInboundMessageId) {
-            replyToId = currentInboundMessageId;
-          }
-        }
-      }
+      const swipeReplyTarget =
+        info.kind === "final" &&
+        (normalizeOptionalString(context.ReplyToId) ||
+          normalizeOptionalString(context.ReplyToIdFull))
+          ? normalizeOptionalString(params.transport.correlationId)
+          : undefined;
+      const replyToId =
+        params.transport.suppressReplyQuotes || payload.replyToId === null
+          ? null
+          : (normalizeOptionalString(payload.replyToId) ?? swipeReplyTarget ?? null);
       return {
         prepareRuntimeHandoff: (cfg) =>
           resolveWebMonitorConfigSnapshot({ cfg, accountId: params.route.accountId }).cfg,

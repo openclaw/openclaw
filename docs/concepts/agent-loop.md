@@ -93,6 +93,13 @@ Before streaming, an admitted run records its durable `activeWriterRunId` claim.
 
 System prompt is built from OpenClaw's base prompt, skills prompt, bootstrap context, and per-run overrides. Model-specific limits and compaction reserve tokens are enforced. See [System prompt](/concepts/system-prompt) for what the model sees.
 
+The Codex runtime accepts at most 1,048,576 characters of text per turn. When a current request is larger, the model sees the request's start and end, which keep its instruction and any untrusted-content markers, with a marker in place of the middle:
+
+- When the run may read files on the same host, the complete request is saved as an inbound attachment named `current-request.txt`, and the model gets its path with an instruction to search or read it before answering.
+- Otherwise, such as in a sandbox, a remote workspace or without the `read` tool, only the middle is cut.
+
+The transcript keeps the complete original request, and the Gateway logs `current input oversize: chars=… budget=… action=attached|cut`. Smaller models can be unreliable at finding a fact that is only in the attachment.
+
 ## Hooks
 
 OpenClaw has two in-process hook systems:
@@ -160,7 +167,7 @@ complete schema still enforces constraints such as `oneOf` exclusivity.
 - Tool start/update/end events emit on the `tool` stream.
 - Tool results are sanitized for size and image payloads before logging/emitting.
 - Messaging tool sends are tracked to suppress duplicate assistant confirmations.
-- A confirmed final send, reply, thread reply, or poll to the current source conversation ends the run loop in both automatic and message-tool delivery modes. An added reaction with explicit `final: true` on the current source message also ends it. Progress actions (`final: false`), reactions elsewhere, removals, and unconfirmed actions do not.
+- A confirmed final send, reply, thread reply, or poll to the current source conversation ends the run loop in both automatic and message-tool delivery modes. An added reaction with explicit `final: true` on the current source message also ends it. Progress actions (`final: false`), reactions elsewhere, removals, and unconfirmed actions do not. A final reply completes only one input: when a steered input arrives while an earlier input is still running tools, the run continues after the steered input's answer until the earlier input also gets its final reply.
 
 ## Reply shaping
 
@@ -175,7 +182,7 @@ Admission sets the default reply expectation. External direct, group, and channe
 
 An empty final is not silence. When bounded recovery exhausts with only reasoning or empty output, OpenClaw records a failed outcome. An admitted user request receives one short system notice that no answer was returned, rather than a fabricated assistant answer in history. Background and internal turns record the failure without posting that notice to chat; existing classified failure and alert paths stay unchanged. This also applies when compaction occurs between retries. Reasoning cut off at the output token limit gets no same-model continuation, because replay omits that partial turn. A replay-safe attempt can still use a configured fallback model; the host's output-limit warning does not count as an assistant answer. Whitespace and zero-width characters alone do not count as a visible answer.
 
-If a required-reply turn ends after a fully settled tool batch without a composed answer, OpenClaw can make a tool-free finalization pass. This includes reasoning-only stops and output-limit stops with no visible text; a lone unfinished `<tool_call>` marker is not an answer. Earlier tool errors, pre-tool progress, and superseded, undelivered confirmations do not count as a final answer. For embedded external turns, a current-source `final: false` text send can count as the answer at settlement only when it belongs to the last tool batch and the turn then ends empty or silent. Result-required internal turns still need an actual completed final result. Any later tool work, including work after an asynchronous progress send, still gets a finalization pass. This pass uses the settled results and does not repeat completed tools. When a tool failed anywhere in the turn and was never retried successfully, the pass is told to report the failure rather than claim completion, even when the last tool batch succeeded. Fatal automation failures, including denied execution, remain failures even when finalization produces an answer.
+If a required-reply turn ends after a fully settled tool batch without a composed answer, OpenClaw can make a tool-free finalization pass. This includes reasoning-only stops and output-limit stops with no visible text; a lone unfinished `<tool_call>` marker is not an answer. Earlier tool errors, pre-tool progress, and superseded, undelivered confirmations do not count as a final answer. A `final: false` send stays a progress update, even if the next model response is empty. An explicit `NO_REPLY` still follows the normal silence policy. This pass uses the settled results and does not repeat completed tools. When a tool failed anywhere in the turn and was never retried successfully, the pass is told to report the failure rather than claim completion, even when the last tool batch succeeded. Fatal automation failures, including denied execution, remain failures even when finalization produces an answer.
 
 An external turn that explicitly finishes with `NO_REPLY` does not need a finalization pass, even after a settled tool failure. The failure remains recorded. `NO_REPLY` discards anything written this turn that was not sent, so send confirmations before ending silently.
 
@@ -316,11 +323,17 @@ nonempty text, reasoning, or tool argument deltas count as progress, including h
 reasoning. To tolerate long hidden-reasoning phases, Responses uses a 15-minute
 model-progress deadline, or the effective idle budget when larger. Real progress
 resets this deadline; ordinary network silence retains the existing idle budget.
+Tool activity and periodic tool heartbeats can keep the connection active, but
+they do not reset the model-progress deadline while a model stream remains open.
 Computation that emits only bookkeeping can still time out at this long ceiling.
 The session watchdog follows the request guard's current deadline with a recovery
 margin derived from its warning interval. Request stalls therefore surface as
 transient timeouts for bounded retry and configured model fallback before the
 watchdog stops the whole reply. Explicit execution deadlines still apply.
+Every completed request retains that bounded recovery window for cleanup and
+retry admission, including an output-limit continuation after a long stream.
+Repeated cleanup does not extend it; if no continuation starts, the session
+watchdog can still stop the stalled reply when the window expires.
 
 The built-in OpenClaw harness publishes the current model attempt's execution
 deadline to the queue. When an attempt times out, configured fallback can start

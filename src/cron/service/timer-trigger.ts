@@ -1,3 +1,4 @@
+import { sessionPrAutoFixTarget } from "../../shared/session-pr-auto-fix.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { type CronRetryOn, resolveCronExecutionRetryHint } from "../retry-hint.js";
@@ -7,6 +8,7 @@ import {
   hasCanonicalCronDeliveryMode,
 } from "../store/delivery-codec.js";
 import type {
+  CronCompletionStatus,
   CronJob,
   CronDeliveryTrace,
   CronFailureNotificationDetail,
@@ -33,15 +35,12 @@ type TransientCronRetryDecision = {
   reason: "transient retry" | "max retries exhausted" | "permanent error" | "aborted";
 };
 
-/** Persists non-busy trigger evaluation state without touching payload-run history. */
+/** Persists trigger evaluation state without touching payload-run history. */
 export function applyTriggerEvaluationState(
   job: CronJob,
   triggerEval: CronTriggerEvalOutcome,
   evaluatedAtMs: number,
 ): void {
-  if (triggerEval.busy) {
-    return;
-  }
   job.state.lastTriggerEvalAtMs = evaluatedAtMs;
   job.state.triggerEvalCount = (job.state.triggerEvalCount ?? 0) + 1;
   if (triggerEval.stateChanged) {
@@ -55,24 +54,36 @@ export function applyTriggerEvaluationState(
 /** Persists fired/error trigger metadata and disarms successful once triggers. */
 export function applyTriggerRunResult(
   job: CronJob,
-  result: { status: CronRunStatus; endedAt: number; triggerEval?: CronTriggerEvalOutcome },
+  result: {
+    status: CronRunStatus;
+    completionStatus: CronCompletionStatus;
+    endedAt: number;
+    triggerEval?: CronTriggerEvalOutcome;
+    errorClassification?: CronRunErrorClassification;
+    interruptedByRestart?: boolean;
+  },
   opts?: { scheduleOwnership?: "current" | "stale"; triggerOwnership?: "current" | "stale" },
 ): void {
   if (!result.triggerEval || opts?.triggerOwnership === "stale") {
     return;
   }
-  // Failed payloads keep the old state so the next evaluation re-detects the event.
+  // Ordinary failed payloads re-detect the event from the old state. This native
+  // recipe instead correlates the fired attempt with settled occurrence history;
+  // losing it also loses its retry counter/cooldown. Cancellation never adopts it.
+  const failedAutoFixAttempt =
+    result.status === "error" &&
+    result.triggerEval.fired &&
+    result.errorClassification?.kind !== "aborted" &&
+    !result.interruptedByRestart &&
+    sessionPrAutoFixTarget(job) !== undefined;
+  const once = job.trigger?.once === true;
+  const succeeded = once ? result.completionStatus === "succeeded" : result.status === "ok";
   const persistedEval =
-    result.status === "ok"
+    succeeded || failedAutoFixAttempt
       ? result.triggerEval
       : { ...result.triggerEval, stateChanged: false, state: undefined };
   applyTriggerEvaluationState(job, persistedEval, result.endedAt);
-  if (
-    opts?.scheduleOwnership !== "stale" &&
-    result.triggerEval.fired &&
-    job.trigger?.once === true &&
-    result.status === "ok"
-  ) {
+  if (opts?.scheduleOwnership !== "stale" && result.triggerEval.fired && once && succeeded) {
     if (job.schedule.kind === "stream") {
       job.state.streamSourceIdentity = createCronSourceIdentity();
     }
@@ -117,6 +128,9 @@ export function holdsFailureNotificationForRetry(
   result: { error?: string; failureNotificationDetail?: CronFailureNotificationDetail },
   category: CronRetryOn | undefined,
 ): boolean {
+  if (result.failureNotificationDetail?.kind === "human-owner-unavailable") {
+    return result.failureNotificationDetail.catalogUnavailable;
+  }
   if (category === undefined || result.failureNotificationDetail?.kind === "script-failure") {
     return false;
   }
@@ -147,15 +161,19 @@ export function resolveTransientCronRetryDecision(params: {
       reason: "permanent error",
     };
   }
-  const retryHint = resolveCronExecutionRetryHint({
-    error: params.error,
-    retryOn: undefined,
-    classifiedReason:
-      params.errorClassification?.kind === "reason"
-        ? params.errorClassification.reason
-        : params.lastErrorReason,
-    executionStarted: params.executionStarted,
-  });
+  const retryHint =
+    params.errorClassification?.kind === "session-conflict" ||
+    params.errorClassification?.kind === "transient-preflight"
+      ? { retryable: params.executionStarted !== true, category: undefined }
+      : resolveCronExecutionRetryHint({
+          error: params.error,
+          retryOn: undefined,
+          classifiedReason:
+            params.errorClassification?.kind === "reason"
+              ? params.errorClassification.reason
+              : params.lastErrorReason,
+          executionStarted: params.executionStarted,
+        });
   const consecutiveErrors = params.consecutiveErrors ?? 0;
   if (!retryHint.retryable) {
     return {
@@ -238,11 +256,8 @@ export function resolveDeliveryState(params: {
         failureNotification: noFailureNotification,
       };
     }
-    return {
-      status: "unknown",
-      error: params.error,
-      failureNotification: noFailureNotification,
-    };
+    // The run failed before reporting any delivery: its error is the run's, not delivery's.
+    return { status: "unknown", failureNotification: noFailureNotification };
   }
   if (params.delivered === false) {
     return {

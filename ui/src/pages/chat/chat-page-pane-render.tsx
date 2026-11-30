@@ -12,7 +12,6 @@ import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
 } from "../../lib/sessions/session-key.ts";
-import { TemplateCreatorReview } from "../templates/creator-review.tsx";
 import type { DropIndicator } from "./chat-page-drop-indicator.ts";
 import { registerUnboundPane } from "./chat-pane-elements.ts";
 import type { PaneSessionChangeOptions } from "./chat-pane-shared.ts";
@@ -193,6 +192,7 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
         chatMessagesBySession={props.options.chatMessagesBySession}
         sessionSnapshotStore={props.options.sessionSnapshotStore}
         sessionKey={props.sessionKey}
+        catalogProfileRelation={retainedRoute()?.catalogProfileRelation}
         agentId={
           props.options.splitMode ? parseAgentSessionKey(props.sessionKey)?.agentId : undefined
         }
@@ -202,6 +202,9 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
         visuallyPresented={presented()}
         active={active()}
         draft={draft()}
+        routeMessageId={
+          active() && routeData()?.face === "chat" ? routeData()?.messageId : undefined
+        }
         ownsRouteComposer={active() && routeData() !== undefined}
         focusComposer={props.options.draftFocus.shouldFocusPane(
           active(),
@@ -381,7 +384,6 @@ export function ChatPageBody(props: {
       {(snapshot) => (
         <div class="chat-split-view__drop-container" ref={props.containerRef}>
           <SplitLayout snapshot={snapshot()} />
-          <TemplateCreatorReview context={props.context} />
           <Show when={props.indicator}>
             {(indicator) => (
               <div

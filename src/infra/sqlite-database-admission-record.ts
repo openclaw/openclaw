@@ -4,8 +4,17 @@ import path from "node:path";
 import { setEnvironmentData, threadId } from "node:worker_threads";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { SqliteCleanCloseSealRefusal } from "./sqlite-clean-close-seal.js";
-import { changedAdmissionEntries } from "./sqlite-database-admission-delta.js";
+import {
+  changedAdmissionEntries,
+  changedAdmissionWriteScopes as changedWriteScopes,
+} from "./sqlite-database-admission-delta.js";
 import { SQLITE_DATABASE_ADMISSIONS_KEY } from "./sqlite-database-admission-key.js";
+import {
+  advanceSqliteDatabaseGeneration,
+  readSqliteDatabaseGeneration,
+  SqliteDatabaseGenerationSlot,
+  SQLITE_DATABASE_GENERATION_LENGTH,
+} from "./sqlite-database-generation.js";
 import {
   isSoleDatabaseFileDescriptor,
   readDatabaseIdentityBirthtime,
@@ -13,22 +22,15 @@ import {
   type DatabaseFileIdentity,
 } from "./sqlite-worker-identity.js";
 
+export {
+  advanceSqliteDatabaseGeneration,
+  readSqliteDatabaseGeneration,
+  SqliteDatabaseGenerationSlot,
+};
+
 export function readSqliteDatabaseAdmissionIdentity(file: BigIntStats): string {
   return `${file.dev}:${file.ino}:${readDatabaseIdentityBirthtime(file)}`;
 }
-
-export const SqliteDatabaseGenerationSlot = {
-  schemaRevision: 0,
-  factRevision: 1,
-  publicationRevision: 2,
-  retired: 3,
-  writeRevision: 4,
-  hostRevision: 5,
-  unscopedWriteRevision: 6,
-  writeScopeRevision: 7,
-  sealPresent: 8,
-} as const;
-const SQLITE_DATABASE_GENERATION_LENGTH = Object.keys(SqliteDatabaseGenerationSlot).length;
 
 const decodedValue = Symbol.for("openclaw.sqliteDatabaseAdmission.decodedValue");
 
@@ -162,10 +164,12 @@ export type SqliteDatabaseAdmissionKey<T> = {
   /** Physical cache facts can be recaptured locally; their transport never gates a live connection. */
   writer?: "host" | "connection";
 };
+export type SqliteDatabaseAdmissionLocation = { identity: string; canonicalPath: string };
 export type SqliteDatabaseAdmissionExchange = (
   admissions: SqliteDatabaseAdmissions,
   location?: string,
   create?: boolean,
+  observedLocation?: SqliteDatabaseAdmissionLocation,
 ) => SqliteDatabaseAdmissions;
 
 /** Internal typed publications need no decoder; public/custom keys retain their read contract. */
@@ -205,18 +209,6 @@ export function readSqliteDatabaseFactRevision(
   return readSqliteDatabaseGeneration(record, schemaDependent ? "schemaRevision" : "factRevision");
 }
 
-export function readSqliteDatabaseGeneration(
-  record: Pick<Admission, "generation">,
-  slot: keyof typeof SqliteDatabaseGenerationSlot,
-): number {
-  return Atomics.load(new Int32Array(record.generation), SqliteDatabaseGenerationSlot[slot]);
-}
-export function advanceSqliteDatabaseGeneration(
-  record: Admission,
-  slot: keyof typeof SqliteDatabaseGenerationSlot,
-): number {
-  return Atomics.add(new Int32Array(record.generation), SqliteDatabaseGenerationSlot[slot], 1);
-}
 export function publishSqliteDatabaseFact(
   record: Admission,
   key: Pick<
@@ -327,23 +319,6 @@ function snapshotWriteScopes(
   return buckets;
 }
 
-function changedWriteScopes(
-  current: WriteScopeBuckets,
-  previous: WriteScopeBuckets,
-): Admission["writeScopes"] {
-  const changed = new Map<string, ScopedWriteRevision>();
-  current.forEach((bucket, index) => {
-    if (bucket !== previous[index]) {
-      bucket.forEach((value, key) => {
-        if (previous[index]!.get(key) !== value) {
-          changed.set(key, value);
-        }
-      });
-    }
-  });
-  return changed;
-}
-
 export type SqliteDatabaseAdmissionCursor = {
   revision: number;
   records: WeakMap<SharedArrayBuffer, PublishedAdmission>;
@@ -353,13 +328,18 @@ export function createSqliteDatabaseAdmissionCursor(): SqliteDatabaseAdmissionCu
   return { revision: -1, records: new WeakMap() };
 }
 
+export type SqliteDatabaseDescriptorCustody = Pick<Admission, "descriptor" | "facts"> & {
+  file: BigIntStats;
+  location: string;
+};
+
 export class SqliteDatabaseAdmissionRegistry {
   readonly records = new Map<string, Admission>();
   private exchangeCursor = createSqliteDatabaseAdmissionCursor();
   private readonly locations = new Map<string, string>();
   private readonly published = new Map<string, PublishedAdmission>();
   private readonly scopeSweeps = new WeakMap<Admission, number>();
-  readonly descriptors = new Map<string, Pick<Admission, "descriptor" | "facts">>();
+  readonly descriptors = new Map<string, SqliteDatabaseDescriptorCustody>();
   private revision = 0;
   private retainProcessFacts = true;
 
@@ -460,14 +440,6 @@ export class SqliteDatabaseAdmissionRegistry {
     return record && !isSqliteDatabaseAdmissionRetired(record) ? record : undefined;
   }
 
-  hasSchemaAdmissionForIdentity(physicalIdentity: DatabaseFileIdentity): boolean {
-    if (!physicalIdentity.key.startsWith("file:") || physicalIdentity.birthtime === undefined) {
-      return false;
-    }
-    const key = `${physicalIdentity.key.slice("file:".length)}:${physicalIdentity.birthtime}`;
-    return hasSqliteDatabaseSchemaAdmission(this.records.get(key));
-  }
-
   forget(identity: string): void {
     this.records.delete(identity);
     this.published.delete(identity);
@@ -475,6 +447,18 @@ export class SqliteDatabaseAdmissionRegistry {
       if (observed === identity) {
         this.locations.delete(location);
       }
+    }
+  }
+
+  /** Physical custody survives a cancelled caller without publishing native authority. */
+  retainDescriptorCustody(location: string, descriptor: number, opened: BigIntStats): void {
+    const identity = readSqliteDatabaseAdmissionIdentity(opened);
+    const existing = this.descriptors.get(identity);
+    if (existing && existing.descriptor !== descriptor) {
+      throw new Error("SQLite descriptor custody changed during admission");
+    }
+    if (!existing) {
+      this.descriptors.set(identity, { location, descriptor, file: opened, facts: new Map() });
     }
   }
 
@@ -504,10 +488,14 @@ export class SqliteDatabaseAdmissionRegistry {
       ),
     };
     this.records.set(record.identity, record);
-    this.descriptors.set(record.identity, {
-      descriptor,
-      facts: new Map(),
-    });
+    const custody =
+      retained?.descriptor === descriptor
+        ? retained
+        : { location, descriptor, file: opened, facts: new Map<string, AdmissionFact>() };
+    custody.location = location;
+    custody.file = opened;
+    custody.facts = new Map();
+    this.descriptors.set(record.identity, custody);
     this.observeLocation(location, record.identity);
     this.publish(record);
     return record;

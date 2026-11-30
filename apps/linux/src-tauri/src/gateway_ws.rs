@@ -119,6 +119,8 @@ pub(crate) struct GatewayAgentSummary {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AgentsListResult {
     pub default_id: String,
+    #[serde(default)]
+    pub selection_required: bool,
     pub main_key: String,
     pub scope: String,
     pub agents: Vec<GatewayAgentSummary>,
@@ -141,15 +143,28 @@ struct ChatSendParams {
     idempotency_key: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ChatSendAck {
     run_id: String,
     status: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     error: Option<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     message: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+enum QuickChatAck {
+    Run(ChatSendAck),
+    Stop {
+        #[serde(skip_serializing)]
+        ok: bool,
+        aborted: bool,
+        #[serde(rename = "runIds", skip_serializing)]
+        _run_ids: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -159,16 +174,20 @@ pub(crate) struct ChatRoutingTarget {
     pub(crate) agent_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChatSendResult {
     #[serde(flatten)]
     pub(crate) target: ChatRoutingTarget,
-    pub(crate) run_id: String,
-    pub(crate) status: String,
+    #[serde(flatten)]
+    ack: QuickChatAck,
     pub(crate) gateway_generation: GatewayGeneration,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) recovered_messages: Option<Vec<Value>>,
+}
+
+impl ChatSendResult {
+    pub(crate) fn completed_run(&self) -> bool {
+        matches!(&self.ack, QuickChatAck::Run(run) if run.status == "ok")
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -651,8 +670,7 @@ impl GatewayClient {
                         .ok()
                         .and_then(|notice| notice.clone())
                         .unwrap_or_else(|| {
-                            "Connect the native app to this Gateway before opening its dashboard."
-                                .into()
+                            "Connect the app to this Gateway before opening it.".into()
                         }));
                 }
                 changed.await;
@@ -725,11 +743,12 @@ impl GatewayClient {
             || config.ownership != GatewayOwnership::Remote
             || !crate::gateway_windows::matches_route(dashboard, &expected)
         {
-            return Err("The native Gateway connection changed. Reconnect the dashboard.".into());
+            return Err("The Gateway connection changed. Reload this window.".into());
         }
-        let session = state.native_control_session.as_ref().ok_or(
-            "The native Gateway has not accepted dashboard authentication. Reconnect the app.",
-        )?;
+        let session = state
+            .native_control_session
+            .as_ref()
+            .ok_or("The Gateway has not accepted this window's sign-in. Reconnect the app.")?;
         let store = self
             .inner
             .identity
@@ -803,7 +822,7 @@ impl GatewayClient {
     ) -> Result<ChatSendResult, String> {
         self.with_generation(generation, || Ok(()))?;
         let target = routing_target(scope, selected_agent_id, main_key);
-        let ack: ChatSendAck = self
+        let ack: QuickChatAck = self
             .request(GatewayRequest::ChatSend {
                 params: ChatSendParams {
                     session_key: target.session_key.clone(),
@@ -814,17 +833,23 @@ impl GatewayClient {
                 generation,
             })
             .await?;
-        classify_chat_ack(&ack)?;
-        if ack.run_id != idempotency_key {
-            return Err("Gateway acknowledged a different Quick Chat run.".to_string());
+        match &ack {
+            QuickChatAck::Run(run) => {
+                classify_chat_ack(run)?;
+                if run.run_id != idempotency_key {
+                    return Err("Gateway acknowledged a different Quick Chat run.".to_string());
+                }
+            }
+            QuickChatAck::Stop { ok: false, .. } => {
+                return Err("Gateway did not accept the stop request.".to_string());
+            }
+            QuickChatAck::Stop { ok: true, .. } => {}
         }
         self.with_generation(generation, || Ok(()))?;
         Ok(ChatSendResult {
             target,
-            run_id: ack.run_id,
-            status: ack.status,
+            ack,
             gateway_generation: generation,
-            recovered_messages: None,
         })
     }
 
@@ -1613,9 +1638,9 @@ fn connection_notice(
     reconnect_paused: bool,
 ) -> Option<String> {
     let fallback = match state {
-        GatewayConnectionState::PairingRequired => "Approve this device in the dashboard (Nodes)",
+        GatewayConnectionState::PairingRequired => "Approve this device in OpenClaw (Nodes)",
         GatewayConnectionState::CredentialRequired => {
-            "Gateway requires a credential — open the dashboard on the gateway host"
+            "Gateway requires a credential — open OpenClaw on the gateway host"
         }
         _ if reconnect_paused => "Gateway connection paused — reopen Quick Chat to retry",
         _ => return None,
@@ -3232,7 +3257,7 @@ esac
                     },
                     generation: GatewayGeneration(generation),
                 },
-                completion::<ChatSendAck>("chat.send"),
+                completion::<QuickChatAck>("chat.send"),
             ),
             (
                 "plugin.surface.refresh",
@@ -4126,7 +4151,7 @@ esac
             let notice = connection_notice(state, &failure.connect_details, true);
             assert_eq!(
                 notice.as_deref(),
-                Some("Gateway requires a credential — open the dashboard on the gateway host")
+                Some("Gateway requires a credential — open OpenClaw on the gateway host")
             );
             assert_eq!(
                 serde_json::to_value(GatewayStateEvent::new(
@@ -4140,7 +4165,7 @@ esac
                 json!({
                     "state": "credential-required",
                     "gatewayGeneration": 1,
-                    "notice": "Gateway requires a credential — open the dashboard on the gateway host"
+                    "notice": "Gateway requires a credential — open OpenClaw on the gateway host"
                 })
             );
         }
@@ -4205,7 +4230,7 @@ esac
                 true,
             )
             .as_deref(),
-            Some("Gateway requires a credential — open the dashboard on the gateway host")
+            Some("Gateway requires a credential — open OpenClaw on the gateway host")
         );
         assert_eq!(
             connection_notice(
@@ -4242,10 +4267,13 @@ esac
     fn chat_send_result_flattens_route_and_ack_run_id() {
         let result = ChatSendResult {
             target: routing_target("global", "work", "main"),
-            run_id: "run-1".to_string(),
-            status: "started".to_string(),
+            ack: QuickChatAck::Run(ChatSendAck {
+                run_id: "run-1".to_string(),
+                status: "started".to_string(),
+                error: None,
+                message: None,
+            }),
             gateway_generation: GatewayGeneration(1),
-            recovered_messages: None,
         };
         assert_eq!(
             serde_json::to_value(result).expect("serialized chat send result"),

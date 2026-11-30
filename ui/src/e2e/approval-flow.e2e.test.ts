@@ -29,9 +29,10 @@ function approvalInboxPanel(page: Page) {
 }
 const inlineApproval = (page: Page, id: string) =>
   page.locator(`.chat-inline-approval [data-approval-id="${id}"]`);
-async function openChat(options: Parameters<typeof installMockGateway>[1] = {}) {
+async function openChat(options: Parameters<typeof installMockGateway>[1] = {}, mobile = false) {
   const context = await suite.newBrowserContext({
-    viewport: { height: 800, width: 1200 },
+    viewport: { height: 800, width: mobile ? 390 : 1200 },
+    hasTouch: mobile,
   });
   const page = await context.newPage();
   const gateway = await installMockGateway(page, options);
@@ -43,6 +44,70 @@ async function openChat(options: Parameters<typeof installMockGateway>[1] = {}) 
 }
 
 suite.define(() => {
+  it.each([false, true])(
+    "opens the source chat without deciding the request (touch: %s)",
+    async (mobile) => {
+      const sourceSession = {
+        key: "agent:main:review-navigation",
+        label: "Review release notes",
+        kind: "direct",
+        updatedAt: 2_000,
+      };
+      const { page, gateway } = await openChat(
+        {
+          sessionKey: activeSessionKey,
+          sessions: [
+            { key: activeSessionKey, label: "Main", kind: "direct", updatedAt: 1_000 },
+            sourceSession,
+          ],
+        },
+        mobile,
+      );
+      const id = "plugin:release-notes";
+      await gateway.emitGatewayEvent("plugin.approval.requested", {
+        id,
+        createdAtMs: Date.now(),
+        expiresAtMs: Date.now() + 5 * 60_000,
+        request: {
+          title: "Post GitHub comment?",
+          pluginId: "github",
+          agentId: "main",
+          sessionKey: sourceSession.key,
+          allowedDecisions: ["allow-once", "deny"],
+        },
+      });
+      if (mobile) {
+        await page.getByRole("button", { name: "Expand sidebar" }).tap();
+        await page.locator(".nav-drawer").waitFor();
+        await approvalInboxButton(page).tap();
+      } else {
+        await approvalInboxButton(page).click();
+      }
+      const inbox = approvalInboxPanel(page);
+      const sourceLink = inbox
+        .locator('[data-approval-id="plugin:release-notes"]')
+        .getByRole("link", { name: sourceSession.label, exact: true });
+      await sourceLink.waitFor();
+      expect(await sourceLink.evaluate((link) => getComputedStyle(link).textDecorationLine)).toBe(
+        "none",
+      );
+      if (mobile) {
+        await sourceLink.tap();
+      } else {
+        await sourceLink.press("Enter");
+      }
+      await inbox.waitFor({ state: "hidden" });
+      if (mobile) {
+        await page.locator('.nav-drawer[aria-hidden="true"]').waitFor({ state: "attached" });
+      }
+      const chatApproval = mobile
+        ? page.locator('.agent-chat__mobile-approval [data-approval-id="plugin:release-notes"]')
+        : inlineApproval(page, id);
+      await chatApproval.getByText("Post GitHub comment?", { exact: true }).waitFor();
+      expect(await gateway.getRequests("plugin.approval.resolve")).toHaveLength(0);
+    },
+  );
+
   it("keeps approvals passive through detail review and queued decisions", async () => {
     const currentSession = {
       key: activeSessionKey,
@@ -131,6 +196,59 @@ suite.define(() => {
     expect(await modal.locator(".exec-approval-source").count()).toBe(0);
   });
 
+  it("distinguishes identically named requesters without deciding a sibling request", async () => {
+    const agents = [
+      { id: "main", name: "Harbor" },
+      { id: "qa-east", name: "Triage" },
+      { id: "qa-west", name: "Triage" },
+    ];
+    const { page, gateway, request } = await openChat({
+      sessionKey: activeSessionKey,
+      methodResponses: {
+        "agents.list": { agents, defaultId: "main", mainKey: "main", scope: "agent" },
+      },
+    });
+    await request("command", "printf ready", 1_000);
+    const title = "Review test summary";
+    const requesters = [
+      ["first", "qa-east"],
+      ["second", "qa-west"],
+    ] as const;
+    for (const [id, agentId] of requesters) {
+      await gateway.emitGatewayEvent("plugin.approval.requested", {
+        id,
+        createdAtMs: 2_000,
+        expiresAtMs: Date.now() + 60_000,
+        canDecide: id === "second",
+        request: { title, agentId, sessionKey: activeSessionKey },
+      });
+    }
+    await inlineApproval(page, "command").getByRole("button", { name: "2 more pending" }).click();
+    const modal = page.locator("openclaw-exec-approval .exec-approval-card");
+    for (const [id, agentId] of requesters) {
+      const name = `Triage (${agentId})`;
+      const row = modal.getByRole("button", {
+        name: `Review approval from ${name}: ${title}`,
+        exact: true,
+      });
+      await row.getByText(name, { exact: true }).waitFor();
+      await row.click();
+      expect(await modal.getAttribute("data-approval-id")).toBe(id);
+      expect(await modal.locator('[data-approval-chip="agent"]').textContent()).toBe(name);
+      const allow = modal.getByRole("button", { name: "Allow once", exact: true });
+      if (id === "first") {
+        expect(await allow.isDisabled()).toBe(true);
+      } else {
+        await allow.click();
+      }
+    }
+    expect((await gateway.waitForRequest("plugin.approval.resolve")).params).toEqual({
+      id: "second",
+      decision: "allow-once",
+    });
+    expect(await gateway.getRequests("exec.approval.resolve")).toHaveLength(0);
+  });
+
   it("keeps no-auth Inbox approvals readable while blocking decisions", async () => {
     const { page, request } = await openChat({
       omitConnectHelloAuth: true,
@@ -148,7 +266,12 @@ suite.define(() => {
     await expect
       .poll(() => inboxRow.locator(".sidebar-approval-row__command").textContent())
       .toContain("echo review only");
-    await inboxRow.getByText("You need approval access to approve.", { exact: true }).waitFor();
+    await inboxRow
+      .getByText(
+        "You can review this request, but you don’t have permission to approve or deny it.",
+        { exact: true },
+      )
+      .waitFor();
     expect(
       await inboxRow
         .locator(".sidebar-approval-row__actions button")

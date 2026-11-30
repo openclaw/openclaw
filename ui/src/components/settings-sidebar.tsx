@@ -1,6 +1,7 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { createEffect, createMemo, Errored, For, latest, Loading, Show } from "solid-js";
 import type { ThemeBranding } from "../../../packages/gateway-protocol/src/theme.ts";
+import type { GatewayControlUiPluginTab } from "../api/gateway.ts";
 import type { AgentsListResult } from "../api/types.ts";
 import {
   isSettingsNavigationRouteVisible,
@@ -11,7 +12,7 @@ import {
   visibleSettingsNavigationGroups,
   type SettingsSearchBlock,
 } from "../app-navigation.ts";
-import { pathForRoute, type RouteId } from "../app-route-paths.ts";
+import { pathForRoute, pluginTabLocation, type RouteId, pluginTabKey } from "../app-route-paths.ts";
 import type { AgentSelectionCapability } from "../app/agent-selection.ts";
 import type { ApplicationNavigationOptions } from "../app/context.ts";
 import type { NativeDeviceSettingsCapability } from "../app/native-device-settings.ts";
@@ -33,21 +34,23 @@ import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
   settingsNavigationLabelForRoute,
   settingsNavigationOwnerRoute,
-  settingsParentRoute,
   settingsSearchTextMatches,
   settingsSearchTitleRank,
 } from "../lib/settings-navigation.ts";
+import type { AgentSelectOption } from "./agent-select-types.ts";
 import type { GatewayStatusProps } from "./gateway-status.ts";
+import { isIconName } from "./icon-data.ts";
+import { createSettingsAgentTrigger } from "./settings-agent-trigger.ts";
 import {
   SettingsSaveIndicator,
   type SettingsSaveIndicatorProps,
 } from "./settings-save-indicator.tsx";
-import { SidebarBuildChip } from "./sidebar-build-chip.tsx";
-import { GatewayStatus } from "./solid/gateway-status.tsx";
-import { Icon } from "./solid/icon.tsx";
 import "./agent-select-registration.ts";
+import { SidebarBuildChip } from "./sidebar-build-chip.tsx";
 import "../styles/settings.css";
-import { Kbd } from "./solid/kbd.tsx";
+import { GatewayStatus } from "./solid/gateway-status.tsx";
+import { IconButton } from "./solid/icon-button.tsx";
+import { Icon } from "./solid/icon.tsx";
 import { ThemeBrandingIcon } from "./theme-brand-icon.tsx";
 
 registerRouteSubtitlesEnglish();
@@ -60,7 +63,11 @@ export type SettingsSidebarProps = {
   presentation?: "sidebar" | "embed-list" | "embed-page";
   basePath: string;
   activeRouteId: RouteId;
+  pluginTabs?: readonly GatewayControlUiPluginTab[];
+  activePluginTab?: GatewayControlUiPluginTab;
+  embeddedPluginTitle?: string;
   agents: readonly AgentRosterRow[];
+  agentRosterRead?: Promise<unknown> | null;
   agentIdentity: AgentIdentityCapability;
   settingsAgentSelection: AgentSelectionCapability;
   activePathname?: string;
@@ -90,8 +97,10 @@ export type SettingsSidebarProps = {
 };
 
 type SettingsNavigationGroupView = {
+  key: RouteId | "search-results";
   labelKey: string | null;
   items: readonly SettingsNavigationItemView[];
+  plugins?: readonly GatewayControlUiPluginTab[];
 };
 
 type SettingsNavigationItemView = {
@@ -101,13 +110,16 @@ type SettingsNavigationItemView = {
   blocks: readonly SettingsSearchBlock[];
 };
 
-function buildAgentRosterTree(agents: AgentRosterRow[]) {
-  const agentById = new Map(agents.map((agent) => [agent.id, agent]));
+function buildAgentRosterOptions(agents: AgentRosterRow[]) {
+  const agentIds = new Set(agents.map((agent) => agent.id));
+  const labelCounts = new Map<string, number>();
   const childrenById = new Map<string, AgentRosterRow[]>();
   const roots: AgentRosterRow[] = [];
   for (const agent of agents) {
+    const label = normalizeAgentLabel(agent);
+    labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
     const creatorAgentId = agent.creatorAgentId;
-    if (creatorAgentId && creatorAgentId !== agent.id && agentById.has(creatorAgentId)) {
+    if (creatorAgentId && creatorAgentId !== agent.id && agentIds.has(creatorAgentId)) {
       const children = childrenById.get(creatorAgentId) ?? [];
       children.push(agent);
       childrenById.set(creatorAgentId, children);
@@ -115,47 +127,63 @@ function buildAgentRosterTree(agents: AgentRosterRow[]) {
       roots.push(agent);
     }
   }
-  const entries: Array<{ agent: AgentRosterRow; creatorAgentId?: string }> = [];
+  const options: AgentSelectOption[] = [];
   const visited = new Set<string>();
-  const append = (agent: AgentRosterRow, depth: number): void => {
+  const append = (agent: AgentRosterRow, creatorLabel?: string): void => {
     if (visited.has(agent.id)) {
       return;
     }
     visited.add(agent.id);
-    entries.push({
+    const label = normalizeAgentLabel(agent);
+    options.push({
+      value: agent.id,
+      label,
       agent,
-      ...(depth > 0 && agent.creatorAgentId ? { creatorAgentId: agent.creatorAgentId } : {}),
+      description: creatorLabel ? t("agents.createdBy", { id: creatorLabel }) : undefined,
     });
     for (const child of childrenById.get(agent.id) ?? []) {
-      append(child, depth + 1);
+      append(
+        child,
+        label !== agent.id && labelCounts.get(label)! > 1 ? `${label} (${agent.id})` : label,
+      );
     }
   };
-  roots.forEach((agent) => append(agent, 0));
+  roots.forEach((agent) => append(agent));
   // Match the CLI tree: malformed cycles cannot make configured agents disappear.
-  agents.forEach((agent) => append(agent, 0));
-  return entries;
+  agents.forEach((agent) => append(agent));
+  return options;
 }
 
 function SettingsNavigationItem(props: {
   sidebar: SettingsSidebarProps;
   routeId: RouteId;
+  tab?: GatewayControlUiPluginTab;
   branding: ThemeBranding;
 }) {
-  const active = () => settingsNavigationOwnerRoute(props.sidebar.activeRouteId) === props.routeId;
+  const location = () =>
+    props.tab
+      ? pluginTabLocation(props.tab, props.sidebar.basePath)
+      : { pathname: pathForRoute(props.routeId, props.sidebar.basePath), search: "" };
+  const active = () =>
+    props.tab
+      ? props.sidebar.activePluginTab?.pluginId === props.tab.pluginId &&
+        props.sidebar.activePluginTab?.id === props.tab.id
+      : settingsNavigationOwnerRoute(props.sidebar.activeRouteId) === props.routeId;
+  const icon = () =>
+    isIconName(props.tab?.icon) ? props.tab.icon : navigationIconForRoute(props.routeId);
+  const navigate = () =>
+    props.tab
+      ? props.sidebar.onNavigate(props.routeId, location())
+      : props.sidebar.onNavigate(props.routeId);
   return (
     <a
-      href={pathForRoute(props.routeId, props.sidebar.basePath)}
+      href={`${location().pathname}${location().search}`}
       class={["settings-sidebar__item", { "settings-sidebar__item--active": active() }]}
       aria-current={active() ? "page" : undefined}
-      onClick={(event) =>
-        handleNavigationClick(event, () => props.sidebar.onNavigate(props.routeId))
-      }
+      onClick={(event) => handleNavigationClick(event, navigate)}
     >
       <span class="settings-sidebar__item-icon" aria-hidden="true">
-        <Show
-          when={props.routeId === "custodian"}
-          fallback={<Icon name={navigationIconForRoute(props.routeId)} />}
-        >
+        <Show when={props.routeId === "custodian"} fallback={<Icon name={icon()} />}>
           <ThemeBrandingIcon branding={props.branding} />
         </Show>
       </span>
@@ -163,10 +191,11 @@ function SettingsNavigationItem(props: {
         {
           (i18nRevision(),
           props.branding,
-          settingsNavigationLabelForRoute(
-            props.routeId,
-            props.sidebar.nativeDeviceSettings?.snapshot,
-          ))
+          props.tab?.label ??
+            settingsNavigationLabelForRoute(
+              props.routeId,
+              props.sidebar.nativeDeviceSettings?.snapshot,
+            ))
         }
       </span>
       <Show when={props.sidebar.presentation === "embed-list"}>
@@ -227,7 +256,7 @@ function SettingsBlockItem(props: { sidebar: SettingsSidebarProps; block: Settin
   );
 }
 
-function SettingsAgentSelector(props: SettingsSidebarProps) {
+function SettingsAgentSelector(props: SettingsSidebarProps & { inHeader?: boolean }) {
   const identitySource = createMemo(() => props.agentIdentity);
   const selectionSource = createMemo(() => props.settingsAgentSelection);
   const identities = createMemo(() => projectOwner(identitySource(), (source) => source.entries()));
@@ -247,6 +276,7 @@ function SettingsAgentSelector(props: SettingsSidebarProps) {
       void source.ensure(ids);
     },
   );
+  const triggerAttrs = createSettingsAgentTrigger(() => props.agentRosterRead);
   const roster = createMemo(() => props.agents);
   const agents = createMemo(() =>
     listSelectableAgents(roster()).map((agent) =>
@@ -258,18 +288,12 @@ function SettingsAgentSelector(props: SettingsSidebarProps) {
       }),
     ),
   );
-  const options = createMemo(() =>
-    buildAgentRosterTree(agents()).map(({ agent, creatorAgentId }) => ({
-      value: agent.id,
-      label: normalizeAgentLabel(agent),
-      agent,
-      description: creatorAgentId ? t("agents.createdBy", { id: creatorAgentId }) : undefined,
-    })),
-  );
+  const options = createMemo(() => buildAgentRosterOptions(agents()));
   return (
-    <div class="settings-sidebar__agent">
+    <div class={["settings-sidebar__agent", { "settings-sidebar__agent--header": props.inHeader }]}>
       <openclaw-agent-select
         prop:options={options()}
+        prop:triggerAttrs={triggerAttrs}
         prop:identityTargetsRef={(read) => {
           readIdentityTargets = read;
         }}
@@ -324,10 +348,11 @@ function EmbeddedSettingsHeader(props: SettingsSidebarProps) {
       <h1 class="page-title">
         {props.presentation === "embed-list"
           ? t("nav.settings")
-          : settingsNavigationLabelForRoute(
+          : (props.embeddedPluginTitle ??
+            settingsNavigationLabelForRoute(
               props.activeRouteId,
               props.nativeDeviceSettings?.snapshot,
-            )}
+            ))}
       </h1>
       <SettingsConnectionStatus {...props} />
     </header>
@@ -416,8 +441,10 @@ export function renderSettingsSidebar(props: SettingsSidebarProps) {
       const normalizedQuery = normalizeLowercaseStringOrEmpty(searchQuery);
       if (!normalizedQuery) {
         return navigationGroups.map((group) => ({
+          key: group.key,
           labelKey: group.labelKey,
           items: group.routes.map((routeId) => ({ routeId, showPage: true, blocks: [] })),
+          plugins: group.labelKey === "nav.settingsGroupAgents" ? props.pluginTabs : undefined,
         }));
       }
       const completed = latest(blockMatches);
@@ -441,6 +468,7 @@ export function renderSettingsSidebar(props: SettingsSidebarProps) {
         ]),
       ];
       const matches = (value: string) => settingsSearchTextMatches(value, normalizedQuery);
+      const pluginMatches = props.pluginTabs?.filter((tab) => matches(tab.label)) ?? [];
       const titlesForRoute = (routeId: RouteId) => [
         settingsNavigationLabelForRoute(routeId, nativeDeviceSettings?.snapshot),
         titleForRoute(routeId),
@@ -464,7 +492,7 @@ export function renderSettingsSidebar(props: SettingsSidebarProps) {
             settingsSearchTitleRank(titlesForRoute(b), normalizedQuery),
         );
       let resultBlocks = blocks.filter((block) => matches(block.label));
-      if (pageRoutes.length === 0 && resultBlocks.length === 0) {
+      if (pageRoutes.length === 0 && resultBlocks.length === 0 && pluginMatches.length === 0) {
         const groupRoutes = navigationGroups.flatMap((group) =>
           group.labelKey && matches(t(group.labelKey)) ? group.routes : [],
         );
@@ -510,7 +538,9 @@ export function renderSettingsSidebar(props: SettingsSidebarProps) {
           blocks: blocksByRoute.get(routeId) ?? [],
         })),
       ];
-      return items.length > 0 ? [{ labelKey: null, items }] : [];
+      return items.length > 0 || pluginMatches.length > 0
+        ? [{ key: "search-results", labelKey: null, items, plugins: pluginMatches }]
+        : [];
     });
     function SearchCompletion() {
       return (
@@ -588,13 +618,13 @@ export function renderSettingsSidebar(props: SettingsSidebarProps) {
               </p>
             }
           >
-            <For each={groups()} keyed={false}>
+            <For each={groups()} keyed={(group) => group.key}>
               {(group) => (
                 <div class="settings-sidebar__group">
                   <Show when={group().labelKey}>
                     {(label) => <div class="settings-sidebar__group-label">{t(label())}</div>}
                   </Show>
-                  <For each={group().items} keyed={false}>
+                  <For each={group().items} keyed={(item) => item.routeId}>
                     {(item) => (
                       <>
                         <Show when={item().showPage}>
@@ -608,6 +638,16 @@ export function renderSettingsSidebar(props: SettingsSidebarProps) {
                           {(block) => <SettingsBlockItem sidebar={props} block={block()} />}
                         </For>
                       </>
+                    )}
+                  </For>
+                  <For each={group().plugins} keyed={pluginTabKey}>
+                    {(tab) => (
+                      <SettingsNavigationItem
+                        sidebar={props}
+                        routeId="plugin"
+                        tab={tab()}
+                        branding={branding.read()}
+                      />
                     )}
                   </For>
                 </div>
@@ -644,23 +684,15 @@ export function renderSettingsSidebar(props: SettingsSidebarProps) {
       >
         <aside class="settings-sidebar">
           <header class="settings-sidebar__header" onMouseDown={beginNativeWindowDragFromTopInset}>
-            <button type="button" class="settings-sidebar__back" onClick={() => props.onExit()}>
-              <span class="settings-sidebar__back-icon" aria-hidden="true">
-                <Icon name="arrowLeft" />
-              </span>
-              {t("nav.exitSettings")}
-              {/* On a subpage Escape goes up a level, so it does not mean this button. */}
-              <Show
-                when={
-                  !settingsParentRoute(props.activeRouteId, props.activePathname, props.basePath)
-                }
-              >
-                <Kbd keys="esc" class="settings-sidebar__esc" ariaHidden />
-              </Show>
-            </button>
+            <IconButton
+              class="settings-sidebar__back"
+              icon="arrowLeft"
+              label={t("nav.exitSettings")}
+              onClick={() => props.onExit()}
+            />
             <h1 class="settings-sidebar__title">{t("nav.settings")}</h1>
+            <SettingsAgentSelector {...props} inHeader />
           </header>
-          <SettingsAgentSelector {...props} />
           <SettingsSearch />
           <SettingsNavigation />
           <footer class="settings-sidebar__footer">

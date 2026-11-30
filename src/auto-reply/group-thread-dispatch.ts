@@ -181,6 +181,7 @@ function prepareParticipant(
         prepareAssistantTranscriptMessage: undefined,
         suppressNextUserMessagePersistence: undefined,
         messageInjectionDisposition: undefined,
+        messageInjectionRejection: undefined,
         runId: undefined,
         ...observeAgentRunStart(original, (start) => {
           runState.runId = start.runId;
@@ -194,6 +195,7 @@ function prepareParticipant(
         onQueuedFollowupAdmitted: undefined,
         onQueuedFollowupSettled: undefined,
         queuedDeliveryCorrelations: undefined,
+        prepareQueuedOriginReply: undefined,
       }),
       { sessionKey },
     ),
