@@ -10927,6 +10927,84 @@ describe("ci workflow guards", () => {
   });
 
   it.each([
+    {
+      label: "unshared E2E leaf",
+      selector: "true",
+      full: false,
+      eventName: "pull_request",
+      rows: 0,
+    },
+    {
+      label: "shared E2E entry",
+      selector: "false",
+      full: false,
+      eventName: "pull_request",
+      rows: 3,
+    },
+    {
+      label: "selected unit consumer",
+      selector: "true",
+      full: false,
+      eventName: "pull_request",
+      rows: 1,
+      selectedUnit: true,
+    },
+    {
+      label: "missing target capability",
+      selector: undefined,
+      full: false,
+      eventName: "pull_request",
+      rows: 3,
+    },
+    {
+      label: "full PR validation",
+      selector: "true",
+      full: true,
+      eventName: "pull_request",
+      rows: 3,
+    },
+    {
+      label: "manual validation",
+      selector: "true",
+      full: false,
+      eventName: "workflow_dispatch",
+      rows: 3,
+    },
+  ] as const)("retains E2E coverage while selecting UI unit owners: $label", (scenario) => {
+    const target = "ui/src/e2e/fixture-1.e2e.test.ts";
+    const selectedUnit = expectDefined(CI_MANIFEST_FIXTURE_TARGETS.ui[0], "UI fixture");
+    const manifest = runCiManifestFixture({
+      bundledPlanner: true,
+      historicalCompatibility: false,
+      eventName: scenario.eventName,
+      changedPaths: [target],
+      selectedTestTargets: [target, ...("selectedUnit" in scenario ? [selectedUnit] : [])],
+      changedPlannerSource: `export const createChangedNodeTestShards = () => [];
+        ${scenario.selector === undefined ? "" : `export const hasOnlyUnsharedUiE2eTestChanges = () => ${scenario.selector};`}`,
+      scopeEnv: {
+        OPENCLAW_CI_RUN_UI_TESTS: "true",
+        OPENCLAW_CI_FULL: String(scenario.full),
+        OPENCLAW_CI_WORKFLOW_REVISION: "a".repeat(40),
+      },
+    });
+    expect(manifest.status, manifest.output).toBe(0);
+    expect(readJsonOutput(manifest.outputs, "ui_test_matrix").include).toHaveLength(scenario.rows);
+    expect(manifest.outputs.run_ui_tests).toBe(String(scenario.rows > 0));
+    if ("selectedUnit" in scenario) {
+      expect(
+        resolveSelectedUiIncludes(
+          expectDefined(manifest.outputs.ui_test_groups_gzip_base64, "UI selection"),
+        ).flat(),
+      ).toEqual([selectedUnit]);
+    }
+    expect(
+      resolveSelectedUiIncludes(
+        expectDefined(manifest.outputs.ui_e2e_test_groups_gzip_base64, "E2E selection"),
+      ).flat(),
+    ).toContain(target);
+  });
+
+  it.each([
     { files: 4, rows: 2 },
     { files: 6, rows: 2 },
     { files: 10, rows: 3 },

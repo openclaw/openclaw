@@ -525,7 +525,10 @@ export async function repairCronCodexModelRefsAfterConfigWrite(
     normalizeOptionalString(readLegacyCronStorePath(params.cfg)),
   );
   try {
-    if (!params.migrateCodexModelRefs && !params.repairRetiredModelRefs) {
+    const migratingGemini = [...(params.authProfileIdMap?.keys() ?? [])].some((id) =>
+      id.startsWith("gemini:"),
+    );
+    if (!params.migrateCodexModelRefs && !params.repairRetiredModelRefs && !migratingGemini) {
       const loaded = await loadCronJobsStoreWithConfigJobsReadOnly(storePath);
       const { store } = loaded;
       const repaired = { ...store, jobs: [...store.jobs] };
