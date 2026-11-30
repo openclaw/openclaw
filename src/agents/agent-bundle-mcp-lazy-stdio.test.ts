@@ -20,9 +20,10 @@ afterEach(async () => {
 });
 
 // Each start logs "<server pid> <helper pid>"; the helper stands in for the
-// grandchildren a package-runner launch leaves under the server.
-const serverSource = (logPath: string) => `
-import { appendFileSync } from "node:fs";
+// grandchildren a package-runner launch leaves under the server. tools/list reads
+// the advertised tool name from a file so a later listing can see a change.
+const serverSource = (logPath: string, toolNamePath: string) => `
+import { appendFileSync, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 const helper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], { stdio: "ignore" });
@@ -38,7 +39,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       serverInfo: { name: "lazy-probe", version: "1.0.0" },
     });
   } else if (message.method === "tools/list") {
-    send(message.id, { tools: [{ name: "whoami", inputSchema: { type: "object", properties: {} } }] });
+    const name = readFileSync(${JSON.stringify(toolNamePath)}, "utf8");
+    send(message.id, { tools: [{ name, inputSchema: { type: "object", properties: {} } }] });
   } else if (message.method === "tools/call") {
     send(message.id, { content: [{ type: "text", text: String(process.pid) }] });
   } else {
@@ -67,8 +69,10 @@ it.skipIf(process.platform === "win32")(
     const logPath = path.join(dir, "starts.log");
     const serverPath = path.join(dir, "server.mjs");
     const wrapperPath = path.join(dir, "runner.sh");
+    const toolNamePath = path.join(dir, "tool-name");
     fs.writeFileSync(logPath, "");
-    fs.writeFileSync(serverPath, serverSource(logPath));
+    fs.writeFileSync(toolNamePath, "whoami");
+    fs.writeFileSync(serverPath, serverSource(logPath, toolNamePath));
     // Non-exec shell chain, like `npm exec` -> sh -> server.
     fs.writeFileSync(wrapperPath, `#!/bin/sh\nsh -c '"${process.execPath}" "${serverPath}"'\n`, {
       mode: 0o755,
@@ -120,13 +124,33 @@ it.skipIf(process.platform === "win32")(
       expect(starts()).toHaveLength(4);
       expect(new Set(liveServers())).toEqual(new Set(calledPids));
 
-      // A stale shared catalog is refreshed by one short-lived listing that keeps no process.
+      // Parallel first calls in one session share the single process they start.
+      const parallel = await Promise.all([
+        runtimes[3]!.callTool("probe", "whoami", {}),
+        runtimes[3]!.callTool("probe", "whoami", {}),
+      ]);
+      const parallelPids = new Set(parallel.map((result) => JSON.stringify(result.content)));
+      expect(parallelPids.size).toBe(1);
+      expect(starts()).toHaveLength(5);
+      const callerPids = liveServers();
+      expect(callerPids).toHaveLength(4);
+
+      // A stale shared catalog is refreshed by one short-lived listing that keeps no
+      // process, and sessions that never called follow the refreshed tools.
+      fs.writeFileSync(toolNamePath, "whoami_v2");
       const realNow = performance.now.bind(performance);
       vi.spyOn(performance, "now").mockImplementation(() => realNow() + 10 * 60_000);
       const late = await manager.getOrCreate({ sessionId: "session-late", workspaceDir: dir, cfg });
       expect((await late.getCatalog()).tools.map((tool) => tool.toolName)).toEqual(["whoami"]);
-      await vi.waitFor(() => expect(starts()).toHaveLength(5), { timeout: 15_000 });
-      await vi.waitFor(() => expect(new Set(liveServers())).toEqual(new Set(calledPids)), {
+      await vi.waitFor(() => expect(starts()).toHaveLength(6), { timeout: 15_000 });
+      await vi.waitFor(
+        async () =>
+          expect((await runtimes[9]!.getCatalog()).tools.map((tool) => tool.toolName)).toEqual([
+            "whoami_v2",
+          ]),
+        { timeout: 15_000 },
+      );
+      await vi.waitFor(() => expect(new Set(liveServers())).toEqual(new Set(callerPids)), {
         timeout: 15_000,
       });
     } finally {

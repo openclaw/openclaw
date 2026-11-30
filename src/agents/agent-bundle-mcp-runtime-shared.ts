@@ -44,6 +44,22 @@ export function projectBundleMcpCatalogFailure(
   };
 }
 
+/** One server's failure projection, keeping its last listed tools when known. */
+export function projectServerCatalogFailure(
+  serverName: string,
+  safeServerName: string,
+  previous: McpToolCatalog | undefined,
+  launchSummary: string,
+  message: string,
+  error?: unknown,
+): McpToolCatalog {
+  return projectBundleMcpCatalogFailure(
+    previous,
+    { serverName, safeServerName, launchSummary, message },
+    error,
+  );
+}
+
 /** Reuse known server metadata when a live catalog needs an immediate retry. */
 export function projectBundleMcpCatalogRetry(
   catalog: McpToolCatalog | undefined,

@@ -15,7 +15,7 @@ import type { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js"
 import { loadBundleMcpRuntimeModules } from "./agent-bundle-mcp-runtime-modules.js";
 import { createSessionMcpRuntimeParts } from "./agent-bundle-mcp-runtime-parts.js";
 import {
-  projectBundleMcpCatalogFailure,
+  projectServerCatalogFailure,
   projectBundleMcpCatalogRetry,
   type BundleMcpSession,
   type CreateSessionMcpRuntime,
@@ -108,17 +108,7 @@ function createServerMcpRuntime(
     !params.connectionOverrides?.has(serverName) &&
     resolveStdioMcpServerLaunchConfig(loaded.mcpServers[serverName]).ok;
   const safeServerName = params.safeServerNamesByServer?.get(serverName) ?? serverName;
-  const projectFailure = (
-    previous: McpToolCatalog | undefined,
-    launchSummary: string,
-    message: string,
-    error?: unknown,
-  ) =>
-    projectBundleMcpCatalogFailure(
-      previous,
-      { serverName, safeServerName, launchSummary, message },
-      error,
-    );
+  const projectFailure = projectServerCatalogFailure.bind(undefined, serverName, safeServerName);
   const catalogIdentity = stableStringify([
     params.agentDir,
     params.requesterScope,
@@ -130,7 +120,13 @@ function createServerMcpRuntime(
   let catalogRetryAfterMs: number | undefined;
   // Listing alone never keeps this session's stdio process; a call does.
   let calledBySession = false;
+  // Until its first call, a healthy session follows the shared catalog, including refreshes.
+  const followsShared = () =>
+    !calledBySession && !currentSession && startsOnFirstUse && !catalog?.diagnostics?.length;
   let catalogInFlight: Promise<McpToolCatalog> | undefined;
+  // A call with no session process starts one here; parallel calls join it. A used
+  // session whose process exits keeps failing fast while recovery runs.
+  let processStart: Promise<McpToolCatalog> | undefined;
   const invalidateCatalog = () => {
     catalog = null;
     catalogRetryAfterMs = undefined;
@@ -657,11 +653,7 @@ function createServerMcpRuntime(
         catalogRetryAfterMs = backoff.retryAfterMs;
       }
     }
-    if (catalog && (catalogRetryAfterMs === undefined || monotonicNow() < catalogRetryAfterMs)) {
-      return catalog;
-    }
-    if (!catalog && !currentSession && listedCatalogs && startsOnFirstUse) {
-      // Sessions share one identity catalog and start their own process on first use.
+    if (listedCatalogs && followsShared()) {
       // A cold identity is listed once by a short-lived process that closes afterwards.
       const shared = await listedCatalogs.discover(catalogIdentity, () =>
         loadCatalog(discoveryContext),
@@ -669,7 +661,10 @@ function createServerMcpRuntime(
       failIfDisposed();
       // Adopt the shared result: peeks see it, and a failed first start keeps its schemas.
       lastListedCatalog = shared.diagnostics?.length ? lastListedCatalog : shared;
-      return (catalog ??= shared);
+      return (catalog = shared);
+    }
+    if (catalog && (catalogRetryAfterMs === undefined || monotonicNow() < catalogRetryAfterMs)) {
+      return catalog;
     }
     if (!catalog && !lastListedCatalog) {
       return loadCatalog(discoveryContext);
@@ -702,9 +697,12 @@ function createServerMcpRuntime(
     const signal = getSessionMcpRequestSignal();
     signal?.throwIfAborted();
     calledBySession = true;
-    // A session that only advertised a shared catalog starts its process on first use.
-    const starts = startsOnFirstUse && !currentSession;
-    await racePromiseWithAbortSignal(starts ? loadCatalog() : getCatalog(), signal);
+    if (startsOnFirstUse && !currentSession && !processStart) {
+      processStart = loadCatalog().finally(() => {
+        processStart = undefined;
+      });
+    }
+    await racePromiseWithAbortSignal(processStart ?? getCatalog(), signal);
     if (awaitSessionRecovery && catalogInFlight) {
       await racePromiseWithAbortSignal(catalogInFlight, signal);
     }
@@ -774,7 +772,8 @@ function createServerMcpRuntime(
     },
     /** Synchronous catalog snapshot only; must not connect transports or issue tools/list. */
     peekCatalog() {
-      return catalog;
+      // A shared refresh changes this snapshot, so combined session catalogs re-merge.
+      return (followsShared() && listedCatalogs?.get(catalogIdentity)) || catalog;
     },
     /** Session-owned timeout that survives catalog invalidation. */
     getServerRequestTimeoutMs(requestedServer: string) {
