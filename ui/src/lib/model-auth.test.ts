@@ -30,13 +30,9 @@ function harness(handler: (method: string, params: Options) => Promise<ModelAuth
 }
 afterEach(() => vi.useRealTimers());
 
-it.each(
-  [-3_600_000, 3_600_000].flatMap((offset) =>
-    [false, true].map((refreshGrant) => ({ offset, refreshGrant })),
-  ),
-)(
-  "shares credential-deadline reads across browser skew $offset (refresh grant=$refreshGrant)",
-  async ({ offset, refreshGrant }) => {
+it.each([-3_600_000, 3_600_000])(
+  "shares credential-deadline reads across browser skew %s",
+  async (offset) => {
     vi.useFakeTimers();
     const startedAt = Date.UTC(2026, 8, 17);
     vi.setSystemTime(startedAt);
@@ -52,18 +48,11 @@ it.each(
       providers: [
         provider({
           status: Date.now() < expiresAt ? "ok" : "expired",
-          ...(offset < 0 && !refreshGrant
+          ...(offset < 0
             ? { expiry: expiry() }
             : {
                 profiles: [
-                  {
-                    profileId: "test:token",
-                    type: refreshGrant ? "oauth" : "token",
-                    status: "ok",
-                    ...(refreshGrant
-                      ? { refreshExpiresAt: expiresAt + offset }
-                      : { expiry: expiry() }),
-                  },
+                  { profileId: "test:token", type: "token", status: "ok", expiry: expiry() },
                 ],
               }),
         }),

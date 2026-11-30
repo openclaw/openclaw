@@ -14,7 +14,6 @@ import { subscribeToSharedRequest } from "./shared-request-subscription.ts";
 export function isAccessTokenExpiry(profile: ModelAuthStatusProfile): boolean {
   return (
     profile.type === "oauth" &&
-    (profile.refreshExpiresAt ?? Infinity) > Date.now() &&
     (profile.status === "expiring" || profile.status === "expired") &&
     profile.reasonCode === undefined
   );
@@ -22,11 +21,7 @@ export function isAccessTokenExpiry(profile: ModelAuthStatusProfile): boolean {
 
 /** For OAuth, the auth owner reports `expired` only while a refresh claim may still settle. */
 export function isOAuthRefreshPending(profile: ModelAuthStatusProfile): boolean {
-  return (
-    profile.type === "oauth" &&
-    profile.reasonCode === "expired" &&
-    (profile.refreshExpiresAt ?? Infinity) > Date.now()
-  );
+  return profile.type === "oauth" && profile.reasonCode === "expired";
 }
 
 /** Routine renewal is quiet only when no actionable missing credential also needs attention. */
@@ -34,19 +29,14 @@ export function hasRoutineOAuthExpiry(
   status: "expired" | "expiring",
   profiles: readonly ModelAuthStatusProfile[],
 ): boolean {
-  let routine = false;
-  for (const profile of profiles) {
-    if (profile.status === "missing" && profile.reasonCode !== "setup_inactive") {
-      return false;
-    }
-    if (profile.status === status) {
-      if (!isAccessTokenExpiry(profile) && !isOAuthRefreshPending(profile)) {
-        return false;
-      }
-      routine = true;
-    }
-  }
-  return routine;
+  const expiring = profiles.filter((profile) => profile.status === status);
+  return (
+    expiring.length > 0 &&
+    !profiles.some(
+      (profile) => profile.status === "missing" && profile.reasonCode !== "setup_inactive",
+    ) &&
+    expiring.every((profile) => isAccessTokenExpiry(profile) || isOAuthRefreshPending(profile))
+  );
 }
 
 const EMPTY_AUTH_STATUS: ModelAuthStatusResult = { ts: 0, providers: [] };
@@ -142,26 +132,18 @@ export async function loadModelAuthStatus(
       // Probe the Gateway's warning windows conservatively: OAuth refresh ownership is private.
       // These are at most three freshness reads per expiry, never local health classifications.
       for (const provider of snapshot.providers) {
-        const credentials: Pick<ModelAuthStatusProfile, "expiry" | "refreshExpiresAt">[] = [
-          provider,
-          ...provider.profiles,
-        ];
-        for (const credential of credentials) {
-          const deadlines = [credential.expiry?.at, credential.refreshExpiresAt];
-          for (const deadline of deadlines) {
-            if (deadline === undefined) {
-              continue;
-            }
-            const remainingMs = deadline - snapshot.ts;
-            if (remainingMs > 0) {
-              const margin =
-                remainingMs > 24 * 60 * 60_000
-                  ? 24 * 60 * 60_000
-                  : remainingMs > 5 * 60_000
-                    ? 5 * 60_000
-                    : 0;
-              // Map only the next warning window onto the request's local start.
-              next = Math.min(next ?? Infinity, requestedAt + remainingMs - margin);
+        for (const credential of [provider, ...provider.profiles]) {
+          if (!credential.expiry) {
+            continue;
+          }
+          for (const margin of [24 * 60 * 60_000, 5 * 60_000, 0]) {
+            const at = credential.expiry.at - margin;
+            // Map the Gateway clock onto this request's local start, preserving time in transport.
+            if (at > snapshot.ts) {
+              const localAt = requestedAt + (at - snapshot.ts);
+              if (next === undefined || localAt < next) {
+                next = localAt;
+              }
             }
           }
         }

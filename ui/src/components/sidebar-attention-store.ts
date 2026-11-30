@@ -17,7 +17,6 @@ import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
 import { loadModelAuthStatus, nextModelAuthStatusRefreshAt } from "../lib/model-auth.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import type * as AuthDeadline from "./sidebar-attention-auth-deadline.ts";
 import {
   deferredCronFailurePrefix,
   dismissSidebarAttention,
@@ -91,7 +90,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
   #modelAuthStatus: ModelAuthStatusResult | null = null;
-  #authDeadline: typeof AuthDeadline | null = null;
   #modelAuthAgentId: string | null = null;
   #modelAuthRefreshAt?: number;
   #healthRefreshTimer?: ReturnType<typeof globalThis.setTimeout>;
@@ -293,7 +291,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       approvals: overlay.approvalQueue,
       attention: [
         ...attention,
-        ...(this.#authDeadline?.items(this.#modelAuthStatus, this.#modelAuthAgentId, now) ?? []),
         ...(historicalUpdate ? [historicalUpdate] : []),
         ...(this.#openClawIdAttention?.items(now) ?? []),
       ],
@@ -460,28 +457,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                 this.#modelAuthStatus = status;
                 this.#modelAuthAgentId = agentId;
                 this.#modelAuthRefreshAt = nextModelAuthStatusRefreshAt(status);
-                const loadDeadline =
-                  !this.#authDeadline &&
-                  status.providers.some((provider) =>
-                    provider.profiles.some((profile) => profile.refreshExpiresAt !== undefined),
-                  );
-                // Deadline dismissals stay saved until the module that lists those notices loads.
-                if (!loadDeadline) {
-                  this.#reconcileDismissals(agentId);
-                }
+                this.#reconcileDismissals(agentId);
                 this.#scheduleHealthRefresh();
                 this.onChange();
-                if (loadDeadline) {
-                  // Optional notices must never delay credential status or its deadlines.
-                  void (async () => {
-                    const { items } = await import("./sidebar-attention-auth-deadline.ts");
-                    if (current()) {
-                      this.#authDeadline = { items };
-                      this.#reconcileDismissals(agentId);
-                      this.onChange();
-                    }
-                  })().catch(() => undefined);
-                }
               }
             }
           } finally {
