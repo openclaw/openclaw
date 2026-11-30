@@ -205,7 +205,7 @@ function sessionCatalogContentIdentity(
   return ["content", hash, ordinal];
 }
 
-type SessionCatalogHistoryImportParams = {
+export async function importSessionCatalogHistory(params: {
   catalogId: string;
   threadId: string;
   read: (params: { cursor?: string; limit: number }) => Promise<SessionsCatalogReadResult>;
@@ -216,42 +216,12 @@ type SessionCatalogHistoryImportParams = {
   config: OpenClawConfig;
   continuationNotice?: string;
   commitGuard?: () => void;
-};
-
-type SessionCatalogItemIdentity = (
-  item: SessionCatalogTranscriptItem,
-  index: number,
-  occurrences: Map<string, number>,
-) => string | number;
-
-// Gateway copy writes index-keyed replays on main; its keys must not change.
-export async function importSessionCatalogHistory(
-  params: SessionCatalogHistoryImportParams,
-): Promise<void> {
-  await importSessionCatalogItems(params, (item, index) => item.id ?? index);
-}
-
-// Recovery adoption re-reads a retained window that shifts, so ID-less items are keyed by content.
-export async function importRecoverySessionCatalogHistory(
-  params: SessionCatalogHistoryImportParams,
-): Promise<void> {
-  await importSessionCatalogItems(
-    params,
-    (item, _index, occurrences) =>
-      item.id ?? JSON.stringify(sessionCatalogContentIdentity(item, occurrences)),
-  );
-}
-
-async function importSessionCatalogItems(
-  params: SessionCatalogHistoryImportParams,
-  identityOf: SessionCatalogItemIdentity,
-): Promise<void> {
+}): Promise<void> {
   const { items } = await readBoundedSessionCatalogHistory({
     read: params.read,
     limits: SESSION_CATALOG_CONTINUATION_LIMITS,
   });
   const fallbackTimestamp = Date.now();
-  const occurrences = new Map<string, number>();
   await withSessionTranscriptWrite(params, async (transcript) => {
     for (const [index, item] of items.entries()) {
       const imported = importedSessionCatalogMessage({
@@ -262,10 +232,9 @@ async function importSessionCatalogItems(
       if (!imported) {
         continue;
       }
-      const itemIdentity = identityOf(item, index, occurrences);
       const message = {
         ...imported,
-        idempotencyKey: `${params.catalogId}-catalog:${params.threadId}:${itemIdentity}`,
+        idempotencyKey: `${params.catalogId}-catalog:${params.threadId}:${item.id ?? index}`,
       };
       await transcript.appendMessage({
         message,

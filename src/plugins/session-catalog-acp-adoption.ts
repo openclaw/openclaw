@@ -4,7 +4,7 @@ import type {
   SessionsCatalogReadResult,
 } from "../../packages/gateway-protocol/src/schema/sessions-catalog.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { importRecoverySessionCatalogHistory } from "./session-catalog-history-import.js";
+import { importSessionCatalogHistory } from "./session-catalog-history-import.js";
 import {
   listAdoptedSessionCatalogSessions,
   sessionCatalogAdoptedSessionKey,
@@ -69,7 +69,7 @@ export function createAcpSessionCatalogAdoption(options: {
           pluginExtensions,
         },
         afterCreate: async (entry) => {
-          await importRecoverySessionCatalogHistory({
+          await importSessionCatalogHistory({
             catalogId: options.catalogId,
             threadId: params.threadId,
             read: ({ cursor, limit }) =>
