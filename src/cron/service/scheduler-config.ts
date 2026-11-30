@@ -1,4 +1,4 @@
-import { captureServiceAvailableMemoryReader } from "../../infra/host-memory.js";
+import { readProcessMemory } from "../../infra/host-memory.js";
 import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import { listAgentDatabaseAdmissionRefusals } from "../../state/agent-database-admission.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
@@ -19,7 +19,7 @@ const CRON_EXTRA_RUN_FREE_MEMORY_BYTES = 1024 ** 3;
 
 /** Each drain samples live headroom before admitting a run beyond the default slots. */
 export function cronMemoryAllowsExtraRun(state: CronServiceState): boolean {
-  const read = (state.readAvailableMemoryBytes ??= captureServiceAvailableMemoryReader());
+  const read = state.readAvailableMemoryBytes ?? (() => readProcessMemory().availableBytes);
   return (read() ?? 0) >= CRON_EXTRA_RUN_FREE_MEMORY_BYTES;
 }
 

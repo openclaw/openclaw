@@ -206,6 +206,16 @@ it.each([
   },
 );
 
+it("holds a legacy two-second restart retry until the error backoff expires", () => {
+  const { job, apply } = outcomeFixture(startedAt);
+  apply(restartFailure());
+  const early = startedAt + 2_001;
+  job.state.nextRunAtMs = early;
+  job.state.startupCatchupAtMs = early;
+  expect(isRunnableJob({ job, nowMs: early })).toBe(false);
+  expect(isRunnableJob({ job, nowMs: startedAt + 30_001 })).toBe(true);
+});
+
 it.each([
   { priorErrors: 2.5, delayMs: 60_000, nextErrors: 3 },
   { priorErrors: "invalid", delayMs: 30_000, nextErrors: 1 },

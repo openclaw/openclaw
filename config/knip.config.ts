@@ -295,6 +295,7 @@ const repositoryScriptEntries = [
   "scripts/perf/sandbox-paths-measure.ts!",
   "scripts/perf/github-publication-snapshot-measure.ts!",
   "scripts/perf/github-detail-retention.ts!",
+  "scripts/perf/tool-result-lifecycle-measure.ts!",
   "scripts/perf/tool-search-retention.ts!",
   "scripts/perf/tool-catalog-rewrap-measure.ts!",
   "scripts/perf/workspace-reconciliation-measure.ts!",
@@ -334,6 +335,7 @@ const repositoryScriptEntries = [
   "scripts/test-macos-mlx-settings.mts!",
   "test/helpers/macos-mlx-settings-producer.ts!",
   "scripts/check-control-ui-performance.mts!",
+  "scripts/check-control-ui-setting-ids.mts!",
   "scripts/check-control-ui-precompressed-assets.mts!",
   "scripts/check-package-dist-imports.mjs!",
   "scripts/check-plugin-sdk-exports.mts!",
@@ -479,6 +481,8 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/upgrade-survivor/schema-expectation.mjs!",
   // The upgrade-survivor runner invokes the session-share baseline and checks by path.
   "scripts/e2e/lib/upgrade-survivor/session-share.mjs!",
+  // test:e2e:system-event-account drives the published CLI and a packed candidate.
+  "scripts/e2e/lib/upgrade-survivor/system-event-account.mjs!",
   // update-restart-auth.sh installs this manager/launch adapter into the fixture bin directory.
   "scripts/e2e/lib/upgrade-survivor/systemd-fixture.mjs!",
   // The first-hop shell executes the packaged admission entry probe by path.

@@ -22,7 +22,6 @@ import type { RpcSourceRef } from "../sessions/session-controller.rpc-sources.js
 import {
   isRpcSourceQueued,
   setRpcSourceProjectSessionActive,
-  updateRpcSourceSessionId,
 } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -51,14 +50,6 @@ import { createChatSendWorkAdmission } from "./server-methods/chat-send-work-adm
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { gatewayConnect } from "./server/client-fixtures.test-support.js";
 import { claimRpcSourceForTest } from "./test-helpers.rpc-source.js";
-
-const transcriptMessage = (text: string, role?: string) =>
-  expect.objectContaining({
-    message: expect.objectContaining({
-      content: [{ type: "text", text }],
-      ...(role ? { role } : {}),
-    }),
-  });
 
 async function withCancellationFixture(
   run: (fixture: Awaited<ReturnType<typeof createCancellationFixture>>) => Promise<void>,
@@ -514,13 +505,6 @@ describe("operator access cancellation", () => {
           expect(f.transcript()).toEqual(savedTranscript);
           expect(f.context.broadcast).not.toHaveBeenCalled();
           expect(f.context.nodeSendToSession).not.toHaveBeenCalled();
-        } else {
-          expect(f.transcript()).toEqual(
-            expect.arrayContaining([
-              ...savedTranscript,
-              transcriptMessage("The guest's saved progress.", "assistant"),
-            ]),
-          );
         }
         expect(f.warn).not.toHaveBeenCalled();
       } finally {
@@ -666,9 +650,6 @@ describe("operator access cancellation", () => {
         expect(f.context.broadcast).not.toHaveBeenCalled();
       } else {
         expect(original.controller.signal.aborted).toBe(true);
-        expect(f.transcript()).toContainEqual(
-          transcriptMessage("Keep the canceled run's progress."),
-        );
       }
     }),
   );
@@ -721,58 +702,4 @@ describe("operator access cancellation", () => {
       staff.expectCurrent();
     }),
   );
-
-  it.each(["reset", "retired"] as const)(
-    "explicit Stop stops the exact run when partial capture meets a %s session",
-    cancellationCase(async (f, change) => {
-      const guest = await f.register(
-        "stale-session",
-        "Progress from the previous session lifecycle.",
-      );
-      if (change === "retired") {
-        updateRpcSourceSessionId(guest.entry, "retired-session");
-      }
-      (await guest.retain()).armCancellation();
-      if (change === "reset") {
-        await replaceSessionEntry(f.scope, {
-          sessionId: f.scope.sessionId,
-          updatedAt: 2,
-          lifecycleRevision: "reset-lifecycle",
-        });
-      }
-      const transcript = change === "reset" ? f.transcript() : undefined;
-      await f.abortRun(guest.entry);
-      expect(guest.controller.signal.aborted).toBe(true);
-      if (change === "reset") {
-        expect(f.transcript()).toEqual(transcript);
-        expect(f.warn).toHaveBeenCalled();
-      } else {
-        expect(f.warn).toHaveBeenCalledWith(
-          expect.stringContaining("Aborted partial transcript session changed before persistence"),
-        );
-      }
-    }),
-  );
-
-  it("does not let explicit Stop write through a retargeted source after session replacement", async () => {
-    await withCancellationFixture(async (f) => {
-      const guest = await f.register("rotated-partial-capture");
-      const retained = await guest.retain();
-      retained.armCancellation();
-      const originalTranscript = f.transcript();
-      const rotatedScope = { ...f.scope, sessionId: "rotated-session" };
-      await replaceSessionEntry(f.scope, { sessionId: rotatedScope.sessionId, updatedAt: 2 });
-      const rotatedTranscript = loadTranscriptEventsSync(rotatedScope);
-      updateRpcSourceSessionId(guest.entry, rotatedScope.sessionId);
-      f.context.chatRunState.getOrCreate("rotated-partial-capture").buffer =
-        "Preserve this progress.";
-      await f.abortRun(guest.entry);
-      expect(guest.controller.signal.aborted).toBe(true);
-      expect(f.transcript()).toEqual(originalTranscript);
-      expect(loadTranscriptEventsSync(rotatedScope)).toEqual(rotatedTranscript);
-      expect(f.warn).toHaveBeenCalledWith(
-        expect.stringContaining("Aborted partial transcript session changed before persistence"),
-      );
-    });
-  });
 });

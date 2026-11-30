@@ -202,6 +202,9 @@ function ChatPageSession(props: { options: ChatPagePaneRenderOptions; sessionKey
         visuallyPresented={presented()}
         active={active()}
         draft={draft()}
+        routeMessageId={
+          active() && routeData()?.face === "chat" ? routeData()?.messageId : undefined
+        }
         ownsRouteComposer={active() && routeData() !== undefined}
         focusComposer={props.options.draftFocus.shouldFocusPane(
           active(),

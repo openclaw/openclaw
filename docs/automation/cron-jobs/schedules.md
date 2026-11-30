@@ -86,8 +86,9 @@ timezone. The window uses local wall-clock time across daylight saving changes,
 independently of the cron expression's schedule timezone.
 
 A one-shot `at` job due outside its active hours stays pending until the window
-opens. Recurring `every` and `cron` schedules skip that occurrence and advance
-to the next scheduled time.
+opens. If you edit its active hours while it is waiting, the scheduler checks the
+new window without waiting for the old retry time. Recurring `every` and `cron`
+schedules skip an out-of-window occurrence and advance to the next scheduled time.
 
 ```bash
 openclaw automations add \
@@ -182,6 +183,15 @@ This support requires a supported local Docker Unix socket. Other sandbox backen
 OpenClaw checks current session, operator, exec, and sandbox authority before each start and while the stream is active. A revoked grant, removed session, explicit exec denial, or changed sandbox configuration cannot inherit the old approval. Active streams prevent idle pruning. Explicit sandbox removal or recreation removes the associated stream containers and settles workspace changes before retiring their workspace owner.
 
 A stream can continue running after a controller crash or lost connection until OpenClaw recovers and cleans it up. There is no autonomous execution lease inside the container. Recovery removes the exact recorded stream container through its original Docker daemon and confirms its absence before settling the workspace, deleting cleanup records, or starting a replacement. An unreachable or changed Docker daemon blocks replacement; restore access to the original daemon so cleanup can finish.
+
+Doctor lists configured, paused, and quarantined Docker streams by job ID. It
+also identifies stored definitions the Gateway did not load. To see the inventory
+in structured output, run
+`openclaw doctor --lint --only core/doctor/legacy-cron-store --severity-min info --json`.
+Doctor also reports container cleanup that the Gateway recorded as uncertain,
+even after job deletion or a change of cron store. For a stream outside the
+selected store, the warning includes its full cleanup reference. Doctor reads
+these records without contacting Docker or changing any jobs.
 
 After a Linux or macOS host reboot, recovery requires the same recorded machine identity before reclaiming a previous controller's cleanup work. Missing, changed, or unreadable machine identity keeps cleanup blocked; a hostname alone cannot establish that the previous controller is gone. OpenClaw retains only an application-specific hash of the OS machine identifier.
 
