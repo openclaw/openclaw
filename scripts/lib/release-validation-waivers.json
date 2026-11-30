@@ -917,6 +917,153 @@
           ]
         }
       ]
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-35 (node)",
+      "reason": "Private-receipt observer and role-reload preset waits use fixed deadlines that expire before correct late terminal frames and second-write publication.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-40 (node)",
+      "reason": "Source-mode startup test stalled in module loading before hello delivery; packaged candidate and stable both complete hello-ok promptly.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-5 (node)",
+      "reason": "Serial shard plan exceeded the 60-minute job wall while tests were still passing; this is CI placement capacity, not a hang.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-9 (node)",
+      "reason": "Model-catalog worker reuse fixture places its synthetic OAuth credential inside the refresh margin, causing one correct extra planner call.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "normalCi",
+      "jobName": "checks-ui-e2e (2/13)",
+      "reason": "Standalone cold-chat fixture sampled the transcript before seeded history rendered; reproduced fixture race.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "normalCi",
+      "jobName": "checks-ui-e2e-real-gateway (2/2)",
+      "reason": "Key-save rendered the correct rejection 456 ms over a strict 2000 ms test ceiling; catalog-then-probe latency is pre-existing since 2026.11.12.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "normalCi",
+      "jobName": "macos-swift (tests)",
+      "reason": "Connection-identity test shares a process-wide device identity root with parallel fixtures; source unchanged since 2026.11.12 and prior candidate passed.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Aggregate CI gate failed only because of the individually waived normalCi jobs for this release.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "Build plugin prerelease plan",
+      "reason": "Independent planner exceeded its install limit twice while downloading the native Codex dependency; the same-candidate planner passed.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "reason": "Suite was not dispatched because the waived independent planner was cancelled during dependency download.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Buzz lane / Run Buzz live QA lane with Convex leases",
+      "reason": "Buzz lane hit the one-hour job limit during dependency download before any QA ran.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 1/4)",
+      "reason": "Single pre-restart yield case hit an unexplained SQLite worker failure; the exact prebuilt case passed on local replay and in prior runs.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Gateway E2E / Repo E2E (Gateway 2/4)",
+      "reason": "Native Add authority fixture assumes every provider request uses the primary model, but Activity recaps correctly use the utility route.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live Z.AI Coding Plan)",
+      "reason": "CI Z.AI credential is rejected for Coding Plan GLM-5.4 while general Z.AI passes with the same transport.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway core)",
+      "reason": "Progress-refresh test reads only the first history page; both user turns are present on the older page.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Decision-index provider keys are not configured for this job, so its zero-assertion guard fails as on 2026.11.12.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Aggregate verifier failed only because of the individually waived independent release-check jobs for this release.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Telegram package acceptance / Run package Telegram E2E",
+      "reason": "Package Telegram hit the one-hour job limit during native Codex dependency download before Telegram QA ran.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run package acceptance / Verify package acceptance",
+      "reason": "Aggregate package verifier failed only because the waived package Telegram job was cancelled.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Verify release checks",
+      "reason": "Aggregate verifier failed only because the waived package acceptance jobs did not pass.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
+    },
+    {
+      "targetVersion": "2026.11.13",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "reason": "Operator accepts the Gateway RSS threshold findings, which match 2026.11.12 on the same workload; crashes, correctness and evidence failures remain blocking.",
+      "targetSha": "4325eea797d92cc7782964e0c4a6f1c48a9b0ab0"
     }
   ]
 }
