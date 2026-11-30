@@ -432,7 +432,6 @@ it.for(["signal", "rpc"] as const)(
         expect(
           abortChatRunById(createChatAbortOps(context), {
             runId,
-            sessionKey: upload.session.sessionKey,
             stopReason: "rpc",
           }),
         ).toEqual({ aborted: true });

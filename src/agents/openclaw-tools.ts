@@ -38,6 +38,7 @@ import {
   resolveOptionalMediaToolFactoryPlan,
 } from "./openclaw-tools.media-factory-plan.js";
 import { resolveWebSearchToolContext } from "./openclaw-tools.model-context.js";
+import type { ListedFactoryOptions, ToolFactoryOptions } from "./openclaw-tools.plugin-context.js";
 import { prepareOpenClawTools } from "./openclaw-tools.preparation.js";
 import {
   applyNodesToolWorkspaceGuard,
@@ -48,7 +49,6 @@ import {
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import { createOpenClawSwarmToolGroups } from "./openclaw-tools.swarm.js";
 import { resolveTranscriptsTool } from "./openclaw-tools.transcripts.js";
-import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
 import { withLegacySessionCapabilityRead } from "./subagents/spawn/subagent-session-store-legacy.js";
 import {
   withPreparedToolConstruction,
@@ -105,7 +105,7 @@ import { createWebFetchTool, createWebSearchTool } from "./tools/web-tools.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
 export async function createOpenClawToolsAsync(
-  options?: OpenClawToolsOptions,
+  options?: ToolFactoryOptions,
   preparation: ToolConstructionPreparationOptions = {},
 ): Promise<AnyAgentTool[]> {
   return withPreparedToolConstruction(
@@ -127,7 +127,7 @@ export async function createOpenClawToolsAsync(
 
 /** Coding-tool assembly retains this same scope across its construction boundary. */
 export async function createOpenClawToolsWithPreparation(
-  options: OpenClawToolsWithListing,
+  options: ListedFactoryOptions,
   shared: PreparedToolConstruction,
 ): Promise<AnyAgentTool[]> {
   const prepared = await prepareOpenClawTools(options, shared);
@@ -147,7 +147,7 @@ export async function createOpenClawToolsWithPreparation(
   return next.value;
 }
 
-type LegacyToolArgs = [OpenClawToolsOptions?] | [OpenClawToolsWithListing, "prepared"];
+type LegacyToolArgs = [ToolFactoryOptions?] | [ListedFactoryOptions, "prepared"];
 
 /** @deprecated Use createOpenClawToolsAsync for runtime construction. */
 export function createOpenClawTools(...[options = {}, source]: LegacyToolArgs): AnyAgentTool[] {

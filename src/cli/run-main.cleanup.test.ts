@@ -253,7 +253,8 @@ describe("CLI process harness cleanup", () => {
     const { PluginInstance } = await import("../plugins/plugin-instance.js");
     const { capturePluginGenerationArtifact } =
       await import("../plugins/plugin-generation-artifact.js");
-    // Fixture imports initialize WAL maintenance before we observe the command scheduler.
+    // Initialize WAL maintenance before we observe the command scheduler.
+    await import("../infra/sqlite-wal.js");
     const clock = createGatewaySchedulerClock(Date.now());
     const scheduler = createTestGatewayScheduler(clock.clock);
     const schedulerModule = await import("../infra/gateway-scheduler.js");
