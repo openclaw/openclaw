@@ -475,7 +475,6 @@ describe("runCliAgent reliability", () => {
       .mockResolvedValueOnce(makeManagedRun({ stdout: "fresh fallback" }));
     const prepareForkRetry = vi.fn(async () => true);
     const claimFork = vi.fn(async () => true);
-    const restoreFork = vi.fn(async () => {});
     const clearBeforeRetry = vi.fn(async () => true);
     const context = checkpointContext({
       sessionKey: "agent:main:old-claude",
@@ -488,7 +487,6 @@ describe("runCliAgent reliability", () => {
       withParams(context, {
         onBeforeForkedCliSessionRetry: prepareForkRetry,
         claimCliSessionFork: claimFork,
-        restoreCliSessionFork: restoreFork,
         persistCliSessionForkSuccessor: vi.fn(async () => {}),
         onBeforeFreshCliSessionRetry: clearBeforeRetry,
       }),
@@ -497,7 +495,6 @@ describe("runCliAgent reliability", () => {
     expect(result.payloads).toEqual([{ text: "fresh fallback" }]);
     expect(prepareForkRetry).toHaveBeenCalledOnce();
     expect(claimFork).toHaveBeenCalledOnce();
-    expect(restoreFork).toHaveBeenCalledOnce();
     expect(clearBeforeRetry).toHaveBeenCalledWith({
       provider: "claude-cli",
       reason: "timeout",
@@ -530,7 +527,6 @@ describe("runCliAgent reliability", () => {
         withParams(context, {
           forkCliSessionOnResume: true,
           claimCliSessionFork: vi.fn(async () => true),
-          restoreCliSessionFork: vi.fn(async () => {}),
           persistCliSessionForkSuccessor: vi.fn(async () => {}),
           onBeforeFreshCliSessionRetry: clearBeforeRetry,
         }),

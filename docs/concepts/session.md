@@ -279,7 +279,7 @@ Sessions are reused until you reset them manually or opt into an automatic reset
   interaction, including browser Talk consults. Heartbeat, cron, and exec system
   events do not keep the session alive.
 - **Manual reset** - type `/new` or `/reset` in chat. `/new <model>` also
-  switches the model.
+  switches the model, and `/new default` clears a pinned model.
 
 When both daily and idle resets are configured, whichever expires first wins.
 The message that triggers an automatic reset continues in the new conversation.

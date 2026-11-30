@@ -8,6 +8,7 @@ import ai.openclaw.app.SharedAttachmentKind
 import ai.openclaw.app.chat.CHAT_COMPOSER_MAX_IMAGE_DECODED_BYTES
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.GatewayDefaultAgentOwner
+import ai.openclaw.app.chat.SessionEditorAttachment
 import ai.openclaw.app.chat.VoiceNoteRecorderState
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.resolveChatComposerRoutingOwner
@@ -109,12 +110,14 @@ class ChatComposerDraftTest {
     val owner = ChatComposerOwner(gatewayStableId = "gateway-a", agentId = "main", sessionKey = "agent:main:first")
     val state = ChatComposerStateStore()
     val existing = PendingAttachment("existing", "existing.jpg", "image/jpeg", "YQ==")
-    val restored = PendingAttachment("restored", "image-1", "image/png", "Yg==")
+    val guard = state.textDrafts.captureForRestore(owner)
     state.addAttachments(owner, listOf(existing))
 
-    state.replaceAttachments(owner, listOf(restored))
+    state.restoreSessionEditor(guard, "", listOf(SessionEditorAttachment("image/png", "Yg==")))
 
-    assertEquals(listOf(restored), state.attachments.value[owner])
+    val restored = requireNotNull(state.attachments.value[owner]).single()
+    assertEquals("image/png", restored.mimeType)
+    assertEquals("Yg==", restored.base64)
   }
 
   @Test
@@ -576,28 +579,25 @@ class ChatComposerDraftTest {
 
   @Test
   fun guardedReplacementPreservesComposerEditsMadeWhileActionWasInFlight() {
-    val draft =
-      ChatDraft(
-        text = "rewound text",
-        placement = ChatDraftPlacement.Replace,
-        expectedExistingText = "before",
-      )
-
-    assertEquals(null, mergeChatDraft(draft, "typed while waiting"))
-    assertEquals("rewound text", mergeChatDraft(draft, "before"))
+    val owner = ChatComposerOwner("gateway", "main", "first")
+    val state = ChatComposerStateStore()
+    state.textDrafts[owner] = "before"
+    val guard = state.textDrafts.captureForRestore(owner)
+    state.textDrafts[owner] = "typed while waiting"
+    state.restoreSessionEditor(guard, "rewound text", emptyList())
+    assertEquals("typed while waiting", state.textDrafts[owner])
   }
 
   @Test
   fun rewindReplacementCanIntentionallyClearTheComposer() {
-    val draft =
-      ChatDraft(
-        text = "",
-        placement = ChatDraftPlacement.Replace,
-        expectedExistingText = "before",
-        acceptsEmptyText = true,
-      )
-
-    assertEquals("", mergeChatDraft(draft, "before"))
+    val owner = ChatComposerOwner("gateway", "main", "first")
+    val state = ChatComposerStateStore()
+    state.textDrafts[owner] = "before"
+    val guard = state.textDrafts.captureForRestore(owner)
+    state.textDrafts[owner.copy(sessionKey = "second")] = "another draft"
+    state.textDrafts[owner] = "before"
+    state.restoreSessionEditor(guard, null, emptyList())
+    assertEquals("", state.textDrafts[owner])
   }
 
   @Test
