@@ -25,12 +25,14 @@ import {
   buildEmbeddedRunnerAssistant,
   createResolvedEmbeddedRunnerModel,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { resolveSettledTurnFinalizationRequest } from "./incomplete-turn-recovery.js";
 import { prepareTerminalWithSettledTurnFinalization } from "./settled-turn-finalization.js";
 import {
   createSettledFinalizationTestInput,
   createSettledProviderFailureAttempt,
   projectSettledProviderFailureAttempt,
 } from "./settled-turn-finalization.test-support.js";
+import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 const PROHIBITED_CONTENT_MESSAGE =
   "Google generation stopped (PROHIBITED_CONTENT): The model output could not be generated.";
@@ -89,6 +91,65 @@ describe("settled-turn finalization after a Google generation stop", () => {
       captures ? { source: "openclaw-transcript", messages } : undefined,
     );
   });
+
+  it.each([false, true])(
+    "leaves a structured provider refusal terminal (refusal diagnostic=%s)",
+    (refusal) => {
+      const stopped = buildEmbeddedRunnerAssistant({
+        stopReason: "error",
+        errorMessage: PROHIBITED_CONTENT_MESSAGE,
+        ...(refusal
+          ? {
+              diagnostics: [
+                {
+                  type: "provider_refusal" as const,
+                  timestamp: 1,
+                  details: { provider: "gemini", category: "safety" },
+                },
+              ],
+            }
+          : {}),
+      });
+      const messages = [
+        { role: "user" as const, content: "Change the setting", timestamp: 0 },
+        buildEmbeddedRunnerAssistant({
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id: "call-write", name: "write", arguments: {} }],
+        }),
+        makeTextToolResult("call-write", "write", "Setting changed", false, 1),
+        stopped,
+      ];
+      const attempt = projectSettledProviderFailureAttempt(
+        createSettledProviderFailureAttempt({
+          terminal: { kind: "ok" },
+          messagesSnapshot: messages,
+        }),
+      );
+      const request = resolveSettledTurnFinalizationRequest({
+        runParams: {
+          sessionId: "session-settled",
+          runId: "run-settled",
+          trigger: "user",
+          terminalReplyExpectation: "required",
+        } as never,
+        attempt,
+        activeErrorContext: { provider: "gemini", model: "gemini-4-neon" },
+        modelApi: "google-generative-ai",
+        executionContract: undefined,
+        payloadsWithToolMedia: [],
+        hasTerminalToolPresentation: false,
+        terminalState: resolveEmbeddedRunAttemptTerminalState({ attempt, assistant: stopped }),
+        settledTurnFinalizationAvailable: true,
+      });
+      // Refusal ownership stays with the terminal-error policy; only an unclassified
+      // generation stop reaches the tool-free finalizer.
+      if (refusal) {
+        expect(request).toBeNull();
+      } else {
+        expect(request).toContain("Do not call tools in this step.");
+      }
+    },
+  );
 
   const fixture = useTempSessionsFixture("settled-google-stop-loopback-");
   let admission: ReturnType<typeof prepareSystemAgentRunAdmission>;
