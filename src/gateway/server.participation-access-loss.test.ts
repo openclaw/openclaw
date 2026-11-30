@@ -559,6 +559,9 @@ it("refuses a queued message when access is downgraded before its turn", async (
           timeoutPhase: "queue",
           providerStarted: false,
         });
+        const queuedSource = getRpcSource("hold-queued");
+        assert.isDefined(queuedSource);
+        const queuedCustody = queuedSource.input.custody;
         await fixture.sender.request(
           "session.members.setAccess",
           { agentId: "main", sessionKey, identityId: fixture.carol.id, access: "read" },
@@ -572,10 +575,12 @@ it("refuses a queued message when access is downgraded before its turn", async (
             ),
           "queued message refused",
         );
-        expect(
-          chatEvents(fixture, "hold-queued").find((event) => event.state === "error"),
-        ).toMatchObject({
-          errorMessage: `Session "${sessionKey}" was not found.`,
+        await until(
+          () => getRpcSource("hold-queued") === undefined,
+          "refused queued input retired",
+        );
+        expect(queuedCustody.failure).toMatchObject({
+          message: `Session "${sessionKey}" was not found.`,
         });
         expect(chatEvents(fixture, "hold-queued").map((event) => event.state)).not.toContain(
           "final",
