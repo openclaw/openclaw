@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { appendSessionTranscriptReport } from "../../../config/sessions/session-accessor.js";
+import { restoreSessionColdTranscript } from "../../../config/sessions/session-cold-storage.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import type { DeliveryQueueStoredStatus } from "../../../infra/delivery-queue-sqlite.kernel.js";
@@ -175,6 +176,9 @@ async function appendChildStatusToRequester(
   const content = (await Promise.all(shown.map((child) => formatChildStatus(child, budget)))).join(
     "\n\n",
   );
+  // A cold-archived requester transcript refuses the report write, leaving the wake owed
+  // forever. Restore through the owning cold-storage path first, like worker transcript commits.
+  await restoreSessionColdTranscript(target);
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     appendSessionTranscriptReport(target, {
       kind: "custom",

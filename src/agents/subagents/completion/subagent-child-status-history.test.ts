@@ -2,8 +2,15 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it } from "vitest";
 import {
   loadTranscriptEvents,
+  loadTranscriptEventsSync,
+  replaceSessionEntry,
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
+import { runSessionColdStorageMaintenance } from "../../../config/sessions/session-cold-storage.js";
+import {
+  maintenanceConfig,
+  setTranscriptActivity,
+} from "../../../config/sessions/session-cold-storage.test-support.js";
 import type { Message } from "../../../llm/types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -204,6 +211,38 @@ it("appends a failed child's status once to an idle parent and keeps it after co
       (await SessionManager.openModelContextAsync(scope)).buildSessionContext().messages,
     );
     expect(statusTexts(compacted)).toHaveLength(1);
+  }));
+
+it("settles a rejected child once when the requester transcript is in cold storage", () =>
+  withOpenClawTestState({ label: "child-status-cold-requester" }, async (state) => {
+    const scope = await seedRequester(state);
+    const manager = await SessionManager.openAsync(scope);
+    await manager.appendMessageAsync({ role: "user", content: "Start a child", timestamp: 1 });
+    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    setTranscriptActivity({ agentId: scope.agentId, path: scope.storePath }, scope.sessionId);
+    const maintenance = await runSessionColdStorageMaintenance({
+      config: maintenanceConfig(scope.storePath),
+    });
+    expect(maintenance.archivedTranscripts).toBe(1);
+    expect(() => loadTranscriptEventsSync(scope)).toThrow(/cold storage/);
+
+    const child = failedChild(scope);
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    await settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "direct", error: refusal },
+    });
+
+    // The owed wake retires with the settlement; the sweeper has nothing left to rearm.
+    expect(subagentRuns.get(child.runId)?.requesterSettleWake).toBeUndefined();
+    const [status] = await customRows(scope, "subagent-completion");
+    expect(status).toMatchObject({ display: false });
+    expect(String(status?.content)).toContain("failed: provider timeout");
+    const [notice] = await customRows(scope, "subagent-completion-notice");
+    expect(notice?.content).toContain(refusal);
+    await settleSubagentCompletionInHistory({ subagent: child });
+    expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
+    expect(await customRows(scope, "subagent-completion-notice")).toHaveLength(1);
   }));
 
 it("bounds a large failed cohort to one shared history budget", () =>
