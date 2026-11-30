@@ -75,7 +75,6 @@ struct SettingsHubScreen: View {
                 NativePersonalSettingsRow(agentID: self.agentID, agentName: self.appModel.chatAgentName)
                 self.link("Chat", icon: "bubble.left", route: .chatPreferences)
                 self.link("Sidebar", icon: "sidebar.left", route: .sidebarPages)
-                self.link("About", icon: "info.circle", route: .about)
             } header: {
                 SettingsSectionTitle("App")
             }
@@ -102,6 +101,10 @@ struct SettingsHubScreen: View {
                 self.link("Advanced", icon: "slider.horizontal.3", route: .advanced)
             } header: {
                 SettingsSectionTitle("OpenClaw")
+            }
+
+            Section {
+                self.link("About", icon: "info.circle", route: .about)
             }
         }
         .listStyle(.insetGrouped)
