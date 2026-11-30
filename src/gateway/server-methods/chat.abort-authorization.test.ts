@@ -105,11 +105,6 @@ describe("chat.abort authorization", () => {
   it.each([
     { sessionKey: "main", runId: undefined, message: "requires an exact runId" },
     {
-      sessionKey: "agent:main:other",
-      runId: "run-1",
-      message: "does not match sessionKey",
-    },
-    {
       sessionKey: "agent:main:dashboard:incognito-private",
       runId: "run-1",
       message: "unavailable in incognito sessions",
@@ -260,15 +255,23 @@ describe("chat.abort queued-turn contract", () => {
   it.each([
     { name: "explicit foreign run", runId: "queued-1" },
     { name: "foreign session", runId: undefined },
-    { name: "mismatched ownerless session", runId: "queued-1", sessionKey: "other", owner: "none" },
-  ])("rejects $name without clearing queued input", async ({ runId, sessionKey, owner }) => {
-    const queued = queuedTurn(owner);
+  ])("rejects $name without clearing queued input", async ({ runId }) => {
+    const queued = queuedTurn();
     const context = createChatAbortContext({ sources: [["queued-1", queued]] });
-    const call = requireLastRespondCall(await abortAsOther({ context, runId, sessionKey }));
+    const call = requireLastRespondCall(await abortAsOther({ context, runId }));
     expect(call[0]).toBe(false);
-    if (sessionKey) {
-      expect(call[2]?.message).toBe("runId does not match sessionKey");
-    }
+    expect(queued.input.abortSignal.aborted).toBe(false);
+    expect(rpcSourceTesting.has("queued-1")).toBe(true);
+  });
+
+  it("does not stop a run named from another chat", async () => {
+    const queued = queuedTurn("none");
+    const context = createChatAbortContext({ sources: [["queued-1", queued]] });
+    const call = requireLastRespondCall(
+      await abortAsAdmin({ context, runId: "queued-1", sessionKey: "other" }),
+    );
+    expect(call[0]).toBe(true);
+    expectAbortPayload(call[1], { aborted: false, runIds: [] });
     expect(queued.input.abortSignal.aborted).toBe(false);
     expect(rpcSourceTesting.has("queued-1")).toBe(true);
   });

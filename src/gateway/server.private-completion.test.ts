@@ -42,7 +42,7 @@ import {
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
 } from "../sessions/session-controller.lifecycle.js";
 import type { RpcSourceRef } from "../sessions/session-controller.rpc-sources.js";
-import { getRpcSourceForGateway } from "../sessions/session-controller.rpc-sources.js";
+import { listRpcSourceEntries } from "../sessions/session-controller.rpc-sources.js";
 import { markReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
 import { classifySessionStateActor } from "../sessions/session-state-events.js";
 import { subagentCompletionForOutcome } from "../shared/subagent-completion.js";
@@ -71,6 +71,7 @@ import {
 import { registerPrivateCompletionStopTests } from "./server.private-completion.stop.test-support.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 import * as lifecycleState from "./session-lifecycle-state.js";
+import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 import {
   agentCommandMock,
   gatewayReplyMock,
@@ -127,8 +128,15 @@ describe("private subagent completion processing receipts", () => {
   });
   const resolveGatewayContext = () =>
     expectDefined(kernel.gatewayRequestContext.resolveGatewayContext, "Gateway owner");
-  const source = (targetRunId = runId) =>
-    getRpcSourceForGateway(targetRunId, resolveGatewayContext());
+  const source = (targetRunId = runId) => {
+    const matchesGateway = captureGatewayScopeMatcher(resolveGatewayContext());
+    return listRpcSourceEntries().find(
+      ([id, entry]) =>
+        id === targetRunId &&
+        entry.input.target?.storeScope === storePath &&
+        matchesGateway(entry.input),
+    )?.[1];
+  };
   const scope = () => ({ agentId: "main", sessionKey, sessionId, storePath });
   const database = () => openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())));
   const rows = (table: "session_input_completions" | "session_pending_inputs") =>

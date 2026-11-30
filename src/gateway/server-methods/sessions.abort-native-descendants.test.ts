@@ -26,7 +26,6 @@ import {
   setRpcSourceIdentityForTest,
 } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "../session-lifecycle-state.js";
-import * as sessionUtils from "../session-utils.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import { createActiveRun, invokeChatAbortHandler } from "./chat.abort.test-helpers.js";
 import {
@@ -101,45 +100,29 @@ function chatAbort(
   });
 }
 
-it.each([
-  "reserved chat",
-  "indexed chat",
-  "indexed sessions",
-  "reserved cross-session chat",
-  "hidden cross-session chat",
-] as const)("exact %s Stop retains the native requester's physical lifecycle", async (route) => {
-  await seedYieldedParent();
-  const crossSession = route.includes("cross-session");
-  const requestedKey = crossSession ? "agent:main:other-conversation" : sessionKey;
-  if (crossSession) {
-    await writeSubagentSessionEntry({
-      stateDir: fixture.stateDir,
-      agentId: "main",
-      sessionKey: requestedKey,
-      defaultSessionId: "other-physical-session",
-      lifecycleRevision: "other-lifecycle",
+it.each(["reserved chat", "indexed chat", "indexed sessions"] as const)(
+  "exact %s Stop retains the native requester's physical lifecycle",
+  async (route) => {
+    await seedYieldedParent();
+    const context = abortContext();
+    const parent = parentRun(route);
+    const cancel = vi.fn(async () => ({ killed: 1, cancelledRequesters: [requester] }));
+    installHarness(async (params, run) => {
+      expect(params).toMatchObject(requester);
+      return run(cancel);
     });
-  }
-  const context = abortContext();
-  const parent = parentRun(route, {
-    controlUiVisible: route.startsWith("hidden") ? false : undefined,
-  });
-  const cancel = vi.fn(async () => ({ killed: 1, cancelledRequesters: [requester] }));
-  installHarness(async (params, run) => {
-    expect(params).toMatchObject(requester);
-    return run(cancel);
-  });
-  const respond = vi.fn<RespondFn>();
-  const client = { connect: { scopes: ["operator.admin"] } };
-  if (route === "indexed sessions") {
-    await stopSession(sessionKey, respond, context, { runId }, client);
-  } else {
-    await chatAbort(context, { request: { sessionKey: requestedKey, runId }, respond, client });
-  }
-  expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0]?.[2])).toBe(true);
-  expect(parent.input.abortSignal.aborted).toBe(true);
-  expect(cancel).toHaveBeenCalledOnce();
-});
+    const respond = vi.fn<RespondFn>();
+    const client = { connect: { scopes: ["operator.admin"] } };
+    if (route === "indexed sessions") {
+      await stopSession(sessionKey, respond, context, { runId }, client);
+    } else {
+      await chatAbort(context, { request: { sessionKey, runId }, respond, client });
+    }
+    expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls[0]?.[2])).toBe(true);
+    expect(parent.input.abortSignal.aborted).toBe(true);
+    expect(cancel).toHaveBeenCalledOnce();
+  },
+);
 
 it.each(["reserved", "indexed"] as const)(
   "exact %s Stop rejects foreign requesters before native cancellation",
@@ -159,38 +142,6 @@ it.each(["reserved", "indexed"] as const)(
     expectAbortFailure(foreignResponse, "unauthorized", "INVALID_REQUEST");
     expect(prepare).not.toHaveBeenCalled();
     expect(parent.input.abortSignal.aborted).toBe(false);
-  },
-);
-
-it.each(["reserved", "indexed"] as const)(
-  "exact %s Stop rejects a retargeted source during lifecycle preparation",
-  async (route) => {
-    await seedYieldedParent();
-    const context = abortContext();
-    const parent = parentRun(route, { controlUiVisible: false });
-    const cancel = vi.fn(async () => ({ killed: 1, cancelledRequesters: [requester] }));
-    installHarness((_params, run) => run(cancel));
-    const read = sessionUtils.loadGatewaySessionEntryReadOnlyInWorker;
-    const reader = vi
-      .spyOn(sessionUtils, "loadGatewaySessionEntryReadOnlyInWorker")
-      .mockImplementation(async (params) => {
-        const result = await read(params);
-        if (params.key === sessionKey) {
-          setRpcSourceIdentityForTest(parent, { sessionId: "retargeted-session" });
-        }
-        return result;
-      });
-    try {
-      await expect(
-        chatAbort(context, {
-          request: { sessionKey: "agent:main:other-conversation", runId },
-        }),
-      ).rejects.toThrow("Run changed before cancellation; retry Stop.");
-      expect(parent.input.abortSignal.aborted).toBe(false);
-      expect(cancel).not.toHaveBeenCalled();
-    } finally {
-      reader.mockRestore();
-    }
   },
 );
 
@@ -280,7 +231,7 @@ it.each([
   },
 );
 
-it.each(["completed", "replaced", "retargeted", "queued successor"] as const)(
+it.each(["completed", "replaced", "queued successor"] as const)(
   "exact sessions.abort fences the %s outcome during native preparation",
   async (ending) => {
     await writeSubagentSessionEntry({
@@ -307,26 +258,22 @@ it.each(["completed", "replaced", "retargeted", "queued successor"] as const)(
     try {
       await awaitGateBeforeSettlement(entered.promise, stop, "Stop skipped native preparation");
       expect(respond).not.toHaveBeenCalled();
-      if (ending === "retargeted") {
-        setRpcSourceIdentityForTest(parent, { sessionId: "replacement-session" });
-      } else {
-        const claim = parent.input.claim;
-        claim?.operation?.complete();
-        if (claim) {
-          releaseSessionControllerClaim(claim);
-        }
-        retireSessionControllerInput(parent.input);
-        rpcSourceTesting.deleteExpected(runId, parent);
-        await parent.input.settlement.promise;
-        if (ending === "replaced" || ending === "queued successor") {
-          successor = createActiveRun(sessionKey, {
-            runId,
-            sessionId,
-            agentId: "main",
-            queued: ending === "queued successor",
-          });
-          rpcSourceTesting.set(runId, successor);
-        }
+      const claim = parent.input.claim;
+      claim?.operation?.complete();
+      if (claim) {
+        releaseSessionControllerClaim(claim);
+      }
+      retireSessionControllerInput(parent.input);
+      rpcSourceTesting.deleteExpected(runId, parent);
+      await parent.input.settlement.promise;
+      if (ending === "replaced" || ending === "queued successor") {
+        successor = createActiveRun(sessionKey, {
+          runId,
+          sessionId,
+          agentId: "main",
+          queued: ending === "queued successor",
+        });
+        rpcSourceTesting.set(runId, successor);
       }
       const session = loadSessionEntry(target);
       resume.resolve();

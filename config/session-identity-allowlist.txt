@@ -858,7 +858,7 @@ src/gateway/server-methods/approval-run-cancellation.ts	4
 src/gateway/server-methods/artifacts-session-read.ts	4
 src/gateway/server-methods/chat-abort-authorization.ts	6
 src/gateway/server-methods/chat-abort-exact-run.ts	1
-src/gateway/server-methods/chat-abort-handler.ts	9
+src/gateway/server-methods/chat-abort-handler.ts	11
 src/gateway/server-methods/chat-abort-session-plan.ts	6
 src/gateway/server-methods/chat-aborted-partial.ts	5
 src/gateway/server-methods/chat-history-handler.ts	2

@@ -322,6 +322,17 @@ export async function handleChatAbortRequestWithLifecycle(
   const workerTarget = getWorkerInferenceSessionControl(
     context.workerEnvironmentService,
   )?.resolveSessionTargetForRunId(runId);
+  // The caller's explicit physical-session fence (protocol `sessionId`) covers the selected run.
+  if (
+    requestedSessionId &&
+    [activeIdentity?.sessionId, workerTarget?.sessionId].some(
+      (selectedSessionId) =>
+        selectedSessionId !== undefined && selectedSessionId !== requestedSessionId,
+    )
+  ) {
+    respondError(respond, ErrorCodes.INVALID_REQUEST, "runId does not match session incarnation");
+    return;
+  }
 
   const workerCancellation = captureWorkerInferenceForSession({
     context,
