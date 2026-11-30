@@ -144,6 +144,14 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
     const providerGroups = unlocked ? current.orderedProviderGroups : [];
     const targetGroups = unlocked ? current.targetGroups : [];
     const account = accounts();
+    const favoriteKeys = new Set(favorites.keys());
+    const searchRow = (entry: (typeof panel.params.modelOptions)[number]) => {
+      const row = modelOptionSearchRow({ ...modelSearchProps, entry }, defaultLabel);
+      if (favoriteKeys.has(entry.value)) {
+        row.preference = "favorite";
+      }
+      return row;
+    };
     const modelSearchProps = {
       disabled: disabled(),
       selectedModelValue: selectedModelValue(),
@@ -170,7 +178,7 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
           .flatMap(([provider, group]) =>
             group.lead
               .map((entry) =>
-                Object.assign(modelOptionSearchRow({ ...modelSearchProps, entry }, defaultLabel), {
+                Object.assign(searchRow(entry), {
                   key: modelRowKey(entry, provider),
                   provider,
                   list: provider,
@@ -178,14 +186,11 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
               )
               .concat(
                 group.more.map((entry) =>
-                  Object.assign(
-                    modelOptionSearchRow({ ...modelSearchProps, entry }, defaultLabel),
-                    {
-                      provider,
-                      more: true,
-                      list: `${provider}:more`,
-                    },
-                  ),
+                  Object.assign(searchRow(entry), {
+                    provider,
+                    more: true,
+                    list: `${provider}:more`,
+                  }),
                 ),
               ),
           ),

@@ -186,6 +186,8 @@ export function modelOptionSearchRow(
       options.entry.presentation,
     ).toLocaleLowerCase(),
     reference: options.entry.value,
+    modelReference: true,
+    preference: options.entry.recommended ? "recommended" : undefined,
     selected,
     hasShortcut: !selected,
     disabled:

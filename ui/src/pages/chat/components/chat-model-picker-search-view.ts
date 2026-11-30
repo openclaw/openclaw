@@ -12,33 +12,36 @@ type SearchMatch = { row: ChatModelSearchRow; rank: number };
 const normalizeSearch = (value: string) => value.toLocaleLowerCase().normalize("NFC");
 
 function modelMatchRank(row: ChatModelSearchRow, query: string, terms: string[]): number | null {
-  const name = normalizeSearch(row.name);
-  if (name.startsWith(query)) {
+  const reference = normalizeSearch(row.reference);
+  if (row.modelReference && reference.includes("/") && reference === query) {
     return 0;
   }
-  if (name.includes(query)) {
+  const name = normalizeSearch(row.name);
+  if (name.startsWith(query)) {
     return 1;
+  }
+  if (name.includes(query)) {
+    return 2;
   }
   const keywords = normalizeSearch(row.keywords ?? "");
   if (keywords.includes(query)) {
-    return 2;
+    return 3;
   }
   const providerLabel = normalizeSearch(row.providerLabel);
   if (providerLabel.startsWith(query)) {
-    return 3;
-  }
-  if (providerLabel.includes(query)) {
     return 4;
   }
-  const reference = normalizeSearch(row.reference);
-  if (reference.includes(query)) {
+  if (providerLabel.includes(query)) {
     return 5;
+  }
+  if (reference.includes(query)) {
+    return 6;
   }
   // Literal matches keep their rank ahead of patterns split across row fields.
   if (terms.length > 1) {
     const text = [name, keywords, providerLabel, reference].join(" ");
     if (terms.every((term) => text.includes(term))) {
-      return 6;
+      return 7;
     }
   }
   return null;
@@ -84,7 +87,7 @@ export function createChatModelSearchView(
     () => {
       const term = normalizeSearch(query().trim());
       const terms = term.split(/\s+/u);
-      const buckets: ChatModelSearchRow[][] = [[], [], [], [], [], [], []];
+      const buckets = Array.from({ length: term ? 24 : 1 }, (): ChatModelSearchRow[] => []);
       for (const row of read().rows) {
         const score = term
           ? modelMatchRank(row, term, terms)
@@ -97,7 +100,14 @@ export function createChatModelSearchView(
             ? 0
             : null;
         if (score !== null) {
-          buckets[score]!.push(row);
+          const priority = row.disabled
+            ? 2
+            : row.preference === "favorite"
+              ? 0
+              : row.preference === "recommended"
+                ? 1
+                : 2;
+          buckets[term ? score * 3 + priority : 0]!.push(row);
         }
       }
       const ranked: SearchMatch[] = [];

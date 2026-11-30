@@ -9,6 +9,8 @@ export type ChatModelSearchRow = {
   keywords?: string;
   providerLabel: string;
   reference: string;
+  modelReference?: true;
+  preference?: "favorite" | "recommended";
   disabled: boolean;
   selected: boolean;
   /** Rows without global shortcuts still consume digit positions. */

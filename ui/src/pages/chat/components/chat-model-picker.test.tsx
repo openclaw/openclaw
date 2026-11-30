@@ -37,6 +37,7 @@ function keydown(input: HTMLInputElement, key: string) {
 
 function accountSection(onSelect = vi.fn(), open = false) {
   return {
+    prefetch() {},
     onClose() {},
     viewProps: (startIndex: number) => ({
       selectionKind: "automatic" as const,
@@ -230,6 +231,26 @@ it("keeps Anthropic runtime choices under one provider tab", async () => {
   expect(container.querySelectorAll("[data-chat-model-provider-toggle]")).toHaveLength(0);
   flush();
   expect(provider("anthropic/claude-sonnet-5-5")).toBe("anthropic");
+});
+
+it("selects an exact qualified model before a routed ID or display-name prefix", async () => {
+  const onModelSelect = vi.fn(async () => {});
+  const { container } = mountPicker({
+    open: true,
+    modelOptions: [
+      option("router", "fixture/exact", { label: "fixture/exact preview", recommended: true }),
+      option("fixture", "exact", { label: "Exact" }),
+    ],
+    onModelSelect,
+  });
+  await waitForMenu(container);
+  const search = container.querySelector<HTMLInputElement>(modelControlSelector("search"))!;
+  searchFor(search, "fixture/exact");
+  expect(search.getAttribute("aria-activedescendant")).toBe(
+    control(container, "option", "fixture/exact")?.id,
+  );
+  keydown(search, "Enter");
+  expect(onModelSelect).toHaveBeenCalledWith("fixture/exact", "main", undefined);
 });
 
 it("keeps search live while targets load, then ranks model, target, and account choices", async () => {
