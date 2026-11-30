@@ -79,6 +79,8 @@ it("explains a removed active session worktree without a snapshot before prepari
     }
     const activity = { lastInteractionAt: 100, lastActivityAt: 200 };
     await upsertSessionEntryCore(scope, { ...entry, ...activity });
+    const refusal =
+      "This session's worktree was removed. Agents can't restore it. Its creator or an administrator can choose Restore workspace in this chat, or start a new session.";
     for (const sourceTool of ["subagent_announce", "subagent_settle"]) {
       await expect(
         client.request(
@@ -92,9 +94,23 @@ it("explains a removed active session worktree without a snapshot before prepari
           },
           { expectFinal: true },
         ),
-      ).rejects.toThrow("worktree was removed");
+      ).rejects.toThrow(refusal);
       expect(loadSessionEntry(scope)).toMatchObject(activity);
     }
+    // A parent agent resumes its child with sessions_send; this refusal is the text it reads.
+    await expect(
+      client.request(
+        "agent",
+        {
+          sessionKey,
+          expectedExistingSessionId: entry.sessionId,
+          message: "Continue your original task.",
+          idempotencyKey: randomUUID(),
+          inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+        },
+        { expectFinal: true },
+      ),
+    ).rejects.toThrow(refusal);
     await client.request("chat.send", {
       sessionKey,
       message: "Continue the task.",
@@ -102,9 +118,7 @@ it("explains a removed active session worktree without a snapshot before prepari
       idempotencyKey: randomUUID(),
     });
     const errorMessage = await terminal.promise;
-    expect(errorMessage).toContain(
-      "This session's worktree was removed by cleanup or deletion. Use Restore in Settings > Worktrees (worktrees.restore), or start a new session.",
-    );
+    expect(errorMessage).toContain(refusal);
     expect(errorMessage).toContain(created.worktree.id);
     await expect(fs.access(created.worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
     expect(preparation).not.toHaveBeenCalled();

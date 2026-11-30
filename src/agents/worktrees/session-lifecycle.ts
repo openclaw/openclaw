@@ -36,7 +36,7 @@ export function sessionWorktreeAvailability(
 class SessionWorktreeUnavailableError extends SessionWorkStartInvalidatedError {
   constructor(id: string) {
     super(
-      `This session's worktree was removed by cleanup or deletion. Use Restore in Settings > Worktrees (worktrees.restore), or start a new session. Worktree: ${id}.`,
+      `This session's worktree was removed. Agents can't restore it. Its creator or an administrator can choose Restore workspace in this chat, or start a new session. Worktree: ${id}.`,
     );
     log.warn("Session worktree unavailable", { worktreeId: id, reason: "restore-required" });
   }

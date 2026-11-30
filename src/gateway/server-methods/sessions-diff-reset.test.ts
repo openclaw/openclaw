@@ -165,7 +165,7 @@ it.each([false, true])("shows no changes before the first turn (managed: %s)", a
     if (worktree) {
       await updateRegistryWorktree(process.env, worktree.id, { removedAt: 0 });
       await expect(loadSessionDiff({ sessionKey })).rejects.toThrow(
-        /worktree was removed.*Use Restore in Settings > Worktrees/,
+        /worktree was removed.*Restore workspace/,
       );
     }
   });
