@@ -63,18 +63,14 @@ async function historyFixture() {
         );
       }
       if (argv.includes("push")) {
-        try {
-          const remoteIndex = argv.indexOf("--") + 1;
-          const output = await git(
-            ...argv.slice(1).map((arg, index) => (index + 1 === remoteIndex ? remote : arg)),
-          );
-          if (published) {
-            pr.headSha = await remoteHead();
-          }
-          return commandResult(output);
-        } catch {
-          return commandResult("", 1);
+        const remoteIndex = argv.indexOf("--") + 1;
+        const result = await workspace.local(
+          argv.map((arg, i) => (i === remoteIndex ? remote : arg)),
+        );
+        if (published && result.code === 0) {
+          pr.headSha = await remoteHead();
         }
+        return result;
       }
       if (argv.includes("state=all")) {
         return commandResult(JSON.stringify(published ? [pr] : []));
@@ -146,6 +142,7 @@ async function historyFixture() {
   };
   return {
     ...workspace,
+    coordinator,
     calls,
     publish,
     state,
@@ -369,17 +366,37 @@ describe("GitHub publication branch history", () => {
     await f.rejected("diverged", "push_rejected", "published head");
   });
 
-  it("fails a push the remote rejected instead of leaving it unconfirmed", async () => {
-    const hook = path.join(f.remote, "hooks", "pre-receive");
-    await fs.writeFile(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    expect(await f.publish("rejected-push")).toMatchObject({
-      status: "failed",
-      code: "push_rejected",
-      nextAction: expect.stringContaining("openclaw/openclaw. Nothing was pushed as @"),
-    });
-    expect(await f.remoteHead()).toBe("");
-    expect(f.calls.some((args) => args.includes("POST"))).toBe(false);
-  });
+  it.each([
+    ["missing release note", "The repository requires a release note. Add one and publish again."],
+    [
+      "GH006: Protected branch update failed",
+      "The target branch is protected. Follow its update rules, then publish again.",
+    ],
+    [
+      "custom policy refused",
+      "The remote hook rejected the push. Check the repository’s push requirements before publishing again.",
+    ],
+  ])(
+    "persists only OpenClaw’s explanation for a rejected push: %s",
+    async (hookReason, guidance) => {
+      const hook = path.join(f.remote, "hooks", "pre-receive");
+      await fs.writeFile(
+        hook,
+        `#!/bin/sh\nprintf '%s\\n' '${hookReason}' 'violet-orchid-fog-972' 'ghp_Q7…9aK4' >&2\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      const receipt = await f.publish("rejected-push");
+      expect(receipt).toMatchObject({
+        status: "failed",
+        code: "push_rejected",
+        nextAction: `Nothing was pushed to openclaw/openclaw as @roboclaw-bot. ${guidance}`,
+      });
+      expect(JSON.stringify(receipt)).not.toMatch(/violet-orchid-fog-972|ghp_Q7|9aK4/u);
+      expect(await f.coordinator.readAsync(receipt.requestId)).toEqual(receipt);
+      expect(await f.remoteHead()).toBe("");
+      expect(f.calls.some((args) => args.includes("POST"))).toBe(false);
+    },
+  );
 
   it("continues the canonical PR when the configured repository uses different casing", async () => {
     const repository = await mocks.resolveRepository(f.cwd);
