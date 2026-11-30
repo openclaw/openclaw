@@ -234,14 +234,21 @@ describe("resolveDeliveryTarget", () => {
     { input: undefined, explicit: undefined },
     { input: " \t ", explicit: undefined },
     { input: " job-account ", explicit: "job-account" },
-  ].flatMap((job) =>
+  ].flatMap(({ input, explicit }) =>
     [false, true].flatMap((remembered) =>
       [false, true].flatMap((bound) =>
         [
           { mode: "callback", defaultAccount: "channel-default" },
           { mode: "listed", defaultAccount: "listed-account" },
           { mode: "implicit", defaultAccount: undefined },
-        ].map((channel) => ({ ...job, remembered, bound, ...channel })),
+        ].map(({ mode, defaultAccount }) => ({
+          input,
+          explicit,
+          remembered,
+          bound,
+          mode,
+          defaultAccount,
+        })),
       ),
     ),
   );
