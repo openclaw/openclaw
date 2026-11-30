@@ -58,7 +58,9 @@ export function createCommandError(
   const stderr = formatCommandOutput(result.stderr, 2_000);
   // Stdout cut by its limit is data, never a diagnostic; a tail kept after a nonzero exit stays.
   const stdout =
-    (result.stdoutTruncatedBytes && result.outputLimitExceeded) ||
+    ("outputLimitExceeded" in result &&
+      result.outputLimitExceeded &&
+      result.stdoutTruncatedBytes) ||
     ("outputLimitStream" in result && result.outputLimitStream === "stdout")
       ? ""
       : formatCommandOutput(result.stdout, 2_000);
