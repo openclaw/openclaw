@@ -14,6 +14,7 @@ import {
 } from "./service/jobs-scheduling.js";
 import { recomputeNextRunsForMaintenance } from "./service/jobs-scheduling.test-support.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "./service/jobs.js";
+import { planCronJobMutation } from "./store/job-mutations.js";
 import type { CronJob, CronJobCreate, CronJobPatch } from "./types.js";
 
 const NOW = Date.parse("2026-07-21T12:00:00.000Z");
@@ -401,6 +402,34 @@ it("rejects clearing the channel when no default destination covers the job", ()
     { ...options, cronConfig: { delivery: { channel: "reef", to: "123" } } },
   );
   expect(job.delivery?.channel).toBe("last");
+});
+
+it("resolves creator defaults with trusted creation attribution during planning", () => {
+  const alice = { type: "human", source: "profile", id: "alice" } as const;
+  const planFor = (cronConfig: CronConfig) =>
+    planCronJobMutation(
+      { version: 1, jobs: [] },
+      { kind: "add", input: routeless(), options: { createdActor: alice } },
+      {
+        now: NOW,
+        defaultAgentId: "main",
+        cronConfig,
+        configuredChannels: options.configuredChannels,
+      },
+    );
+
+  const creatorOnly = planFor({
+    creators: { alice: { delivery: { channel: "reef", to: "123" } } },
+  });
+  expect(creatorOnly.job?.delivery).toEqual({ mode: "announce" });
+  expect(creatorOnly.job?.createdActor).toEqual(alice);
+
+  expect(() =>
+    planFor({
+      delivery: { channel: "reef", to: "-100123456789" },
+      creators: { alice: { delivery: { to: "456" } } },
+    }),
+  ).toThrow(patchErrors.channel);
 });
 
 const creationErrors = {
