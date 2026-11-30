@@ -1,5 +1,5 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { captureSessionEventTargetForHost } from "./session-event-handoff.js";
@@ -10,7 +10,7 @@ it.for([
   { shape: "adapter-supplied surface", prepared: undefined, captures: false },
 ] as const)(
   "applies the producer bound only to unprepared surfaces: $shape",
-  async ({ prepared, captures }, { signal, onTestFinished }) => {
+  async ({ prepared, captures }, { signal: _signal, onTestFinished }) => {
     await runEventFixture("session-event-large-surface", onTestFinished, async (state) => {
       await configureEventState(state, {
         tools: { profile: "coding", codeMode: false, toolSearch: false },
