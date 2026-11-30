@@ -88,6 +88,19 @@ describe("elevenlabs speech provider", () => {
     expect(config).toHaveProperty("outputFormat", "mp3_44100_128");
   });
 
+  it("sends the saved Talk format when the request omits it", async () => {
+    const result = await provider.synthesize({
+      ...request,
+      target: "audio-file",
+      providerOverrides: provider.resolveTalkOverrides?.({
+        talkProviderConfig: { outputFormat: "mp3_44100_96" },
+        params: { text: request.text },
+      }),
+    });
+    expect(sentRequest().url.searchParams.get("output_format")).toBe("mp3_44100_96");
+    expect(result.outputFormat).toBe("mp3_44100_96");
+  });
+
   it("forwards the core-resolved voice-list timeout", async () => {
     mockResponse(Response.json({ voices: [] }));
     await provider.listVoices?.({ providerConfig: request.providerConfig, timeoutMs: 30_000 });

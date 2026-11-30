@@ -393,7 +393,7 @@ export function buildElevenLabsSpeechProvider({
         },
       };
     },
-    resolveTalkOverrides: ({ params }) => {
+    resolveTalkOverrides: ({ talkProviderConfig, params }) => {
       const normalize = trimToUndefined(params.normalize);
       const language = normalizeLowercaseStringOrEmpty(trimToUndefined(params.language));
       const latencyTier = normalizeElevenLabsLatencyTier(params.latencyTier);
@@ -408,7 +408,9 @@ export function buildElevenLabsSpeechProvider({
         ...definedSettings({
           voiceId: trimToUndefined(params.voiceId),
           modelId: normalizeElevenLabsTtsModelId(trimToUndefined(params.modelId)),
-          outputFormat: trimToUndefined(params.outputFormat),
+          outputFormat:
+            trimToUndefined(params.outputFormat) ??
+            trimToUndefined(talkProviderConfig.outputFormat),
           seed: normalizeElevenLabsSeed(params.seed),
         }),
         ...(normalize == null
