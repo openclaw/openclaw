@@ -554,6 +554,14 @@ personal provider default takes precedence. The pin applies only to that primary
 other models retain their own account selection. An invalid pin remains unavailable
 even when native Claude login is ready.
 
+A configured fallback entry may carry its own `@profile` pin (for example
+`anthropic/claude-opus-5-5@anthropic:work`) to run that candidate on a named
+saved account. The pin is part of the candidate's identity, so the same model may
+appear once per account and a rate limit on one account reaches the same model on
+the next account before another model. The primary pin stays strict; a fallback
+pin applies only to its own candidate. See
+[Model failover](/concepts/model-failover#candidate-chain-rules).
+
 Fresh plugin completions, including Memory Dreaming, use the same account order.
 An explicit profile on the requested model stays authoritative; an empty account
 order preserves native Claude login.

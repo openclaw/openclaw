@@ -542,8 +542,8 @@ function applyModelCatalogMetadata(params: {
 
 export function resolveModelRefFromString(
   params: ParseModelRefParams & { aliasIndex?: ModelAliasIndex },
-): { ref: ModelRef; alias?: string } | null {
-  const { model } = splitTrailingAuthProfile(params.raw);
+): { ref: ModelRef; alias?: string; profile?: string } | null {
+  const { model, profile } = splitTrailingAuthProfile(params.raw);
   if (!model) {
     return null;
   }
@@ -563,13 +563,13 @@ export function resolveModelRefFromString(
         ))
       : undefined);
   if (aliasMatch) {
-    return { ref: aliasMatch.ref, alias: aliasMatch.alias };
+    return { ref: aliasMatch.ref, alias: aliasMatch.alias, ...(profile ? { profile } : {}) };
   }
   const parsed = parseModelRefWithCompatAlias({
     ...params,
     raw: model,
   });
-  return parsed ? { ref: parsed } : null;
+  return parsed ? { ref: parsed, ...(profile ? { profile } : {}) } : null;
 }
 
 /**

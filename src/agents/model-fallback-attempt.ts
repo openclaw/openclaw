@@ -78,6 +78,8 @@ export type ModelFallbackRunOptions = {
   allowTransientCooldownProbe?: boolean;
   isFinalFallbackAttempt?: boolean;
   modelRoutingProvenance: ModelFallbackAttemptProvenance;
+  /** Auth profile this attempt must run with, from an explicit `@profile` candidate. */
+  authProfileId?: string;
 };
 
 export function resolveFallbackAuthScope(params: {
@@ -250,11 +252,16 @@ export async function runFallbackAttempt<T>(
   }
   const candidate = { provider: params.provider, model: params.model };
   const context = { ...candidate, ...params.attribution };
+  // A candidate that names its own account must attempt with exactly that
+  // profile; the attempt owner resolves it as an explicit selection.
+  const authProfileId = params.profile?.trim() || undefined;
+  const runOptions =
+    params.options && authProfileId ? { ...params.options, authProfileId } : params.options;
   let result: T;
   try {
     const run = () =>
-      params.options
-        ? params.run(params.provider, params.model, params.options)
+      runOptions
+        ? params.run(params.provider, params.model, runOptions)
         : params.run(params.provider, params.model);
     result = params.deferSessionSuspension
       ? await runWithDeferredSessionSuspension(run, params.onDeferredSessionSuspension)
@@ -509,6 +516,7 @@ function buildFailedCandidateAttempt(
   return {
     provider: candidate.provider,
     model: candidate.model,
+    ...(candidate.profile ? { profile: candidate.profile } : {}),
     error:
       described.rawError &&
       (!described.provider ||

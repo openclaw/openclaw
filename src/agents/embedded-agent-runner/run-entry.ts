@@ -449,6 +449,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
               // The original OpenAI refusal proves this turn's credential already
               // reached the provider. Keep a target-only entitlement rejection from
               // poisoning shared auth health for ordinary OpenAI model selection.
+              ...(options.authProfileId ? { authProfileId: options.authProfileId } : {}),
               ...(runOptions.forceFallbackRetry
                 ? {
                     authProfileFailurePolicy: "local" as const,
