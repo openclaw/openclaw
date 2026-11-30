@@ -74,6 +74,8 @@ export type ModelProviderCapability = {
   apiKeySupported: boolean;
   quickApiKeySetup: boolean;
   quickApiKeyGroupLabel?: string;
+  /** The provider's own name for its key option, such as "Gemini API key". */
+  quickApiKeyLabel?: string;
   /** Manifest group shared with other providers; the catalog shows the group as one card. */
   groupId?: string;
   /** A provider setup suggests first: one of its text-inference choices is onboarding-featured. */
