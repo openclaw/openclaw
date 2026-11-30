@@ -258,6 +258,15 @@ worker generation when both run; the desktop carrier keeps its separate lifecycl
 and the shared generation is disposed only after both borrowers join. One-worker
 overrides, desktop-only selections, and frozen targets retain sequential execution.
 
+The manual OpenClaw Performance workflow accepts `mode=ui-prebuilt-pair`, an
+exact `baseline_ref`, and a `target_ref` equal to the workflow commit. Its existing
+paired-benchmark job provisions separate baseline, candidate, and harness
+checkouts, installs and builds each arm, and runs five interleaved pairs on one
+four-CPU Linux runner. Preparation timings, individual samples, and the comparison
+are uploaded in the existing Vitest pair artifact. This mode uses no provider
+credentials or report publication. It accepts at least 15% lower median wall time,
+no p95 wall regression, and at most 5% higher median CPU or either memory measure.
+
 For the six isolated fixtures moved to the prebuilt pool, the existing
 `scripts/perf/ui-e2e-worker-affinity-measure.mts` command accepts a
 `--prebuilt-sample` mode. Run it on a four-CPU Linux host with a delegated cgroup

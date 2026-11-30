@@ -14,6 +14,7 @@ import {
   parseVitestExecutionReport,
   sha256,
   writeJsonAtomic,
+  withTerminalManifest,
 } from "./vitest-pair-benchmark-contract.mts";
 
 // Keep the treatment fixed: these six fixtures move from serial to two workers.
@@ -191,6 +192,7 @@ export async function measurePrebuiltUiSample(argv: string[]) {
     };
     writeJsonAtomic(path.join(output, "measurement.json"), result);
     console.log(JSON.stringify(result));
+    return result;
   } finally {
     clearTimeout(timer);
     process.removeListener("SIGINT", abort);
@@ -203,4 +205,145 @@ export async function measurePrebuiltUiSample(argv: string[]) {
       await resources.close();
     }
   }
+}
+
+/** Compare checkouts provisioned by the performance workflow; never create or switch them. */
+export async function measurePrebuiltUiPair(argv: string[]) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "prebuilt-pair": { type: "boolean" },
+      baseline: { type: "string" },
+      "baseline-sha": { type: "string" },
+      candidate: { type: "string" },
+      "candidate-sha": { type: "string" },
+      "pnpm-bin": { type: "string" },
+      "cgroup-parent": { type: "string" },
+      output: { type: "string" },
+    },
+  });
+  assert.equal(process.platform, "linux");
+  assert.equal(availableParallelism(), 4);
+  assert(values.output && values["pnpm-bin"] && values["cgroup-parent"]);
+  const output = path.resolve(values.output);
+  const harness = fileURLToPath(
+    new URL("../perf/ui-e2e-worker-affinity-measure.mts", import.meta.url),
+  );
+  const { runOwnedCommand, withVitestPairDeadline } = await import("./vitest-pair-benchmark.mts");
+  const arms = (["baseline", "candidate"] as const).map((role) => {
+    const directory = values[role];
+    const revision = values[`${role}-sha`];
+    assert(directory && revision);
+    assertExactSha(revision, role);
+    const root = realpathSync(directory);
+    assert.equal(
+      execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(),
+      revision,
+    );
+    return { role, root, revision };
+  });
+  assert.notEqual(arms[0]!.root, arms[1]!.root);
+  mkdirSync(output, { recursive: true });
+  await withTerminalManifest(output, () =>
+    withVitestPairDeadline(async (deadline) => {
+      const preparation = [];
+      const run = async (
+        root: string,
+        name: string,
+        bin: string,
+        args: string[],
+        env = process.env,
+      ) => {
+        const result = await runOwnedCommand({
+          bin,
+          args,
+          cwd: root,
+          env,
+          deadline,
+          logPath: path.join(output, `${name}.log`),
+          timeoutMs: 30 * 60_000,
+        });
+        assert.equal(result.exitCode, 0, `${name} failed; inspect its log`);
+        return result.durationMs;
+      };
+      for (const arm of arms) {
+        const installMs = await run(arm.root, `${arm.role}-install`, values["pnpm-bin"]!, [
+          "install",
+          "--frozen-lockfile",
+        ]);
+        const buildMs = await run(arm.root, `${arm.role}-build`, values["pnpm-bin"]!, ["build"], {
+          ...process.env,
+          OPENCLAW_BUILD_PRIVATE_QA: "1",
+          OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1",
+        });
+        preparation.push({ ...arm, installMs, buildMs });
+      }
+      await run(arms[1]!.root, "chromium-install", values["pnpm-bin"]!, [
+        "exec",
+        "playwright",
+        "install",
+        "--with-deps",
+        "chromium",
+      ]);
+      writeJsonAtomic(path.join(output, "preparation.json"), preparation);
+      const measurements: Awaited<ReturnType<typeof measurePrebuiltUiSample>>[] = [];
+      for (let pair = 1; pair <= 5; pair++) {
+        for (const arm of arms) {
+          const sample = path.join(output, `${arm.role}-${pair}`);
+          await run(arm.root, `${arm.role}-${pair}-command`, process.execPath, [
+            harness,
+            arm.revision,
+            "--prebuilt-sample",
+            "--role",
+            arm.role,
+            "--cgroup-parent",
+            values["cgroup-parent"]!,
+            "--output",
+            sample,
+          ]);
+          measurements.push(
+            JSON.parse(readFileSync(path.join(sample, "measurement.json"), "utf8")),
+          );
+        }
+      }
+      const first = measurements[0]!;
+      for (const sample of measurements) {
+        assert.deepEqual(sample.inputs, first.inputs, "test source changed between arms");
+        assert.equal(
+          sample.execution.digest,
+          first.execution.digest,
+          "executed cases changed between arms",
+        );
+      }
+      const summarize = (role: string) => {
+        const samples = measurements.filter((sample) => sample.role === role);
+        const percentile = (
+          key: "wallMs" | "cpuMs" | "peakMemoryBytes" | "sampledPeakTreeRssBytes",
+          fraction: number,
+        ) => {
+          const ordered = samples
+            .map((sample) => sample[key])
+            .toSorted((left, right) => left - right);
+          return ordered[Math.ceil(ordered.length * fraction) - 1]!;
+        };
+        return {
+          medianWallMs: percentile("wallMs", 0.5),
+          p95WallMs: percentile("wallMs", 0.95),
+          medianCpuMs: percentile("cpuMs", 0.5),
+          medianMemoryBytes: percentile("peakMemoryBytes", 0.5),
+          medianRssBytes: percentile("sampledPeakTreeRssBytes", 0.5),
+        };
+      };
+      const baseline = summarize("baseline"),
+        candidate = summarize("candidate");
+      const accepted =
+        candidate.medianWallMs <= baseline.medianWallMs * 0.85 &&
+        candidate.p95WallMs <= baseline.p95WallMs &&
+        candidate.medianCpuMs <= baseline.medianCpuMs * 1.05 &&
+        candidate.medianMemoryBytes <= baseline.medianMemoryBytes * 1.05 &&
+        candidate.medianRssBytes <= baseline.medianRssBytes * 1.05;
+      writeJsonAtomic(path.join(output, "comparison.json"), { baseline, candidate, accepted });
+      assert(accepted, "paired measurements did not meet the preregistered rule");
+    }),
+  );
 }

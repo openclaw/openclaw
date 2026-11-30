@@ -15,6 +15,7 @@ on:
         options:
           - kova
           - vitest-pair
+          - ui-prebuilt-pair
           - node-cache-diagnostics
           - node-cache-workload-qualification
           - node-cache-qualified-measurement
@@ -105,7 +106,7 @@ env:
 jobs:
   resolve_target:
     name: Resolve target ref
-    if: ${{ (github.event_name != 'schedule' || github.repository == 'openclaw/openclaw') && (github.event_name == 'schedule' || (inputs.mode != 'vitest-pair' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement')) }}
+    if: ${{ (github.event_name != 'schedule' || github.repository == 'openclaw/openclaw') && (github.event_name == 'schedule' || (inputs.mode != 'vitest-pair' && inputs.mode != 'ui-prebuilt-pair' && inputs.mode != 'node-cache-diagnostics' && inputs.mode != 'node-cache-workload-qualification' && inputs.mode != 'node-cache-qualified-measurement')) }}
     runs-on: &linux_runner_ubuntu >-
       ${{ inputs.mode == 'gateway-cold-turn-calibration' && 'ubuntu-24.04' || (github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id,
       'full-release-validation-') && vars.OPENCLAW_RELEASE_RUNNER_GROUP || '') != '' &&
@@ -2123,7 +2124,7 @@ jobs:
 
   vitest_pair:
     name: Vitest paired benchmark
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'vitest-pair' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.mode == 'vitest-pair' || inputs.mode == 'ui-prebuilt-pair') }}
     runs-on: *linux_runner_ubuntu
     timeout-minutes: 180
     permissions:
@@ -2205,9 +2206,28 @@ jobs:
         env:
           BASELINE_REF: ${{ inputs.baseline_ref }}
           TARGET_REF: ${{ inputs.target_ref }}
+          BENCHMARK_MODE: ${{ inputs.mode }}
         shell: bash
         run: |
           set -euo pipefail
+          if [[ "$BENCHMARK_MODE" == ui-prebuilt-pair ]]; then
+            systemd-run --user --wait --pipe --collect --service-type=exec --expand-environment=no \
+              --property='Delegate=cpu memory' --property=DelegateSubgroup=controller \
+              --working-directory="$PWD" --setenv="PATH=$PATH" \
+              bash -euo pipefail -c '
+                read -r group < /proc/self/cgroup
+                [[ "$group" == 0::/*/controller ]]
+                parent="/sys/fs/cgroup${group#0::}"
+                parent="${parent%/controller}"
+                [[ -z "$(cat "$parent/cgroup.procs")" ]]
+                echo "+cpu +memory" > "$parent/cgroup.subtree_control"
+                node "$1/helper/scripts/perf/ui-e2e-worker-affinity-measure.mts" \
+                  --prebuilt-pair --baseline "$1/baseline" --baseline-sha "$2" \
+                  --candidate "$1/candidate" --candidate-sha "$3" \
+                  --pnpm-bin "$4" --cgroup-parent "$parent" --output "$5"
+              ' bash "$VITEST_PAIR_ROOT" "$BASELINE_REF" "$TARGET_REF" "$VITEST_PAIR_PNPM_BIN" "$VITEST_PAIR_OUTPUT"
+            exit
+          fi
           node "$VITEST_PAIR_ROOT/helper/scripts/vitest-pair-benchmark.mts" \
             --baseline "$VITEST_PAIR_ROOT/baseline" \
             --baseline-sha "$BASELINE_REF" \
@@ -2243,7 +2263,7 @@ jobs:
   vitest_pair_guard:
     name: Verify Vitest pair isolation
     needs: [resolve_target, kova, source_performance, publish, artifact_only_guard, vitest_pair]
-    if: ${{ always() && github.event_name == 'workflow_dispatch' && inputs.mode == 'vitest-pair' }}
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && (inputs.mode == 'vitest-pair' || inputs.mode == 'ui-prebuilt-pair') }}
     runs-on: *linux_runner_ubuntu
     timeout-minutes: 5
     permissions:

@@ -311,6 +311,7 @@ describe("OpenClaw performance workflow", () => {
       options: [
         "kova",
         "vitest-pair",
+        "ui-prebuilt-pair",
         "node-cache-diagnostics",
         "node-cache-workload-qualification",
         "node-cache-qualified-measurement",
@@ -325,7 +326,7 @@ describe("OpenClaw performance workflow", () => {
       type: "string",
     });
     expect(benchmark?.if).toBe(
-      "${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'vitest-pair' }}",
+      "${{ github.event_name == 'workflow_dispatch' && (inputs.mode == 'vitest-pair' || inputs.mode == 'ui-prebuilt-pair') }}",
     );
     expect(evaluateWorkflowRunner(benchmark?.["runs-on"])).toBe("ubuntu-24.04");
     expect(benchmark?.["timeout-minutes"]).toBe(180);
@@ -344,6 +345,11 @@ describe("OpenClaw performance workflow", () => {
     expect(candidate.with?.ref).toBe("${{ github.workflow_sha }}");
     expect(baseline.with?.ref).toBe("${{ inputs.baseline_ref }}");
     expect(run.run).toContain("scripts/vitest-pair-benchmark.mts");
+    expect(run.env?.BENCHMARK_MODE).toBe("${{ inputs.mode }}");
+    expect(run.run).toContain("--prebuilt-pair");
+    expect(run.run).toContain("--property='Delegate=cpu memory'");
+    expect(run.run).toContain('--baseline "$1/baseline" --baseline-sha "$2"');
+    expect(run.run).toContain('--candidate "$1/candidate" --candidate-sha "$3"');
     expect(run.run).toContain("--baseline-sha");
     expect(run.run).toContain("--candidate-sha");
     expect(run.run).toContain('--scratch "$VITEST_PAIR_ROOT/scratch"');
@@ -923,12 +929,30 @@ describe("OpenClaw performance workflow", () => {
     });
   });
 
+  it.each(["vitest-pair", "ui-prebuilt-pair"])(
+    "isolates %s from live providers and publication",
+    (mode) => {
+      const context = {
+        eventName: "workflow_dispatch",
+        inputs: { mode, dispatch_id: "", publish_reports: true, live_openai_candidate: true },
+      };
+      for (const [name, job] of Object.entries(readWorkflow().jobs ?? {})) {
+        if (name === "vitest_pair" || name === "vitest_pair_guard") {
+          expect(evaluateWorkflow(job.if, context), name).toBe(true);
+        } else {
+          expect(evaluateWorkflow(job.if, context), name).toBe(false);
+        }
+      }
+    },
+  );
+
   it("fully isolates Vitest pair mode from Kova and publication", () => {
     const jobs = readWorkflow().jobs;
     const guard = jobs?.vitest_pair_guard;
     const verify = findStep("Verify isolated Vitest pair result", "vitest_pair_guard");
 
     expect(jobs?.resolve_target?.if).toContain("inputs.mode != 'vitest-pair'");
+    expect(jobs?.resolve_target?.if).toContain("inputs.mode != 'ui-prebuilt-pair'");
     for (const name of ["kova", "source_performance", "publish", "artifact_only_guard"] as const) {
       expect(jobs?.[name]?.if).toContain("inputs.mode == 'kova'");
     }
