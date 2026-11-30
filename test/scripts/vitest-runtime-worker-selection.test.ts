@@ -69,6 +69,7 @@ const ciVolumeTargets = [
   "test/scripts/ci-node-test-volume.test.ts",
   "test/scripts/type-suppression-inventory.test.ts",
 ];
+const ciFailedTests = "test/scripts/ci-failed-tests.test.ts";
 
 it.each([
   {
@@ -310,18 +311,24 @@ it.each([
 });
 
 it.each([
+  {
+    name: "CI failure diagnostics",
+    targets: [ciFailedTests],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
   { name: "stream approval", targets: [streamApproval], config: gatewayAggregate },
   { name: "cron completion", targets: [cronCompletion], config: gatewayServer },
   { name: "cron service", targets: [cronService], config: gatewayServer },
   { name: "complete cron cohort", targets: cronCohort, config: gatewayServer },
-])("uses runtime workers for the planned $name", ({ targets, config }) => {
+])("uses narrow workers for the planned $name", ({ targets, config, preset = "runtime" }) => {
   const plans = buildVitestRunPlans(targets);
   expect(plans).toHaveLength(1);
   const plan = plans[0]!;
   expect(plan.config).toBe(config);
   expect(
-    shouldUseRuntimeOnlyVitestWorkers(
+    (preset === "tooling" ? shouldUseToolingOnlyVitestWorkers : shouldUseRuntimeOnlyVitestWorkers)(
       plan.config,
       ["run", ...plan.forwardedArgs],
       {},
@@ -333,10 +340,13 @@ it.each([
     resolveCiVitestWorkerPreset([
       { configs: [plan.config], includePatterns: plan.includePatterns },
     ]),
-  ).toBe("runtime");
+  ).toBe(preset);
 });
 
 it.each([
+  { targets: [ciFailedTests], extraArgs: false, preset: "tooling" },
+  { targets: [ciFailedTests, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [ciFailedTests], extraArgs: true, preset: "full" },
   { targets: ciVolumeTargets, extraArgs: false, preset: "runtime" },
   { targets: [...ciVolumeTargets, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [githubReadTarget], extraArgs: false, preset: "runtime" },

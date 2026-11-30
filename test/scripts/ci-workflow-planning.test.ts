@@ -5925,7 +5925,7 @@ describe("ci workflow guards", () => {
     ).toBe(35);
     const warmer = readWorkflow(".github/workflows/vitest-cache-warm.yml");
     for (const [job, expected] of [
-      ["dependencies", ["linux-hosted", "macos"]],
+      ["dependencies", ["linux", "linux-hosted", "macos"]],
       ["warm", ["linux-hosted"]],
     ] as const) {
       expect(
