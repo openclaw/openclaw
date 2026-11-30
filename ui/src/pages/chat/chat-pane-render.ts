@@ -132,9 +132,9 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     this.composerCapabilities?.synchronize(state, currentAgentId);
     const catalogKey = parseCatalogSessionKey(state.sessionKey);
     const catalog = catalogKey !== null;
-    const roster = this.context.agents.state.agentsList;
-    const selectedAgent = roster?.agents.find((agent) => agent.id === currentAgentId);
-    const agentDefaultModel = selectedAgent?.model?.primary;
+    const selectedAgent = this.context.agents.state.agentsList?.agents.find(
+      (agent) => agent.id === currentAgentId,
+    );
     const onProviderSettings = (provider: string) =>
       navigateToModelProvider(this.context, currentAgentId, provider);
     const onModelSetup = (provider?: string) =>
@@ -147,9 +147,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       sessionsResult: state.sessionsResult,
       catalog,
       connected: state.connected,
-      agentsLoaded: roster !== null,
-      selectedAgentFound: selectedAgent !== undefined,
-      agentModel: agentDefaultModel,
+      selectedAgent,
       modelCatalogState: readChatModelCatalogState(state),
       modelAuthStatusResult: state.modelAuthStatusResult,
       onSetup: onModelSetup,
@@ -239,7 +237,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           state,
           selectedSession,
           cachedSessionStatePending,
-          agentDefaultModel,
+          agentDefaultModel: selectedAgent?.model?.primary,
           modelAccess: mutationAccess.model,
           effortAccess: mutationAccess.effort,
           contextWindowAccess: mutationAccess.contextWindow,
