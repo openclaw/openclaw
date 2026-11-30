@@ -46,7 +46,7 @@ export function RecordedAttempt(
           classifyUpdateOutcome(props.update.recordedUpdateAttempt) !== "noop";
   };
   const retryDisabledReason = () => {
-    if (!props.canUpdate) {
+    if (!props.connected || !props.canAdmin || !props.canUpdate) {
       return !props.canAdmin
         ? t("updates.adminRequiredTooltip")
         : t(props.connected ? "updates.page.statusUnavailable" : "updates.dialog.reconnecting");

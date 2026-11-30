@@ -13,6 +13,8 @@ describe("tool display", () => {
       { name: "read", icon: "fileText" },
       { name: "message", icon: "mail" },
       { name: "image_generate", icon: "image" },
+      { name: "automations", icon: "calendarClock" },
+      { name: "cron", icon: "calendarClock" },
       { name: "unknown_tool", icon: "puzzle" },
       { name: "constructor", icon: "puzzle" },
     ]) {
