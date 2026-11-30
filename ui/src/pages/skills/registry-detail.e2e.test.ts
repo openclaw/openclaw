@@ -85,6 +85,8 @@ suite.define(() => {
         const facts = region.locator(".skill-page__facts");
         const bounds = await add.boundingBox();
         const factsTop = (await facts.boundingBox())?.y;
+        const summary = region.getByText(row.summary);
+        const summaryTop = (await summary.boundingBox())?.y;
         if (width === 1280 && process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
           const frame = await takeControlUiScreenshotFrame(page, region, [hero], {
             elements: [hero],
@@ -111,6 +113,9 @@ suite.define(() => {
             content:
               "# Collect observations\n\nRecord a location before starting your field notes.",
           },
+          ...(width === 400
+            ? { downloadability: { status: "unavailable", reason: "Withdrawn by the publisher." } }
+            : {}),
           owner: { handle: "trail" },
           latestVersion: { version: "2.5.0", createdAt: row.updatedAt },
         });
@@ -119,6 +124,11 @@ suite.define(() => {
         expect(await title.evaluate((el, prev) => el === prev, node)).toBe(true);
         expect(await add.boundingBox()).toEqual(bounds);
         expect((await facts.boundingBox())?.y).toBe(factsTop);
+        expect((await summary.boundingBox())?.y).toBe(summaryTop);
+        if (width === 400) {
+          expect(await add.isDisabled()).toBe(true);
+          await region.getByRole("alert").getByText("Withdrawn by the publisher.").waitFor();
+        }
         expect(await shifts.evaluate((s) => s.read().value)).toBe(0);
         await shifts.evaluate((s) => s.stop());
 

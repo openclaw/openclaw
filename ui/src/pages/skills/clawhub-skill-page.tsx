@@ -218,13 +218,6 @@ export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: bool
             }
             notices={
               <>
-                <Show when={unavailable()}>
-                  {(reason) => (
-                    <InlineAlert tone="warning" role="alert">
-                      {formatUiExternalText(reason())}
-                    </InlineAlert>
-                  )}
-                </Show>
                 <Show when={installResult()}>
                   {(result) => (
                     <InlineAlert
@@ -248,6 +241,13 @@ export function ClawHubSkillPage(props: { view: SkillsProps; installLocked: bool
             summary={skill().summary || undefined}
             panel={
               <>
+                <Show when={unavailable()}>
+                  {(reason) => (
+                    <InlineAlert tone="warning" role="alert">
+                      {formatUiExternalText(reason())}
+                    </InlineAlert>
+                  )}
+                </Show>
                 <Show when={preview()}>
                   <div
                     class="plugin-catalog-detail__loading-card skeleton"
