@@ -391,6 +391,10 @@ export function catalogToolOperation(
   if (name === "session_status" && normalizeOptionalString(args?.model)) {
     return undefined;
   }
+  // The display fallback keeps the full recorded list; the catalog only has a single query slot.
+  if (name === "web_search" && Array.isArray(args?.queries) && args.queries.length > 1) {
+    return undefined;
+  }
   // A completed tool call is not a delivery receipt. A turn can also finish without a reply.
   if (outcome === "succeeded" && (name === "conversations_send" || name === "conversations_turn")) {
     const status =
@@ -458,6 +462,13 @@ export function catalogToolOperation(
             ? action?.trim().toLowerCase() || "generate"
             : action?.replaceAll(".", "_");
   let operation = key && Object.hasOwn(labels, key) ? key : "default";
+  if (name === "browser" && operation === "navigate" && outcome === "succeeded") {
+    const details = asNullableRecord(card.details);
+    const receipt = asNullableRecord(asNullableRecord(details?.result)?.details) ?? details;
+    if (asNullableRecord(receipt?.download)) {
+      operation = "download";
+    }
+  }
   if (name === "knowledge_attach" && args?.final === true) {
     operation = "final";
   } else if (

@@ -135,6 +135,12 @@ it.each([
   ["exec", { title: "Inspect", code: "return null" }, "start", "Inspect"],
   ["web_search", { query: "new plugin APIs" }, "start", "Searching the web for “new plugin APIs”"],
   [
+    "web_search",
+    { query: "waterfalls ...", queries: ["waterfalls", "walking trails"] },
+    "start",
+    'Web Search for "waterfalls ...", "waterfalls", "walking trails"',
+  ],
+  [
     "browser",
     { action: "navigate", targetUrl: "https://example.com/docs" },
     "start",

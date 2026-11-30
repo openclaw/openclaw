@@ -37,6 +37,16 @@ it("does not label a model override as a status check", () => {
   expect(catalogToolOperation(card, "running")).toBeUndefined();
 });
 
+it("reports a download when browser navigation leaves the page unchanged", () => {
+  const card = {
+    id: "browser",
+    name: "browser",
+    args: { action: "navigate" },
+    details: { download: { url: "https://example.com/report.pdf" } },
+  };
+  expect(catalogToolOperation(card, "succeeded")?.label).toBe("Downloaded browser file");
+});
+
 it("describes the recorded automation without guessing when arguments are missing", () => {
   const card = { id: "automation", name: "automations" };
   expect(catalogToolOperation(card, "succeeded")?.label).toBe("Automation action completed");
