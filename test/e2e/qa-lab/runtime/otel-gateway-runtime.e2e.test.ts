@@ -121,13 +121,14 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     const conversation = { id: "qa-operator", kind: "direct" as const };
     const send = async (text: string, expectedText: string, targetConversation = conversation) => {
       const cursor = state.getSnapshot().messages.length;
+      const spanCursor = activeReceiver.capturedSpans.length;
       state.addInboundMessage({
         conversation: targetConversation,
         senderId: "qa-user",
         senderName: "QA User",
         text,
       });
-      return await waitFor(
+      const reply = await waitFor(
         () =>
           state
             .getSnapshot()
@@ -146,6 +147,12 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
           gatewayLogs: gateway.logs().slice(-12_000),
         }),
       );
+      await waitFor(
+        () => traceLayers(activeReceiver.capturedSpans.slice(spanCursor)).terminal,
+        45_000,
+        () => activeReceiver.recentTraceSummary(),
+      );
+      return reply;
     };
 
     await send(
@@ -162,6 +169,7 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     type ProviderRequest = {
       allInputText?: string;
       body?: { input?: Array<Record<string, unknown>>; tools?: Array<{ name?: string }> };
+      prompt?: string;
       plannedToolCallId?: string;
       plannedToolName?: string;
       plannedWireToolName?: string;
@@ -171,13 +179,19 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     const scenarioRequests = await readDebug<ProviderRequest[]>(
       `requests?after=${requestCursor.cursor}`,
     );
-    const readPlans = scenarioRequests.filter((request) => request.plannedToolName === "read");
-    expect(readPlans).toHaveLength(1);
-    expect(readPlans[0]?.plannedToolCallId).toBeTruthy();
-    expect(readPlans[0]?.plannedWireToolName).toBe("exec");
-    expect(scenarioRequests).toHaveLength(2);
+    expect(scenarioRequests.map((request) => request.plannedToolName)).toEqual([
+      "read",
+      undefined,
+      undefined,
+    ]);
+    const readCallId = scenarioRequests[0]?.plannedToolCallId;
+    expect(readCallId).toBeTruthy();
+    expect(scenarioRequests[0]?.plannedWireToolName).toBe("exec");
+    expect(scenarioRequests[2]?.prompt).toContain(
+      "Continue unfinished work from the current results",
+    );
     const continuation = scenarioRequests[1]!;
-    expect(continuation.toolOutputCallId).toBe(readPlans[0]?.plannedToolCallId);
+    expect(continuation.toolOutputCallId).toBe(readCallId);
     expect(continuation.toolOutput).toMatch(/ENOENT|no such file/i);
     expect(continuation.allInputText).not.toContain(CODE_MODE_RECONCILIATION_NEEDLE);
     expect(continuation.body?.tools?.map((tool) => tool.name)).toEqual(
@@ -186,11 +200,10 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
     const continuationInput = continuation.body?.input ?? [];
     for (const type of ["function_call", "function_call_output"]) {
       expect(
-        continuationInput.filter(
-          (item) => item.type === type && item.call_id === readPlans[0]?.plannedToolCallId,
-        ),
+        continuationInput.filter((item) => item.type === type && item.call_id === readCallId),
       ).toHaveLength(1);
     }
+    const failureLayerCounts = [1, 1, scenarioRequests.length];
     const failureEvidence = await waitFor(
       () => {
         const toolError = activeReceiver.capturedSpans.find(
@@ -207,7 +220,8 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
           (span) => span.traceId === toolError.traceId,
         );
         const { terminal, layers } = traceLayers(sameTrace);
-        return terminal && layers.every((group, index) => group.length >= [1, 1, 2][index]!)
+        return terminal &&
+          layers.every((group, index) => group.length >= failureLayerCounts[index]!)
           ? { sameTrace, toolError }
           : undefined;
       },
@@ -218,7 +232,7 @@ test("exports linked success and failed-read recovery spans from a real qa-chann
       }),
     );
 
-    expectTraceParents(failureEvidence.sameTrace, failureEvidence.toolError, [1, 1, 2]);
+    expectTraceParents(failureEvidence.sameTrace, failureEvidence.toolError, failureLayerCounts);
 
     const successEvidence = activeReceiver.capturedSpans.find(
       (span) =>
