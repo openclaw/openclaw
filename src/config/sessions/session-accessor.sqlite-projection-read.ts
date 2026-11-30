@@ -1,6 +1,6 @@
 import { sql, type InferResult, type RawBuilder } from "kysely";
 import type { TranscriptDisplayPosition } from "../../chat/transcript-display-position.js";
-import { oversizedTranscriptStandIn } from "../../gateway/session-transcript-record-parser.js";
+import { oversizedTranscriptStandIn } from "../../gateway/session-transcript-source-pages.js";
 import { jsonArrayElements } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,

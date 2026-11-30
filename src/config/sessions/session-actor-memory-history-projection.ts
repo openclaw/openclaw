@@ -9,8 +9,6 @@ import type {
 import {
   MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES,
   oversizedTranscriptStandIn,
-} from "../../gateway/session-transcript-record-parser.js";
-import {
   SessionTranscriptSourceMessageTooLargeError,
   resolveTranscriptStandInThresholdBytes,
   SOURCE_PAGE_MAX_BYTES,

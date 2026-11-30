@@ -26,7 +26,7 @@ import {
   readSessionMessagesWithSourceAsync as readSource,
 } from "./session-transcript-readers.js";
 import * as readers from "./session-transcript-readers.js";
-import { MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES } from "./session-transcript-record-parser.js";
+import { MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES } from "./session-transcript-source-pages.js";
 import { readLatestSessionUsageFromTranscriptAsync as readUsage } from "./session-transcript-usage.js";
 
 describe("session transcript reader facade", () => {

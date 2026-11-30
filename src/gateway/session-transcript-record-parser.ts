@@ -1,7 +1,8 @@
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import { jsonStringByteLengthUpToLimit, jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
+import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
+import { TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER } from "./session-transcript-source-pages.js";
 
 export type TranscriptRecord = {
   byteLength: number;
@@ -15,12 +16,6 @@ export const MAX_TRANSCRIPT_PARSE_LINE_BYTES = 256 * 1024;
 const OVERSIZED_TRANSCRIPT_METADATA_PREFIX_CHARS = 64 * 1024;
 const OVERSIZED_TRANSCRIPT_METADATA_SUFFIX_CHARS = 64 * 1024;
 const MAX_OVERSIZED_TRANSCRIPT_RECOVERY_CANDIDATES = 32;
-const TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER = "[chat.history omitted: message too large]";
-/**
- * Every stand-in a reader serves for an oversized row stays within the parse-line
- * bound, so a history page can charge this instead of the row's real size.
- */
-export const MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES = MAX_TRANSCRIPT_PARSE_LINE_BYTES;
 
 const TRANSCRIPT_STRING_FIELD_REGEXES = {
   id: /"id"\s*:\s*"((?:\\.|[^"\\])*)"/,
@@ -302,37 +297,5 @@ export function parseTranscriptRecord(line: string): TranscriptRecord | null {
     byteLength,
     ...(id ? { id } : {}),
     record,
-  };
-}
-
-/**
- * The bounded stand-in for a row a reader selected only the indexed identity of. Its
- * payload is never read, so the bytes the page ceiling refused never reach memory.
- */
-export function oversizedTranscriptStandIn(identity: {
-  id?: string | null;
-  parentId?: string | null;
-  type?: string | null;
-  role?: string | null;
-}): Record<string, unknown> {
-  // Four encoded identity fields share less than half the charged record budget.
-  // Omit an oversized field whole; truncating it would invent a different identity.
-  const maxFieldBytes = MAX_OVERSIZED_TRANSCRIPT_RECORD_BYTES / 8;
-  const bounded = (value: string | null | undefined) =>
-    value && jsonStringByteLengthUpToLimit(value, maxFieldBytes) <= maxFieldBytes
-      ? value
-      : undefined;
-  const id = bounded(identity.id);
-  const parentId = bounded(identity.parentId);
-  const type = bounded(identity.type);
-  return {
-    ...(type ? { type } : {}),
-    ...(id ? { id } : {}),
-    ...(parentId ? { parentId } : {}),
-    message: {
-      role: bounded(identity.role) ?? "assistant",
-      content: [{ type: "text", text: TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER }],
-      __openclaw: { truncated: true, reason: "oversized" },
-    },
   };
 }
