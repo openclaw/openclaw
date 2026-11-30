@@ -15,6 +15,53 @@ const server = (serverName: string, label: string) => ({
 });
 
 suite.define(() => {
+  it("keeps the app selector inside the resource search form with long server names", async () => {
+    await suite.withPage({ viewport: { width: 390, height: 844 } }, async ({ page }) => {
+      const sessionKey = "agent:main:resource-search";
+      await installMockGateway(page, {
+        sessionKey,
+        featureMethods: ["mcp.app.discover", "mcp.app.mention"],
+        methodResponses: {
+          "mcp.app.discover": {
+            servers: [
+              server("release", "Release engineering documentation and repository verification"),
+              server("notes", "Workspace notes"),
+            ],
+          },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      const picker = page.locator("openclaw-mcp-app-resources");
+      await picker.getByRole("button", { name: "App resources" }).click();
+      const select = picker.getByRole("combobox", { name: "MCP app" });
+      const evidence = process.env.OPENCLAW_CAPTURE_UI_PROOF === "1";
+      const dir = evidence ? createControlUiE2eArtifactDir("resource-select") : null;
+      for (const viewport of [
+        { width: 390, height: 844 },
+        { width: 1280, height: 900 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await select.waitFor();
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const geometry = await select.evaluate((control: HTMLSelectElement) => {
+          const bounds = control.getBoundingClientRect();
+          const form = control.form!.getBoundingClientRect();
+          const arrow = document.elementFromPoint(bounds.right - 6, bounds.top + bounds.height / 2);
+          return { right: bounds.right, formRight: form.right, arrowReachable: arrow === control };
+        });
+        if (dir) {
+          const frame = await takeControlUiScreenshotFrame(page, picker, [select], {
+            animations: "disabled",
+          });
+          await fs.writeFile(path.join(dir, viewport.width + ".png"), frame.png);
+          await fs.writeFile(path.join(dir, viewport.width + ".json"), JSON.stringify(geometry));
+        }
+        expect.soft(geometry.right).toBeLessThanOrEqual(geometry.formRight + 1);
+        expect.soft(geometry.arrowReachable).toBe(true);
+      }
+    });
+  });
+
   it("retires results when discovery replaces their selected server", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const sessionKey = "agent:main:resource-ownership";

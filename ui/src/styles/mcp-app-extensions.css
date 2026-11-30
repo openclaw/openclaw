@@ -108,6 +108,9 @@
 .mcp-app-resources {
   padding: 6px 12px;
 }
+.mcp-app-resources__search select {
+  max-width: 100%;
+}
 .mcp-app-resources__results {
   display: flex;
   flex-direction: column;
