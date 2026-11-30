@@ -181,8 +181,9 @@ terminal stops, not provider failures or requests to try another model. The
 existing run deadline and cost limits still apply.
 
 Local session-coordination errors also stop fallback. For example, when prepared
-session capability metadata changes, OpenClaw surfaces that error without trying
-another model. Changing providers cannot repair stale session authority.
+session capability metadata changes, or another write changes the session entry
+while a turn prepares its own write, OpenClaw surfaces that error without trying
+another model. Changing providers cannot repair stale session state.
 The `model-fallback/decision` logger records `local_runtime_coordination` for
 these stops and `transcript_not_continuable` when the transcript cannot continue.
 
@@ -360,9 +361,11 @@ Use `auth.order.openai` for the user-facing order:
 }
 ```
 
-Use `openai:*` for both ChatGPT/Codex OAuth profiles and OpenAI API-key profiles. When the subscription hits a Codex usage limit, OpenClaw records the exact reset time when Codex provides one. It tries the next ordered auth profile, and keeps the run inside the Codex harness. Once the reset time passes, the subscription profile is eligible again and the next automatic selection can return to it.
+Use `openai:*` for both ChatGPT/Codex OAuth profiles and OpenAI API-key profiles. When the subscription hits a Codex usage limit, OpenClaw records the exact reset time when Codex provides one. It tries the next ordered auth profile, and keeps the run inside the Codex harness. Once the reset time passes, the subscription profile is eligible again and the next automatic selection can return to it. Purchased credits on the same ChatGPT account and user cover exhausted included usage. Separate quota limits and spending caps still apply.
 
 Use a user-pinned profile to make one account/key the durable first preference for that session. If it becomes unavailable, OpenClaw temporarily rotates through the remaining eligible `auth.order.openai` profiles and returns to the pinned profile after recovery.
+
+Some providers keep automatic turns on one billing class, such as the Google AI Ultra plan rather than API-key billing. A plan limit or sign-in failure stops the turn instead of silently switching classes. To allow crossing, configure an explicit auth order such as `auth.order.google` that lists accounts from both classes.
 
 ## Cooldowns
 
@@ -382,7 +385,7 @@ A successful authenticated ChatGPT quota check replaces the saved subscription r
 
 <AccordionGroup>
   <Accordion title="What lands in the rate-limit / timeout bucket">
-    That rate-limit bucket is broader than plain `429`: it also includes provider messages such as `Too many concurrent requests`, `ThrottlingException`, `concurrency limit reached`, `workers_ai ... quota limit exceeded`, `throttled`, `resource exhausted`, and periodic usage-window limits such as `weekly limit reached` or `monthly limit exhausted`.
+    That rate-limit bucket is broader than plain `429`: it also includes provider messages such as `Too many concurrent requests`, `ThrottlingException`, `concurrency limit reached`, `workers_ai ... quota limit exceeded`, `throttled`, `resource exhausted`, and periodic usage-window limits such as `weekly limit reached`, `monthly limit exhausted`, or Claude Code's `You've hit your session limit · resets 3pm`.
 
     Format/invalid-request errors are usually terminal because retrying the same payload would fail the same way, so OpenClaw surfaces them instead of rotating auth profiles. Known retry-repair paths can opt in explicitly: for example Cloud Code Assist tool call ID validation failures are sanitized and retried once through the `allowFormatRetry` policy.
 
@@ -458,6 +461,13 @@ The value is a TTL in milliseconds. `0` or unset disables the cache. Positive va
 
 Billing/credit failures (for example "insufficient credits" / "credit balance too low") are treated as failover-worthy. OpenClaw marks the credential as **disabled** for ten minutes initially and rotates to the next eligible profile/provider.
 
+When a provider says a request requires more credits or fewer `max_tokens`, the
+reply preserves the option to reduce the maximum output tokens. This means the
+requested budget exceeds the available credit or spending allowance, not
+necessarily that the account has no credit. Explicit key spending limits receive
+key-limit guidance; other billing failures retain balance and usage-limit guidance.
+These messages do not reduce token limits or add retries automatically.
+
 Configured inline API keys cannot retry during an active disable window. After the window expires, they become eligible again. Another billing failure starts a new ten-minute window. Stored auth profiles can also recover through bounded primary-provider checks during a disable window. Recharging does not itself clear persisted state, and upgrading leaves an already-active window at its existing deadline.
 
 <Note>
@@ -481,11 +491,13 @@ State is stored in the per-agent SQLite auth state:
 }
 ```
 
-Overloaded and rate-limit errors allow one same-provider auth-profile rotation by default before advancing to the next configured model fallback. The active runtime first uses its eligible same-model recovery budget. Auth-profile rotation and model fallback still require evidence that replaying the original attempt is safe.
+Overloaded and rate-limit errors allow one same-provider auth-profile rotation by default before advancing to the next configured model fallback. The active runtime first uses its eligible same-model recovery budget. Auth-profile rotation and model fallback still require evidence that replaying the original attempt is safe. One exception continues instead of replaying: when a rate limit the same model cannot wait out arrives after every tool in the attempt has settled, the next configured model fallback continues the turn from the recorded tool results without resending the request or rerunning tools.
 
 Confirmed pre-execution tool rejections do not by themselves make an attempt
 replay-unsafe. Non-replay-safe operations that started, or may have started,
-still block replay.
+still block replay. A completed Code Mode `exec` can qualify after file or skill
+reads when every host call has a completed read receipt. A suspended cell, a
+store write, or an action without that evidence still blocks fallback.
 
 ## Model fallback
 
@@ -547,7 +559,7 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
     - explicit aborts that are not timeout/failover-shaped
     - an incomplete embedded reply ending with a normal `stop` after bounded same-model recovery, unless the harness explicitly classifies the result as a fallback failure. If the host requires an answer, OpenClaw surfaces the incomplete-turn error; optional internal turns may finish silently. Replay safety does not establish that a different model would answer
     - context overflow after committed tool effects or delivered replies that cannot safely be replayed
-    - a provider request-size ceiling inside an embedded run (for example Groq's `413 ... on tokens per minute (TPM): Limit 8000, Requested 8098`), which remains terminal rather than compacting
+    - a provider request-size ceiling inside an embedded run (for example Groq's `413 ... on tokens per minute (TPM): Limit 8000, Requested 8098`), which remains terminal rather than compacting. Chat shows how many tokens the request needs and how many the provider allows. In an established chat, `/new` or `/reset` clears the accumulated conversation from the next request. If the first turn already exceeds the limit, choose a model or provider with a higher limit instead
     - a final unknown error when there are no candidates left
     - final provider refusals. Eligible Anthropic direct API-key requests handle refusal fallback within the provider request instead (see [Anthropic](/providers/anthropic#safety-refusal-fallback-claude-opus-5-and-fable-5))
 
@@ -669,6 +681,10 @@ That cooldown summary is model-aware:
 
 - unrelated model-scoped rate limits are ignored for the attempted provider/model chain
 - if the remaining block is a matching model-scoped rate limit, OpenClaw reports the last matching expiry that still blocks that model
+
+When chat skips its only model, it shows a provider reset date if the stored
+provider deadline matches the cooldown for that account and model. Older
+cooldowns without a recorded provider deadline still enforce their saved wait.
 
 ## Related config
 

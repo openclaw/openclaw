@@ -18,6 +18,7 @@ import type { SessionAgentStatus } from "../../../packages/gateway-protocol/src/
 import type { SessionCommunicationPolicy } from "../../../packages/gateway-protocol/src/session-communication.js";
 import type { PreemptiveCompactionRoute as SessionContextBudgetStatusRoute } from "../../agents/embedded-agent-runner/run/preemptive-compaction.types.js";
 import type { ChatType } from "../../channels/chat-type.js";
+import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
 import type {
   CronScheduledToolCallerOrigin,
   CronScheduledToolPolicy,
@@ -151,9 +152,9 @@ export type SessionDiffBaseline = {
 
 export type CliSessionBinding = {
   sessionId: string;
-  /** Last successful assistant boundary accepted by the backend's resume contract. */
+  /** Last transcript checkpoint accepted by the backend's resume contract. */
   resumeCheckpointId?: string;
-  /** Resume with the backend's fork argument once, then clear before process start. */
+  /** Fork this source on resume until a distinct successor is saved. */
   forkNextResume?: true;
   /** Trust an explicitly attached CLI session even when auth, prompt, or MCP fingerprints drift. */
   forceReuse?: boolean;
@@ -433,6 +434,8 @@ type SessionEntryCore = SessionEntryProvenance &
     delegatedOperatorSource?: QueuedOperatorRecoverySource;
     /** Session-scoped tool deny entries inherited from the caller that created this session. */
     inheritedToolDeny?: string[];
+    /** Telegram account and conversation limits captured when this session was spawned. */
+    inheritedTelegramPostingRestrictions?: readonly TelegramPostingRestriction[];
     /** Session-scoped tool allow entries inherited from the caller that created this session. */
     inheritedToolAllow?: string[];
     /** Host-created native execution exception; the full inherited snapshot still owns completion. */
@@ -701,6 +704,10 @@ export type SessionScheduledMemoryParent = {
 };
 
 export type InternalSessionEntryCore = SessionEntryCore & {
+  /** A failed naming attempt released the transcript fallback; retries must not hide it. */
+  titleFallbackReady?: true;
+  /** Last human tool definition, bound to this incarnation and carrying no authoring grant. */
+  skillLibraryAuthoringPresentation?: import("../../skills/library/authoring.js").SavedSkillPresentation;
   /**
    * Written only by cron run preparation on a child-placement `:run:` row, so a
    * session the run spawns can resolve its memory audience through that parent.

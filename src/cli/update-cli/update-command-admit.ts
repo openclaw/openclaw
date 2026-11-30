@@ -126,8 +126,8 @@ async function inspectUpdateAdmission(
     const serviceAccount = await inspectSystemServiceAccountForAdmission({
       env: process.env,
       root,
-      packageManager: context.installation.packageManager,
-      candidateVersion,
+      installation: context.installation,
+      target: context.target,
     });
     if (serviceAccount) {
       return {

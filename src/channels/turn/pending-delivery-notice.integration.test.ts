@@ -16,6 +16,7 @@ import {
 } from "../../infra/outbound/delivery-completion.js";
 import { createPendingFinalFixture } from "../../infra/outbound/delivery-queue.test-helpers.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
+import { peekSystemEvents, resetSystemEventsForTest } from "../../infra/system-events.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -64,7 +65,7 @@ describe("pending delivery notice end to end", () => {
   const settle = (state: "queued" | "unknown") =>
     settlePendingFinalDelivery(completion, state, ["prepared"]);
   const visible = async () => ({ visibleReplySent: true });
-  const finalPayload = (bindCustody = true, custody = completion) => {
+  const finalPayload = (bindCustody: boolean, custody = completion) => {
     const payload = { text: "the final answer" };
     return bindCustody
       ? setReplyPayloadMetadata(payload, { pendingFinalDeliveryCompletion: custody })
@@ -88,6 +89,7 @@ describe("pending delivery notice end to end", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    resetSystemEventsForTest();
     sendNotice.mockResolvedValue({ suppressed: false });
     appendAssistantMessageToSessionTranscript.mockResolvedValue({ ok: true });
     storePath = path.join(sessionDirs.make(), "sessions.json");
@@ -144,7 +146,7 @@ describe("pending delivery notice end to end", () => {
     expect(entry()?.pendingDeliveryNotice?.state).toBe("owed");
   });
   const freshTurn = () => runTurn(visible, false);
-  function queueFinal(prepared = false, custody = completion, beforeIdle = Promise.resolve()) {
+  function queueFinal(prepared: boolean, custody = completion, beforeIdle = Promise.resolve()) {
     dispatchCore.mockImplementationOnce(async (params) => {
       const dispatcher = createReplyDispatcher(params.dispatcherOptions);
       const payload = finalPayload(true, custody);
@@ -264,6 +266,11 @@ describe("pending delivery notice end to end", () => {
     expect(current?.pendingDeliveryNotice).toBeUndefined();
     expect(deliver).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledExactlyOnceWith(error, { kind: "final" });
+    expect(peekSystemEvents(sessionKey)).toEqual(
+      failure === "rejected"
+        ? ["Your previous reply was not delivered: sender preflight failed"]
+        : [],
+    );
 
     await freshTurn();
     expect(sendNotice).not.toHaveBeenCalled();
