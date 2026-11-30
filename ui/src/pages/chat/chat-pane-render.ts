@@ -125,6 +125,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       this.context.runtimeConfig.state,
     );
     const currentAgentId = resolveChatAgentId(state);
+    const onModelSetup = () => navigateToModelProvider(this.context, currentAgentId);
     const catalogKey = parseCatalogSessionKey(state.sessionKey);
     const catalog = catalogKey !== null;
     const overlays = this.context?.overlays;
@@ -147,7 +148,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       catalogRetired: state.chatModelCatalogRetired,
       catalogInitialized: state.chatModelCatalogInitialized,
       catalogError: state.chatModelCatalogError,
-      onSetup: () => this.context.navigate("model-setup"),
+      onSetup: onModelSetup,
     });
     const placementStartup = this.context.placementStartup.get(state.sessionKey);
     const pendingReason = chatSendPendingReason(state, state.sessionKey, placementStartup !== null);
@@ -260,7 +261,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
           contextWindowAccess: mutationAccess.contextWindow,
           permissionAccess: mutationAccess.permission,
           canSelectFull: hasOperatorAdminAccess(gatewaySnapshot.hello?.auth ?? null),
-          onModelSetup: () => this.context.navigate("model-setup"),
+          onModelSetup,
           onProviderSettings: (provider) =>
             navigateToModelProvider(this.context, currentAgentId, provider),
           onModelAccounts: () => this.context.navigate("profile"),
@@ -318,6 +319,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const sessionDisabledBanner = this.sessionDisabledBanner({
       catalogDisabledReason,
       modelSetupRequired,
+      onModelSetup,
       restartRecoveryTombstoned,
       selectedSessionArchived,
       selectedSessionId: selectedSession?.sessionId?.trim() || undefined,
@@ -497,7 +499,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       ...composerAvailability,
       modelSetupRequired:
         modelSetupRequired && !selectedSessionArchived && !restartRecoveryTombstoned,
-      onModelSetup: () => this.context.navigate("model-setup"),
+      onModelSetup,
       error: providerPaused ? null : state.lastError,
       diskSpace: placementComposer.diskSpace,
       workerRuntimeInstall: placementComposer.workerRuntimeInstall,

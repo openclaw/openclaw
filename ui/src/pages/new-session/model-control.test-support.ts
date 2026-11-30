@@ -17,6 +17,7 @@ export function contextWith(
 ) {
   const request = vi.fn().mockResolvedValue({ models });
   const navigate = vi.fn();
+  const selectSettingsAgent = vi.fn();
   const listeners = new Set<Parameters<ApplicationGateway["subscribeEvents"]>[0]>();
   const emitCatalogChanged = (
     event: "config.changed" | "chat.metadata.changed" = "chat.metadata.changed",
@@ -46,6 +47,7 @@ export function contextWith(
     ownerListeners[owner].forEach((listener) => listener());
   const context = {
     navigate,
+    settingsAgentSelection: { set: selectSettingsAgent },
     agents: { subscribe: subscribe("agents") },
     config: { subscribe: subscribe("config"), current: {} },
     gateway: {
@@ -79,7 +81,15 @@ export function contextWith(
       },
     },
   } as unknown as ApplicationContext;
-  return { context, navigate, request, emitCatalogChanged, publish, ownerListeners };
+  return {
+    context,
+    navigate,
+    selectSettingsAgent,
+    request,
+    emitCatalogChanged,
+    publish,
+    ownerListeners,
+  };
 }
 
 export function renderControl(

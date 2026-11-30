@@ -151,7 +151,7 @@ describe("new-session model controls", () => {
   });
 
   it("renders an all-cold catalog as setup actions", async () => {
-    const { control, context, draw, navigate } = setup(
+    const { control, context, navigate, selectSettingsAgent } = setup(
       [luna, sol].map((model) =>
         Object.assign({}, model, {
           available: false,
@@ -159,7 +159,12 @@ describe("new-session model controls", () => {
         } satisfies Pick<ModelCatalogEntry, "available" | "unavailableReason">),
       ),
     );
-    control.load(context, "main", true);
+    const draw = () =>
+      renderControl(control, context, "writer", {
+        id: "writer",
+        model: { primary: "openai/gpt-5.6-luna" },
+      });
+    control.load(context, "writer", true);
     await vi.waitFor(() =>
       expect(draw().querySelector('[data-chat-model-catalog-state="ready"]')).not.toBeNull(),
     );
@@ -176,7 +181,9 @@ describe("new-session model controls", () => {
     ).toBe(true);
     expect(container.textContent).toContain("No models available");
     container.querySelector<HTMLButtonElement>('[data-chat-model-setup="true"]')!.click();
-    expect(navigate).toHaveBeenCalledWith("model-setup");
+    expect(selectSettingsAgent).toHaveBeenCalledWith("writer");
+    expect(selectSettingsAgent).toHaveBeenCalledBefore(navigate);
+    expect(navigate).toHaveBeenCalledWith("model-providers", { search: "?connect=1" });
   });
 
   it("does not restore a stale preference when picker-open recovery succeeds", async () => {

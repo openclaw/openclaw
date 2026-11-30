@@ -19,6 +19,7 @@ import { focusChatComposerFromPrintableKeydown } from "../chat/chat-pane-shared.
 import { installChatComposerPickerDismissal } from "../chat/components/chat-picker-overlay.ts";
 import type { SidebarContent } from "../chat/components/chat-sidebar-content-types.ts";
 import type { renderWelcomeState } from "../chat/components/chat-welcome.ts";
+import { navigateToModelProvider } from "../model-providers/navigation.ts";
 import * as catalog from "./catalog-target.ts";
 import { NewSessionDictationControl } from "./composer-dictation-control.ts";
 import type { NewSessionComposerOptions } from "./composer.tsx";
@@ -446,7 +447,7 @@ export class NewSessionPageOwner extends ControllerHost {
       hideSecondaryContent: this.submission.visibility === "incognito",
       fadeSecondaryContent: this.submission.message.trim().length > 0,
       modelSetupRequired: this.submission.requiresModelSetup(),
-      onModelSetup: () => this.context?.navigate("model-setup"),
+      onModelSetup: () => navigateToModelProvider(this.context, this.place.agentId),
       sessions: this.context?.sessions.state.result,
       sessionKey: buildAgentMainSessionKey({
         agentId: this.place.agentId || "main",

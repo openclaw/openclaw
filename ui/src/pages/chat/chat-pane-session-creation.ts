@@ -35,6 +35,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
   protected sessionDisabledBanner(params: {
     catalogDisabledReason: string | null | undefined;
     modelSetupRequired: boolean;
+    onModelSetup: () => void;
     restartRecoveryTombstoned: boolean;
     selectedSessionArchived: boolean;
     selectedSessionId: string | undefined;
@@ -112,11 +113,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
         },
       };
     }
-    return params.modelSetupRequired
-      ? createChatModelSetupBanner(() =>
-          this.context.navigate("model-providers", { search: "?connect=1" }),
-        )
-      : undefined;
+    return params.modelSetupRequired ? createChatModelSetupBanner(params.onModelSetup) : undefined;
   }
 
   protected restartRecoveryComposerBanner() {
