@@ -274,7 +274,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const [root, npmCli, cache, scratch, referenceFile, output] = process.argv.slice(2);
   try {
     assert.equal(process.platform, "linux");
-    assert.equal(process.version, "v24.22.1");
+    assert.equal(process.version, "v24.22.3");
     const bytes = readInput(referenceFile);
     const reference = JSON.parse(bytes);
     const result = await attestInstalledTerminalDependencies({

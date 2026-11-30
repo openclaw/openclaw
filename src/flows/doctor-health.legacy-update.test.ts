@@ -644,7 +644,7 @@ it("records advisory restoration when the service runs without verified readines
   // Exercise Gateway readiness after repair, not runtime capability admission.
   vi.spyOn(runtimePaths, "resolveNodeRuntimeInfo").mockResolvedValue({
     status: "supported",
-    version: "26.8.1",
+    version: "26.12.1",
     sqliteVersion: "3.53.4",
     sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
     nodeSharedSqlite: false,

@@ -164,7 +164,7 @@ jobs:
         with:
           cache-mode: off
           install-bun: "true"
-          node-version: "24.22.1"
+          node-version: "24.22.3"
 
       - name: Setup Android toolchain
         uses: ./.mobile-release-tooling/.github/actions/setup-android-toolchain

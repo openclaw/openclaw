@@ -373,7 +373,7 @@ export function createNodeWorkerContainerFixture(
         },
         env: {},
         mounts: [],
-        image: "node:24.22.1-slim",
+        image: "node:24.22.3-slim",
         entry: bundleEntry,
         workerArgs: ["--internal-worker-session"],
         status: params.status ?? "running",

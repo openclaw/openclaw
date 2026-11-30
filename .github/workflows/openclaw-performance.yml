@@ -142,7 +142,7 @@ jobs:
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           package-manager-cache: false
 
       - name: Resolve OpenClaw target ref
@@ -1353,7 +1353,7 @@ jobs:
         if: steps.download.outcome == 'success'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           package-manager-cache: false
 
       - name: Prepare clawgrit report commit
@@ -1867,7 +1867,7 @@ jobs:
         timeout-minutes: 5
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.22.3
           check-latest: false
           package-manager-cache: false
 
@@ -1904,7 +1904,7 @@ jobs:
         with:
           package-manager-file: node-cache-workload/package.json
           lockfile-path: node-cache-workload/pnpm-lock.yaml
-          node-version: 24.22.1
+          node-version: 24.22.3
           cache-mode: "off"
 
       - name: Prepare fixed workload dependencies and generated types
@@ -2077,7 +2077,7 @@ jobs:
       - name: Set up diagnostic Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.22.3
           check-latest: false
           package-manager-cache: false
 
@@ -2187,7 +2187,7 @@ jobs:
       - name: Set up benchmark Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24.22.1
+          node-version: 24.22.3
           check-latest: false
 
       - name: Install benchmark pnpm

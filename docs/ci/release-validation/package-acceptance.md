@@ -174,7 +174,7 @@ on the candidate-relative predecessor. The lane does not run an extra Doctor or
 omit those fixtures to turn a failed schema upgrade into a pass.
 
 Current cross-OS tooling runs packaged fresh-install and upgrade checks on both
-Node 24.22.1 and the Node 26.12.1 support floor across Linux, Windows, and macOS.
+Node 24.22.3 and Node 26.12.1 across Linux, Windows, and macOS.
 Both runtime variants consume the
 same prepared candidate tarball. A focused `suite_filter` selects both Node
 variants; the Node 26 jobs and artifacts have distinct names. Installer and

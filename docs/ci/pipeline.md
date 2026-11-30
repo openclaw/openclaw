@@ -477,14 +477,13 @@ newest patch. Compare exact versions when measuring a toolchain change, and
 measure setup separately from the test body.
 
 Preflight's manifest bootstrap uses the exact `NODE_VERSION` pin in `ci.yml`
-(24.22.1). Unlike the repository helper, `actions/setup-node` can satisfy a
+(24.22.3). Unlike the repository helper, `actions/setup-node` can satisfy a
 `24.x` request from an older cached patch below OpenClaw's support floor.
 
 CI's execution version does not define the supported user runtime matrix.
-`package.json` accepts Node 24.16.0+ on 24.x and Node 26.1.0+; CI exercises the recommended
-security patches instead. The full manual CI graph checks Node 24.22.1; `node-runtime-compat.yml` checks Node 26.12.1 weekly and on
-dispatch. Current packaged fresh-install and upgrade checks run on both
-Node 24.22.1 and Node 26.12.1, with Windows Node 24 fresh-install proof on 24.22.1.
+`package.json` accepts Node 24.22.3+ on 24.x or Node 26.12.0+. The full manual CI graph checks Node 24.
+`node-runtime-compat.yml` checks Node 26.12.1, which includes the recommended security patch, weekly and on dispatch.
+Packaged fresh-install and upgrade checks exercise both Node lines, including fresh installs on Windows.
 Both runtime variants use the same candidate package. These support cells stay
 independent of changes to the ordinary execution pin; source/build smoke alone
 does not prove an installed upgrade. See the

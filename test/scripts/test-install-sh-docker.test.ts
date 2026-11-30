@@ -1017,14 +1017,14 @@ printf 'status=%s\\n' "$status"
 
   it.each([
     {
-      version: "24.22.1",
+      version: "24.22.3",
       options: { sqlite: false },
-      error: "unsupported node 24.22.1: missing node:sqlite",
+      error: "unsupported node 24.22.3: missing node:sqlite",
     },
     {
-      version: "24.17.0",
+      version: "24.22.3",
       options: { sqliteVersion: "3.51.2" },
-      error: "unsupported node 24.17.0: unsafe SQLite 3.51.2",
+      error: "unsupported node 24.22.3: unsafe SQLite 3.51.2",
     },
   ])("validates non-root Node $version with $options", ({ version, options, error }) => {
     const result = runNonrootNodePreflight(version, options);
@@ -1034,9 +1034,11 @@ printf 'status=%s\\n' "$status"
 
   it("accepts non-root smoke Node runtimes that match the installer runtime floor", () => {
     expect(runNonrootNodePreflight("22.23.2").status).toBe(1);
-    expect(runNonrootNodePreflight("24.22.1").status).toBe(0);
-    expect(runNonrootNodePreflight("26.0.0").status).toBe(1);
-    expect(runNonrootNodePreflight("26.12.1").status).toBe(0);
+    expect(runNonrootNodePreflight("24.22.2").status).toBe(1);
+    expect(runNonrootNodePreflight("24.22.3").status).toBe(0);
+    expect(runNonrootNodePreflight("25.9.0").status).toBe(1);
+    expect(runNonrootNodePreflight("26.11.0").status).toBe(1);
+    expect(runNonrootNodePreflight("26.12.0").status).toBe(0);
   });
 
   it("installs Playwright into the runtime browser cache", () => {

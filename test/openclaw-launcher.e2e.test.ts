@@ -296,7 +296,7 @@ describe("openclaw launcher", () => {
       await fs.mkdir(path.dirname(native), { recursive: true });
       await fs.writeFile(native, 'process.stdout.write("native-frame");');
       const result = await runPreloadedLauncher(
-        'Object.defineProperty(process.versions, "node", { value: "24.21.0" });',
+        'Object.defineProperty(process.versions, "node", { value: "26.12.0" });',
         ["browser", "extension", "native-host"],
       );
       expectOutput(result, "native-frame");
@@ -471,7 +471,7 @@ describe("openclaw launcher", () => {
     ])(
       "warns once on stderr without installing for a certificate-only gap ($args, cache=$compileCache)",
       async ({ compileCache, args }) => {
-        const fixture = await prepareRecovery({ version: "24.21.0" });
+        const fixture = await prepareRecovery({ version: "26.12.0" });
         await writeEntry(`
         const { emitNodeSecurityWarning } = await import("../node-version.mjs");
         emitNodeSecurityWarning?.(process.versions.node);
@@ -490,7 +490,7 @@ describe("openclaw launcher", () => {
         expect(JSON.parse(result.stdout)).toEqual({ started: true });
         expect(result.stderr.match(/SECURITY WARNING/g)).toHaveLength(1);
         expect(result.stderr).toContain("eMudhra");
-        expect(result.stderr).toContain("24.22.1+");
+        expect(result.stderr).toContain("24.22.3+");
         expect(result.stderr).toContain("26.12.1+");
         expect(result.stderr).not.toContain("Update NodeJS:");
         await expectAbsent(fixture.installLog);
@@ -498,7 +498,7 @@ describe("openclaw launcher", () => {
     );
 
     it("prefers an installed patched Node for a certificate-only gap", async () => {
-      const fixture = await prepareRecovery({ version: "24.21.0", cached: true });
+      const fixture = await prepareRecovery({ version: "26.12.0", cached: true });
       const result = fixture.run("", ["status", "--json"]);
       expect(result.status, result.stderr).toBe(17);
       expect(JSON.parse(result.stdout).recovered).toBe(true);
@@ -593,7 +593,7 @@ describe("openclaw launcher", () => {
     });
 
     it.each([
-      { version: "24.22.1", broken: false },
+      { version: "24.22.3", broken: false },
       { version: "26.12.1", broken: true },
     ])(
       "admits pending lifecycle according to SQLite capability: $version",
@@ -653,21 +653,27 @@ describe("openclaw launcher", () => {
     expect(result.stdout).toBe("diagnostic-entry\n");
   });
 
-  it("admits compatible Node below the recommended security patches with lossless SQLite", async () => {
+  it("gates packaged gateway startup at the Node floors even with lossless SQLite", async () => {
     await writeEntry('process.stdout.write("runtime-loaded\\n");\n');
-    for (const version of ["24.15.9", "24.16.0", "24.22.0", "26.1.0"]) {
+    for (const [version, admitted] of [
+      ["24.22.2", false],
+      ["24.22.3", true],
+      ["26.11.0", false],
+      ["26.12.0", true],
+    ] as const) {
       const result = await runPreloadedLauncher(
         `Object.defineProperty(process.versions, "node", { value: ${JSON.stringify(version)} });`,
         ["gateway", "start"],
+        { env: { HOME: root, OPENCLAW_HOME: root, OPENCLAW_NODE_UPDATE_RESPAWNED: "1" } },
       );
 
-      if (version !== "24.15.9") {
+      if (admitted) {
         expect(result.status, version).toBe(0);
         expect(result.stdout, version).toContain("runtime-loaded");
       } else {
         expect(result.status, version).toBe(1);
         expect(result.stderr, version).toContain(
-          `openclaw: Node ${version}: openclaw requires Node >=24.16.0 <25, or >=26.1.0`,
+          `openclaw: Node ${version}: openclaw requires Node >=24.22.3 <25, or >=26.12.0`,
         );
       }
     }

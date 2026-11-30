@@ -54,7 +54,7 @@ permissions:
 env:
   FAST_TRACK_REQUEST_JSON: ${{ inputs.fast_track_request }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.22.3"
 
 jobs:
   recover:

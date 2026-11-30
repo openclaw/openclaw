@@ -10,7 +10,7 @@ import {
 } from "./runtime-guard.js";
 
 const state = vi.hoisted(() => ({
-  version: "24.22.1",
+  version: "24.22.3",
   error: vi.fn(),
   run: vi.fn(),
   diagnosticLoads: 0,
@@ -77,7 +77,7 @@ function runtimeDetails(
 ) {
   return {
     kind,
-    version: kind === "bun" ? "1.4.4" : "24.22.1",
+    version: kind === "bun" ? "1.4.4" : "24.22.3",
     execPath: `/usr/bin/${kind}`,
     pathEnv: "/usr/bin",
     hasNodeSqlite: true,
@@ -99,7 +99,7 @@ describe("runtime-guard", () => {
     delete globals[warningKey];
     try {
       const details = runtimeDetails("node", {
-        version: "24.21.0",
+        version: "26.12.0",
         sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
       });
       await assertSupportedRuntime(runtime, details, undefined, false);
@@ -132,10 +132,10 @@ describe("runtime-guard", () => {
   });
 
   it.each([
-    ["24.22.1", true, true],
-    ["24.22.1", false, false],
-    ["24.15.0+vendor.1", true, false],
-    ["24.15.0+vendor.1", false, false],
+    ["24.22.3", true, true],
+    ["24.22.3", false, false],
+    ["24.22.2+vendor.1", true, false],
+    ["24.22.2+vendor.1", false, false],
   ] as const)("gates Node %s with lossless SQLite %s", async (version, lossless, admitted) => {
     const runtime = createRuntime();
     const details = runtimeDetails("node", {
@@ -253,19 +253,19 @@ describe("runtime-guard", () => {
   });
 
   it.each([
-    ["24.15.0", false],
-    ["24.16.0", true],
+    ["24.22.2", false],
+    ["24.22.3", true],
     ["25.9.0", false],
-    ["26.0.0", false],
-    ["26.1.0", true],
+    ["26.11.0", false],
+    ["26.12.0", true],
     ["27.0.0", true],
     ["v27.0.0-head", true],
     ["27.0.0-nightly20261018f88a1d25e9", true],
     ["27.0.0-rc.1+vendor.1", true],
-    ["24.22.1-rc.1", false],
-    ["26.12.1-rc.1", false],
+    ["24.22.3-rc.1", false],
+    ["26.12.0-rc.1", false],
     ["27.0.0-01", false],
-    ["24.22.1+local.1", true],
+    ["24.22.3+local.1", true],
     ["24.15.0-rc.1", false],
     ["25.9.1-nightly.20260714", false],
     ["24.15", false],
@@ -319,7 +319,7 @@ describe("runtime-guard", () => {
     expect(runtime.error).toHaveBeenCalledOnce();
     expect(runtime.error).toHaveBeenCalledWith(
       [
-        "openclaw requires Node >=24.16.0 <25, or >=26.1.0.",
+        "openclaw requires Node >=24.22.3 <25, or >=26.12.0.",
         `Detected: ${detected}.`,
         `PATH searched: ${path}`,
         "Install Node: https://nodejs.org/en/download",
@@ -330,7 +330,7 @@ describe("runtime-guard", () => {
   });
 
   it.each([
-    ...["24.16.0", "24.22.0", "24.22.1", "26.1.0", "26.12.0"].map((version) =>
+    ...["24.22.3", "26.12.0", "26.12.1"].map((version) =>
       runtimeDetails("node", {
         version,
         sqliteVersion: "3.53.3",
@@ -473,14 +473,14 @@ describe("sealed worker runtime", () => {
 
   it.each([
     { version: "22.23.2", supported: false },
-    { version: "26.0.0", supported: false },
-    { version: "24.16.0", supported: true },
-    { version: "24.22.1", supported: true },
-    { version: "26.1.0", supported: true },
+    { version: "26.11.0", supported: false },
+    { version: "24.22.2", supported: false },
+    { version: "24.22.3", supported: true },
+    { version: "26.12.0", supported: true },
     { version: "26.12.1", supported: true },
   ])("handles worker runtime $version", async ({ version, supported }) => {
     state.version = version;
-    state.lossless = supported;
+    state.lossless = true;
     const stderr = supported ? undefined : vi.spyOn(process.stderr, "write").mockReturnValue(true);
     await expect(import("../worker/worker-deploy-entry.js")).resolves.toBeDefined();
     expect(process.exitCode).toBe(supported ? 0 : 1);
@@ -488,7 +488,7 @@ describe("sealed worker runtime", () => {
     expect(disconnect).toHaveBeenCalledOnce();
     expect(state.run).toHaveBeenCalledTimes(supported ? 1 : 0);
     if (supported) {
-      if (version === "24.16.0" || version === "26.1.0") {
+      if (version === "26.12.0") {
         expect(state.error).toHaveBeenCalledExactlyOnceWith(
           expect.stringContaining("SECURITY WARNING"),
         );

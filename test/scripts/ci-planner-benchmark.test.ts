@@ -315,7 +315,7 @@ describe("planner measurement dispatch", () => {
 });
 
 const hasGnuTime =
-  process.platform === "linux" && process.version === "v24.22.1" && existsSync("/usr/bin/time");
+  process.platform === "linux" && process.version === "v24.22.3" && existsSync("/usr/bin/time");
 
 describe.skipIf(!hasGnuTime)("real planner process boundary", () => {
   it("keeps a timed-out child visible and invalidates its accounting", async () => {

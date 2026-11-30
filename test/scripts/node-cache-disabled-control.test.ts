@@ -53,7 +53,7 @@ function definition() {
       status: "passed",
     })),
     runtime: {
-      node: "v24.22.1",
+      node: "v24.22.3",
       v8: "fixture",
       platform: "linux",
       architecture: "x64",
@@ -289,7 +289,7 @@ it
   .runIf(
     process.platform === "linux" &&
       process.arch === "x64" &&
-      process.version === "v24.22.1" &&
+      process.version === "v24.22.3" &&
       !process.versions.bun,
   )
   .each([
@@ -367,7 +367,7 @@ it
   .runIf(
     process.platform === "linux" &&
       process.arch === "x64" &&
-      process.version === "v24.22.1" &&
+      process.version === "v24.22.3" &&
       !process.versions.bun,
   )
   .each([

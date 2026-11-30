@@ -144,7 +144,7 @@ env:
   FAST_TRACK_REQUEST_JSON: ${{ inputs.fast_track_request }}
   RETIRED_LINE_PUBLICATION_REASON: ${{ inputs.retired_line_publication_reason }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.22.3"
   CLAWHUB_ONLY: ${{ inputs.release_profile == 'clawhub-only' && 'true' || 'false' }}
 
 jobs:

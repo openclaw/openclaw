@@ -67,7 +67,7 @@ runs:
     - name: Setup Node environment
       uses: ./.github/actions/setup-node-env
       with:
-        node-version: "24.22.1"
+        node-version: "24.22.3"
         install-bun: "false"
         cache-mode: "off"
 

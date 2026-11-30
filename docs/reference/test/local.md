@@ -92,8 +92,7 @@ reconcile dependencies before the remote wrapper starts.
 
 ## Core commands
 
-Node 24.22.1+ or Node 26.12.1+ is required for orchestration and build preparation.
-Older Node bindings can truncate SQLite TEXT values at embedded NUL characters.
+For orchestration and build preparation, use Node 24.22.3+ on 24.x or Node 26.12.1+. Node 26.12.0 meets the runtime minimum but lacks the recommended security patch. See [Node.js compatibility](/install/node-compatibility).
 
 ### OpenClaw Bun fork
 

@@ -281,7 +281,7 @@ function runBenchmarkCli(extraArgs: string[], includeManifest = true) {
 
 function cacheManifest(): NodeCacheManifest {
   const runtime = {
-    node: "v24.22.1",
+    node: "v24.22.3",
     v8: "fixture-v8",
     platform: "linux",
     architecture: "x64",
@@ -710,7 +710,7 @@ itUnix("records failed qualification admission without starting a measured child
   expect(existsSync(scratchDir)).toBe(false);
 });
 
-it.runIf(process.platform === "linux" && process.version === "v24.22.1" && !process.versions.bun)(
+it.runIf(process.platform === "linux" && process.version === "v24.22.3" && !process.versions.bun)(
   "qualifies native cache diagnostics through the real CLI and Node runtime",
   async () => {
     const root = realpathSync(tempDirs.make("node-cache-diagnostics-"));
@@ -754,7 +754,7 @@ it.runIf(process.platform === "linux" && process.version === "v24.22.1" && !proc
 
 // The production case requires GNU time and the pinned runtime. macOS/Bun helper
 // controls above do not substitute for this Linux execution proof.
-it.runIf(process.platform === "linux" && process.version === "v24.22.1" && !process.versions.bun)(
+it.runIf(process.platform === "linux" && process.version === "v24.22.3" && !process.versions.bun)(
   "measures prepared Node-cache pairs with inclusive cleanup and preserves failed cases",
   async () => {
     const root = realpathSync(tempDirs.make("node-cache-lifecycle-"));

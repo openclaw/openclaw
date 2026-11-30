@@ -37,7 +37,7 @@ curl -fsSL https://openclaw.ai/install.sh | bash
 iwr -useb https://openclaw.ai/install.ps1 | iex
 ```
 
-Already manage Node.js? Install the published package instead (Node 24.16.0+ on 24.x or 26.1.0+; 24.22.1+/26.12.1+ strongly recommended for security):
+Already manage Node.js? Install the published package instead (Node 24.22.3+ on 24.x or 26.12.0+; use 26.12.1+ on Node 26 for the security patch):
 
 ```bash
 npm install -g openclaw@latest --allow-scripts=openclaw

@@ -104,7 +104,7 @@ jobs:
         uses: ./.github/actions/setup-node-env
         with:
           cache-mode: restore
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           install-bun: "true"
           build-all-cache-scope: full
       - name: Build dist for repo E2E
@@ -150,7 +150,7 @@ jobs:
         uses: ./.github/actions/setup-node-env
         with:
           cache-mode: restore
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           install-bun: "true"
           native-secret-service: ${{ startsWith(matrix.command, 'pnpm test:e2e:gateway') && 'true' || 'false' }}
       - name: Download repo E2E build

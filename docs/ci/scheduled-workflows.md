@@ -447,7 +447,7 @@ qualification.
 #### Node compile-cache diagnostic qualification
 
 Before using native cache diagnostics to admit a benchmark, qualify their meaning
-on Linux with Node **24.22.1**:
+on Linux with Node **24.22.3**:
 
 ```bash
 node scripts/vitest-pair-benchmark.mts \
@@ -475,8 +475,8 @@ disabled, an empty cache, a restored seed, and changed source at the same path.
 It requires a successful native cache read and explicit V8 acceptance for the
 seeded case. Incomplete, duplicate, interleaved, or contradictory source records
 fail qualification. The grammar follows Node's pinned
-[cache reader and acceptance result](https://github.com/nodejs/node/blob/v24.22.1/src/compile_cache.cc)
-and [ESM cache consumption](https://github.com/nodejs/node/blob/v24.22.1/src/module_wrap.cc).
+[cache reader and acceptance result](https://github.com/nodejs/node/blob/v24.22.3/src/compile_cache.cc)
+and [ESM cache consumption](https://github.com/nodejs/node/blob/v24.22.3/src/module_wrap.cc).
 
 The result contains runtime identities, source and log digests, four control
 observations, complete logs, and a terminal manifest. Owned scratch is removed
@@ -544,7 +544,7 @@ excluded, regardless of their input flags.
 
 The job prepares dependencies online with the workload's pinned pnpm installer,
 frozen lockfile and isolated store. It generates Kysely types before the control
-runner snapshots the prepared tree. Node is pinned to `24.22.1`; the committed
+runner snapshots the prepared tree. Node is pinned to `24.22.3`; the committed
 public definition also binds its executable hash, the five workload sources and
 twenty expected cases. The observed runtime fingerprint is retained before the
 fixed-runtime comparison, including its executable SHA-256. Preparation has a

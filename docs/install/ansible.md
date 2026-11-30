@@ -41,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/openclaw/openclaw-ansible/main/inst
 1. Tailscale (mesh VPN), only when `tailscale_enabled=true`
 2. UFW firewall (SSH only, plus Tailscale when enabled), fail2ban for SSH, and unattended security upgrades
 3. Docker CE + Compose V2 (default agent sandbox backend)
-4. Node.js from NodeSource (major version set by `nodejs_version`) and pnpm. OpenClaw accepts Node 24.16.0+ on 24.x or 26.1.0+; 24.22.1+/26.12.1+ is strongly recommended for security. Check `node --version` after the install.
+4. Node.js from NodeSource (major version set by `nodejs_version`) and pnpm. OpenClaw accepts Node 24.22.3+ on 24.x or 26.12.0+; use 26.12.1+ on Node 26 for the security patch. Check `node --version` after the install.
 5. OpenClaw, installed host-based with pnpm as the `openclaw` user, not containerized
 
 The playbook does not create `openclaw.json` or a Gateway service. Onboarding does both: it installs the Gateway as the systemd **user** service `openclaw-gateway.service` of the `openclaw` user. The installer does not add systemd sandboxing directives (such as `NoNewPrivileges` or `PrivateTmp`) to that unit.

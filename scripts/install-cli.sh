@@ -127,16 +127,16 @@ OPENCLAW_EFFECTIVE_HOME="$(resolve_home_path "${OPENCLAW_HOME:-$HOME}")"
 PREFIX="${OPENCLAW_PREFIX:-${HOME}/.openclaw}"
 OPENCLAW_VERSION="${OPENCLAW_VERSION:-latest}"
 REQUIRED_COMPATIBLE_VERSION=""
-DEFAULT_NODE_VERSION="24.22.1"
+DEFAULT_NODE_VERSION="24.22.3"
 NODE_VERSION="${OPENCLAW_NODE_VERSION:-${DEFAULT_NODE_VERSION}}"
 NODE_VERSION_REQUESTED=0
 if [[ -n "${OPENCLAW_NODE_VERSION:-}" ]]; then
   NODE_VERSION_REQUESTED=1
 fi
 # Compatibility floors mirror node-version.mjs, not the patched download default.
-MIN_NODE_24_VERSION="24.16.0"
-MIN_NODE_26_VERSION="26.1.0"
-SUPPORTED_NODE_VERSION_LABEL="Node 24.16.0+ or Node 26.1.0+"
+MIN_NODE_24_VERSION="24.22.3"
+MIN_NODE_26_VERSION="26.12.0"
+SUPPORTED_NODE_VERSION_LABEL="Node 24.22.3+ on 24.x or Node 26.12.0+"
 NODE_RELEASE_VERSION_CORE=""
 APK_NODE_BIN_DIR="/usr/bin"
 NPM_LOGLEVEL="${OPENCLAW_NPM_LOGLEVEL:-error}"
@@ -169,7 +169,7 @@ FAQ: https://docs.openclaw.ai/start/faq
   --no-git-update                     Skip rebasing local main (Git fetches can still occur)
   --version <ver>                     OpenClaw version (default: latest)
   --compatible-with <ver>             Refuse a CLI that cannot modify config written by <ver>
-  --node-version <ver>                Node version (default: 24.22.1)
+  --node-version <ver>                Node version (default: ${DEFAULT_NODE_VERSION})
   --node-only                         Install only a private Node runtime (no system package changes)
   --runtime-only                      Install CLI runtime without Gateway probes, service changes, or onboarding
   --onboard                           Run "openclaw onboard" after install
@@ -1037,7 +1037,7 @@ install_node() {
     installed_version="$("$stage/bin/node" -v 2>/dev/null || echo unknown)"
     required_version="$(required_node_version)"
     sqlite_version="$(node_binary_sqlite_version "$stage/bin/node")"
-    fail "Installed Node ${NODE_VERSION} must provide Node >= ${required_version} with WAL-reset-safe SQLite; found Node ${installed_version}, SQLite ${sqlite_version}. Re-run with --node-version 24.22.1 (or newer)"
+    fail "Installed Node ${NODE_VERSION} must provide Node >= ${required_version} with WAL-reset-safe SQLite; found Node ${installed_version}, SQLite ${sqlite_version}. Re-run with --node-version ${DEFAULT_NODE_VERSION} (or newer)"
   fi
   if [[ ! -e "$dir" ]]; then
     mv "$stage" "$dir"

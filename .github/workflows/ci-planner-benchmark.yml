@@ -67,7 +67,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           package-manager-cache: false
 
       - name: Setup pnpm from packageManager
@@ -75,7 +75,7 @@ jobs:
         with:
           package-manager-file: harness/package.json
           lockfile-path: harness/pnpm-lock.yaml
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache-mode: off
 
       - name: Verify checkout and toolchain identities
@@ -84,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$HARNESS_SHA"
-          test "$(node --version)" = v24.22.1
+          test "$(node --version)" = v24.22.3
           test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager.split("+")[0]')"
           /usr/bin/time --version
 
@@ -180,7 +180,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           package-manager-cache: false
 
       - name: Setup pnpm from packageManager
@@ -188,7 +188,7 @@ jobs:
         with:
           package-manager-file: harness/package.json
           lockfile-path: harness/pnpm-lock.yaml
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           cache-mode: off
 
       - name: Verify checkout and toolchain identities
@@ -199,7 +199,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$HARNESS_SHA"
           test "$(git -C ../workload rev-parse HEAD)" = "$WORKLOAD_SHA"
-          test "$(node --version)" = v24.22.1
+          test "$(node --version)" = v24.22.3
           test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager.split("+")[0]')"
           /usr/bin/time --version
 

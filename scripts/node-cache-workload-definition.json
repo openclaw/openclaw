@@ -155,11 +155,11 @@
     }
   ],
   "runtime": {
-    "node": "v24.22.1",
-    "v8": "13.6.233.17-node.58",
+    "node": "v24.22.3",
+    "v8": "13.6.233.17-node.63",
     "platform": "linux",
     "architecture": "x64",
-    "executableSha256": "e32e2d16081cf644f88392934288086e7662529d0d43277c34f7aad2207cfafb"
+    "executableSha256": "a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01"
   },
   "sourceIdentities": [
     {

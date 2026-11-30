@@ -72,7 +72,7 @@ esac
     return createHash(algorithm).update(bytes).digest("hex");
   }
   const hashes = {
-    node: archive("node", "node-v24.22.1-linux-x64.tar.xz", "sha256"),
+    node: archive("node", "node-v24.22.3-linux-x64.tar.xz", "sha256"),
     wrapper: archive("wrapper", "pnpm-12.15.0.tgz", "sha512"),
     native: archive("native", "exe.linux-x64-12.15.0.tgz", "sha512"),
   };
@@ -90,7 +90,7 @@ esac
 echo node-download >> ${JSON.stringify(join(root, "downloads"))}
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == "-o" ]]; then
-    cp ${JSON.stringify(join(origin, "node-v24.22.1-linux-x64.tar.xz"))} "$2"
+    cp ${JSON.stringify(join(origin, "node-v24.22.3-linux-x64.tar.xz"))} "$2"
     exit
   fi
   shift
@@ -118,7 +118,7 @@ exit 1
   // Only the trusted fixture's anchors change; candidate/image state never supplies them.
   script = script
     .replace(productionSpec, spec)
-    .replaceAll("6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6", hashes.node)
+    .replaceAll("4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb", hashes.node)
     .replaceAll(
       "c9cf9095947ef7e9ebdbd2787d1ce13286a98314c10e776affea5eca8ab55d4b9f9d01677db5d4305b9d0c82b31e2e78e658a71aa98e9977e7d0da2e7cd81c3a",
       hashes.native,
@@ -224,7 +224,7 @@ describe("scripts/crabbox-untrusted-bootstrap.sh", () => {
       const f = fixture();
       const archive =
         kind === "node"
-          ? "node-v24.22.1-linux-x64.tar.xz"
+          ? "node-v24.22.3-linux-x64.tar.xz"
           : kind === "wrapper"
             ? "pnpm-12.15.0.tgz"
             : "exe.linux-x64-12.15.0.tgz";
@@ -268,7 +268,7 @@ describe("scripts/crabbox-untrusted-bootstrap.sh", () => {
   it("refuses an invalid download after rejecting the image archive", () => {
     const f = fixture();
     for (const directory of [f.image, f.origin]) {
-      writeFileSync(join(directory, "node-v24.22.1-linux-x64.tar.xz"), "invalid");
+      writeFileSync(join(directory, "node-v24.22.3-linux-x64.tar.xz"), "invalid");
     }
     const result = f.run();
     expect(result.status).toBe(1);

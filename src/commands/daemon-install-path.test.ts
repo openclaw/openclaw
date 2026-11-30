@@ -21,7 +21,7 @@ vi.mock("../daemon/runtime-paths.js", () => ({
   resolvePreferredBunPath: async () => undefined,
   resolveSystemNodeInfo: async () => ({
     path: "/opt/node",
-    version: "24.19.0",
+    version: "24.22.3",
     status: "supported",
   }),
   renderSystemNodeWarning: () => undefined,

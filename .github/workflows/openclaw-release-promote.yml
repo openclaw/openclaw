@@ -49,13 +49,13 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
 
       - name: Setup trusted readiness dependencies
         uses: ./.github/actions/setup-pnpm-store-cache
         with:
           cache-mode: off
-          node-version: "24.22.1"
+          node-version: "24.22.3"
       - name: Install trusted readiness dependencies
         env:
           CI: "true"
@@ -99,13 +99,13 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
 
       - name: Setup trusted readiness dependencies
         uses: ./.github/actions/setup-pnpm-store-cache
         with:
           cache-mode: off
-          node-version: "24.22.1"
+          node-version: "24.22.3"
       - name: Install trusted readiness dependencies
         env:
           CI: "true"
@@ -181,13 +181,13 @@ jobs:
       - name: Setup trusted Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
 
       - name: Setup trusted readiness dependencies
         uses: ./.github/actions/setup-pnpm-store-cache
         with:
           cache-mode: off
-          node-version: "24.22.1"
+          node-version: "24.22.3"
       - name: Install trusted readiness dependencies
         env:
           CI: "true"
@@ -302,13 +302,13 @@ jobs:
       - name: Setup trusted Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
 
       - name: Setup trusted readiness dependencies
         uses: ./.github/actions/setup-pnpm-store-cache
         with:
           cache-mode: off
-          node-version: "24.22.1"
+          node-version: "24.22.3"
       - name: Install trusted readiness dependencies
         env:
           CI: "true"
@@ -364,13 +364,13 @@ jobs:
       - name: Setup trusted Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
 
       - name: Setup trusted readiness dependencies
         uses: ./.github/actions/setup-pnpm-store-cache
         with:
           cache-mode: off
-          node-version: "24.22.1"
+          node-version: "24.22.3"
       - name: Install trusted readiness dependencies
         env:
           CI: "true"
@@ -433,7 +433,7 @@ jobs:
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           package-manager-cache: false
       - name: Create Gateway release request token
         id: gateway_request_token
@@ -479,13 +479,13 @@ jobs:
       - name: Setup trusted Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
 
       - name: Setup trusted readiness dependencies
         uses: ./.github/actions/setup-pnpm-store-cache
         with:
           cache-mode: off
-          node-version: "24.22.1"
+          node-version: "24.22.3"
       - name: Install trusted readiness dependencies
         env:
           CI: "true"

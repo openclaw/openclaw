@@ -5,8 +5,8 @@ const NODE_RELEASE_VERSION_RE =
   /^v?((?:0|[1-9]\d*))\.((?:0|[1-9]\d*))\.((?:0|[1-9]\d*))(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u;
 
 const NODE_RELEASE_FLOORS = [
-  { major: 24, minor: 16, patch: 0 },
-  { major: 26, minor: 1, patch: 0 },
+  { major: 24, minor: 22, patch: 3 },
+  { major: 26, minor: 12, patch: 0 },
 ];
 // These security patches are strongly recommended, not runtime admission floors.
 const NODE_SECURITY_RELEASE_FLOORS = [
@@ -54,7 +54,7 @@ export function formatNodeSecurityWarning(value) {
   return (
     `Node.js ${value} is below the recommended security patch level. ` +
     "TLS may trust certificates signed with keys compromised in the October 2026 eMudhra incident. " +
-    "Upgrade to Node 24.22.1+ on the 24.x line or Node 26.12.1+."
+    "Upgrade to Node 24.22.3+ on the 24.x line or Node 26.12.1+."
   );
 }
 

@@ -142,7 +142,7 @@ function fixture() {
   });
   const preparedSha256 = sha256(JSON.stringify(prepared));
   writeJson(path.join(qualification, "prepared-inventory.json"), prepared);
-  const cacheFile = "v24.22.1-x64-fixture/entry";
+  const cacheFile = "v24.22.3-x64-fixture/entry";
   const seedRoot = path.join(qualification, "seed");
   const seedDirectory = path.join(seedRoot, path.dirname(cacheFile));
   const seedFile = path.join(seedRoot, cacheFile);
@@ -286,7 +286,7 @@ it
   .runIf(
     process.platform === "linux" &&
       process.arch === "x64" &&
-      process.version === "v24.22.1" &&
+      process.version === "v24.22.3" &&
       !process.versions.bun,
   )
   .each([

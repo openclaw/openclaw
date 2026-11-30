@@ -35,7 +35,7 @@ const refreshableService: PreManagedServiceStop = {
 
 const probeState = vi.hoisted(() => ({ text: true, container: false }));
 const sqliteProbe = { available: true, version: "3.51.3", text: true, blob: true, json: true };
-function runtimeInfo(version = "24.22.1") {
+function runtimeInfo(version = "24.22.3") {
   return {
     status: "supported" as const,
     version,
@@ -116,7 +116,7 @@ vi.mock("../../../node-sqlite.mjs", async (importOriginal) => {
 describe("package runtime compatibility guidance", () => {
   beforeEach(() => {
     vi.mocked(resolveBunRuntimeInfo).mockResolvedValue(runtimeInfo("1.4.4"));
-    stubRuntime({ node: "24.22.1", bun: undefined }, { execPath: path.resolve("/fixture/node") });
+    stubRuntime({ node: "24.22.3", bun: undefined }, { execPath: path.resolve("/fixture/node") });
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -279,19 +279,19 @@ describe("package runtime compatibility guidance", () => {
   it.each([
     [
       "/home/operator/.nvm/versions/node/v22.23.2/bin/node",
-      "nvm install 24.22.1 && nvm use 24.22.1",
+      "nvm install 24.22.3 && nvm use 24.22.3",
     ],
     ["/usr/bin/node", null],
     ["/source/node", null, "/fixture"],
     ["/home/operator/.nvm/../system/bin/node", null],
     [
       "/home/operator/.local/share/fnm/node-versions/v22.23.2/installation/bin/node",
-      "fnm install 24.22.1 && fnm use 24.22.1",
+      "fnm install 24.22.3 && fnm use 24.22.3",
     ],
-    ["/home/operator/.volta/tools/image/node/22.23.2/bin/node", "volta install node@24.22.1"],
+    ["/home/operator/.volta/tools/image/node/22.23.2/bin/node", "volta install node@24.22.3"],
     [
       "/custom/node-manager/versions/node/v22.23.2/bin/node",
-      "nvm install 24.22.1 && nvm use 24.22.1",
+      "nvm install 24.22.3 && nvm use 24.22.3",
     ],
   ])(
     "keeps the CLI and owned service reachable after switching %s",
@@ -307,7 +307,7 @@ describe("package runtime compatibility guidance", () => {
           serviceEnv: { OPENCLAW_PROFILE: "work", NVM_DIR: "/custom/node-manager" },
         },
       });
-      const prefix = command === "volta install node@24.22.1" ? "volta run --node 24.22.1 " : "";
+      const prefix = command === "volta install node@24.22.3" ? "volta run --node 24.22.3 " : "";
       const sourceEntry = path.join(sourceRoot ?? "/fixture", "openclaw.mjs");
       const cli = `node ${process.platform === "win32" ? quotePowerShellArg(sourceEntry) : quoteCliArg(sourceEntry)}`;
       expect(result).toMatchObject({ ok: false, failureFacts: runtimeFailure });
@@ -321,12 +321,12 @@ describe("package runtime compatibility guidance", () => {
           ? {
               kind: "select-runtime",
               command: command.startsWith("nvm")
-                ? expectedRuntimeSelectionCommand("nvm", "24.22.1")
+                ? expectedRuntimeSelectionCommand("nvm", "24.22.3")
                 : command.startsWith("fnm")
-                  ? expectedRuntimeSelectionCommand("fnm", "24.22.1")
+                  ? expectedRuntimeSelectionCommand("fnm", "24.22.3")
                   : command,
             }
-          : expectedRuntimeRecoverySteps("24.22.1")[1],
+          : expectedRuntimeRecoverySteps("24.22.3")[1],
       );
       expect(result.recoverySteps?.at(-1)).toEqual({
         kind: "continue-update",
@@ -356,7 +356,7 @@ describe("package runtime compatibility guidance", () => {
     }
     // The terminal shows only the block before the blank line; the owner step must be in it.
     expect(result.error.split("\n\n")[0]).toContain(
-      "have its deployment owner select Node 24.22.1 in the service definition",
+      "have its deployment owner select Node 24.22.3 in the service definition",
     );
   });
 
@@ -382,7 +382,7 @@ describe("package runtime compatibility guidance", () => {
       command:
         "export OPENCLAW_STATE_DIR='/service state' OPENCLAW_CONFIG_PATH=/service-launch/config.json OPENCLAW_SYSTEMD_UNIT=custom-gateway.service; unset OPENCLAW_HOME OPENCLAW_PROFILE OPENCLAW_GATEWAY_PORT OPENCLAW_LAUNCHD_LABEL OPENCLAW_WINDOWS_TASK_NAME OPENCLAW_WORKSPACE_DIR",
     });
-    expect(result.recoverySteps?.at(-1)).toEqual(expectedRuntimeRecoverySteps("24.22.1").at(-1));
+    expect(result.recoverySteps?.at(-1)).toEqual(expectedRuntimeRecoverySteps("24.22.3").at(-1));
     expect(JSON.stringify(result)).not.toContain("fixture-sensitive-value");
   });
 
@@ -404,7 +404,7 @@ describe("package runtime compatibility guidance", () => {
       });
       expect(result.recoverySteps?.[1]).toEqual({
         kind: "select-runtime",
-        command: expectedRuntimeSelectionCommand("fnm", "24.22.1"),
+        command: expectedRuntimeSelectionCommand("fnm", "24.22.3"),
       });
     });
   });
@@ -458,7 +458,7 @@ describe("package runtime compatibility guidance", () => {
   );
 
   it.each([
-    ["26.12.1", false, "detected: Node 24.22.1 at /old/node"],
+    ["26.12.1", false, "detected: Node 24.22.3 at /old/node"],
     ["26.12.1", true, null],
     ["24.15.0+vendor.1", true, "Node >=24.22.1 <25 || >=26.12.1"],
   ] as const)(
@@ -534,23 +534,23 @@ describe("package runtime compatibility guidance", () => {
       ]),
       error: expect.stringContaining(
         [
-          `Node ${node}: node:sqlite truncates TEXT at embedded NUL (nodejs/node#61954); use 24.16+/26.1+ or a build with the fix`,
-          expectedPlainRecovery("2026.9.3", "24.22.1", "refresh", "", path.resolve("/fixture/cli")),
+          `Node ${node}: node:sqlite truncates TEXT at embedded NUL (nodejs/node#61954); use 24.22.3+/26.12.0+ or a build with the fix`,
+          expectedPlainRecovery("2026.9.3", "24.22.3", "refresh", "", path.resolve("/fixture/cli")),
         ].join("\n"),
       ),
     });
   });
 
   it.each([
-    [">=22.19.0", "24.16.0"],
-    [">=24.18.0 <25", "24.18.0"],
-    ["^22 || >=25 <27", "26.1.0"],
-    [">=26.2.0-rc.1 <27", "26.2.0"],
+    [">=22.19.0", "24.22.3"],
+    [">=24.23.0 <25", "24.23.0"],
+    ["^22 || >=25 <27", "26.12.0"],
+    [">=26.13.0-rc.1 <27", "26.13.0"],
     [">=90.2.0 <91 || >=92.5.0", "90.2.0"],
     [">=22.22.3 <23", null],
     [">=25.0.0 <26", null],
   ] as const)("reports compatible recovery for target range %s", async (engine, minimum) => {
-    const node = minimum === "90.2.0" || !minimum ? "24.22.1" : "22.23.2";
+    const node = minimum === "90.2.0" || !minimum ? "24.22.3" : "22.23.2";
     stubRuntime({ node });
     const result = await preflight({
       target: { version: "2027.1.0", nodeEngine: engine },
@@ -568,11 +568,11 @@ describe("package runtime compatibility guidance", () => {
     expect(result.error).toContain(
       minimum
         ? expectedPlainRecovery("2027.1.0", minimum)
-        : "No Node version satisfies both this range and this updater's supported range (>=24.16.0 <25 || >=26.1.0).",
+        : "No Node version satisfies both this range and this updater's supported range (>=24.22.3 <25 || >=26.12.0).",
     );
     if (minimum !== "90.2.0" && minimum) {
       expect(result.error).toContain(
-        `Node ${node}: openclaw requires Node >=24.16.0 <25, or >=26.1.0.`,
+        `Node ${node}: openclaw requires Node >=24.22.3 <25, or >=26.12.0.`,
       );
     }
   });

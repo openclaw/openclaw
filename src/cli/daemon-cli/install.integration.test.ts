@@ -578,7 +578,7 @@ describe("runDaemonInstall integration", () => {
       vi.spyOn(runtimePaths, "resolveSystemNodeInfo").mockResolvedValue({
         path: "/fixture/system/node",
         status: "supported",
-        version: "26.8.2",
+        version: "26.12.1",
         sqliteVersion: "3.53.4",
         nodeSharedSqlite: false,
         sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },

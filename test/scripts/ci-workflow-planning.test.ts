@@ -11739,7 +11739,7 @@ describe("ci workflow guards", () => {
     expect(uiE2eSetup.uses).toBe("./.ci-harness/.github/actions/setup-node-env");
     const expectedSharedUiE2eSetup = {
       "cache-mode": "${{ needs.preflight.outputs.cache_mode }}",
-      "node-version": "24.22.1",
+      "node-version": "24.22.3",
       "install-bun": "false",
       "dependency-cache": expect.any(String),
     } as const;
@@ -14075,7 +14075,7 @@ describe("ci workflow guards", () => {
     (frozenTarget) => {
       const job = readCiWorkflow().jobs["checks-node-compat"];
       const setup = requiredWorkflowStep(job.steps, "Setup Node environment");
-      expect(setup.with["node-version"]).toBe("24.22.1");
+      expect(setup.with["node-version"]).toBe("24.22.3");
       const step = job.steps.at(-1);
       expect(step.env.CI_COMPAT_FROZEN_TARGET).toBe("${{ needs.preflight.outputs.frozen_target }}");
       const root = tempDirs.make("openclaw-node-compat-commands-");

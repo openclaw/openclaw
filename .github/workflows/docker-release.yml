@@ -162,7 +162,7 @@ jobs:
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           package-manager-cache: false
 
       - name: Verify tag, SHA, and package identity agree
@@ -336,7 +336,7 @@ jobs:
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           package-manager-cache: false
 
       - name: Setup trusted Docker tooling package manager
@@ -345,7 +345,7 @@ jobs:
           cache-mode: off
           package-manager-file: workflow-source/package.json
           lockfile-path: workflow-source/pnpm-lock.yaml
-          node-version: "24.22.1"
+          node-version: "24.22.3"
 
       - name: Install trusted Docker tooling dependencies
         working-directory: workflow-source

@@ -986,8 +986,8 @@ async function runVitestPairBenchmarkBeforeDeadline(
   if (gitOutput(candidateDir, ["rev-parse", "HEAD"], deadline) !== context.candidateSha) {
     throw new Error("candidate checkout does not match the requested SHA");
   }
-  if (process.version !== "v24.22.1") {
-    throw new Error(`vitest-pair benchmark requires Node v24.22.1, got ${process.version}`);
+  if (process.version !== "v24.22.3") {
+    throw new Error(`vitest-pair benchmark requires Node v24.22.3, got ${process.version}`);
   }
   mkdirSync(context.outputDir, { recursive: true });
   mkdirSync(context.scratchDir, { recursive: true });

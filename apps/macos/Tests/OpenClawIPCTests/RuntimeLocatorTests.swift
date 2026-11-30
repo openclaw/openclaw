@@ -10,7 +10,7 @@ struct RuntimeLocatorTests {
         return path
     }
 
-    @Test(arguments: ["24.16.0", "26.1.0", "24.22.1"])
+    @Test(arguments: ["24.22.3", "26.12.0"])
     func `resolve succeeds with valid node`(version: String) async throws {
         let script = """
         #!/bin/sh
@@ -32,7 +32,7 @@ struct RuntimeLocatorTests {
         let script = """
         #!/bin/sh
         /bin/sleep 2.1
-        echo v24.22.1
+        echo v24.22.3
         """
         let root = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -42,13 +42,13 @@ struct RuntimeLocatorTests {
             Issue.record("Expected delayed version probe to succeed, got \(result)")
             return
         }
-        #expect(resolution.version == Semver(major: 24, minor: 22, patch: 1))
+        #expect(resolution.version == Semver(major: 24, minor: 22, patch: 3))
     }
 
     @Test func `resolve fails on boundary below minimum`() async throws {
         let script = """
         #!/bin/sh
-        echo v22.22.2
+        echo v24.22.2
         """
         let root = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -58,7 +58,7 @@ struct RuntimeLocatorTests {
             Issue.record("Expected unsupported error, got \(result)")
             return
         }
-        #expect(found == Semver(major: 22, minor: 22, patch: 2))
+        #expect(found == Semver(major: 24, minor: 22, patch: 2))
         #expect(path == node.path)
     }
 
@@ -85,13 +85,14 @@ struct RuntimeLocatorTests {
         ("23.11.0", false),
         ("24.14.1", false),
         ("24.15.0", false),
-        ("24.16.0", true),
-        ("24.22.0", true),
-        ("24.22.1", true),
+        ("24.16.0", false),
+        ("24.22.1", false),
+        ("24.22.2", false),
+        ("24.22.3", true),
         ("25.8.1", false),
         ("25.9.0", false),
         ("26.0.0", false),
-        ("26.1.0", true),
+        ("26.11.0", false),
         ("26.12.0", true),
         ("26.12.1", true),
         ("27.0.0", true),
@@ -140,7 +141,7 @@ struct RuntimeLocatorTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let node = try self.makeExecutable(in: root, contents: """
         #!/bin/sh
-        echo v24.22.1
+        echo v24.22.3
         exit 1
         """)
 
@@ -156,7 +157,7 @@ struct RuntimeLocatorTests {
 
     @Test func `describe failure includes paths`() {
         let msg = RuntimeLocator.describeFailure(.notFound(searchPaths: ["/tmp/a", "/tmp/b"]))
-        #expect(msg.contains("Node >=24.16.0 <25, or >=26.1.0"))
+        #expect(msg.contains("Node >=24.22.3 <25, or >=26.12.0"))
         #expect(msg.contains("PATH searched: /tmp/a:/tmp/b"))
 
         let parseMsg = RuntimeLocator.describeFailure(
@@ -164,7 +165,7 @@ struct RuntimeLocatorTests {
                 raw: "garbage",
                 path: "/usr/local/bin/node",
                 searchPaths: ["/usr/local/bin"]))
-        #expect(parseMsg.contains("Node >=24.16.0 <25, or >=26.1.0"))
+        #expect(parseMsg.contains("Node >=24.22.3 <25, or >=26.12.0"))
     }
 
     @Test func `runtime version parses with leading V and metadata`() {

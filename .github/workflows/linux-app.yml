@@ -435,7 +435,7 @@ jobs:
           set -euo pipefail
           # Rust tests run inline Node scripts without workspace packages.
           source .github/actions/setup-pnpm-store-cache/ensure-node.sh
-          openclaw_ensure_node "24.22.1"
+          openclaw_ensure_node "24.22.3"
 
       - name: Cache Cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

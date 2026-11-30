@@ -3,8 +3,8 @@ set -euo pipefail
 
 readonly SUT_USER="openclaw-sut"
 readonly RUNNER_USER="openclaw-bench"
-readonly NODE_VERSION="24.22.1"
-readonly NODE_SHA256="6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6"
+readonly NODE_VERSION="24.22.3"
+readonly NODE_SHA256="4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb"
 readonly PNPM_VERSION="12.15.0"
 readonly OCM_BINARY="/opt/openclaw-performance/ocm"
 readonly CRABBOX_COMMIT="8ba71f913bbe57285ae29af45ef0d8ec6712477d"

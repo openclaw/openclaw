@@ -44,7 +44,7 @@ const archiveSetup = (platform: string, extract = true) => [
   ...(extract ? [platform === "win-x64" ? "pwsh() { :; }" : "tar() { :; }"] : []),
 ];
 const download = (root: string) =>
-  `RUNNER_TEMP=${JSON.stringify(root)} openclaw_download_node "24.22.1"`;
+  `RUNNER_TEMP=${JSON.stringify(root)} openclaw_download_node "24.22.3"`;
 
 function writeExecutable(binDir: string, name: string, body: string) {
   mkdirSync(binDir, { recursive: true });
@@ -86,7 +86,7 @@ if [[ -n "\${OPENCLAW_FAKE_CURL_FAIL_SUFFIX:-}" && "$url" == *"\${OPENCLAW_FAKE_
   exit 28
 fi
 if [[ "$url" == */index.json ]]; then
-  printf '%s\\n' '[{"version":"v24.22.1"}]'
+  printf '%s\\n' '[{"version":"v24.22.3"}]'
 elif [[ -n "$output" ]]; then
   : > "$output"
 else
@@ -378,15 +378,15 @@ describe("setup-pnpm-store-cache ensure-node", () => {
     const root = temps.make("openclaw-ensure-node-");
     const activeBin = join(root, "active", "bin");
     writeFakeNode(activeBin, "22.22.3");
-    const toolcacheBin = join(root, "toolcache", "node", "24.22.1", "x64");
-    const toolcacheNode = writeFakeNode(toolcacheBin, "24.22.1");
+    const toolcacheBin = join(root, "toolcache", "node", "24.22.3", "x64");
+    const toolcacheNode = writeFakeNode(toolcacheBin, "24.22.3");
     const helperBin = join(root, "helpers");
     writeExecutable(
       helperBin,
       "cygpath",
       `case "$1" in
   -u) echo "${toolcacheBin}" ;;
-  -w) echo "C:\\\\hostedtoolcache\\\\windows\\\\node\\\\24.22.1\\\\x64" ;;
+  -w) echo "C:\\\\hostedtoolcache\\\\windows\\\\node\\\\24.22.3\\\\x64" ;;
   *) exit 1 ;;
 esac`,
     );
@@ -395,15 +395,15 @@ esac`,
       "set -e",
       `export PATH=${JSON.stringify(`${helperBin}:${activeBin}:${process.env.PATH ?? ""}`)}`,
       `export GITHUB_PATH=${JSON.stringify(githubPath)}`,
-      `openclaw_prepend_node_bin "C:\\\\hostedtoolcache\\\\windows/node/24.22.1/x64"`,
+      `openclaw_prepend_node_bin "C:\\\\hostedtoolcache\\\\windows/node/24.22.3/x64"`,
       "command -v node",
       "node -p 'process.versions.node'",
       `cat "${githubPath}"`,
     ]);
 
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain(`${toolcacheNode}\n24.22.1`);
-    expect(result.stdout).toContain("C:\\hostedtoolcache\\windows\\node\\24.22.1\\x64");
+    expect(result.stdout).toContain(`${toolcacheNode}\n24.22.3`);
+    expect(result.stdout).toContain("C:\\hostedtoolcache\\windows\\node\\24.22.3\\x64");
   });
 
   it("repairs PATH from the container-mounted GitHub Actions toolcache", () => {
@@ -428,8 +428,8 @@ esac`,
     const activeBin = join(root, "active", "bin");
     writeFakeNode(activeBin, "20.20.0");
     writeFakeNode(join(root, "toolcache", "node", "24.13.0", "x64", "bin"), "24.13.0");
-    const cachedBin = join(root, "cached", "node", "v24.22.1-linux-x64", "bin");
-    const cachedNode = writeFakeNode(cachedBin, "24.22.1");
+    const cachedBin = join(root, "cached", "node", "v24.22.3-linux-x64", "bin");
+    const cachedNode = writeFakeNode(cachedBin, "24.22.3");
     const result = runEnsureNode(root, "24.x", {
       PATH: `${activeBin}:${process.env.PATH ?? ""}`,
       RUNNER_TOOL_CACHE: join(root, "toolcache"),
@@ -437,17 +437,17 @@ esac`,
     });
 
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain(`Using Node 24.22.1 from ${cachedNode}`);
+    expect(result.stdout).toContain(`Using Node 24.22.3 from ${cachedNode}`);
     expect(result.stdout).not.toContain("Downloading Node");
-    expect(result.stdout.trim().endsWith("24.22.1")).toBe(true);
+    expect(result.stdout.trim().endsWith("24.22.3")).toBe(true);
   });
 
   it("enforces patched Node 24 and 26 wildcard minimums", () => {
     const match = (actual: string, requested: string) =>
       runShell([`openclaw_node_version_matches "${actual}" "${requested}"`]).status;
     expect(match("24.14.1", "24.x")).toBe(1);
-    expect(match("24.22.0", "24.x")).toBe(1);
-    expect(match("24.22.1", "24.x")).toBe(0);
+    expect(match("24.22.2", "24.x")).toBe(1);
+    expect(match("24.22.3", "24.x")).toBe(0);
     expect(match("26.0.0", "26.x")).toBe(1);
     expect(match("26.12.0", "26.x")).toBe(1);
     expect(match("26.12.1", "26.x")).toBe(0);
@@ -463,7 +463,7 @@ esac`,
 
     expect(result.status, result.stderr).toBe(0);
     expect(existsSync(join(toolchainRoot, "v24.13.0-linux-x64"))).toBe(false);
-    expect(existsSync(join(toolchainRoot, "v24.22.1-linux-x64"))).toBe(true);
+    expect(existsSync(join(toolchainRoot, "v24.22.3-linux-x64"))).toBe(true);
   });
 
   it("bounds every Node distribution request", () => {
@@ -489,19 +489,19 @@ esac`,
     expect(curlCalls[0]).not.toContain("--retry-all-errors");
     expect(curlCalls[1]).toContain("--retry-all-errors");
     expect(curlCalls[2]).toContain("--retry-all-errors");
-    expect(curlCalls[1]).toContain("https://nodejs.org/dist/v24.22.1/node-v24.22.1-win-x64.zip");
+    expect(curlCalls[1]).toContain("https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip");
     expect(curlCalls[2]).toContain(
-      "https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-x64.tar.xz",
+      "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz",
     );
-    expect(existsSync(join(root, "node-v24.22.1-linux-x64.tar.xz"))).toBe(false);
+    expect(existsSync(join(root, "node-v24.22.3-linux-x64.tar.xz"))).toBe(false);
   });
 
   it.skipIf(process.platform === "win32")(
     "recovers the requested Node after an archive connection reset",
     async () => {
       const root = temps.make("openclaw-node-reset-");
-      const distribution = "node-v24.22.1-linux-x64";
-      writeFakeNode(join(root, distribution, "bin"), "24.22.1");
+      const distribution = "node-v24.22.3-linux-x64";
+      writeFakeNode(join(root, distribution, "bin"), "24.22.3");
       const packed = spawnSync("tar", ["-cJf", "-", "-C", root, distribution]);
       expect(packed.status, packed.stderr.toString()).toBe(0);
       const archive = packed.stdout;
@@ -538,7 +538,7 @@ esac`,
               "  done",
               '  command curl "${args[@]}"',
               "}",
-              'openclaw_download_node "24.22.1"',
+              'openclaw_download_node "24.22.3"',
               "node -p 'process.versions.node'",
             ].join("\n"),
           ],
@@ -586,7 +586,7 @@ esac`,
           expect(output).toMatch(/curl: \(56\)/);
           expect(status, output).toBe(0);
           expect(requests).toBe(2);
-          expect(output.trim().endsWith("24.22.1")).toBe(true);
+          expect(output.trim().endsWith("24.22.3")).toBe(true);
         } finally {
           clearTimeout(deadline);
           killGroup();
@@ -610,6 +610,6 @@ esac`,
     );
 
     expect(result.status).toBe(1);
-    expect(existsSync(join(root, "node-v24.22.1-linux-x64.tar.xz"))).toBe(false);
+    expect(existsSync(join(root, "node-v24.22.3-linux-x64.tar.xz"))).toBe(false);
   });
 });

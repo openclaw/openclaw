@@ -15,7 +15,7 @@ it.skipIf(process.platform === "win32").each([true, false])(
   "never executes a relative PATH Node, including diagnostics (restart=%s)",
   async (restart) => {
     const current = stubNodeRuntime();
-    vi.spyOn(process, "versions", "get").mockReturnValue({ ...current.versions, node: "26.8.2" });
+    vi.spyOn(process, "versions", "get").mockReturnValue({ ...current.versions, node: "26.12.0" });
     const workspace = path.join(path.dirname(fixture.root), "workspace");
     const marker = path.join(workspace, "executed");
     const serviceNode = path.join(path.dirname(fixture.root), "service-node", "node");
@@ -30,7 +30,7 @@ it.skipIf(process.platform === "win32").each([true, false])(
     const probe = runtimePaths.resolveNodeRuntimeInfo;
     vi.spyOn(runtimePaths, "resolveNodeRuntimeInfo").mockImplementation((executable, ...args) =>
       executable === serviceNode || executable === current.execPath
-        ? Promise.resolve(runtimeFixture("26.8.2", "3.53.0"))
+        ? Promise.resolve(runtimeFixture("26.12.0", "3.53.0"))
         : probe(executable, ...args),
     );
     const result = await resolvePackageRuntimePreflight({

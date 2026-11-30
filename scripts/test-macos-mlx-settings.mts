@@ -27,7 +27,7 @@ await runWithFailedTrailer("macos-mlx-settings", async () => {
       env.GITHUB_REPOSITORY === "openclaw/openclaw" &&
       process.platform === "darwin",
   );
-  assert.equal(process.version, "v24.22.1");
+  assert.equal(process.version, "v24.22.3");
   const [proofPath, started, selectedSHA] = process.argv.slice(2);
   assert(proofPath && started && selectedSHA && /^[a-f0-9]{40}$/.test(selectedSHA));
   const budget = new NativeCiBudget(started);

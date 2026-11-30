@@ -294,10 +294,10 @@ function Test-NodeVersionSupported {
         return $false
     }
     if ($major -eq 24) {
-        return ($minor -ge 16)
+        return ($minor -gt 22 -or ($minor -eq 22 -and $patch -ge 3))
     }
     if ($major -eq 26) {
-        return ($minor -ge 1)
+        return ($minor -ge 12)
     }
     return ($major -gt 26)
 }
@@ -333,7 +333,7 @@ function Test-NodePackageEngine {
     param([string]$Version, [string]$Engine = $script:NodePackageEngine)
 
     # Unknown package metadata must not trigger a download for a recommendation alone.
-    if ([string]::IsNullOrWhiteSpace($Engine)) { $Engine = ">=24.16.0 <25 || >=26.1.0" }
+    if ([string]::IsNullOrWhiteSpace($Engine)) { $Engine = ">=24.22.3 <25 || >=26.12.0" }
     $versionMatch = [regex]::Match($Version, '^v?(\d+\.\d+\.\d+)')
     if (-not $versionMatch.Success) { return $false }
     $current = [version]$versionMatch.Groups[1].Value
@@ -352,7 +352,7 @@ function Test-NodePackageEngine {
 
 function Resolve-NodePackageEngine {
     param([string]$RepoDir)
-    $script:NodePackageEngine = ">=24.16.0 <25 || >=26.1.0"
+    $script:NodePackageEngine = ">=24.22.3 <25 || >=26.12.0"
     try {
         if ($InstallMethod -eq 'git') {
             $package = Get-Content -LiteralPath (Join-Path $RepoDir 'package.json') -Raw | ConvertFrom-Json
@@ -449,7 +449,7 @@ process.stdout.write(JSON.stringify(result));
                     ($release.Major -eq 24 -and $release -lt [version]'24.22.1') -or
                     ($release.Major -eq 26 -and $release -lt [version]'26.12.1')
                 )) {
-                    [Console]::Error.WriteLine("SECURITY WARNING: Node.js $nodeVersion may trust TLS certificates signed with keys compromised in the October 2026 eMudhra incident. Upgrade to Node 24.22.1+ on the 24.x line or Node 26.12.1+. Continuing with this compatible runtime.")
+                    [Console]::Error.WriteLine("SECURITY WARNING: Node.js $nodeVersion may trust TLS certificates signed with keys compromised in the October 2026 eMudhra incident. Upgrade to Node 24.22.3+ on the 24.x line or Node 26.12.1+. Continuing with this compatible runtime.")
                     $script:NodeSecurityWarningPrinted = $true
                 }
                 return $true
@@ -457,10 +457,10 @@ process.stdout.write(JSON.stringify(result));
                 Write-Host "[!] Node.js $nodeVersion does not satisfy the target package; upgrading Node.js" -ForegroundColor Yellow
                 return $false
             } elseif ($sqlite.available -and -not $sqlite.text -and -not $sqlite.error) {
-                Write-Host "[!] Node $nodeVersion`: node:sqlite truncates TEXT at embedded NUL (nodejs/node#61954); use 24.16+/26.1+ or a build with the fix" -ForegroundColor Yellow
+                Write-Host "[!] Node $nodeVersion`: node:sqlite truncates TEXT at embedded NUL (nodejs/node#61954); use 24.22.3+/26.12.0+ or a build with the fix" -ForegroundColor Yellow
                 return $false
             } elseif ($sqlite.error -or -not $sqlite.blob -or -not $sqlite.json) {
-                Write-Host "[!] Node $nodeVersion`: node:sqlite NUL round-trip capability check failed; use 24.16+/26.1+ or a build with the fix" -ForegroundColor Yellow
+                Write-Host "[!] Node $nodeVersion`: node:sqlite NUL round-trip capability check failed; use 24.22.3+/26.12.0+ or a build with the fix" -ForegroundColor Yellow
                 return $false
             } elseif (Test-NodeVersionSupported -Version $nodeVersion) {
                 $sqliteVersionLabel = if ([string]::IsNullOrWhiteSpace($sqliteVersion)) {
@@ -471,7 +471,7 @@ process.stdout.write(JSON.stringify(result));
                 Write-Host "[!] Node.js $nodeVersion uses SQLite $sqliteVersionLabel; SQLite 3.51.3+, 3.50.7+ within 3.50.x, or 3.44.6+ within 3.44.x is required" -ForegroundColor Yellow
                 return $false
             } else {
-                Write-Host "[!] Node.js $nodeVersion found, but Node 24.16.0+ or Node 26.1.0+ is required" -ForegroundColor Yellow
+                Write-Host "[!] Node.js $nodeVersion found, but Node 24.22.3+ on 24.x or Node 26.12.0+ is required" -ForegroundColor Yellow
                 return $false
             }
         }

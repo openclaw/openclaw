@@ -527,7 +527,7 @@ it.each([true, false])(
 );
 
 it.each([
-  { version: "24.22.1", state: "admitted" },
+  { version: "24.22.3", state: "admitted" },
   { version: "26.0.0", state: "unsupported" },
 ])("reports $state service Node $version", async ({ version, state }) => {
   vi.stubGlobal("process", {
@@ -550,7 +550,7 @@ it.each([
         {
           source: "gateway-service",
           message: expect.stringContaining(version),
-          requirement: expect.stringContaining(">=24.16.0 <25, or >=26.1.0"),
+          requirement: expect.stringContaining(">=24.22.3 <25, or >=26.12.0"),
           fixHint: expect.stringContaining("https://openclaw.ai/install.sh"),
         },
       ],

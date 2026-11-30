@@ -286,7 +286,7 @@ describe("maybeRepairGatewayServiceConfig", () => {
     mocks.needsNodeRuntimeMigration.mockReturnValue(true);
     mocks.resolveSystemNodeInfo.mockResolvedValue({
       path: systemNodePath,
-      version: "24.22.1",
+      version: "24.22.3",
       status: "supported",
     });
     await runRepair();
@@ -394,8 +394,8 @@ describe("maybeRepairGatewayServiceConfig", () => {
   it("keeps a running service's retained Node split visible without promising doctor will move it", async () => {
     mockProcessPlatform("linux");
     const entrypoint =
-      "/home/example/.nvm/versions/node/v24.16.0/lib/node_modules/openclaw/dist/index.js";
-    const nodePath = "/home/example/.nvm/versions/node/v24.22.1/bin/node";
+      "/home/example/.nvm/versions/node/v24.22.3/lib/node_modules/openclaw/dist/index.js";
+    const nodePath = "/home/example/.nvm/versions/node/v26.12.1/bin/node";
     mocks.readCommand.mockResolvedValue({
       ...createGatewayCommand(entrypoint, nodePath),
       sourcePath: "/home/example/.config/systemd/user/openclaw-gateway.service",
@@ -403,7 +403,7 @@ describe("maybeRepairGatewayServiceConfig", () => {
     mocks.auditGatewayServiceConfig.mockResolvedValue(
       createRecommendedServiceAudit(
         "gateway-node-prefix-skew",
-        "Gateway Node v24.22.1 (/home/example/.nvm/versions/node/v24.22.1) does not own this install (v24.16.0 at /home/example/.nvm/versions/node/v24.16.0). Removing the install's Node version stops the gateway before OpenClaw can start.",
+        "Gateway Node v26.12.1 (/home/example/.nvm/versions/node/v26.12.1) does not own this install (v24.22.3 at /home/example/.nvm/versions/node/v24.22.3). Removing the install's Node version stops the gateway before OpenClaw can start.",
       ),
     );
     mocks.buildGatewayInstallPlan.mockResolvedValue({
@@ -415,7 +415,7 @@ describe("maybeRepairGatewayServiceConfig", () => {
     configNote("does not own this install");
     configNote("Doctor keeps this supported Node");
     configNote(
-      "openclaw gateway install --runtime-path /home/example/.nvm/versions/node/v24.16.0/bin/node --force",
+      "openclaw gateway install --runtime-path /home/example/.nvm/versions/node/v24.22.3/bin/node --force",
     );
     expectNoNoteContaining("doctor --fix` to point", "Gateway service config");
     expectNoServiceWrite("install", "stage");
@@ -428,14 +428,14 @@ describe("maybeRepairGatewayServiceConfig", () => {
       const actualFs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
       fsMocks.realpath.mockImplementation(actualFs.realpath);
       await withTempDir("openclaw-doctor-node-symlink-", async (root) => {
-        const nodePath = path.join(root, ".nvm/versions/node/v24.22.1/bin/node");
+        const nodePath = path.join(root, ".nvm/versions/node/v26.12.1/bin/node");
         const linkedEntry = path.join(
           root,
-          ".nvm/versions/node/v24.22.1/lib/node_modules/openclaw/dist/index.js",
+          ".nvm/versions/node/v26.12.1/lib/node_modules/openclaw/dist/index.js",
         );
         const realEntry = path.join(
           root,
-          ".nvm/versions/node/v24.16.0/lib/node_modules/openclaw/dist/index.js",
+          ".nvm/versions/node/v24.22.3/lib/node_modules/openclaw/dist/index.js",
         );
         for (const file of [nodePath, realEntry]) {
           await fs.mkdir(path.dirname(file), { recursive: true });
@@ -460,7 +460,7 @@ describe("maybeRepairGatewayServiceConfig", () => {
         const title = active ? "Gateway service config" : "Gateway service repair preview";
         expectNoteContaining("gateway install --runtime-path", title);
         expectNoteContaining(
-          `${root.replaceAll("\\", "/")}/.nvm/versions/node/v24.16.0/bin/node`,
+          `${root.replaceAll("\\", "/")}/.nvm/versions/node/v24.22.3/bin/node`,
           title,
         );
       });
@@ -470,9 +470,9 @@ describe("maybeRepairGatewayServiceConfig", () => {
   it("points a running service at doctor when the plan selects the install Node", async () => {
     mockProcessPlatform("linux");
     const entrypoint =
-      "/home/example/.nvm/versions/node/v24.16.0/lib/node_modules/openclaw/dist/index.js";
-    const serviceNode = "/home/example/.nvm/versions/node/v24.22.1/bin/node";
-    const installNode = "/home/example/.nvm/versions/node/v24.16.0/bin/node";
+      "/home/example/.nvm/versions/node/v24.22.3/lib/node_modules/openclaw/dist/index.js";
+    const serviceNode = "/home/example/.nvm/versions/node/v26.12.1/bin/node";
+    const installNode = "/home/example/.nvm/versions/node/v24.22.3/bin/node";
     mocks.readCommand.mockResolvedValue({
       ...createGatewayCommand(entrypoint, serviceNode),
       sourcePath: "/home/example/.config/systemd/user/openclaw-gateway.service",
@@ -499,13 +499,13 @@ describe("maybeRepairGatewayServiceConfig", () => {
     {
       name: "retained supported Node",
       pin: undefined,
-      nodePath: "/home/example/.nvm/versions/node/v24.22.1/bin/node",
+      nodePath: "/home/example/.nvm/versions/node/v26.12.1/bin/node",
       remains: "Doctor keeps this supported Node",
     },
     {
       name: "explicit runtime pin",
-      pin: "/home/example/.nvm/versions/node/v24.22.1/bin/node",
-      nodePath: "/home/example/.nvm/versions/node/v24.22.1/bin/node",
+      pin: "/home/example/.nvm/versions/node/v26.12.1/bin/node",
+      nodePath: "/home/example/.nvm/versions/node/v26.12.1/bin/node",
       remains: "explicit runtime pin",
     },
   ])(
@@ -513,7 +513,7 @@ describe("maybeRepairGatewayServiceConfig", () => {
     async ({ pin, nodePath, remains }) => {
       mockProcessPlatform("linux");
       const entrypoint =
-        "/home/example/.nvm/versions/node/v24.16.0/lib/node_modules/openclaw/dist/index.js";
+        "/home/example/.nvm/versions/node/v24.22.3/lib/node_modules/openclaw/dist/index.js";
       if (pin) {
         pinSnapshotMock.mockReturnValue({
           revision: "prior",
@@ -540,7 +540,7 @@ describe("maybeRepairGatewayServiceConfig", () => {
       await runRepair();
       expectNoteContaining(remains, "Gateway service repair preview");
       expectNoteContaining(
-        "openclaw gateway install --runtime-path /home/example/.nvm/versions/node/v24.16.0/bin/node --force",
+        "openclaw gateway install --runtime-path /home/example/.nvm/versions/node/v24.22.3/bin/node --force",
         "Gateway service repair preview",
       );
       expect(mocks.install).toHaveBeenCalledWith(

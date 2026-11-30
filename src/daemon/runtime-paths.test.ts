@@ -127,7 +127,7 @@ it("rejects a Bun node shim even when its emulated Node and SQLite versions are 
 
 describe("resolvePreferredNodePath", () => {
   it.each([
-    ["24.22.1", false, "unsupported"],
+    ["24.22.3", false, "unsupported"],
     ["24.15.0+vendor.1", true, "unsupported"],
   ] as const)(
     "uses the selected runtime's reported SQLite TEXT capability on Node %s",
@@ -146,9 +146,9 @@ describe("resolvePreferredNodePath", () => {
   );
 
   const darwinNode = "/opt/homebrew/bin/node";
-  const fnmNode = "/Users/test/.fnm/node-versions/v24.22.1/installation/bin/node";
+  const fnmNode = "/Users/test/.fnm/node-versions/v24.22.3/installation/bin/node";
   const linuxSystemNode = "/usr/bin/node";
-  const nvmNode = "/home/test/.nvm/versions/node/v24.22.1/bin/node";
+  const nvmNode = "/home/test/.nvm/versions/node/v24.22.3/bin/node";
 
   it("reports an exec failure instead of advising a Node upgrade during install", async () => {
     mockNodePathPresent(linuxSystemNode);
@@ -173,7 +173,7 @@ describe("resolvePreferredNodePath", () => {
   it("selects a supported current versioned Node executable on Windows", async () => {
     const execPath = "D:\\Tools\\node24.exe";
     mockNodePathPresent();
-    const execFile = vi.spyOn(processExec, "runExec").mockResolvedValue(nodeRuntime("24.22.1"));
+    const execFile = vi.spyOn(processExec, "runExec").mockResolvedValue(nodeRuntime("24.22.3"));
 
     const result = await resolvePreferredNodePath({
       env: {},
@@ -197,8 +197,8 @@ describe("resolvePreferredNodePath", () => {
       mockNodePathPresent(system);
       const execFile = vi
         .spyOn(processExec, "runExec")
-        .mockResolvedValueOnce(nodeRuntime(prefer ? "26.12.1" : "24.22.1"))
-        .mockResolvedValueOnce(nodeRuntime("24.22.1", systemSqlite));
+        .mockResolvedValueOnce(nodeRuntime(prefer ? "26.12.1" : "24.22.3"))
+        .mockResolvedValueOnce(nodeRuntime("24.22.3", systemSqlite));
       expect(
         await preferredNode({ platform, execPath: current, preferCurrentExecPath: prefer }),
       ).toBe(selected);
@@ -210,7 +210,7 @@ describe("resolvePreferredNodePath", () => {
     const targetCompatibleNode = "/opt/homebrew/opt/node/bin/node";
     mockNodePathPresent(darwinNode, targetCompatibleNode);
     vi.spyOn(processExec, "runExec")
-      .mockResolvedValueOnce(nodeRuntime("24.22.1"))
+      .mockResolvedValueOnce(nodeRuntime("24.22.3"))
       .mockResolvedValueOnce(nodeRuntime("26.12.1"));
 
     const result = await resolveSystemNodeInfo({
@@ -372,7 +372,7 @@ describe("resolveSystemNodeInfo", () => {
       [homebrewOptNode]: homebrewOptNode,
     });
 
-    const execFile = vi.spyOn(processExec, "runExec").mockResolvedValue(nodeRuntime("24.22.1"));
+    const execFile = vi.spyOn(processExec, "runExec").mockResolvedValue(nodeRuntime("24.22.3"));
 
     const result = await resolveSystemNodeInfo({
       env: {},
@@ -383,7 +383,7 @@ describe("resolveSystemNodeInfo", () => {
       path: homebrewOptNode,
       sqliteProbe: { available: true, version: "3.51.3", text: true, blob: true, json: true },
       sqliteVersion: "3.51.3",
-      version: "24.22.1",
+      version: "24.22.3",
       nodeSharedSqlite: false,
       status: "supported",
     });
@@ -398,9 +398,9 @@ describe("resolveSystemNodeInfo", () => {
   it.each([
     ["22.23.3", "3.51.3", false, false, false, "node:sqlite truncates TEXT at embedded NUL"],
     ["18.19.0", null, true, false, false, undefined],
-    ["24.22.1", "3.51.3", true, false, true, undefined],
-    ["24.22.1", "3.51.2", true, false, false, undefined],
-    ["24.22.1", "3.51.2", true, true, false, undefined],
+    ["24.22.3", "3.51.3", true, false, true, undefined],
+    ["24.22.3", "3.51.2", true, false, false, undefined],
+    ["24.22.3", "3.51.2", true, true, false, undefined],
   ] as const)(
     "warns for Node %s SQLite %s (TEXT=%s, shared=%s, supported=%s)",
     (version, sqlite, text, shared, supported, error) => {
@@ -430,7 +430,7 @@ describe("resolveSystemNodeInfo", () => {
         expect(warning).toContain(error);
       } else if (!sqlite) {
         expect(warning).toBe(
-          `System Node 18.19.0 at ${darwinNode} is outside the supported range. Using ${selected} for the daemon. Install Node >=24.16.0 <25, or >=26.1.0 (Node 26 recommended) from nodejs.org or Homebrew.`,
+          `System Node 18.19.0 at ${darwinNode} is outside the supported range. Using ${selected} for the daemon. Install Node >=24.22.3 <25, or >=26.12.0 (Node 26 recommended) from nodejs.org or Homebrew.`,
         );
       } else {
         expect(warning).toContain(
@@ -439,9 +439,9 @@ describe("resolveSystemNodeInfo", () => {
         expect(warning).toContain("not WAL-reset-safe");
         if (shared) {
           expect(warning).toContain("Upgrade the system SQLite library");
-          expect(warning).not.toContain("Install Node >=24.16.0");
+          expect(warning).not.toContain("Install Node >=24.22.3");
         } else {
-          expect(warning).toContain("Install Node >=24.16.0");
+          expect(warning).toContain("Install Node >=24.22.3");
         }
       }
     },
@@ -451,7 +451,7 @@ describe("resolveSystemNodeInfo", () => {
     const customNode = "D:\\Programs\\nodejs\\node.exe";
     mockNodePathPresent(customNode);
 
-    vi.spyOn(processExec, "runExec").mockResolvedValue(nodeRuntime("24.22.1"));
+    vi.spyOn(processExec, "runExec").mockResolvedValue(nodeRuntime("24.22.3"));
     const result = await resolveSystemNodeInfo({
       env: {
         ProgramFiles: "D:\\Programs",

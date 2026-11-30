@@ -419,7 +419,7 @@ function runSqliteForeignKeyCheck(
       `PRAGMA foreign_key_check${tableName ? `('${tableName.replaceAll("'", "''")}')` : ""};`,
     );
     statement.setReadBigInts(true);
-    // OpenClaw's Node >=24.16.0 floor includes iterate(), added in Node 22.13.
+    // All supported Node releases include iterate(), added in Node 22.13.
     for (const violation of statement.iterate() as Iterable<SqliteForeignKeyViolation>) {
       violationCount += 1;
       retainSortedForeignKeyViolation(violations, violation);

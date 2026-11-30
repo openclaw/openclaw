@@ -155,8 +155,8 @@ it.each(["writable rebind", "protected redirect", "unowned project"] as const)(
   },
 );
 it.each([
-  { service: "Node", node: "24.22.1", sqliteText: true, admitted: false },
-  { service: "Bun", node: "24.22.1", sqliteText: true, admitted: false },
+  { service: "Node", node: "24.22.3", sqliteText: true, admitted: false },
+  { service: "Bun", node: "24.22.3", sqliteText: true, admitted: false },
   { service: "Bun", node: "26.12.1", sqliteText: false, admitted: false },
   { service: "Bun", node: "26.12.1", sqliteText: true, admitted: true },
 ])(
@@ -169,7 +169,7 @@ it.each([
         execPath: "/fixture/bun",
         versions: { ...process.versions, bun: "1.4.3" },
       });
-      vi.mocked(resolveNodeRuntimeInfo).mockResolvedValue(runtimeFixture("24.22.1"));
+      vi.mocked(resolveNodeRuntimeInfo).mockResolvedValue(runtimeFixture("24.22.3"));
     } else {
       vi.stubGlobal(
         "process",

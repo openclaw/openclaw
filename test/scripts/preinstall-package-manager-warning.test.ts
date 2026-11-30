@@ -15,7 +15,7 @@ import {
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
-const EXPECTED_NODE_ENGINE_RANGE = ">=24.16.0 <25 || >=26.1.0";
+const EXPECTED_NODE_ENGINE_RANGE = ">=24.22.3 <25 || >=26.12.0";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const testNodeExecPath = resolveTestNodeExecPath();
 const lifecyclePrefix = [
@@ -44,7 +44,7 @@ function runtimeReply(execPath: string, version: string, bunVersion: string | nu
   return { status: 0, stdout: JSON.stringify({ version, bunVersion, execPath }) };
 }
 function expectPathRuntime(options: Parameters<typeof probe>[0], execPath: string) {
-  const version = (command: string) => (command === "/opt/node/bin/node" ? "24.22.1" : "24.14.1");
+  const version = (command: string) => (command === "/opt/node/bin/node" ? "24.22.3" : "24.14.1");
   expect(probe({ ...options, run: (command) => runtimeReply(command, version(command)) })).toEqual({
     execPath,
     version: version(execPath),
@@ -54,11 +54,14 @@ function expectPathRuntime(options: Parameters<typeof probe>[0], execPath: strin
 
 describe("install runtime enforcement", () => {
   it.each([
-    ["v24.22.1+local.1", true],
-    ["24.16.0", true],
-    ["26.1.0", true],
+    ["v24.22.3+local.1", true],
+    ["24.22.2", false],
+    ["24.22.3", true],
+    ["25.9.0", false],
+    ["26.11.0", false],
+    ["26.12.0", true],
     ["27.0.0-nightly20261018f88a1d25e9", true],
-    ["24.22.1-rc.1", false],
+    ["24.22.3-rc.1", false],
     ["27.0.0-nightly..1", false],
   ] as const)("enforces the package engine for Node %s", (version, accepted) => {
     expect(readPackageNodeEngine()).toBe(EXPECTED_NODE_ENGINE_RANGE);
@@ -142,7 +145,7 @@ describe("install runtime enforcement", () => {
           const isNode = _command === "/opt/node/bin/node";
           return runtimeReply(
             _command,
-            isNode ? (persistent === "old-node" ? "24.14.1" : "24.22.1") : "24.3.0",
+            isNode ? (persistent === "old-node" ? "24.14.1" : "24.22.3") : "24.3.0",
             isNode ? null : bun,
           );
         },
@@ -212,7 +215,7 @@ describe("install runtime enforcement", () => {
       }
       const run = vi.fn((command: string) =>
         command === executable
-          ? runtimeReply(executable, "24.22.1")
+          ? runtimeReply(executable, "24.22.3")
           : { error: Object.assign(new Error("absent executable"), { code: "ENOENT" }) },
       );
       const reportError = vi.fn();

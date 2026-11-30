@@ -114,13 +114,13 @@ it.each(["cli", "gateway-service"] as const)(
       mocks.root.mockResolvedValue(root);
       mocks.detectRuntime.mockResolvedValue({
         kind: "node",
-        version: "24.21.0",
+        version: "26.12.0",
         execPath: "/fixture/node",
         sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
       });
     } else {
       setHostService(root, true);
-      mocks.resolveNodeRuntimeInfo.mockResolvedValue({ status: "supported", version: "26.8.1" });
+      mocks.resolveNodeRuntimeInfo.mockResolvedValue({ status: "supported", version: "26.12.0" });
     }
     expect(await collectNodeRuntimeFindings({})).toEqual([
       expect.objectContaining({
@@ -190,7 +190,7 @@ it.each([
     if (mode === "CLI TEXT") {
       mocks.detectRuntime.mockResolvedValue({
         kind: "node",
-        version: "26.8.1",
+        version: "26.12.0",
         execPath: "/fixture/node",
         sqliteProbe: { available: true, version: "3.53.4", text: false, blob: true, json: true },
       });

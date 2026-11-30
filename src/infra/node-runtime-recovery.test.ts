@@ -90,7 +90,7 @@ const probeResult = (text: boolean): SpawnSyncReturns<string> => ({
   signal: null,
   output: [],
   stderr: "",
-  stdout: JSON.stringify({ nodeVersion: "24.22.1", sqliteProbe: sqlite(text) }),
+  stdout: JSON.stringify({ nodeVersion: "24.22.3", sqliteProbe: sqlite(text) }),
 });
 
 const originalArgv = process.argv;
@@ -213,13 +213,13 @@ describe("runtime recovery discovery", () => {
     "selects only an installed security-patched Node for a certificate-only gap (patched=%s)",
     async (patched) => {
       mocks.currentAdmitted = true;
-      Object.defineProperty(process.versions, "node", { value: "24.21.0", configurable: true });
+      Object.defineProperty(process.versions, "node", { value: "26.12.0", configurable: true });
       const candidate = await writeFixture("bin/node");
       mocks.admissible.add(candidate);
       mocks.probe.mockReturnValue({
         ...probeResult(true),
         stdout: JSON.stringify({
-          nodeVersion: patched ? "24.22.1" : "24.21.0",
+          nodeVersion: patched ? "24.22.3" : "26.12.0",
           sqliteProbe: sqlite(true),
         }),
       });
@@ -287,7 +287,7 @@ describe("runtime recovery discovery", () => {
       vi.stubEnv("PATH", ".");
       vi.spyOn(process, "cwd").mockReturnValue(home);
       const workspaceNode = await writeFixture("node");
-      const managerNode = await writeFixture(".nvm/versions/node/v24.22.1/bin/node");
+      const managerNode = await writeFixture(".nvm/versions/node/v24.22.3/bin/node");
       const plantedNodes = [workspaceNode, managerNode, await fs.realpath(process.execPath)];
       await writeFixture(".nvm/alias/default", "24");
       if (privateEscape !== "none") {
@@ -393,7 +393,7 @@ describe("runtime recovery discovery", () => {
         childProcess.spawnSync = (command) => {
           result.probes.push(command);
           return { status: [${JSON.stringify(installedNode)}, ${JSON.stringify(workspaceNode)}].includes(command) ? 0 : 1,
-            stdout: JSON.stringify({ nodeVersion: "24.22.1", sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true } }) };
+            stdout: JSON.stringify({ nodeVersion: "24.22.3", sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true } }) };
         };
         childProcess.spawn = (command) => {
           result.selected = command;
@@ -463,7 +463,7 @@ describe("runtime recovery discovery", () => {
       let alias = candidate;
       if (source === "nvm link") {
         const root = path.join(cwd, ".nvm");
-        alias = path.join(root, "versions/node/v24.22.1/bin/node");
+        alias = path.join(root, "versions/node/v24.22.3/bin/node");
         await writeFixture(path.join(root, "alias/default"), "24");
         await fs.mkdir(path.dirname(alias), { recursive: true });
         await fs.symlink(candidate, alias);
@@ -511,13 +511,13 @@ describe("runtime recovery discovery", () => {
   });
 
   it.each([
-    ["NVM_DIR", "versions/node/v24.22.1/bin/node", "alias/default", "24"],
+    ["NVM_DIR", "versions/node/v24.22.3/bin/node", "alias/default", "24"],
     ["FNM_DIR", "aliases/default/bin/node", "", ""],
     [
       "VOLTA_HOME",
-      "tools/image/node/24.22.1/bin/node",
+      "tools/image/node/24.22.3/bin/node",
       "tools/user/platform.json",
-      '{"node":{"runtime":"24.22.1"}}',
+      '{"node":{"runtime":"24.22.3"}}',
     ],
   ])("expands the %s manager root against home", async (key, binary, metadata, contents) => {
     const root = path.join(home, "custom-manager");
@@ -690,9 +690,9 @@ describe("runtime recovery discovery", () => {
         ".openclaw/tools/cli-node/tools/node/bin/node",
         "service/bin/node",
         "bin/node",
-        ".nvm/versions/node/v24.22.1/bin/node",
+        ".nvm/versions/node/v24.22.3/bin/node",
         ".fnm/aliases/default/bin/node",
-        ".volta/tools/image/node/24.22.1/bin/node",
+        ".volta/tools/image/node/24.22.3/bin/node",
         "brew26/bin/node",
         "brew24/bin/node",
       ].map((relative) => writeFixture(relative)),
@@ -705,7 +705,7 @@ describe("runtime recovery discovery", () => {
     await writeFixture(".nvm/alias/lts/test", "24\n");
     await writeFixture(
       ".volta/tools/user/platform.json",
-      JSON.stringify({ node: { runtime: "24.22.1" } }),
+      JSON.stringify({ node: { runtime: "24.22.3" } }),
     );
     for (const prefix of ["/opt/homebrew", "/usr/local"]) {
       mocks.virtualPaths.set(
@@ -955,7 +955,7 @@ it("selects a target-compatible inherited runtime even when the current CLI is s
   mocks.probe.mockImplementation((filename, args, options) => {
     const result = probe(filename, args, options);
     const payload = JSON.parse(result.stdout);
-    payload.nodeVersion = filename === newNode ? "26.12.1" : "24.22.1";
+    payload.nodeVersion = filename === newNode ? "26.12.1" : "24.22.3";
     return { ...result, stdout: JSON.stringify(payload) };
   });
   const selected = await findUsableNodeRuntime({

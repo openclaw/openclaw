@@ -73,7 +73,7 @@ it("passes required flags as data to the tested runtime", () => {
   expect(runScript(script.url, "--openclaw-unsupported-'\";process.exit(42)")).toBe("");
 });
 
-it.each(["20.20.2", "24.16.0"])("checks Node %s in the generated probe", (version) => {
+it.each(["24.22.2", "24.22.3"])("checks Node %s in the generated probe", (version) => {
   const script = createRuntimeProcessScriptFile("nodeRuntimeProbe");
   using _ = { [Symbol.dispose]: () => script.dispose() };
   const output = execFileSync(
@@ -86,7 +86,7 @@ it.each(["20.20.2", "24.16.0"])("checks Node %s in the generated probe", (versio
     ],
     { encoding: "utf8", timeout: 5000, env: {} },
   );
-  expect(output).toBe(version === "20.20.2" ? "" : node);
+  expect(output).toBe(version === "24.22.2" ? "" : node);
 });
 
 it("uses embedded self dispatch while keeping external runtime scripts physical", () => {

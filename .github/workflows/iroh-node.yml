@@ -64,7 +64,7 @@ jobs:
         if: runner.os != 'macOS'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           package-manager-cache: false
 
       - name: Setup Node.js (macOS)
@@ -73,7 +73,7 @@ jobs:
         run: |
           set -euo pipefail
           source .github/actions/setup-pnpm-store-cache/ensure-node.sh
-          openclaw_ensure_node "24.22.1"
+          openclaw_ensure_node "24.22.3"
 
       - name: Install Rust
         env:

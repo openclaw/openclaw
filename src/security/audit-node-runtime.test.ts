@@ -57,7 +57,7 @@ it.each([
         detail: expect.stringContaining("Audit process runtime:"),
         remediation: expect.stringContaining("The Gateway may use a different runtime"),
       });
-      for (const text of [version, "compromised", "24.22.1", "26.12.1"]) {
+      for (const text of [version, "compromised", "24.22.3", "26.12.1"]) {
         expect(findings[0]?.detail).toContain(text);
       }
     }

@@ -129,7 +129,7 @@ vi.mock("../daemon/runtime-paths.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/runtime-paths.js")>()),
   resolveNodeRuntimeInfo: async () => ({
     status: "supported" as const,
-    version: "26.8.1",
+    version: "26.12.1",
     sqliteVersion: "3.53.4",
     sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
     nodeSharedSqlite: false,
@@ -233,7 +233,7 @@ async function runInstallationCase(params: {
   const home = await fs.realpath(tempDirs.make("openclaw-doctor-installation-"));
   mocks.runtimePath =
     params.consent?.mixed === "version-managed-runtime"
-      ? path.join(home, ".nvm", "versions", "node", "v26.8.1", "bin", "node")
+      ? path.join(home, ".nvm", "versions", "node", "v26.12.1", "bin", "node")
       : path.join(home, "runtime", params.bun ? "bun" : "node");
   const oldRoot = path.join(home, "prefix-a/lib/node_modules/openclaw");
   mocks.activeRoot = params.definitionRepair

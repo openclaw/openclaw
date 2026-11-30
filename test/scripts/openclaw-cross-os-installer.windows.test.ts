@@ -156,7 +156,7 @@ it.runIf(!windows)(
       mkdirSync(bin);
     }
     for (const [bin, version] of [
-      [provisionedBin, "v24.22.1"],
+      [provisionedBin, "v24.22.3"],
       [staleBin, "v24.21.0"],
     ] as const) {
       writeFileSync(join(bin, "node"), `#!/bin/sh\nprintf "%s\\n" "${version}"\n`, {
@@ -208,7 +208,7 @@ it.runIf(!windows)(
           "set -eu",
           'version="$(node --version)"',
           'printf "%s\\n" "$version" > "$OPENCLAW_PROOF_NODE_MARKER"',
-          '[ "$version" = v24.22.1 ] || exit 42',
+          '[ "$version" = v24.22.3 ] || exit 42',
           'printf \'#!/bin/sh\nprintf "OpenClaw proof-target\\n"\n\' > "$OPENCLAW_PROOF_INSTALLED_BIN/openclaw"',
           'chmod +x "$OPENCLAW_PROOF_INSTALLED_BIN/openclaw"',
         ].join("\n"),
@@ -224,7 +224,7 @@ it.runIf(!windows)(
         installTarget: "proof-target",
         logPath: join(dir, "install.log"),
       });
-      expect(readFileSync(nodeMarker, "utf8")).toBe("v24.22.1\n");
+      expect(readFileSync(nodeMarker, "utf8")).toBe("v24.22.3\n");
       expect(existsSync(startupMarker)).toBe(false);
       expect(installerTempFiles(dir)).toEqual([]);
 

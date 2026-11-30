@@ -12,7 +12,7 @@ import {
   runOwnedCommand,
 } from "./vitest-pair-benchmark.mts";
 
-// Pinned Node v24.22.1: src/compile_cache.cc:108-226,318-338 and
+// Pinned Node v24.22.3: src/compile_cache.cc:108-226,318-338 and
 // src/module_wrap.cc:517-555. A read alone does not establish V8 acceptance.
 export function parseNodeCacheDiagnostic(log: string, sourceUrl: string, cacheRoot: string) {
   if (log && !log.endsWith("\n")) {
@@ -93,8 +93,8 @@ export function parseNodeCacheDiagnostic(log: string, sourceUrl: string, cacheRo
 }
 
 export async function qualifyNodeCacheDiagnostics(outputDir: string) {
-  if (process.platform !== "linux" || process.version !== "v24.22.1" || process.versions.bun) {
-    throw new Error("Native cache qualification requires Linux Node v24.22.1");
+  if (process.platform !== "linux" || process.version !== "v24.22.3" || process.versions.bun) {
+    throw new Error("Native cache qualification requires Linux Node v24.22.3");
   }
   const output = path.resolve(outputDir);
   if (realpathSync(path.dirname(output)) !== path.dirname(output)) {

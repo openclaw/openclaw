@@ -1,10 +1,10 @@
 import { PROCESS_NODE_VERSION_CHECK } from "../../../node-version.mjs";
 
-// Development/CI pin; digests: https://nodejs.org/dist/v24.22.1/SHASUMS256.txt
-const DEFAULT_NODE_VERSION = "24.22.1";
+// Development/CI pin; https://nodejs.org/dist/v24.22.3/SHASUMS256.txt (2026-11-30).
+const DEFAULT_NODE_VERSION = "24.22.3";
 const DEFAULT_NODE_SHA256 = {
-  x64: "eb6728e77c576a35162c122c45ccadf224d89ff00abc8dae46cc2897c6002d7c",
-  arm64: "33c37be234ba8bee041961047b19160f4d7d0f164e8e246f78bdd10feff148b3",
+  x64: "061ec3e3062115705b56b51fa9cc330ab50d34b6969387d4e4b1a50c6809acc2",
+  arm64: "261af2af250dfd7e9f25cf151d1b2713a0adf8f10a9ad116c4947f68627affe8",
 };
 
 /** Shared installer body for bootstrap and repository releases; stdout is the bin path. */

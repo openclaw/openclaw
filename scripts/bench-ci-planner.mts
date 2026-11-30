@@ -441,8 +441,8 @@ async function main() {
     );
     return;
   }
-  if (process.platform !== "linux" || process.version !== "v24.22.1") {
-    throw new Error("This measurement requires Linux and Node v24.22.1");
+  if (process.platform !== "linux" || process.version !== "v24.22.3") {
+    throw new Error("This measurement requires Linux and Node v24.22.3");
   }
   if (!options.workload || !/^[0-9a-f]{40}$/u.test(options.expectedRevision)) {
     throw new Error("Provide --workload and an exact 40-character workload SHA");

@@ -17,10 +17,10 @@ fi
 
 echo "==> Pre-flight: ensure supported Node is already present"
 node -e '
-  const [major, minor] = process.versions.node.split(".").map(Number);
+  const [major, minor, patch] = process.versions.node.split(".").map(Number);
   const ok =
-    (major === 24 && minor >= 16) ||
-    (major === 26 && minor >= 1) ||
+    (major === 24 && (minor > 22 || (minor === 22 && patch >= 3))) ||
+    (major === 26 && minor >= 12) ||
     major > 26;
   if (!ok) {
     process.stderr.write(`unsupported node ${process.versions.node}\n`);

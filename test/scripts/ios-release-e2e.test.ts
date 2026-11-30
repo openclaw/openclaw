@@ -740,7 +740,7 @@ describe("release qualification workflow authority", () => {
     });
     expect(setup).toMatchObject({
       uses: "./.github/actions/setup-node-env",
-      with: { "node-version": "24.22.1", "install-bun": "false", "cache-mode": "off" },
+      with: { "node-version": "24.22.3", "install-bun": "false", "cache-mode": "off" },
     });
     expect(prepare.env).toEqual({
       GH_TOKEN: "${{ github.token }}",

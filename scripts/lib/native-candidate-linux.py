@@ -24,7 +24,7 @@ import time
 import uuid
 from urllib.parse import urlsplit, urlunsplit
 
-IMAGE = "node:24.22.1-trixie@sha256:e8bc2eedd0e82fb45a4d9a68aff03d1fbe478fc5794a67d7dc06b72a2caaa2ec"
+IMAGE = "node:24.22.3-trixie@sha256:770709aad57b8fdddbad76e76ce88139b9f8411eff7339bb0d923558498550b4"
 LABEL = "org.openclaw.native-candidate"
 DOCKER = shutil.which("docker") or "/usr/bin/docker"
 ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8"}

@@ -175,7 +175,7 @@ export function validateNodeCacheManifest(value: unknown): NodeCacheManifest {
   const runtime = value.runtime;
   if (
     !isRecord(runtime) ||
-    runtime.node !== "v24.22.1" ||
+    runtime.node !== "v24.22.3" ||
     runtime.platform !== "linux" ||
     typeof runtime.v8 !== "string" ||
     !runtime.v8 ||

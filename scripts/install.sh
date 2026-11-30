@@ -77,11 +77,11 @@ NODE_BREW_FORMULA="node"
 # Provision the supported LTS line there so a fresh install never receives a prerelease runtime.
 NODE_LINUX_DEFAULT_MAJOR=24
 # Compatibility floors mirror node-version.mjs; provisioning still selects patched releases.
-NODE_24_MIN_MINOR=16
-NODE_24_MIN_PATCH=0
-NODE_26_MIN_MINOR=1
+NODE_24_MIN_MINOR=22
+NODE_24_MIN_PATCH=3
+NODE_26_MIN_MINOR=12
 NODE_26_MIN_PATCH=0
-NODE_SUPPORTED_VERSION_LABEL="24.16.0+ on 24.x or 26.1.0+"
+NODE_SUPPORTED_VERSION_LABEL="24.22.3+ on 24.x or 26.12.0+"
 
 ORIGINAL_PATH="${PATH:-}"
 
@@ -1613,7 +1613,7 @@ node_version_is_supported() {
 }
 
 # Unknown package metadata must not trigger a download for a recommendation alone.
-NODE_PACKAGE_ENGINE=">=24.16.0 <25 || >=26.1.0"
+NODE_PACKAGE_ENGINE=">=24.22.3 <25 || >=26.12.0"
 
 node_components_satisfy_package_engine() {
     local major="$1" minor="$2" patch="$3" range="$4"

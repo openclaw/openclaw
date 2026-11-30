@@ -151,7 +151,7 @@ beforeEach(async () => {
     engines: { node: native.engine },
   }));
   native.metadata.mockResolvedValue({ version: "2026.11.29", nodeEngine: ">=24.0.0" });
-  native.probe.mockResolvedValue({ code: 0, stdout: "v24.22.1\n", stderr: "" });
+  native.probe.mockResolvedValue({ code: 0, stdout: "v24.22.3\n", stderr: "" });
   native.install.mockImplementation(async () => {
     await fs.writeFile(
       path.join(native.root, "package.json"),
@@ -335,7 +335,7 @@ it("does not replace the package after the shared update deadline expires", asyn
   vi.spyOn(Date, "now").mockImplementation(() => now);
   native.probe.mockImplementationOnce(async () => {
     now += 1_100;
-    return { code: 0, stdout: "v24.22.1\n", stderr: "" };
+    return { code: 0, stdout: "v24.22.3\n", stderr: "" };
   });
   await expect(updateCommand({ yes: true, timeout: "1" })).rejects.toThrow("timed out");
   expect(native.install).not.toHaveBeenCalled();

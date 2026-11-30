@@ -19,9 +19,9 @@ enum RuntimeLocator {
     private static let logger = Logger(subsystem: "ai.openclaw", category: "runtime")
     // Keep these floors aligned with package.json engines so the app never launches
     // the gateway on an excluded release line or an older runtime.
-    private static let minNode24 = Semver(major: 24, minor: 16, patch: 0)
-    private static let minNode26 = Semver(major: 26, minor: 1, patch: 0)
-    private static let supportedNodeRange = ">=24.16.0 <25, or >=26.1.0"
+    private static let minNode24 = Semver(major: 24, minor: 22, patch: 3)
+    private static let minNode26 = Semver(major: 26, minor: 12, patch: 0)
+    private static let supportedNodeRange = ">=24.22.3 <25, or >=26.12.0"
 
     static func parseVersion(_ output: String) -> Semver? {
         // Node probes and manager directory names may include a prefix or trailing metadata.

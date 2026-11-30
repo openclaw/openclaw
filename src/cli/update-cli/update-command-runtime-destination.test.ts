@@ -4,6 +4,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { Command } from "commander";
 import { expect, it, vi, type MockInstance } from "vitest";
+import candidatePackage from "../../../package.json" with { type: "json" };
 import * as runtimePaths from "../../daemon/runtime-paths.js";
 import * as daemonService from "../../daemon/service.js";
 import {
@@ -313,20 +314,23 @@ function preflightOutcome(
 }
 
 it.each([
-  ["extended-stable", "2026.8.33", "--channel extended-stable", null],
-  ["beta", "2026.9.4-beta.1", "--tag 2026.9.4-beta.1", null],
-  ["dev", "2026.9.4-dev.1", "--tag 2026.9.4-dev.1", null],
-  ["stable", "2026.8.33", "--channel extended-stable", "extended-stable"],
-  ["extended-stable", "2026.9.4-beta.1", "--channel beta --tag 2026.9.4-beta.1", "beta"],
+  ["extended-stable", "2026.8.33", "--channel extended-stable", null, false],
+  ["beta", "2026.9.4-beta.1", "--tag 2026.9.4-beta.1", null, false],
+  ["dev", "2026.9.4-dev.1", "--tag 2026.9.4-dev.1", null, false],
+  ["stable", "2026.8.33", "--channel extended-stable", "extended-stable", false],
+  ["extended-stable", "2026.9.4-beta.1", "--channel beta --tag 2026.9.4-beta.1", "beta", false],
+  ["stable", "2027.1.0", "--tag 2027.1.0", null, true],
 ] as const)(
-  "replays runtime recovery for saved %s (%s, %s, requested=%s) through the target resolver",
-  async (channel, version, selector, requestedChannel) => {
+  "replays runtime recovery for saved %s (%s, %s, requested=%s, current candidate=%s)",
+  async (channel, version, selector, requestedChannel, currentCandidate) => {
     vi.stubEnv("OPENCLAW_PROFILE", undefined);
     const configPath = expectDefined(process.env.OPENCLAW_CONFIG_PATH, "isolated config path");
     fsSync.mkdirSync(path.dirname(configPath), { recursive: true });
     const config = JSON.stringify({ update: { channel } });
     fsSync.writeFileSync(configPath, config);
-    fixture.managedServiceNodeRunner = "/home/operator/.nvm/versions/node/v22.18.0/bin/node";
+    fixture.managedServiceNodeRunner = currentCandidate
+      ? "/opt/managed-node/bin/node"
+      : "/home/operator/.nvm/versions/node/v22.18.0/bin/node";
     const captureRuntime = activationPaths.capturePackageActivationRuntime;
     vi.spyOn(activationPaths, "capturePackageActivationRuntime").mockImplementation(
       (kind, executable) =>
@@ -345,12 +349,14 @@ it.each([
     vi.mocked(packageMetadata.fetchNpmPackageTargetStatus).mockImplementation(async () => ({
       ...targetMetadata,
       version,
-      nodeEngine: ">=24.16.0",
+      nodeEngine: currentCandidate ? candidatePackage.engines.node : ">=24.16.0",
     }));
     vi.mocked(updateCheck.resolveNpmChannelTag).mockResolvedValue({ tag: channel, version });
     vi.mocked(shared.resolveTargetVersion).mockResolvedValue({ version });
     const runtime = vi.spyOn(runtimePaths, "resolveNodeRuntimeInfo");
-    runtime.mockResolvedValue(unsupportedServiceRuntimeFixture);
+    runtime.mockResolvedValue(
+      currentCandidate ? runtimeFixture("24.22.2") : unsupportedServiceRuntimeFixture,
+    );
     const preflight = vi.spyOn(runtimePlan, "resolvePackageRuntimePreflight");
 
     const options = {
@@ -365,6 +371,12 @@ it.each([
 
     const runtimeRefusal = await preflightOutcome(preflight);
     expect(runtimeRefusal.ok).toBe(false);
+    if (currentCandidate) {
+      expect(runtimeRefusal.recoverySteps).toContainEqual({
+        kind: "select-runtime",
+        instruction: expect.stringContaining("Install and select Node 24.22.3"),
+      });
+    }
     expect(lastJsonCall()).toMatchObject([
       {
         storedChannel: channel,
@@ -382,7 +394,7 @@ it.each([
     const command = continuation.command;
     const launcher = `node ${quote(path.join(fixture.root, "openclaw.mjs"))} `;
     expect(command.slice(0, launcher.length)).toBe(launcher);
-    runtime.mockResolvedValue(runtimeFixture("26.1.0", "3.53.0"));
+    runtime.mockResolvedValue(runtimeFixture("24.22.3", "3.53.0"));
     const program = new Command();
     registerUpdateCli(program);
 

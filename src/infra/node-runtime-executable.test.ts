@@ -40,7 +40,7 @@ it("reuses a current Node executable named nodejs without probing PATH", () => {
   vi.spyOn(process, "versions", "get").mockReturnValue({
     ...process.versions,
     bun: undefined,
-    node: "24.16.0",
+    node: "24.22.3",
   });
   vi.spyOn(process, "execPath", "get").mockReturnValue("/usr/bin/nodejs");
 

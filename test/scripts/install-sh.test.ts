@@ -572,7 +572,7 @@ NODE
       target="$(cd "$target" && pwd -P)"
       replacement="$(cd "$replacement" && pwd -P)"
       ln -s "$target" "$alias_path"
-      npm() { [[ "$1" == view ]] || return 1; printf '>=24.16.0 <25 || >=26.1.0\\n'; }
+      npm() { [[ "$1" == view ]] || return 1; printf '>=24.22.3 <25 || >=26.12.0\\n'; }
       check_git() { return 0; }
       resolve_git_openclaw_ref() { printf 'main\\n'; }
       checkout_git_openclaw_ref() {
@@ -731,7 +731,7 @@ NODE
     expect(result.stdout).not.toContain("Installing Node.js via NodeSource");
   });
 
-  it.each(["v24.22.1", "v21.7.3"])("handles Alpine nodejs-current %s", (version) => {
+  it.each(["v24.22.3", "v21.7.3"])("handles Alpine nodejs-current %s", (version) => {
     const result = runInstallShell(`
       set -euo pipefail
       source "${SCRIPT_PATH}"
@@ -760,7 +760,7 @@ NODE
         fi
       }
       promote_supported_node_binary() { :; }
-      if [[ "${version}" == v24.22.1 ]]; then
+      if [[ "${version}" == v24.22.3 ]]; then
         finish_linux_node_install() { printf 'finish-linux-node\\n'; }
       else
         ui_error() { printf 'error:%s\\n' "$*"; }
@@ -768,13 +768,13 @@ NODE
       install_node
     `);
 
-    expect(result.status).toBe(version === "v24.22.1" ? 0 : 1);
+    expect(result.status).toBe(version === "v24.22.3" ? 0 : 1);
     expect(result.stdout).toContain("step:Installing Node.js|apk add --no-cache nodejs npm");
     expect(result.stdout).toContain("warn:Alpine nodejs package installed v20.15.1");
     expect(result.stdout).toContain(
       "step:Installing nodejs-current|apk add --no-cache nodejs-current npm",
     );
-    if (version === "v24.22.1") {
+    if (version === "v24.22.3") {
       expect(result.stdout).toContain("finish-linux-node");
     } else {
       expect(result.stdout).toContain(
@@ -795,7 +795,7 @@ NODE
       install_build_tools_linux() { return 0; }
       dnf() { printf 'unexpected-dnf:%s\n' "$*"; return 99; }
       node() {
-        if [[ "\${1:-}" == "-v" ]]; then printf 'v24.22.1\n'; return 0; fi
+        if [[ "\${1:-}" == "-v" ]]; then printf 'v24.22.3\n'; return 0; fi
         if [[ "\${1:-}" == "-e" ]]; then return 1; fi
         return 1
       }
@@ -821,16 +821,16 @@ NODE
       [
         "#!/usr/bin/env bash",
         'PREFIX="${OPENCLAW_PREFIX:?}"',
-        "node_dir() { printf '%s/tools/node-v24.22.1\\n' \"$PREFIX\"; }",
+        "node_dir() { printf '%s/tools/node-v24.22.3\\n' \"$PREFIX\"; }",
         "os_detect() { printf 'linux\\n'; }",
         "arch_detect() { printf 'x64\\n'; }",
         "install_node() {",
-        '  local dir="$PREFIX/tools/node-v24.22.1"',
+        '  local dir="$PREFIX/tools/node-v24.22.3"',
         '  local bin="$dir/bin"',
         '  mkdir -p "$bin"',
         "  cat > \"$bin/node\" <<'EOF'",
         "#!/usr/bin/env bash",
-        "if [[ \"${1:-}\" == '-v' ]]; then printf 'v24.22.1\\n'; exit 0; fi",
+        "if [[ \"${1:-}\" == '-v' ]]; then printf 'v24.22.3\\n'; exit 0; fi",
         "if [[ \"${1:-}\" == '-e' ]]; then exit 0; fi",
         "exit 1",
         "EOF",
@@ -1538,7 +1538,7 @@ EOF
       warn_duplicate_openclaw_global_installs() { :; }; npm_global_bin_dir() { :; }; warn_shell_path_missing_dir() { :; }
       has_openclaw_config() { return 0; }; refresh_gateway_service_if_loaded() { :; }
       run_doctor() { return 9; }; resolve_openclaw_version() { printf 'test-version\n'; }
-      retire_git_wrapper_after_npm_install() { :; }; show_footer_links() { :; }; npm() { [[ "$1" == view ]] || return 1; printf '>=24.16.0 <25 || >=26.1.0\\n'; }
+      retire_git_wrapper_after_npm_install() { :; }; show_footer_links() { :; }; npm() { [[ "$1" == view ]] || return 1; printf '>=24.22.3 <25 || >=26.12.0\\n'; }
       main
     `);
 
@@ -1952,9 +1952,9 @@ EOF
 
   it.each([
     { os: "linux", active: "v26.12.1", managed: "v24.14.1", location: "env", expected: "system" },
-    { os: "macos", active: "v20.20.0", managed: "v24.22.1", location: "home", expected: "managed" },
+    { os: "macos", active: "v20.20.0", managed: "v24.22.3", location: "home", expected: "managed" },
     { os: "linux", active: "v20.20.0", managed: "v24.14.1", location: "env", expected: "refuse" },
-    { os: "linux", active: "v20.20.0", managed: "v24.22.1", location: "hook", expected: "refuse" },
+    { os: "linux", active: "v20.20.0", managed: "v24.22.3", location: "hook", expected: "refuse" },
     {
       os: "linux",
       active: "v20.20.0",
@@ -2001,7 +2001,7 @@ EOF
     {
       os: "linux",
       active: "v20.20.0",
-      managed: "v24.22.1",
+      managed: "v24.22.3",
       location: "env",
       expected: "refuse",
       unsafeSqlite: true,
@@ -2085,7 +2085,7 @@ EOF
       OS=${os}
       bootstrap_gum_temp() { :; }
       print_installer_banner() { :; }; print_gum_status() { :; }
-      npm() { [[ "$1" == view ]] || return 1; printf '>=24.16.0 <25 || >=26.1.0\\n'; }
+      npm() { [[ "$1" == view ]] || return 1; printf '>=24.22.3 <25 || >=26.12.0\\n'; }
       detect_os_or_die() { :; }
       detect_openclaw_checkout() { :; }
       show_install_plan() { :; }
@@ -2180,10 +2180,10 @@ EOF
   });
 
   it.each([
-    ["24.21.0", ">=24.22.1 <25 || >=26.12.1", true],
-    ["24.22.1", ">=24.22.1 <25 || >=26.12.1", false],
-    ["24.21.0", ">=24.16.0 <25 || >=26.1.0", false],
-    ["24.21.0", "", false],
+    ["26.12.0", ">=24.22.1 <25 || >=26.12.1", true],
+    ["24.22.3", ">=24.22.1 <25 || >=26.12.1", false],
+    ["24.22.2", ">=24.16.0 <25 || >=26.1.0", true],
+    ["24.22.2", "", true],
     ["26.12.0", "", false],
     ["26.12.1", "", false],
   ])(
@@ -2215,17 +2215,17 @@ EOF
       expect(result.stdout).toContain("package install reached");
       expect(result.stdout.includes("runtime upgraded")).toBe(upgrade);
       const warnings = result.stderr.match(/SECURITY WARNING:/g) ?? [];
-      expect(warnings).toHaveLength(!upgrade && ["24.21.0", "26.12.0"].includes(version) ? 1 : 0);
+      expect(warnings).toHaveLength(!upgrade && version === "26.12.0" ? 1 : 0);
       expect(result.stdout).not.toContain("SECURITY WARNING:");
       if (warnings.length) {
         expect(result.stderr).toContain("may trust TLS certificates signed with keys compromised");
-        expect(result.stderr).toContain("Node 24.22.1+ on the 24.x line or Node 26.12.1+");
+        expect(result.stderr).toContain("Node 24.22.3+ on the 24.x line or Node 26.12.1+");
       }
     },
   );
 
   it.each([
-    ["main", ">=24.16.0 <25 || >=26.1.0", false],
+    ["main", ">=24.22.3 <25 || >=26.12.0", false],
     ["v2026.10.8", ">=24.22.1 <25 || >=26.12.1", true],
   ])("uses git %s engines before provisioning Node", (ref, engine, upgrade) => {
     const result = runInstallShell(`
@@ -2247,7 +2247,7 @@ EOF
         printf '%s\\n' '{"engines":{"node":"${engine}"}}' > "$1/package.json"
       }
       ensure_pnpm() { check_node; echo 'git build reached'; exit 0; }
-      fixture_version=24.21.0
+      fixture_version=26.12.0
       INSTALL_METHOD=git OPENCLAW_VERSION='${ref}' GIT_DIR="$HOME/checkout"
       main
     `);
@@ -2262,7 +2262,7 @@ EOF
       const pkg = JSON.parse(readFileSync("package.json", "utf8")) as {
         engines?: { node?: string };
       };
-      expect(pkg.engines?.node).toBe(">=24.16.0 <25 || >=26.1.0");
+      expect(pkg.engines?.node).toBe(">=24.22.3 <25 || >=26.12.0");
       const result = runInstallShell(
         [
           `source "scripts/${installer}"`,
@@ -2290,15 +2290,14 @@ EOF
 
   it.each(
     [
-      { version: "24.22.1", defect: "none", expected: 0 },
-      { version: "24.22.1", defect: "text", expected: 1 },
-      { version: "24.16.0+vendor.1", defect: "none", expected: 0 },
-      { version: "26.1.0", defect: "none", expected: 0 },
-      { version: "24.16.0", defect: "text", expected: 1 },
-      { version: "24.15.0+vendor.1", defect: "none", expected: 1 },
-      { version: "26.0.0+vendor.1", defect: "none", expected: 1 },
-      { version: "24.22.1", defect: "blob", expected: 1 },
-      { version: "24.22.1", defect: "json", expected: 1 },
+      { version: "24.22.3", defect: "none", expected: 0 },
+      { version: "24.22.3", defect: "text", expected: 1 },
+      { version: "24.22.3+vendor.1", defect: "none", expected: 0 },
+      { version: "26.12.0", defect: "none", expected: 0 },
+      { version: "24.22.2+vendor.1", defect: "none", expected: 1 },
+      { version: "26.11.0+vendor.1", defect: "none", expected: 1 },
+      { version: "24.22.3", defect: "blob", expected: 1 },
+      { version: "24.22.3", defect: "json", expected: 1 },
     ].flatMap(({ version, defect, expected }) =>
       ["install.sh", "install-cli.sh"].map((installer) => ({
         version,
@@ -2345,7 +2344,7 @@ EOF
         `
         source "scripts/${installer}"
         PATH="$FIXTURE_ROOT:$PATH"
-        NODE_PACKAGE_ENGINE=">=24.16.0 <25 || >=26.1.0"
+        NODE_PACKAGE_ENGINE=">=24.22.3 <25 || >=26.12.0"
         node_bin() { printf '%s/node' "$FIXTURE_ROOT"; }
         npm_bin() { printf '%s/npm' "$FIXTURE_ROOT"; }
         set +e
@@ -2422,7 +2421,7 @@ EOF
       [
         "#!/usr/bin/env bash",
         'if [[ "${1:-}" == "-p" ]]; then echo "24 15"; exit 0; fi',
-        'if [[ "${1:-}" == "-v" ]]; then echo "v24.22.1"; exit 0; fi',
+        'if [[ "${1:-}" == "-v" ]]; then echo "v24.22.3"; exit 0; fi',
         "",
       ].join("\n"),
     );

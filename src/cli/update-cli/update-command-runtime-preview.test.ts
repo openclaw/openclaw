@@ -37,7 +37,7 @@ beforeEach(() => {
 });
 it("does not repeat the startup certificate warning during update preparation", async () => {
   const runtime = stubNodeRuntime();
-  Object.defineProperty(runtime.versions, "node", { value: "24.21.0" });
+  Object.defineProperty(runtime.versions, "node", { value: "26.12.0" });
   const warningKey = Symbol.for("openclaw.nodeSecurityWarningPrinted");
   const globals = globalThis as unknown as Record<symbol, unknown>;
   const prior = globals[warningKey];
@@ -63,12 +63,10 @@ it("does not repeat the startup certificate warning during update preparation", 
   }
 });
 
-it.each([
-  ["24.16.0", true],
-  ["26.1.0", false],
-] as const)(
-  "warns without refusing an update preview under compatible service Node %s",
-  async (version, json) => {
+it.each([true, false])(
+  "warns without refusing an update preview under compatible service Node (json=%s)",
+  async (json) => {
+    const version = "26.12.0";
     stubNodeRuntime();
     fixture.managedServiceNodeRunner = process.execPath;
     vi.spyOn(runtimePaths, "resolveNodeRuntimeInfo").mockResolvedValue(
@@ -76,7 +74,7 @@ it.each([
     );
     vi.mocked(packageMetadata.fetchNpmPackageTargetStatus).mockResolvedValue({
       ...targetMetadata,
-      nodeEngine: ">=24.16.0 <25 || >=26.1.0",
+      nodeEngine: ">=24.22.3 <25 || >=26.12.0",
     });
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
 
@@ -149,7 +147,7 @@ it.each([
       }),
     );
     vi.spyOn(runtimePaths, "resolveNodeRuntimeInfo").mockImplementation(async (node) =>
-      runtimeFixture(compatible || node === "/current/node" ? "26.12.1" : "24.22.1", "3.53.0"),
+      runtimeFixture(compatible || node === "/current/node" ? "26.12.1" : "24.22.3", "3.53.0"),
     );
     vi.mocked(packageMetadata.fetchNpmPackageTargetStatus).mockResolvedValue({
       ...targetMetadata,
@@ -226,7 +224,7 @@ it.each([
                 code: "node-runtime-preflight",
                 affectedKey: "engines.node",
                 message:
-                  "Required: openclaw@2026.9.2 Node >=26.12.1; detected: Node 24.22.1 at [redacted-path]",
+                  "Required: openclaw@2026.9.2 Node >=26.12.1; detected: Node 24.22.3 at [redacted-path]",
               }),
             },
           ],

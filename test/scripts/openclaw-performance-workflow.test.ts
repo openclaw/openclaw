@@ -386,7 +386,7 @@ describe("OpenClaw performance workflow", () => {
     });
     const setup = findStep("Set up diagnostic Node", "node_cache_diagnostics");
     expect(setup.with).toEqual({
-      "node-version": "24.22.1",
+      "node-version": "24.22.3",
       "check-latest": false,
       "package-manager-cache": false,
     });
@@ -463,7 +463,7 @@ describe("OpenClaw performance workflow", () => {
         });
       }
       expect(findStep("Set up workload control Node", "node_cache_workload").with).toEqual({
-        "node-version": "24.22.1",
+        "node-version": "24.22.3",
         "check-latest": false,
         "package-manager-cache": false,
       });

@@ -437,7 +437,7 @@ jobs:
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           package-manager-cache: false
 
       - name: Setup trusted closeout dependencies
@@ -446,7 +446,7 @@ jobs:
           cache-mode: off
           package-manager-file: .closeout-tooling/package.json
           lockfile-path: .closeout-tooling/pnpm-lock.yaml
-          node-version: "24.22.1"
+          node-version: "24.22.3"
 
       - name: Install trusted closeout dependencies
         working-directory: .closeout-tooling

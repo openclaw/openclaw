@@ -435,7 +435,7 @@ it.each(cleanupResults)(
         admitted.resolve();
         return { status: "probe-failed", error: new Error("configured runtime probe timed out") };
       })
-      .mockResolvedValueOnce({ status: "supported", version: "24.22.1" });
+      .mockResolvedValueOnce({ status: "supported", version: "24.22.3" });
     const work = state.direct(async (executor) => {
       const fence = await executor.enter(root, { preflight: true });
       const runtime = await resolvePackageRuntimePreflight({

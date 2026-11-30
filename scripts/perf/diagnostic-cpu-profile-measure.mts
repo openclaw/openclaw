@@ -1,6 +1,6 @@
 /**
  * Compare 12 unchanged five-second RPCs with one 12-window capture on an isolated
- * Node 24.22.1 dist Gateway, after transcript-broadcast-measure.ts warmup. Launch
+ * Node 24.22.3 dist Gateway, after transcript-broadcast-measure.ts warmup. Launch
  * that Gateway with --gateway-preload scripts/perf/diagnostic-cpu-profile-measure-preload.mjs.
  * node --import ./scripts/tsx.mjs scripts/perf/diagnostic-cpu-profile-measure.mts \
  *   --url ws://127.0.0.1:42358 --output .local/cpu-batch.jsonl --pairs 5 --aa-sets 2 \
@@ -69,7 +69,7 @@ const telemetry = async (action: "start" | "stop" | "workload") => {
   assert.ok(response.ok, "Benchmark telemetry listener unavailable");
   const result: unknown = await response.json();
   assert.ok(isRecord(result));
-  assert.equal(result.node, "v24.22.1", "Use the target runtime for this comparison");
+  assert.equal(result.node, "v24.22.3", "Use the target runtime for this comparison");
   return result;
 };
 const client = createGatewayWsClient({

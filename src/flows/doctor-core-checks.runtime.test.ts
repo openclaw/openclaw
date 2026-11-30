@@ -465,7 +465,7 @@ describe("doctor gateway runtime checks", () => {
   beforeEach(() => {
     mocks.nodeInfo.mockReset().mockResolvedValue({
       status: "supported",
-      version: "26.8.1",
+      version: "26.12.1",
       sqliteVersion: "3.53.4",
       sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
       nodeSharedSqlite: false,
@@ -717,7 +717,7 @@ describe("doctor gateway runtime checks", () => {
 
   it.each([
     { version: "26.12.1", text: false, status: "unsupported" as const },
-    { version: "24.22.1", text: true, status: "supported" as const },
+    { version: "24.22.3", text: true, status: "supported" as const },
   ])(
     "reports only failing recorded Node $version capabilities",
     async ({ version, text, status }) => {

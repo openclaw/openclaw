@@ -105,7 +105,7 @@ jobs:
       - name: Setup Node environment
         uses: ./.github/actions/setup-node-env
         with:
-          node-version: "24.22.1"
+          node-version: "24.22.3"
           install-bun: "false"
           cache-mode: "off"
 
@@ -116,7 +116,7 @@ jobs:
             const assert = require("node:assert/strict");
             assert.equal(process.platform, "darwin");
             assert.equal(process.arch, "arm64");
-            assert.equal(process.versions.node, "24.22.1");
+            assert.equal(process.versions.node, "24.22.3");
             console.log(JSON.stringify({ node: process.version, platform: process.platform, arch: process.arch }));
           '
           python3 -I -B -c '

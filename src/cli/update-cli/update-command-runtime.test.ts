@@ -60,7 +60,7 @@ describe("unsupported CLI Node update admission", () => {
   it.each([true, false])(
     "refuses unsafe CLI admission before stateful preparation (SQLite=%s)",
     async (lossless) => {
-      const node = lossless ? "24.15.0" : "26.0.0";
+      const node = lossless ? "24.22.2" : "26.0.0";
       vi.stubGlobal("process", {
         ...process,
         versions: { ...process.versions, bun: undefined, node },
@@ -77,8 +77,8 @@ describe("unsupported CLI Node update admission", () => {
       expect(refusal.error).toContain("Failing check node-runtime");
       expect(refusal.error).toContain("Update install root:");
       expect(refusal.error).toContain("Update binary:");
-      expect(refusal.error).toContain(">=24.16.0 <25");
-      expect(refusal.error).toContain(">=26.1.0");
+      expect(refusal.error).toContain(">=24.22.3 <25");
+      expect(refusal.error).toContain(">=26.12.0");
       expect(refusal.error).toContain("Node 26 recommended");
       expect(mocks.runtime.writeJson).toHaveBeenCalledWith(
         expect.objectContaining({

@@ -467,10 +467,10 @@ try {
     "target-node-engine": installerFixture(
       String.raw`
 $cases = @(
-  @('24.21.0', '>=24.22.1 <25 || >=26.12.1', $true),
-  @('24.22.1', '>=24.22.1 <25 || >=26.12.1', $false),
-  @('24.21.0', '>=24.16.0 <25 || >=26.1.0', $false),
-  @('24.21.0', '', $false),
+  @('26.12.0', '>=24.22.1 <25 || >=26.12.1', $true),
+  @('24.22.3', '>=24.22.1 <25 || >=26.12.1', $false),
+  @('24.22.2', '>=24.16.0 <25 || >=26.1.0', $true),
+  @('24.22.2', '', $true),
   @('26.12.0', '', $false),
   @('26.12.1', '', $false)
 )
@@ -502,9 +502,9 @@ foreach ($case in $cases) {
     if ($_.Exception.Message -ne 'package stage reached') { throw }
   }
   if ($script:upgraded -ne $case[2]) { throw "Incorrect upgrade decision for $case" }
-  $expectedWarnings = if (-not $case[2] -and $case[0] -in @('24.21.0', '26.12.0')) { 1 } else { 0 }
+  $expectedWarnings = if (-not $case[2] -and $case[0] -eq '26.12.0') { 1 } else { 0 }
   if ([regex]::Matches($warningOutput.ToString(), 'SECURITY WARNING:').Count -ne $expectedWarnings) { throw "Incorrect warning count for $case" }
-  if ($expectedWarnings -and $warningOutput.ToString() -notlike '*may trust TLS certificates signed with keys compromised*Node 24.22.1+ on the 24.x line or Node 26.12.1+*') { throw 'Missing risk or upgrade guidance' }
+  if ($expectedWarnings -and $warningOutput.ToString() -notlike '*may trust TLS certificates signed with keys compromised*Node 24.22.3+ on the 24.x line or Node 26.12.1+*') { throw 'Missing risk or upgrade guidance' }
 }
 [Console]::SetError($originalError)
 $Tag = 'beta'
@@ -546,11 +546,11 @@ function Install-Node { $script:upgraded = $true; $script:fixtureVersion = '26.1
 function Ensure-Pnpm { throw 'git build reached' }
 $InstallMethod = 'git'; $GitDir = $root
 foreach ($case in @(
-  @('>=24.16.0 <25 || >=26.1.0', $false),
+  @('>=24.22.3 <25 || >=26.12.0', $false),
   @('>=24.22.1 <25 || >=26.12.1', $true)
 )) {
   Remove-Item -LiteralPath (Join-Path $root 'package.json') -ErrorAction SilentlyContinue
-  $script:fixtureVersion = '24.21.0'; $script:fixtureEngine = $case[0]; $script:upgraded = $false
+  $script:fixtureVersion = '26.12.0'; $script:fixtureEngine = $case[0]; $script:upgraded = $false
   try { Main; throw 'git build missing' } catch {
     if ($_.Exception.Message -ne 'git build reached') { throw }
   }
@@ -559,17 +559,15 @@ foreach ($case in @(
 `,
     ),
     "node-capabilities": installerFixture(
-      '$script:NodePackageEngine = ">=24.16.0 <25 || >=26.1.0"',
+      '$script:NodePackageEngine = ">=24.22.3 <25 || >=26.12.0"',
       `$cases = ${toPowerShellSingleQuotedLiteral(
         JSON.stringify([
-          ["v24.22.1", "3.51.3", true, true],
-          ["v24.22.1", "3.51.3", false, false],
-          ["v24.16.0+vendor.1", "3.51.3", true, true],
-          ["v26.1.0", "3.51.3", true, true],
-          ["v24.16.0", "3.51.3", false, false],
-          ["v24.15.0+vendor.1", "3.51.3", true, false],
-          ["v26.0.0+vendor.1", "3.51.3", true, false],
-          ["v24.15.0", "3.51.3", false, false],
+          ["v24.22.3", "3.51.3", true, true],
+          ["v24.22.3", "3.51.3", false, false],
+          ["v24.22.3+vendor.1", "3.51.3", true, true],
+          ["v26.12.0", "3.51.3", true, true],
+          ["v24.22.2+vendor.1", "3.51.3", true, false],
+          ["v26.11.0+vendor.1", "3.51.3", true, false],
           ["v22.23.2", "3.51.3", true, false],
           ...Object.entries({
             "3.44.5": false,

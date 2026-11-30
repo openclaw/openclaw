@@ -65,7 +65,7 @@ const probeResult = (version: string): SpawnSyncReturns<string> => ({
 it.each([
   ["healthy supported", "26.12.1", true],
   ["broken supported", "26.12.1", false],
-  ["lossless vendor", "24.22.1+vendor.1", true],
+  ["lossless vendor", "24.22.3+vendor.1", true],
 ] as const)("validates a %s cached runtime", async (_label, version, lossless) => {
   vi.stubEnv("CI", "1");
   vi.stubEnv("OPENCLAW_NODE_UPDATE_RESPAWNED", "");

@@ -36,7 +36,7 @@ vi.mock("../daemon/runtime-paths.js", async (importOriginal) => ({
   resolvePreferredNodePath: async () => "/opt/node/bin/node",
   resolveSystemNodeInfo: async () => ({
     path: "/opt/node/bin/node",
-    version: "24.22.1",
+    version: "24.22.3",
     status: "supported",
   }),
 }));
