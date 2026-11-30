@@ -144,7 +144,7 @@ it.each(["reconcile", "cancel", "resume"] as const)(
       { claimId: claim.claimId },
     ]);
     const notices = SessionManager.open(sessionTarget)
-      .getPersistedEntries()
+      .getEntries()
       .filter(
         (entry) =>
           entry.type === "custom_message" && entry.customType === "cloud-workspace-recovery-failed",
