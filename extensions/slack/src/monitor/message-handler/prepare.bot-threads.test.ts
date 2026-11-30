@@ -152,6 +152,18 @@ it("stops the real handler when mention policy changes during root lookup", asyn
   expect(onPrepared).not.toHaveBeenCalled();
 });
 
+it("admits a bot-started thread by participation only after the bot replies", async () => {
+  const test = fixture({
+    requireMention: true,
+    implicitMentions: { replyToBot: false, threadParticipation: true },
+  });
+  expect(await test.prepare()).toBeNull();
+  test.expectDrop("missing-mention");
+  recordSlackThreadParticipation("default", "C123", test.threadTs);
+  const prepared = await test.prepare();
+  expect(prepared?.ctxPayload.ImplicitMentionKinds).toEqual(["bot_thread_participant"]);
+});
+
 it("requires an explicit mention despite reply and participation exemptions when the channel overrides true", async () => {
   const test = fixture({
     requireMention: false,
