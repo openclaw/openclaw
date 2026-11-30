@@ -343,7 +343,25 @@ keep these invariants. Implementation details and rationale are
   `scripts/e2e/lib/upgrade-survivor/schema-downgrade-run.mjs`,
   `.github/workflows/ci.yml`.
 
-## Migration integrity checks
+## Moved sections
+
+### Release updates
+
+See [Release updates](/install/updating/implementation-background#release-updates) in the optional background.
+
+### Uncovered database paths
+
+See [Uncovered database paths](/install/updating/implementation-background#uncovered-database-paths) in the optional background.
+
+### Proof for update changes
+
+See [Proof for update changes](/install/updating/implementation-background#proof-for-update-changes) in the optional background.
+
+### Recorded contract notes
+
+See [Recorded contract notes](/install/updating/implementation-background#recorded-contract-notes) in the optional background.
+
+### Migration integrity checks
 
 For migration integrity coverage and the installed-updater boundary, see
 [migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
