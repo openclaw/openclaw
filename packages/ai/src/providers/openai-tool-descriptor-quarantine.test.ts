@@ -72,20 +72,20 @@ it("fails locally when a pinned official OpenAI tool is unreadable", async () =>
   expect(onPayload).not.toHaveBeenCalled();
 });
 
-function unreadableInventory(): Tool[] {
-  return new Proxy<Tool[]>([], {
+it.each(apis)("does not reread an unreadable %s inventory length", async (api) => {
+  const readLength = vi.fn(() => {
+    throw new Error("length exploded");
+  });
+  const tools = new Proxy<Tool[]>([], {
     get(target, property, receiver) {
       if (property === "length") {
-        throw new Error("length exploded");
+        return readLength();
       }
       return Reflect.get(target, property, receiver);
     },
   });
-}
-
-it.each(apis)("does not reread an unreadable %s inventory length", async (api) => {
   let capturedPayload: unknown;
-  const stream = start(api, unreadableInventory(), (payload) => {
+  const stream = start(api, tools, (payload) => {
     capturedPayload = payload;
     throw new Error("stop before network");
   });
@@ -95,4 +95,5 @@ it.each(apis)("does not reread an unreadable %s inventory length", async (api) =
     errorMessage: expect.stringContaining("stop before network"),
   });
   expect(capturedPayload).not.toHaveProperty("tools");
+  expect(readLength).toHaveBeenCalledTimes(1);
 });
