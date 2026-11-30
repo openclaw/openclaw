@@ -464,6 +464,14 @@ it.each(["disconnect", "reconnect", "agent scope", "gateway source", "unmount"])
       page.remove();
     }
     await page.settle();
+    if (change === "agent scope") {
+      await waitForCronPage(() => {
+        const writerReads = callsFor(request, "cron.list").filter(
+          ([, params]) => asOptionalRecord(params)?.agentId === "writer",
+        );
+        expect(writerReads).toHaveLength(1);
+      });
+    }
     expect(callsFor(request, "models.list")).toHaveLength(0);
     const count = request.mock.calls.length;
     held.resolve();
