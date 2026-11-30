@@ -19,7 +19,7 @@ import { projectAgents, projectRuntimeConfig } from "../lib/reactive/domain-capa
 import { t } from "../lib/reactive/i18n.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { projectTheme } from "../lib/reactive/theme.ts";
-import { categoryClearReturnsToGroups } from "../lib/sessions/grouping.ts";
+import { canReturnToSidebarGroups } from "../lib/sessions/grouping.ts";
 import {
   canArchiveSessionRow,
   canDeleteSessionRows,
@@ -471,7 +471,7 @@ function renderSidebarMenus(
               color: batchRows() ? null : (session().color ?? null),
               categoryClearReturnsToGroups:
                 sharedCategory() !== null &&
-                rows().every((row) => categoryClearReturnsToGroups(row, view.sessionsGrouping)),
+                rows().every((row) => canReturnToSidebarGroups(row, view.sessionsGrouping)),
             }}
             involvingMeContext={view.sessionInvolvingMeFilterActive}
             selectionCount={rows().length}
