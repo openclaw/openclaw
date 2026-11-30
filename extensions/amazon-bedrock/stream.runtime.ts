@@ -365,12 +365,8 @@ function streamBedrock(
       const cacheRetention = resolveBedrockCacheRetention(cachePolicy, options.cacheRetention);
       const cachePoint = resolveBedrockCachePoint(cachePolicy, cacheRetention);
       const additionalModelRequestFields = buildAdditionalModelRequestFields(model, options);
-      const thinking = (additionalModelRequestFields as Record<string, unknown> | undefined)
-        ?.thinking;
-      const sendsAdaptiveThinking =
-        thinking !== null &&
-        typeof thinking === "object" &&
-        (thinking as { type?: unknown }).type === "adaptive";
+      const thinking = asOptionalRecord(asOptionalRecord(additionalModelRequestFields)?.thinking);
+      const sendsAdaptiveThinking = thinking?.type === "adaptive";
       const toolConfig = convertToolConfig(
         context.tools,
         fable5 || sendsAdaptiveThinking
