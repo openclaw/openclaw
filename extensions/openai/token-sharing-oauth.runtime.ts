@@ -45,6 +45,8 @@ type LoginOwner = Pick<ProviderAuthContext, "signal" | "assertCurrent">;
 async function requestJson(url: string, owner: LoginOwner, body?: URLSearchParams) {
   owner.signal?.throwIfAborted();
   owner.assertCurrent?.();
+  const isTokenRefresh = body?.get("grant_type") === "refresh_token";
+  let receivedResponse = false;
   return await withOpenAIOAuthResponse(
     {
       url,
@@ -68,6 +70,7 @@ async function requestJson(url: string, owner: LoginOwner, body?: URLSearchParam
         : {}),
     },
     async (response) => {
+      receivedResponse = true;
       const bytes = await readResponseWithLimit(response, MAX_RESPONSE_BYTES);
       owner.signal?.throwIfAborted();
       owner.assertCurrent?.();
@@ -79,10 +82,7 @@ async function requestJson(url: string, owner: LoginOwner, body?: URLSearchParam
       } catch {
         // Provider bodies can contain credentials: report bounded status, never the body.
       }
-      if (
-        body?.get("grant_type") === "refresh_token" &&
-        (!response.ok || json?.error !== undefined)
-      ) {
+      if (isTokenRefresh && (!response.ok || json?.error !== undefined)) {
         const failure = createOAuthRefreshResponseError(
           "ChatGPT token-sharing refresh",
           response.status,
@@ -115,7 +115,30 @@ async function requestJson(url: string, owner: LoginOwner, body?: URLSearchParam
       }
       return json;
     },
-  );
+  ).catch((error: unknown) => {
+    const cause = error instanceof TypeError ? error.cause : undefined;
+    if (
+      isTokenRefresh &&
+      !receivedResponse &&
+      cause instanceof Error &&
+      "code" in cause &&
+      cause.code === "UND_ERR_CONNECT_TIMEOUT"
+    ) {
+      // Undici failed to connect before sending the POST. Redirects are disabled,
+      // so this cannot be a connection failure on a later hop.
+      throw createOAuthRefreshError(
+        "ChatGPT token-sharing refresh could not connect. Try again shortly.",
+        {
+          version: 1,
+          phase: "before-dispatch",
+          outcome: "not-attempted",
+          recovery: { kind: "later", evidence: "dispatch-not-started" },
+        },
+        { cause: error },
+      );
+    }
+    throw error;
+  });
 }
 
 async function verifyIdentity(
