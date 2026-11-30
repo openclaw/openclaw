@@ -240,6 +240,30 @@ export async function prepareGit(params: {
         }
       }
     }
+    if (restoreWorkspace) {
+      reason = "workspace-restore-failed";
+      const restore = restoreWorkspace;
+      restoreWorkspace = undefined;
+      await restore();
+      // The restorer preserves build edits. Publish only after checking those edits.
+      const args = [
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+        "--",
+        "pnpm-workspace.yaml",
+      ];
+      const status = await runCommand(gitCommandArgv(releaseRoot, args), {
+        cwd: releaseRoot,
+        env: gitReadOnlyEnvironment(args, { ...env, GIT_OPTIONAL_LOCKS: "0" }),
+        timeoutMs: remaining(),
+      });
+      if (status.code !== 0 || status.killed || status.signal || status.stdout.trim()) {
+        throw new Error(
+          status.stderr || "The prepared release's pnpm-workspace.yaml is not clean.",
+        );
+      }
+    }
     reason = "metadata-failed";
     const version = await readPackageVersion(releaseRoot);
     if (!version) {

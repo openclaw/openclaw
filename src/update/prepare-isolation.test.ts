@@ -94,3 +94,28 @@ const { spawnSync } = require('node:child_process');
   expect(await fs.readFile(servingFile)).toEqual(before);
   expect(await fs.readFile(path.join(release, "pnpm-workspace.yaml"), "utf8")).toBe(workspace);
 });
+
+it("rejects a build that changes the candidate workspace during isolation", async () => {
+  const target = await repository();
+  const workspaceFile = "pnpm-workspace.yaml";
+  const workspace = 'packages: ["."]\nvirtualStoreDir: .serving-pnpm\n';
+  const buildNote = "# appended by the fixture build\n";
+  await fs.writeFile(path.join(target.source, workspaceFile), workspace);
+  await fs.appendFile(
+    path.join(target.source, "build.cjs"),
+    `\nrequire("node:fs").appendFileSync(${JSON.stringify(workspaceFile)}, ${JSON.stringify(buildNote)});\n`,
+  );
+  const git = (...args: string[]) => exec("git", ["-C", target.source, ...args]);
+  await git("add", workspaceFile, "build.cjs");
+  await git("commit", "-m", "modify workspace during build");
+  await git("push", path.join(root, "remote.git"), "HEAD:main");
+  await exec("git", ["-C", target.checkout, "pull", "--ff-only"]);
+  const sha = (await git("rev-parse", "HEAD")).stdout.trim();
+  const staging = path.join(root, "staging");
+  const result = await prepareGit({ ...target, sha, staging, node, timeoutMs: 30_000 });
+  expect(result).toMatchObject({ ok: false, reason: "workspace-restore-failed" });
+  expect(await fs.readFile(path.join(staging, "openclaw", workspaceFile), "utf8")).toContain(
+    buildNote,
+  );
+  expect(await fs.readFile(path.join(target.checkout, workspaceFile), "utf8")).toBe(workspace);
+});
