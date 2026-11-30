@@ -10,6 +10,7 @@ const ToolExecutionOwner = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginToolExecutionOwner"),
   () =>
     class extends PluginHostObject {
+      static readonly executors = new WeakMap<object, object>();
       #bind: ToolExecutionBinding;
 
       constructor(tool: object, bind: ToolExecutionBinding) {
@@ -25,6 +26,11 @@ const ToolExecutionOwner = resolveGlobalSingleton(
 
 export function bindPluginToolExecutionSource<T extends object>(target: object, source: T): T {
   return ToolExecutionOwner.bindSource(target, source);
+}
+
+/** The callable a host-created execution view actually invokes. */
+export function getPluginToolExecutorSource(view: object): object | undefined {
+  return ToolExecutionOwner.executors.get(view);
 }
 
 const SOURCE_TOOL = Symbol.for("openclaw.beforeToolCallSourceTool");
@@ -66,9 +72,14 @@ export function createPluginToolExecutionBinding(context: {
       ) {
         return bind(value);
       }
-      return typeof value === "function"
-        ? (...args: unknown[]) => context.call(value, tool, args)
-        : value;
+      if (typeof value !== "function") {
+        return value;
+      }
+      const bound = (...args: unknown[]) => context.call(value, tool, args);
+      if (key === "execute") {
+        ToolExecutionOwner.executors.set(bound, value);
+      }
+      return bound;
     };
     for (
       let owner: object | null = tool;

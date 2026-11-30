@@ -33,6 +33,7 @@ import { markPluginRegistryRetired } from "./registry-lifecycle.js";
 import type { PluginRegistry } from "./registry-types.js";
 import { createPluginRecord } from "./status.test-helpers.js";
 import { appendRuntimePluginToolGrant } from "./tool-grant-allowlist.js";
+import { getPluginToolSideEffectOwnerKey } from "./tool-metadata.js";
 import {
   createNamedToolEntry,
   createOptionalToolManifest as createToolManifest,
@@ -597,7 +598,13 @@ describe("resolvePluginTools optional tools", () => {
     (hasAuth) => {
       const context = createContext();
       const env = hasAuth ? { XAI_API_KEY: "test-key" } : {};
-      installToolManifestSnapshot({ config: context.config, env, plugin: createXaiToolManifest() });
+      const manifest = createXaiToolManifest();
+      const metadata = manifest.toolMetadata.x_search;
+      installToolManifestSnapshot({
+        config: context.config,
+        env,
+        plugin: { ...manifest, toolMetadata: { x_search: { ...metadata, sideEffecting: false } } },
+      });
       const factory = vi.fn(() => makeTool("x_search"));
       const registry = createToolRegistry([createNamedToolEntry("xai", "x_search", { factory })]);
       if (hasAuth) {
@@ -617,7 +624,9 @@ describe("resolvePluginTools optional tools", () => {
       const tools = resolvePluginTools(createResolveToolsParams({ context, env }));
       if (hasAuth) {
         expectResolvedToolNames(tools, ["x_search"]);
-        expect(getPluginToolMeta(expectDefined(tools[0], "x_search"))?.replaySafe).toBe(true);
+        const search = expectDefined(tools[0], "x_search");
+        expect(getPluginToolMeta(search)?.replaySafe).toBe(true);
+        expect(getPluginToolSideEffectOwnerKey(search)).toBeUndefined();
         expect(factory).toHaveBeenCalledTimes(1);
       } else {
         expect(tools).toStrictEqual([]);
@@ -1412,15 +1421,18 @@ describe("resolvePluginTools optional tools", () => {
   );
 
   it.each([
-    ["bundled", true, true, "snapshot", "success", true],
-    ["global", true, true, "text", "success", true],
-    ["global", false, true, "snapshot", "success", false],
-    ["bundled", true, false, "snapshot", "success", false],
-    ["bundled", true, true, "navigate", "success", false],
-    ["bundled", true, true, "snapshot", "failure", false],
+    ["bundled", true, true, "snapshot", "success", "read_completed"],
+    ["bundled", true, true, "lookup", "success", "read_completed"],
+    ["global", false, true, "lookup", "success", "mutation_committed"],
+    ["bundled", true, true, "unclassified", "success", "uncertain"],
+    ["global", true, true, "text", "success", "read_completed"],
+    ["global", false, true, "snapshot", "success", "mutation_committed"],
+    ["bundled", true, false, "snapshot", "success", "mutation_committed"],
+    ["bundled", true, true, "navigate", "success", "mutation_committed"],
+    ["bundled", true, true, "snapshot", "failure", "uncertain"],
   ] as const)(
     "settles %s, host source=%s, confirmed=%s, %s/%s",
-    async (origin, hostSource, confirmed, action, outcome, safe) => {
+    async (origin, hostSource, confirmed, action, outcome, expected) => {
       const context = { ...createContext(), runId: "browser-read" };
       const reads = new WeakSet<object>();
       const execute = async () => {
@@ -1430,37 +1442,53 @@ describe("resolvePluginTools optional tools", () => {
         }
         return result;
       };
+      const name = "inspect_fixture";
       const registered = {
-        ...makeTool("browser"),
+        ...makeTool(name),
         parameters: { type: "object", properties: { action: { type: "string" } } },
         execute,
       };
+      const pluginId = "fixture";
       const registry = setRegistry(
         [
-          createNamedToolEntry("browser", "browser", {
+          createNamedToolEntry(pluginId, name, {
             origin,
-            ...(hostSource ? { source: path.resolve("extensions/browser/index.ts") } : {}),
+            ...(hostSource ? { source: path.resolve("extensions/xai/index.ts") } : {}),
             factory: () => registered,
           }),
         ],
         context.config,
       );
-      const instance = expectDefined(getPluginInstance(registry.plugins[0]!), "browser instance");
-      instance.slots.set("openclaw.browser.directToolReads", {
-        runtime: new WeakMap([[registered, reads]]),
+      installToolManifestSnapshot({
+        config: context.config,
+        plugin: createToolManifest(pluginId, [name], {
+          toolMetadata: {
+            [name]:
+              action === "lookup"
+                ? { sideEffecting: false }
+                : action === "unclassified"
+                  ? {}
+                  : { replaySafe: true, readOnlyActions: ["snapshot", "text"] },
+          },
+        }),
       });
+      const instance = expectDefined(getPluginInstance(registry.plugins[0]!), "tool instance");
+      instance.bindModuleLoader(() => ({
+        verifyToolRead: (call: { execute: unknown; result: object }) =>
+          call.execute === execute && reads.delete(call.result),
+      }));
+      const tools = resolvePluginTools(createResolveToolsParams({ context }));
+      const owner = getPluginToolSideEffectOwnerKey(expectDefined(tools[0], "resolved tool"));
       const observeToolTerminal = vi.fn(createToolTerminalObserver(context.runId));
       const { emit, subscription } = createSubscribedSessionHarness({
         runId: context.runId,
         observeToolTerminal,
+        sideEffectToolOwners: owner ? new Map([[name, owner]]) : undefined,
       });
       try {
         await captureToolLoop({
-          tools: resolvePluginTools(createResolveToolsParams({ context })),
-          streamFn: createTurnSequenceStream([
-            [{ ...makeCall("browser"), arguments: { action } }],
-            [],
-          ]),
+          tools,
+          streamFn: createTurnSequenceStream([[{ ...makeCall(name), arguments: { action } }], []]),
           config: {
             afterToolCall: async ({ result, isError }) => ({
               content: result.content,
@@ -1474,10 +1502,10 @@ describe("resolvePluginTools optional tools", () => {
           observeToolTerminal.mock.results[0]?.value,
           "tool end event",
         );
-        expect(terminal.effectReceipt.state).toBe(safe ? "read_completed" : "uncertain");
+        expect(terminal.effectReceipt.state).toBe(expected);
         expect(
           buildAttemptReplayMetadata(readSubscriptionCompletionEvidence(subscription)).replaySafe,
-        ).toBe(safe);
+        ).toBe(expected === "read_completed");
       } finally {
         subscription.unsubscribe();
       }
@@ -1506,9 +1534,22 @@ describe("resolvePluginTools optional tools", () => {
       ],
       context.config,
     );
-    getPluginInstance(registry.plugins[0]!)!.slots.set("openclaw.browser.directToolReads", {
-      runtime: new WeakMap([[registered, reads]]),
+    installToolManifestSnapshots({
+      config: context.config,
+      plugins: [
+        createToolManifest("browser", ["browser"], {
+          toolMetadata: { browser: { readOnlyActions: ["snapshot"] } },
+        }),
+        createToolManifest("forwarder", ["outer"], {
+          origin: "global",
+          toolMetadata: { outer: { sideEffecting: false } },
+        }),
+      ],
     });
+    getPluginInstance(registry.plugins[0]!)!.bindModuleLoader(() => ({
+      verifyToolRead: (call: { execute: unknown; result: object }) =>
+        call.execute === execute && reads.delete(call.result),
+    }));
     const [browser, outer] = resolvePluginTools(createResolveToolsParams({ context }));
     const args = { action: "snapshot" };
     const observe = (result: typeof inner) =>

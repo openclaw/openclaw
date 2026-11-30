@@ -244,7 +244,10 @@ model descriptor.
 - `profiles`: built-in tool profiles that expose the plugin tool by default. Valid values are `minimal`, `coding`, `messaging`, and `full`. These contributions merge into the corresponding profile allowlist; explicit operator allowlists and deny rules remain authoritative.
 - `optional`: marks the tool as non-required for plugin activation.
 - `replaySafe`: marks tool execution as safe to repeat during live model retry or overflow handling in the same process. It does not enable execution replay after a Gateway restart.
-- `sideEffecting`: marks execution as potentially changing durable or external state.
+- `sideEffecting`: use `true` for a tool that can change durable or external state and `false` for a tool that only reads. Omission leaves the effect unknown.
+- `readOnlyActions`: for a mixed tool, list the exact values of its `action` argument that can complete as reads. The browser declares `["snapshot", "text"]`. Opening a tab while taking a snapshot still changes browser state.
+
+These read declarations identify candidates. To allow fallback, the host must verify the actual successful call. It consults the loaded entry of the host-distributed plugin for `verifyToolRead({ execute, toolCallId, result })`, using the executor it invoked, the call ID, and the result it received. A verifier consumes its own backend's evidence for that invocation. A mixed tool with `readOnlyActions` needs per-call confirmation. Whole tools that declare `replaySafe: true` retain their independent repeatability behavior, including when they also declare `sideEffecting: false`. External plugins can describe their tools in the same manifest fields. Without a host-verified implementation, their declarations grant no read receipt.
 
 These fields supplement the shared `configSignals` and `authSignals` fields above.
 

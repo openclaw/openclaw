@@ -69,7 +69,11 @@ export function createToolTerminalObserver(
             toolCallId: observation.toolCallId,
             arguments: executedArguments,
             successfulRead:
-              entered && observation.outcome === "success" && !mutation.mutatingAction,
+              entered &&
+              observation.outcome === "success" &&
+              // A mixed tool defaults to mutating. Only a receipt for its exact call overrides that default.
+              !observation.nativeMutation?.mutatingAction &&
+              (observation.ownerMutation !== undefined || !mutation.mutatingAction),
           }
         : undefined,
     );

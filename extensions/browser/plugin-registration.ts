@@ -20,7 +20,6 @@ import {
 } from "openclaw/plugin-sdk/plugin-runtime";
 import { normalizeAgentId, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger, isTruthyEnvValue } from "openclaw/plugin-sdk/runtime-env";
-import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import { registerBrowserCliMetadata } from "./cli-metadata.js";
 import {
   BROWSER_REQUEST_GATEWAY_METHOD,
@@ -81,13 +80,29 @@ type BrowserToolOptions = NonNullable<
   Parameters<typeof import("./src/browser-tool.js").createBrowserTool>[0]
 >;
 
+const completedReads = new WeakMap<
+  object,
+  { execute: AnyAgentTool["execute"]; toolCallId: string }
+>();
+
+export function verifyToolRead(call: {
+  execute: object;
+  toolCallId: string;
+  result: object;
+}): boolean {
+  const read = completedReads.get(call.result);
+  return (
+    read?.execute === call.execute &&
+    read.toolCallId === call.toolCallId &&
+    completedReads.delete(call.result)
+  );
+}
+
 function createLazyBrowserTool(
   opts: BrowserToolOptions,
   config: OpenClawPluginToolContext["runtimeConfig"],
-  readsByTool: WeakMap<object, WeakSet<object>>,
 ): AnyAgentTool {
   const { binding, capabilities, metadata } = createBrowserToolDefinition(opts, () => config);
-  const reads = new WeakSet<object>();
   const execute: AnyAgentTool["execute"] = async (toolCallId, args, signal, onUpdate) => {
     const { createBrowserTool } = await loadBrowserRegistrationRuntimeModule();
     const tool = createBrowserTool({
@@ -97,13 +112,11 @@ function createLazyBrowserTool(
     });
     const result = await tool.execute(toolCallId, args, signal, onUpdate);
     if (isConfirmedBrowserRead(result)) {
-      reads.add(result);
+      completedReads.set(result, { execute, toolCallId });
     }
     return result;
   };
-  const registered = { ...metadata, execute };
-  readsByTool.set(registered, reads);
-  return registered;
+  return { ...metadata, execute };
 }
 
 function createBrowserToolOptions(ctx: OpenClawPluginToolContext): BrowserToolOptions {
@@ -454,19 +467,12 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
     }),
   );
   api.lifecycle.onDispose?.(releaseImportStateStore);
-  // Core reads this private instance slot only for the verified browser implementation.
-  const readsByTool = new WeakMap<object, WeakSet<object>>();
-  createPluginRuntimeStore<typeof readsByTool>({
-    key: "openclaw.browser.directToolReads",
-    errorMessage: "Browser tool reads are unavailable",
-  }).setRuntime(readsByTool);
   api.registerTool(
     (ctx: OpenClawPluginToolContext) => {
       const config = ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config;
       return createLazyBrowserTool(
         { ...createBrowserToolOptions(ctx), decisions: api.runtime.decisions },
         config,
-        readsByTool,
       );
     },
     { name: "browser", workspaceAccess: false },

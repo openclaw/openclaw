@@ -99,7 +99,11 @@ export function createPluginToolMetadataLookup(entries: PluginRegistry["toolMeta
 export function getPluginToolSideEffectOwnerKey(tool: AnyAgentTool): string | undefined {
   const meta = getPluginToolMeta(tool);
   const toolName = normalizeToolPolicyName(tool.name);
-  return meta?.sideEffecting && toolName
+  if (!meta || !toolName || meta.sideEffecting === undefined) {
+    return undefined;
+  }
+  // Whole-tool repeatability predates read receipts and can stand on its own.
+  return meta.sideEffecting || !meta.replaySafe
     ? buildPluginToolMetadataKey(meta.pluginId, toolName)
     : undefined;
 }

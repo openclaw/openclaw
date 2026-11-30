@@ -6,6 +6,8 @@ import {
   registerBrowserPlugin,
 } from "./plugin-registration.js";
 
+export { verifyToolRead } from "./plugin-registration.js";
+
 export default definePluginEntry({
   id: "browser",
   name: "Browser",

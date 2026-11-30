@@ -9,14 +9,15 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
-import { getBrowserToolReadResults } from "./browser-tool-read.js";
 import { bindPluginInlineViewInvocation } from "./inline-view.js";
+import type { PluginManifestToolMetadata } from "./manifest-types.js";
 import { prepareMemoryAudienceRead } from "./memory-audience.js";
 import { resolveMemoryCapabilityRegistration } from "./memory-state.js";
 import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
 import { copyPluginToolMeta } from "./tool-metadata.js";
+import { bindPluginToolReadVerifier } from "./tool-read-verifier.js";
 import type { OpenClawPluginToolContext } from "./types.js";
 
 type PluginToolFactoryTiming = {
@@ -53,6 +54,7 @@ export function bindPluginToolCallbacks(
   assertInvocationCurrent?: () => void,
   memoryAudience?: OpenClawPluginToolContext["memoryAudience"],
   runId?: string,
+  metadata?: PluginManifestToolMetadata,
 ): AnyAgentTool {
   const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
   const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
@@ -71,14 +73,18 @@ export function bindPluginToolCallbacks(
     assertInvocationCurrent?.();
     return result;
   };
-  const reads = runId ? getBrowserToolReadResults(record, tool) : undefined;
-  const browserExecute = reads ? tool.execute : undefined;
+  const readActions = metadata?.readOnlyActions;
+  const readCandidate = metadata?.sideEffecting === false || Boolean(readActions?.length);
+  const executor = runId && readCandidate ? tool.execute : undefined;
+  const verifyRead = executor && bindPluginToolReadVerifier(record, executor);
   const prepare = tool.prepareArguments;
   const executeBound = async (...args: Parameters<AnyAgentTool["execute"]>) => {
     const [toolCallId, params, signal, onUpdate] = args;
-    const action = reads && asOptionalRecord(params)?.action;
+    const action = verifyRead && readActions && asOptionalRecord(params)?.action;
     const issue =
-      runId && (action === "snapshot" || action === "text")
+      runId &&
+      verifyRead &&
+      (!readActions || (typeof action === "string" && readActions.includes(action)))
         ? captureToolReadReceipt({ runId, toolName: tool.name, toolCallId, arguments: params })
         : undefined;
     const pending =
@@ -95,8 +101,8 @@ export function bindPluginToolCallbacks(
       () =>
         invoke(() => {
           const execute = (executionSignal?: AbortSignal) =>
-            browserExecute
-              ? browserExecute(toolCallId, params, executionSignal, onUpdate)
+            executor && verifyRead
+              ? executor(toolCallId, params, executionSignal, onUpdate)
               : tool.execute(toolCallId, params, executionSignal, onUpdate);
           return signal ? runWithTrackedCancellation(signal, execute) : execute();
         }),
@@ -108,7 +114,10 @@ export function bindPluginToolCallbacks(
       tool.name,
       toolCallId,
     );
-    return issue && reads && reads.delete(result) && !signal?.aborted && !isToolResultError(result)
+    return issue &&
+      verifyRead?.(toolCallId, result) &&
+      !signal?.aborted &&
+      !isToolResultError(result)
       ? issue(bound)
       : bound;
   };

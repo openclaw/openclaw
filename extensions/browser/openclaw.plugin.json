@@ -17,6 +17,9 @@
   "contracts": {
     "tools": ["browser"]
   },
+  "toolMetadata": {
+    "browser": { "sideEffecting": true, "readOnlyActions": ["snapshot", "text"] }
+  },
   "commandAliases": [{ "name": "browser" }],
   "skills": ["./skills"],
   "configSchema": {

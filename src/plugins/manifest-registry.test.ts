@@ -889,6 +889,8 @@ describe("loadPluginManifestRegistry", () => {
       },
       memory_get: { replaySafe: true, profiles: ["coding", "messaging"] },
       memory_store: { sideEffecting: true },
+      lookup: { sideEffecting: false },
+      browser: { sideEffecting: true, readOnlyActions: ["snapshot", "text"] },
     };
     const dir = makePluginDir("openai", {
       contracts: {
