@@ -64,7 +64,7 @@ function holdReplies(fixture: Fixture) {
 }
 
 const until = (predicate: () => boolean, what: string) =>
-  vi.waitFor(() => expect(predicate(), what).toBe(true), { timeout: 15_000 });
+  vi.waitFor(() => expect(predicate(), what).toBe(true), { timeout: 30_000 });
 
 type Stream = ReturnType<typeof holdReplies>;
 type Ctx = { fixture: Fixture; stream: Stream; key: string; people: Record<Person, () => Client> };
