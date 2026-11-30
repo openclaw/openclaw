@@ -97,6 +97,12 @@ async function requestProgress(route: string, prompt: string, results: ProgressR
 
 it.each([
   {
+    prompt: EXEC_PROMPT,
+    tool: "exec",
+    result: "(Command exited with code 0)",
+    answer: "PROGRESS_OK",
+  },
+  {
     prompt: "Image generation check IMAGE_TASK_LIFECYCLE: generate the QA lighthouse image.",
     tool: "image_generate",
     result: "Image generation task mock-image is already running.",

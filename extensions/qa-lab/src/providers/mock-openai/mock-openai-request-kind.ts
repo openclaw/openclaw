@@ -3,6 +3,7 @@ import {
   type ResponsesInputItem,
   QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE,
   QA_TELEGRAM_PREPARED_DELIVERY_RE,
+  QA_TOOL_PROGRESS_PROMPT_RE,
 } from "./mock-openai-contracts.js";
 import { extractSlackProgressCommentaryDirectives } from "./mock-openai-directives.js";
 import {
@@ -31,6 +32,7 @@ function isCompletedChannelFixtureCheck(input: ResponsesInputItem[]) {
   return (
     QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE.test(prompt) ||
     QA_TELEGRAM_PREPARED_DELIVERY_RE.test(prompt) ||
+    QA_TOOL_PROGRESS_PROMPT_RE.test(prompt) ||
     Boolean(extractSlackProgressCommentaryDirectives(prompt))
   );
 }
