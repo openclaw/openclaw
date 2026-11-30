@@ -12,15 +12,13 @@ import type {
   FollowupSuccessor,
 } from "../../agents/subagents/completion/session-followup-completion.types.js";
 import { resolveSubagentChildAuthority } from "../../agents/subagents/registry/subagent-child-owner-match.js";
-import {
-  getCurrentSubagentRunOwner,
-  subagentRuns,
-} from "../../agents/subagents/registry/subagent-registry-memory.js";
+import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry-read.js";
 import type {
   SubagentRunRecord,
   SubagentAdmissionRejection,
 } from "../../agents/subagents/registry/subagent-registry.types.js";
+import { isSameSubagentRunOwner } from "../../agents/subagents/registry/subagent-run-generation.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
@@ -203,8 +201,7 @@ export function settleUnstartedGatewayParentResume(
 ): Promise<void> {
   return runWithGatewayDetachedWorkContinuation(async () => {
     const runtime = await import("../../agents/subagents/registry/subagent-registry.js");
-    const ownsAdoption = () =>
-      getCurrentSubagentRunOwner(subagentRuns, adopted)?.runId === adopted.runId;
+    const ownsAdoption = () => isSameSubagentRunOwner(subagentRuns.get(adopted.runId), adopted);
     if (!ownsAdoption()) {
       return;
     }
