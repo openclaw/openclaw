@@ -965,7 +965,16 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         );
         if (followUp === "rollback") {
           // The switch happened, the new release's Doctor failed, and the link was pointed back.
-          const steps = output("follow-up-update").steps ?? [];
+          const result = output("follow-up-update");
+          const steps = result.steps ?? [];
+          console.log(
+            "follow-up rollback result:",
+            JSON.stringify({
+              status: result.status,
+              reason: result.reason,
+              steps: steps.map(({ name, exitCode }) => ({ name, exitCode })),
+            }),
+          );
           const stepExit = (name) => steps.find((entry) => entry.name === name)?.exitCode;
           assert.equal(stepExit("package-swap"), 0, "The release switch did not run");
           assert.equal(stepExit("openclaw doctor"), 1, "The post-switch Doctor did not fail");
