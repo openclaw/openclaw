@@ -201,36 +201,6 @@ it("shows an unusual reasoning level beside the levels its model offers", async 
   expect(page.cron.cronForm.payloadThinking).toBe("turbo");
 });
 
-it.each([false, true])(
-  "shows an internal catalog failure and empty recovery (retained rows: %s)",
-  async (hasRows) => {
-    let result = {
-      models: [{ provider: "fixture", id: "obsolete", name: "Obsolete model" }],
-      refreshFailed: false,
-    };
-    const { page, gateway } = mountCronPage(modelClient(() => result));
-    await openDraft(page, "Keep this draft");
-    await expectModels(page, ["fixture/obsolete"]);
-    result = {
-      models: hasRows ? [{ provider: "fixture", id: "current", name: "Current model" }] : [],
-      refreshFailed: true,
-    };
-    emitEvent(gateway, "chat.metadata.changed");
-    await expectModels(page, hasRows ? ["fixture/current"] : []);
-    expect(page.textContent).toContain(
-      hasRows ? "Couldn’t refresh some models. Open Models to try again." : "Models unavailable",
-    );
-    result = { models: [], refreshFailed: false };
-    emitEvent(gateway, "chat.metadata.changed");
-    await waitForCronPage(() =>
-      expect(page.textContent).not.toContain(
-        hasRows ? "Couldn’t refresh some models" : "Models unavailable",
-      ),
-    );
-    await expectModels(page, []);
-  },
-);
-
 it.each(["agent", "connection", "detach", "panel close"])(
   "rejects a pending catalog error after %s changes",
   async (change) => {

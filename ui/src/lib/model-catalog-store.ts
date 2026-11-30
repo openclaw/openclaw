@@ -7,7 +7,6 @@ import type {
 import { createDeferredCore } from "../../../src/shared/deferred.js";
 import type { ModelCatalogResult } from "../api/types.ts";
 import type { ApplicationGateway } from "../app/context.ts";
-import { t } from "../i18n/index.ts";
 import { registerModelControlsEnglish } from "../i18n/locales/en-model-controls.ts";
 import {
   isAgentDatabaseInspectionPendingError,
@@ -106,20 +105,6 @@ export function resolveModelCatalogState(
             ? "ready"
             : "idle",
   };
-}
-
-export function modelCatalogRefreshError(
-  result: ModelCatalogResult,
-  failureMessage?: string,
-): string | null {
-  return result.refreshFailed
-    ? (failureMessage ??
-        t(
-          result.models.length
-            ? "chat.modelControls.modelsRefreshFailed"
-            : "chat.modelControls.modelsUnavailable",
-        ))
-    : null;
 }
 
 /** A synchronous display read; the Gateway remains the authority for sending and mutations. */
