@@ -812,10 +812,9 @@ with **Refresh** available; previously loaded jobs remain visible while a
 refresh is pending or fails.
 
 To discover official Templates, open the agent switcher from the avatar at the top
-of the left rail and choose **Prebuilt agent templates**. If you've already opened
-**Create new agent**, choose **Browse templates** above the name field. You can also
-open **Customize → Templates** (find **Customize** in **Pages** if it is not pinned) or
-visit `/templates`.
+of the left rail and choose **Prebuilt agent templates**. You can also open
+**Customize → Templates** (find **Customize** in **Pages** if it is not pinned)
+or visit `/templates`.
 Templates are available by default, without a Labs switch. An explicit
 `gateway.controlUi.experimental.templates: false` hides the Templates entries and
 direct visits to discovery or details. The former `/agents` overview is removed.

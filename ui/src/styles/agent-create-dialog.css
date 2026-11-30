@@ -31,11 +31,6 @@
   animation: none;
 }
 
-.agent-create-dialog__templates {
-  margin-bottom: 8px;
-  text-align: center;
-}
-
 .agent-create-dialog__name input {
   width: 100%;
   height: 42px;

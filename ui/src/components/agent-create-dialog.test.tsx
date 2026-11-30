@@ -106,31 +106,6 @@ it("requires a display name and submits the selected Blobster identity", () => {
   view.dispose();
 });
 
-it("offers a base-path-aware browse link without submitting the draft", () => {
-  const onBrowseTemplates = vi.fn();
-  const onCreate = vi.fn();
-  const view = mountSolid(AgentCreateDialog, {
-    context: { ...dialogContext(), basePath: "/workbench" },
-    onBrowseTemplates,
-    onCancel: vi.fn(),
-    onCreate,
-  });
-  const browse = view.container.querySelector<HTMLAnchorElement>('a[href="/workbench/templates"]')!;
-  const name = view.container.querySelector<HTMLInputElement>('input[name="name"]')!;
-  expect(browse.textContent).toBe("Browse templates");
-  expect(browse.compareDocumentPosition(name) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  name.value = "Scout";
-  name.dispatchEvent(new Event("input", { bubbles: true }));
-  flush();
-  expect(view.container.querySelector("button[type=submit]:enabled")?.textContent?.trim()).toBe(
-    "Create",
-  );
-  browse.click();
-  expect(onBrowseTemplates).toHaveBeenCalledOnce();
-  expect(onCreate).not.toHaveBeenCalled();
-  view.dispose();
-});
-
 it("cancels without creating an agent", () => {
   const onCancel = vi.fn();
   const onCreate = vi.fn();
