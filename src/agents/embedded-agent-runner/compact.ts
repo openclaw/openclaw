@@ -196,6 +196,15 @@ export async function compactNativeCliSession(params: {
     const runControlOperation = async (entry?: InternalSessionEntry) => {
       const target = params.compactParams.sessionTarget;
       const forkOnResume = cliSessionBinding?.forkNextResume === true;
+      const forkTarget =
+        forkOnResume && target?.storePath && target.sessionKey
+          ? {
+              agentId: sessionAgentId,
+              sessionKey: target.sessionKey,
+              storePath: target.storePath,
+              sessionId: params.compactParams.sessionId,
+            }
+          : undefined;
       const skillsSnapshot = await hydratePersistedCompactionSkillsSnapshot(
         params.compactParams,
         sessionAgentId,
@@ -220,12 +229,11 @@ export async function compactNativeCliSession(params: {
         runId,
         cliSessionId,
         forkCliSessionOnResume: forkOnResume,
-        ...(forkOnResume && target?.storePath && target.sessionKey
+        sessionTarget: forkTarget,
+        ...(forkTarget
           ? buildCliSessionForkRunParams({
-              agentId: sessionAgentId,
+              ...forkTarget,
               provider: runtime,
-              sessionKey: target.sessionKey,
-              storePath: target.storePath,
               expectedSession: entry,
               expectedCliSessionId: cliSessionId,
               abortSignal: params.compactParams.abortSignal,

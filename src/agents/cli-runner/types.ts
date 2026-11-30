@@ -101,7 +101,7 @@ export type RunCliAgentParams = Pick<
   isolatedCompletionPurpose?: IsolatedCompletionPurpose;
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
   /** Internal backend control command: reuse the native session without recording a conversation turn. */
-  controlOperation?: "compact";
+  controlOperation?: "compact" | "reseed-fork";
   /** Persist the successful CLI assistant reply into the OpenClaw session transcript. */
   persistAssistantTranscript?: boolean;
   /** Session store path used when assistant transcript persistence is enabled. */
@@ -133,7 +133,10 @@ export type RunCliAgentParams = Pick<
   /** Verify the durable fork source after the CLI lane admits this turn. */
   claimCliSessionFork?: () => Promise<boolean>;
   /** Persist the successor ID as soon as the CLI reports the forked session. */
-  persistCliSessionForkSuccessor?: (sessionId: string) => Promise<void>;
+  persistCliSessionForkSuccessor?: (
+    sessionId: string,
+    reseed?: Pick<CliSessionBinding, "resumeCheckpointId" | "reseedReceipt">,
+  ) => Promise<void>;
   /** Bind a directly stopped first turn's flushed native session into an empty binding. */
   persistStoppedFirstCliSession?: (binding: CliSessionBinding) => Promise<void>;
   /** Atomically arm a cache-preserving fork before retrying a stalled resumed session. */

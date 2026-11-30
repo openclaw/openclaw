@@ -20,6 +20,7 @@ import type { CliOutput } from "./cli-output-contracts.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { acceptsCliLiveSession } from "./cli-runner/cli-live-session-registry.js";
 import {
+  runCliControlOperation,
   resolveCliSessionId,
   runCliRecovery,
   type CliRecoveryOptions,
@@ -534,21 +535,15 @@ async function runPreparedCliAgentOwned(
       historyMessages = await loadCliSessionHistoryMessages(params);
     }
     if (turnSideEffectsDisabled) {
-      const reusableCliSessionId = isolatedCompletion
-        ? undefined
-        : resolveCliSessionId(context.reusableCliSession);
-      if (!isolatedCompletion && !reusableCliSessionId) {
-        throw new Error(
-          `CLI backend ${context.backendResolved.id} cannot ${params.controlOperation} without a reusable native session.`,
-        );
-      }
-      const { output, preparedReply, usedHistoryPrompt } =
-        await executeCliAttempt(reusableCliSessionId);
+      const { attempt, sessionId } = isolatedCompletion
+        ? { attempt: await executeCliAttempt(), sessionId: undefined }
+        : await runCliControlOperation(context, executeCliAttempt, executePreparedCliRun);
+      const { output, preparedReply, usedHistoryPrompt } = attempt;
       return buildCliRunResult({
         ...resultContext,
         output,
         preparedReply,
-        effectiveCliSessionId: reusableCliSessionId && (output.sessionId ?? reusableCliSessionId),
+        effectiveCliSessionId: sessionId && (output.sessionId ?? sessionId),
         bindingFlushOk: true,
         assistantTranscriptOwned: false,
         usedHistoryPrompt,

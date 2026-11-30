@@ -59,7 +59,8 @@ export function createCliEventHandlers(params: {
 }) {
   const context = params.context;
   const runParams = context.params;
-  const emitLiveEvents = runParams.executionMode !== "side-question";
+  const emitLiveEvents =
+    runParams.executionMode !== "side-question" && runParams.controlOperation !== "reseed-fork";
   const emitLiveEvent = (stream: AgentEventStream, data: () => Record<string, unknown>) => {
     if (emitLiveEvents) {
       emitAgentEvent({ runId: runParams.runId, stream, data: data() });

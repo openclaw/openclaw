@@ -3,6 +3,12 @@ import { isCliSessionInvalidatingFailoverReason } from "../cli-session.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { type FailoverError, isFailoverError } from "../failover-error.js";
 import { cliBackendLog } from "./log.js";
+import { hashCliReseedPrompt } from "./reseed-envelope.js";
+import {
+  buildCliSessionHistoryPrompt,
+  loadCliSessionPromptContext,
+  resolveAutoCliSessionReseedHistoryChars,
+} from "./session-history.js";
 import type { CliReusableSession, PreparedCliRunContext } from "./types.js";
 
 export type CliRecoveryOptions = {
@@ -56,6 +62,106 @@ function shouldRetryFreshCliSessionAfterFailover(params: {
  */
 function remainingCliRecoveryBudgetMs(timeoutMs: number, startedMonotonicMs: number): number {
   return Math.floor(timeoutMs - (performance.now() - startedMonotonicMs));
+}
+
+/** A slash command cannot follow a history prefix. Seed the fork first, then resume only that child. */
+export async function runCliControlOperation<T>(
+  context: PreparedCliRunContext,
+  executeAttempt: (id?: string, options?: CliRecoveryOptions) => Promise<T>,
+  execute: typeof import("./execute.runtime.js").executePreparedCliRun,
+) {
+  const { params, backendResolved, cliHistoryAdmission } = context;
+  const sessionId = resolveCliSessionId(context.reusableCliSession);
+  if (!sessionId) {
+    throw new Error(
+      `CLI backend ${backendResolved.id} cannot ${params.controlOperation} without a reusable native session.`,
+    );
+  }
+  let successor: string | undefined;
+  try {
+    const attempt = await executeAttempt(
+      sessionId,
+      params.forkCliSessionOnResume
+        ? {
+            onForkSuccessorPersisted: (id) => {
+              successor = id;
+            },
+          }
+        : undefined,
+    );
+    return { attempt, sessionId: successor ?? sessionId };
+  } catch (error) {
+    if (
+      successor ||
+      params.controlOperation !== "compact" ||
+      backendResolved.id !== "claude-cli" ||
+      !params.forkCliSessionOnResume ||
+      !params.persistCliSessionForkSuccessor ||
+      !isFailoverError(error) ||
+      error.reason !== "session_expired" ||
+      error.code !== "cli_resume_at_unsupported" ||
+      !cliHistoryAdmission?.target ||
+      backendResolved.toolAvailabilityEnforcement !== "execution-args"
+    ) {
+      throw error;
+    }
+    const remaining = () => {
+      params.abortSignal?.throwIfAborted();
+      const ms = remainingCliRecoveryBudgetMs(params.timeoutMs, context.startedMonotonicMs);
+      if (ms <= 0) {
+        throw error;
+      }
+      return ms;
+    };
+    remaining();
+    const { reseedMessages } = await loadCliSessionPromptContext({
+      ...params,
+      sessionTarget: cliHistoryAdmission.target,
+      allowRawTranscriptReseed:
+        context.preparedBackend.backend.reseedFromRawTranscriptWhenUncompacted,
+      rawTranscriptReseedReason: "session-expired",
+    });
+    const prompt = buildCliSessionHistoryPrompt({
+      messages: reseedMessages,
+      prompt: "Restore this conversation for compaction. Reply only with OK.",
+      maxHistoryChars:
+        context.contextWindowInfo &&
+        resolveAutoCliSessionReseedHistoryChars(context.contextWindowInfo.tokens),
+    });
+    if (!prompt) {
+      throw error;
+    }
+    const seed = await execute({
+      ...context,
+      params: {
+        ...params,
+        prompt,
+        controlOperation: "reseed-fork",
+        forkCliSessionOnResume: false,
+        cliSessionResumeAt: undefined,
+        cliToolAvailability: { native: [], openClaw: [] },
+        timeoutMs: remaining(),
+      },
+    });
+    if (!seed.sessionId || !seed.resumeCheckpointId || seed.terminalInterruption || seed.yielded) {
+      throw error;
+    }
+    // Keep the proven seed even if Claude skips or fails the following compaction.
+    await params.persistCliSessionForkSuccessor(seed.sessionId, {
+      resumeCheckpointId: seed.resumeCheckpointId,
+      reseedReceipt: {
+        version: 1,
+        promptHash: hashCliReseedPrompt(seed.finalPromptText ?? prompt),
+        localSessionId: params.sessionId,
+        userTurnDisposition: "omitted",
+      },
+    });
+    const attempt = await executeAttempt(seed.sessionId, {
+      timeoutMs: remaining(),
+      forkCliSessionOnResume: false,
+    });
+    return { attempt, sessionId: seed.sessionId };
+  }
 }
 
 export async function runCliRecovery<TAttempt>(params: {

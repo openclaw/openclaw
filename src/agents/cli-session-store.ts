@@ -175,7 +175,10 @@ export function buildCliSessionForkRunParams(
       claimed = current;
       return true;
     },
-    persistCliSessionForkSuccessor: async (successorCliSessionId: string) => {
+    persistCliSessionForkSuccessor: async (
+      successorCliSessionId: string,
+      reseed?: Pick<CliSessionBinding, "resumeCheckpointId" | "reseedReceipt">,
+    ) => {
       const persisted =
         claimed &&
         successorCliSessionId !== expectedCliSessionId &&
@@ -183,7 +186,12 @@ export function buildCliSessionForkRunParams(
           { ...params, assertCommitAllowed: assertCurrent },
           (binding) =>
             binding.forkNextResume
-              ? { ...binding, sessionId: successorCliSessionId, forkNextResume: undefined }
+              ? {
+                  ...binding,
+                  sessionId: successorCliSessionId,
+                  forkNextResume: undefined,
+                  ...reseed,
+                }
               : undefined,
           claimed,
         ));
