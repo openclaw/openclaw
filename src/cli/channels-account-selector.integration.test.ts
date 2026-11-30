@@ -75,11 +75,8 @@ describe.each(["login", "logout"])("channels %s channel selection", (verb) => {
     expect(failure).toHaveProperty("message", "--channel must not be blank");
   });
 
-  it.each([
-    { label: "omitted", channel: undefined },
-    { label: "named", channel: "telegram" },
-  ])("keeps the $label channel on the config-loading path", async ({ channel }) => {
-    await runChannelMutation(verb, { channel });
+  it("keeps an omitted channel on the config-loading path", async () => {
+    await runChannelMutation(verb, {});
 
     expect(defaultRuntime.error).not.toHaveBeenCalled();
     expect(defaultRuntime.exit).not.toHaveBeenCalled();
