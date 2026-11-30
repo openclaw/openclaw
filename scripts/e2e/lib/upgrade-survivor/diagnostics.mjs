@@ -1953,7 +1953,7 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
       writerVersion: proof.interruption.writerVersion,
       candidateVersion: proof.candidate.version,
       candidateSha256: proof.candidate.tarballSha256,
-      nextVersion: proof.nextUpdate.installed.version,
+      nextVersion: proof.activation.serving.version,
       helperPreserved: true,
       retainedBytesPreserved: true,
       repeatRepairPassed: true,
