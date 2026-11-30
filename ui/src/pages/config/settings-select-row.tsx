@@ -35,16 +35,20 @@ export function SettingsSelectRow<T extends string>(
 }
 
 /** The Control UI picker as a settings row, for choices that carry a status line or groups. */
-export function SettingsPickerRow(props: {
-  title: string;
-  value: string;
-  options: ReadonlyArray<PickerOption & { group?: string }>;
-  onChange: (value: string) => void;
-  description?: JSX.Element;
-  disabled?: boolean;
-}) {
+export function SettingsPickerRow(
+  props: SettingsRowIdentity & {
+    title: string;
+    value: string;
+    options: ReadonlyArray<PickerOption & { group?: string }>;
+    onChange: (value: string) => void;
+    description?: JSX.Element;
+    disabled?: boolean;
+  },
+) {
   return (
     <SettingsRow
+      setting={props.setting}
+      info={props.info}
       title={props.title}
       description={props.description}
       control={

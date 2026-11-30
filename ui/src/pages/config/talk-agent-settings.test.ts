@@ -13,30 +13,22 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each([
-  { mode: "stt-tts", capabilities: ["talk-chat-settings"], visible: true, prefix: "Talk reply " },
-  { mode: "stt-tts", capabilities: [], visible: false, prefix: "" },
-  { mode: "realtime", capabilities: [], visible: true, prefix: "" },
-  { mode: "realtime", capabilities: ["talk-chat-settings"], visible: true, prefix: "" },
-])(
-  "renders reply settings as appropriate for $mode with $capabilities",
-  async ({ mode, capabilities, visible, prefix }) => {
-    const { page } = createTalkMutationHarness({ serverCapabilities: capabilities });
-    page.configObject = { talk: { realtime: { mode, brain: "none" } } };
-    await waitForSolid(() => {
-      const picker = page.querySelector<HTMLSelectElement>('select[aria-label="Mode"]');
-      expect(picker?.value).toBe(mode);
-      const rows = [...page.querySelectorAll("select")].filter((row) =>
-        /^(Talk reply )?(Thinking level|Fast mode)$/i.test(row.getAttribute("aria-label") ?? ""),
-      );
-      expect(rows).toHaveLength(visible ? 2 : 0);
-      for (const row of rows) {
-        expect(row.getAttribute("aria-label")?.startsWith("Talk reply ")).toBe(Boolean(prefix));
-        expect(row.disabled).toBe(mode === "realtime" && capabilities.length === 0);
-      }
-    });
-  },
-);
+it.each(["realtime", "stt-tts"])("renders Talk reply settings in %s mode", async (mode) => {
+  const { page } = createTalkMutationHarness();
+  page.configObject = { talk: { realtime: { mode, brain: "none" } } };
+  await waitForSolid(() => {
+    const picker = page.querySelector<HTMLSelectElement>('select[aria-label="Mode"]');
+    expect(picker?.value).toBe(mode);
+    const rows = [...page.querySelectorAll("select")].filter((row) =>
+      /^(Talk reply )?(Thinking level|Fast mode)$/i.test(row.getAttribute("aria-label") ?? ""),
+    );
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.getAttribute("aria-label")?.startsWith("Talk reply ")).toBe(mode === "stt-tts");
+      expect(row.disabled).toBe(false);
+    }
+  });
+});
 
 it.each(["realtime", "stt-tts"])("reveals the inline voice ID in %s mode", async (mode) => {
   const context = createConfigRouteContext();

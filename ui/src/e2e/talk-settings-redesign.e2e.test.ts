@@ -48,14 +48,14 @@ function fixture(mode: Mode, withRoute = false) {
           defaultModel: "default-live-model",
           voices: ["marin"],
           transports: ["gateway-relay"],
-          ...(withRoute ? { authRoute: "chatgpt-sign-in" } : {}),
+          ...(withRoute ? { authRoute: "chatgpt-sign-in" as const } : {}),
         },
       ],
     },
     transcription: {
       ready: true,
       activeProvider: "deepgram",
-      source: "streaming",
+      source: "talk",
       providers: [{ id: "deepgram", label: "Deepgram", configured: true }],
     },
     speech: {
@@ -117,7 +117,13 @@ async function proof(page: Page, target: Locator, scope: string) {
       {
         kind: "outline" as const,
         rect: frame.elements[0]!.bounds,
-        text: scope,
+        text: scope.endsWith("-initial")
+          ? (await target.textContent())?.trim() === "Conversation mode"
+            ? "Mode and services first"
+            : "Mode buried in raw settings"
+          : scope.startsWith("catalog-")
+            ? "Talk readiness"
+            : "Saved Talk settings",
         labelAt: { x: 16, y: 24 },
         color: "#4B89DC",
       },
@@ -145,7 +151,7 @@ suite.define(() => {
     for (const mode of ["realtime", "stt-tts"] as const) {
       it(`retains saved Talk values and switches ${mode} at ${width}px`, async () => {
         await suite.withPage(
-          { viewport: { width, height: 1000 }, locale: "en-US" },
+          { viewport: { width, height: 1000 }, locale: "en-US", colorScheme: "light" },
           async ({ page }) => {
             const withRoute = width === 390;
             const { config, scenario } = fixture(mode, withRoute);
@@ -156,9 +162,12 @@ suite.define(() => {
             const talk = page.locator(".talk-page");
             const heading = talk.getByRole("heading").first();
             await heading.waitFor();
+            await expect.poll(() => talk.textContent()).toContain("Deepgram");
             // Intentionally capture the old page too, before the redesign-only assertion.
             await proof(page, heading, `${mode}-${width}-initial`);
-            await talk.getByRole("heading", { name: "Conversation mode", exact: true }).waitFor();
+            expect(
+              await talk.getByRole("heading", { name: "Conversation mode", exact: true }).count(),
+            ).toBe(1);
             const modeControl = talk.getByRole("combobox", { name: "Mode", exact: true });
             expect(await modeControl.inputValue()).toBe(mode);
             const inactiveTitle = mode === "realtime" ? "Speech to text + voice" : "Live voice";
@@ -187,7 +196,7 @@ suite.define(() => {
                   .getByRole("spinbutton", { name: "Silence before sending (ms)", exact: true })
                   .inputValue(),
               ).toBe("1700");
-              await inactive.locator("summary").click();
+              await inactive.locator(":scope > summary").click();
             }
             const live = liveSection(page);
             await expect.poll(() => live.textContent()).toContain("saved-live-model");
@@ -205,7 +214,7 @@ suite.define(() => {
               `${mode}-${width}-saved-live`,
             );
             if (mode === "stt-tts") {
-              await inactive.locator("summary").click();
+              await inactive.locator(":scope > summary").click();
             }
             expect(await gateway.getRequests("config.set")).toHaveLength(0);
             const nextMode = mode === "realtime" ? "stt-tts" : "realtime";
@@ -253,7 +262,7 @@ suite.define(() => {
     "shows %s catalog readiness in the Conversation mode card",
     async (state) => {
       await suite.withPage(
-        { viewport: { width: 390, height: 844 }, locale: "en-US" },
+        { viewport: { width: 390, height: 844 }, locale: "en-US", colorScheme: "light" },
         async ({ page }) => {
           const { scenario } = fixture("realtime");
           const gateway = await installMockGateway(page, {

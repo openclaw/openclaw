@@ -1,4 +1,3 @@
-import { configSettingId } from "../../lib/config-setting-id.ts";
 import type { TalkCatalogResult } from "@openclaw/gateway-protocol";
 // Curated Talk page: the active mode's cards first, the other mode collapsed, then an Advanced
 // schema editor for the keys no curated control owns (talkSettingsSchema). Provider lists and
@@ -20,6 +19,7 @@ import {
   SettingsStatus,
 } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
+import { configSettingId } from "../../lib/config-setting-id.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { liveValue } from "../../lib/reactive/live-value.ts";
@@ -32,13 +32,13 @@ registerEnglishCatalog(registerSettingsEnglish);
 
 export type TalkRealtimeProviderOption = TalkCatalogResult["realtime"]["providers"][number];
 
+/** Which speech-to-text rows a mount shows: Talk's own, the voice notes model, or both. */
+export type TalkTranscriptionParts = { talk: boolean; voiceNotes: boolean };
+
 /**
  * Catalog as the page knows it. `loading`/`unavailable` keep an unread catalog
  * from rendering as a decided "not configured"; only `ready` makes claims.
  */
-/** Which speech-to-text rows a mount shows: Talk's own, the voice notes model, or both. */
-export type TalkTranscriptionParts = { talk: boolean; voiceNotes: boolean };
-
 export type TalkCatalogState =
   | { kind: "loading" }
   | { kind: "unavailable" }
@@ -221,6 +221,7 @@ function TalkTextRow(props: {
   value: string | null;
   placeholder: string;
   disabled: boolean;
+  description?: JSX.Element;
   onChange: (value: string | null) => void;
 }) {
   const value = createMemo(() => props.value ?? "");
@@ -234,7 +235,9 @@ function TalkTextRow(props: {
             : "talk.realtime.provider"
       }
       title={t(`talkPage.${props.field}.title`)}
-      description={props.field === "voice" ? t("talkPage.voice.description") : undefined}
+      description={
+        props.description ?? (props.field === "voice" ? t("talkPage.voice.description") : undefined)
+      }
       control={
         <input
           aria-label={t(`talkPage.${props.field}.title`)}
@@ -301,7 +304,7 @@ function ProviderRow(props: TalkViewProps) {
           setting={editingCustom() || unknownConfigured() ? undefined : "talk.realtime.provider"}
           info={editingCustom() || unknownConfigured() ? true : undefined}
           title={t("talkPage.provider.title")}
-          description={route()}
+          description={route() ?? "\u00a0"}
           value={
             editingCustom() || unknownConfigured()
               ? customValue
@@ -321,6 +324,7 @@ function ProviderRow(props: TalkViewProps) {
         <TalkTextRow
           field="provider"
           value={props.selection.provider}
+          description={providers().length === 0 ? "\u00a0" : undefined}
           placeholder={t("talkPage.provider.auto")}
           disabled={props.configBusy}
           onChange={(value) => {

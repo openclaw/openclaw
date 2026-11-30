@@ -1,2 +1,2 @@
-# Exact net test lines for #205068, including stacked #204355, Custom command round-trip, host visibility, and speech provider selection.
-348
+# Talk redesign: active/inactive mode layout, retained values and save/reload, catalog states, and inactive streaming-provider choices. Browser chimes are excluded.
+450

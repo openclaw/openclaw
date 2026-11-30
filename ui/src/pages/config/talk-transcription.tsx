@@ -1,4 +1,3 @@
-import { configSettingId } from "../../lib/config-setting-id.ts";
 // Speech-to-text rows for the Talk page. The Talk row reports how Talk listens,
 // which the Gateway decides (talk.catalog `source`), and links to the setting
 // that chose it. The Voice notes row edits the shared media-understanding audio
@@ -18,6 +17,7 @@ import {
   SettingsSection,
   SettingsStatus,
 } from "../../components/solid/settings-ui.tsx";
+import { configSettingId } from "../../lib/config-setting-id.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
@@ -103,8 +103,8 @@ function TalkProviderPicker(props: {
   const streaming = () => {
     const catalog = loaded();
     return catalog?.source === "media-understanding"
-      ? catalog.streamingProviders ?? []
-      : catalog?.providers ?? [];
+      ? (catalog.streamingProviders ?? [])
+      : (catalog?.providers ?? []);
   };
   const options = createMemo(() => {
     const known = new Set([MEDIA_UNDERSTANDING, ...streaming().map(({ id }) => id)]);
@@ -118,7 +118,10 @@ function TalkProviderPicker(props: {
         value: provider.id,
         label: provider.label,
         description: talkProviderStatusLabel(
-          talkProviderStatus(loaded()?.source === "media-understanding" ? undefined : loaded(), provider),
+          talkProviderStatus(
+            loaded()?.source === "media-understanding" ? undefined : loaded(),
+            provider,
+          ),
         ),
         group: t("talkPage.revamp.groupCloud"),
       })),

@@ -4,6 +4,7 @@ import { ALL_THINKING_LEVELS } from "../../../../src/auto-reply/thinking.shared.
 import { SettingsDisclosure } from "../../components/solid/settings-disclosure.tsx";
 import { SettingsRow, SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { listSelectableAgents, normalizeAgentLabel } from "../../lib/agents/display.ts";
+import { configSettingId } from "../../lib/config-setting-id.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectAgents } from "../../lib/reactive/domain-capabilities.ts";
 import { t } from "../../lib/reactive/i18n.ts";
@@ -44,6 +45,7 @@ function TalkInput(
   const displayValue = createMemo(() => text(field.value()));
   return (
     <SettingsRow
+      setting={configSettingId(props.path)}
       title={props.title}
       control={
         <input
@@ -79,6 +81,7 @@ function TalkChoice(
   const selected = () => text(field.value());
   return (
     <SettingsSelectRow
+      setting={configSettingId(props.path)}
       title={props.title}
       disabled={props.disabled}
       value={selected()}
@@ -115,6 +118,7 @@ function TalkAgentPicker(props: FieldsProps) {
   };
   return (
     <SettingsPickerRow
+      setting={configSettingId(["talk", "agentId"])}
       title={t("talkPage.revamp.agent")}
       disabled={props.disabled}
       value={configured()}
@@ -139,34 +143,24 @@ function TalkAgentPicker(props: FieldsProps) {
   );
 }
 
-export function TalkAgentSettings(props: FieldsProps & { supportsTalkChatSettings: boolean }) {
-  const realtime = () => record(record(props.config?.talk)?.realtime);
-  const splitMode = () => realtime()?.mode === "stt-tts";
-  const replySettingsDisabled = () =>
-    props.disabled ||
-    (!props.supportsTalkChatSettings &&
-      !splitMode() &&
-      (realtime()?.brain ?? "agent-consult") !== "agent-consult");
+export function TalkAgentSettings(props: FieldsProps) {
+  const splitMode = () => record(record(props.config?.talk)?.realtime)?.mode === "stt-tts";
   return (
     <SettingsSection title={t("talkPage.revamp.agent")}>
       <TalkAgentPicker {...props} />
-      <Show when={!splitMode() || props.supportsTalkChatSettings}>
-        <TalkChoice
-          {...props}
-          title={t(splitMode() ? "talkPage.revamp.replyThinking" : "talkPage.revamp.thinking")}
-          path={["talk", "consultThinkingLevel"]}
-          disabled={replySettingsDisabled()}
-          options={choices(ALL_THINKING_LEVELS)}
-        />
-        <TalkChoice
-          {...props}
-          title={t(splitMode() ? "talkPage.revamp.replyFast" : "talkPage.revamp.fast")}
-          path={["talk", "consultFastMode"]}
-          disabled={replySettingsDisabled()}
-          options={boolOptions()}
-          boolean
-        />
-      </Show>
+      <TalkChoice
+        {...props}
+        title={t(splitMode() ? "talkPage.revamp.replyThinking" : "talkPage.revamp.thinking")}
+        path={["talk", "consultThinkingLevel"]}
+        options={choices(ALL_THINKING_LEVELS)}
+      />
+      <TalkChoice
+        {...props}
+        title={t(splitMode() ? "talkPage.revamp.replyFast" : "talkPage.revamp.fast")}
+        path={["talk", "consultFastMode"]}
+        options={boolOptions()}
+        boolean
+      />
     </SettingsSection>
   );
 }
@@ -243,6 +237,7 @@ function CommandFields(props: FieldsProps) {
         path={["talk", "providers", CUSTOM_COMMAND_PROVIDER, "command"]}
       />
       <SettingsRow
+        setting={configSettingId(["talk", "providers", CUSTOM_COMMAND_PROVIDER, "args"])}
         title={t("talkPage.revamp.arguments")}
         control={
           <textarea
@@ -304,6 +299,12 @@ export function TalkSplitVoice(props: FieldsProps & { catalog: TalkCatalogState 
         }
       >
         <SettingsPickerRow
+          setting={
+            displayedProvider() === CUSTOM_SPEECH_PROVIDER
+              ? undefined
+              : configSettingId(["talk", "provider"])
+          }
+          info={displayedProvider() === CUSTOM_SPEECH_PROVIDER ? true : undefined}
           title={t("talkPage.provider.title")}
           disabled={props.disabled}
           value={displayedProvider()}

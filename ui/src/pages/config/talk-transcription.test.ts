@@ -404,9 +404,11 @@ it("does not send a Talk-named provider to Voice Call settings", async () => {
       },
     }),
   });
+  useSplitMode(page);
   const talkRow = () =>
-    [...page.querySelectorAll<HTMLElement>(".settings-row")].find((row) =>
-      row.textContent?.startsWith(t("talkPage.transcription.talkTitle")),
+    [...page.querySelectorAll<HTMLElement>(".settings-row")].find(
+      (row) =>
+        row.querySelector(".settings-row__title")?.textContent === t("talkPage.provider.title"),
     );
   await waitForSolid(() =>
     expect(talkRow()?.textContent).toContain(

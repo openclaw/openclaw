@@ -789,7 +789,7 @@ describe("TalkSettingsPage realtime transport mutation", () => {
 describe("Talk settings page revamp", () => {
   it("shows the Gateway's route under Provider only when the catalog reports one", async () => {
     const withRoute = await readyTalk({
-      providerOption: { authRoute: "chatgpt-sign-in" } as never,
+      providerOption: { authRoute: "chatgpt-sign-in" },
       model: null,
       defaultModel: "gpt-live-1-codex",
     });
@@ -885,17 +885,33 @@ describe("Talk settings page revamp", () => {
     ]);
   });
 
-  it("writes and clears the Talk transcription provider from the picker", async () => {
+  it("keeps streaming choices on the media path and writes or clears the Talk provider", async () => {
     const schema = {
       properties: { talk: { properties: { transcription: { properties: { provider: {} } } } } },
     };
-    const { page, runtimeConfig } = await readyTalk({ schema });
+    const { page, runtimeConfig } = await readyTalk({
+      schema,
+      catalogRequest: (_index, catalog) => ({
+        ...catalog,
+        transcription: {
+          source: "media-understanding",
+          ready: true,
+          activeProvider: "openai",
+          providers: [{ id: "openai", label: "OpenAI file", configured: true }],
+          streamingProviders: [{ id: "openai", label: "OpenAI streaming", configured: false }],
+        },
+      }),
+    });
     page.configObject = { talk: { realtime: { mode: "stt-tts" } } };
     const picker = () =>
       [...page.querySelectorAll<SelectPicker>("openclaw-select-picker")].find((candidate) =>
         candidate.params.options.some((option) => option.value === "media-understanding"),
       );
     await waitForSolid(() => expect(picker()).toBeDefined());
+    expect(picker()!.params.options.find((option) => option.value === "openai")).toMatchObject({
+      label: "OpenAI streaming",
+      description: t("talkPage.status.notReady"),
+    });
     picker()!.params.onChange("media-understanding");
     expect(runtimeConfig.patchForm).toHaveBeenCalledWith(
       ["talk", "transcription", "provider"],
