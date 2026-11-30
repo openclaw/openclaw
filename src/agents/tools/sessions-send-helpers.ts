@@ -5,7 +5,11 @@ import {
 } from "../../channels/plugins/index.js";
 import { resolveSessionConversationRef } from "../../channels/plugins/session-conversation.js";
 import { normalizeChatChannelId } from "../../channels/registry.js";
-import { parseSessionDeliveryRoute } from "../../sessions/session-key-utils.js";
+import {
+  isCronRunSessionKey,
+  parseAgentSessionKey,
+  parseSessionDeliveryRoute,
+} from "../../sessions/session-key-utils.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { readLatestAssistantReply, type AgentWaitResult } from "../run-wait.js";
 import { jsonResult } from "./tool-results.js";
@@ -19,6 +23,13 @@ export type SessionDeliveryTarget = {
   accountId?: string;
   threadId?: string; // Forum topic/thread ID
 };
+
+export function isIsolatedCronRequesterSessionKey(sessionKey: string): boolean {
+  return (
+    isCronRunSessionKey(sessionKey) ||
+    /^cron:[^:]+:trigger$/.test(parseAgentSessionKey(sessionKey)?.rest ?? "")
+  );
+}
 
 export function sendFailure(
   status: "error" | "forbidden",
