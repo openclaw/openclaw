@@ -227,6 +227,42 @@ it("loads and revokes standing grants while approval history is unavailable", as
   expect(p.button()).toBeNull();
 });
 
+it("keeps revocations and retry feedback independent for different grants", async () => {
+  const first = createDeferred<unknown>();
+  const second = createDeferred<unknown>();
+  const revoke = replyOnce(first.promise, second.promise, { outcome: "revoked" });
+  const p = createPage({
+    grants: () => ({
+      grants: [
+        standingGrant("Daily report"),
+        { ...standingGrant("Weekly digest"), grantId: "grant-2" },
+      ],
+    }),
+    revoke,
+  });
+  await p.waitText(grantsTable, "Weekly digest");
+  const [a, b] = p.page.querySelectorAll<HTMLButtonElement>(".standing-grants__revoke");
+  a!.click();
+  a!.click();
+  flush();
+  expectButton(a!, true, "Revoking");
+  expectButton(b!, false, "Revoke");
+  b!.click();
+  flush();
+  expect(revoke).toHaveBeenCalledTimes(2);
+  expect(p.request).toHaveBeenCalledWith("exec.approval.grants.revoke", { grantId: "grant-2" });
+  second.reject(new Error("Weekly digest failed"));
+  await p.waitText(".standing-grants__row:nth-child(2)", "Weekly digest failed");
+  expectButton(a!, true, "Revoking");
+  first.resolve({ outcome: "revoked" });
+  await p.waitText(".standing-grants__row:first-child", "Revoked");
+  expect(b!.closest("li")?.textContent).toContain("Weekly digest failed");
+  expectButton(b!, false, "Revoke");
+  b!.click();
+  await p.waitText(".standing-grants__row:nth-child(2)", "Revoked");
+  expect(p.page.querySelector('[role="alert"]')).toBeNull();
+});
+
 it("keeps history and grants through a blip without allowing offline actions", async () => {
   const refreshedHistory = createDeferred<ApprovalHistoryResult>();
   const p = createPage({
