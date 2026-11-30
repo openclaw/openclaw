@@ -19,7 +19,7 @@ import {
   readChatHistoryPageRuntime,
 } from "./chat-history-request.ts";
 import { formatChatHistoryLoadError } from "./chat-history-retry.ts";
-import type { ChatHistoryResult, ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
+import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { clearHistoryCursor, historySessionId } from "./chat-history-snapshot.ts";
 import {
   chatHistoryRequests,
@@ -43,18 +43,6 @@ type LoadChatHistoryOptions = {
 };
 
 type ChatErrorDetail = Extract<ChatEvent, { state: "error" }>["errorDetail"];
-
-export function requiresChatHistoryReload(
-  result: ChatHistoryResult,
-  sessionId: string,
-  boundary?: string | null,
-): boolean {
-  return Boolean(
-    result.windowReset ||
-    (sessionId && historySessionId(result) !== sessionId) ||
-    (boundary && nativeHistoryMessageSourceIdentity(result.messages?.[0]) !== boundary),
-  );
-}
 
 export async function reloadChatHistoryWindow(
   state: ChatHistoryHost,
@@ -127,25 +115,14 @@ export async function restoreChatHistoryBookmark(
     if (!result) {
       throw new Error(t("chat.thread.earlierInterrupted"));
     }
-    if (requiresChatHistoryReload(result, bookmark.sessionId)) {
-      await reloadChatHistoryWindow(state);
-      return signal?.aborted ? undefined : false;
-    }
-    if (
-      !buildMessageItems(result.messages ?? []).some(
-        (item) =>
-          item.key === bookmark.messageKey &&
-          nativeHistoryMessageSourceIdentity(item.message) === bookmark.source,
-      )
-    ) {
-      throw new Error(t("chat.messages.originalUnavailable"));
-    }
     // This successful wire read already loaded the shared navigation runtime.
-    readChatHistoryPageRuntime()!.admitChatHistoryPages(state, [result], "around");
-    if (!containsBookmark()) {
-      throw new Error(t("chat.messages.originalUnavailable"));
-    }
-    return true;
+    return await readChatHistoryPageRuntime()!.finishBookmarkRestore({
+      state,
+      bookmark,
+      result,
+      containsBookmark,
+      signal,
+    });
   } catch (error) {
     if (isCurrent()) {
       state.lastError = error instanceof Error ? error.message : String(error);

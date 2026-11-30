@@ -7,6 +7,7 @@ import {
   nativeHistoryMessageSourceId,
 } from "../../lib/chat/history-message-identity.ts";
 import { prependUniqueNativeMessages } from "../../lib/chat/history-message-merge.ts";
+import { visibleChatHistoryMessages } from "../../lib/chat/message-visibility.ts";
 import { prepareChatHistoryAdmission } from "./chat-history-admission.ts";
 import { intrinsicChatHistorySource } from "./chat-history-cost.ts";
 import {
@@ -18,7 +19,11 @@ import type {
   ChatHistorySegment,
   ChatTranscriptReaderSnapshot,
 } from "./chat-history-pagination.ts";
-import { type ChatHistoryResult, resolveChatHistoryPagination } from "./chat-history-snapshot.ts";
+import {
+  type ChatHistoryResult,
+  resolveChatHistoryPagination,
+  historySessionId,
+} from "./chat-history-snapshot.ts";
 import {
   invalidateChatHistoryPacketSources,
   prepareChatHistoryTail,
@@ -59,6 +64,63 @@ export function oldestPositionedHistoryMessage(messages: readonly unknown[]) {
     }
   }
   return oldest;
+}
+
+function findHistoryTailEdge(
+  messages: readonly unknown[],
+  previousMessages: readonly unknown[],
+  sameLeaf: boolean,
+) {
+  const edge = oldestPositionedHistoryMessage(messages);
+  const previousEdge = oldestPositionedHistoryMessage(previousMessages);
+  if (
+    (!sameLeaf && !edge) ||
+    (edge && previousEdge && edge.position.source !== previousEdge.position.source)
+  ) {
+    return null;
+  }
+  const edgeMessage = edge?.message ?? messages[0];
+  const firstSource = nativeHistoryMessageSourceIdentity(edgeMessage);
+  const overlap = firstSource
+    ? previousMessages.findIndex((message) => {
+        const position = nativeHistoryMessagePosition(message);
+        return (
+          nativeHistoryMessageSourceIdentity(message) === firstSource &&
+          (!edge ||
+            (position?.source === edge.position.source && position.rawSeq === edge.position.rawSeq))
+        );
+      })
+    : previousMessages.indexOf(edgeMessage);
+  return { edge, overlap };
+}
+
+export function compactOpeningOverlapsSavedHistory(state: ChatState, result: ChatHistoryResult) {
+  if (
+    result.windowReset ||
+    !state.currentSessionId ||
+    state.currentSessionId !== historySessionId(result)
+  ) {
+    return false;
+  }
+  const previousTotal = state.chatHistoryPagination.totalMessages;
+  if (
+    previousTotal !== undefined &&
+    result.totalMessages !== undefined &&
+    result.totalMessages < previousTotal
+  ) {
+    return false;
+  }
+  const sameLeaf =
+    state.chatDisplayedLeafEntryId === undefined ||
+    !Object.hasOwn(result.sessionInfo ?? {}, "activeLeafEntryId") ||
+    state.chatDisplayedLeafEntryId === (result.sessionInfo?.activeLeafEntryId?.trim() || null);
+  const previousMessages = sameLeaf
+    ? state.chatMessages
+    : state.chatMessages.filter(nativeHistoryMessageSourceId);
+  const messages = visibleChatHistoryMessages(
+    Array.isArray(result.messages) ? result.messages : [],
+  );
+  return (findHistoryTailEdge(messages, previousMessages, sameLeaf)?.overlap ?? -1) >= 0;
 }
 
 export function reconcileHistoryTail(options: {
@@ -106,13 +168,7 @@ export function reconcileHistoryTail(options: {
     return retained ?? message;
   });
   const reconciled = { messages, pagination: options.nextPagination };
-  const edge = oldestPositionedHistoryMessage(messages);
-  const previousEdge = oldestPositionedHistoryMessage(previousMessages);
-  if (
-    !options.nextPagination.hasMore ||
-    (!options.sameLeaf && !edge) ||
-    (edge && previousEdge && edge.position.source !== previousEdge.position.source)
-  ) {
+  if (!options.nextPagination.hasMore) {
     return reconciled;
   }
   const previousTotal = options.previousPagination.totalMessages;
@@ -120,19 +176,12 @@ export function reconcileHistoryTail(options: {
   if (previousTotal !== undefined && nextTotal !== undefined && nextTotal < previousTotal) {
     return reconciled;
   }
+  const matched = findHistoryTailEdge(messages, previousMessages, options.sameLeaf);
+  if (!matched) {
+    return reconciled;
+  }
+  const { edge, overlap } = matched;
   const nextStart = retainedRawHistoryStart(options.nextPagination);
-  const edgeMessage = edge?.message ?? messages[0];
-  const firstSource = nativeHistoryMessageSourceIdentity(edgeMessage);
-  const overlap = firstSource
-    ? previousMessages.findIndex((message) => {
-        const position = nativeHistoryMessagePosition(message);
-        return (
-          nativeHistoryMessageSourceIdentity(message) === firstSource &&
-          (!edge ||
-            (position?.source === edge.position.source && position.rawSeq === edge.position.rawSeq))
-        );
-      })
-    : previousMessages.indexOf(edgeMessage);
   // Matching source IDs prove overlap without interpreting native sequences as
   // CLI ordinals. An empty visible window needs authoritative raw coverage;
   // a hidden page still advances the admitted oldest edge.

@@ -1510,6 +1510,7 @@
   "ui/src/pages/chat/chat-avatar-view.tsx",
   "ui/src/pages/chat/chat-avatar.ts",
   "ui/src/pages/chat/chat-board-snapshot.ts",
+  "ui/src/pages/chat/chat-browser-panel-load.ts",
   "ui/src/pages/chat/chat-canonical-location.ts",
   "ui/src/pages/chat/chat-child-questions.ts",
   "ui/src/pages/chat/chat-commands.ts",

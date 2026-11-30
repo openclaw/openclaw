@@ -46,6 +46,10 @@ export const uiIsolatedTestFiles = [
   "ui/src/pages/chat/chat-provider-icon-lazy.test.tsx",
   // Retired wire bodies must collect while the cold progress import is still held.
   "ui/src/pages/chat/chat-history-progress-loading.test.ts",
+  // Tail retirement holds the first import; prior chat suites must not preload it.
+  "ui/src/pages/chat/chat-history-tail-loading.test.ts",
+  // Prefetch owns cancellation and retry while its shared packet runtime loads.
+  "ui/src/pages/chat/session-prefetch-loading.test.ts",
   // Holds the live dispatcher import before another chat suite can preload it.
   "ui/src/pages/chat/chat-live-events.test.ts",
   "ui/src/pages/chat/chat-outbox-recovery-owner.test.ts",

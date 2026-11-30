@@ -4,6 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { makeChatHost } from "../chat-host.test-support.ts";
 import { canAutoFollowChat, handleChatScroll, handleChatScrollTakeover } from "../scroll.ts";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
+import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import {
   createOffsetVirtualizer,
   readerScroll,
@@ -12,6 +13,7 @@ import {
   isTranscriptProgrammaticScroll,
   isTranscriptMaintenanceScroll,
   observeTranscriptOffset,
+  scrollTranscriptOffset,
   scrollTranscriptToEnd,
   TranscriptOffsetState,
 } from "./chat-transcript-offset-observer.ts";

@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { onCleanup } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -11,7 +12,7 @@ import {
   CHAT_PANE_LIFECYCLE_CHANGED_EVENT,
   CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT,
 } from "./chat-history-events.ts";
-import { requestChatSessionSnapshot } from "./chat-history-request.ts";
+import { loadChatHistoryPageRuntime } from "./chat-history-request.ts";
 import { chatPanesWithin } from "./chat-pane-elements.ts";
 import { getSessionCacheValue, MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
 import {
@@ -302,10 +303,19 @@ class SessionPrefetcher {
           ownsCache = this.snapshotStore.captureReadScope(candidate.snapshotKey);
         }
       }
+      // The module is shared, but its wait belongs to this candidate's read scope.
+      const runtime = await racePromiseWithAbortSignal(
+        loadChatHistoryPageRuntime,
+        signal,
+        (aborted) => aborted.reason,
+      );
+      if (!mayRequest() || this.isOpen(candidate.snapshotKey)) {
+        return;
+      }
       // The cooldown counts network attempts; a candidate yielded before its
       // request stays eligible for the cycle after the presented transcript commits.
       this.lastAttemptAt.set(candidate.snapshotKey, Date.now());
-      let result = await requestChatSessionSnapshot(
+      let result = await runtime.requestChatSessionSnapshot(
         client,
         candidate.canonicalSessionKey,
         this,
@@ -327,7 +337,7 @@ class SessionPrefetcher {
         if (!mayRequest()) {
           return;
         }
-        result = await requestChatSessionSnapshot(
+        result = await runtime.requestChatSessionSnapshot(
           client,
           candidate.canonicalSessionKey,
           this,

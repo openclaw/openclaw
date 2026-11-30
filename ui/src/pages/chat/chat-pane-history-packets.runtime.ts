@@ -38,6 +38,7 @@ import { retryChatHistoryRead } from "./chat-history-retry.ts";
 import {
   attachHistoryActivity,
   type ChatHistoryResult,
+  historySessionId,
   resolveChatHistoryPagination,
   commitCurrentChatHistorySnapshot,
 } from "./chat-history-snapshot.ts";
@@ -46,9 +47,10 @@ import {
   chatHistoryWindowBoundary,
   MAX_RESIDENT_SEGMENTS,
 } from "./chat-history-window.ts";
-import { reloadChatHistoryWindow, requiresChatHistoryReload } from "./chat-history.ts";
-import type { ChatState } from "./chat-state-contract.ts";
+import { reloadChatHistoryWindow } from "./chat-history.ts";
+import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { buildMessageItems } from "./chat-thread-items.ts";
 import {
   getChatSessionProjection,
   readChatSessionProjection,
@@ -57,6 +59,55 @@ import {
   readChatLocalOutputEntries,
 } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
+import type { ChatReadingBookmark } from "./scroll.ts";
+
+export { requestChatSessionSnapshot } from "./chat-history-snapshot-request.runtime.ts";
+
+export function requiresChatHistoryReload(
+  result: ChatHistoryResult,
+  sessionId: string,
+  boundary?: string | null,
+): boolean {
+  return Boolean(
+    result.windowReset ||
+    (sessionId && historySessionId(result) !== sessionId) ||
+    (boundary && nativeHistoryMessageSourceIdentity(result.messages?.[0]) !== boundary),
+  );
+}
+
+/** A successful page read has loaded this owner before bookmark admission. */
+export async function finishBookmarkRestore({
+  state,
+  bookmark,
+  result,
+  containsBookmark,
+  signal,
+}: {
+  state: ChatHistoryHost;
+  bookmark: ChatReadingBookmark;
+  result: ChatHistoryResult;
+  containsBookmark: () => boolean;
+  signal?: AbortSignal;
+}): Promise<boolean | undefined> {
+  if (requiresChatHistoryReload(result, bookmark.sessionId)) {
+    await reloadChatHistoryWindow(state);
+    return signal?.aborted ? undefined : false;
+  }
+  if (
+    !buildMessageItems(result.messages ?? []).some(
+      (item) =>
+        item.key === bookmark.messageKey &&
+        nativeHistoryMessageSourceIdentity(item.message) === bookmark.source,
+    )
+  ) {
+    throw new Error(t("chat.messages.originalUnavailable"));
+  }
+  admitChatHistoryPages(state, [result], "around");
+  if (!containsBookmark()) {
+    throw new Error(t("chat.messages.originalUnavailable"));
+  }
+  return true;
+}
 
 export function reopenChatHistoryBoundary(
   state: ChatState,

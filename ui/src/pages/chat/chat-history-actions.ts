@@ -1,11 +1,11 @@
 import { formatUiError } from "../../lib/format-error.ts";
+import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
   scopedAgentParamsForSession,
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
-import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";

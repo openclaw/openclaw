@@ -670,6 +670,8 @@ describe("persistent chat session snapshots", () => {
     { mode: "prewarmed", projectionVersion: 10 },
     { mode: "direct", projectionVersion: 13 },
     { mode: "prewarmed", projectionVersion: 13 },
+    { mode: "direct", projectionVersion: 17 },
+    { mode: "prewarmed", projectionVersion: 17 },
   ])(
     "discards the previous projection ($mode, version $projectionVersion)",
     async ({ mode, projectionVersion }) => {

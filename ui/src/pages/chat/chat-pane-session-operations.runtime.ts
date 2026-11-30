@@ -4,6 +4,7 @@ import { t } from "../../i18n/index.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { cloneChatAttachmentsForIndependentOwner } from "./attachment-payload-store.ts";
+import { clearChatHistory } from "./chat-history-actions.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -81,9 +82,6 @@ export async function createCapturedChatSession({
   if (!expiredIncognito && !(await confirmReset())) {
     return false;
   }
-  const { clearChatHistory } = preservesBoard
-    ? await import("./chat-history-clear.runtime.ts")
-    : {};
   if (
     signal.aborted ||
     !isCurrent() ||
@@ -102,7 +100,7 @@ export async function createCapturedChatSession({
   }
 
   setChatError(state, null);
-  if (clearChatHistory) {
+  if (preservesBoard) {
     const resetResult = await clearChatHistory(state);
     return resetResult !== "failed";
   }

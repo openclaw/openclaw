@@ -7,7 +7,7 @@ import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { loadOlderChatHistoryPage, readChatHistoryPageRuntime } from "./chat-history-request.ts";
 import { formatChatHistoryLoadError } from "./chat-history-retry.ts";
-import { reloadChatHistoryWindow, requiresChatHistoryReload } from "./chat-history.ts";
+import { reloadChatHistoryWindow } from "./chat-history.ts";
 import { ChatPaneSession } from "./chat-pane-session.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
 import { persistedMessageEntryId } from "./chat-thread-items.ts";
@@ -153,11 +153,12 @@ export abstract class ChatPaneReplyNavigation extends ChatPaneSession {
           state.lastError = t("chat.thread.earlierInterrupted");
           return;
         }
-        if (requiresChatHistoryReload(result, state.currentSessionId)) {
+        // A successful page read has loaded the shared navigation runtime.
+        const runtime = readChatHistoryPageRuntime()!;
+        if (runtime.requiresChatHistoryReload(result, state.currentSessionId)) {
           await reloadChatHistoryWindow(state);
         } else {
-          // This successful wire read already loaded the shared navigation runtime.
-          readChatHistoryPageRuntime()!.admitChatHistoryPages(state, [result], "around");
+          runtime.admitChatHistoryPages(state, [result], "around");
         }
         if (!isCurrent()) {
           return;

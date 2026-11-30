@@ -151,11 +151,12 @@ it.each([
     sessionId: state.currentSessionId ?? undefined,
   });
   setHeight(height);
+  const admittedPagination = structuredClone(state.chatHistoryPagination);
   vi.useFakeTimers();
   try {
     await evaluate();
     expect(request).not.toHaveBeenCalled();
-    expect(state.chatHistoryPagination).toEqual(pagination);
+    expect(state.chatHistoryPagination).toEqual(admittedPagination);
     thread.addEventListener("wheel", (event) => pane.handleTranscriptHistoryIntent(event));
     thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
     expect(request).toHaveBeenCalledOnce();

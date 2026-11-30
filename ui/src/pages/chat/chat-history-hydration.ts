@@ -1,4 +1,5 @@
 import type { SessionProjectionScope } from "@openclaw/gateway-client/browser";
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
 import {
@@ -8,7 +9,6 @@ import {
 import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
-import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.ts";
 import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
 import {
   captureChatHistoryRun,
@@ -95,6 +95,9 @@ export async function hydrateChatHistory(
   const ownership = beginHistoryRequest(state, client, connectionEpoch, sessionKey, requestAgentId);
   const isCurrent = () =>
     !read.signal.aborted && state.sessions === sessions && acceptsHistoryResult(state, ownership);
+  // Dependencies own their producers; retiring this read releases only its wait.
+  const waitForReadDependency = <T>(promise: Promise<T>) =>
+    racePromiseWithAbortSignal(promise, read.signal, (aborted) => aborted.reason);
   const captureRun = () => captureChatHistoryRun(state, isCurrent);
   const readRuns = () => readRunProjections(state, sessionKey, requestAgentId);
   const previousRunProjections = readRuns();
@@ -163,11 +166,7 @@ export async function hydrateChatHistory(
     while (admission) {
       // Subscription admission owns live/approval custody. Release this read's
       // wait without aborting that independent subscription's acknowledgement.
-      const ready = await subscribeToSharedRequest(
-        { promise: admission, subscribers: new Set<AbortController>() },
-        read,
-        read.signal,
-      );
+      const ready = await waitForReadDependency(admission);
       if (!isCurrent()) {
         return undefined;
       }
@@ -208,21 +207,12 @@ export async function hydrateChatHistory(
     let compactPageRequested = compactOpening && (cursor === undefined || compactReceipt);
     const { captureHeldHistoryContinuity, readContinuousHeldHistory } =
       cursor && state.chatHistoryPagination.hasNewer
-        ? await subscribeToSharedRequest(
-            {
-              promise: import("./chat-history-held-gap.ts"),
-              subscribers: new Set<AbortController>(),
-            },
-            read,
-            read.signal,
-          )
+        ? await waitForReadDependency(import("./chat-history-held-gap.ts"))
         : {};
     if (!isCurrent()) {
       return undefined;
     }
-    const predecessor = cursor
-      ? captureHeldHistoryContinuity?.(state, cursor)
-      : undefined;
+    const predecessor = cursor ? captureHeldHistoryContinuity?.(state, cursor) : undefined;
     let continuousRead:
       | {
           scope: SessionProjectionScope;
@@ -241,10 +231,8 @@ export async function hydrateChatHistory(
       state.chatMessages.length &&
       !isHistoryCursor(response)
     ) {
-      const { compactOpeningOverlapsSavedHistory } = await subscribeToSharedRequest(
-        { promise: loadChatHistoryTailPreparation(), subscribers: new Set<AbortController>() },
-        read,
-        read.signal,
+      const { compactOpeningOverlapsSavedHistory } = await waitForReadDependency(
+        loadChatHistoryTailPreparation(),
       );
       if (!isCurrent()) {
         return undefined;
@@ -276,13 +264,8 @@ export async function hydrateChatHistory(
     let runResponse = response;
     // Compaction and Stop cursor resets can cut a transcript this pane shows; a window reset asks for a fresh window instead.
     if (cursorReset && !isHistoryCursor(response) && !requests.windowReset?.isCurrent()) {
-      const { fillHeldHistoryGap } = await subscribeToSharedRequest(
-        {
-          promise: import("./chat-history-held-gap.ts"),
-          subscribers: new Set<AbortController>(),
-        },
-        read,
-        read.signal,
+      const { fillHeldHistoryGap } = await waitForReadDependency(
+        import("./chat-history-held-gap.ts"),
       );
       if (!isCurrent()) {
         return undefined;
@@ -336,24 +319,13 @@ export async function hydrateChatHistory(
     const inFlightRunId = response.inFlightRun?.runId?.trim();
     const liveHistory =
       inFlightEvents?.length || inFlightRunId
-        ? await subscribeToSharedRequest(
-            { promise: loadChatLiveTools(), subscribers: new Set<AbortController>() },
-            read,
-            read.signal,
-          )
+        ? await waitForReadDependency(loadChatLiveTools())
         : undefined;
     const run = runResponse.inFlightRun;
     // Race the module alone: a pending import continuation must not retain wire bodies.
     const progress =
       run && run.events?.length !== 0
-        ? await subscribeToSharedRequest(
-            {
-              promise: import("./chat-history-progress.ts"),
-              subscribers: new Set<AbortController>(),
-            },
-            read,
-            read.signal,
-          )
+        ? await waitForReadDependency(import("./chat-history-progress.ts"))
         : undefined;
     if (!isCurrent()) {
       return undefined;
@@ -367,14 +339,7 @@ export async function hydrateChatHistory(
       !isHistoryCursor(response) &&
       state.currentSessionId &&
       state.currentSessionId === historySessionId(response)
-        ? await subscribeToSharedRequest(
-            {
-              promise: loadChatHistoryTailPreparation(),
-              subscribers: new Set<AbortController>(),
-            },
-            read,
-            read.signal,
-          )
+        ? await waitForReadDependency(loadChatHistoryTailPreparation())
         : undefined;
     if (!isCurrent()) {
       return undefined;

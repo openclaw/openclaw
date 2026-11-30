@@ -74,13 +74,13 @@ describe("transcript input order", () => {
             makeMessage("assistant", "Earlier reply", 20, { id: "earlier-reply", seq: 2 }),
           ]
         : [];
-      const pendingInputs: PendingInput[] = [
+      const pendingInputs: NonNullable<BuildChatItemsProps["pendingInputs"]> = [
         {
           id: "handoff",
           runId: "handoff-run",
           acceptedAt: 30,
           state: "queued",
-          message: nativeMessage(
+          message: makeMessage(
             "assistant",
             "Worker handoff",
             30,
@@ -93,7 +93,7 @@ describe("transcript input order", () => {
         },
       ];
       if (stopped !== "none") {
-        const cancelled = acceptedInput("Stopped request", 20, "cancelled");
+        const cancelled = acceptedInput("Stopped request", 20, { state: "cancelled" });
         if (stopped === "first") {
           pendingInputs.unshift(cancelled);
         } else {
