@@ -3,6 +3,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { EventFrame } from "../../packages/gateway-protocol/src/index.js";
+import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import {
   hasCompletionMessageSessionSpawn,
   type AcceptedSessionSpawn,
@@ -137,8 +138,20 @@ export function createYieldFollower(params: {
     get following() {
       return following;
     },
-    onEvent(event: EventFrame) {
+    onEvent(event: EventFrame, acceptedRunId?: string) {
       const payload = asOptionalRecord(event.payload);
+      if (
+        event.event === "agent" &&
+        payload?.stream === "notice" &&
+        acceptedRunId &&
+        payload.runId === acceptedRunId
+      ) {
+        const data = asOptionalRecord(payload.data);
+        if (data?.phase === "warning" && typeof data.message === "string") {
+          runtime.error(sanitizeTerminalText(data.message));
+        }
+        return;
+      }
       const relevant =
         (event.event === "agent" && payload?.stream === "lifecycle") ||
         (event.event === "chat" && payload?.state !== "delta");
