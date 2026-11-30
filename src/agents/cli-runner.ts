@@ -38,10 +38,12 @@ import {
   buildCliAssistantTranscriptUsage,
   buildCliHookAssistantMessage,
   buildCliHookUserMessage,
+  collectCliNativeReplies,
   finalizeCliContextEngineTurn,
   persistApprovedCliUserTurnTranscript,
   persistCliAssistantTranscript,
   persistCliRunBlock,
+  resolveCliAssistantRows,
   resolveCliAssistantStopReason,
   runCliAgentEndHook,
 } from "./cli-runner/cli-run-transcript.js";
@@ -411,12 +413,15 @@ async function runPreparedCliAgentOwned(
             },
           };
     diagnosticLifecycle?.setPhase("send");
+    // Control operations and isolated completions write no transcript, so they collect none.
+    const nativeReplies = collectCliNativeReplies(params, context.modelId);
     const output = await executePreparedCliRun(
       attemptContext,
       cliSessionIdToUse,
-      diagnosticLifecycle || promptImages
+      diagnosticLifecycle || promptImages || !turnSideEffectsDisabled
         ? {
             promptImages,
+            ...(turnSideEffectsDisabled ? {} : { onNativeReply: nativeReplies.add }),
             ...(diagnosticLifecycle
               ? {
                   onPhase: diagnosticLifecycle.setPhase,
@@ -432,6 +437,7 @@ async function runPreparedCliAgentOwned(
         stopFallbackAfterToolEffects(error, refused);
         await persistStoppedFirstCliSession(error, refused, cliSessionIdToUse);
       }
+      await nativeReplies.persistFailed(error);
       throw error;
     });
     try {
@@ -485,6 +491,7 @@ async function runPreparedCliAgentOwned(
         cliFailoverContext,
       );
       stopFallbackAfterToolEffects(error, output);
+      await nativeReplies.persistFailed(error);
       throw attachCliMessagingDeliveryEvidence(error, output);
     }
     const assistantTexts = assistantText ? [assistantText] : [];
@@ -520,6 +527,7 @@ async function runPreparedCliAgentOwned(
       preparedReply,
       assistantText,
       lastAssistant,
+      nativeReplies,
       sourceReplyWasDelivered: sourceReplyMirror.delivered,
       usedHistoryPrompt:
         cliSessionIdToUse === undefined && context.openClawHistoryPrompt !== undefined,
@@ -563,6 +571,7 @@ async function runPreparedCliAgentOwned(
         preparedReply,
         assistantText,
         lastAssistant,
+        nativeReplies,
         sourceReplyWasDelivered,
         usedHistoryPrompt,
       } = result;
@@ -579,22 +588,6 @@ async function runPreparedCliAgentOwned(
               context.cwd ?? context.workspaceDir,
               { skipTranscriptProbe: acceptsCliLiveSession(context) },
             );
-        // Claude saves each narration and the final answer as its own native row. Keep only the
-        // final message here, keyed to its native row, so imported history shows each row once.
-        const nativeFinal =
-          !output.yielded &&
-          !output.terminalInterruption &&
-          output.resumeCheckpointId &&
-          effectiveCliSessionId &&
-          preparedReply.nativeFinalText
-            ? {
-                text: preparedReply.nativeFinalText,
-                identity: {
-                  cliSessionId: effectiveCliSessionId,
-                  externalId: output.resumeCheckpointId,
-                },
-              }
-            : undefined;
         const pricedUsage = await buildCliAssistantTranscriptUsage({
           runParams: params,
           modelId: context.modelId,
@@ -604,12 +597,13 @@ async function runPreparedCliAgentOwned(
         });
         const assistantTranscript = await persistCliAssistantTranscript({
           runParams: params,
-          // Dispatch owns source-reply transcript mirrors and their idempotency keys.
-          // Persisting them here would duplicate the same visible assistant reply.
-          text: sourceReplyWasDelivered ? "" : (nativeFinal?.text ?? output.text),
-          ...(nativeFinal
-            ? { nativeIdentity: nativeFinal.identity, interimReplies: output.interimNativeReplies }
-            : {}),
+          ...resolveCliAssistantRows({
+            output,
+            finalMessageText: preparedReply.nativeFinalText,
+            cliSessionId: effectiveCliSessionId,
+            nativeReplies: nativeReplies.replies.values(),
+            sourceReplyWasDelivered,
+          }),
           modelId: context.modelId,
           usage: pricedUsage.usage,
           stopReason: resolveCliAssistantStopReason(output),
