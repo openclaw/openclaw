@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import { requireNodeSqlite } from "../infra/node-sqlite.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
@@ -28,6 +29,44 @@ const retiredRead = { code: "STATE_DATABASE_READ_ADMISSION_INVALIDATED" };
 function requester(requesterSenderId: string, serverName = "worker-read") {
   return requesterMcpOAuthIdentity(serverName, serverUrl, { requesterSenderId });
 }
+
+it.each(
+  [
+    { name: "IPv4", host: "127.0.0.1", suffix: "/callback?a=1#two" },
+    { name: "expanded IPv6", host: "[0:0:0:0:0:0:0:1]", suffix: "/a/../callback" },
+    { name: "uppercase localhost", host: "LOCALHOST", suffix: "" },
+  ].flatMap(({ name, host, suffix }) =>
+    [80, 49152].flatMap((port) =>
+      ["exact", "portless"].flatMap((match) =>
+        [0, 1, 2].map((position) => ({ name, host, suffix, port, match, position })),
+      ),
+    ),
+  ),
+)(
+  "keeps registration matching current for $name:$port ($match at $position)",
+  async ({ host, suffix, port, match, position }) => {
+    await withOpenClawTestState({ prefix: "openclaw-mcp-redirect-property-" }, async () => {
+      const identity = operatorMcpOAuthIdentity("redirect-property", serverUrl);
+      const redirectUrl = `http://${host}:${port}${suffix}`;
+      const registered = match === "exact" ? redirectUrl : `http://${host}${suffix}`;
+      const unrelated = ["https://example.test/callback", "http://127.0.0.1/unrelated"];
+      const clientInformation = {
+        client_id: "fixture-client",
+        redirect_uris: unrelated.toSpliced(position, 0, registered),
+      };
+      seedMcpOAuthStoreForTest(identity.storeKey, { clientInformation });
+
+      await withMcpOAuthProviderForTest({ identity, config: { redirectUrl } }, async (provider) => {
+        expect(await provider.clientInformation()).toEqual(clientInformation);
+        const save = expectDefined(provider.saveClientInformation, "client information writer");
+        await save({ ...clientInformation, redirect_uris: unrelated });
+        expect(await provider.clientInformation()).toBeUndefined();
+        await save(clientInformation);
+        expect(await provider.clientInformation()).toEqual(clientInformation);
+      });
+    });
+  },
+);
 
 it("uses the legacy default and only ignores ports for HTTP loopback registrations", async () => {
   await withOpenClawTestState({ prefix: "openclaw-mcp-oauth-registered-redirect-" }, async () => {
