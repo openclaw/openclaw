@@ -25,7 +25,7 @@ import {
   connectGatewayClient,
   disconnectGatewayClient,
 } from "../../src/gateway/test-helpers.e2e.js";
-import { readActiveGatewayLockIdentity } from "../../src/infra/gateway-lock.js";
+import { readLockPayload, resolveGatewayLockPaths } from "../../src/infra/gateway-lock.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../../src/secrets/provider-env-vars.js";
 import {
   closeOpenClawAgentDatabaseByPath,
@@ -240,8 +240,9 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
         const { pid: servingPid } = await restartedClient.request<{ pid: number }>("status", {
           includeChannelSummary: false,
         });
-        const owner = await readActiveGatewayLockIdentity({ env: inst.env });
-        if (!owner || owner.pid !== servingPid) {
+        const { ownerLockPath } = resolveGatewayLockPaths(inst.env);
+        const owner = await readLockPayload(ownerLockPath, true);
+        if (owner?.role !== "gateway" || owner.pid !== servingPid) {
           throw new Error(
             `SQLite flip proof Gateway PID ${servingPid} does not own its state lock (owner: ${owner?.pid ?? "none"})`,
           );
