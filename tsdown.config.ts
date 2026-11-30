@@ -1138,19 +1138,63 @@ const configs: UserConfig[] = [
   ...createManagedHandoffBuildConfigs().map((config) =>
     Object.assign(config, { name: TSDOWN_UNIFIED_CONFIG_GROUP, env }),
   ),
-  ...["config-doctor", "state-retention"].map((surface) =>
-    nodeBuildConfig(
-      {
-        name: TSDOWN_UNIFIED_CONFIG_GROUP,
-        // Keep retained config repairs in their own graph: shared public SDK chunks
-        // otherwise pull state-migration exports into these pre-install artifacts.
-        entry: collectRetainedDoctorBuildEntries({ ...bundledPluginBuildInventory, surface }),
-        outDir: `dist/${surface}`,
-        deps: unifiedDeps,
-      },
-      false,
-    ),
-  ),
+  ...["config-doctor", "state-retention"].flatMap((surface) => {
+    const entries = collectRetainedDoctorBuildEntries({ ...bundledPluginBuildInventory, surface });
+    // Pre-activation retention checks only inspect retired sources. Build each on its
+    // own so unused dynamic cycles from the migration SDK don't become chunk roots.
+    const retention = surface === "state-retention";
+    const groups = retention
+      ? Object.entries(entries).map(([name, source]) => ({ [name]: source }))
+      : [entries];
+    return groups.map((entry) =>
+      nodeBuildConfig(
+        {
+          name: TSDOWN_UNIFIED_CONFIG_GROUP,
+          // Config repairs still share their own graph, never the public plugin SDK graph.
+          entry,
+          outDir: `dist/${surface}`,
+          deps: unifiedDeps,
+          ...(retention && {
+            outputOptions: { codeSplitting: false },
+            plugins: [
+              {
+                name: "openclaw:retained-state-chunks",
+                generateBundle(_options, bundle) {
+                  // Rolldown can retain a disconnected dynamic cycle even with splitting off.
+                  // Keep every facade (including emitted URL targets) and its dependencies.
+                  const chunks = Object.values(bundle).filter((file) => file.type === "chunk");
+                  const live = new Set(
+                    chunks
+                      .filter(
+                        (chunk) => chunk.isEntry || chunk.isDynamicEntry || chunk.facadeModuleId,
+                      )
+                      .map((chunk) => chunk.fileName),
+                  );
+                  for (const name of live) {
+                    const chunk = bundle[name];
+                    if (chunk?.type === "chunk") {
+                      for (const dep of [...chunk.imports, ...chunk.dynamicImports]) {
+                        live.add(dep);
+                      }
+                    }
+                  }
+                  for (const chunk of chunks) {
+                    if (!live.has(chunk.fileName)) {
+                      delete bundle[chunk.fileName];
+                      if (chunk.sourcemapFileName) {
+                        delete bundle[chunk.sourcemapFileName];
+                      }
+                    }
+                  }
+                },
+              } satisfies TsdownPlugin,
+            ],
+          }),
+        },
+        false,
+      ),
+    );
+  }),
   ...Object.entries(runtimeProcessHelperManifest).map(([name, entry]) => {
     const helperConfig = workerHelperBuildConfig(
       { ["worker/" + name]: entry.source },
