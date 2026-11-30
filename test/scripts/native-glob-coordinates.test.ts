@@ -185,6 +185,28 @@ it("preserves Windows drive and filename case in native test admission", async (
   expect(result.status, result.stderr + result.stdout).toBe(0);
 });
 
+it.for(["watcher scan", "test glob"])(
+  "runs a failing test created during the initial %s",
+  { timeout: 30_000 },
+  async (phase, { signal }) => {
+    const artifacts = path.join(root, ".artifacts");
+    fs.mkdirSync(artifacts, { recursive: true });
+    const directory = tempDirs.make("watch-initial-scan-", artifacts);
+    const result = await runNodeScript(
+      [path.join(root, "test/fixtures/vitest-watch-initial-scan.mjs"), directory, phase],
+      testRunnerFixtureEnv(),
+      undefined,
+      {
+        signal,
+        executable: process.execPath,
+        requireProcessTreeExit: process.platform !== "win32",
+      },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr + result.stdout).toBe(0);
+  },
+);
+
 type WatchRecord = {
   kind: "module" | "ready" | "add" | "removed" | "run";
   file?: string;
@@ -224,16 +246,17 @@ it.skipIf(process.platform === "win32").for([".", "test/scripts"])(
           : `import {it,expect} from 'vitest';${body}`;
       };
       write(directory, seed, source(1));
-      const blocked = "test/scripts/blocked/initial.test.ts";
-      write(directory, blocked, "throw new Error('excluded fixture');");
-      // Vitest can finish the seed run before Chokidar finishes its initial scan.
+      write(
+        directory,
+        "test/scripts/blocked/initial.test.ts",
+        "throw new Error('excluded fixture');",
+      );
       const reporter = write(
         directory,
         "reporter.mjs",
         `
         import fs from 'node:fs';
         import path from 'node:path';
-        import {setTimeout as delay} from 'node:timers/promises';
         ${fixtureReceiptClientSource(receipt.endpoint)}
         const observed=${JSON.stringify(observed)},root=${JSON.stringify(directory)};
         const relative=(file)=>path.relative(root,file).split(path.sep).join('/');
@@ -252,15 +275,10 @@ it.skipIf(process.platform === "win32").for([".", "test/scripts"])(
           }
           onTestRunEnd(_modules,errors){record({kind:'run',errors:errors.length},'run');}
           onTestRemoved(file){record({kind:'removed',file:relative(file)},'removed:'+relative(file));}
-          async onWatcherStart(){
+          onWatcherStart(){
             if(!this.observing){
               this.observing=true;
-              const watcher=this.ctx.vite.watcher;
-              for(const file of ${JSON.stringify([seed, blocked])}){
-                const dir=path.dirname(path.join(root,file)),name=path.basename(file);
-                while(!watcher.getWatched()[dir]?.includes(name))await delay(20);
-              }
-              watcher.on('add',file=>{
+              this.ctx.vite.watcher.on('add',file=>{
                 const normalized=file.split(path.sep).join('/');
                 record({kind:'add',file:relative(file),
                   owners:this.ctx.projects.filter(project=>project._isCachedTestFile(normalized)).map(project=>project.name)},

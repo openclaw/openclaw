@@ -44,6 +44,7 @@ it("allows approved pnpm patches together", () => {
     ["playwright-core@1.64.1", "patches/playwright-core@1.64.1.patch"],
     ["minizlib@3.1.0", "patches/minizlib@3.1.0.patch"],
     ["baileys@7.0.0-rc14", "patches/baileys@7.0.0-rc14.patch"],
+    ["vite@8.3.5", "patches/vite@8.3.5.patch"],
     ["vitest@5.0.5", "patches/vitest@5.0.5.patch"],
     ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17.patch"],
     ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0.patch"],

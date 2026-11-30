@@ -22,6 +22,7 @@ const ALLOWED_PATCHED_DEPENDENCIES = new Map([
   ["@novnc/novnc@1.7.0", "patches/@novnc__novnc@1.7.0.patch"],
   ["@solidjs/web@2.0.0-rc.18", "patches/@solidjs__web@2.0.0-rc.18.patch"],
   ["@solidjs/signals@2.0.0-rc.18", "patches/@solidjs__signals@2.0.0-rc.18.patch"],
+  ["vite@8.3.5", "patches/vite@8.3.5.patch"],
   ["vitest@5.0.5", "patches/vitest@5.0.5.patch"],
   ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17.patch"],
   ["baileys@7.0.0-rc14", "patches/baileys@7.0.0-rc14.patch"],
