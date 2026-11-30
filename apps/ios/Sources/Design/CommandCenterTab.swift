@@ -166,6 +166,7 @@ struct CommandSessionsScreen: View {
     /// Live roster owner: the sidebar model keeps the active list current from session events.
     let sidebarModel: RootSidebarModel
     let headerSidebarAction: OpenClawSidebarHeaderAction?
+    let selectSession: (OpenClawChatSessionEntry) -> Void
     let openChat: () -> Void
     let openSearch: () -> Void
 
@@ -461,7 +462,7 @@ struct CommandSessionsScreen: View {
         let isUnread = session.unread == true
         let mainSessionKey = self.resolvedMainSessionKey
         return Button {
-            self.openSessionKey(session.key)
+            self.selectSession(session)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 RootSidebarIcon.listMark(systemName: RootSidebarIcon.sessionSymbol)

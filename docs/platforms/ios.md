@@ -242,6 +242,10 @@ to find their transcripts; sidebar search also includes matching automation sess
 Archived and snoozed chats stay out of the sidebar even when pinned or selected;
 their open conversations stay open. Saved pins are preserved.
 
+Tapping a session in the sidebar, the Sessions screen, or search opens its
+Dashboard when that is the session's default view. Otherwise, the session opens
+in Chat.
+
 Long-press an eligible session and choose **Snooze**:
 **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, only when more than
 one hour away), **Tomorrow** (09:00 on the next calendar day), or **Next week**

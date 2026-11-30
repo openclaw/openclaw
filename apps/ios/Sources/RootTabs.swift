@@ -345,7 +345,7 @@ struct RootTabs: View {
                 selectedDestination: self.selectedSidebarDestination,
                 isSidebarVisible: isSidebarVisible,
                 selectDestination: self.selectSidebarDestination,
-                selectSession: self.selectSidebarSession,
+                selectSession: self.selectSession,
                 openPagesEditor: self.openSidebarPagesEditor,
                 openSearch: { self.setSearchPresented(true) },
                 drawerFooterBottomInset: drawerSafeAreaInsets.map { $0.bottom + 8 } ?? 0)
@@ -412,6 +412,7 @@ struct RootTabs: View {
             CommandSessionsScreen(
                 sidebarModel: self.sidebarModel,
                 headerSidebarAction: self.sidebarHeaderAction,
+                selectSession: self.selectSession,
                 openChat: { self.selectSidebarDestination(.chat) },
                 openSearch: { self.setSearchPresented(true) })
         case .files:
@@ -819,7 +820,7 @@ struct RootTabs: View {
 }
 
 extension RootTabs {
-    private func selectSidebarSession(_ session: OpenClawChatSessionEntry) {
+    private func selectSession(_ session: OpenClawChatSessionEntry) {
         switch Self.sidebarPresentation(for: session) {
         case .chat:
             self.appModel.openChat(sessionKey: session.key)
@@ -859,7 +860,7 @@ extension RootTabs {
             self.appModel.requestNewChat()
             self.selectSidebarDestination(.chat)
         case let .session(session):
-            self.selectSidebarSession(session)
+            self.selectSession(session)
         }
     }
 

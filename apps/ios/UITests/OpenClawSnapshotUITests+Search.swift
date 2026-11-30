@@ -38,6 +38,49 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(app.textFields["Search.Field"].waitForExistence(timeout: 5))
     }
 
+    /// Run against an isolated Gateway with a pinned “Release review” dashboard session at the key below.
+    /// Its widget is titled “Release checklist”, so another session's dashboard cannot pass.
+    func testDashboardSessionOpensFromSidebarSearchAndSessions() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["OPENCLAW_IOS_SESSION_ROUTING_PROOF"] == "1")
+        let app = try self.startPairedLiveGatewayApp(
+            initialTab: "chat",
+            initialDestination: "chat",
+            appearance: "light")
+        let goToChat = app.buttons["Go to Chat"]
+        XCTAssertTrue(goToChat.waitForExistence(timeout: 45))
+        goToChat.tap()
+
+        func verifyDashboard(from entry: String) {
+            let checklist = app.webViews.staticTexts["Release checklist"].firstMatch
+            let opened = checklist.waitForExistence(timeout: 20)
+            self.attachScreenshot(named: "session-route-\(entry)")
+            XCTAssertTrue(opened, "Expected the selected session’s dashboard from \(entry)")
+            app.navigationBars["Dashboard"].buttons["Done"].tap()
+        }
+
+        let show = app.buttons["RootTabs.Sidebar.Show"]
+        XCTAssertTrue(show.waitForExistence(timeout: 10))
+        show.tap()
+        let session = app.buttons["Release review"]
+        XCTAssertTrue(session.waitForExistence(timeout: 10))
+        session.tap()
+        verifyDashboard(from: "sidebar")
+
+        self.openSearch(in: app)
+        app.textFields["Search.Field"].typeText("Release review")
+        let result = app.scrollViews.buttons["Release review"].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 10))
+        result.tap()
+        verifyDashboard(from: "search")
+
+        show.tap()
+        app.buttons["RootTabs.Sidebar.Destination.sessions"].tap()
+        let row = app.buttons["SessionDashboard.Session.agent:main:release-review"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        verifyDashboard(from: "sessions")
+    }
+
     func testSearchPlacesArchivedResultsLast() throws {
         let (app, _) = try self.openFixtureSearch(appearance: "light")
         let sessions = app.buttons["Search.Tab.sessions"]
