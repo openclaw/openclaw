@@ -132,7 +132,7 @@ describe("persisted subagent requester wakes", () => {
     );
     expect(notices).toHaveLength(1);
     expect(notices[0]).toMatchObject({
-      display: true,
+      display: false,
       content: expect.stringContaining(input.subagent.childSessionKey),
     });
     expect(notices[0]).not.toHaveProperty("excludeFromContext");

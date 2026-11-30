@@ -143,7 +143,7 @@ it("does not replay an announcement settled in requester history", async ({ sign
     );
     expect(history).toHaveLength(1);
     expect(history[0]).toMatchObject({
-      display: true,
+      display: false,
       content: expect.stringContaining("canonical result"),
       details: { childRunIds: [input.subagent.runId] },
     });

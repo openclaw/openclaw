@@ -8,6 +8,7 @@ import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions
 import type { DeliveryQueueStoredStatus } from "../../../infra/delivery-queue-sqlite.kernel.js";
 import type { QueuedSessionDelivery } from "../../../infra/session-delivery-queue.records.js";
 import type { SessionDeliveryWorkerOperations } from "../../../infra/session-delivery-queue.worker.js";
+import { isSessionRunActiveForKey } from "../../../sessions/session-controller.queries.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
@@ -63,6 +64,8 @@ type AdmissionReceipt =
 type MutationReceipt = SubagentCompletionMutationResult & { writeId: string };
 
 const CHILD_STATUS_CUSTOM_TYPE = "subagent-completion";
+// Chat-only line for an idle requester; the model reads the status entry, not this line.
+const CHILD_STATUS_NOTICE_CUSTOM_TYPE = "subagent-completion-notice";
 const MAX_CHILD_STATUS_CHARS = 8_000;
 const MAX_STATUS_CHARS = 32_000;
 const NEXT_ACTION =
@@ -119,10 +122,8 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number): Prom
 }
 
 /**
- * Appends the children's end state to the requester transcript as displayed, model-visible
- * history. This is the delivery when no requester turn took the result, so the person sees why
- * and what the child returned even if the requester never runs again. Consumed input is already
- * in history.
+ * Appends the children's end state to the requester transcript as model-visible history.
+ * This is the delivery; a wake turn is best-effort. Consumed input is already in history.
  */
 async function appendChildStatusToRequester(
   batch: readonly SubagentRunRecord[],
@@ -151,6 +152,11 @@ async function appendChildStatusToRequester(
   if (!current?.sessionId) {
     return;
   }
+  const target = {
+    ...requester,
+    sessionId: current.sessionId,
+    expectedLifecycleRevision: current.lifecycleRevision,
+  };
   const runIds = shown
     .map((child) => `${child.runId}:${child.delivery?.generation ?? 1}`)
     .toSorted();
@@ -158,35 +164,28 @@ async function appendChildStatusToRequester(
   // this append fails and another child appends first, the retry repeats this entry. Accepted:
   // a rare repeated history line, never a lost result.
   const runId = buildAnnounceIdempotencyKey(`subagent-status:${runIds.join(",")}`);
-  const intro = `This chat did not receive ${shown.length === 1 ? "this child result" : "these child results"} in a turn${reason ? ` (${truncateUtf16Safe(reason, 500)})` : ""}.`;
-  // The intro and every "\n\n" join come out of the entry budget before children share it.
+  // Children are joined by "\n\n"; reserve those separators before sharing the budget.
   const budget = Math.min(
     MAX_CHILD_STATUS_CHARS,
-    Math.floor((MAX_STATUS_CHARS - intro.length - 2 * shown.length) / shown.length),
+    Math.floor((MAX_STATUS_CHARS - 2 * (shown.length - 1)) / shown.length),
   );
-  const statuses = await Promise.all(shown.map((child) => formatChildStatus(child, budget)));
-  const content = [intro, ...statuses].join("\n\n");
+  const content = (await Promise.all(shown.map((child) => formatChildStatus(child, budget)))).join(
+    "\n\n",
+  );
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
-    appendSessionTranscriptReport(
-      {
-        ...requester,
-        sessionId: current.sessionId,
-        expectedLifecycleRevision: current.lifecycleRevision,
-      },
-      {
-        kind: "custom",
-        customTypes: [CHILD_STATUS_CUSTOM_TYPE],
-        selectReport: (latest) =>
-          isRecord(latest?.details) && latest.details.runId === runId
-            ? undefined
-            : {
-                customType: CHILD_STATUS_CUSTOM_TYPE,
-                display: true,
-                content,
-                details: { runId, childRunIds: shown.map((child) => child.runId) },
-              },
-      },
-    ),
+    appendSessionTranscriptReport(target, {
+      kind: "custom",
+      customTypes: [CHILD_STATUS_CUSTOM_TYPE],
+      selectReport: (latest) =>
+        isRecord(latest?.details) && latest.details.runId === runId
+          ? undefined
+          : {
+              customType: CHILD_STATUS_CUSTOM_TYPE,
+              display: false,
+              content,
+              details: { runId, childRunIds: shown.map((child) => child.runId) },
+            },
+    }),
   );
   if (!result.ok) {
     throw new Error(
@@ -197,6 +196,38 @@ async function appendChildStatusToRequester(
     requesterSessionKey: first.requesterSessionKey,
     runIds: shown.map((child) => child.runId),
   });
+  // A running requester turn reads the entry on its next model call. An idle requester has
+  // nothing left to wake it, so the person gets one short line; the result stays in the entry.
+  if (isSessionRunActiveForKey(requester.sessionKey)) {
+    return;
+  }
+  const labels = shown
+    .map(
+      (child) =>
+        `"${truncateUtf16Safe(child.label?.trim() || child.task?.trim() || "child task", 80)}"`,
+    )
+    .join(", ");
+  const one = shown.length === 1;
+  const notice = `${one ? "Child" : "Children"} ${labels} finished, but ${one ? "its result" : "their results"} couldn't reach this chat${reason ? `: ${truncateUtf16Safe(reason, 300)}` : ""}. Send a message to continue.`;
+  const shownNotice = await runWithoutOwnedSessionTranscriptWrites(() =>
+    appendSessionTranscriptReport(target, {
+      kind: "custom",
+      customTypes: [CHILD_STATUS_NOTICE_CUSTOM_TYPE],
+      selectReport: (latest) =>
+        isRecord(latest?.details) && latest.details.runId === runId
+          ? undefined
+          : {
+              customType: CHILD_STATUS_NOTICE_CUSTOM_TYPE,
+              display: true,
+              excludeFromContext: true,
+              content: notice,
+              details: { runId },
+            },
+    }),
+  );
+  if (!shownNotice.ok) {
+    throw new Error(`Child status notice could not be appended: ${shownNotice.error.code}`);
+  }
 }
 
 function parseAcknowledgedRecord(value: unknown): SubagentCompletionRecord {

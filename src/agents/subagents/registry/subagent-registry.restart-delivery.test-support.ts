@@ -170,7 +170,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
           ? []
           : [
               expect.objectContaining({
-                display: true,
+                display: false,
                 content: expect.stringContaining("SAVED_COMPLETED_CHILD_RESULT"),
                 details: expect.objectContaining({ childRunIds: [child.runId] }),
               }),
@@ -392,8 +392,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
       expect(statuses).toHaveLength(consumed ? 0 : 1);
       expect(inputs).toHaveLength(consumed ? 1 : 0);
       const history = consumed ? inputs : statuses;
-      // A consumed announce stays a hidden input; an unconsumed one is the displayed status row.
-      expect(history[0]).toMatchObject({ type: "custom_message", display: !consumed });
+      expect(history[0]).toMatchObject({ type: "custom_message", display: false });
       expect(history[0]).not.toHaveProperty("excludeFromContext");
       const content = history.map((event) => (isRecord(event) ? event.content : "")).join("\n");
       if (!consumed) {

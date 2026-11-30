@@ -1,9 +1,11 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it } from "vitest";
 import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
 import type { Message } from "../../../llm/types.js";
+import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
 import { convertToLlm } from "../../sessions/messages.js";
@@ -73,24 +75,31 @@ function completedChild(scope: RequesterScope) {
   });
 }
 
-async function displayedStatusRows(scope: RequesterScope) {
+async function customRows(scope: RequesterScope, customType: string) {
   const events = await loadTranscriptEvents(scope);
-  return events.filter(
-    (event) =>
-      typeof event === "object" &&
-      event !== null &&
-      "customType" in event &&
-      event.customType === "subagent-completion" &&
-      "display" in event &&
-      event.display === true,
+  return events.flatMap((event) =>
+    isRecord(event) && event.customType === customType ? [event] : [],
   );
 }
 
 const refusal =
   "This Daybreak program is not advertised for the current account, model, and runtime.";
 
-it("shows the person a refused completion's reason and the child's result", () =>
-  withOpenClawTestState({ label: "child-status-visible-refusal" }, async (state) => {
+async function expectIdleParentNotice(scope: RequesterScope) {
+  const [notice, ...extra] = await customRows(scope, "subagent-completion-notice");
+  expect(extra).toEqual([]);
+  expect(notice).toMatchObject({ display: true, excludeFromContext: true });
+  expect(notice?.content).toBe(
+    `Child "Fix the parser" finished, but its result couldn't reach this chat: ${refusal}. Send a message to continue.`,
+  );
+  // The result stays in the hidden, model-visible status entry.
+  const [status] = await customRows(scope, "subagent-completion");
+  expect(status).toMatchObject({ display: false });
+  expect(String(status?.content)).toContain("PARSER FIXED");
+}
+
+it("tells an idle parent's chat why a refused child result missed it", () =>
+  withOpenClawTestState({ label: "child-status-notice-settle" }, async (state) => {
     const scope = await seedRequester(state);
     await SessionManager.openAsync(scope);
     const child = completedChild(scope);
@@ -99,26 +108,34 @@ it("shows the person a refused completion's reason and the child's result", () =
       entries: [child],
       outcome: { delivered: false, path: "direct", error: refusal },
     });
-
-    const rows = await displayedStatusRows(scope);
-    expect(rows).toHaveLength(1);
-    expect(JSON.stringify(rows[0])).toContain(refusal);
-    expect(JSON.stringify(rows[0])).toContain("PARSER FIXED");
+    await expectIdleParentNotice(scope);
   }));
 
-it("shows the announce give-up's recorded delivery error with the result", () =>
-  withOpenClawTestState({ label: "child-status-visible-announce" }, async (state) => {
+it("names the announce give-up's recorded delivery error in the idle parent's chat", () =>
+  withOpenClawTestState({ label: "child-status-notice-announce" }, async (state) => {
     const scope = await seedRequester(state);
     await SessionManager.openAsync(scope);
     const child = completedChild(scope);
     child.delivery = { ...child.delivery, status: "pending", lastError: refusal };
     seedSubagentCompletionOwner({ subagent: child });
     await settleSubagentCompletionInHistory({ subagent: child });
+    await expectIdleParentNotice(scope);
+  }));
 
-    const rows = await displayedStatusRows(scope);
-    expect(rows).toHaveLength(1);
-    expect(JSON.stringify(rows[0])).toContain(refusal);
-    expect(JSON.stringify(rows[0])).toContain("PARSER FIXED");
+it("leaves a running parent's chat alone; its turn reads the status entry", () =>
+  withOpenClawTestState({ label: "child-status-notice-running" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const child = completedChild(scope);
+    seedSubagentCompletionOwner(armRequesterWake({ subagent: child }));
+    await withSessionTurn(scope, () =>
+      settleRequesterCompletionBatch({
+        entries: [child],
+        outcome: { delivered: false, path: "direct", error: refusal },
+      }),
+    );
+    expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
+    expect(await customRows(scope, "subagent-completion-notice")).toEqual([]);
   }));
 
 it("adds no row when the completion turn took the result", () =>

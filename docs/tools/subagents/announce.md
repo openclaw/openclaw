@@ -57,16 +57,20 @@ the channel.
 
 When the completion turn cannot run or does not consume the result (the wake is
 refused, aborted before admission, or the requester's delivery path fails),
-OpenClaw appends the child's end state to the requester transcript once and
-settles the delivery. This applies on the first failure to every child that owes
-a completion, including legacy rows without an explicit completion mode. There is
-no retry ladder, suspension or expiry. The entry is shown as a row in the
-requester's chat and is also model-visible history, so the user sees the result
-even when the parent never runs another turn.
+OpenClaw appends the child's end state to the requester transcript once, as
+model-visible history, and settles the delivery. This applies on the first
+failure to every child that owes a completion, including legacy rows without an
+explicit completion mode. There is no retry ladder, suspension or expiry. The
+entry is not shown as a chat row.
 
-The entry starts with why the chat did not receive the result in a turn (the
-delivery error, when one was recorded), then names the child label, session and
-run, and its status:
+If no requester turn is running at that moment, nothing else would wake the
+parent, so the chat also shows one short line: `Child "<label>" finished, but
+its result couldn't reach this chat: <reason>. Send a message to continue.` The
+line is chat-only (the model reads the entry instead) and carries no result. A
+running requester turn reads the entry on its next model call, so it gets no
+line.
+
+The entry names the child label, session and run, and its status:
 
 - `completed`, with the child's result (at most 8,000 characters per child and
   32,000 per entry; a truncated result from a kept child says to ask the child for

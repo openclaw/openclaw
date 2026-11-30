@@ -184,7 +184,7 @@ describe("requester settle retry lifetime", () => {
           expect.objectContaining({
             type: "custom_message",
             customType: "subagent-completion",
-            display: true,
+            display: false,
             content: expect.stringContaining(`run ${input.subagent.runId}): completed`),
             details: expect.objectContaining({ childRunIds: [input.subagent.runId] }),
           }),
