@@ -139,6 +139,7 @@ Doctor prepares valid runtime config before inspecting context-engine plugins, s
 
 ## Sandbox
 
+- On Ubuntu 24.04, when a local Codex workspace-write sandbox fails its namespace check, plain interactive Doctor offers to [load the packaged Bubblewrap AppArmor profile](/plugins/codex-harness-reference/approval-and-sandbox#linux-codex-tools-fail-before-the-command-starts). The default is **No**. `--fix` and `--yes` show the instructions without applying this host change.
 - Missing sandbox images are retained in update warnings. For the default Docker image, run `openclaw doctor --fix`; the npm package includes its builder and Dockerfile. Updates do not build images automatically or substitute an older default.
 - If sandbox mode is enabled but Docker is unavailable, doctor reports a high-signal warning with remediation (`install Docker` or `openclaw config set agents.defaults.sandbox.mode off`).
 - Doctor identifies per-agent `agents.entries.<id>.sandbox` Docker, browser, and prune overrides ignored under shared scope. It also warns when an agent's explicit primary model omits fallbacks and therefore disables the defaults' fallback chain; both diagnostics use current agent paths after legacy roster normalization.
