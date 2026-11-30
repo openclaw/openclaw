@@ -93,7 +93,11 @@ function chineseComparisonTopic(clause: string): string | undefined {
 // A text command can name its source (evidence) and introduce a sentence to
 // work on (not evidence). Only the supplied sentence belongs to that command.
 function chineseRecallRequest(message: string) {
-  const unquoted = message.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/gu, "「」");
+  const unquoted = message
+    .replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"\n]*"/gu, "「」")
+    // An explicit original-text block is supplied, not a later instruction.
+    // A quoted block has its own end; an unquoted block runs to the end of the turn.
+    .replace(/((?:原文|正文|[內内]文)如下)(?:[\s\p{P}]*?「」|[\s\S]+)/gu, "$1「」");
   const clauses = Array.from(
     unquoted.matchAll(/([^，,:：。.!！?？;；\n]+)([，,:：。.!！?？;；\n]*)/gu),
     ([, words = "", end = ""]) => ({
