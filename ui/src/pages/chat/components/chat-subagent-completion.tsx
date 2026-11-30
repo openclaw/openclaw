@@ -62,7 +62,7 @@ function CompletionSentence(props: {
             <Icon name="bot" />
           </span>
         </Show>
-        <span class="chat-tool-disclosure__content" style={{ gap: "0" }}>
+        <span class="chat-tool-disclosure__content">
           <span class="chat-tool-row__verb" style={{ "white-space": "pre" }}>
             {sentence()[0]}
           </span>
@@ -112,8 +112,8 @@ function CompletionSentence(props: {
           >
             {sentence()[1]}
           </span>
+          <ChatContinuationDelay elapsed={props.elapsed} />
         </span>
-        <ChatContinuationDelay elapsed={props.elapsed} />
       </div>
     </div>
   );

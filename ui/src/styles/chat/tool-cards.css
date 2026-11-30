@@ -1062,6 +1062,25 @@
   display: none;
 }
 
+.chat-tool-msg-collapse--completion {
+  /* A completion is a sentence. Inline name buttons can move to the next line. */
+  .chat-tool-disclosure__content {
+    display: block;
+  }
+
+  .chat-tool-disclosure__content,
+  .chat-tool-row__subagent-name,
+  .chat-tool-row__subagent-link {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .chat-tool-row__subagent-link {
+    max-inline-size: 100%;
+    text-align: start;
+  }
+}
+
 .chat-tool-msg-collapse--lifecycle {
   gap: 4px;
 
