@@ -1,11 +1,11 @@
 import { For, Show } from "solid-js";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
-import { registerChatQuestionsEnglish } from "../../../i18n/locales/en-chat-questions.ts";
+import { registerChatQuestionPanelEnglish } from "../../../i18n/locales/en-chat-question-panel.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { QuestionMessage } from "./chat-question-message.tsx";
 import type { QuestionPanelQuestion } from "./chat-question-types.ts";
 
-registerEnglishCatalog(registerChatQuestionsEnglish);
+registerEnglishCatalog(registerChatQuestionPanelEnglish);
 
 function terminalAnswer(prompt: QuestionPrompt, question: QuestionPanelQuestion): string {
   if (prompt.status === "cancelled") {

@@ -87,6 +87,7 @@ describe("structured input compiler", () => {
       compile({}, [], baseOptions, `Delete the event?${breaks}This cannot be undone.`),
     );
     expect(plan.intro).toBe("Delete the event? This cannot be undone.");
+    expect(plan.message).toBe(plan.intro);
   });
 
   it.each(["\t", "\r", "\u0000", "\u001b", "\u0085", "\u202e", "\n".repeat(1025)])(
@@ -102,7 +103,7 @@ describe("structured input compiler", () => {
       "\r\n\r\n\n\tChoose Allow to continue.";
     expect(message.length).toBeGreaterThan(1024);
     const plan = requireForm(compile({}, [], rich, message));
-    expect(plan).toMatchObject({ kind: "form", intro: message, fields: [] });
+    expect(plan).toMatchObject({ kind: "form", intro: message, message, fields: [] });
     expect(compile({}, [], baseOptions, message).kind).toBe("unsupported");
     expect(compile({}, [], rich, "x".repeat(65_537)).kind).toBe("unsupported");
   });

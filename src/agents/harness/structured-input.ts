@@ -163,7 +163,7 @@ export function compileStructuredInputForm(params: {
     plan: {
       kind: "form",
       intro,
-      message: params.message,
+      message: params.message === undefined ? undefined : intro,
       fields,
     },
   };

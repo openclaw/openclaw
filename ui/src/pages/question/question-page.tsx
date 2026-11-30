@@ -17,7 +17,7 @@ import {
   type QuestionPrompt,
 } from "../../app/question-prompt.ts";
 import { registerApprovalsEnglish } from "../../i18n/locales/en-approvals.ts";
-import { registerChatQuestionsEnglish } from "../../i18n/locales/en-chat-questions.ts";
+import { registerChatQuestionPanelEnglish } from "../../i18n/locales/en-chat-question-panel.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { createDocumentTitle } from "../../lib/reactive/document-title.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -29,7 +29,7 @@ import { ChatQuestionCard } from "../chat/components/chat-question-card-view.tsx
 import { createGatewayQuestionPanelProps } from "../chat/components/chat-question-card.ts";
 import { ChatQuestionSummary } from "../chat/components/chat-question-summary.tsx";
 
-registerEnglishCatalog(registerChatQuestionsEnglish);
+registerEnglishCatalog(registerChatQuestionPanelEnglish);
 
 registerEnglishCatalog(registerApprovalsEnglish);
 
