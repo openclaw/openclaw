@@ -82,12 +82,15 @@ export function createInboundMetadataStreamProjector(options?: {
   let provisionalActiveMemorySourceStart: number | null = null;
   let appendOnly = true;
 
-  const reset = () => {
+  // Internal active-memory reparses retain the already delivered output baseline.
+  const reset = (preservePublished = false) => {
     body = "";
     cursor = 0;
     lineStart = 0;
     lineBodyStart = 0;
-    published = "";
+    if (!preservePublished) {
+      published = "";
+    }
     discardSuffix = false;
     holdLine = false;
     skipBlankLines = false;
@@ -252,7 +255,7 @@ export function createInboundMetadataStreamProjector(options?: {
     if (pendingActiveMemorySourceStart !== null && trimmed === ACTIVE_MEMORY_CLOSE_TAG) {
       pendingActiveMemorySourceStart = null;
       unclosedActiveMemorySourceStart = null;
-      reset();
+      reset(true);
       sourceLength = text.length;
       process(text);
       return false;
@@ -505,7 +508,7 @@ export function createInboundMetadataStreamProjector(options?: {
         const unclosedSourceStart = provisionalActiveMemorySourceStart;
         provisionalActiveMemoryCloseStart = null;
         provisionalActiveMemorySourceStart = null;
-        reset();
+        reset(true);
         unclosedActiveMemorySourceStart = unclosedSourceStart;
         pendingActiveMemorySourceStart = unclosedSourceStart;
         sourceLength = input.text.length;

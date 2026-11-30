@@ -232,6 +232,47 @@ describe("stripInboundMetadata", () => {
     expect(result.text).toContain("secret");
   });
 
+  it("preserves the published baseline when an invalidated active-memory closer reparses", () => {
+    const visiblePrefix = "Before.";
+    const source = `${visiblePrefix}\nContext:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>`;
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    expect(projection.append(source).text).toBe(visiblePrefix);
+    const invalidated = projection.append("x");
+    const expected = stripInboundMetadata(`${source}x`);
+
+    expect(invalidated.text).toBe(expected);
+    expect(invalidated.delta).toBe(expected.slice(visiblePrefix.length));
+    expect(visiblePrefix + invalidated.delta).toBe(expected);
+  });
+
+  it("signals a replacement when a later valid closer retracts restored metadata", () => {
+    const source = "Before.\nContext:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
+    const projection = createTextProjection([
+      {
+        transform: stripInboundMetadata,
+        create: createInboundMetadataStreamProjector,
+      },
+    ]);
+
+    let delivered = projection.append(source).text;
+    const restored = projection.append("x\n");
+    const closing = "</active_memory_plugin>\nAnswer";
+    const result = projection.append(closing);
+    const expected = stripInboundMetadata(`${source}x\n${closing}`);
+    delivered = restored.delta === null ? restored.text : delivered + restored.delta;
+    delivered = result.delta === null ? result.text : delivered + result.delta;
+
+    expect(result.text).toBe(expected);
+    expect(result.delta).toBeNull();
+    expect(delivered).toBe(result.text);
+  });
+
   it("keeps an active-memory closer provisional across whitespace appends", () => {
     const source = "Context:\n<active_memory_plugin>\nsecret\n</active_memory_plugin>";
     const projection = createTextProjection([
