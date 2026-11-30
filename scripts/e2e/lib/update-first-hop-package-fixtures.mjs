@@ -130,7 +130,7 @@ function writeJson(filePath, value) {
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-function resolveFixturePaths(packageRoot) {
+export function resolveFixturePaths(packageRoot) {
   const root = path.resolve(packageRoot);
   const packageJson = path.join(root, "package.json");
   const buildInfo = path.join(root, "dist", "build-info.json");
@@ -143,7 +143,7 @@ function resolveFixturePaths(packageRoot) {
   return { root, packageJson, buildInfo, inventory };
 }
 
-function updateFixtureContentInventory(paths, update) {
+export function updateFixtureContentInventory(paths, update) {
   const file = path.join(paths.root, PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH);
   let content;
   try {
@@ -305,7 +305,7 @@ function packageMembers(root) {
   return new Map([...members].toSorted(([left], [right]) => left.localeCompare(right)));
 }
 
-function packTransformedFixture(candidateTarball, outputTarball, transform) {
+export function packTransformedFixture(candidateTarball, outputTarball, transform) {
   const source = path.resolve(candidateTarball);
   const output = path.resolve(outputTarball);
   if (source === output || fs.existsSync(output)) {
