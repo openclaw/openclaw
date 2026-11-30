@@ -32,6 +32,7 @@ const CARRIER_TARGETS = new Set(
   CARRIER_HEADERS.map((header) => `${header} ${NORMALIZED_RUNTIME_NOTICE}`),
 );
 const MAX_CARRIER_LENGTH = Math.max(...[...CARRIER_TARGETS].map((target) => target.length));
+const CARRIER_PROBE_WINDOW = 4_096;
 
 function delimitedTokenPattern(token: string): RegExp {
   return new RegExp(`(?:^|\\r?\\n)[ \\t]*${escapeRegExp(token)}[ \\t]*(?=\\r?\\n|$)`, "g");
@@ -176,8 +177,13 @@ function advanceCarrierProbe(probe: CarrierProbe, text: string): boolean {
 
 function primeCarrierProbe(text: string): CarrierProbe {
   const probe = createCarrierProbe();
-  const lineStart = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
-  advanceCarrierProbe(probe, text.slice(lineStart));
+  // The carrier header can sit on the line above a partial notice, including after a
+  // replacement snapshot; scan an aligned tail window instead of only the last line.
+  const windowStart = Math.max(0, text.length - CARRIER_PROBE_WINDOW);
+  const alignedNewline = windowStart === 0 ? -1 : text.indexOf("\n", windowStart);
+  const scanStart =
+    alignedNewline >= 0 && alignedNewline < text.length ? alignedNewline + 1 : windowStart;
+  advanceCarrierProbe(probe, text.slice(scanStart));
   return probe;
 }
 
@@ -225,13 +231,33 @@ function hasOpenProtectedBlock(text: string): boolean {
   return depth > 0;
 }
 
+function stripCompletedLegacyRuntimeEvents(text: string): string {
+  let next = text;
+  let searchFrom = 0;
+  for (;;) {
+    const start = next.indexOf(INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX, searchFrom);
+    if (start === -1) {
+      return next;
+    }
+    const paragraph = next.indexOf("\n\n", start + INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX.length);
+    if (paragraph === -1) {
+      // An unfinished event still owns the tail; keep its inner markers visible to wait detection.
+      return next;
+    }
+    const before = next.slice(0, start).trimEnd();
+    const after = next.slice(paragraph).trimStart();
+    next = before && after ? `${before}\n\n${after}` : `${before}${after}`;
+    searchFrom = Math.max(0, before.length - 1);
+  }
+}
+
 function openBoundary(text: string): WaitingBoundary | null {
   if (hasOpenProtectedBlock(text)) {
     return "protected";
   }
-  // Canonical stripping removes protected blocks first, so an inner current header
-  // (or event prefix) must not keep a later append withheld for a block already gone.
-  const openable = stripCompletedProtectedRuntimeContext(text);
+  // Canonical stripping removes protected blocks, then completed legacy events, before
+  // current headers. An inner header from an removed block must not keep later text withheld.
+  const openable = stripCompletedLegacyRuntimeEvents(stripCompletedProtectedRuntimeContext(text));
   if (
     findLastDelimitedTokenIndex(openable, CURRENT_HEADER_LINE) >
     findLastDelimitedTokenIndex(openable, CURRENT_FOOTER_LINE)
@@ -303,14 +329,14 @@ function appendCarrierNormalized(published: string, appended: string): string {
   for (let index = published.length - 1; index >= 0 && published[index] === "\n"; index -= 1) {
     publishedRun += 1;
   }
-  if (publishedRun > 0 && publishedRun < 2) {
+  if (publishedRun > 0) {
     let leadingRun = 0;
     while (leadingRun < next.length && next[leadingRun] === "\n") {
       leadingRun += 1;
     }
-    const total = publishedRun + leadingRun;
-    if (total > 2) {
-      next = next.slice(total - 2);
+    const allowed = Math.max(0, 2 - publishedRun);
+    if (leadingRun > allowed) {
+      next = next.slice(leadingRun - allowed);
     }
   }
   return next;

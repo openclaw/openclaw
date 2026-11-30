@@ -260,6 +260,49 @@ it("keeps canonical carrier whitespace normalization on settled appends", () => 
   );
 });
 
+it("does not wait for a current header inside a completed legacy event", () => {
+  const source = [
+    INTERNAL_RUNTIME_CONTEXT_EVENT_PREFIX,
+    RUNTIME_CONTEXT_HEADER,
+    "secret",
+    "",
+    "Visible.",
+  ].join("\n");
+  const projection = createLiveAssistantTextProjection();
+
+  expect(projection.append(source).text).toBe("Visible.");
+  expect(projection.append(" More text").text).toBe(
+    normalizeLiveAssistantBufferedText(`${source} More text`, { streaming: true }),
+  );
+});
+
+it("primes the carrier probe across a replacement snapshot", () => {
+  const preface = ["OpenClaw runtime event.", "This context is runtime-"].join("\n");
+  const continuation = "generated, not user-authored. Keep internal details private.\nVisible.";
+  const projection = createLiveAssistantTextProjection();
+
+  projection.replace(preface);
+  expect(projection.append(continuation).text).toBe(
+    normalizeLiveAssistantBufferedText(`${preface}${continuation}`, { streaming: true }),
+  );
+});
+
+it("normalizes a newline run split after two published newlines", () => {
+  const preface = [
+    "OpenClaw runtime event.",
+    "This context is runtime-generated, not user-authored. Keep internal details private.",
+    "Before.",
+  ].join("\n");
+  const projection = createLiveAssistantTextProjection();
+
+  projection.append(preface);
+  projection.append("\n\n");
+  const appended = projection.append("\nAfter.");
+  expect(appended.text).toBe(
+    normalizeLiveAssistantBufferedText(`${preface}\n\n\nAfter.`, { streaming: true }),
+  );
+});
+
 it("preserves an audio marker when code ownership changes", () => {
   const source = "Intro `[[audio_as_voice]]`";
   const projection = createLiveAssistantTextProjection();
