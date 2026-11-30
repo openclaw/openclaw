@@ -72,7 +72,7 @@ describe("ollama lazy imports", () => {
     ollamaPlugin.register(api);
     await vi.waitFor(() => expect(isWSL2Sync).toHaveBeenCalledOnce());
     const tool = tools.mock.calls[0]?.[0];
-    if (!tool || typeof tool === "function" || !("execute" in tool)) {
+    if (!tool || typeof tool === "function" || "contextVersion" in tool) {
       throw new Error("Expected the registered node inference tool");
     }
 

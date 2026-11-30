@@ -100,7 +100,6 @@ export function createPlaywrightRouteRegistrar(
             return;
           }
           const url = mode === "inspection" ? await resolveTabUrl(tab.url) : undefined;
-          const confirmed = startedNothing?.() === true;
           res.json(
             recordBrowserRead(
               {
@@ -108,9 +107,8 @@ export function createPlaywrightRouteRegistrar(
                 targetId: tab.targetId,
                 ...(url ? { url } : {}),
                 ...result,
-                ...(startedNothing ? { onlyRead: confirmed || undefined } : {}),
               },
-              confirmed,
+              startedNothing?.() === true,
             ),
           );
         },

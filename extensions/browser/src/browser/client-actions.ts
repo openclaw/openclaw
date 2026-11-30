@@ -236,14 +236,7 @@ export async function browserPageText(
     selector?: string;
     maxChars: number;
   },
-): Promise<{
-  ok: true;
-  targetId: string;
-  url?: string;
-  text: string;
-  truncated: boolean;
-  onlyRead?: boolean;
-}> {
+): Promise<{ ok: true; targetId: string; url?: string; text: string; truncated: boolean }> {
   return await readBrowserPageJson(baseUrl, "/text", opts, {
     ...buildQuery({ targetId: opts.targetId, selector: opts.selector }),
     maxChars: opts.maxChars,

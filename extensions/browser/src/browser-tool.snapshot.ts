@@ -282,8 +282,6 @@ export async function executeSnapshotAction(params: {
     !input.dashboard &&
     !refsFallback &&
     isConfirmedBrowserRead(snapshot);
-  // The receipt is for the host; ARIA results print the whole response for the model.
-  delete snapshot.onlyRead;
   const identity = { format: snapshot.format, targetId: snapshot.targetId, url: snapshot.url };
   const dialogState = {
     ...(snapshot.blockedByDialog ? { blockedByDialog: true } : {}),
@@ -395,9 +393,11 @@ export async function executeSnapshotAction(params: {
       externalContent,
     });
   }
+  // A remote peer can include arbitrary fields. Keep its claimed read status out of the tool output.
+  const { onlyRead: _untrusted, ...visibleSnapshot } = asRecord(snapshot);
   const wrapped = wrapBrowserExternalJson({
     kind: "snapshot",
-    payload: snapshot.format === "ai" ? { ...identity, ...dialogState } : snapshot,
+    payload: snapshot.format === "ai" ? { ...identity, ...dialogState } : visibleSnapshot,
   });
   return recordBrowserRead(
     textResult(wrapped.wrappedText, {

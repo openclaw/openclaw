@@ -77,8 +77,6 @@ export type SnapshotResult = {
   targetId: string;
   url: string;
   truncated?: boolean;
-  /** The server opened, started and wrote nothing to answer this request. */
-  onlyRead?: boolean;
   blockedByDialog?: boolean;
   browserState?: unknown;
 } & (

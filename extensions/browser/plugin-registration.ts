@@ -5,11 +5,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createLazyRuntimeSurface } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
+  AnyAgentTool,
   OpenClawPluginApi,
   OpenClawPluginGatewayEvents,
   OpenClawPluginNodeHostCommand,
   OpenClawPluginSecurityAuditCollector,
   OpenClawPluginService,
+  OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import {
   getPluginRuntimeGatewayRequestScope,
@@ -18,11 +20,8 @@ import {
 } from "openclaw/plugin-sdk/plugin-runtime";
 import { normalizeAgentId, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger, isTruthyEnvValue } from "openclaw/plugin-sdk/runtime-env";
+import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import { registerBrowserCliMetadata } from "./cli-metadata.js";
-import {
-  hasActiveBrowserRuntimeWork,
-  loadBrowserRegistrationRuntimeModule,
-} from "./registration-runtime.js";
 import {
   BROWSER_REQUEST_GATEWAY_METHOD,
   BROWSER_REQUEST_GATEWAY_SCOPE,
@@ -36,7 +35,9 @@ import {
   getBrowserStateRuntime,
   getOptionalBrowserStateRuntime,
 } from "./src/browser-runtime-state.js";
+import { createBrowserToolDefinition } from "./src/browser-tool-description.js";
 import { getGatewayExtensionRelayModule } from "./src/browser/extension-relay.runtime.js";
+import { isConfirmedBrowserRead } from "./src/browser/read-evidence.js";
 import {
   initializeBrowserSessionTabStore,
   drainBrowserSessionTabStore,
@@ -50,8 +51,16 @@ import {
 const EAGER_BROWSER_CONTROL_SERVICE_ENV = "OPENCLAW_EAGER_BROWSER_CONTROL_SERVER";
 const UNSAFE_BROWSER_CONTROL_OVERRIDE_SPECIFIER = /^(?:data|http|https|node):/i;
 const logger = createSubsystemLogger("browser");
+let hasBrowserNodeHostWork: (() => boolean) | undefined;
 let hasBrowserProxyUploadWork: (() => boolean) | undefined;
 
+const loadBrowserRegistrationRuntimeModule = createLazyRuntimeSurface(
+  () => import("./register.runtime.js"),
+  (runtime) => {
+    hasBrowserNodeHostWork = runtime.hasBrowserNodeHostWork;
+    return runtime;
+  },
+);
 const loadBrowserUploadCleanupRuntimeModule = createLazyRuntimeSurface(
   () => import("./src/browser-proxy-upload-cleanup.runtime.js"),
   (runtime) => {
@@ -59,6 +68,85 @@ const loadBrowserUploadCleanupRuntimeModule = createLazyRuntimeSurface(
     return runtime;
   },
 );
+
+function deriveChatTypeFromSessionKey(
+  sessionKey: string | undefined,
+): "direct" | "group" | "channel" | undefined {
+  const tokens = new Set(sessionKey?.toLowerCase().split(":") ?? []);
+  const chatType = (["group", "channel", "direct"] as const).find((kind) => tokens.has(kind));
+  return chatType ?? (tokens.has("dm") ? "direct" : undefined);
+}
+
+type BrowserToolOptions = NonNullable<
+  Parameters<typeof import("./src/browser-tool.js").createBrowserTool>[0]
+>;
+
+function createLazyBrowserTool(
+  opts: BrowserToolOptions,
+  config: OpenClawPluginToolContext["runtimeConfig"],
+  readsByTool: WeakMap<object, WeakSet<object>>,
+): AnyAgentTool {
+  const { binding, capabilities, metadata } = createBrowserToolDefinition(opts, () => config);
+  const reads = new WeakSet<object>();
+  const execute: AnyAgentTool["execute"] = async (toolCallId, args, signal, onUpdate) => {
+    const { createBrowserTool } = await loadBrowserRegistrationRuntimeModule();
+    const tool = createBrowserTool({
+      ...opts,
+      ...(binding ? { runToolBinding: binding } : {}),
+      toolCapabilities: capabilities,
+    });
+    const result = await tool.execute(toolCallId, args, signal, onUpdate);
+    if (isConfirmedBrowserRead(result)) {
+      reads.add(result);
+    }
+    return result;
+  };
+  const registered = { ...metadata, execute };
+  readsByTool.set(registered, reads);
+  return registered;
+}
+
+function createBrowserToolOptions(ctx: OpenClawPluginToolContext): BrowserToolOptions {
+  const mediaChannel = ctx.deliveryContext?.channel ?? ctx.messageChannel;
+  const mediaChatType = deriveChatTypeFromSessionKey(ctx.sessionKey);
+  return {
+    ...(ctx.browser?.allowLocalLoopback ? { allowLocalLoopback: true } : {}),
+    ...(ctx.browser?.assertLocalLoopbackCurrent
+      ? { assertLocalLoopbackCurrent: ctx.browser.assertLocalLoopbackCurrent }
+      : {}),
+    ...(ctx.assertInvocationCurrent
+      ? { assertInvocationCurrent: ctx.assertInvocationCurrent }
+      : {}),
+    ...(ctx.browser?.sandboxBridgeUrl ? { sandboxBridgeUrl: ctx.browser.sandboxBridgeUrl } : {}),
+    ...(ctx.browser?.allowHostControl !== undefined
+      ? { allowHostControl: ctx.browser.allowHostControl }
+      : {}),
+    ...(ctx.sessionKey ? { agentSessionKey: ctx.sessionKey } : {}),
+    ...(ctx.agentId ? { agentId: ctx.agentId } : {}),
+    ...(ctx.agentDir ? { agentDir: ctx.agentDir } : {}),
+    ...(ctx.workspaceDir ? { workspaceDir: ctx.workspaceDir } : {}),
+    ...(ctx.activeModel?.provider || ctx.activeModel?.modelId
+      ? {
+          activeModel: {
+            provider: ctx.activeModel.provider,
+            model: ctx.activeModel.modelId,
+          },
+        }
+      : {}),
+    ...(ctx.sessionKey || mediaChannel
+      ? {
+          mediaScope: {
+            ...(ctx.sessionKey ? { sessionKey: ctx.sessionKey } : {}),
+            ...(mediaChannel ? { channel: mediaChannel } : {}),
+            ...(mediaChatType ? { chatType: mediaChatType } : {}),
+          },
+        }
+      : {}),
+    ...(ctx.toolBindings && Object.hasOwn(ctx.toolBindings, "browser")
+      ? { runToolBinding: ctx.toolBindings.browser }
+      : {}),
+  };
+}
 
 export const browserPluginReload = {
   restartPrefixes: ["browser"],
@@ -82,7 +170,8 @@ function createBrowserProxyNodeHostCommand(command: string): OpenClawPluginNodeH
     command,
     cap: "browser",
     hasActiveWork: () =>
-      hasActiveBrowserRuntimeWork() ||
+      (loadBrowserRegistrationRuntimeModule.peek() !== undefined &&
+        hasBrowserNodeHostWork?.() !== false) ||
       (loadBrowserUploadCleanupRuntimeModule.peek() !== undefined &&
         hasBrowserProxyUploadWork?.() !== false),
     isAvailable: ({ config }) =>
@@ -365,7 +454,23 @@ export function registerBrowserPlugin(api: OpenClawPluginApi) {
     }),
   );
   api.lifecycle.onDispose?.(releaseImportStateStore);
-  api.registerTool({ hostOperation: "packaged" }, { name: "browser", workspaceAccess: false });
+  // Core reads this private instance slot only for the verified browser implementation.
+  const readsByTool = new WeakMap<object, WeakSet<object>>();
+  createPluginRuntimeStore<typeof readsByTool>({
+    key: "openclaw.browser.directToolReads",
+    errorMessage: "Browser tool reads are unavailable",
+  }).setRuntime(readsByTool);
+  api.registerTool(
+    (ctx: OpenClawPluginToolContext) => {
+      const config = ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config;
+      return createLazyBrowserTool(
+        { ...createBrowserToolOptions(ctx), decisions: api.runtime.decisions },
+        config,
+        readsByTool,
+      );
+    },
+    { name: "browser", workspaceAccess: false },
+  );
   registerBrowserCliMetadata(api);
   api.registerGatewayMethod(
     BROWSER_REQUEST_GATEWAY_METHOD,

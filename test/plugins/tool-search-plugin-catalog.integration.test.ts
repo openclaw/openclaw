@@ -25,7 +25,7 @@ it.each(["feishu", "file-transfer"])(
       id: pluginId,
       config,
       registerTool(tool, options) {
-        if (typeof tool !== "function" && !("execute" in tool)) {
+        if (typeof tool !== "function" && "contextVersion" in tool) {
           throw new Error("These catalog fixtures expect legacy or static tool registrations");
         }
         const resolved = typeof tool === "function" ? tool({ config }) : tool;

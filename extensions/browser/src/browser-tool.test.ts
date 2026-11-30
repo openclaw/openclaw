@@ -3,10 +3,14 @@ import "./browser-tool.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  OpenClawPluginApi,
+  OpenClawPluginToolContext,
+} from "openclaw/plugin-sdk/plugin-entry";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createRegisteredBrowserTool } from "../registered-tool.test-support.js";
+import { registerBrowserPlugin } from "../plugin-registration.js";
 import type { BrowserProxyRequest } from "./browser-node-proxy.js";
 import type { BrowserProxyRoute } from "./browser-proxy-envelope.js";
 import { createBrowserTool } from "./browser-tool.js";
@@ -2114,6 +2118,27 @@ it.each([{ scopes: ["operator.write"] }, { scopes: ["operator.sessions.write"] }
   },
 );
 
+function registeredTool(context: OpenClawPluginToolContext) {
+  const registerTool = vi.fn<OpenClawPluginApi["registerTool"]>();
+  registerBrowserPlugin(
+    createTestPluginApi({
+      registerTool,
+      runtime: {
+        state: { openKeyedStore: () => ({ register: vi.fn(), entries: vi.fn() }) },
+      } as unknown as OpenClawPluginApi["runtime"],
+    }),
+  );
+  const factory = registerTool.mock.calls[0]?.[0];
+  if (typeof factory !== "function") {
+    throw new Error("expected registered browser factory");
+  }
+  const tool = factory(context);
+  if (!tool || Array.isArray(tool)) {
+    throw new Error("expected one registered browser tool");
+  }
+  return tool;
+}
+
 type Policy = NonNullable<NonNullable<OpenClawConfig["gateway"]>["nodes"]>["browser"];
 const pin = { mode: "manual", node: "node-1" } as const;
 const bridge = "http://127.0.0.1:9999";
@@ -2158,7 +2183,7 @@ it.each<{
   nodes.listNodes.mockResolvedValue([
     { nodeId: "node-1", connected: true, caps: ["browser"], commands: ["browser.proxy"] },
   ]);
-  const tool = createRegisteredBrowserTool({
+  const tool = registeredTool({
     browser: scenario.browser,
     config: { gateway: { nodes: { browser: { mode: "off" } } } },
     getRuntimeConfig: () => runtimeConfig,

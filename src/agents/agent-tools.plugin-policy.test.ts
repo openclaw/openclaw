@@ -16,7 +16,6 @@ import { makePluginMetadataIndex } from "../plugins/current-plugin-metadata.test
 import { resolveInstalledPluginIndexPolicyHash } from "../plugins/installed-plugin-index-policy.js";
 import { runPluginRegisterSyncInRegistry } from "../plugins/loader-module-runtime.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
-import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { buildPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import { bindPluginRuntimeArtifactSelection } from "../plugins/plugin-runtime-artifact-binding.js";
 import { createRuntimeTestRegistry } from "../plugins/registry-runtime.test-helpers.js";
@@ -27,7 +26,6 @@ import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { setPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
-import type { OpenClawHostToolOperation } from "../plugins/tool-types.js";
 import type { OpenClawPluginDefinition } from "../plugins/types.js";
 import * as profileAuthority from "../state/user-channel-identity-operations.js";
 import * as profileReader from "../state/user-profile-list.js";
@@ -49,12 +47,6 @@ import {
 const browserRuntime = { execute: vi.fn<AnyAgentTool["execute"]>() };
 const readPublicItem = vi.fn<AnyAgentTool["execute"]>();
 
-let browserOperations: {
-  getHostToolOperation(
-    name: string,
-    runtime: ReturnType<typeof createPluginRuntime>,
-  ): OpenClawHostToolOperation | undefined;
-};
 let registerBrowserPlugin: NonNullable<OpenClawPluginDefinition["register"]>;
 const sessionKey = "agent:main:policy-regression";
 const registries: PluginRegistry[] = [];
@@ -122,23 +114,21 @@ function assemble(allow: string[], deny: string[] = []) {
     });
     const api = registry.createApi(record, { config });
     if (manifest.id === "browser") {
-      // Keep the real packaged registration and metadata. Only browser I/O is substituted.
-      getPluginInstance(record)!.bindModuleLoader(
-        () => ({
-          getHostToolOperation(name: string): OpenClawHostToolOperation | undefined {
-            const operation = browserOperations.getHostToolOperation(name, api.runtime);
-            return (
-              operation && {
-                create(context) {
-                  const tool = operation.create(context);
-                  return tool && { ...tool, execute: browserRuntime.execute };
-                },
-              }
-            );
-          },
-        }),
-        (source) => source === `${manifest.rootDir}/tool-operations-api.js`,
-      );
+      const registerTool = api.registerTool;
+      // Exercise the plugin's real registration and tool metadata while isolating
+      // browser I/O at the public registration boundary, not its private modules.
+      api.registerTool = (factory, options) => {
+        if (typeof factory !== "function") {
+          throw new Error("Expected browser tool factory");
+        }
+        registerTool((context) => {
+          const tool = factory(context);
+          if (!tool || Array.isArray(tool)) {
+            throw new Error("Expected one registered browser tool");
+          }
+          return { ...tool, execute: browserRuntime.execute };
+        }, options);
+      };
     }
     runPluginRegisterSyncInRegistry(
       manifest.id === "browser"
@@ -356,10 +346,6 @@ async function prepareResourceFixture(
 
 describe("captured registered plugin tool policy", () => {
   beforeAll(async () => {
-    browserOperations = await loadBundledPluginFacade<typeof browserOperations>({
-      pluginId: "browser",
-      artifactBasename: "tool-operations-api.js",
-    });
     const surface = await loadBundledPluginFacade<{ default: OpenClawPluginDefinition }>({
       pluginId: "browser",
       artifactBasename: "index.js",

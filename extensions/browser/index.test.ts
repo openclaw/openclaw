@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -6,7 +7,6 @@ import {
   browserSecurityAuditCollectors,
   registerBrowserPlugin,
 } from "./plugin-registration.js";
-import { createRegisteredBrowserTool as createTool } from "./registered-tool.test-support.js";
 import type { OpenClawPluginApi } from "./runtime-api.js";
 import setupPlugin from "./setup-api.js";
 import { BrowserToolOutputSchema } from "./src/browser-tool.schema.js";
@@ -42,6 +42,7 @@ function createApi() {
   const hooks = {
     registerCli: vi.fn(),
     registerGatewayMethod: vi.fn<OpenClawPluginApi["registerGatewayMethod"]>(),
+    registerTool: vi.fn<OpenClawPluginApi["registerTool"]>(),
   };
   const openKeyedStore = vi.fn(() => ({
     entries: vi.fn(async () => []),
@@ -63,6 +64,16 @@ type ToolProperty = {
 };
 function toolProperties(tool: ReturnType<typeof createTool>) {
   return (tool.parameters as { properties: Record<string, ToolProperty> }).properties;
+}
+
+function createTool(context: OpenClawPluginToolContext) {
+  const { api, registerTool } = createApi();
+  registerBrowserPlugin(api);
+  const factory = registerTool.mock.calls[0]?.[0];
+  assert(typeof factory === "function", "expected browser plugin to register a tool factory");
+  const tool = factory(context);
+  assert(tool && !Array.isArray(tool), "expected browser plugin to return a single tool");
+  return tool;
 }
 
 it("initializes the durable tab registry without loading browser control or Gateway runtime", () => {
@@ -137,14 +148,10 @@ it.each(["direct", "group"] as const)(
 );
 
 it("describes and freezes only effective tab-bound actions when evaluation is disabled", async () => {
-  const decisions = { evaluate: vi.fn(), evaluateV2: vi.fn() };
-  const tool = createTool(
-    {
-      runtimeConfig: { browser: { evaluateEnabled: false } },
-      toolBindings: { browser: tabBinding },
-    },
-    decisions,
-  );
+  const tool = createTool({
+    runtimeConfig: { browser: { evaluateEnabled: false } },
+    toolBindings: { browser: tabBinding },
+  });
   const { action, kind, request, ...properties } = toolProperties(tool);
   assert(action && kind && request, "expected action, kind, and request schemas");
 
@@ -160,7 +167,6 @@ it("describes and freezes only effective tab-bound actions when evaluation is di
 
   await tool.execute("call-1", { action: "snapshot" });
   expect(runtimeApiMocks.createBrowserTool).toHaveBeenCalledWith({
-    decisions,
     runToolBinding: tabBinding,
     toolCapabilities: expect.objectContaining({ tabBound: true }),
   });

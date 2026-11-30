@@ -487,10 +487,10 @@ Confirmed pre-execution tool rejections do not by themselves make an attempt
 replay-unsafe. Non-replay-safe operations that started, or may have started,
 still block replay.
 
-A successful [host-operated plugin tool](/plugins/tool-plugins#confirmed-reads-and-model-fallback)
-can allow fallback when OpenClaw confirms the whole call was read-only. For
-example, a direct local `browser` snapshot or text read of an existing tab
-qualifies. Starting the browser, opening a tab, or navigating still blocks replay.
+A direct local `browser` snapshot or text read of an existing page can allow
+fallback when the browser confirms it only read the page. Starting the browser,
+opening a tab, or navigating still blocks replay. Remote and Chrome MCP reads
+lack this local confirmation.
 
 ## Model fallback
 

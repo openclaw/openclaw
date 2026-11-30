@@ -1,19 +1,21 @@
 /** Invokes current-context plugin tool factories and reports one assembly's timings. */
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
-import { withoutToolReadReceipt } from "../agents/tool-effect-receipt.js";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { captureToolReadReceipt, withoutToolReadReceipt } from "../agents/tool-effect-receipt.js";
+import { isToolResultError } from "../agents/tool-result-error.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
+import { getBrowserToolReadResults } from "./browser-tool-read.js";
 import { bindPluginInlineViewInvocation } from "./inline-view.js";
 import { prepareMemoryAudienceRead } from "./memory-audience.js";
 import { resolveMemoryCapabilityRegistration } from "./memory-state.js";
 import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
-import { bindHostToolExecution } from "./tool-host-operation.js";
 import { copyPluginToolMeta } from "./tool-metadata.js";
 import type { OpenClawPluginToolContext } from "./types.js";
 
@@ -50,7 +52,7 @@ export function bindPluginToolCallbacks(
   tool: AnyAgentTool,
   assertInvocationCurrent?: () => void,
   memoryAudience?: OpenClawPluginToolContext["memoryAudience"],
-  hostExecute?: AnyAgentTool["execute"],
+  runId?: string,
 ): AnyAgentTool {
   const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
   const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
@@ -69,9 +71,16 @@ export function bindPluginToolCallbacks(
     assertInvocationCurrent?.();
     return result;
   };
+  const reads = runId ? getBrowserToolReadResults(record, tool) : undefined;
+  const browserExecute = reads ? tool.execute : undefined;
   const prepare = tool.prepareArguments;
   const executeBound = async (...args: Parameters<AnyAgentTool["execute"]>) => {
     const [toolCallId, params, signal, onUpdate] = args;
+    const action = reads && asOptionalRecord(params)?.action;
+    const issue =
+      runId && (action === "snapshot" || action === "text")
+        ? captureToolReadReceipt({ runId, toolName: tool.name, toolCallId, arguments: params })
+        : undefined;
     const pending =
       memoryAudience &&
       resolveMemoryCapabilityRegistration(registry.memoryCapabilities)?.pluginId === entry.pluginId
@@ -81,24 +90,27 @@ export function bindPluginToolCallbacks(
       await racePromiseWithAbortSignal(pending, signal);
     }
     // Cancellation retains this context after the instance call has settled.
-    const rawResult = await withPluginRuntimePluginScope(
+    const result = await withPluginRuntimePluginScope(
       { pluginId: entry.pluginId, pluginSource: entry.source },
       () =>
         invoke(() => {
           const execute = (executionSignal?: AbortSignal) =>
-            hostExecute
-              ? hostExecute(toolCallId, params, executionSignal, onUpdate)
+            browserExecute
+              ? browserExecute(toolCallId, params, executionSignal, onUpdate)
               : tool.execute(toolCallId, params, executionSignal, onUpdate);
           return signal ? runWithTrackedCancellation(signal, execute) : execute();
         }),
       registry,
     );
-    return bindPluginInlineViewInvocation(
-      hostExecute ? rawResult : withoutToolReadReceipt(rawResult),
+    const bound = bindPluginInlineViewInvocation(
+      withoutToolReadReceipt(result),
       entry.pluginId,
       tool.name,
       toolCallId,
     );
+    return issue && reads && reads.delete(result) && !signal?.aborted && !isToolResultError(result)
+      ? issue(bound)
+      : bound;
   };
   const callbacks = {
     execute: executeBound,
@@ -218,11 +230,7 @@ export function createPluginToolFactoryResolver(logError: (message: string) => v
         resultCount: failed || !resolved ? 0 : Array.isArray(resolved) ? resolved.length : 1,
         optional: entry.optional,
       });
-      const hostExecute =
-        resolved && !Array.isArray(resolved)
-          ? bindHostToolExecution(entry, resolved, ctx.runId)
-          : undefined;
-      return { resolved, failed, hostExecute };
+      return { resolved, failed };
     },
     report() {
       const last = factoryTimings.at(-1);

@@ -3,7 +3,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { describe, expect, it } from "vitest";
 import { projectMcpCallToolResult } from "../agents/mcp-content.js";
-import { captureToolReadReceipt, settleToolEffectReceipt } from "../agents/tool-effect-receipt.js";
 import { ToolSearchRuntime } from "../agents/tool-search-runtime.js";
 import {
   createToolSearchCatalogRef,
@@ -24,7 +23,6 @@ import { prepareAgentWirePayload } from "../gateway/server-chat-live-text.js";
 import { createChatRunState } from "../gateway/server-chat-state.js";
 import { createPluginRuntimeMock } from "../plugin-sdk/test-helpers/plugin-runtime-mock.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
-import { bindPluginInlineViewInvocation } from "./inline-view.js";
 import { createTestPluginRegistry } from "./registry-runtime.test-helpers.js";
 import { withPluginRuntimeRegistryScope } from "./runtime/gateway-request-scope.js";
 import { createPluginRecord } from "./status.test-helpers.js";
@@ -91,24 +89,6 @@ function fixture(version = 1, frozenProxy = false) {
 }
 
 describe("native inline tool results", () => {
-  it("preserves the completed read when binding its inline view to the call", () => {
-    const call = { runId: "run", toolName: "show_incident", toolCallId: "lookup", arguments: {} };
-    const result = captureToolReadReceipt(call)!({
-      content: [],
-      details: { pluginInlineView: view },
-    });
-    const bound = bindPluginInlineViewInvocation(
-      result,
-      view.pluginId,
-      call.toolName,
-      call.toolCallId,
-    );
-    expect(bound).not.toBe(result);
-    expect(settleToolEffectReceipt(bound, { ...call, successfulRead: true })?.state).toBe(
-      "read_completed",
-    );
-  });
-
   it("binds frozen Proxy tools through registered factories and rejects retired calls", async () => {
     const { registry, tool } = fixture(1, true);
     const direct = await tool.execute("direct-proxy", {});

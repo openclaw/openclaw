@@ -692,7 +692,7 @@ function* resolvePluginToolsFromRegistry(
                     toolRaw as AnyAgentTool,
                     factoryContext.assertInvocationCurrent,
                     factoryContext.memoryAudience,
-                    factoryResult.hostExecute,
+                    factoryContext.runId,
                   ),
                 };
           }
@@ -725,8 +725,7 @@ function* resolvePluginToolsFromRegistry(
           ...(manifestPlugin?.kind ? { kind: manifestPlugin.kind } : {}),
           optional: entry.optional || metadata?.optional === true,
           workspaceAccess: entry.workspaceAccess ?? true,
-          // A host operation earns a receipt at completion, including through the tool catalog.
-          replaySafe: !factoryResult.hostExecute && metadata?.replaySafe === true,
+          replaySafe: metadata?.replaySafe === true,
           sideEffecting: metadata?.sideEffecting === true,
           trustedLocalMedia:
             manifestPlugin?.origin === "bundled" &&

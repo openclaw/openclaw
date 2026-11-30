@@ -1,8 +1,12 @@
 import "./browser-tool.test-support.js";
 import type { DecisionRuntimeV2 } from "openclaw/plugin-sdk/decisions";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { describe, expect, it, vi } from "vitest";
-import { createRegisteredBrowserTool } from "../registered-tool.test-support.js";
+import { registerBrowserPlugin } from "../plugin-registration.js";
 import { createBrowserTool } from "./browser-tool.js";
 
 // mock-isolation: Exercise lazy registration without starting the Browser service.
@@ -26,10 +30,25 @@ describe("explicit browser judgment", () => {
       const evaluateV2 = vi
         .fn<DecisionRuntimeV2["evaluateV2"]>()
         .mockResolvedValue({ status: "unavailable", reason: "not-configured" });
-      const tool = createRegisteredBrowserTool(
-        { config: {}, runtimeConfig: {}, agentId: "page-reader" },
-        { evaluate: vi.fn(), evaluateV2 },
-      );
+      const registerTool = vi.fn<OpenClawPluginApi["registerTool"]>();
+      const api = createTestPluginApi({
+        registerTool,
+        runtime: createPluginRuntimeMock({
+          decisions: { evaluate: vi.fn(), evaluateV2 },
+          state: {
+            openKeyedStore: (options) => createPluginStateKeyedStoreForTests("browser", options),
+          },
+        }),
+      });
+      registerBrowserPlugin(api);
+      const factory = registerTool.mock.calls[0]?.[0];
+      if (typeof factory !== "function") {
+        throw new Error("Expected registered Browser factory");
+      }
+      const tool = factory({ config: {}, runtimeConfig: {}, agentId: "page-reader" });
+      if (!tool || Array.isArray(tool)) {
+        throw new Error("Expected one Browser tool");
+      }
       const result = await tool.execute("judge", { action: "judge" });
       expect(evaluateV2.mock.calls[0]?.[1].agentId).toBe("page-reader");
       expect(result.details).toMatchObject({

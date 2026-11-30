@@ -186,19 +186,6 @@ export type OpenClawPluginToolFactory<Version extends 1 | 2 = 1> = Version exten
     }
   : (ctx: OpenClawPluginToolContext) => AnyAgentTool | AnyAgentTool[] | null | undefined;
 
-/** An operation exported by a package. The host checks its source before consulting prepareRead. */
-export type OpenClawHostToolOperation = {
-  create: (ctx: OpenClawPluginToolContext) => AnyAgentTool | null | undefined;
-  prepareRead?: (
-    args: unknown,
-  ) => ((result: Awaited<ReturnType<AnyAgentTool["execute"]>>) => boolean) | undefined;
-};
-
-/** A tool selected by a data-only registration instead of a caller-supplied callback. */
-export type OpenClawPluginHostTool =
-  | { hostOperation: "packaged" }
-  | { hostOperation: "runContext.get"; namespace: string; description: string };
-
 export type OpenClawPluginToolOptions = {
   name?: string;
   names?: string[];

@@ -32,7 +32,6 @@ describe("browser page text route", () => {
       url: "https://example.com",
       text: "Selected text",
       truncated: true,
-      onlyRead: true,
     });
     expect(pageText).toHaveBeenCalledWith(
       expect.objectContaining({

@@ -131,41 +131,6 @@ so the tool remains callable. A one-time warning names the affected tool;
 validation beyond the cutoff is unavailable. Keep schemas shallow enough to
 describe useful arguments to the model. This applies to MCP tools too.
 
-## Confirmed reads and model fallback
-
-Register a host operation when OpenClaw can perform the entire tool call. For
-example, this tool reads the JSON that your plugin published with
-`api.runContext.setRunContext` under the `notes` namespace of the current run.
-
-```ts
-api.registerTool(
-  {
-    hostOperation: "runContext.get",
-    namespace: "notes",
-    description: "Read the notes for this run",
-  },
-  { name: "read_notes", workspaceAccess: false },
-);
-```
-
-Declare `read_notes` in `contracts.tools` as usual. The host selects the run and
-plugin identity and returns JSON text (`null` for a missing value). The tool is
-available in an agent run. A successful call can allow model fallback.
-
-Use `{ hostOperation: "packaged" }` to select the implementation from your
-plugin's `tool-operations-api` module. Export `getHostToolOperation(name, runtime)`
-and return `{ create }` for that declared name. The optional `prepareRead(args)`
-can return a predicate that checks the completed result. Installed packages execute
-normally. OpenClaw consults the package's read verifier only when both its
-loaded plugin entry and the operation come from the same package in OpenClaw's
-own distribution. This also verifies the owner of services used by the tool,
-such as the browser's tab store.
-
-The browser control route can confirm a direct snapshot of an existing tab.
-A public result field, a response serialized by a remote browser, or a nested
-read cannot certify an enclosing call. The host checks the run, tool, call ID,
-executed arguments, and successful completion before accepting a receipt.
-
 ## Provider-portable dictionaries and validation
 
 Declare dictionaries explicitly. On native OpenAI Responses routes, compatibility

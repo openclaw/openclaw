@@ -18,17 +18,6 @@ export function snapshotResponder(
   onlyRead: () => boolean,
 ) {
   return (snapshot: Record<string, unknown>) => {
-    const confirmed = onlyRead();
-    res.json(
-      recordBrowserRead(
-        {
-          ok: true,
-          ...head,
-          ...snapshot,
-          onlyRead: confirmed || undefined,
-        },
-        confirmed,
-      ),
-    );
+    res.json(recordBrowserRead({ ok: true, ...head, ...snapshot }, onlyRead()));
   };
 }

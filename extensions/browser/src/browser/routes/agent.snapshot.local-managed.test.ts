@@ -1,5 +1,6 @@
-import "./agent.snapshot-mocks.test-support.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import "./agent.snapshot-mocks.test-support.js";
+import { isConfirmedBrowserRead } from "../read-evidence.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import { expectResponse, expectResponseContaining, runRoute } from "./agent-route.test-support.js";
 import {
@@ -208,16 +209,19 @@ describe("local-managed browser snapshot routes", () => {
     createPwModule({
       screenshotWithLabelsViaPlaywright: vi.fn(async () => ({ buffer: Buffer.from("labels") })),
     });
-    // A page-derived field must not be able to claim the receipt.
     cdp.snapshotRoleViaCdp.mockImplementation(async () => {
       runtime.startsAndOpens += starts ? 1 : 0;
-      return { snapshot: "", refs: {}, onlyRead: true } as never;
+      return {
+        snapshot: '- link "private" [ref=e1]',
+        refs: { e1: { role: "link", name: "private" } },
+      };
     });
     const response = await snapshot(query);
     browserRuntime.profiles.delete("openclaw");
 
     expect(response.statusCode).toBe(200);
-    expect((response.body as { onlyRead?: boolean }).onlyRead).toBe(onlyRead);
+    expect(isConfirmedBrowserRead(response.body)).toBe(onlyRead === true);
+    expect(response.body).not.toHaveProperty("onlyRead");
   });
 
   it("uses CDP first for unscoped managed role snapshots and publishes its refs", async () => {
