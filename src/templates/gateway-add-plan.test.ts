@@ -314,7 +314,7 @@ describe("Gateway Template Add plan", () => {
             ? physicalRoot
             : path.join(workspace, "owned");
       const source = await readGatewayPackageFixture();
-      const config = {
+      const config: GatewayTemplateAddPlanningContext["config"] = {
         agents: { entries: owner === "none" ? {} : { other: { workspace: foreignWorkspace } } },
       };
       const build = (admittedWorkspace: string) =>
