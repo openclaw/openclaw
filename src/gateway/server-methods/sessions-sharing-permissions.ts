@@ -7,6 +7,7 @@ import type {
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import { intersectOperatorScopes } from "../../shared/operator-scope-compat.js";
 import { profileCatalogPath } from "../../state/user-profile-identity.read.js";
 import {
   listResidentUserProfileDisplayFacts,
@@ -15,6 +16,7 @@ import {
 } from "../../state/user-profile-list.js";
 import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
+import { openclawIdSubjectRolePolicy } from "../openclaw-id/tunnel-principal.js";
 import { operatorRoleSubject } from "../operator-role-enforcement.js";
 import {
   resolveOperatorRolePolicyForAssignment,
@@ -36,7 +38,14 @@ import { prepareProjectedSessionSharing } from "../session-sharing-read.js";
 import { sessionSuggestionAddPermissionError } from "./sessions-suggestions-access.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
-/** Compare only the membership write; the run keeps its admitted role and device scopes. */
+function currentMemberRole(identityId: string, cfg: OpenClawConfig) {
+  const profileId = readResidentUserProfileId(identityId);
+  return profileId
+    ? { profileId, policy: resolveOperatorRolePolicyForProfile(profileId, cfg) }
+    : undefined;
+}
+
+/** Admission explains why the run could send; the committed policy decides whether it still can. */
 export function stopWorkLosingSessionWrite(
   context: GatewayRequestContext,
   target: SessionSharingTarget,
@@ -44,6 +53,8 @@ export function stopWorkLosingSessionWrite(
   previousAccess: SessionMemberPermissionLevel | undefined,
   remainingAccess?: SessionMemberPermissionLevel,
 ) {
+  const cfg = context.getCommittedRuntimeConfig?.() ?? context.getRuntimeConfig();
+  const current = currentMemberRole(identityId, cfg);
   const facts = {
     creator: isSessionCreatorProfile(target.entry.createdActor, identityId),
     visibility: resolveSessionVisibility(target.entry),
@@ -53,21 +64,37 @@ export function stopWorkLosingSessionWrite(
     profileId: identityId,
     sessionKey: target.canonicalKey,
     stopReason: remainingAccess === undefined ? "access-removed" : "access-reduced",
-    lostWriteAccess({ scopes, readCurrentRoleFacts }) {
-      const policy = readCurrentRoleFacts?.().policy;
-      const canSend = (member: SessionMemberAccessFacts["member"]) => {
+    lostWriteAccess({ scopes, readCurrentRoleFacts, openclawIdPrincipal }) {
+      const canSend = (
+        member: SessionMemberAccessFacts["member"],
+        policy: SessionMemberAccessFacts["policy"],
+        effectiveScopes: readonly string[],
+      ) => {
         const access = resolveSessionMemberAccess({
           ...facts,
           policy,
-          scopes,
-          admin: scopes.includes("operator.admin"),
+          scopes: effectiveScopes,
+          admin: effectiveScopes.includes("operator.admin"),
           member,
         });
         return access.canRead && (access.level === "send" || access.access === "send");
       };
+      if (
+        !canSend({ present: true, access: previousAccess }, readCurrentRoleFacts?.().policy, scopes)
+      ) {
+        return false;
+      }
+      // A linked owner device acts on its certificate, not on the role of its personal profile.
+      if (openclawIdPrincipal?.kind !== "owner" && current?.profileId !== identityId) {
+        return true;
+      }
+      const policy = openclawIdSubjectRolePolicy(openclawIdPrincipal, () => current?.policy);
       return (
-        canSend({ present: true, access: previousAccess }) &&
-        !canSend({ present: remainingAccess !== undefined, access: remainingAccess })
+        !canSend(
+          { present: remainingAccess !== undefined, access: remainingAccess },
+          policy,
+          policy ? intersectOperatorScopes(scopes, policy.scopes) : scopes,
+        ) || authorizeSessionAgentRun({ cfg, client: null, target }, { policy }) !== null
       );
     },
   });
@@ -79,11 +106,7 @@ export function resolveSessionMemberInvitationAccess(
   access: SessionMemberPermissionLevel | undefined,
   cfg: OpenClawConfig,
 ) {
-  const profileId = readResidentUserProfileId(identityId);
-  return resolveSessionInvitationAccess(
-    profileId ? resolveOperatorRolePolicyForProfile(profileId, cfg) : undefined,
-    access,
-  );
+  return resolveSessionInvitationAccess(currentMemberRole(identityId, cfg)?.policy, access);
 }
 
 /** Synchronous profile-policy projection, not a login or transport admission. */

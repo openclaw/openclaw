@@ -1,6 +1,4 @@
-import type { ServerResponse } from "node:http";
 import { afterEach, assert, expect, it, vi } from "vitest";
-import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
@@ -27,6 +25,13 @@ import * as abortMetadata from "./server-methods/chat-aborted-partial.js";
 import * as ChatInject from "./server-methods/chat-inject.js";
 import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
 import * as transcriptPersistence from "./server-methods/chat-transcript-persistence.js";
+import {
+  chatEvents,
+  holdReplies,
+  startHeld,
+  until,
+  type Fixture,
+} from "./server.participation-access-loss.test-support.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
 
 // Holds the background access-loss notice at one step so a test can order it around a reset:
@@ -98,85 +103,6 @@ vi.mock("../config/sessions/transcript-lease.js", async (importOriginal) => {
   };
 });
 
-type Fixture = Parameters<Parameters<typeof withInvitedGuestGateway>[1]>[0];
-type ChatEvent = { runId?: string; state?: string; stopReason?: string };
-
-// The newest held prompt names the reply; history still carries the older ones.
-const HELD = /Reply to (hold-[a-z-]+)/g;
-
-/** Streams partial text for each `hold-<id>` prompt and keeps the reply open until released. */
-function holdReplies(fixture: Fixture) {
-  const open = new Map<string, () => void>();
-  fixture.providerReplies.reply = (body, response: ServerResponse) => {
-    const id = body.includes("Generate a concise session title")
-      ? undefined
-      : [...body.matchAll(HELD)].at(-1)?.[1];
-    if (!id) {
-      writeOpenAiResponsesText(response, { text: "Done.", messageId: "m", responseId: "r" });
-      return;
-    }
-    const item = { type: "message", id: `msg-${id}`, role: "assistant" };
-    response.writeHead(200, { "content-type": "text/event-stream", connection: "keep-alive" });
-    for (const event of [
-      { type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } },
-      {
-        type: "response.output_text.delta",
-        item_id: item.id,
-        output_index: 0,
-        content_index: 0,
-        delta: `partial ${id}`,
-      },
-    ]) {
-      response.write(`data: ${JSON.stringify(event)}\n\n`);
-    }
-    open.set(id, () => {
-      const message = {
-        ...item,
-        status: "completed",
-        content: [{ type: "output_text", text: `partial ${id}`, annotations: [] }],
-      };
-      for (const event of [
-        { type: "response.output_item.done", output_index: 0, item: message },
-        {
-          type: "response.completed",
-          response: {
-            id: `response-${id}`,
-            status: "completed",
-            output: [message],
-            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-          },
-        },
-      ]) {
-        response.write(`data: ${JSON.stringify(event)}\n\n`);
-      }
-      response.end("data: [DONE]\n\n");
-      open.delete(id);
-    });
-  };
-  return {
-    release(id: string) {
-      open.get(id)?.();
-    },
-    held: (id: string) => open.has(id),
-  };
-}
-
-function chatEvents(
-  fixture: Fixture,
-  runId: string,
-  client: "sender" | "invited" = "sender",
-): ChatEvent[] {
-  return fixture.events[client].flatMap((event) =>
-    event.event === "chat" && (event.payload as ChatEvent)?.runId === runId
-      ? [event.payload as ChatEvent]
-      : [],
-  );
-}
-
-// The Gateway reports these transitions as events; wait for the event, not a fixed delay.
-const until = (predicate: () => boolean, what: string) =>
-  vi.waitFor(() => expect(predicate(), what).toBe(true), { timeout: 10_000 });
-
 async function sharedSession(fixture: Fixture, signal: AbortSignal, label: string) {
   const session = await fixture.sender.request<{ key: string }>(
     "sessions.create",
@@ -189,20 +115,6 @@ async function sharedSession(fixture: Fixture, signal: AbortSignal, label: strin
     { signal },
   );
   return session.key;
-}
-
-async function startHeld(
-  fixture: Fixture,
-  signal: AbortSignal,
-  who: "sender" | "invited",
-  sessionKey: string,
-  id: string,
-) {
-  await fixture[who].request(
-    "chat.send",
-    { agentId: "main", sessionKey, message: `Reply to ${id}`, idempotencyKey: id },
-    { signal },
-  );
 }
 
 const aborted = (fixture: Fixture, runId: string) =>
