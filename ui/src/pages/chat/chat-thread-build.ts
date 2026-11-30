@@ -201,7 +201,10 @@ export function buildChatItems(
     if (automation?.consumed.has(msg)) {
       continue;
     }
-    if (isHiddenChatCommentary(props, msg, activeCommentaryRunId)) {
+    if (
+      !props.revealedMessageKeys?.has(itemKey) &&
+      isHiddenChatCommentary(props, msg, activeCommentaryRunId)
+    ) {
       items.push({
         kind: "notice",
         key: `activity-boundary:${itemKey}`,

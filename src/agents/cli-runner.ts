@@ -604,7 +604,7 @@ async function runPreparedCliAgentOwned(
           runParams: params,
           ...resolveCliAssistantRows({
             output,
-            finalMessageText: preparedReply.finalMessageText,
+            finalMessageText: preparedReply.nativeFinalText,
             cliSessionId: effectiveCliSessionId,
             nativeReplies: nativeReplies.values(),
             sourceReplyWasDelivered,
