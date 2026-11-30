@@ -397,7 +397,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
             config: target.config,
             signal: getAsyncWorkSignal(),
           });
-          if (results.some((result) => result.ok && result.changed)) {
+          if (results.some((result) => result.ok)) {
             await refreshLocalGatewaySkills(target);
           }
           let failed = false;
@@ -417,7 +417,7 @@ export async function registerSkillsCli(program: Command, argv: readonly string[
               );
               continue;
             }
-            defaultRuntime.log(`${result.slug} already at ${result.version}`);
+            defaultRuntime.log(`Reinstalled ${result.slug}@${result.version}`);
           }
           if (failed) {
             defaultRuntime.exit(1);

@@ -151,7 +151,9 @@ install slug comes from `SKILL.md` frontmatter `name` when it is valid, then
 the source directory or repository name; use `--as <slug>` to override it.
 `--version` is ClawHub-only. Skill installs do not support npm package specs
 or zip/archive paths, and `openclaw skills update` updates ClawHub-tracked
-installs only.
+installs only. When an update reinstalls the same version, the CLI reports
+`Reinstalled` and requests an immediate rescan from the local Gateway, even
+with `skills.load.watch` disabled.
 
 Gateway-backed skill dependency installs triggered from onboarding or Skills
 settings use the separate `skills.install` request path instead.
