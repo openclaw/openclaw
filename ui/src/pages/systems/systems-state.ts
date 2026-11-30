@@ -109,6 +109,8 @@ export function createSystems(context: ApplicationContext) {
   const current = () => presentationScope === gatewayPresentationScope(context.gateway);
 
   const connected = () => current() && context.gateway.snapshot.phase === "connected";
+  const canReadInventory = () =>
+    hasOperatorReadAccess(context.gateway.snapshot.hello?.auth ?? null);
 
   // Provider teardown and boot finish without a session event; the page tick follows them.
   const needsInventoryRefresh = () =>
@@ -360,7 +362,7 @@ export function createSystems(context: ApplicationContext) {
       telemetry.clear();
     }
     const scope = lifecycle.capture();
-    if (!active || !current() || !scope || !hasOperatorReadAccess(snapshot.hello?.auth ?? null)) {
+    if (!active || !current() || !scope || !canReadInventory()) {
       return;
     }
     const refreshIntent = refreshQueued === "manual" ? "manual" : intent;
@@ -480,6 +482,7 @@ export function createSystems(context: ApplicationContext) {
     sampledAtMs,
     current,
     connected,
+    inventoryReadDenied: () => connected() && !canReadInventory(),
     needsInventoryRefresh,
     loading,
     telemetryLoading: (row: SystemsInventoryRow) =>

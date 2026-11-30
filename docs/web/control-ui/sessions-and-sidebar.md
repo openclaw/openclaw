@@ -406,6 +406,8 @@ reordering and steering retain their normal behavior.
 Open **Pages → Systems**, or visit `/systems`, to inspect this computer, cloud
 devices, and paired devices available to your connection. Use the pin button
 beside Systems in Pages, or drag it into the rail, to keep a personal shortcut.
+If your connection can read sessions but not devices, Systems explains how to
+request read access instead of showing an empty device area.
 
 While Systems is open, select **Sessions** in the rail to show its contextual
 device list in place of conversations. Pages and Users remain separate views.

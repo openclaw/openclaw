@@ -5,6 +5,8 @@ const enSystems = {
   systems: {
     title: "Systems",
     inventory: "Devices",
+    inventoryRestricted: "Device access is restricted",
+    inventoryRestrictedHint: "Ask an administrator for read access to view devices.",
     search: "Find a device…",
     filterSort: "Filter & sort devices",
     sortBy: "Sort by",

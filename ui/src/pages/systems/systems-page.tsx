@@ -328,6 +328,7 @@ function SystemsWorkspace(props: {
   const controller = () => props.controller;
   const row = () => controller().selected();
   const inventoryKnown = () => controller().state.inventory !== null;
+  const inventoryReadDenied = () => !inventoryKnown() && controller().inventoryReadDenied();
   const initialInventoryPending = () => !inventoryKnown() && props.inventoryRead.pending();
   const readStatus = () => {
     latest(props.inventoryRead.read);
@@ -546,14 +547,19 @@ function SystemsWorkspace(props: {
               class="systems-state"
               role="status"
               style={{
-                visibility: controller().connected() && !inventoryKnown() ? "hidden" : undefined,
+                visibility:
+                  controller().connected() && !inventoryKnown() && !inventoryReadDenied()
+                    ? "hidden"
+                    : undefined,
               }}
             >
               <span class="systems-state__icon" aria-hidden="true">
                 <Icon name="monitor" />
               </span>
-              <h2>{emptyTitle()}</h2>
-              {controller().connected() ? <p>{emptyHint()}</p> : null}
+              <h2>{inventoryReadDenied() ? t("systems.inventoryRestricted") : emptyTitle()}</h2>
+              {controller().connected() ? (
+                <p>{inventoryReadDenied() ? t("systems.inventoryRestrictedHint") : emptyHint()}</p>
+              ) : null}
               {row() ? (
                 <button
                   class="systems-text-button"

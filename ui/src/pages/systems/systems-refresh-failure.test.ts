@@ -209,3 +209,68 @@ it("keeps unknown inventory neutral without hiding offline recovery", async () =
     runtimeConfig.dispose();
   }
 });
+
+it("separates a session-only inventory restriction from offline recovery and admitted empty inventory", async () => {
+  const client = new GatewayBrowserClient({ url: "ws://gateway.test" });
+  const request = vi.spyOn(client, "request").mockImplementation(async (method) => {
+    switch (method) {
+      case "environments.list":
+        return { environments: [] };
+      case "system.info":
+        return systemInfo;
+      case "node.list":
+        return { nodes: [] };
+      case "backup.status":
+        return { targets: [], schedules: [], locations: [] };
+      default:
+        throw new Error(`Unexpected request: ${method}`);
+    }
+  });
+  const gateway = createGatewayHarness(client);
+  const methods = ["environments.list", "backup.status"];
+  gateway.publish({
+    phase: "offline",
+    hello: gatewayHelloForMethods(methods, ["operator.sessions.read"]),
+  });
+  const runtimeConfig = createRuntimeConfigCapability(gateway.gateway);
+  const context = Object.assign(createContext(gateway.gateway, createSessions("main", [])), {
+    runtimeConfig,
+    router: createRouter({
+      routes: [definePage({ id: "systems", path: "/systems", component: () => ({}) })],
+    }),
+  });
+  const controller = createSystems(context);
+  try {
+    const { container } = mountSolid(() =>
+      createComponent(renderSolid, { data: { controller }, presented: true, loaderPending: false }),
+    );
+    const notice = () => container.querySelector<HTMLElement>(".systems-desktop .systems-state")!;
+    await waitForSolid(() =>
+      expect(notice().textContent).toContain("Reconnect to refresh devices"),
+    );
+    gateway.publish({ phase: "connected" });
+    await waitForSolid(() => {
+      expect(notice().style.visibility).not.toBe("hidden");
+      expect(notice().textContent).toContain(
+        "Ask an administrator for read access to view devices.",
+      );
+    });
+    expect(request.mock.calls.some(([method]) => method === "environments.list")).toBe(false);
+    gateway.publish({ phase: "offline" });
+    await waitForSolid(() =>
+      expect(notice().textContent).toContain("Reconnect to refresh devices"),
+    );
+    gateway.publish({
+      phase: "connected",
+      hello: gatewayHelloForMethods(methods, ["operator.read"]),
+    });
+    await waitForSolid(() => expect(controller.state.inventory?.environments).toEqual([]));
+    await waitForSolid(() => {
+      expect(notice().style.visibility).not.toBe("hidden");
+      expect(notice().textContent).toContain("Select a device");
+    });
+  } finally {
+    cleanupSolid();
+    runtimeConfig.dispose();
+  }
+});
