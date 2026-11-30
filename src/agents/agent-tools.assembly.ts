@@ -67,10 +67,7 @@ import { buildHarnessHostRequester } from "./harness/host-requester.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
-import {
-  filterToolsByClientCaps,
-  resolveSessionToolListingClientCaps,
-} from "./openclaw-tools.client-caps.js";
+import { filterToolsByClientCaps } from "./openclaw-tools.client-caps.js";
 import { filterParticipationTools } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
 import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
@@ -104,8 +101,7 @@ export function* assembleOpenClawCodingTools(
   const participationCeiling = options?.pluginExecutionAuthority?.participationCeiling;
   const reviewerDeviceId = participationCeiling ? undefined : options?.approvalReviewerDeviceId;
   const preparedTools = preparedSurface?.tools;
-  const listingClientCaps =
-    options?.listingClientCaps ?? resolveSessionToolListingClientCaps(options ?? {});
+  const listingClientCaps = options?.listingClientCaps;
   const sandbox = options?.sandbox?.enabled ? options.sandbox : undefined;
   const { isMemoryFlushRun, memoryFlush, memoryFlushWritePath } =
     resolveMemoryFlushToolSetup(options);
@@ -687,6 +683,7 @@ export function* assembleOpenClawCodingTools(
   const requester = buildHarnessHostRequester(options ?? {});
   const hookContext = {
     awaitSessionDiffBaseline: options?.awaitSessionDiffBaseline,
+    watchdogAttempt: options?.watchdogAttempt,
     getRunAbortDeadlineAtMs: options?.getRunAbortDeadlineAtMs,
     agentId: executionAgentId,
     ...(options?.config ? { config: options.config } : {}),

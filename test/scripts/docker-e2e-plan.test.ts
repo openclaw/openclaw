@@ -657,6 +657,33 @@ describe("scripts/lib/docker-e2e-plan", () => {
     }
   });
 
+  it("plans the eleven published npm, pnpm, and release-tag Git first hops", () => {
+    const plan = planFor({
+      selectedLaneNames: ["published-upgrade-survivor"],
+      upgradeSurvivorBaselines:
+        "2026.11.5 2026.11.10 2026.11.11 2026.11.12 2026.12.1-beta.1 2026.12.1-beta.2",
+      upgradeSurvivorScenarios: "base pnpm-first-hop git-release",
+    });
+    expect(plan.lanes.map((lane) => lane.name).toSorted()).toEqual(
+      [
+        "published-upgrade-survivor-2026.11.5",
+        "published-upgrade-survivor-2026.11.10",
+        "published-upgrade-survivor-2026.11.11",
+        "published-upgrade-survivor-2026.11.12",
+        "published-upgrade-survivor-2026.12.1-beta.1",
+        "published-upgrade-survivor-2026.12.1-beta.2",
+        "published-upgrade-survivor-2026.11.5-pnpm-first-hop",
+        "published-upgrade-survivor-2026.11.12-pnpm-first-hop",
+        "published-upgrade-survivor-2026.12.1-beta.2-pnpm-first-hop",
+        "published-upgrade-survivor-2026.11.12-git-release",
+        "published-upgrade-survivor-2026.12.1-beta.2-git-release",
+      ].toSorted(),
+    );
+    for (const lane of plan.lanes.filter((entry) => entry.name.endsWith("-git-release"))) {
+      expect(lane.command).toContain("OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE=first-hop");
+    }
+  });
+
   it("rejects pre-June baselines before scheduling against the target", () => {
     expect(() =>
       planFor({

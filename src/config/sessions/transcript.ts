@@ -187,7 +187,8 @@ export function readRecentUserAssistantTextForSession(
 
 /** Internal channel reconciliation projection; the SDK reader above stays text-only. */
 export async function readRecentUserAssistantTurnsForSession(
-  params: ReadRecentSessionConversationTextParams,
+  params: ReadRecentSessionConversationTextParams &
+    Pick<ReadRecentSessionConversationTurnOptions, "candidateMessageIds">,
   includeTurnIdentity = true,
 ): Promise<SessionRecentConversationTurn[]> {
   const sessionKey = params.sessionKey.trim();

@@ -124,6 +124,25 @@ describe("ManagedWorktreeService canonical paths", () => {
     });
   });
 
+  it("restores worktree edits when the linked source checkout records a bare primary", async () => {
+    const bare = path.join(root, "remote.git");
+    const linked = path.join(root, "linked");
+    await git(bare, "worktree", "add", "--detach", linked, "main");
+    const created = await service.create({
+      repoRoot: linked,
+      name: "bare-primary",
+      baseRef: "HEAD",
+    });
+    expect(created.repoRoot).toBe(bare);
+    await fs.writeFile(path.join(created.path, "README.md"), "retained edits\n");
+
+    const removed = await service.remove({ id: created.id, reason: "test" });
+    expect(removed).toMatchObject({ removed: true });
+    const restored = await service.restore({ id: created.id });
+    expect(restored.repoFingerprint).toBe(created.repoFingerprint);
+    expect(await read(restored.path, "README.md")).toBe("retained edits\n");
+  });
+
   it("repairs the live repository before snapshotting and a queued restore", async ({ signal }) => {
     const canonicalLiveRepo = await cloneRepository("live-normal");
     const liveIdentity = await service.resolveRepositoryIdentity(canonicalLiveRepo);

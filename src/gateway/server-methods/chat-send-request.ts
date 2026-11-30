@@ -45,6 +45,7 @@ import {
 } from "../../utils/message-channel.js";
 import type { ChatAttachment } from "../chat-attachments.js";
 import { sanitizeChatSendMessageInput } from "../chat-input-sanitize.js";
+import { gatewayInputOriginScopeError } from "../operator-refusal.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { normalizeRpcAttachmentsToChatAttachments } from "./attachment-normalize.js";
@@ -210,19 +211,22 @@ export function normalizeChatSendRequest(params: {
     return explicitOriginResult;
   }
   if (
-    (p.systemInputProvenance ||
-      p.systemProvenanceReceipt ||
-      (suppressCommandInterpretation &&
-        recoveredInput?.target.message["__openclaw"]?.suppressCommandInterpretation !== true) ||
-      explicitOriginResult.value) &&
-    !params.trustedSystemInput &&
-    !hasGatewayAdminScope(params.client)
+    p.systemInputProvenance ||
+    p.systemProvenanceReceipt ||
+    (suppressCommandInterpretation &&
+      recoveredInput?.target.message["__openclaw"]?.suppressCommandInterpretation !== true) ||
+    explicitOriginResult.value
   ) {
-    return reject(
+    const error = gatewayInputOriginScopeError(
+      params.client,
+      params.trustedSystemInput,
       p.systemInputProvenance || p.systemProvenanceReceipt || suppressCommandInterpretation
-        ? "system provenance fields require admin scope"
-        : "originating route fields require admin scope",
+        ? "system provenance"
+        : "originating route",
     );
+    if (error) {
+      return reject(error);
+    }
   }
 
   const sanitizedMessageResult = sanitizeChatSendMessageInput(p.message);

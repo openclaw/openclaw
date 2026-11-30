@@ -303,6 +303,12 @@ export function createTalkTranscriptionRelaySession(
     },
     onPartial: (text: string) => onTranscript(text, false),
     onTranscript: (text: string) => onTranscript(text, true),
+    onClose: () => {
+      const relay = relayRef.current;
+      if (relay?.draining) {
+        closeTranscriptionSession(relay, "completed");
+      }
+    },
     onError: (error: Error) => {
       const relay = getActiveRelay();
       if (!relay) {

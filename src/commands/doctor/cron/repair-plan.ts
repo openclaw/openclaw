@@ -90,6 +90,8 @@ export function formatLegacyIssuePreview(issues: CronLegacyIssueCounts): string[
       "stores a outdated schedule `kind` or stream `mode` that will be normalized",
     legacyPayloadKind: "needs payload kind normalization",
     legacyPayloadCodexModel: "still uses legacy `openai-codex/*` cron model refs",
+    legacyPayloadGeminiModel:
+      "uses retired `gemini/*` or `@gemini:` cron model refs; Doctor migrates them to google",
     legacyTaskSuggestionToolName: `still grants legacy tool \`${TASK_SUGGESTION_TOOL_NAME_MIGRATION.legacyName}\`; doctor will rename it to \`${TASK_SUGGESTION_TOOL_NAME_MIGRATION.canonicalName}\``,
     legacyImageInspectionToolName: `still relies on legacy \`${IMAGE_INSPECTION_TOOL_NAME_MIGRATION.legacyName}\` coverage; doctor will preserve equivalent \`${IMAGE_INSPECTION_TOOL_NAME_MIGRATION.canonicalName}\` access`,
     legacyAgentTurnCommandPayload: "uses an agent prompt to run a shell command",
@@ -101,6 +103,8 @@ export function formatLegacyIssuePreview(issues: CronLegacyIssueCounts): string[
       "can recover scheduled account authority from persisted owner identity",
     reconciledOwnerAccount:
       "can reconcile its owner account from persisted creator identity without changing tool permissions",
+    backfilledHumanOwner: "can save its recorded creator profile as its automation owner",
+    pausedUnprovenHumanOwner: "will be paused because its recorded creator profile has no ID",
     invalidSchedule: "has an invalid persisted schedule and will be removed",
     invalidPayload: "has an invalid persisted payload and will be removed",
   };
