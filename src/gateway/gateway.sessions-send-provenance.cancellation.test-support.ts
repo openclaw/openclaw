@@ -179,7 +179,8 @@ export async function verifyCollaborativeCancellation(signal: AbortSignal) {
           } else {
             expect(bobResult.error, id).toBeUndefined();
             expect(bobResult.result?.deferredToActiveRun).toBe("followup");
-            expect(replies).toContainEqual({
+            // A steer that falls back is not an explicit /followup command.
+            expect(replies).not.toContainEqual({
               sender: "bob",
               text: FOLLOWUP_REPLY,
             });

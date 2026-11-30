@@ -427,6 +427,9 @@ beforeAll(async () => {
     gateway: { auth: { mode: "token", token } },
     hooks: { enabled: false },
     logging: { consoleLevel: "error", audit: { enabled: false, executionIdentity: false } },
+    // Keep the refusal scenarios on the strict preset. The default queues a separate
+    // follow-up rather than admitting the source into the incumbent's turn.
+    messages: { queue: { collaborativeSteeringFallback: "reject" } },
     models: {
       mode: "replace",
       providers: {
