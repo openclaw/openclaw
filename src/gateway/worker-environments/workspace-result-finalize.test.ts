@@ -100,6 +100,63 @@ vi.mock("../../node-host/node-worker-transfer-client.js", async (importOriginal)
 beforeEach(setupWorkerTurnLauncherTest);
 afterEach(cleanupWorkerTurnLauncherTest);
 
+it.each(["reconcile", "cancel", "resume"] as const)(
+  "preserves the first %s failure when resuming a workspace fails",
+  async (stage) => {
+    const placement = await activePlacement();
+    const claim = await claimLocalTurn("failed-result");
+    await placements.markWorkspaceResultPending(claim);
+    const controller = new AbortController();
+    const primary = new TypeError("workspace reconciliation interrupted");
+    const releaseError = new Error("workspace resume failed");
+    const resume = vi.fn(async () => {
+      throw releaseError;
+    });
+    const operation = reconcileWorkspaceAfterTurn({
+      placement,
+      placements,
+      workspaceOperations: createWorkerWorkspaceOperationCoordinator(),
+      turnClaim: claim,
+      workspace: { kind: "local", path: root },
+      transcriptTarget: sessionTarget,
+      ...(stage === "cancel" ? { beforeTurn: true, beforeTurnSignal: controller.signal } : {}),
+      tunnel: workspaceTunnel({
+        quiesceWorkspace: async () => ({ assertActive: async () => {}, resume }),
+        reconcileWorkspace: async (request) => {
+          if (stage === "resume") {
+            return reconcileUnchangedLocalWorkspace(request);
+          }
+          if (stage === "cancel") {
+            controller.abort(primary);
+          }
+          throw primary;
+        },
+      }),
+    });
+    const expected = stage === "resume" ? releaseError : primary;
+    if (stage === "cancel") {
+      await expect(operation).rejects.toBe(primary);
+    } else {
+      await expect(operation).rejects.toMatchObject({ cause: expected });
+    }
+    expect(resume).toHaveBeenCalledOnce();
+    expect(await placements.listPendingWorkspaceResultsAsync(SESSION_ID)).toMatchObject([
+      { claimId: claim.claimId },
+    ]);
+    const notices = SessionManager.open(sessionTarget)
+      .getPersistedEntries()
+      .filter(
+        (entry) =>
+          entry.type === "custom_message" && entry.customType === "cloud-workspace-recovery-failed",
+      );
+    expect(notices).toMatchObject(
+      stage === "cancel"
+        ? []
+        : [{ display: true, details: { error: expect.stringContaining(expected.message) } }],
+    );
+  },
+);
+
 it.each(
   (["prior", "report"] as const).flatMap((phase) =>
     (["current", "draining", "claim", "session"] as const).map((change) => ({ phase, change })),
