@@ -299,6 +299,28 @@ it.each([
   expect(deferredNotifications.map((notice) => notice.kind)).toContain("failure-alert");
 });
 
+it.each([
+  { resetMs: undefined, retryMs: 30_010, alert: false },
+  { resetMs: -1, retryMs: 30_010, alert: false },
+  { resetMs: 20_000, retryMs: 30_010, alert: false },
+  { resetMs: 3_600_000, retryMs: 3_600_000, alert: true },
+])("keeps a one-shot retry past its provider reset ($resetMs)", ({ resetMs, retryMs, alert }) => {
+  const { job, apply, deferredNotifications } = outcomeFixture(startedAt, {
+    schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+    failureAlert: { after: 1, cooldownMs: 0 },
+  });
+  apply({
+    status: "error",
+    error: "429 rate limited",
+    provider: "openai",
+    rateLimitResetAt: resetMs === undefined ? undefined : startedAt + resetMs,
+  });
+  expect(job.enabled).toBe(true);
+  expect(job.state.consecutiveErrors).toBe(1);
+  expect(job.state.nextRunAtMs).toBe(startedAt + retryMs);
+  expect(deferredNotifications.some((notice) => notice.kind === "failure-alert")).toBe(alert);
+});
+
 it("moves a quick retry to a reset just past its backoff instead of the next daily slot", () => {
   const resetAt = startedAt + 45_000;
   const { job, apply } = outcomeFixture(startedAt, {
@@ -319,6 +341,8 @@ it.each([
   { path: "isolated", expr: "0 6,10,14,18 * * 1-5", resetMs: 6 * 24 * 60 * 60_000 + 30 * 60_000 },
   { path: "session-target", expr: "0 6,10,14,18 * * 1-5", resetMs: 6 * 24 * 60 * 60_000 },
   { path: "isolated", expr: "*/5 * * * *", resetMs: 20 * 60_000 + 30_000 },
+  { path: "isolated", expr: "at", resetMs: 60 * 60_000 },
+  { path: "session-target", expr: "at", resetMs: 60 * 60_000 },
 ] as const)(
   "keeps the $path job ($expr) at its first slot after the provider's reset across restart",
   async ({ path, expr, resetMs }) => {
@@ -330,14 +354,17 @@ it.each([
         id: `rate-limited-${path}`,
         name: "rate limited",
         scheduledAt: now,
-        schedule: { kind: "cron", expr, tz: "UTC", staggerMs: 0 },
+        schedule:
+          expr === "at"
+            ? { kind: "at", at: new Date(now).toISOString() }
+            : { kind: "cron", expr, tz: "UTC", staggerMs: 0 },
         payload: { kind: "agentTurn", message: "report" },
         state: { nextRunAtMs: now },
       }),
       ...(path === "session-target" ? { sessionTarget: "session:agent:main:target" as const } : {}),
     };
     await saveCronStore(store.storePath, { version: 1, jobs: [job] });
-    const run = vi.fn(async () => ({
+    const run = vi.fn(async (): ReturnType<CronServiceDeps["runIsolatedAgentJob"]> => ({
       status: "error" as const,
       error: "429 rate limited",
       provider: "openai",
@@ -353,18 +380,31 @@ it.each([
     await onTimer(state);
     expect(run).toHaveBeenCalledOnce();
     const [persisted] = (await loadCronStore(store.storePath)).jobs;
-    const expectedNext = computeJobNextRunAtMs(job, resetAt - 1);
+    const expectedNext = expr === "at" ? resetAt : computeJobNextRunAtMs(job, resetAt - 1);
     expect(persisted?.state.nextRunAtMs).toBe(expectedNext);
 
-    const missedSlot = computeJobNextRunAtMs(job, now)!;
+    const missedSlot = expr === "at" ? now + 30_000 : computeJobNextRunAtMs(job, now)!;
+    let restartedAt = missedSlot + 1_000;
     const restarted = createCronServiceState({
       storePath: store.storePath,
-      nowMs: () => missedSlot + 1_000,
+      nowMs: () => restartedAt,
       runIsolatedAgentJob: run,
       runSessionEvent: run,
     });
     await runMissedJobs(restarted, { deferAgentWork: true });
     expect((await loadCronStore(store.storePath)).jobs[0]?.state.nextRunAtMs).toBe(expectedNext);
+    if (expr === "at") {
+      await onTimer(restarted);
+      expect(run).toHaveBeenCalledOnce();
+      run.mockResolvedValueOnce({ status: "ok" });
+      restartedAt = resetAt;
+      await onTimer(restarted);
+      expect(run).toHaveBeenCalledTimes(2);
+      expect((await loadCronStore(store.storePath)).jobs[0]).toMatchObject({
+        enabled: false,
+        state: { lastRunStatus: "ok", consecutiveErrors: 0 },
+      });
+    }
   },
 );
 
