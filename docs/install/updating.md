@@ -523,6 +523,14 @@ the existing batch reload check. A record changed again before reload is refused
 Removed records do not hot-unload a running plugin; the existing metadata-only
 removal policy takes effect at the next Gateway start.
 
+Every ordinary Gateway boot also converges installed plugins after readiness,
+including after a manual or root-owned package replacement. It uses the service
+account's state and the existing plugin reload lifecycle, without creating an
+update run or sending another result notice. This unattended work never inherits
+capability consent from an earlier update; failures are logged with recovery
+guidance. Active trials defer ordinary maintenance and keep their own required
+plugin work and explicit consent.
+
 Candidate Doctor's retirement-only pass retains deferred advisory inspection
 selectors in its result. Shipped v2026.11.7 and v2026.11.10-beta.1 updaters read
 the last Doctor result and run those inspections after Gateway readiness; a
