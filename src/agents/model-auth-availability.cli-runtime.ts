@@ -50,14 +50,28 @@ export function createCliRuntimeModelAuthEvaluator(
     evaluation: ModelAuthAvailabilityEvaluation,
     configuredRuntimePolicy?: ReturnType<typeof resolveModelRuntimePolicy>,
   ): ModelAuthAvailabilityEvaluation | undefined => {
-    if (ref.runtimeId === "openclaw" || evaluation.routeResolution !== null) {
+    const selectedProfileId = ref.pinnedProfileId?.trim() || ref.preferredProfileId?.trim();
+    // An explicit CLI owns native-login readiness; selected accounts keep their provider result.
+    if (
+      ref.runtimeId === "openclaw" ||
+      // Preserve a usable provider account even without a route artifact. A native-only pin
+      // can still be resolved by the CLI when the provider evaluator found no usable account.
+      (ref.runtimeId &&
+        ref.runtimeId !== "auto" &&
+        evaluation.availability === true &&
+        evaluation.selectedProfileId) ||
+      (evaluation.routeResolution !== null &&
+        (!ref.runtimeId ||
+          ref.runtimeId === "auto" ||
+          selectedProfileId ||
+          evaluation.selectedProfileId))
+    ) {
       return undefined;
     }
     const normalizedProvider = normalizeProviderId(provider);
     if (normalizedProvider === "openai") {
       return undefined;
     }
-    const selectedProfileId = ref.pinnedProfileId?.trim() || ref.preferredProfileId?.trim();
     // Direct CLI refs have no alias, but still own plugin and selected-account checks.
     const runtimeProvider =
       ref.runtimeId && ref.runtimeId !== "auto"
