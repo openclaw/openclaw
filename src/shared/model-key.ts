@@ -10,6 +10,10 @@ export function modelKey(provider: string, model: string): string {
   if (!modelId) {
     return providerId;
   }
+  // A native Ollama tag can itself start with the registry namespace "ollama/".
+  if (normalizeLowercaseStringOrEmpty(providerId) === "ollama") {
+    return `${providerId}/${modelId}`;
+  }
   return normalizeLowercaseStringOrEmpty(modelId).startsWith(
     `${normalizeLowercaseStringOrEmpty(providerId)}/`,
   )

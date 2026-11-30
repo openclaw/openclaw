@@ -123,7 +123,9 @@ function normalizeProviderModelId(
   model: string,
   options?: ModelRefNormalizeOptions,
 ): string {
-  const providerModel = stripSelfProviderModelPrefix(provider, model);
+  // Ollama tags can literally start with "ollama/" after the route has been split.
+  const providerModel =
+    provider === "ollama" ? model : stripSelfProviderModelPrefix(provider, model);
   const staticModelId = normalizeStaticProviderModelId(provider, providerModel, options);
   if (options?.allowPluginNormalization === false) {
     return staticModelId;
