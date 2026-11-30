@@ -43,7 +43,11 @@ import type {
   CallGatewayOptions,
 } from "./call-options.js";
 import { ensureGatewaySupportsRequiredFeatures } from "./call-required-features.js";
-import { fitScopesToStoredDeviceGrant, resolveCliScopeRetry } from "./call-scopes.js";
+import {
+  fitScopesToStoredDeviceGrant,
+  resolveCliScopeRetry,
+  resolveDefaultCliScopes,
+} from "./call-scopes.js";
 import { isReadOnlyGatewayCliCall } from "./cli-read-policy.js";
 import {
   ensureExplicitGatewayAuth,
@@ -962,14 +966,7 @@ export async function callGatewayCli<T = Record<string, unknown>>(
   if (Array.isArray(input.scopes)) {
     return await callGatewayWithScopes(opts, input.scopes, { explicitScopes: true });
   }
-  const {
-    CLI_DEFAULT_OPERATOR_SCOPES,
-    isGatewayMethodClassified,
-    resolveLeastPrivilegeOperatorScopesForMethod,
-  } = await import("./method-scopes.js");
-  const scopes = isGatewayMethodClassified(input.method)
-    ? resolveLeastPrivilegeOperatorScopesForMethod(input.method, input.params)
-    : CLI_DEFAULT_OPERATOR_SCOPES;
+  const scopes = await resolveDefaultCliScopes(input);
   if (input.method === "chat.abort" || input.method === "sessions.abort") {
     return await callGatewayWithScopes(opts, scopes, { localCliAbort: true });
   }

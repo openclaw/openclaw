@@ -33,7 +33,7 @@ function PinToggle(props: { host: AppSidebarRenderHost; entry: string }) {
         if (pinned()) {
           props.host.sessionOrganizer.removeSidebarEntry(props.entry);
         } else {
-          props.host.sessionOrganizer.writeSidebarEntryAt(props.entry, undefined, undefined);
+          props.host.sessionOrganizer.writeSidebarEntryAt(props.entry);
         }
       }}
     >
@@ -193,8 +193,6 @@ function renderAppSidebarPageEntry(
         {(tab) => renderAppSidebarPluginTab(host, tab)}
       </Show>
     ) : undefined;
-  const draggable = () =>
-    !host.sidebarSnapshot && (entry.type === "route" || entry.type === "plugin");
   return (
     <div
       class={[
@@ -204,16 +202,10 @@ function renderAppSidebarPageEntry(
         },
       ]}
       data-sidebar-entry={serialized}
-      draggable={draggable() ? "true" : "false"}
-      onDragStart={
-        entry.type === "route"
-          ? (event: DragEvent) => host.sessionOrganizer.startSidebarRouteDrag(event, entry.route)
-          : entry.type === "plugin"
-            ? (event: DragEvent) => host.sessionOrganizer.startSidebarPluginDrag(event, entry.key)
-            : undefined
-      }
+      draggable={host.sidebarSnapshot ? "false" : "true"}
+      onDragStart={(event) => host.sessionOrganizer.startSidebarEntryDrag(event, entry)}
       onDragEnd={() => {
-        if (draggable()) {
+        if (!host.sidebarSnapshot) {
           host.sessionOrganizer.finishSidebarEntryDrag();
         }
       }}
