@@ -1,11 +1,10 @@
-import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import * as sqliteHeaderProbe from "../infra/sqlite-header-probe.js";
+import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
 import { withArtifactPreservingStateReads } from "./artifact-preserving-state-reads.js";
 import {
@@ -180,6 +179,45 @@ it("refuses a missing database with unresolved journal data instead of bootstrap
   expect(fs.readFileSync(`${file}-journal`, "utf8")).toBe("retained journal bytes");
 });
 
+it.each(["direct", "artifact-preserving"] as const)(
+  "refuses a non-SQLite store on %s inspection",
+  async (read) => {
+    const root = dirs.make("state-boundary-not-sqlite-");
+    const shared = path.join(root, "state", "openclaw.sqlite");
+    fs.mkdirSync(path.dirname(shared), { recursive: true });
+    for (const bytes of ["abc", "not a database ".repeat(100)]) {
+      fs.writeFileSync(shared, bytes);
+      const discover = () => discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root });
+      await expect(
+        read === "direct" ? discover() : withArtifactPreservingStateReads(discover),
+      ).rejects.toThrow(`Cannot inspect database ${shared}. Run openclaw doctor`);
+      expect(fs.readFileSync(shared, "utf8")).toBe(bytes);
+    }
+  },
+);
+
+it.skipIf(process.platform !== "linux" && process.platform !== "darwin")(
+  "keeps a live reader's lock on the state database while inventorying it",
+  async () => {
+    const root = dirs.make("state-boundary-live-reader-");
+    const shared = path.join(root, "state", "openclaw.sqlite");
+    fs.mkdirSync(path.dirname(shared), { recursive: true });
+    {
+      using db = new DatabaseSync(shared);
+      db.exec(`PRAGMA journal_mode = WAL; ${OPENCLAW_STATE_SCHEMA_SQL}`);
+      db.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
+    }
+    using reader = new DatabaseSync(shared, { readOnly: true });
+    reader.prepare("SELECT count(*) FROM sqlite_master").get();
+    const held = [{ length: 510, pid: process.pid, start: 1073741826, type: "read" }];
+    expect(readMainDatabasePosixLocks(shared)).toEqual(held);
+    await discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root });
+    // A raw close of any descriptor of this file releases the process's POSIX locks,
+    // while SQLite still believes the reader holds them.
+    expect(readMainDatabasePosixLocks(shared)).toEqual(held);
+  },
+);
+
 it.each(["missing", "zero-byte", "uninitialized", "current-state"] as const)(
   "omits %s fresh catalogs from a schema-only upgrade inventory",
   async (layout) => {
@@ -321,73 +359,3 @@ it.each(["legacy-main", "state-db"])(
     expect(targets.some((target) => target.version === 0)).toBe(location === "legacy-main");
   },
 );
-
-it("probes database headers out-of-process so live POSIX locks are not dropped", async () => {
-  const root = dirs.make("state-boundary-header-probe-");
-  const shared = path.join(root, "state", "openclaw.sqlite");
-  fs.mkdirSync(path.dirname(shared), { recursive: true });
-  {
-    using database = new DatabaseSync(shared);
-    database.exec(OPENCLAW_STATE_SCHEMA_SQL);
-    database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
-  }
-  const probeSpy = vi.spyOn(sqliteHeaderProbe, "probeSqliteDatabaseHeaders");
-  const openSpy = vi.spyOn(fs, "openSync");
-  await withArtifactPreservingStateReads(() =>
-    discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root }),
-  );
-  expect(probeSpy).toHaveBeenCalledWith([shared]);
-  expect(openSpy.mock.calls.map((call) => String(call[0]))).not.toContain(shared);
-});
-
-it("preserves a live connection's POSIX lock on the main database file during discovery", async () => {
-  const root = dirs.make("state-boundary-live-lock-");
-  const shared = path.join(root, "state", "openclaw.sqlite");
-  fs.mkdirSync(path.dirname(shared), { recursive: true });
-  using live = new DatabaseSync(shared);
-  live.exec("PRAGMA journal_mode = WAL");
-  live.exec("PRAGMA locking_mode = EXCLUSIVE");
-  live.exec(OPENCLAW_STATE_SCHEMA_SQL);
-  live.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION}`);
-
-  const { targets } = await withArtifactPreservingStateReads(() =>
-    discoverDatabases(root, {}, { OPENCLAW_STATE_DIR: root }),
-  );
-  expect(targets).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        kind: "state",
-        path: shared,
-        version: OPENCLAW_STATE_SCHEMA_VERSION,
-      }),
-    ]),
-  );
-
-  // Verify from an independent child process that the parent's POSIX lock on
-  // the main database inode is still intact (not dropped by an in-process close).
-  const probe = childProcess.spawnSync(
-    process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      [
-        'import { DatabaseSync } from "node:sqlite";',
-        "const db = new DatabaseSync(process.env.TARGET_DB, { timeout: 0 });",
-        "try {",
-        '  db.exec("BEGIN IMMEDIATE");',
-        '  process.stdout.write("acquired");',
-        "} catch (err) {",
-        "  process.stdout.write(String(err?.message ?? err));",
-        "} finally {",
-        "  db.close();",
-        "}",
-      ].join("\n"),
-    ],
-    {
-      env: { ...process.env, TARGET_DB: shared },
-      encoding: "utf8",
-    },
-  );
-  expect(probe.status).toBe(0);
-  expect(probe.stdout).toMatch(/database is locked/i);
-});
