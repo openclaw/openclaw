@@ -50,6 +50,7 @@ import org.robolectric.util.ReflectionHelpers
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -404,6 +405,8 @@ class NodeRuntimeAgentSelectionTest {
     ReflectionHelpers.getField<Any?>(runtime, "modelCatalogRefresh") == null &&
       ReflectionHelpers.getField<Any?>(runtime, "providerModelCatalogRefresh") == null
 
+  private fun runtimeModelRequests(gateway: NodeRuntimeGatewayTestFixture): List<GatewayWireRequest> = gateway.requests.filter { it.method == "models.list" && modelReadOwner(it) != "chat" }
+
   private fun publishMetadataChange(
     runtime: NodeRuntime,
     payload: String = "{}",
@@ -419,150 +422,124 @@ class NodeRuntimeAgentSelectionTest {
   @Test
   fun selectedAgentPublishesRefreshFailureAndSuccessfulEmptyResult() =
     runBlocking {
-      val runtime = createConnectedRuntime()
-      val catalogJobs = Channel<Job>(Channel.UNLIMITED)
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       val response = AtomicReference("""{"models":[{"id":"previous","name":"Previous","provider":"fixture","available":true}]}""")
       try {
-        runtime.gatewayDataRequestOverrideForTests = { _, method, paramsJson ->
-          assertEquals(
-            "beta",
-            Json
-              .parseToJsonElement(paramsJson.orEmpty())
-              .jsonObject["agentId"]
-              ?.jsonPrimitive
-              ?.content,
-          )
-          when (method) {
-            "models.list" -> {
-              catalogJobs.send(currentCoroutineContext().job)
-              response.get()
-            }
-
-            "models.authStatus" -> {
-              """{"providers":[{"provider":"current-credential","status":"ok","profiles":[]}]}"""
+        gateway.respond = respond@{ request ->
+          if (request.method == "models.list" && modelReadOwner(request) == "chat") return@respond null
+          when (request.method) {
+            "models.list", "models.authStatus" -> {
+              assertEquals("beta", request.params["agentId"]?.jsonPrimitive?.content)
+              if (request.method == "models.list") response.get() else """{"providers":[{"provider":"current-credential","status":"ok","profiles":[]}]}"""
             }
 
             else -> {
-              error("Unexpected catalog request: $method")
+              null
             }
           }
         }
         runtime.selectChatAgent("beta")
-        withTimeout(2_000) { repeat(2) { catalogJobs.receive().join() } }
+        gateway.await {
+          runtime.providerModelCatalog.value
+            .singleOrNull()
+            ?.id == "previous" && modelCatalogsSettled(runtime)
+        }
         assertEquals(listOf("previous"), runtime.providerModelCatalog.value.map { it.id })
 
         response.set("""{"models":[{"id":"compatible","name":"Compatible","provider":"fixture","available":true}],"refreshFailed":true}""")
-        runtime.refreshProviderModels(refresh = true)
-        withTimeout(2_000) { catalogJobs.receive().join() }
-
+        val failed = gateway.captureRefresh { runtime.refreshProviderModels(refresh = true) }
+        gateway.await { failed.isCompleted }
         assertEquals(listOf("compatible"), runtime.providerModelCatalog.value.map { it.id })
         assertEquals(listOf("current-credential"), runtime.modelAuthProviders.value.map { it.id })
         assertFalse("A failed refresh must remain visible alongside its returned rows", runtime.providerModelCatalogErrorText.value.isNullOrBlank())
         assertFalse(runtime.providerModelCatalogRefreshing.value)
 
         response.set("""{"models":[],"refreshFailed":false}""")
-        runtime.refreshModelCatalog()
-        runtime.refreshProviderModels(refresh = true)
-        withTimeout(2_000) { repeat(2) { catalogJobs.receive().join() } }
+        val general = gateway.captureRefresh { runtime.refreshModelCatalog() }
+        val provider = gateway.captureRefresh { runtime.refreshProviderModels(refresh = true) }
+        gateway.await { general.isCompleted && provider.isCompleted }
         assertTrue(runtime.modelCatalog.value.isEmpty())
         assertTrue(runtime.providerModelCatalog.value.isEmpty())
         assertEquals(null, runtime.providerModelCatalogErrorText.value)
         assertFalse(runtime.providerModelCatalogRefreshing.value)
       } finally {
-        closeNodeRuntimeTestFixture(runtime)
-        catalogJobs.close()
+        gateway.close()
       }
     }
 
   @Test
   fun catalogStatusRecoveryClearsProviderWarningWithoutChangingRows() =
     runBlocking {
-      val runtime = createConnectedRuntime()
-      val originalScope = ReflectionHelpers.getField<CoroutineScope>(runtime, "scope")
-      var failTransport = false
-      var catalogReads = 0
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      val failTransport = AtomicBoolean()
       try {
-        ReflectionHelpers.setField(runtime, "scope", CoroutineScope(originalScope.coroutineContext + Dispatchers.Unconfined))
-        runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-          when (method) {
-            "models.list" -> {
-              catalogReads += 1
-              if (failTransport) error("catalog transport timed out")
+        gateway.respond = { request ->
+          when {
+            request.method == "models.list" && modelReadOwner(request) != "chat" -> {
+              if (failTransport.get()) throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "catalog read failed"))
               """{"models":[{"id":"unchanged","name":"Unchanged","provider":"fixture"}]}"""
             }
 
-            "models.authStatus" -> {
+            request.method == "models.authStatus" -> {
               """{"providers":[]}"""
             }
 
             else -> {
-              error("Unexpected status-recovery request: $method")
+              null
             }
           }
         }
-        runtime.refreshProviderModels()
+        val initial = gateway.captureRefresh { runtime.refreshProviderModels() }
+        gateway.await { initial.isCompleted }
         assertEquals(listOf("unchanged"), runtime.providerModelCatalog.value.map { it.id })
-        assertEquals(1, catalogReads)
-        failTransport = true
-        runtime.refreshProviderModels(refresh = true)
+        assertEquals(1, runtimeModelRequests(gateway).size)
+        failTransport.set(true)
+        val failed = gateway.captureRefresh { runtime.refreshProviderModels(refresh = true) }
+        gateway.await { failed.isCompleted }
         assertFalse("The failed discovery read must remain visible", runtime.providerModelCatalogErrorText.value.isNullOrBlank())
-        assertEquals(2, catalogReads)
+        assertEquals(2, runtimeModelRequests(gateway).size)
 
         // The server's unchanged discovery can finish after the app-side read failed.
-        failTransport = false
-        ReflectionHelpers.callInstanceMethod<Unit>(
-          runtime,
-          "handleGatewayEvent",
-          ReflectionHelpers.ClassParameter.from(String::class.java, "chat.metadata.changed"),
-          ReflectionHelpers.ClassParameter.from(String::class.java, """{"modelCatalogChanged":false,"modelCatalogStatusChanged":true,"authChanged":false,"commandsChanged":false}"""),
-        )
-
+        failTransport.set(false)
+        publishMetadataChange(runtime, """{"modelCatalogChanged":false,"modelCatalogStatusChanged":true,"authChanged":false,"commandsChanged":false}""")
+        gateway.await { runtimeModelRequests(gateway).size >= 3 && modelCatalogsSettled(runtime) }
         assertEquals("Successful status recovery must clear the retained provider warning", null, runtime.providerModelCatalogErrorText.value)
         assertEquals(listOf("unchanged"), runtime.providerModelCatalog.value.map { it.id })
-        assertEquals("Status recovery needs only its provider-config read", 3, catalogReads)
+        assertEquals("Status recovery needs only its provider-config read", 3, runtimeModelRequests(gateway).size)
         assertFalse(runtime.providerModelCatalogRefreshing.value)
       } finally {
-        ReflectionHelpers.setField(runtime, "scope", originalScope)
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
   @Test
   fun failedRefreshCannotRestoreRowsWithRejectedAuth() =
     runBlocking {
-      val runtime = createConnectedRuntime()
-      val catalogJobs = Channel<Job>(Channel.UNLIMITED)
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       val response = AtomicReference("""{"models":[{"id":"retired-private-model","name":"Retired private model","provider":"fixture","available":true}]}""")
       val authResponse = AtomicReference("""{"providers":[{"provider":"fixture","status":"ok","profiles":[]}]}""")
       try {
-        runtime.gatewayDataRequestOverrideForTests = { _, method, _ ->
-          when (method) {
-            "models.list" -> {
-              catalogJobs.send(currentCoroutineContext().job)
-              response.get()
-            }
-
-            "models.authStatus" -> {
-              authResponse.get()
-            }
-
-            else -> {
-              error("Unexpected catalog request: $method")
-            }
+        gateway.respond = { request ->
+          when {
+            request.method == "models.list" && modelReadOwner(request) != "chat" -> response.get()
+            request.method == "models.authStatus" -> authResponse.get()
+            else -> null
           }
         }
-        runtime.refreshModelCatalog()
-        runtime.refreshProviderModels()
-        withTimeout(2_000) { repeat(2) { catalogJobs.receive().join() } }
+        val initialGeneral = gateway.captureRefresh { runtime.refreshModelCatalog() }
+        val initialProvider = gateway.captureRefresh { runtime.refreshProviderModels() }
+        gateway.await { initialGeneral.isCompleted && initialProvider.isCompleted }
         assertEquals(listOf("retired-private-model"), runtime.modelCatalog.value.map { it.id })
         assertEquals(listOf("retired-private-model"), runtime.providerModelCatalog.value.map { it.id })
 
         response.set("""{"models":[],"refreshFailed":true,"providerOutcomes":[{"provider":"fixture","status":"auth-rejected"}]}""")
         authResponse.set("""{"providers":[{"provider":"fixture","status":"missing","profiles":[]}]}""")
-        runtime.refreshModelCatalog()
-        runtime.refreshProviderModels(refresh = true)
-        withTimeout(2_000) { repeat(2) { catalogJobs.receive().join() } }
-
+        val general = gateway.captureRefresh { runtime.refreshModelCatalog() }
+        val provider = gateway.captureRefresh { runtime.refreshProviderModels(refresh = true) }
+        gateway.await { general.isCompleted && provider.isCompleted }
         assertTrue(runtime.modelCatalog.value.isEmpty())
         assertTrue(runtime.providerModelCatalog.value.isEmpty())
         assertEquals(
@@ -573,57 +550,35 @@ class NodeRuntimeAgentSelectionTest {
         )
         assertFalse("An unavailable empty result must show the refresh failure", runtime.providerModelCatalogErrorText.value.isNullOrBlank())
       } finally {
-        closeNodeRuntimeTestFixture(runtime)
-        catalogJobs.close()
+        gateway.close()
       }
     }
 
   @Test
   fun publicationsRefreshOnlySelectedAgentCatalogsWithoutDiscovery() =
     runBlocking {
-      val runtime = createConnectedRuntime()
-      val originalScope = ReflectionHelpers.getField<CoroutineScope>(runtime, "scope")
-      val catalogRequests = Channel<Pair<JsonObject, Job>>(Channel.UNLIMITED)
-      val revision = AtomicInteger(0)
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      val revision = AtomicInteger()
       try {
-        // Settle these synchronous request stubs inline without joining unrelated runtime work.
-        ReflectionHelpers.setField(runtime, "scope", CoroutineScope(originalScope.coroutineContext + Dispatchers.Unconfined))
-        runtime.gatewayDataRequestOverrideForTests = { _, method, paramsJson ->
-          when (method) {
-            "models.list" -> {
-              catalogRequests.send(Json.parseToJsonElement(paramsJson.orEmpty()).jsonObject to currentCoroutineContext().job)
-              if (revision.get() == 0) {
-                """{"models":[]}"""
-              } else {
-                """{"models":[{"id":"model-${revision.get()}","provider":"fixture","name":"Published","available":true}]}"""
-              }
+        gateway.respond = { request ->
+          when {
+            request.method == "models.list" && modelReadOwner(request) != "chat" -> {
+              if (revision.get() == 0) """{"models":[]}""" else """{"models":[{"id":"model-${revision.get()}","provider":"fixture","name":"Published","available":true}]}"""
             }
 
-            "models.authStatus" -> {
-              assertEquals(
-                "beta",
-                Json
-                  .parseToJsonElement(paramsJson.orEmpty())
-                  .jsonObject["agentId"]
-                  ?.jsonPrimitive
-                  ?.content,
-              )
+            request.method == "models.authStatus" -> {
+              assertEquals("beta", request.params["agentId"]?.jsonPrimitive?.content)
               """{"providers":[{"provider":"credential-${revision.get()}","status":"ok","profiles":[]}]}"""
             }
 
-            "config.get" -> {
-              """{"config":{}}"""
-            }
-
             else -> {
-              error("Unexpected publication request: $method")
+              null
             }
           }
         }
         runtime.selectChatAgent("beta")
-        withTimeout(2_000) {
-          repeat(2) { catalogRequests.receive().second.join() }
-        }
+        gateway.await { runtimeModelRequests(gateway).size >= 2 && modelCatalogsSettled(runtime) }
         assertTrue(runtime.modelCatalog.value.isEmpty())
         assertTrue(runtime.providerModelCatalog.value.isEmpty())
         assertEquals(
@@ -644,25 +599,21 @@ class NodeRuntimeAgentSelectionTest {
             Triple("config.changed", "{}", true),
           )
         for ((event, payload, refreshes) in publications) {
+          val before = runtimeModelRequests(gateway).size
           revision.incrementAndGet()
-          ReflectionHelpers.callInstanceMethod<Unit>(
-            runtime,
-            "handleGatewayEvent",
-            ReflectionHelpers.ClassParameter.from(String::class.java, event),
-            ReflectionHelpers.ClassParameter.from(String::class.java, payload),
-          )
-          withTimeout(2_000) {
-            if (refreshes) {
-              publishedRevision = revision.get()
-              repeat(2) {
-                val (params, job) = catalogRequests.receive()
-                job.join()
-                assertEquals("beta", params["agentId"]?.jsonPrimitive?.content)
-                assertFalse(params.containsKey("refresh"))
-              }
+          ReflectionHelpers.callInstanceMethod<Unit>(runtime, "handleGatewayEvent", ReflectionHelpers.ClassParameter.from(String::class.java, event), ReflectionHelpers.ClassParameter.from(String::class.java, payload))
+          val expectedCount = before + if (refreshes) 2 else 0
+          gateway.await { runtimeModelRequests(gateway).size >= expectedCount && modelCatalogsSettled(runtime) }
+          gateway.awaitWire()
+          val requests = runtimeModelRequests(gateway).drop(before)
+          assertEquals("Unexpected catalog read for $event: $payload", if (refreshes) 2 else 0, requests.size)
+          if (refreshes) {
+            publishedRevision = revision.get()
+            requests.forEach { request ->
+              assertEquals("beta", request.params["agentId"]?.jsonPrimitive?.content)
+              assertFalse(request.params.containsKey("refresh"))
             }
           }
-          assertTrue("Unexpected catalog read for $event: $payload", catalogRequests.tryReceive().isFailure)
           val expectedModels = if (publishedRevision == 0) emptyList() else listOf("model-$publishedRevision")
           assertEquals(expectedModels, runtime.modelCatalog.value.map { it.id })
           assertEquals(expectedModels, runtime.providerModelCatalog.value.map { it.id })
@@ -674,88 +625,80 @@ class NodeRuntimeAgentSelectionTest {
           )
         }
       } finally {
-        ReflectionHelpers.setField(runtime, "scope", originalScope)
-        closeNodeRuntimeTestFixture(runtime)
-        catalogRequests.close()
+        gateway.close()
       }
     }
 
   @Test
   fun defaultModelReadsKeepTheLegacyGatewayContract() =
     runBlocking {
-      val runtime = createConnectedRuntime()
-      val catalogJobs = Channel<Job>(Channel.UNLIMITED)
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       try {
-        runtime.gatewayDataRequestOverrideForTests = { _, method, paramsJson ->
-          when (method) {
-            "models.list" -> {
-              catalogJobs.send(currentCoroutineContext().job)
-              if ("agentId" in Json.parseToJsonElement(paramsJson.orEmpty()).jsonObject) {
-                throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "Legacy catalog parameters unsupported"))
-              }
+        assertEquals(null, ReflectionHelpers.getField<String?>(runtime, "selectedChatAgentId"))
+        gateway.respond = { request ->
+          when {
+            request.method == "models.list" && modelReadOwner(request) != "chat" -> {
+              if ("agentId" in request.params) throw GatewayRequestRejected(ErrorShape("INVALID_REQUEST", "Legacy catalog parameters unsupported"))
               """{"models":[{"id":"legacy-model","provider":"fixture","name":"Legacy"}]}"""
             }
 
-            "models.authStatus" -> {
+            request.method == "models.authStatus" -> {
               """{"providers":[{"provider":"legacy-credential","status":"ok","profiles":[]}]}"""
             }
 
             else -> {
-              error("Unexpected model request: $method")
+              null
             }
           }
         }
-        runtime.refreshModelCatalog()
-        runtime.refreshProviderModels()
-        withTimeout(2_000) {
-          val jobs = listOf(catalogJobs.receive(), catalogJobs.receive())
-          jobs.forEach { it.join() }
-        }
+        val general = gateway.captureRefresh { runtime.refreshModelCatalog() }
+        val provider = gateway.captureRefresh { runtime.refreshProviderModels() }
+        gateway.await { general.isCompleted && provider.isCompleted }
         assertEquals(listOf("legacy-model"), runtime.modelCatalog.value.map { it.id })
         assertEquals(listOf("legacy-model"), runtime.providerModelCatalog.value.map { it.id })
         assertEquals(listOf("legacy-credential"), runtime.modelAuthProviders.value.map { it.id })
       } finally {
-        closeNodeRuntimeTestFixture(runtime)
-        catalogJobs.close()
+        gateway.close()
       }
     }
 
   @Test
   fun selectingAgentPublishesItsModelsWithoutAnotherPageRead() =
     runBlocking {
-      val runtime = createConnectedRuntime()
+      val gateway = createGateway()
+      val runtime = gateway.runtime
       try {
-        runtime.gatewayDataRequestOverrideForTests = { _, method, paramsJson ->
-          val agentId =
-            Json
-              .parseToJsonElement(paramsJson.orEmpty())
-              .jsonObject["agentId"]
-              ?.jsonPrimitive
-              ?.content ?: "alpha"
-          when (method) {
-            "models.list" -> {
-              """{"models":[{"id":"$agentId-model","provider":"fixture","name":"$agentId"}]}"""
-            }
-
-            "models.authStatus" -> {
-              """{"providers":[{"provider":"$agentId-credential","status":"ok","profiles":[]}]}"""
-            }
-
-            else -> {
-              error("Unexpected model request: $method")
-            }
+        gateway.respond = { request ->
+          val agentId = request.params["agentId"]?.jsonPrimitive?.content ?: "alpha"
+          when {
+            request.method == "models.list" && modelReadOwner(request) != "chat" -> """{"models":[{"id":"$agentId-model","provider":"fixture","name":"$agentId"}]}"""
+            request.method == "models.authStatus" -> """{"providers":[{"provider":"$agentId-credential","status":"ok","profiles":[]}]}"""
+            else -> null
           }
         }
         runtime.selectChatAgent("beta")
-
-        val catalog = withTimeout(2_000) { runtime.modelCatalog.first { it.isNotEmpty() } }
-        val providerCatalog = withTimeout(2_000) { runtime.providerModelCatalog.first { it.isNotEmpty() } }
-        val providers = withTimeout(2_000) { runtime.modelAuthProviders.first { it.isNotEmpty() } }
-        assertEquals("beta-model", catalog.single().id)
-        assertEquals("beta-model", providerCatalog.single().id)
-        assertEquals("beta-credential", providers.single().id)
+        gateway.await { runtime.modelCatalog.value.isNotEmpty() && runtime.providerModelCatalog.value.isNotEmpty() && modelCatalogsSettled(runtime) }
+        assertEquals(
+          "beta-model",
+          runtime.modelCatalog.value
+            .single()
+            .id,
+        )
+        assertEquals(
+          "beta-model",
+          runtime.providerModelCatalog.value
+            .single()
+            .id,
+        )
+        assertEquals(
+          "beta-credential",
+          runtime.modelAuthProviders.value
+            .single()
+            .id,
+        )
       } finally {
-        closeNodeRuntimeTestFixture(runtime)
+        gateway.close()
       }
     }
 
@@ -2376,16 +2319,33 @@ class NodeRuntimeAgentSelectionTest {
     )
   }
 
-  private fun createConnectedRuntime(): NodeRuntime {
+  private fun createTestRuntime(): NodeRuntime {
     val app = RuntimeEnvironment.getApplication()
     val securePrefs =
       app.getSharedPreferences(
         "openclaw.node.session.selection.test.${UUID.randomUUID()}",
         Context.MODE_PRIVATE,
       )
-    return NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs), initialReconnectSuppressed = true).also { runtime ->
+    return NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs), initialReconnectSuppressed = true)
+  }
+
+  private fun createConnectedRuntime(): NodeRuntime =
+    createTestRuntime().also { runtime ->
       ReflectionHelpers.setField(runtime, "connectedEndpoint", GatewayEndpoint.manual("127.0.0.1", 18789))
       ReflectionHelpers.setField(runtime, "operatorConnected", true)
+    }
+
+  private suspend fun createGateway(): NodeRuntimeGatewayTestFixture {
+    val gateway = NodeRuntimeGatewayTestFixture(createTestRuntime())
+    try {
+      gateway.connect(capabilities = setOf("session-scoped-model-catalog"))
+      gateway.controlRuntimeTime()
+      gateway.awaitWire()
+      gateway.requests.clear()
+      return gateway
+    } catch (failure: Throwable) {
+      gateway.close()
+      throw failure
     }
   }
 }
