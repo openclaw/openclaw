@@ -7,6 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { stampFixtureVersion } from "../update-first-hop-package-fixtures.mjs";
 import {
   assertNativeRootPackageOnly,
@@ -47,6 +48,21 @@ const runtimePath = prepareNativeRuntimePath(runtime);
 const candidateFile = path.join(runtime, "candidate.tgz");
 fs.copyFileSync(path.resolve(candidateArg), candidateFile);
 fs.chmodSync(candidateFile, 0o644);
+// The service account cannot traverse the hosted runner's private checkout home.
+// Copy the inspector's complete local import closure into our accessible runtime.
+const inspectorRoot = path.join(runtime, "inspector");
+if (system) {
+  for (const relative of [
+    "e2e/lib/upgrade-survivor/native-systemd-contract.mjs",
+    "e2e/lib/upgrade-survivor/observations.mjs",
+    "lib/release-version.mjs",
+  ]) {
+    const destination = path.join(inspectorRoot, relative);
+    fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o755 });
+    fs.copyFileSync(path.resolve(harness, "../../..", relative), destination);
+    fs.chmodSync(destination, 0o644);
+  }
+}
 const summary = {
   flow: system ? "systemd-system" : "systemd-user",
   candidateSha256: createHash("sha256").update(fs.readFileSync(candidateFile)).digest("hex"),
@@ -339,7 +355,9 @@ try {
               "--input-type=module",
               "-e",
               `import { inspectNativeSystemState } from ${JSON.stringify(
-                new URL("./native-systemd-contract.mjs", import.meta.url).href,
+                pathToFileURL(
+                  path.join(inspectorRoot, "e2e/lib/upgrade-survivor/native-systemd-contract.mjs"),
+                ).href,
               )}; console.log(JSON.stringify(inspectNativeSystemState(${JSON.stringify({
                 state,
                 uid,
