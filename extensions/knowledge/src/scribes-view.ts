@@ -718,14 +718,14 @@ function detail(
     rows.append(line);
   } else if (!runs.length && snapshot.result) {
     const line = el("div", undefined, "scribe-run");
-    const summary = el("div", resultSummary(snapshot));
+    const resultNode = el("div", resultSummary(snapshot));
     if (
       (snapshot.result.state === "done" || snapshot.result.state === "on") &&
       snapshot.result.summary
     ) {
-      summary.append(el("div", `Reported: ${snapshot.result.summary}`, "knowledge-muted"));
+      resultNode.append(el("div", `Reported: ${snapshot.result.summary}`, "knowledge-muted"));
     }
-    line.append(el("time", "Latest"), summary, el("span"));
+    line.append(el("time", "Latest"), resultNode, el("span"));
     rows.append(line);
   }
   if (!rows.children.length) {
