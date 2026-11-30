@@ -1,4 +1,5 @@
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import type { ModelAuthStatusResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { registerOpenClawIdEnglish } from "../i18n/locales/en-openclaw-id.ts";
 import { formatDurationHuman } from "../lib/format-duration.ts";
@@ -8,6 +9,7 @@ import type {
   OpenClawIdPublication,
   OpenClawIdStatusResult,
 } from "../lib/openclaw-id/types.ts";
+import { planDeadlineItems, nextChangeAt } from "./sidebar-attention-auth-deadline.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
 registerOpenClawIdEnglish();
@@ -240,5 +242,32 @@ export async function readOpenClawIdAttention(
           )
         : undefined;
     },
+  };
+}
+
+export type SidebarHealthAttention = OpenClawIdAttention & {
+  openClawId: OpenClawIdAttention | null;
+};
+
+/** Optional account notices share one lazy owner and the Inbox's health timer. */
+export async function readSidebarHealthAttention(
+  client: GatewayBrowserClient,
+  current: () => boolean,
+  enabled: boolean,
+  status: () => ModelAuthStatusResult | null,
+  agentId: () => string | null,
+  previous: SidebarHealthAttention | null,
+): Promise<SidebarHealthAttention> {
+  const openClawId = enabled
+    ? await readOpenClawIdAttention(client, current).catch(() => previous?.openClawId ?? null)
+    : null;
+  return {
+    openClawId,
+    items: (now) => [
+      ...(openClawId?.items(now) ?? []),
+      ...planDeadlineItems(status(), agentId(), now),
+    ],
+    nextChangeAt: (now) =>
+      Math.min(openClawId?.nextChangeAt(now) ?? Infinity, nextChangeAt(status(), now)),
   };
 }

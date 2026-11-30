@@ -8,6 +8,7 @@ import type {
   SidebarAttentionStoreOwner as StoreOwner,
   SidebarAttentionStoreSources,
 } from "../app/sidebar-attention-store.ts";
+import type * as OutboxRuntime from "../lib/chat/outbox-attention.ts";
 import { subscribeChatOutboxAttentionChanges } from "../lib/chat/outbox-owner-registry.ts";
 import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
 import { resolveCronJobAttention } from "../lib/cron-status.ts";
@@ -29,8 +30,8 @@ import {
   type SidebarAttentionDismissal,
 } from "./sidebar-attention-dismissals.ts";
 import { buildSidebarInboxEntries, type SidebarInboxEntry } from "./sidebar-attention-entries.ts";
+import type { SidebarHealthAttention } from "./sidebar-attention-health.ts";
 import { buildSidebarAttentionEntries } from "./sidebar-attention-items.ts";
-import type { OpenClawIdAttention } from "./sidebar-attention-openclaw-id.ts";
 import {
   resolveSidebarHistoricalUpdateAttention,
   resolveSidebarUpdateAttention,
@@ -108,9 +109,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #cronRetryAt?: number;
   #modelAuthRefresh: { generation: number; agentId: string; requested: boolean } | null = null;
   readonly #stopSubscriptions: Array<() => void>;
-  #outboxRuntime: typeof import("../lib/chat/outbox-attention.ts") | null = null;
+  #outboxRuntime: typeof OutboxRuntime | null = null;
   #disposed = false;
-  #openClawIdAttention: OpenClawIdAttention | null = null;
+  #healthAttention: SidebarHealthAttention | null = null;
   #openClawIdReadGeneration = 0;
 
   constructor(
@@ -203,7 +204,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
 
   #clearHealth(): void {
     this.#openClawIdReadGeneration += 1;
-    this.#openClawIdAttention = null;
+    this.#healthAttention = null;
     this.#clearCronJobs();
     this.#cronRetryAt = undefined;
     this.#modelAuthStatus = null;
@@ -233,7 +234,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const refreshAt = Math.min(
       this.#modelAuthRefreshAt ?? Infinity,
       this.#cronRetryAt ?? Infinity,
-      this.#openClawIdAttention?.nextChangeAt(now) ?? Infinity,
+      this.#healthAttention?.nextChangeAt(now) ?? Infinity,
     );
     if (!Number.isFinite(refreshAt)) {
       return;
@@ -292,7 +293,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       attention: [
         ...attention,
         ...(historicalUpdate ? [historicalUpdate] : []),
-        ...(this.#openClawIdAttention?.items(now) ?? []),
+        ...(this.#healthAttention?.items(now) ?? []),
       ],
       outbox,
       // Keep the Gateway snapshot intact for rollback; every Inbox surface sees the same count.
@@ -460,6 +461,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                 this.#reconcileDismissals(agentId);
                 this.#scheduleHealthRefresh();
                 this.onChange();
+                if (!this.sources.config.current.openclawIdEnabled) {
+                  this.refreshOpenClawId();
+                }
               }
             }
           } finally {
@@ -482,30 +486,42 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const client = snapshot.client;
     const revision = this.sources.gateway.connectionRevision;
     const scope = gatewayPresentationScope(this.sources.gateway);
+    const enabled = this.sources.config.current.openclawIdEnabled === true;
     const current = () =>
       !this.#disposed &&
       generation === this.#openClawIdReadGeneration &&
-      this.sources.config.current.openclawIdEnabled === true &&
+      (enabled ||
+        this.#modelAuthStatus?.providers.some((provider) =>
+          provider.profiles.some((profile) => profile.refreshExpiresAt !== undefined),
+        )) &&
       this.sources.gateway.snapshot.phase === "connected" &&
       this.sources.gateway.snapshot.client === client &&
       this.sources.gateway.connectionRevision === revision &&
       gatewayPresentationScope(this.sources.gateway) === scope;
     if (!client || !current() || !hasOperatorReadAccess(snapshot.hello?.auth ?? null)) {
-      if (this.#openClawIdAttention !== null) {
-        this.#openClawIdAttention = null;
+      if (this.#healthAttention !== null) {
+        this.#healthAttention = null;
         this.onChange();
       }
       return;
     }
     void (async () => {
-      const { readOpenClawIdAttention } = await import("./sidebar-attention-openclaw-id.ts");
+      // Timed account presentation stays outside the boot graph.
+      const { readSidebarHealthAttention } = await import("./sidebar-attention-health.ts");
       if (!current()) {
         return;
       }
-      const attention = await readOpenClawIdAttention(client, current);
+      const attention = await readSidebarHealthAttention(
+        client,
+        current,
+        enabled,
+        () => this.#modelAuthStatus,
+        () => this.#modelAuthAgentId,
+        this.#healthAttention,
+      );
       if (attention && current()) {
-        this.#openClawIdAttention = attention;
-        // Join requests count down and expire without a Gateway event; keep each row current.
+        this.#healthAttention = attention;
+        // Account notices enter their warning window and expire without a Gateway event.
         this.#scheduleHealthRefresh();
         this.onChange();
       }
@@ -578,7 +594,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.#loadGeneration += 1;
       this.loadedClient = null;
       this.#openClawIdReadGeneration += 1;
-      this.#openClawIdAttention = null;
+      this.#healthAttention = null;
       this.#scheduleHealthRefresh();
       this.onChange();
       return;

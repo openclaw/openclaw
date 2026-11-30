@@ -15,7 +15,7 @@ import type {
 } from "../lib/openclaw-id/types.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
 import { bindJoinRequestPrompt } from "./openclaw-id/join-request-prompt.tsx";
-import { readOpenClawIdAttention } from "./sidebar-attention-openclaw-id.ts";
+import { readOpenClawIdAttention } from "./sidebar-attention-health.ts";
 import { createStore, cronPage } from "./sidebar-attention-store.test-support.ts";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 
