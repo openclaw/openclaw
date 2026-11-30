@@ -1,16 +1,17 @@
 import path from "node:path";
+import { debuglog } from "node:util";
 import { expect, it, vi } from "vitest";
 import {
   buildWhatsAppInboundTransportContext,
   createTestWebInboundMessage,
   createWhatsAppReplyPlan,
 } from "../extensions/whatsapp/test-api.js";
+import { accountFollowupTurn } from "../src/auto-reply/reply/agent-runner-result-accounting.js";
 import {
   resolveFollowupDeliveryDecision,
   deliverFollowupDecision,
 } from "../src/auto-reply/reply/followup-delivery.js";
 import {
-  createAccounting,
   createSettledExecution,
   createTurn,
 } from "../src/auto-reply/reply/followup-delivery.test-helpers.js";
@@ -67,7 +68,11 @@ it("quotes only the first answer to a queued WhatsApp swipe, never its separate 
         peer: { kind: "direct", id: to },
       });
       const key = route.sessionKey;
-      const queuedAnswer = async (id: string, payloads: ReplyPayload[]) => {
+      const queuedAnswer = async (
+        id: string,
+        payloads: ReplyPayload[],
+        autoCompactionCount = 0,
+      ) => {
         const msg = createTestWebInboundMessage({ event: { id } });
         const plan = createWhatsAppReplyPlan({
           cfg,
@@ -95,6 +100,7 @@ it("quotes only the first answer to a queued WhatsApp swipe, never its separate 
           },
           {
             config: cfg,
+            verboseLevel: "on",
             messageProvider: "whatsapp",
             sessionKey: key,
             sessionFile: path.join(state.sessionsDir(), "queued.jsonl"),
@@ -108,17 +114,32 @@ it("quotes only the first answer to a queued WhatsApp swipe, never its separate 
           try {
             const turn = createTurn({ config: cfg, queued });
             const execution = createSettledExecution();
-            const decision = await resolveFollowupDeliveryDecision({
-              turn,
-              execution,
-              accounting: createAccounting(payloads, { usage: { input: 12, output: 3 } }),
-            });
-            expect(decision.kind).toBe("deliver");
+            execution.outcome.autoCompactionCount = autoCompactionCount;
+            execution.outcome.result.payloads = payloads;
+            execution.outcome.result.meta.agentMeta = {
+              sessionId: queued.run.sessionId,
+              ...execution.outcome.resolved,
+              usage: { input: 12, output: 3, cost: { total: 0 } },
+            };
             const defaults = {
               defaultModel: queued.run.model,
               typing: createMockTypingController(),
               typingMode: "never" as const,
             };
+            const accounting = await accountFollowupTurn({
+              turn,
+              defaults,
+              execution: {
+                execution,
+                runStartedAt: Date.now(),
+                sessionCtx: {},
+                pendingToolTasks: new Set(),
+                commentaryPayloadsEnabled: false,
+                progress: { drain: async () => {} },
+              },
+            });
+            const decision = await resolveFollowupDeliveryDecision({ turn, execution, accounting });
+            expect(decision.kind).toBe("deliver");
             await deliverFollowupDecision({
               decision,
               turn,
@@ -134,15 +155,21 @@ it("quotes only the first answer to a queued WhatsApp swipe, never its separate 
         await done.promise;
       };
       await queuedAnswer("text-question", [{ text: "First" }, { text: "Second" }]);
-      await queuedAnswer("media-question", [
-        { mediaUrls: ["https://example.org/answer.png", "https://example.org/second.png"] },
-      ]);
+      const media = {
+        mediaUrls: ["https://example.org/answer.png", "https://example.org/second.png"],
+      };
+      await queuedAnswer("media-question", [media]);
+      await queuedAnswer("compacted-question", [media], 1);
+      debuglog("whatsapp-quote")("writer targets: %j", sends);
       expect(sends, JSON.stringify(sends)).toEqual([
         ["First", "text-question"],
         ["Second\nUsage: 12 in / 3 out", null],
         ["answer.png", "media-question"],
         ["second.png", null],
         ["Usage: 12 in / 3 out", null],
+        ["🧹 Auto-compaction complete.\nUsage: 12 in / 3 out", null],
+        ["answer.png", "compacted-question"],
+        ["second.png", null],
       ]);
     } finally {
       rollbackStagedPluginRegistry(previous);
