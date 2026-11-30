@@ -170,7 +170,7 @@ export function registerRequesterWakeSettlementBoundaryTests<Response>({
           .filter((event) => event.customType === "subagent-completion");
         expect(statuses).toEqual([
           expect.objectContaining({
-            display: false,
+            display: true,
             content: expect.stringContaining("saved result run-unbound"),
             details: expect.objectContaining({ childRunIds: ["run-unbound"] }),
           }),

@@ -16,6 +16,7 @@ import { readSubagentRunAnnounceResult } from "../announce/subagent-announce-out
 import { retireSubagentCompletionControllerInput } from "../registry/subagent-controller-inputs.js";
 import {
   ensureDeliveryState,
+  getDeliveryLastError,
   hasConsumedRequesterInput,
 } from "../registry/subagent-delivery-state.js";
 import {
@@ -118,10 +119,15 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number): Prom
 }
 
 /**
- * Appends the children's end state to the requester transcript as model-visible history.
- * This is the delivery; a wake turn is best-effort. Consumed input is already in history.
+ * Appends the children's end state to the requester transcript as displayed, model-visible
+ * history. This is the delivery when no requester turn took the result, so the person sees why
+ * and what the child returned even if the requester never runs again. Consumed input is already
+ * in history.
  */
-async function appendChildStatusToRequester(batch: readonly SubagentRunRecord[]): Promise<void> {
+async function appendChildStatusToRequester(
+  batch: readonly SubagentRunRecord[],
+  reason: string | undefined,
+): Promise<void> {
   const shown = batch.filter(
     (child) =>
       child.expectsCompletionMessage !== false &&
@@ -152,14 +158,14 @@ async function appendChildStatusToRequester(batch: readonly SubagentRunRecord[])
   // this append fails and another child appends first, the retry repeats this entry. Accepted:
   // a rare repeated history line, never a lost result.
   const runId = buildAnnounceIdempotencyKey(`subagent-status:${runIds.join(",")}`);
-  // Children are joined by "\n\n"; reserve those separators before sharing the budget.
+  const intro = `This chat did not receive ${shown.length === 1 ? "this child result" : "these child results"} in a turn${reason ? ` (${truncateUtf16Safe(reason, 500)})` : ""}.`;
+  // The intro and every "\n\n" join come out of the entry budget before children share it.
   const budget = Math.min(
     MAX_CHILD_STATUS_CHARS,
-    Math.floor((MAX_STATUS_CHARS - 2 * (shown.length - 1)) / shown.length),
+    Math.floor((MAX_STATUS_CHARS - intro.length - 2 * shown.length) / shown.length),
   );
-  const content = (await Promise.all(shown.map((child) => formatChildStatus(child, budget)))).join(
-    "\n\n",
-  );
+  const statuses = await Promise.all(shown.map((child) => formatChildStatus(child, budget)));
+  const content = [intro, ...statuses].join("\n\n");
   const result = await runWithoutOwnedSessionTranscriptWrites(() =>
     appendSessionTranscriptReport(
       {
@@ -175,7 +181,7 @@ async function appendChildStatusToRequester(batch: readonly SubagentRunRecord[])
             ? undefined
             : {
                 customType: CHILD_STATUS_CUSTOM_TYPE,
-                display: false,
+                display: true,
                 content,
                 details: { runId, childRunIds: shown.map((child) => child.runId) },
               },
@@ -528,7 +534,7 @@ export async function settleSubagentCompletionInHistory(
   params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
 ): Promise<boolean> {
   // The history entry must commit before the row can retire its result.
-  await appendChildStatusToRequester([params.subagent]);
+  await appendChildStatusToRequester([params.subagent], getDeliveryLastError(params.subagent));
   const result = await mutateCompletion(
     [params.subagent],
     (rows) => {
@@ -666,6 +672,7 @@ export async function mutateRequesterCompletionBatch(
     // Delete cleanup may retire the last result row. Its history entry must commit first.
     await appendChildStatusToRequester(
       params.entries.map((entry) => subagentRuns.get(entry.runId) ?? entry),
+      params.operation.outcome.error,
     );
   }
   const publication = await mutateCompletion(

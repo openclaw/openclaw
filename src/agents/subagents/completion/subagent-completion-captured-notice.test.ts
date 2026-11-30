@@ -71,7 +71,7 @@ it("preserves captured results in model-visible requester history", async () => 
   });
   const notice = await readNotice();
   expect(notice).toMatchObject({
-    display: false,
+    display: true,
     details: { childRunIds: batch.map((child) => child.runId) },
   });
   expect(notice).not.toHaveProperty("excludeFromContext");
