@@ -20,7 +20,6 @@ export function planDeadlineItems(
       const deadline = profile.refreshExpiresAt;
       if (
         profile.type !== "oauth" ||
-        profile.subscriptionType !== "google-ai-ultra" ||
         deadline === undefined ||
         deadline <= now ||
         deadline - now > WARNING_WINDOW_MS
@@ -60,10 +59,7 @@ export function nextChangeAt(status: ModelAuthStatusResult | null, now: number):
   let next = Infinity;
   for (const provider of status?.providers ?? []) {
     for (const profile of provider.profiles) {
-      if (
-        profile.subscriptionType !== "google-ai-ultra" ||
-        profile.refreshExpiresAt === undefined
-      ) {
+      if (profile.refreshExpiresAt === undefined) {
         continue;
       }
       for (const at of [profile.refreshExpiresAt - WARNING_WINDOW_MS, profile.refreshExpiresAt]) {

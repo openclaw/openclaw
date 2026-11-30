@@ -27,7 +27,7 @@ function setup() {
     ts: Date.now(),
     providers: [
       {
-        provider: "google-gemini-cli",
+        provider: "google",
         displayName: "Google",
         status: "ok",
         profiles: [
@@ -35,7 +35,6 @@ function setup() {
             profileId: "google:personal",
             type: "oauth",
             status: "ok",
-            subscriptionType: "google-ai-ultra",
             planLabel: "Google AI Ultra",
             email: "alex@example.com",
             refreshExpiresAt: deadline,
