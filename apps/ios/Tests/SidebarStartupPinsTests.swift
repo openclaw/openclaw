@@ -73,6 +73,59 @@ final class SidebarStartupPinsTests: XCTestCase {
         XCTAssertEqual(cold.displayedSidebarPins, IOSSidebarPins())
     }
 
+    func testColdLaunchRefreshIndicatorWaitsHalfASecondAndStopsOnResponse() async throws {
+        let gateway = UUID().uuidString
+        let app = NodeAppModel()
+        app.connectedGatewayID = gateway
+        app.gatewayDefaultAgentId = "main"
+        let device = DeviceIdentityStore.loadOrCreate()
+        DeviceAuthStore.storeToken(
+            deviceId: device.deviceId,
+            role: "operator",
+            token: UUID().uuidString,
+            gatewayID: gateway)
+        defer { DeviceAuthStore.clearToken(deviceId: device.deviceId, role: "operator", gatewayID: gateway) }
+        let binding = try XCTUnwrap(app.sidebarCredentialBinding)
+        let cache = try XCTUnwrap(app.makeChatOfflineStore())
+        let pin = OpenClawChatSessionEntry(key: "agent:main:atlas", kind: "direct", label: "Atlas")
+        let account = GatewaySessionInfo(profileID: "viewer")
+        let model = RootSidebarModel()
+        app.apply(.attemptStarted, to: .operator, route: nil)
+        XCTAssertNil(model.pendingRosterOwner(appModel: app), "An empty sidebar has no refresh indicator")
+        await cache.storeSidebarSessions(
+            [pin],
+            agentID: "main",
+            roster: .init(profileID: "viewer", credentialBinding: binding, pinKeys: [pin.key]))
+        await model.refresh(appModel: app)
+        XCTAssertEqual(model.sessions.map(\.key), [pin.key])
+        let owner = try XCTUnwrap(model.pendingRosterOwner(appModel: app), "Waiting on the first connection")
+
+        let clockStarted = expectation(description: "Waiting for the indicator deadline")
+        let (ticks, clock) = AsyncStream<Void>.makeStream()
+        defer { clock.finish() }
+        model.sessionRefreshSleep = { delay in
+            XCTAssertEqual(delay, .milliseconds(500))
+            var iterator = ticks.makeAsyncIterator()
+            clockStarted.fulfill()
+            _ = await iterator.next()
+        }
+        let indicator = Task { await model.delayRefreshIndicator(for: owner) }
+        let started = await XCTWaiter.fulfillment(of: [clockStarted], timeout: 2)
+        guard started == .completed else { return XCTFail("The delay never started") }
+        XCTAssertFalse(model.showsRefreshIndicator(for: model.pendingRosterOwner(appModel: app)))
+        clock.yield(())
+        await indicator.value
+        XCTAssertTrue(model.showsRefreshIndicator(for: model.pendingRosterOwner(appModel: app)))
+
+        app.apply(.connected(account), to: .operator, route: nil)
+        XCTAssertEqual(model.pendingRosterOwner(appModel: app), owner, "Do not restart the delay at handshake")
+        XCTAssertTrue(model.showsRefreshIndicator(for: model.pendingRosterOwner(appModel: app)))
+        model.testRosterLoad = { .init(sessions: [pin], isCached: false) }
+        await model.refresh(appModel: app) { _ in nil }
+        XCTAssertNil(model.pendingRosterOwner(appModel: app))
+        XCTAssertFalse(model.showsRefreshIndicator(for: model.pendingRosterOwner(appModel: app)))
+    }
+
     func testChatCacheWriteCannotReplaceConfirmedSidebarRoster() async throws {
         let gateway = UUID().uuidString
         let model = NodeAppModel()

@@ -348,6 +348,7 @@ final class RootSidebarModel {
         }
         switch appModel.connection.operator {
         case .connecting(reconnect: true): return owner
+        case .connecting(reconnect: false): return appModel.cachedSidebarOwner == owner ? owner : nil
         case .connected:
             let awaitingRoster = self.loadedDrawerRosterAuthority != appModel.operatorAuthorityGeneration
             return self.isRefreshing || awaitingRoster ? owner : nil
