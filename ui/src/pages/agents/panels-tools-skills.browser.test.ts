@@ -399,6 +399,28 @@ describe("agents tools panel (browser)", () => {
     },
   );
 
+  it.each([
+    { local: undefined, expected: ["read", "web_*", "tts"] },
+    { local: [], expected: ["tts"] },
+  ])(
+    "adds an agent grant without losing inherited or explicit-empty semantics",
+    ({ local, expected }) => {
+      const onOverridesChange = vi.fn();
+      const { container } = mountTools({
+        configForm: {
+          tools: { profile: "minimal", alsoAllow: ["read", "web_*"] },
+          agents: { entries: { main: { tools: { alsoAllow: local } } } },
+        },
+        catalog: policyCatalog(["read", "tts"], "minimal"),
+        onOverridesChange,
+      });
+      const tts = toolSwitch(container, "tts");
+      tts.checked = true;
+      tts.dispatchEvent(new Event("change", { bubbles: true }));
+      expect(onOverridesChange).toHaveBeenCalledExactlyOnceWith("main", expected, []);
+    },
+  );
+
   it("edits fallback tool access without selecting Full and can return to Inherit", async () => {
     const onOverridesChange = vi.fn();
     const onProfileChange = vi.fn();

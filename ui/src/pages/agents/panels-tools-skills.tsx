@@ -123,9 +123,13 @@ export function AgentTools(
   const hasConfig = () => params.canReadConfig && params.configForm !== null;
   const canEdit = () => hasConfig() && params.canUpdateConfig && !hasAgentAllow();
   const editable = () => canEdit() && !params.configLoading && !params.configSaving;
+  const localAlsoAllow = () => {
+    const allow = agentTools().alsoAllow;
+    return !hasAgentAllow() && Array.isArray(allow) ? allow : undefined;
+  };
   const alsoAllow = createMemo(() => {
-    const tools = agentTools();
-    return hasAgentAllow() ? [] : Array.isArray(tools.alsoAllow) ? tools.alsoAllow : [];
+    const inherited = globalTools().alsoAllow;
+    return localAlsoAllow() ?? (!hasAgentAllow() && Array.isArray(inherited) ? inherited : []);
   });
   const configuredDeny = createMemo(() => {
     const tools = agentTools();
@@ -219,22 +223,23 @@ export function AgentTools(
   }
 
   const handleToolsUpdate = (targetIds: string[], nextEnabled: boolean) => {
-    const nextAllow = new Set(normalizeToolList(alsoAllow()));
+    const local = localAlsoAllow();
+    let nextAllow = local && new Set(normalizeToolList(local));
     const nextDeny = new Set(normalizeToolList(deny()));
     for (const toolId of targetIds) {
       const baseAllowed = resolveAllowed(toolId).baseAllowed;
       const normalized = normalizeToolPolicyName(toolId);
       if (nextEnabled) {
         nextDeny.delete(normalized);
-        if (!baseAllowed) {
-          nextAllow.add(normalized);
+        if (!baseAllowed && (local || !matchesAllow()(toolId))) {
+          (nextAllow ??= new Set(normalizeToolList(alsoAllow()))).add(normalized);
         }
       } else {
-        nextAllow.delete(normalized);
+        nextAllow?.delete(normalized);
         nextDeny.add(normalized);
       }
     }
-    params.onOverridesChange(params.agentId, [...nextAllow], [...nextDeny]);
+    params.onOverridesChange(params.agentId, nextAllow && [...nextAllow], [...nextDeny]);
   };
 
   function Configuration(props: {
