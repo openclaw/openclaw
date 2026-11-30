@@ -8,6 +8,7 @@ import {
 import { formatErrorMessage } from "../infra/errors.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
+import { trackSessionControllerSourceWork } from "../sessions/session-controller.mailbox.js";
 import {
   getRpcSourceIdentity,
   isEnqueuedRpcSource,
@@ -105,6 +106,10 @@ export async function stopWorkStartedBy(
     const name = getResidentUserProfileDisplay(profileId).displayName ?? "a former member";
     const warn = (message: string) =>
       context.logGateway.warn(`Could not record stopped runs in ${stoppedKey}: ${message}`);
+    if (!conversation) {
+      warn("the stopped conversation could not be identified");
+      continue;
+    }
     const recordNotice = async () => {
       // Reset keeps the transcript id and starts a new conversation; the notice belongs to the
       // one these runs were stopped in, so it holds that conversation's incarnation.
@@ -114,11 +119,9 @@ export async function stopWorkStartedBy(
       // is logged as a reset.
       let lease: TranscriptLease | undefined;
       try {
-        lease =
-          conversation &&
-          (await acquireTranscriptLease(conversation.chat, conversation.pin, {
-            exact: "lifecycle",
-          }));
+        lease = await acquireTranscriptLease(conversation.chat, conversation.pin, {
+          exact: "lifecycle",
+        });
         const notice = await injectGatewayAssistantMessage(
           context,
           {
@@ -127,11 +130,11 @@ export async function stopWorkStartedBy(
             message: accessLossStopText(count, name),
             literal: true,
           },
-          lease?.assertCurrent,
+          lease.assertCurrent,
         );
         if (!notice.ok) {
           // The inject reports a revoked hold as an ordinary failure; ask the hold itself.
-          lease?.assertCurrent();
+          lease.assertCurrent();
           warn(notice.error.message);
         }
       } catch (error) {
@@ -173,8 +176,10 @@ async function stopRun(
 ) {
   const { sessionKey, agentId } = getRpcSourceIdentity(active);
   const cfg = context.getRuntimeConfig();
-  // The notice pins the conversation the run was stopped in, read before the Stop.
-  const session = await prepareChatAbortSessionSnapshot({ cfg, key: sessionKey, agentId });
+  // Reset joins this source's work before rotating its lifecycle revision. Keep the
+  // snapshot under that fence, but never wait for transcript I/O before cancelling.
+  const snapshot = prepareChatAbortSessionSnapshot({ cfg, key: sessionKey, agentId });
+  trackSessionControllerSourceWork(active.input, snapshot);
   const { aborted, descendants, failure } = await stopExactClientRun({
     ops: createChatAbortOps(context),
     cfg,
@@ -193,6 +198,7 @@ async function stopRun(
   if (descendants?.status === "error") {
     throw new Error(descendants.error);
   }
+  const session = await snapshot;
   const stoppedIn = session.ok ? session.value : undefined;
   const conversation: StoppedConversation | undefined =
     stoppedIn?.storePath && stoppedIn.entry?.sessionId

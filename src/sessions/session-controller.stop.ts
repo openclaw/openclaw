@@ -59,6 +59,7 @@ export type SessionStopSource =
   | "channel-user"
   | "client-session"
   | "client-run"
+  | "access-loss"
   | "talk"
   | "mutation"
   | "interrupt"
@@ -90,6 +91,7 @@ const SESSION_STOP_POLICY = {
   "channel-user": { ...commandStop, recordMessageCutoff: true },
   "client-session": commandStop,
   "client-run": commandStop,
+  "access-loss": commandStop,
   talk: { ...commandStop, cancelQueued: false },
   mutation: ownerStop,
   interrupt: { ...ownerStop, cancelQueued: true },
@@ -295,7 +297,8 @@ function applySessionControllerStop(
     const wasRetiring = input.retirementRequested;
     const wasAborted = input.abortSignal.aborted;
     const cancel = once(
-      () => abortSessionControllerInput(input, reason, assertCurrent),
+      () =>
+        abortSessionControllerInput(input, reason, assertCurrent, params.source === "access-loss"),
       () =>
         (!hadResult && operation?.result?.kind === "aborted") ||
         (!wasRetiring &&

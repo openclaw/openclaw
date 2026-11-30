@@ -383,7 +383,7 @@ export async function handleChatAbortRequestWithLifecycle(
         },
       );
       if (inputWithdrawn) {
-        active.adapter.abortStopReason = "rpc";
+        active.adapter.abortStopReason ??= "rpc";
         inputWithdrawn = hold.commit("rpc");
         if (inputWithdrawn) {
           emitSessionsChanged(

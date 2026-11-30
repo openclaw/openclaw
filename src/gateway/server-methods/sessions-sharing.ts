@@ -329,7 +329,7 @@ function createSessionMemberMutationHandler(
       const managed = access.target;
       let addActor: SharingActorFacts | undefined;
       let refused = false;
-      let lostAccess: Parameters<typeof stopWorkStartedBy>[1] | undefined;
+      let stopped: Promise<void> | undefined;
       if (action === "add") {
         const projection = requireSessionRowProjection(context);
         do {
@@ -405,17 +405,17 @@ function createSessionMemberMutationHandler(
           actor = actorIdentity(client);
         }
         if (action === "remove") {
-          lostAccess = {
-            profileId: params.identityId,
-            sessionKey: current.canonicalKey,
-            stopReason: "access-removed",
-          };
           publishSessionMemberAccessReduced({
             context,
             actor,
             target: current,
             identityId: params.identityId,
             ts: now,
+          });
+          stopped = stopWorkStartedBy(context, {
+            profileId: params.identityId,
+            sessionKey: current.canonicalKey,
+            stopReason: "access-removed",
           });
           return;
         }
@@ -435,10 +435,7 @@ function createSessionMemberMutationHandler(
       if (refused) {
         return;
       }
-      // The new membership is committed, so the person's next message is admitted against it.
-      if (lostAccess) {
-        await stopWorkStartedBy(context, lostAccess);
-      }
+      await stopped;
       respond(
         true,
         { ok: true, sessionKey: managed.canonicalKey, identityId: params.identityId },
@@ -642,7 +639,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
     validateSessionMemberSetAccessParams,
     async ({ params, respond, client, context }, access) => {
       let refused = false;
-      let lostAccess: Parameters<typeof stopWorkStartedBy>[1] | undefined;
+      let stopped: Promise<void> | undefined;
       await runExclusiveSharingMutation(access.target, access.lifecycleStorePath, async () => {
         const { target } = access.current();
         const readGrant = () =>
@@ -680,11 +677,6 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
         const levels = ["read", "suggest", "send"];
         const ts = Date.now();
         if (levels.indexOf(params.access) < levels.indexOf(changed.previousAccess ?? "read")) {
-          lostAccess = {
-            profileId: params.identityId,
-            sessionKey: target.canonicalKey,
-            stopReason: "access-reduced",
-          };
           publishSessionMemberAccessReduced({
             context,
             actor,
@@ -692,6 +684,12 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
             identityId: params.identityId,
             access: params.access,
             ts,
+          });
+          // Start Stop in the commit continuation; join its I/O outside the mutation.
+          stopped = stopWorkStartedBy(context, {
+            profileId: params.identityId,
+            sessionKey: target.canonicalKey,
+            stopReason: "access-reduced",
           });
         } else {
           publishSharingChange({
@@ -708,9 +706,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           });
         }
       });
-      if (lostAccess) {
-        await stopWorkStartedBy(context, lostAccess);
-      }
+      await stopped;
       if (!refused) {
         respond(true, {
           ok: true,

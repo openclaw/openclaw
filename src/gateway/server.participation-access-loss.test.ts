@@ -1,19 +1,30 @@
 import type { ServerResponse } from "node:http";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
+import * as descendants from "../agents/subagents/cancel-descendants.js";
+import * as agentExecution from "../auto-reply/reply/agent-runner-execution.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import * as withdrawal from "../config/sessions/session-pending-input-withdrawal.js";
 import type * as TranscriptLease from "../config/sessions/transcript-lease.js";
+import { waitForAbortSignal } from "../infra/abort-signal.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import {
   getRpcSource,
+  getRpcSourceStartedAt,
   requestRpcSourceCancellation,
 } from "../sessions/session-controller.rpc-sources.js";
+import { hasReplyOperationExecutionStarted } from "../sessions/session-controller.state.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../shared/transcript-only-openclaw-assistant.js";
 import type * as ChatAbortLifecycle from "./chat-abort-lifecycle-internal.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
-import type * as ChatInject from "./server-methods/chat-inject.js";
+import * as abortMetadata from "./server-methods/chat-aborted-partial.js";
+import * as ChatInject from "./server-methods/chat-inject.js";
 import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
 import * as transcriptPersistence from "./server-methods/chat-transcript-persistence.js";
 import { loadSessionEntryAsync } from "./session-entry-load.test-support.js";
@@ -532,51 +543,203 @@ it("deletes a session on the first call while its reply is streaming", async ({ 
   );
 });
 
-it("stops a preparing send for both clients when access is downgraded", async ({ signal }) => {
-  await withInvitedGuestGateway(
-    signal,
-    async (fixture) => {
-      const sessionKey = await sharedSession(fixture, signal, "Preparing downgrade");
-      const runId = "hold-race";
-      const replies = holdReplies(fixture);
-      const release = createDeferred();
-      const dispatch = chatDispatch.startChatDispatch;
-      // Hold the real dispatch immediately after the ACK, before a turn is claimed.
-      using delayed = vi
-        .spyOn(chatDispatch, "startChatDispatch")
-        .mockImplementationOnce(async (params) => {
-          await release.promise;
-          return await dispatch(params);
-        });
-      try {
-        await startHeld(fixture, signal, "invited", sessionKey, runId);
-        await fixture.sender.request(
-          "session.members.setAccess",
-          { agentId: "main", sessionKey, identityId: fixture.carol.id, access: "read" },
-          { signal },
-        );
-        release.resolve();
-        for (const client of ["sender", "invited"] as const) {
-          await until(
-            () =>
-              chatEvents(fixture, runId, client).some(
-                (event) => event.state === "aborted" && event.stopReason === "access-reduced",
-              ),
-            `access-reduced event for ${client}`,
+it.for([
+  "after the downgrade",
+  "after a refused withdrawal",
+  "while the notice read is held",
+  "after claiming but before starting execution",
+  "after a reset without a notice pin",
+] as const)(
+  "stops a preparing send for both clients when dispatch starts %s",
+  async (order, { signal }) => {
+    await withInvitedGuestGateway(
+      signal,
+      async (fixture) => {
+        const sessionKey = await sharedSession(fixture, signal, "Preparing downgrade");
+        const runId = "hold-race";
+        const release = createDeferred();
+        const dispatch = chatDispatch.startChatDispatch;
+        using delayed = vi
+          .spyOn(chatDispatch, "startChatDispatch")
+          .mockImplementationOnce(async (params) => {
+            await release.promise;
+            return await dispatch(params);
+          });
+        const downgrade = () =>
+          fixture.sender.request(
+            "session.members.setAccess",
+            { agentId: "main", sessionKey, identityId: fixture.carol.id, access: "read" },
+            { signal },
           );
+        const published = () =>
+          vi.waitFor(
+            () =>
+              expect(fixture.events.sender).toContainEqual(
+                expect.objectContaining({
+                  event: "session.sharing",
+                  payload: expect.objectContaining({
+                    sessionKey,
+                    identityId: fixture.carol.id,
+                    access: "read",
+                  }),
+                }),
+              ),
+            { timeout: 10_000 },
+          );
+        try {
+          await startHeld(fixture, signal, "invited", sessionKey, runId);
+          const source = getRpcSource(runId);
+          assert.isDefined(source);
+          const handoff = delayed.mock.results[0]?.value;
+          assert.isDefined(handoff);
+          if (order === "after a refused withdrawal") {
+            const entered = createDeferred();
+            const refuse = createDeferred();
+            using _ = vi
+              .spyOn(withdrawal, "discardSessionPendingInput")
+              .mockImplementationOnce(async () => {
+                entered.resolve();
+                await refuse.promise;
+                return false;
+              });
+            const removal = fixture.invited.request(
+              "chat.abort",
+              { agentId: "main", sessionKey, runId, discardPendingInput: true },
+              { signal },
+            );
+            try {
+              await withinTest(
+                awaitGateBeforeSettlement(entered.promise, removal, "withdrawal was not attempted"),
+                signal,
+              );
+              expect(source.input.withdrawalHolds).toBe(1);
+              await downgrade();
+            } finally {
+              refuse.resolve();
+              await expect(removal).resolves.toMatchObject({ aborted: false, runIds: [] });
+            }
+            expect(source.input.withdrawalHolds).toBe(0);
+          } else if (order === "after a reset without a notice pin") {
+            using failedSnapshot = vi.spyOn(abortMetadata, "prepareChatAbortSessionSnapshot");
+            failedSnapshot.mockResolvedValueOnce({
+              ok: false,
+              error: new Error("unavailable notice snapshot"),
+            });
+            const entered = createDeferred();
+            const resume = createDeferred();
+            const inject = ChatInject.injectGatewayAssistantMessage;
+            using delayedNotice = vi.spyOn(ChatInject, "injectGatewayAssistantMessage");
+            delayedNotice.mockImplementationOnce(async (...args) => {
+              entered.resolve();
+              await resume.promise;
+              return await inject(...args);
+            });
+            const change = downgrade();
+            try {
+              // A preparing send has no producer save: the writer either finishes without a
+              // notice or has reached the inject. Reset before permitting an attempted inject.
+              await withinTest(Promise.race([change, entered.promise]), signal);
+              release.resolve();
+              await handoff;
+              await fixture.sender.request(
+                "sessions.reset",
+                { agentId: "main", key: sessionKey },
+                { signal },
+              );
+            } finally {
+              resume.resolve();
+              await change;
+            }
+            expect(await historyText(fixture, signal, sessionKey)).not.toContain(STOPPED_CAROL);
+          } else if (order === "after claiming but before starting execution") {
+            const claimed = createDeferred();
+            const start = createDeferred();
+            const execute = agentExecution.executeAgentTurn;
+            using delayedStart = vi.spyOn(agentExecution, "executeAgentTurn");
+            delayedStart.mockImplementationOnce(async (params) => {
+              // Dispatch has admitted and claimed the turn; its agent has not started.
+              claimed.resolve();
+              await start.promise;
+              return await execute(params);
+            });
+            release.resolve();
+            try {
+              await withinTest(
+                awaitGateBeforeSettlement(claimed.promise, handoff, "send never claimed its turn"),
+                signal,
+              );
+              const operation = source.input.claim?.operation;
+              assert.isDefined(operation);
+              expect(hasReplyOperationExecutionStarted(operation)).toBe(false);
+              expect(getRpcSourceStartedAt(source)).toBeUndefined();
+              const proceed = createDeferred();
+              const cancel = descendants.abortControlledSubagents;
+              using delayedCascade = vi.spyOn(descendants, "abortControlledSubagents");
+              delayedCascade.mockImplementationOnce(async (params) => {
+                await proceed.promise;
+                return await cancel(params);
+              });
+              const change = downgrade();
+              try {
+                await published();
+                start.resolve();
+                await withinTest(waitForAbortSignal(source.input.abortSignal, handoff), signal);
+              } finally {
+                proceed.resolve();
+                await change;
+              }
+            } finally {
+              start.resolve();
+            }
+          } else if (order === "while the notice read is held") {
+            const metadata = createDeferred();
+            const snapshot = abortMetadata.prepareChatAbortSessionSnapshot;
+            using _ = vi
+              .spyOn(abortMetadata, "prepareChatAbortSessionSnapshot")
+              .mockImplementationOnce(async (params) => {
+                await metadata.promise;
+                return await snapshot(params);
+              });
+            const change = downgrade();
+            try {
+              // The writer publishes this only after committing. Do not wait for the RPC
+              // response (or require the notice to read a snapshot at all).
+              await published();
+              release.resolve();
+              await withinTest(waitForAbortSignal(source.input.abortSignal, handoff), signal);
+            } finally {
+              metadata.resolve();
+              await change;
+            }
+          } else {
+            await downgrade();
+          }
+          release.resolve();
+          await handoff;
+          const matched = fixture.providerRequests.filter(
+            (body) =>
+              !body.includes("Generate a concise session title") &&
+              body.includes(`Reply to ${runId}`),
+          );
+          expect(matched.length, "provider requests for the downgraded send").toBe(0);
+          for (const client of ["sender", "invited"] as const) {
+            await until(
+              () =>
+                chatEvents(fixture, runId, client).some(
+                  (event) => event.state === "aborted" && event.stopReason === "access-reduced",
+                ),
+              `access-reduced event for ${client}`,
+            );
+          }
+        } finally {
+          release.resolve();
+          await delayed.mock.results[0]?.value;
         }
-        const [handoff] = delayed.mock.results;
-        assert.isDefined(handoff);
-        await handoff.value;
-        expect(replies.held(runId)).toBe(false);
-      } finally {
-        release.resolve();
-        replies.release(runId);
-      }
-    },
-    { maxInvitedAccess: "send" },
-  );
-});
+      },
+      { maxInvitedAccess: "send" },
+    );
+  },
+);
 
 it("refuses a queued message when access is downgraded before its turn", async ({ signal }) => {
   await withInvitedGuestGateway(
