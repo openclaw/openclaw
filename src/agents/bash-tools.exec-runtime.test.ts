@@ -25,6 +25,7 @@ import {
   markBackgrounded,
 } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
+import { formatExecFinalizationFailureWarning } from "./bash-tools.exec-finalization-warning.js";
 import { runExecFixture as runTestExecProcess } from "./bash-tools.exec-fixture.test-support.js";
 import { createRunExit, runtimeManagedRun } from "./bash-tools.exec-runtime.test-support.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
@@ -649,4 +650,38 @@ it("preserves independent stdout and stderr parser state", async () => {
   });
   expect(outcome.aggregated).toBe("outerrOUTERR");
   expect(updates.at(-1)).toBe("outerrOUTERR");
+});
+
+describe("formatExecFinalizationFailureWarning", () => {
+  it("names the session and command that held the process open", () => {
+    const line = formatExecFinalizationFailureWarning(
+      "service child cleanup did not complete before its hard deadline",
+      {
+        sessionKey: "agent:main:cron:job-1",
+        command: "find /data -name '*.log' -newer marker.txt",
+      },
+    );
+    expect(line).toBe(
+      "exec: finalization after process failure failed (service child cleanup did not complete before its hard deadline) session=agent:main:cron:job-1 command=\"find /data -name '*.log' -newer marker.txt\".",
+    );
+  });
+
+  it("falls back to the process session id and collapses whitespace", () => {
+    const line = formatExecFinalizationFailureWarning("relay exit unconfirmed", {
+      sessionId: "proc-42",
+      command: "bash -lc \n  echo   hi\n",
+    });
+    expect(line).toContain("session=proc-42");
+    expect(line).toContain('command="bash -lc echo hi"');
+  });
+
+  it("omits unknown labels and clips very long commands", () => {
+    const line = formatExecFinalizationFailureWarning("extinction unconfirmed", {
+      command: "x".repeat(200),
+    });
+    expect(line).not.toContain("session=");
+    const command = line.slice(line.indexOf('command="') + 9, -2);
+    expect(command).toHaveLength(120);
+    expect(command.endsWith("...")).toBe(true);
+  });
 });

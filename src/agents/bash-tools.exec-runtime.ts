@@ -52,6 +52,7 @@ import {
 } from "./bash-process-registry.js";
 import { settleHostExecDescendants } from "./bash-tools.exec-descendants.js";
 import { emitExecProcessCompleted } from "./bash-tools.exec-diagnostics.js";
+import { formatExecFinalizationFailureWarning } from "./bash-tools.exec-finalization-warning.js";
 import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-host-spawn.js";
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
 import { maybeNotifyOnExit, prepareExecExitNotification } from "./bash-tools.exec-notify.js";
@@ -482,7 +483,7 @@ export async function runExecProcess({
           message: joinExecFailureOutput(outcome.message, detail),
           reason: joinExecFailureOutput(outcome.reason, detail),
         };
-        logWarn(`exec: finalization after process failure failed (${detail}).`);
+        logWarn(formatExecFinalizationFailureWarning(detail, opts));
       }
       // Failed commands retain cleanup failures in the same bounded tool output.
       appendOutput(session, "stderr", `\n${detail}\n`);
