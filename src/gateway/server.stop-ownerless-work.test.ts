@@ -7,31 +7,62 @@ type Fixture = Parameters<Parameters<typeof withInvitedGuestGateway>[1]>[0];
 
 const HELD = /hold-[a-z0-9-]+/;
 
-/** Keeps each `hold-<id>` reply streaming; `closed` reports a stream the Gateway stopped. */
+const messageItem = (id: string) => ({ type: "message", id: `msg-${id}`, role: "assistant" });
+
+/** Keeps each `hold-<id>` reply streaming until released; counts turns and Gateway-closed streams. */
 function holdReplies(fixture: Fixture) {
-  const open = new Set<string>();
-  const closed = new Set<string>();
+  const open = new Map<string, ServerResponse>();
+  const turns = new Map<string, number>();
+  const stopped = new Map<string, number>();
   fixture.providerReplies.reply = (body, response: ServerResponse) => {
     const id = body.includes("Generate a concise session title") ? undefined : HELD.exec(body)?.[0];
     if (!id) {
       writeOpenAiResponsesText(response, { text: "Done.", messageId: "m", responseId: "r" });
       return;
     }
+    const item = messageItem(id);
     response.writeHead(200, { "content-type": "text/event-stream", connection: "keep-alive" });
     response.write(
-      `data: ${JSON.stringify({
-        type: "response.output_item.added",
-        output_index: 0,
-        item: { type: "message", id: `msg-${id}`, role: "assistant", content: [] },
-      })}\n\n`,
+      `data: ${JSON.stringify({ type: "response.output_item.added", output_index: 0, item: { ...item, content: [] } })}\n\n`,
     );
-    open.add(id);
+    open.set(id, response);
+    turns.set(id, (turns.get(id) ?? 0) + 1);
     response.on("close", () => {
-      open.delete(id);
-      closed.add(id);
+      if (open.get(id) === response) {
+        open.delete(id);
+        stopped.set(id, (stopped.get(id) ?? 0) + 1);
+      }
     });
   };
-  return { held: (id: string) => open.has(id), closed: (id: string) => closed.has(id) };
+  return {
+    held: (id: string) => open.has(id),
+    closed: (id: string) => (stopped.get(id) ?? 0) > 0,
+    turns: (id: string) => turns.get(id) ?? 0,
+    release(id: string) {
+      const response = open.get(id);
+      open.delete(id);
+      const message = {
+        ...messageItem(id),
+        status: "completed",
+        content: [{ type: "output_text", text: "Working.", annotations: [] }],
+      };
+      for (const event of [
+        { type: "response.output_item.done", output_index: 0, item: message },
+        {
+          type: "response.completed",
+          response: {
+            id: `r-${id}`,
+            status: "completed",
+            output: [message],
+            usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
+          },
+        },
+      ]) {
+        response?.write(`data: ${JSON.stringify(event)}\n\n`);
+      }
+      response?.end("data: [DONE]\n\n");
+    },
+  };
 }
 
 const until = (predicate: () => boolean, what: string) =>
@@ -131,4 +162,30 @@ it("lets a non-admin creator stop scheduled work in their session and a member s
     },
     { cronEnabled: true },
   );
+});
+
+it("lets the owner stop her goal's continuation turn", async ({ signal }) => {
+  await withInvitedGuestGateway(signal, async (fixture) => {
+    const stream = holdReplies(fixture);
+    const sessionKey = await createSession(fixture, "sender", "Owner goal");
+    await fixture.sender.request("chat.send", {
+      agentId: "main",
+      sessionKey,
+      message: "Reply to hold-goal",
+      idempotencyKey: "hold-goal-start",
+      intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
+    });
+    await until(() => stream.held("hold-goal"), "goal's first turn streaming");
+    stream.release("hold-goal");
+    // The continuation turn carries the goal's objective, so it holds under the same id.
+    await until(() => stream.turns("hold-goal") === 2 && stream.held("hold-goal"), "continuation");
+
+    const stop = await fixture.sender.request<{ aborted: boolean; runIds: string[] }>(
+      "chat.abort",
+      { sessionKey },
+    );
+    await until(() => stream.closed("hold-goal"), "owner stopped the continuation turn");
+    expect(stop.aborted).toBe(true);
+    expect(stop.runIds).toHaveLength(1);
+  });
 });
