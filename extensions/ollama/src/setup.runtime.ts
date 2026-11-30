@@ -1,5 +1,5 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
-import type { ProviderAuthMethod } from "openclaw/plugin-sdk/plugin-entry";
+import type { ProviderAuthMethod, ProviderPlugin } from "openclaw/plugin-sdk/plugin-entry";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/provider-auth";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import { applyAgentDefaultModelPrimary } from "openclaw/plugin-sdk/provider-onboard";
@@ -521,16 +521,14 @@ export async function configureOllamaNonInteractive(params: {
   return applyAgentDefaultModelPrimary(config, `ollama/${defaultModelId}`);
 }
 
-export async function ensureOllamaModelPulled(params: {
-  config: OpenClawConfig;
-  model: string;
-  prompter: WizardPrompter;
-}): Promise<void> {
+export async function ensureOllamaModelPulled(
+  params: Parameters<NonNullable<ProviderPlugin["onModelSelected"]>>[0],
+): Promise<void> {
   if (!params.model.startsWith("ollama/")) {
     return;
   }
-  const baseUrl =
-    readProviderBaseUrl(params.config.models?.providers?.ollama) ?? OLLAMA_DEFAULT_BASE_URL;
+  const provider = params.config.models?.providers?.ollama;
+  const baseUrl = readProviderBaseUrl(provider) ?? OLLAMA_DEFAULT_BASE_URL;
   const modelName = params.model.slice("ollama/".length);
   if (isOllamaCloudModel(modelName)) {
     return;
@@ -546,5 +544,16 @@ export async function ensureOllamaModelPulled(params: {
   }
   if (!(await pullOllamaModel(baseUrl, modelName, params.prompter))) {
     throw new WizardCancelledError("Failed to download selected Ollama model");
+  }
+  // The config merge keys rows by exact ID, even when Ollama treats two tags as aliases.
+  if (!params.modelIdsBeforeSetup || params.modelIdsBeforeSetup.includes(modelName)) {
+    return;
+  }
+  const row = provider?.models?.find((entry) => entry.id === modelName);
+  if (row && (row.api ?? provider?.api) === "ollama" && !row.baseUrl) {
+    const info = await queryOllamaModelShowInfo(baseUrl, modelName);
+    if (info.capabilities?.includes("vision")) {
+      row.input = ["text", "image"];
+    }
   }
 }
