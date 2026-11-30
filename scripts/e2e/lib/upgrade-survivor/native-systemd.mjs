@@ -466,6 +466,14 @@ try {
                 targetFile,
                 ...(major > 11 || (major === 11 && minor > 15) ? ["--allow-scripts=openclaw"] : []),
               ]);
+              run(
+                `${step}-reset-failed`,
+                "systemctl",
+                ["reset-failed", "openclaw-gateway.service"],
+                {
+                  allowFailure: true,
+                },
+              );
               run(`${step}-start`, "systemctl", ["start", "openclaw-gateway.service"]);
             } else {
               // The candidate CLI, not the harness, must replace and restart.
