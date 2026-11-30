@@ -198,6 +198,7 @@ export function projectSessionTree(params: {
       subagentSummary,
       attention,
       childSessionKeys: navigationChildKeys,
+      hasUnfilteredChildSessions: Boolean(row.childSessions?.length),
       // Hidden runs still need reads to discover their persistent descendants.
       childLoadParentKeys: childSessionKeys.length > 0 ? [...childLoadParentKeys] : [],
       children,

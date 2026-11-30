@@ -191,6 +191,10 @@ const enSessionOrganization = {
     groupDefaultsRequiresAdmin:
       "You need admin access to save defaults for a folder outside agent workspaces.",
     sessionSnoozed: "Snoozed until {time}",
+    snoozeNestedTitle: "Also snooze nested sessions?",
+    snoozeNestedMessage: "Snooze until {time} without moving any conversations.",
+    snoozeWithNested: "Include nested sessions",
+    snoozeThisSession: "This session only",
     sessionsArchived: "Archived {count} sessions",
     renameSessionPrompt: "Rename session",
     renameSessionFailed: "Couldn’t rename the session. Try again.",

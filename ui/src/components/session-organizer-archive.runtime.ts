@@ -45,8 +45,49 @@ export async function snoozeSessionWithUndo(
   scope: SidebarSessionMutationScope,
 ) {
   const { snoozedUntil, rememberCustom } = choice;
-  const result = await patchSession(host, session, { snoozedUntil }, scope, { sessionScope: true });
-  if (result !== "completed" || !host.sessionData.isSessionMutationScopeCurrent(scope)) {
+  const isCurrent = () => host.sessionData.isSessionMutationScopeCurrent(scope);
+  let treeRows: SessionActionRow[] | undefined;
+  if (!isCurrent()) {
+    return;
+  }
+  if (session.hasArchiveDescendants) {
+    try {
+      const tree = await readSessionTree(session, scope, isCurrent);
+      if (!tree) {
+        return;
+      }
+      if (tree.length > 1) {
+        const selected = await showConfirmChoiceDialog({
+          title: t("sessionsView.snoozeNestedTitle"),
+          message: t("sessionsView.snoozeNestedMessage", {
+            time: formatSessionSnoozeWakeTime(snoozedUntil),
+          }),
+          confirmLabel: t("sessionsView.snoozeWithNested"),
+          alternativeLabel: t("sessionsView.snoozeThisSession"),
+          groupChoicesOnMobile: true,
+          signal: scope.signal,
+        });
+        if (!selected || !isCurrent()) {
+          return;
+        }
+        if (selected === "confirm") {
+          treeRows = sessionTreeTargets(tree, scope);
+        }
+      }
+    } catch (error) {
+      if (isCurrent()) {
+        host.sessionData.publishSessionMutationError(scope, error);
+      }
+      return;
+    }
+  }
+  const patch = { snoozedUntil };
+  const accepted = treeRows
+    ? await patchSessionRows(host, treeRows, patch, scope, { sessionScope: true })
+    : (await patchSession(host, session, patch, scope, { sessionScope: true })) === "completed"
+      ? [session]
+      : null;
+  if (!accepted?.length || !isCurrent()) {
     return;
   }
   if (rememberCustom) {
@@ -60,8 +101,23 @@ export async function snoozeSessionWithUndo(
     severity: "success",
     message: t("sessionsView.sessionSnoozed", { time: formatSessionSnoozeWakeTime(snoozedUntil) }),
     actionLabel: t("common.undo"),
-    onAction: () =>
-      void patchSession(undoHost, session, { snoozedUntil: null }, scope, { sessionScope: true }),
+    onAction: async () => {
+      if (!treeRows) {
+        await patchSession(undoHost, session, { snoozedUntil: null }, scope, {
+          sessionScope: true,
+        });
+        return;
+      }
+      const now = Date.now();
+      const byPreviousDeadline = Map.groupBy(accepted, ({ snoozedUntil }) =>
+        snoozedUntil !== undefined && snoozedUntil > now ? snoozedUntil : null,
+      );
+      for (const [deadline, rows] of byPreviousDeadline) {
+        await patchSessionRows(undoHost, rows, { snoozedUntil: deadline }, scope, {
+          sessionScope: true,
+        });
+      }
+    },
   });
 }
 
@@ -78,20 +134,20 @@ export async function promoteSession(
   }
 }
 
-type ArchiveTreeRow = {
+type SessionTreeRow = {
   row: GatewaySessionRow;
   ancestors: readonly GatewaySessionRow[];
 };
 
 /** Snapshot the same sidebar ancestry for a single session or a whole group. */
-async function collectArchiveTree(
+async function collectSessionTree(
   roots: readonly GatewaySessionRow[],
   scope: SidebarSessionMutationScope,
   isCurrent: () => boolean,
-): Promise<ArchiveTreeRow[] | null> {
-  const rows: ArchiveTreeRow[] = [];
+): Promise<SessionTreeRow[] | null> {
+  const rows: SessionTreeRow[] = [];
   const visited = new Set<string>();
-  const pending: ArchiveTreeRow[] = roots.map((row) => ({ row, ancestors: [] }));
+  const pending: SessionTreeRow[] = roots.map((row) => ({ row, ancestors: [] }));
   for (const entry of pending) {
     const { row, ancestors } = entry;
     if (visited.has(row.key)) {
@@ -121,7 +177,7 @@ async function collectArchiveTree(
       return null;
     }
     const nextAncestors = persistent ? [row, ...ancestors] : ancestors;
-    // Child lists include control relationships; archive follows sidebar navigation ancestry.
+    // Child lists include control relationships; subtree actions follow sidebar navigation ancestry.
     for (const child of children) {
       if (
         areUiSessionKeysEquivalent(resolveUiSessionNavigationParentKey(child) ?? row.key, row.key)
@@ -139,8 +195,29 @@ async function collectArchiveTree(
   return rows;
 }
 
-function archiveTreeTargets(
-  tree: readonly ArchiveTreeRow[],
+async function readSessionTree(
+  session: SessionActionRow,
+  scope: SidebarSessionMutationScope,
+  isCurrent: () => boolean,
+): Promise<SessionTreeRow[] | null> {
+  const { session: root } = await scope.sessions.describe(
+    { key: session.key, agentId: resolveUiSessionRowAgentId(session, scope.selectedAgentId) },
+    { refresh: true },
+  );
+  if (!isCurrent()) {
+    return null;
+  }
+  if (!root || !root.sessionId || root.sessionId !== session.sessionId || root.archived) {
+    throw new Error(t("sessionsView.archiveTreeChanged"));
+  }
+  if (isSubagentSessionKey(root.key)) {
+    throw new Error(t("sessionsView.archiveTreeRootRequired"));
+  }
+  return collectSessionTree([root], scope, isCurrent);
+}
+
+function sessionTreeTargets(
+  tree: readonly SessionTreeRow[],
   scope: SidebarSessionMutationScope,
 ): SessionActionRow[] {
   // Descendants settle before their ancestors, including across batch boundaries.
@@ -152,6 +229,7 @@ function archiveTreeTargets(
     label: resolveSessionDisplayName(row.key, row),
     pinned: row.pinned === true,
     archived: row.archived,
+    snoozedUntil: row.snoozedUntil,
     category: row.category,
     active: hasActiveArchiveWork(row),
     hasAutomation: row.hasAutomation,
@@ -201,7 +279,7 @@ export async function archiveSessionGroupWithUndo(
   if (!roots) {
     return;
   }
-  const tree = await collectArchiveTree(
+  const tree = await collectSessionTree(
     roots.filter((row) => row.category === group),
     scope,
     isCurrent,
@@ -209,7 +287,7 @@ export async function archiveSessionGroupWithUndo(
   if (!tree) {
     return;
   }
-  const rows = archiveTreeTargets(tree, scope).filter(
+  const rows = sessionTreeTargets(tree, scope).filter(
     (row) => !scope.sessions.archiveVisibility(row.key),
   );
   if (rows.length === 0) {
@@ -279,28 +357,12 @@ export async function confirmSessionArchive(
     return confirmed && isCurrent() ? { kind: "single" } : null;
   }
   if (session.hasArchiveDescendants) {
-    const { session: root } = await scope.sessions.describe(
-      {
-        key: session.key,
-        agentId: resolveUiSessionRowAgentId(session, scope.selectedAgentId),
-      },
-      { refresh: true },
-    );
-    if (!isCurrent()) {
-      return null;
-    }
-    if (!root || !root.sessionId || root.sessionId !== session.sessionId || root.archived) {
-      throw new Error(t("sessionsView.archiveTreeChanged"));
-    }
-    if (isSubagentSessionKey(root.key)) {
-      throw new Error(t("sessionsView.archiveTreeRootRequired"));
-    }
-    const tree = await collectArchiveTree([root], scope, isCurrent);
+    const tree = await readSessionTree(session, scope, isCurrent);
     if (!tree) {
       return null;
     }
     if (tree.length > 1) {
-      const guardedRows = archiveTreeTargets(tree, scope);
+      const guardedRows = sessionTreeTargets(tree, scope);
       // Only direct children move to the top level; deeper sessions stay under them.
       const directChildCount = tree.filter(({ ancestors }) => ancestors.length === 1).length;
       const options = {

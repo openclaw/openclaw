@@ -17,6 +17,7 @@ import {
   archiveConfirmedSessionsWithUndo,
   archiveSessionWithUndo,
   confirmSessionArchive,
+  snoozeSessionWithUndo,
 } from "./session-organizer-archive.runtime.ts";
 import {
   createHarness,
@@ -68,6 +69,58 @@ function guardedTarget(index: number) {
     expectedCategory: null,
   };
 }
+
+it.each(["alternative", "confirm"] as const)(
+  "snoozes only the chosen scope (%s) without archive effects",
+  async (choice) => {
+    const h = createHarness();
+    const root = { ...sessionRow(0), hasArchiveDescendants: true };
+    const previousDeadline = Date.now() + 7_200_000;
+    const snoozedUntil = previousDeadline + 3_600_000;
+    prepareArchiveTree(h, [
+      gatewayRow(0),
+      gatewayRow(1, { parentSessionKey: root.key, snoozedUntil: previousDeadline }),
+      gatewayRow(2, { parentSessionKey: root.key, sidebarRoot: true }),
+    ]);
+    const modal = createModalDialogTestFixture();
+    onTestFinished(() => modal.cleanup());
+    const pending = modal.track(snoozeSessionWithUndo(h.host, root, { snoozedUntil }, h.scope));
+    const actions = await waitForConfirmDialogActions();
+    expect(actions.textContent).toContain("This session only");
+    expect(actions.textContent).toContain("Include nested sessions");
+    expect(h.patch).not.toHaveBeenCalled();
+    expect(h.request).not.toHaveBeenCalled();
+    answerConfirmDialog(actions, choice);
+    await pending;
+    if (choice === "alternative") {
+      expect(h.patch).toHaveBeenCalledWith(
+        root.key,
+        { snoozedUntil },
+        expect.objectContaining({
+          expectedSessionId: root.sessionId,
+        }),
+      );
+      expect(h.request).not.toHaveBeenCalled();
+    } else {
+      const child = {
+        ...guardedTarget(1),
+        expectedArchived: false,
+        expectedSidebarAncestors: [guardedTarget(0)],
+      };
+      expect(h.patch).not.toHaveBeenCalled();
+      expect(h.request).toHaveBeenCalledWith("sessions.patchMany", {
+        targets: [child, { ...guardedTarget(0), expectedArchived: false }],
+        patch: { snoozedUntil },
+      });
+      await vi.mocked(showToast).mock.calls.at(-1)?.[0].onAction?.();
+      expect(
+        h.request.mock.calls.map(([, params]) => (params as { patch: unknown }).patch),
+      ).toEqual([{ snoozedUntil }, { snoozedUntil: previousDeadline }, { snoozedUntil: null }]);
+    }
+    expect(h.beginArchive).not.toHaveBeenCalled();
+    expect(h.pruneSidebarSessionEntry).not.toHaveBeenCalled();
+  },
+);
 
 describe("session organizer nested archive choice", () => {
   it("confirms only the selected offline parent without discovering or archiving its subtree", async () => {

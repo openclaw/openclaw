@@ -204,6 +204,8 @@ export type SidebarRecentSession = Readonly<{
   updatedAt?: number | null;
   endedAt?: number;
   childSessionKeys: readonly string[];
+  /** Raw lineage can include snoozed children omitted from the Active view. */
+  hasUnfilteredChildSessions?: boolean;
   /** Detail queries retain their original parents when hidden runs are skipped. */
   childLoadParentKeys?: readonly string[];
   children: readonly SidebarRecentSession[];

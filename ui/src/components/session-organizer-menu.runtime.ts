@@ -10,6 +10,7 @@ import {
   type SidebarSessionMutationScope,
   type SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
+import { sidebarSessionHasArchiveDescendants } from "./session-menu-descendants.ts";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
 import type { SessionOrganizer } from "./session-organizer.ts";
 
@@ -76,10 +77,7 @@ export async function runSessionAction(
         true,
       );
     case "toggle-pin":
-      return organizer.setPersonalSessionPin(
-        session.key,
-        !organizer.isPersonalSessionPin(session.key),
-      );
+      return organizer.setPersonalSessionPin(session.key);
     case "toggle-unread":
       return session.subagentSummary?.unreadHiddenRuns?.length
         ? runBatchSessionAction(organizer, action, [session], true)
@@ -121,7 +119,17 @@ export async function runSessionAction(
           case "fork":
             return operations.createChildSession(organizer.deps, session, scope, { fork: true });
           case "snooze":
-            return operations.snoozeSessionWithUndo(organizer.deps, session, action, scope);
+            return operations.snoozeSessionWithUndo(
+              organizer.deps,
+              {
+                ...session,
+                hasArchiveDescendants:
+                  session.hasUnfilteredChildSessions ||
+                  sidebarSessionHasArchiveDescendants(session),
+              },
+              action,
+              scope,
+            );
           case "stop-cloud-worker":
             return operations.stopCloudWorker(organizer.deps, session, scope);
           case "delete":

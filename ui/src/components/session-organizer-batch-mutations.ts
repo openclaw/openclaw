@@ -34,6 +34,7 @@ export type SessionActionRow = Pick<
   | "label"
   | "pinned"
   | "archived"
+  | "snoozedUntil"
   | "active"
   | "category"
   | "sharingRole"
@@ -202,7 +203,9 @@ export async function patchSessionRows(
         key: row.key,
         agentId: resolveUiSessionRowAgentId(row, scope.selectedAgentId),
         ...(row.sessionId ? { expectedSessionId: row.sessionId } : {}),
-        ...(patch.archived === true ? row.archiveGuard : {}),
+        ...(patch.archived === true || typeof patch.snoozedUntil === "number"
+          ? row.archiveGuard
+          : {}),
       })),
       patch,
     };
