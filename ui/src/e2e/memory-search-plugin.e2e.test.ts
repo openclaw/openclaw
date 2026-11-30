@@ -140,4 +140,59 @@ suite.define(() => {
       },
     );
   });
+
+  it.each([
+    { width: 390, height: 844 },
+    { width: 1280, height: 900 },
+  ])("keeps a long no-match query and the Search button in view at $width px", async (viewport) => {
+    await suite.withPage(
+      { viewport, locale: "en-US", reducedMotion: "reduce", serviceWorkers: "block" },
+      async ({ page }) => {
+        const query = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        const gateway = await installMockGateway(page, {
+          assistantAgentId: "main",
+          defaultAgentId: "main",
+          communityInvite: false,
+          featureMethods: [...defaultControlUiFeatureMethods, "memory.search"],
+          methodResponses: {
+            "config.get": sourceConfigSnapshot(
+              { agents: { entries: { main: {} } } },
+              "memory-search-config",
+            ),
+            "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: true },
+            "plugins.controlUi.list": { plugins: [], diagnostics: [], revision: "empty" },
+            "memory.search": {
+              agentId: "main",
+              provider: "local",
+              searchMode: "hybrid",
+              results: [],
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/memory/memories");
+        await waitForControlUiRoute(page, { routeId: "memory" });
+        const memories = page.locator(".memory-memories");
+        await memories.getByRole("searchbox", { name: "Search memories" }).fill(query);
+        const search = memories.getByRole("button", { name: "Search", exact: true });
+        await search.click();
+        await gateway.waitForRequest("memory.search", { match: { agentId: "main", query } });
+        const empty = memories.getByText("No memories matched “" + query + "”.", { exact: true });
+        await expect(empty).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        const fits = await empty.evaluate((message) => {
+          const bounds = message.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(message);
+          return [...range.getClientRects()].every(
+            (line) =>
+              line.left >= Math.max(0, bounds.left) &&
+              line.right <= Math.min(innerWidth, bounds.right),
+          );
+        });
+        expect(fits, "the entire no-match message fits inside the viewport and card").toBe(true);
+        await expect(search).toBeInViewport({ ratio: 1 });
+        await search.click({ trial: true });
+      },
+    );
+  });
 });
