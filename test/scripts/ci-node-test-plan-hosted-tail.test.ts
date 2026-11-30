@@ -59,29 +59,29 @@ it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) =
   );
   expect(jobs.length).toBeLessThanOrEqual(full ? 96 : mainValidation ? 90 : 69);
 
-  if (!mainValidation && !full) {
-    const reducedOwners = owners.filter(
-      (owner) =>
-        /^core-tooling-\d+$/u.test(owner.shardName) || owner.shardName === "agentic-cli-process",
-    );
-    const expectedFiles = reducedOwners.flatMap((owner) =>
-      (owner.includePatterns ?? listWholeConfigSplitFiles(owner.shardName)!).map((file) =>
-        JSON.stringify([owner.configs, file]),
-      ),
-    );
-    const actualFiles: string[] = [];
-    for (const job of jobs) {
-      for (const group of job.groups) {
-        if (
-          !/^core-tooling-\d+(?:-hosted-\d+)?$/u.test(group.shard_name) &&
-          !/^agentic-cli-process(?:-hosted-\d+)?$/u.test(group.shard_name)
-        ) {
-          continue;
-        }
+  const toolingOwners = owners.filter(
+    (owner) =>
+      /^core-tooling-\d+$/u.test(owner.shardName) || owner.shardName === "agentic-cli-process",
+  );
+  const expectedFiles = toolingOwners.flatMap((owner) =>
+    (owner.includePatterns ?? listWholeConfigSplitFiles(owner.shardName)!).map((file) =>
+      JSON.stringify([owner.configs, file]),
+    ),
+  );
+  const actualFiles: string[] = [];
+  for (const job of jobs) {
+    for (const group of job.groups) {
+      if (
+        !/^core-tooling-\d+(?:-hosted-\d+)?$/u.test(group.shard_name) &&
+        !/^agentic-cli-process(?:-hosted-\d+)?$/u.test(group.shard_name)
+      ) {
+        continue;
+      }
+      const files = group.includePatterns ?? listWholeConfigSplitFiles(group.shard_name)!;
+      expect(files.length).toBeGreaterThan(0);
+      actualFiles.push(...files.map((file) => JSON.stringify([group.configs, file])));
+      if (!mainValidation && !full) {
         expect(group.includePatterns?.length).toBeGreaterThan(0);
-        actualFiles.push(
-          ...group.includePatterns!.map((file) => JSON.stringify([group.configs, file])),
-        );
         expect(job.planConcurrency).toBe(1);
         expect(group.env?.OPENCLAW_VITEST_MAX_WORKERS).toBe("2");
         expect([undefined, "2"]).toContain(job.env?.OPENCLAW_VITEST_MAX_WORKERS);
@@ -91,9 +91,9 @@ it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) =
         }
       }
     }
-    // Compare multisets: a duplicate must not hide a missing retained file.
-    expect(actualFiles.toSorted()).toEqual(expectedFiles.toSorted());
   }
+  // Compare multisets: a duplicate must not hide a missing retained file.
+  expect(actualFiles.toSorted()).toEqual(expectedFiles.toSorted());
 
   for (const [ownerName, maxFiles] of [
     ["agentic-control-plane-agent-chat", 30],
