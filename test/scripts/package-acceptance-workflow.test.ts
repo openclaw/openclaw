@@ -194,6 +194,7 @@ const RUN_TESTBOX_WITH_FAILURE_REPORTING =
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const templateDirs = useAutoCleanupTempDirTracker(afterAll);
 const toolingTemplates = new Map<string, { directory: string; sha: string }>();
+const targetTemplates = new Map<string, { directory: string; sha: string }>();
 let packageToolingTemplate:
   | { directory: string; capturedSha: string; advancedSha: string }
   | undefined;
@@ -389,19 +390,29 @@ function frozenWorkflowFixture(
 ) {
   const root = tempDirs.make("frozen-workflow-");
   const target = join(root, "target");
-  mkdirSync(target);
-  for (const [path, value] of Object.entries({
+  const targetFiles = Object.entries({
     "package.json": '{"type":"module","version":"2026.7.33"}',
     ...files,
-  })) {
-    mkdirSync(dirname(join(target, path)), { recursive: true });
-    writeFileSync(join(target, path), value);
+  }).toSorted(([left], [right]) => left.localeCompare(right));
+  // PATH is part of the seed identity so guarded Git backends are still exercised.
+  const targetKey = JSON.stringify([process.env.PATH, targetFiles]);
+  let targetTemplate = targetTemplates.get(targetKey);
+  if (!targetTemplate) {
+    const directory = templateDirs.make("frozen-workflow-target-template-");
+    for (const [path, value] of targetFiles) {
+      mkdirSync(dirname(join(directory, path)), { recursive: true });
+      writeFileSync(join(directory, path), value);
+    }
+    frozenFixtureGit(directory, "init", "-q");
+    frozenFixtureGit(directory, "add", ".");
+    frozenFixtureGit(directory, "commit", "-qm", "fixture");
+    targetTemplate = { directory, sha: frozenFixtureGit(directory, "rev-parse", "HEAD") };
+    targetTemplates.set(targetKey, targetTemplate);
   }
+  // Sparse-object faults need private loose objects, config and index in every copy.
+  cpSync(targetTemplate.directory, target, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   const git = (...args: string[]) => frozenFixtureGit(target, ...args);
-  git("init", "-q");
-  git("add", ".");
-  git("commit", "-qm", "fixture");
-  const sha = git("rev-parse", "HEAD");
+  const sha = targetTemplate.sha;
   const { tooling, toolingSha } = frozenToolingFixture(root, toolingPaths);
   const toolingGit = (...args: string[]) => frozenFixtureGit(tooling, ...args);
   const job = workflowJob(file, jobName);
@@ -925,6 +936,19 @@ function packageToolingCheckoutFixture() {
 }
 
 describe("frozen admission workflow barriers", () => {
+  it("keeps selected source config and loose objects private to each fixture", () => {
+    const first = liveAdmissionFixture({});
+    const sibling = liveAdmissionFixture({});
+    first.git("config", "fixture.private", "true");
+    const oid = first.git("rev-parse", first.sha + ":package.json");
+    unlinkSync(join(first.target, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
+    const fresh = liveAdmissionFixture({});
+    for (const fixture of [sibling, fresh]) {
+      expect(fixture.git("config", "--list")).not.toContain("fixture.private");
+      expect(fixture.git("cat-file", "-p", oid)).toBe('{"type":"module","version":"2026.7.33"}');
+    }
+  });
+
   it("keeps admission artifacts distinct across the owned nested release callers", () => {
     const jobs = Object.values(readWorkflow(RELEASE_CHECKS_WORKFLOW).jobs ?? {});
     const callers = jobs.filter(
