@@ -10,6 +10,7 @@ import { withSessionManagerWriteAssertion } from "../sessions/session-manager-wr
 import type { SessionManager } from "../sessions/session-manager.js";
 import { warnSessionPersistenceDeprecation } from "../sessions/session-persistence-deprecation.js";
 import {
+  isSameModelSnapshot,
   readModelSnapshotStateFromEntries,
   type ModelSnapshotState,
 } from "./replay-model-snapshot.js";
@@ -77,4 +78,21 @@ export function readModelSnapshotState(sessionManager: SessionManager): ModelSna
     rethrowIncognitoSessionError(error);
     return { lastSnapshot: null, latestSwitchTimestamp: null };
   }
+}
+
+/** The first turn on a model other than the session's last recorded one. */
+export function isModelSwitchTurn(
+  sessionManager: SessionManager,
+  attempt: { provider: string; model: { api?: string | null }; modelId: string },
+): boolean {
+  const { lastSnapshot } = readModelSnapshotState(sessionManager);
+  return Boolean(
+    lastSnapshot &&
+    !isSameModelSnapshot(lastSnapshot, {
+      timestamp: 0,
+      provider: attempt.provider,
+      modelApi: attempt.model.api,
+      modelId: attempt.modelId,
+    }),
+  );
 }

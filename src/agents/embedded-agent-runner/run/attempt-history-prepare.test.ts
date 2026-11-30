@@ -29,10 +29,12 @@ import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import { transformTransportMessages } from "../../transport-message-transform.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
+import { isModelSwitchTurn } from "../replay-session-state.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { prepareEmbeddedAttemptHistory } from "./attempt-history-prepare.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
+import { resolveSessionBoundaryPromptCacheKey } from "./session-boundary-prompt-cache-key.js";
 
 // mock-isolation: Count repeated history hashing while preserving native digests.
 vi.mock("node:crypto", { spy: true });
@@ -555,7 +557,7 @@ it.each([
   },
 );
 
-it("persists one switch boundary and keys the switch turn's OpenAI cache to it", async () => {
+it("persists one switch boundary that the switch turn's prompt-cache key already counts", async () => {
   const fixture = createFixture();
   const id = fixture.entry.sessionId;
   mocks.readEntry.mockResolvedValue({ sessionId: id, updatedAt: 1 });
@@ -593,8 +595,14 @@ it("persists one switch boundary and keys the switch turn's OpenAI cache to it",
     model: { api: "openai-responses", id: "gpt-5.5" },
     modelId: "gpt-5.5",
     provider: "openai",
-    promptCacheKey: `${id}:0`,
   });
+  // Session preparation keys the request before history preparation writes the boundary;
+  // the next turn derives its key from the persisted count, so the two must agree.
+  const cacheKey = (boundaryCount: number) =>
+    resolveSessionBoundaryPromptCacheKey({ api: "openai-responses", boundaryCount, sessionId: id });
+  const switchTurnKey = cacheKey(
+    manager.getBoundaryCount() + (isModelSwitchTurn(manager, fixture.input.attempt) ? 1 : 0),
+  );
 
   await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
 
@@ -603,5 +611,6 @@ it("persists one switch boundary and keys the switch turn's OpenAI cache to it",
   expect(summary).toMatchObject({ role: "compactionSummary" });
   expect(Reflect.get(summary!, "summary")).toMatch(/^\[OpenClaw context handoff\]/);
   expect(kept).toMatchObject([{ role: "user", content: "Switch now" }]);
-  expect(fixture.input.attempt.promptCacheKey).toBe(`${id}:1`);
+  expect(cacheKey(manager.getBoundaryCount())).toBe(switchTurnKey);
+  expect(switchTurnKey).toBe(`${id}:1`);
 });

@@ -38,6 +38,7 @@ import { buildEmbeddedExtensionFactories } from "../extensions.js";
 import { log } from "../logger.js";
 import { projectCompletedProjectMoves } from "../project-move-replay.js";
 import { recordRuntimeContextProjection } from "../prompt-cache-observability.js";
+import { isModelSwitchTurn } from "../replay-session-state.js";
 import { resolveEmbeddedAgentApiKey } from "../stream-resolution.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createAttemptCompactionThinkingResolver } from "./attempt-compaction-thinking.js";
@@ -649,9 +650,19 @@ export async function prepareEmbeddedAttemptSessionManager(
       attempt.userTurnTranscriptRecorder?.markBlocked();
     },
   });
+  // A direct model switch persists one more boundary in history preparation; key this
+  // request to it, since the transport captures the key first and the next turn reads it.
+  const switchBoundary =
+    attempt.sessionKey &&
+    attempt.sessionPersistence !== "detached" &&
+    attempt.operation !== "settled-tool-finalization" &&
+    (!input.activeContextEngine || input.activeContextEngine.info.id === "legacy") &&
+    isModelSwitchTurn(sessionManager, attempt)
+      ? 1
+      : 0;
   attempt.promptCacheKey = resolveSessionBoundaryPromptCacheKey({
     api: attempt.model.api,
-    boundaryCount: sessionManager.getBoundaryCount(),
+    boundaryCount: sessionManager.getBoundaryCount() + switchBoundary,
     promptCacheKey: attempt.promptCacheKey,
     // A detached helper routes under its private identity but reads the caller's prompt bytes.
     sessionId:

@@ -25,14 +25,12 @@ import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js"
 import { log } from "../logger.js";
 import { describePastProjectMoves } from "../project-move-replay.js";
 import { sanitizeSessionHistory, validateReplayTurns } from "../replay-history.js";
-import { isSameModelSnapshot } from "../replay-model-snapshot.js";
-import { readModelSnapshotState } from "../replay-session-state.js";
+import { isModelSwitchTurn } from "../replay-session-state.js";
 import { bindToolResultPromptProjectionKeys } from "../tool-result-projection-key.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
 import { loadAttemptSessionEntryAfterQuotaMaintenance } from "./attempt-transcript-helpers.js";
 import { projectCopiedForkMessages } from "./fork-working-context.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
-import { resolveSessionBoundaryPromptCacheKey } from "./session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
 function boundSettledFinalizationMessages(attempt: EmbeddedRunAttemptInternalParams) {
@@ -137,19 +135,14 @@ export async function prepareEmbeddedAttemptHistory(
         : undefined;
     explicitChatFork = inherited !== undefined;
     // A direct model switch hands the new model a bounded view once, persisted as a
-    // compaction boundary, instead of replaying the whole transcript uncached.
-    const lastSnapshot =
-      sessionEntry && !inherited ? readModelSnapshotState(sessionManager).lastSnapshot : null;
+    // compaction boundary, instead of replaying the whole transcript uncached. Session
+    // preparation already keyed this request's prompt cache to that boundary.
     if (
-      lastSnapshot &&
+      sessionEntry &&
+      !inherited &&
       attempt.sessionKey &&
       (!activeContextEngine || activeContextEngine.info.id === "legacy") &&
-      !isSameModelSnapshot(lastSnapshot, {
-        timestamp: 0,
-        provider: attempt.provider,
-        modelApi: attempt.model.api,
-        modelId: attempt.modelId,
-      }) &&
+      isModelSwitchTurn(sessionManager, attempt) &&
       (await persistModelSwitchHandoff({
         sessionManager,
         sessionKey: attempt.sessionKey,
@@ -158,18 +151,6 @@ export async function prepareEmbeddedAttemptHistory(
     ) {
       assertActive();
       activeSession.agent.state.messages = sessionManager.buildSessionContext().messages;
-      // OpenAI routes cache by `<sessionId>:<boundaries>`; key the switch turn to the new
-      // boundary so the next turn reads the prefix this one writes.
-      const boundaryKey = (boundaryCount: number) =>
-        resolveSessionBoundaryPromptCacheKey({
-          api: attempt.model.api,
-          boundaryCount,
-          sessionId: attempt.sessionId,
-        });
-      const boundaries = sessionManager.getBoundaryCount();
-      if (attempt.promptCacheKey === boundaryKey(boundaries - 1)) {
-        attempt.promptCacheKey = boundaryKey(boundaries);
-      }
     }
     const prior = await sanitizeSessionHistory({
       ...replayContext(),
