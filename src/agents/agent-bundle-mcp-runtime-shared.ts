@@ -44,6 +44,22 @@ export function projectBundleMcpCatalogFailure(
   };
 }
 
+/** One server's failure projection, keeping its last listed tools when known. */
+export function projectServerCatalogFailure(
+  serverName: string,
+  safeServerName: string,
+  previous: McpToolCatalog | undefined,
+  launchSummary: string,
+  message: string,
+  error?: unknown,
+): McpToolCatalog {
+  return projectBundleMcpCatalogFailure(
+    previous,
+    { serverName, safeServerName, launchSummary, message },
+    error,
+  );
+}
+
 /** Reuse known server metadata when a live catalog needs an immediate retry. */
 export function projectBundleMcpCatalogRetry(
   catalog: McpToolCatalog | undefined,
@@ -100,8 +116,25 @@ export function shouldLoadRequesterScopedMcpHarnessRuntime(params: {
   return (manager?.getAdvertisedScopedCatalog(params.sessionId)?.tools.length ?? 0) > 0;
 }
 
+/**
+ * Last complete tool catalog per server identity, shared by every session of that
+ * identity. Sessions advertise it without starting their own server, so a server
+ * process exists only for sessions that use it.
+ */
+export type ServerMcpCatalogs = {
+  get(identity: string): McpToolCatalog | undefined;
+  remember(identity: string, catalog: McpToolCatalog): void;
+  forget(identity: string): void;
+  /**
+   * Returns the identity's catalog. A cold identity runs `list` once; concurrent
+   * callers join it, and list for themselves only when that listing failed.
+   */
+  discover(identity: string, list: () => Promise<McpToolCatalog>): Promise<McpToolCatalog>;
+  clear(): void;
+};
+
 export type CreateSessionMcpRuntime = (params: {
-  lastListedCatalogByServerIdentity?: Map<string, McpToolCatalog>;
+  serverCatalogs?: ServerMcpCatalogs;
   sessionId: string;
   sessionKey?: string;
   agentId?: string;
