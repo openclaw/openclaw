@@ -281,6 +281,7 @@ internal fun OpenClawWearApp(
       onText = ::submitMessage,
       onCanceled = { interaction = WearInteractionState.READY },
     )
+
   fun startDictation() {
     // A launch request starts this after waiting, so read current state rather than the composed snapshot.
     val currentState = viewModel.state.value
