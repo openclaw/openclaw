@@ -36,6 +36,24 @@ const SHORT_RATE_LIMIT_UNIT_RE =
   /\b(?:requests per minute|tokens per minute|per-minute|rpm|tpm)\b/i;
 const SHORT_WINDOW_RATE_LIMIT_RE =
   /\b(?:requests per minute|tokens per minute|per-minute|rpm|tpm|model_cooldown)\b|请求过于频繁|调用频率|频率限制/i;
+// Provider business codes for an exhausted plan window (Z.AI coding plans, their API
+// error table). They arrive on HTTP 429, often with no body at all, and cannot clear
+// inside one run: waiting for the window to reset is not a retry. Kept as codes
+// because the prose is exactly what a lost body takes away. 1302 (short request
+// window) and 1313 (fair use) are throttles and stay out.
+const PROVIDER_PLAN_WINDOW_CODES: ReadonlySet<string> = new Set([
+  "1113", // Insufficient balance or no resource package
+  "1308", // Usage limit reached for the current window
+  "1309", // Coding plan package expired
+  "1310", // Weekly/monthly limit exhausted
+  "1314", // Enterprise package expired
+  "1316",
+  "1317",
+  "1318",
+  "1319",
+  "1320",
+  "1321", // Past 5h/7d usage windows
+]);
 const RETRY_AFTER_VALUE_RE = RETRY_AFTER_TEXT_RE;
 const MAX_SHORT_WINDOW_RETRY_AFTER_SECONDS = 60;
 
@@ -127,7 +145,13 @@ export function resolveRetryAfterMs(
 }
 
 /** Usage-window evidence is distinct from a temporary throttle's retry floor. */
-export function hasLongWindowRateLimitEvidence(message: string | undefined): boolean {
+export function hasLongWindowRateLimitEvidence(
+  message: string | undefined,
+  code?: string,
+): boolean {
+  if (code && PROVIDER_PLAN_WINDOW_CODES.has(code.trim())) {
+    return true;
+  }
   return Boolean(
     message &&
     (LONG_WINDOW_RATE_LIMIT_RE.test(message) || isPeriodicUsageLimitErrorMessage(message)) &&
