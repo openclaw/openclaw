@@ -566,6 +566,7 @@ export async function runPreparedEmbeddedLoop(
 
         const terminalTimeoutResult = resolveEmbeddedRunTerminalTimeout({
           terminalPrepared,
+          runParams: params,
           attempt: terminalAttempt,
           terminalState: resolvedTerminalState,
           resolveReplayInvalid: resolveReplayInvalidForAttempt,
