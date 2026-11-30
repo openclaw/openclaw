@@ -80,7 +80,10 @@ export type ModelFallbackDecisionParams = {
 };
 
 function formatModelRef(candidate: ModelCandidate): string {
-  return `${candidate.provider}/${candidate.model}`;
+  const profile = candidate.profile?.trim();
+  // A pinned account is part of the route the notice reports: the same model on
+  // two profiles reads as `opus-5-5@personal → opus-5-5@work`.
+  return `${candidate.provider}/${candidate.model}${profile ? `@${profile}` : ""}`;
 }
 
 function resolveAuthDecisionLogCoalescing(

@@ -118,7 +118,13 @@ function createModelCandidateCollector() {
     if (!candidate.provider || !candidate.model) {
       return;
     }
-    const key = JSON.stringify([candidate.provider, candidate.model]);
+    // The auth profile is part of the identity: the same model on two accounts
+    // is two candidates, and a plain repeat still deduplicates.
+    const key = JSON.stringify([
+      candidate.provider,
+      candidate.model,
+      candidate.profile?.trim() || null,
+    ]);
     if (seen.has(key)) {
       return;
     }
@@ -387,8 +393,12 @@ function resolveFallbackCandidatesUncached(
       continue;
     }
     // Fallbacks are explicit user intent; do not silently filter them by the
-    // model allowlist.
-    addCandidate(resolved.ref, "configured-fallback", "resolved");
+    // model allowlist. An explicit `@profile` travels with the candidate.
+    addCandidate(
+      resolved.profile ? { ...resolved.ref, profile: resolved.profile } : resolved.ref,
+      "configured-fallback",
+      "resolved",
+    );
   }
 
   if (params.fallbacksOverride === undefined && primary?.provider && primary.model) {

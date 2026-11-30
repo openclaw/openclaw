@@ -25,6 +25,7 @@ import type {
 } from "./reply-completion.types.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import type { SilentReplyPromptMode } from "./system-prompt.types.js";
+import { isSubagentSessionFromEntry } from "./subagents/spawn/subagent-depth-policy.js";
 
 export type { ReplyCompletion, ReplyExpectation } from "./reply-completion.types.js";
 
@@ -87,7 +88,7 @@ export function resolveCompletionInputReplyExpectation(
 export function resolveCommandReplyExpectation(params: {
   cfg: OpenClawConfig;
   sessionKey?: string;
-  sessionEntry?: Pick<SessionEntry, "chatType">;
+  sessionEntry?: Pick<SessionEntry, "chatType" | "spawnDepth" | "spawnedBy">;
   messageChannel?: string;
   opts: {
     lane?: string;
@@ -126,11 +127,18 @@ export function resolveCommandReplyExpectation(params: {
   if (isExecCompletionInputProvenance(provenance)) {
     return "optional";
   }
+  // sessions_send always dispatches on the internal channel, so that channel says nothing
+  // about a peer recipient; the sender reports a peer's silence as no_reply.
+  const peerSend =
+    provenance?.kind === "inter_session" &&
+    provenance.sourceTool === "sessions_send" &&
+    !isSubagentSessionFromEntry(params.sessionKey ?? "", params.sessionEntry);
   if (
-    !params.messageChannel ||
-    params.messageChannel === INTERNAL_MESSAGE_CHANNEL ||
-    isInternalNonDeliveryChannel(params.messageChannel) ||
-    !isDeliverableMessageChannel(params.messageChannel)
+    !peerSend &&
+    (!params.messageChannel ||
+      params.messageChannel === INTERNAL_MESSAGE_CHANNEL ||
+      isInternalNonDeliveryChannel(params.messageChannel) ||
+      !isDeliverableMessageChannel(params.messageChannel))
   ) {
     return "result-required";
   }
@@ -261,8 +269,15 @@ export function shouldDeliverSilentTurnNotice(
 function isHumanFacingTurnSurface(params: {
   messageChannel?: string;
   sessionKey?: string;
+  inputProvenance?: InputProvenance;
 }): boolean {
   if (isSubagentSessionKey(params.sessionKey)) {
+    return false;
+  }
+  // A peer agent is not a waiting person: inter-session traffic uses the same internal
+  // channel, and the sender reports the peer's silence itself. Marking it here would
+  // speak to nobody.
+  if (params.inputProvenance?.kind === "inter_session") {
     return false;
   }
   const channel = params.messageChannel;

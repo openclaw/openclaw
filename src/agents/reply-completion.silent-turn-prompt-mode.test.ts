@@ -43,6 +43,15 @@ describe("resolveHumanSilentTurnPromptMode", () => {
       { cfg: {} },
       "required",
     ],
+    [
+      "an inter-session peer send on the internal channel",
+      {
+        Provider: "webchat",
+        InputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+      },
+      humanTurn,
+      "required",
+    ],
     ["an optional reply obligation", webchatDirect, humanTurn, "optional"],
   ] as const)("keeps the generic contract on %s", (_name, promptCtx, run, expectation) => {
     expect(resolveHumanSilentTurnPromptMode(run as never, promptCtx as never, expectation)).toBe(

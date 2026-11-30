@@ -3,8 +3,65 @@ import { expect, it } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { createAnchorFixture } from "./anchor-protocol.test-support.js";
+import { formatAnchorExitLine } from "./service-child-group-anchor-io.js";
 import { waitForAnchorClosure } from "./service-child-group-anchor.preparation.test-support.js";
 import type { ServiceChildStart } from "./service-child-protocol.js";
+
+it.skipIf(process.platform === "win32")(
+  "names its own pre-readiness exit on the stderr the host still reads",
+  async (context) => {
+    // The live failure reported `exitCode=1, exitSignal=none, observedError=none` with
+    // no reason anywhere. The anchor must write its own line: the relay strips its
+    // duplicate writers, so only the anchor can attribute its own death. Spawn the
+    // real anchor and drop the control channel before it ever reports `ready`.
+    const { child, generation, control, exited, onMessage } = createAnchorFixture();
+    const closed = waitForAnchorClosure(child, exited);
+    context.onTestFinished(async () => {
+      if (child.pid && child.exitCode === null && child.signalCode === null) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch (error) {
+          expect(hasErrnoCode(error, "ESRCH")).toBe(true);
+        }
+      }
+      await closed;
+    });
+    let stderr = "";
+    child.stdout!.resume();
+    child.stderr!.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    const prepared = new Promise<void>((resolve) => {
+      onMessage((message) => {
+        if (message.type === "prepared") {
+          resolve();
+        }
+      });
+    });
+    child.send({
+      type: "prepare",
+      generation,
+      command: process.execPath,
+      args: ["-e", "setInterval(() => {}, 1000)"],
+      env: {},
+      stdinMode: "pipe-closed",
+      controlFd: 3,
+      lineageFd: 4,
+      acknowledgeClosing: true,
+      treeOwnership: "linux-subreaper",
+    } satisfies ServiceChildStart);
+    // Let the anchor admit the start and report `prepared`, then drop the control
+    // channel while it still awaits its launch grant: no `ready` will ever follow.
+    await prepared;
+    control.destroy();
+    child.stdio[4]?.destroy();
+    const result = await exited;
+    expect(result.code, stderr).toBe(1);
+    expect(result.signal, stderr).toBeNull();
+    expect(stderr).toContain(formatAnchorExitLine(1).trim());
+    expect(stderr).toContain("before ready");
+  },
+);
 
 it
   .skipIf(process.platform === "win32")

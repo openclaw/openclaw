@@ -4,7 +4,14 @@ import type { FailoverReason } from "./failover/signal.js";
 
 export const MODEL_FALLBACK_SKIPPED_CODE = "MODEL_FALLBACK_SKIPPED";
 
-export type ModelCandidate = ProviderModelRef;
+export type ModelCandidate = ProviderModelRef & {
+  /**
+   * Auth profile this candidate must run with, from a trailing `@profile` on an
+   * explicit fallback ref. Omitted candidates keep the normal provider-order
+   * credential selection.
+   */
+  profile?: string;
+};
 
 export type ModelFallbackAvailability =
   // `source` records whether an explicit fallbacks override owns the ladder or the

@@ -139,6 +139,16 @@ describe("authored silence on a human surface", () => {
         SessionKey: "agent:main:subagent:child-1",
       }),
     ],
+    [
+      "an inter-session peer send on the internal channel",
+      buildTestCtx({
+        ChatType: "direct",
+        Provider: "webchat",
+        Surface: "webchat",
+        SessionKey: "agent:main:webchat:direct:user1",
+        InputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },
+      }),
+    ],
   ])("keeps authored silence quiet in %s", async (_name, ctx) => {
     setNoAbort();
     const dispatcher = createDispatcher();

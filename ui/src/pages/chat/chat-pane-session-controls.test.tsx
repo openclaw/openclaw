@@ -51,6 +51,7 @@ describe("chat account selection", () => {
     request: GatewayRequestHandler,
     selection: ChatAccountSelection | null,
     modelAuthStatusResult?: ModelAuthStatusResult,
+    shared?: { visible: boolean },
   ) {
     const container = document.body.appendChild(document.createElement("div"));
     onTestFinished(() => container.remove());
@@ -60,6 +61,7 @@ describe("chat account selection", () => {
       chatAccountSelection: selection,
     });
     const onSelect = vi.fn(async () => true);
+    const onSelectShared = vi.fn(async (_authProfileId: string) => true);
     const onManage = vi.fn();
     mountSolid(
       () => {
@@ -73,6 +75,7 @@ describe("chat account selection", () => {
             disabled: false,
             ownsSelection: () => current,
             onSelect,
+            ...(shared ? { showSharedProfiles: shared.visible, onSelectShared } : {}),
             onManage,
           }),
         );
@@ -89,6 +92,7 @@ describe("chat account selection", () => {
       container,
       state,
       onSelect,
+      onSelectShared,
       onManage,
       retire: () => {
         current = false;
@@ -122,6 +126,90 @@ describe("chat account selection", () => {
     ).toBe("Automatic");
     view.select("manage");
     expect(view.onManage).toHaveBeenCalledOnce();
+  });
+
+  it("offers the Gateway's shared accounts to administrators and pins the chat to one", async () => {
+    const request = vi.fn().mockResolvedValue({ profileId: "owner", links: [], accounts: [] });
+    const authStatus: ModelAuthStatusResult = {
+      ts: 1,
+      providers: [
+        {
+          provider: "openai",
+          displayName: "OpenAI",
+          status: "ok",
+          profiles: [
+            { profileId: "openai:personal", type: "token", status: "static" },
+            {
+              profileId: "openai:work",
+              type: "token",
+              status: "static",
+              displayName: "Work subscription",
+            },
+            { profileId: "openai:billing", type: "api_key", status: "static" },
+            { profileId: "openai:gone", type: "token", status: "missing" },
+          ],
+        },
+        {
+          provider: "anthropic",
+          displayName: "Anthropic",
+          status: "ok",
+          profiles: [{ profileId: "anthropic:other", type: "token", status: "static" }],
+        },
+      ],
+    };
+    const view = mountAccountControl(
+      request,
+      {
+        kind: "shared",
+        label: "openai:personal",
+        authProfileId: "openai:personal",
+        source: "user",
+      },
+      authStatus,
+      { visible: true },
+    );
+    expect(view.container.querySelector(".chat-controls__account-trigger")?.textContent).toContain(
+      "openai:personal",
+    );
+    view.open();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith("users.listModelAccounts", {}));
+    const option = (value: string) =>
+      view.container.querySelector(`[data-chat-account-option="${value}"]`);
+    expect(option("shared:openai:work")?.textContent).toContain("Work subscription");
+    expect(option("shared:openai:work")?.textContent).toContain("Shared subscription");
+    expect(option("shared:openai:billing")?.textContent).toContain("Shared API key");
+    // The current pin, unusable credentials and other providers' profiles are not offered.
+    expect(option("shared:openai:personal")).toBeNull();
+    expect(option("shared:openai:gone")).toBeNull();
+    expect(option("shared:anthropic:other")).toBeNull();
+    view.select("shared:openai:work");
+    expect(view.onSelectShared).toHaveBeenCalledWith("openai:work");
+    expect(view.onSelect).not.toHaveBeenCalled();
+  });
+
+  it("keeps shared accounts out of the menu for operators without admin access", async () => {
+    const request = vi.fn().mockResolvedValue({ profileId: "owner", links: [], accounts: [] });
+    const view = mountAccountControl(
+      request,
+      { kind: "automatic", label: "Automatic account selection" },
+      {
+        ts: 1,
+        providers: [
+          {
+            provider: "openai",
+            displayName: "OpenAI",
+            status: "ok",
+            profiles: [{ profileId: "openai:work", type: "token", status: "static" }],
+          },
+        ],
+      },
+      { visible: false },
+    );
+    view.open();
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith("users.listModelAccounts", {}));
+    expect(
+      view.container.querySelector('[data-chat-account-option="shared:openai:work"]'),
+    ).toBeNull();
   });
 
   it("keeps the current chat choice separate from a saved default for new chats", async () => {

@@ -11,6 +11,7 @@ export function createOutputRelay(
 ) {
   const consumer = onFailure && stream ? createAwaitedDecodedOutput(stream, onFailure) : undefined;
   const listeners = new Set<(chunk: string) => void>();
+  const taps = new Set<(chunk: string) => void>();
   const rawListeners = new Set<(chunk: Buffer) => void>();
   const pending: Array<string | Buffer> = [];
   let pendingBytes = 0;
@@ -42,6 +43,11 @@ export function createOutputRelay(
     stream?.resume();
   };
   const push = (chunk: string | Buffer) => {
+    if (typeof chunk === "string" && taps.size > 0) {
+      // Taps observe regardless of activation: the pre-`ready` diagnosis must see
+      // output that is still queued because the caller has not subscribed yet.
+      taps.forEach((tap) => tap(chunk));
+    }
     if (active) {
       deliver(chunk);
       return true;
@@ -83,6 +89,13 @@ export function createOutputRelay(
     },
     push,
     end,
+    /** Observe chunks without claiming the stream: no activate, no backpressure change. */
+    tap: (listener: (chunk: string) => void) => {
+      taps.add(listener);
+      return () => {
+        taps.delete(listener);
+      };
+    },
     subscribe: (listener: (chunk: string) => void, onRaw?: (chunk: Buffer) => void) => {
       if (consumer) {
         throw new Error("Process stdout requires its awaited consumer");
@@ -99,6 +112,7 @@ export function createOutputRelay(
       unsubscribe?.();
       consumer?.close();
       listeners.clear();
+      taps.clear();
       rawListeners.clear();
       pending.length = 0;
       pendingBytes = 0;
