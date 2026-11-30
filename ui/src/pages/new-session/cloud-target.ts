@@ -12,26 +12,35 @@ import type { DraftCloudProfile, DraftEnvironment } from "./discovery.ts";
 registerNewSessionSetupEnglish();
 registerSessionPlacementEnglish();
 
-export async function requestPlaceCatalog(
+/** Node and device inventory only; it never waits on cloud profile discovery. */
+export async function requestPlaceInventory(
   client: Pick<GatewayBrowserClient, "request">,
   runtimeId?: string,
+): Promise<DraftEnvironment[]> {
+  const result = await client.request<EnvironmentsListResult>("environments.list", {
+    ...(runtimeId ? { runtimeId } : {}),
+    includeProfiles: false,
+  });
+  return result.environments
+    .filter((environment) => ["local", "node", "worker"].includes(environment.type))
+    .toSorted((left, right) => left.id.localeCompare(right.id));
+}
+
+/** Cloud profile discovery only; it never returns node inventory. */
+export async function requestCloudProfileCatalog(
+  client: Pick<GatewayBrowserClient, "request">,
 ): Promise<{
   profiles: DraftCloudProfile[];
-  environments: DraftEnvironment[];
   suggestedProfile?: EnvironmentsListResult["suggestedProfile"];
 }> {
-  const result = await client.request<EnvironmentsListResult>(
-    "environments.list",
-    runtimeId ? { runtimeId } : {},
-  );
+  const result = await client.request<EnvironmentsListResult>("environments.list", {
+    projection: "profiles",
+  });
   return {
     profiles: (result.profiles ?? [])
       .filter((profile) => result.dispatchableProfileIds?.includes(profile.id) ?? true)
       .toSorted((left, right) => left.id.localeCompare(right.id)),
     suggestedProfile: result.suggestedProfile,
-    environments: result.environments
-      .filter((environment) => ["local", "node", "worker"].includes(environment.type))
-      .toSorted((left, right) => left.id.localeCompare(right.id)),
   };
 }
 

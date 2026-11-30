@@ -10,7 +10,10 @@ import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { SessionCapability } from "../lib/sessions/session-capability.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
-import { requestPlaceCatalog } from "../pages/new-session/cloud-target.ts";
+import {
+  requestCloudProfileCatalog,
+  requestPlaceInventory,
+} from "../pages/new-session/cloud-target.ts";
 import { projectDevicePlacements } from "../pages/new-session/device-placement.ts";
 import { draftCloudProfileSupportsExecutionMode } from "../pages/new-session/discovery.ts";
 import { showConfirmDialog } from "./confirm-dialog.ts";
@@ -198,14 +201,17 @@ export async function changeSessionPlacement(params: {
             : undefined;
         },
         loadCatalog: async () => {
-          const catalog = await requestPlaceCatalog(client, runtime?.id);
+          const [environments, cloud] = await Promise.all([
+            requestPlaceInventory(client, runtime?.id),
+            requestCloudProfileCatalog(client),
+          ]);
           return {
             profiles:
               selectionMode !== "move" ||
               hasOperatorAdminAccess(selectedGatewaySnapshot.hello?.auth ?? null)
-                ? catalog.profiles
+                ? cloud.profiles
                 : [],
-            devices: projectDevicePlacements(catalog.environments, runtime?.devicePlacement),
+            devices: projectDevicePlacements(environments, runtime?.devicePlacement),
           };
         },
       });

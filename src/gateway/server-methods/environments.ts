@@ -496,8 +496,10 @@ export const environmentsHandlers: GatewayRequestHandlers = {
           params.includeDesktopSetup,
         );
       }
-      const profiles = await listWorkerProfilesWithMachines(context);
-      const suggestedProfile = await listSuggestedWorkerProfile(context);
+      const profiles =
+        params.includeProfiles === false ? [] : await listWorkerProfilesWithMachines(context);
+      const suggestedProfile =
+        params.includeProfiles === false ? undefined : await listSuggestedWorkerProfile(context);
       authority.assertCurrent();
       const dispatchableProfileIds = dispatchableWorkerProfileIds(profiles, options);
       const includeCurrentPreparedDetails =

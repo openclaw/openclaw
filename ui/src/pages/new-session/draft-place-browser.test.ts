@@ -489,7 +489,8 @@ describe("DraftGatewayState", () => {
       const fixture = createBrowser(request);
       fixture.hello.auth.scopes.push("operator.write");
       fixture.update();
-      await waitForFast(() => expect(request).toHaveBeenCalledTimes(2));
+      // One projects read plus the node inventory and cloud profile reads.
+      await waitForFast(() => expect(request).toHaveBeenCalledTimes(3));
 
       if (change === "disconnect") {
         fixture.context.gateway.snapshot.phase = "reconnecting";
@@ -547,7 +548,7 @@ describe("DraftGatewayState", () => {
       projectId: "project",
     });
     expect(calls(request, "projects.list")).toBe(1);
-    expect(calls(request, "environments.list")).toBe(1);
+    expect(calls(request, "environments.list")).toBe(2);
 
     fixture.context.gateway.snapshot.phase = "reconnecting";
     fixture.client.recoveryScopeReady = false;
@@ -558,7 +559,7 @@ describe("DraftGatewayState", () => {
     fixture.client.recoveryScopeReady = true;
     fixture.update();
     expect(fixture.browser.projectId).toBe("project");
-    await waitForFast(() => expect(calls(request, "environments.list")).toBe(2));
+    await waitForFast(() => expect(calls(request, "environments.list")).toBe(4));
 
     fixture.hello.auth.recoveryScope = "principal-b";
     fixture.update();

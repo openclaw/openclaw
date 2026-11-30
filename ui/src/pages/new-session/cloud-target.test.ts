@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { SessionMenuItem } from "./cloud-target-view.tsx";
 import { mountCloudProfiles } from "./cloud-target.test-support.ts";
-import { requestPlaceCatalog } from "./cloud-target.ts";
+import { requestCloudProfileCatalog, requestPlaceInventory } from "./cloud-target.ts";
 import {
   projectDevicePlacements,
   resolveAutomaticDevicePlacementDisabledReason,
@@ -47,10 +47,15 @@ describe("cloud target menu", () => {
         { id: "future", type: "future", status: "available" },
       ],
     });
-    const catalog = await requestPlaceCatalog({ request }, "openclaw");
-    expect(request).toHaveBeenCalledExactlyOnceWith("environments.list", { runtimeId: "openclaw" });
+    const catalog = await requestCloudProfileCatalog({ request });
+    expect(request).toHaveBeenLastCalledWith("environments.list", { projection: "profiles" });
     expect(catalog.profiles.map((entry) => entry.id)).toEqual(["alpha", "zeta"]);
-    expect(catalog.environments.map((entry) => entry.id)).toEqual(["node:alpha", "node:zeta"]);
+    const inventory = await requestPlaceInventory({ request }, "openclaw");
+    expect(request).toHaveBeenLastCalledWith("environments.list", {
+      runtimeId: "openclaw",
+      includeProfiles: false,
+    });
+    expect(inventory.map((entry) => entry.id)).toEqual(["node:alpha", "node:zeta"]);
     expect(catalog.profiles[1]).toEqual({
       id: "zeta",
       providerId: "crabbox",

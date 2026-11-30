@@ -222,12 +222,16 @@ export const EnvironmentSummarySchema = closedObject({
   ),
 });
 
-/** Optional runtime scope or profile-only projection for environment discovery. */
+/**
+ * Optional runtime scope, profile-only projection, or node-only inventory for environment discovery.
+ * `includeProfiles: false` skips profile, machine and OS discovery; the default keeps it.
+ */
 export const EnvironmentsListParamsSchema = closedObject({
   runtimeId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
   projection: Type.Optional(Type.Literal("profiles")),
   includeDesktopSetup: Type.Optional(Type.Boolean()),
   includePreparedDetails: Type.Optional(Type.Boolean()),
+  includeProfiles: Type.Optional(Type.Boolean()),
 });
 
 /** Provider-authored machine choice for one configured worker profile. */

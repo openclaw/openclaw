@@ -443,12 +443,15 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
                 return undefined;
               }
               try {
-                const { requestPlaceCatalog } = await import("../new-session/cloud-target.ts");
-                const placeCatalog = await requestPlaceCatalog(scope.client, row?.agentRuntime?.id);
+                const { requestPlaceInventory } = await import("../new-session/cloud-target.ts");
+                const environments = await requestPlaceInventory(
+                  scope.client,
+                  row?.agentRuntime?.id,
+                );
                 if (!this.ownsHeaderOutcomeScope(scope)) {
                   return undefined;
                 }
-                return placeCatalog.environments.find(
+                return environments.find(
                   (environment) => environment.id === `node:${runner.deviceId}`,
                 )?.label;
               } catch (error) {
