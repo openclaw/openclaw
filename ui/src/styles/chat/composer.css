@@ -2868,7 +2868,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   gap: 10px;
   min-height: 72px;
   padding: 16px 12px;
-  border-bottom: 0;
   text-align: center;
 }
 
@@ -3613,12 +3612,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font-weight: 600;
 }
 
-.chat-controls__model-option-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 @media (prefers-reduced-motion: no-preference) {
   .chat-controls__provider-tab {
     transition: transform 150ms ease;
@@ -3690,13 +3683,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 
 .chat-controls__model-auth-state .chat-controls__model-catalog-action {
   pointer-events: auto;
-  min-height: 28px;
-  padding: 0 12px;
-  font-size: 12px;
-  font-weight: 600;
-  background: var(--accent);
   color: var(--accent-foreground);
-  border: 0;
   border-radius: min(11px, var(--radius-menu-item));
 }
 
@@ -3745,12 +3732,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font-weight: 500;
   letter-spacing: normal;
   text-transform: none;
-}
-
-@media (max-width: 640px) {
-  .chat-controls__model-search-wrap {
-    height: 44px;
-  }
 }
 
 .chat-controls__model-menu .chat-controls__provider-settings svg {
@@ -3918,11 +3899,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   .chat-controls__model-option-action .chat-controls__inline-select-check {
     width: 16px;
     color: var(--accent);
-  }
-
-  .chat-controls__model-option-action .chat-controls__inline-select-check svg {
-    width: 14px;
-    height: 14px;
   }
 
   .chat-controls__model-search-empty {
@@ -4346,8 +4322,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   font-weight: 500;
   line-height: 18px;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .chat-controls__account-popover .chat-controls__auth-meta {
@@ -4372,8 +4346,6 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 }
 
 .chat-controls__account-popover .chat-controls__inline-select-check svg {
-  width: 14px;
-  height: 14px;
   color: var(--accent);
 }
 

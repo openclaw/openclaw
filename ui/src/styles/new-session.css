@@ -1496,14 +1496,8 @@ span.new-session-page__select {
   }
 
   .new-session-page__catalog-unavailable,
-  .new-session-page__runtime,
-  .new-session-page__triggers > .new-session-page__menu-field {
+  .new-session-page__runtime {
     flex: 1 0 100%;
-  }
-
-  .new-session-page__triggers > .new-session-page__menu-field {
-    min-width: 0;
-    flex-wrap: wrap;
   }
 
   .new-session-page__trigger-label {
@@ -1522,7 +1516,6 @@ span.new-session-page__select {
     display: none;
   }
 
-  .new-session-page__trigger > .new-session-page__target-icon,
   .new-session-page__trigger .cloud-profile-icon {
     flex-basis: 14px;
     width: 14px;
@@ -1932,7 +1925,6 @@ span.new-session-page__select {
 
 .new-session-page__context-tray .new-session-page__workspace {
   gap: 2px;
-  border: 0;
 }
 
 .new-session-page__context-tray span.new-session-page__select {
@@ -1949,10 +1941,6 @@ span.new-session-page__select {
   height: 26px;
   min-height: 0;
   padding: 0 10px;
-  gap: 6px;
-  border: 0;
-  border-radius: var(--radius-full);
-  font-size: 12px;
   font-weight: var(--control-ui-font-weight-normal);
 }
 
@@ -1982,31 +1970,24 @@ span.new-session-page__select {
   height: 14px;
 }
 
-.new-session-page__context-tray .new-session-page__target-icon svg {
-  width: 14px;
-  height: 14px;
-}
-
 .new-session-page__context-tray .new-session-page__trigger:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
 }
 
-.new-session-page__picker-panel {
+.new-session-page__picker-panel,
+.new-session-page__picker-panel > .new-session-page__environment-layout,
+.new-session-page__picker-popover .new-session-page__browser,
+.new-session-page__picker-popover .new-session-page__environment-picker {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
-  overflow: hidden;
-  font-size: calc(13px * var(--control-ui-text-scale, 1));
 }
 
-.new-session-page__picker-panel > .new-session-page__environment-layout,
-.new-session-page__picker-popover .new-session-page__browser {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
+.new-session-page__picker-panel {
+  overflow: hidden;
+  font-size: calc(13px * var(--control-ui-text-scale, 1));
 }
 
 /* The folder view keeps the root list's edges, so opening it moves nothing sideways. */
@@ -2095,10 +2076,6 @@ span.new-session-page__select {
 }
 
 .new-session-page__picker-popover .new-session-page__environment-picker {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
   max-height: none;
   padding: 0;
   overflow: hidden;
@@ -2200,10 +2177,6 @@ span.new-session-page__select {
   outline: none;
   box-shadow: none;
   background: var(--menu-hover);
-}
-
-.new-session-page__picker-popover .session-menu__item[aria-pressed="true"]:focus-visible {
-  background: var(--surface-selected-hover);
 }
 
 .new-session-page__picker-foot {
@@ -2520,7 +2493,8 @@ span.new-session-page__select {
   background: var(--menu-hover);
 }
 
-.new-session-page__picker-navigation .session-menu__item[aria-pressed="true"][data-highlighted] {
+.new-session-page__picker-navigation .session-menu__item[aria-pressed="true"][data-highlighted],
+.new-session-page__picker-popover .session-menu__item[aria-pressed="true"]:focus-visible {
   background: var(--surface-selected-hover);
 }
 

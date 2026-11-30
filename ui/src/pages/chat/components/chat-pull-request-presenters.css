@@ -33,11 +33,6 @@
   line-height: 18px;
 }
 
-.chat-details[data-desktop] .chat-pr.chat-pr--summary .chat-pr__identity,
-.chat-details[data-desktop] .chat-pr.chat-pr--summary .chat-pr__title {
-  text-overflow: clip;
-}
-
 .chat-details[data-desktop] .chat-pr.chat-pr--summary .chat-pr__link {
   gap: var(--details-row-gap, 8px);
 }
@@ -310,13 +305,13 @@
   min-height: 100%;
 }
 
-.chat-pr-mobile__row {
+.chat-pr-mobile__row,
+.chat-pr-mobile__actions > a,
+.chat-pr-mobile__actions > button {
   display: flex;
   align-items: center;
   gap: 12px;
   width: 100%;
-  min-height: 64px;
-  padding: 10px 12px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -325,7 +320,12 @@
   cursor: default;
 }
 
-.chat-pr-mobile__row + .chat-pr-mobile__row {
+.chat-pr-mobile__row {
+  min-height: 64px;
+  padding: 10px 12px;
+}
+
+.chat-pr-mobile__group > .chat-pr-mobile__row + .chat-pr-mobile__row {
   border-top: 1px solid var(--mobile-list-separator, var(--border-strong));
 }
 .chat-pr-mobile__state-icon,
@@ -481,20 +481,10 @@
 .chat-pr-mobile__actions > a,
 .chat-pr-mobile__actions > button {
   position: relative;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  width: 100%;
   min-height: 46px;
   padding: 9px 12px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: inherit;
   font-size: 14px;
-  text-align: start;
   text-decoration: none;
-  cursor: default;
 }
 .chat-pr-mobile__actions > :is(a, button):not(:first-child)::before {
   position: absolute;
