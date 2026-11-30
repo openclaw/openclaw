@@ -19,6 +19,7 @@ import {
   SUCCESS_RESULT,
 } from "./execute-plugin.test-support.js";
 import { executePreparedCliRun } from "./execute.js";
+import { buildCliCurrentPrompt } from "./prompt-context.js";
 import { loadCliSessionPromptContext } from "./session-history.js";
 
 it("sends the stopped turn after the pinned checkpoint to a full Claude fork", async ({
@@ -59,10 +60,24 @@ it("sends the stopped turn after the pinned checkpoint to a full Claude fork", a
   await appendUser("Remember STOPPED-123", "stopped:user");
   const partial = await appendInjectedAssistantMessageToTranscript({
     ...parent,
-    message: "BEGIN-FABLE",
+    message: "BEGIN-FABLE" + "```x".repeat(748),
     abortMeta: { aborted: true, origin: "rpc", runId: "stopped" },
   });
   assert(partial.ok);
+  await appendUser("other model question");
+  const other = await persistCliAssistantTranscript({
+    runParams: {
+      ...context.params,
+      ...parent,
+      provider: "other-cli",
+      runId: "other-run",
+      persistAssistantTranscript: true,
+    },
+    text: "other model answer",
+    modelId: "other-model",
+    stopReason: "stop",
+  });
+  assert(other.owned);
   await appendUser("unrelated queued input");
   const sessionKey = "agent:main:fork";
   const fork = await forkSessionFromParentTranscript({
@@ -96,10 +111,18 @@ it("sends the stopped turn after the pinned checkpoint to a full Claude fork", a
       nativeSessionId: binding.sessionId,
       cliSessionBinding: { ...binding, resumeCheckpointId },
       rawTranscriptReseedReason,
+      tools: [{ name: "sessions_history" }],
     });
   expect((await load("auth-unknown")).resumeContext).toBeUndefined();
   expect((await load("session-expired", "missing-checkpoint")).resumeContext).toBeUndefined();
-  context.resumeContext = (await load("session-expired")).resumeContext;
+  const history = await load("session-expired");
+  context.resumeContext = history.resumeContext;
+  context.promptContext = {
+    prependContext: buildCliCurrentPrompt(context.params, context.reusableCliSession, {
+      ...history,
+      privateContext: true,
+    }).prependContext,
+  };
   context.backendResolved.bundleMcp = false;
   context.preparedBackend.backend = {
     ...context.preparedBackend.backend,
@@ -123,7 +146,19 @@ it("sends the stopped turn after the pinned checkpoint to a full Claude fork", a
   expect(request.prompt).toBe("What was stopped?");
   expect(request.promptContext?.prependContext ?? "").toContain("Remember STOPPED-123");
   expect(request.promptContext?.prependContext).toContain("BEGIN-FABLE");
-  expect(request.promptContext?.prependContext).toContain(STOPPED_PARTIAL_MODEL_TAG);
+  const quoted = request.promptContext?.prependContext ?? "";
+  const partialText: unknown = JSON.parse(
+    quoted.match(/"content":("BEGIN-FABLE[^"]*")/u)?.[1] ?? "null",
+  );
+  assert(typeof partialText === "string");
+  expect.soft(partialText).toContain("…[truncated]");
+  expect.soft(partialText.endsWith(STOPPED_PARTIAL_MODEL_TAG)).toBe(true);
+  expect.soft(partialText.length).toBeLessThanOrEqual(2_000);
+  expect.soft(quoted).toContain('using "other-cli/other-model"');
+  expect
+    .soft(quoted)
+    .toContain(`mcp__openclaw__sessions_history(${JSON.stringify({ sessionKey, limit: 100 })})`);
+  expect(quoted).not.toMatch(/other model (question|answer)/u);
   expect(request.promptContext?.prependContext).not.toMatch(
     /already at checkpoint|saved anchor|parent only after fork|unrelated queued input/,
   );
