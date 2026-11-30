@@ -58,10 +58,10 @@ const PLUGIN_OWNED_FS_SAFE_IMPORTS: Record<
     ...allow("atomic", ["movePathWithCopyFallback"], ["MovePathPublicationReceipt"]),
     ...allow("guest", ["GUEST_FILESYSTEM_PYTHON"]),
   },
+  // Mirror publication needs the no-replace install primitive the SDK does not expose.
   "extensions/openshell/src/mirror.ts": allow("durability", [
     "isHardlinkFallbackError",
     "publishFileExclusive",
-    "sha256File",
   ]),
   "extensions/matrix/src/matrix/state-layout-walk.ts": {
     ...allow("path", ["hasNodeErrorCode"]),
