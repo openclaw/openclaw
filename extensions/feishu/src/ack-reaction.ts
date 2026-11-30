@@ -15,6 +15,8 @@ export function sendFeishuAckReaction(params: {
   cfg: ClawdbotConfig;
   agentId: string;
   accountId: string;
+  /** Merged account and channel `ackReaction`, from the account Feishu already resolved. */
+  accountAckReaction: string | undefined;
   /** Real inbound message ID; undefined for synthetic turns that have no user message. */
   messageId: string | undefined;
   isGroup: boolean;
@@ -25,7 +27,12 @@ export function sendFeishuAckReaction(params: {
   if (!messageId) {
     return;
   }
-  const emojiType = resolveAckReaction(cfg, params.agentId, { channel: "feishu", accountId });
+  // The merged account config already selected the authored account key, which can differ
+  // from the normalized account ID (`sales.eu` vs `sales-eu`).
+  const emojiType =
+    params.accountAckReaction !== undefined
+      ? params.accountAckReaction.trim()
+      : resolveAckReaction(cfg, params.agentId);
   // Unicode values, including the shared default and identity emoji, cannot be sent to Feishu,
   // so unconfigured accounts keep sending no acknowledgment.
   if (!FEISHU_EMOJI_TYPE_PATTERN.test(emojiType)) {
