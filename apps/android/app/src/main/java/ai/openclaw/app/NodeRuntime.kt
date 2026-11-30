@@ -9152,7 +9152,11 @@ fun providerDisplayName(provider: String): String =
     }
 
     "ollama", "ollama-local" -> {
-      "Ollama Local"
+      "Ollama"
+    }
+
+    "llmman" -> {
+      "llmman"
     }
 
     else -> {

@@ -64,6 +64,8 @@ internal fun providerBrandTintArgb(slug: String?): Long? =
     else -> null
   }
 
+internal fun providerBrandIconKeepsColors(slug: String?): Boolean = slug == "llmman"
+
 @Composable
 internal fun ProviderBrandIcon(
   provider: String,
@@ -85,7 +87,7 @@ internal fun ProviderBrandIcon(
         contentDescription = null,
         modifier = Modifier.fillMaxSize(),
         contentScale = ContentScale.Fit,
-        colorFilter = ColorFilter.tint(iconTint),
+        colorFilter = if (providerBrandIconKeepsColors(slug)) null else ColorFilter.tint(iconTint),
       )
     } else {
       Surface(

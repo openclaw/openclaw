@@ -3,9 +3,11 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.parseGatewayModels
+import ai.openclaw.app.providerDisplayName
 import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.selectedChatModelSendBlockingReason
 import ai.openclaw.app.selectedChatModelUnavailableReason
+import ai.openclaw.app.ui.design.providerBrandIconKeepsColors
 import ai.openclaw.app.ui.design.providerBrandTintArgb
 import ai.openclaw.app.ui.design.providerFallbackLabel
 import ai.openclaw.app.ui.design.providerIconSlug
@@ -164,6 +166,7 @@ class ChatModelPickerTest {
       "google-gemini-cli" to "gemini",
       "kilocode" to "kilo",
       "kimi-coding" to "kimi",
+      "llmman" to "llmman",
       "microsoft-foundry" to "microsoft",
       "minimax-portal" to "minimax",
       "moonshot" to "kimi",
@@ -189,6 +192,11 @@ class ChatModelPickerTest {
     assertEquals(0xFFD97757L, providerBrandTintArgb("claude"))
     assertEquals(0xFF4285F4L, providerBrandTintArgb("gemini"))
     assertEquals(null, providerBrandTintArgb("openrouter"))
+    assertTrue(providerBrandIconKeepsColors("llmman"))
+    assertFalse(providerBrandIconKeepsColors("ollama"))
+    assertEquals("Ollama", providerDisplayName("ollama"))
+    assertEquals("Ollama", providerDisplayName("ollama-local"))
+    assertEquals("llmman", providerDisplayName("llmman"))
   }
 
   @Test

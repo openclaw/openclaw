@@ -20,6 +20,9 @@ struct OnboardingProviderIconTests {
         }
         #expect(OnboardingProviderIcon.resourceURL(for: "Ollama") ==
             OnboardingProviderIcon.resourceURL(for: "ollama"))
+        #expect(OnboardingProviderIcon.resourceURL(for: "llmman") != nil)
+        #expect(OnboardingProviderIcon.resourceURL(for: "llmman") !=
+            OnboardingProviderIcon.resourceURL(for: "ollama"))
         // Composed choice ids resolve via their leading brand token.
         #expect(OnboardingProviderIcon.resourceURL(for: "xai-oauth") ==
             OnboardingProviderIcon.resourceURL(for: "xai"))
@@ -35,6 +38,12 @@ struct OnboardingProviderIconTests {
             #expect(url.pathExtension == "svg")
             #expect(try #require(OnboardingProviderIcon.image(for: brand)).isTemplate)
         }
+    }
+
+    @Test func `llmman keeps its full-color artwork`() throws {
+        let url = try #require(OnboardingProviderIcon.resourceURL(for: "llmman"))
+        #expect(url.pathExtension == "svg")
+        #expect(!(try #require(OnboardingProviderIcon.image(for: "llmman")).isTemplate))
     }
 
     @Test func `remote artwork distinguishes vector and raster payloads`() throws {

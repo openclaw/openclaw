@@ -440,7 +440,10 @@ struct NativeUsageProviderMark: View {
     var body: some View {
         Group {
             if let provider, let asset = ChatProviderMarks.assetName(for: provider) {
-                Image(asset).renderingMode(.template).resizable().scaledToFit()
+                Image(asset)
+                    .renderingMode(ChatProviderMarks.keepsColors(for: provider) ? .original : .template)
+                    .resizable()
+                    .scaledToFit()
             } else {
                 Image(systemName: "cube").resizable().scaledToFit().fontWeight(.medium)
             }

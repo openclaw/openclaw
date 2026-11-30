@@ -12,7 +12,7 @@ struct ChatProviderMark: View {
         Group {
             if let asset = ChatProviderMarks.assetName(for: self.providerID) {
                 Image(asset)
-                    .renderingMode(.template)
+                    .renderingMode(ChatProviderMarks.keepsColors(for: self.providerID) ? .original : .template)
                     .resizable()
                     .scaledToFit()
                     .foregroundStyle(ChatProviderMarks.tint(for: self.providerID) ?? Color.primary)
@@ -38,9 +38,9 @@ public enum ChatProviderMarks {
         "byteplus", "cerebras", "chutes", "claude", "clawrouter", "cloudflare", "codebuff", "codex", "cohere",
         "comfy", "commandcode", "copilot", "crof", "crossmodel", "cursor", "deepgram", "deepinfra", "deepseek",
         "devin", "doubao", "elevenlabs", "factory", "fal", "featherless", "fireworks", "gemini", "grok", "groq",
-        "huggingface", "jetbrains", "kilo", "kimi", "kiro", "litellm", "llamacpp", "llmproxy", "lmstudio",
-        "longcat", "manus", "meta", "microsoft", "mimo", "minimax", "mistral", "novita", "nvidia", "ollama",
-        "opencode", "opencodego", "openrouter", "particle", "perplexity", "pi", "pixverse", "poe", "qianfan",
+        "huggingface", "jetbrains", "kilo", "kimi", "kiro", "litellm", "llamacpp", "llmman", "llmproxy",
+        "lmstudio", "longcat", "manus", "meta", "microsoft", "mimo", "minimax", "mistral", "novita", "nvidia",
+        "ollama", "opencode", "opencodego", "openrouter", "particle", "perplexity", "pi", "pixverse", "poe", "qianfan",
         "qoder", "requesty", "runway", "sakana", "stepfun", "synthetic", "t3chat", "tencent", "together",
         "venice", "vercel", "vertexai", "vllm", "volcengine", "warp", "windsurf", "zai", "zed",
     ]
@@ -63,6 +63,9 @@ public enum ChatProviderMarks {
         "gemini": Color(red: 66 / 255, green: 133 / 255, blue: 244 / 255),
     ]
 
+    /// Full-color marks draw as shipped; every other mark is a template drawn in ink.
+    private static let fullColor: Set<String> = ["llmman"]
+
     /// The mark a provider ID resolves to. Two IDs with the same mark are the same provider to the person reading.
     public static func iconName(for providerID: String) -> String? {
         let normalized = providerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -82,6 +85,10 @@ public enum ChatProviderMarks {
         let asset = "ProviderIcon-\(icon)"
         // Package previews and tests run without the app's asset catalog.
         return UIImage(named: asset) == nil ? nil : asset
+    }
+
+    public static func keepsColors(for providerID: String) -> Bool {
+        self.iconName(for: providerID).map { self.fullColor.contains($0) } ?? false
     }
 
     static func tint(for providerID: String) -> Color? {

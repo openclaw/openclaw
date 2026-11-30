@@ -57,6 +57,11 @@ struct ChatModelPickerPhoneTests {
         #expect(ChatProviderMarks.iconName(for: "acp-kimi") == "kimi")
         #expect(ChatProviderMarks.assetName(for: "clawrouter") == "ProviderIcon-clawrouter")
         #expect(ChatProviderMarks.assetName(for: "z-ai") == "ProviderIcon-zai")
+        #expect(ChatProviderMarks.iconName(for: "ollama") == "ollama")
+        #expect(ChatProviderMarks.iconName(for: "llmman") == "llmman")
+        #expect(ChatProviderMarks.assetName(for: "llmman") == "ProviderIcon-llmman")
+        #expect(ChatProviderMarks.keepsColors(for: "llmman"))
+        #expect(!ChatProviderMarks.keepsColors(for: "ollama"))
         // No shipped mark: the picker draws a neutral glyph instead.
         #expect(ChatProviderMarks.iconName(for: "azure-openai") == nil)
         #expect(ChatProviderMarks.assetName(for: "azure-openai") == nil)

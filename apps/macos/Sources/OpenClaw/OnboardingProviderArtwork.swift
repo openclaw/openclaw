@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 enum OnboardingProviderIcon {
     private static let resourceBundle: Bundle? = locateResourceBundle()
+    private static let fullColorResourceName = "ProviderIcon-llmman"
     private static var imageCache: [String: NSImage] = [:]
 
     static func resourceURL(for kind: String) -> URL? {
@@ -23,7 +24,7 @@ enum OnboardingProviderIcon {
         guard let url = self.resourceURL(for: kind),
               let image = NSImage(contentsOf: url)
         else { return nil }
-        image.isTemplate = true
+        image.isTemplate = name != Self.fullColorResourceName
         self.imageCache[name] = image
         return image
     }
@@ -50,6 +51,7 @@ enum OnboardingProviderIcon {
         case "codex-cli", "codex", "openai", "chatgpt": "ProviderIcon-codex"
         case "gemini-cli", "gemini", "googlegemini", "google": "ProviderIcon-gemini"
         case "ollama": "ProviderIcon-ollama"
+        case "llmman": "ProviderIcon-llmman"
         case "lmstudio", "lm-studio": "ProviderIcon-lmstudio"
         case "pi": "ProviderIcon-pi"
         case "opencode": "ProviderIcon-opencode"
@@ -179,7 +181,7 @@ struct OnboardingProviderArtwork: View {
             self.remoteIcon.flatMap { $0.isVector ? $0.nsImage : nil }
         if let image = templateImage {
             Image(nsImage: image)
-                .renderingMode(.template)
+                .renderingMode(image.isTemplate ? .template : .original)
                 .resizable()
                 .scaledToFit()
                 .foregroundStyle(.primary)
