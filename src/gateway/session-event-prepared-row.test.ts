@@ -1,7 +1,9 @@
 import { performance } from "node:perf_hooks";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import { createMainThreadStallMonitor, getMainThreadTaskName } from "../infra/main-thread-stall.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -140,6 +142,95 @@ it.each(["replacement", "reset"])(
     );
   },
 );
+
+it("delivers a burst of workspace changes without exhausting row preparation", async () => {
+  const cfg = { agents: { entries: { main: {} } } };
+  setRuntimeConfigSnapshot(cfg);
+  const availableRows = 2 * MAX_SESSION_ROW_FACTS_KEYS;
+  const keys = Array.from({ length: availableRows + 2 }, (_, i) => `agent:main:workspace-${i}`);
+  const readyKey = "agent:main:unrelated";
+  const replacedKey = keys.at(-1)!;
+  const failedKeys = new Set(keys.slice(0, MAX_SESSION_ROW_FACTS_KEYS));
+  const projection = createSessionRowProjectionFixture({
+    cfg,
+    storePath: "/synthetic/lifecycle-publication.sqlite",
+    store: Object.fromEntries(
+      [...keys, readyKey].map((key) => [key, { sessionId: key, updatedAt: 1 }]),
+    ),
+  });
+  const entered = createDeferredCore();
+  const release = createDeferredCore();
+  const failure = new Error("first workspace batch could not be read");
+  let inFlight = 0;
+  projection.withPreparedExactRows = async (queries, consume) => {
+    const key = queries(cfg)[0]?.key;
+    if (key !== readyKey) {
+      if (inFlight >= availableRows) {
+        throw new Error("no remaining row preparation capacity");
+      }
+      inFlight++;
+      entered.resolve();
+      try {
+        await release.promise;
+        if (key && failedKeys.has(key)) {
+          throw failure;
+        }
+      } finally {
+        inFlight--;
+      }
+    }
+    return readPreparedSessionRows(projection, () => true, queries, consume);
+  };
+  const broadcastToConnIds = vi.fn();
+  const handler = createLifecycleEventBroadcastHandler({
+    broadcastToConnIds,
+    sessionEventSubscribers: { getAll: () => new Set(["viewer"]) },
+    getSessionRowProjection: () => projection,
+  });
+  const publications = Promise.allSettled(
+    keys.map((sessionKey) => handler({ sessionKey, reason: "workspace" })),
+  );
+  onTestFinished(async () => {
+    release.resolve();
+    await publications;
+    await drainSessionEventPublications(projection);
+    projection.dispose();
+  });
+  await entered.promise;
+  const ready = vi.fn();
+  const unrelated = withPreparedSessionEventRow(projection, readyKey, "main", ready);
+  await nextTurn();
+  expect(ready).toHaveBeenCalledOnce();
+  await unrelated;
+  projection.setEntry(replacedKey, { sessionId: "replacement", updatedAt: 2 });
+  const drained = drainSessionEventPublications(projection).then(
+    () => broadcastToConnIds.mock.calls.length,
+  );
+  release.resolve();
+  const results = await publications;
+  expect(results).toEqual(
+    keys.map((key) =>
+      failedKeys.has(key)
+        ? { status: "rejected", reason: failure }
+        : { status: "fulfilled", value: undefined },
+    ),
+  );
+  const published = keys.filter((key) => !failedKeys.has(key) && key !== replacedKey);
+  expect(await drained).toBe(published.length);
+  expect(broadcastToConnIds.mock.calls).toEqual(
+    expect.arrayContaining(
+      published.map((key) => [
+        "sessions.changed",
+        expect.objectContaining({
+          sessionKey: key,
+          session: expect.objectContaining({ sessionId: key }),
+        }),
+        new Set(["viewer"]),
+        expect.any(Object),
+      ]),
+    ),
+  );
+});
 
 it("publishes lifecycle rows after their producer drains and before publication shutdown", async () => {
   const cfg = { agents: { entries: { main: {} } } };
