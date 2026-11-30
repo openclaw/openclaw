@@ -1286,11 +1286,13 @@ if (service?.loaded !== true) {
     const slot = path.dirname(path.dirname(entry));
     if (path.basename(slot) !== "openclaw" || entry !== path.join(slot, "dist", "index.js")) return false;
     const dir = fs.realpathSync(path.dirname(slot));
-    if (!/^releases\/[^./][^/]*\/openclaw$/.test(path.relative(dir, root)) || fs.realpathSync(slot) !== root) return false;
+    const isResidentRelease = file => /^releases\/[^./][^/]*\/openclaw$/.test(path.relative(dir, file));
+    if (!isResidentRelease(root) || fs.realpathSync(slot) !== root) return false;
     // A later release-to-release trial no longer identifies the original installation.
     const trial = JSON.parse(fs.readFileSync(path.join(dir, "releases", ".trial"), "utf8"));
     if (trial.v !== 2 || trial.phase !== "committed" || path.resolve(dir, trial.target) !== root) return false;
     const previous = fs.realpathSync(path.resolve(dir, trial.previous));
+    if (isResidentRelease(previous)) return false;
     const usesLauncher = service.command?.programArguments?.includes(path.join(path.dirname(slot), "openclaw-launcher.mjs"));
     return ownsGitCheckout(previous) || (usesLauncher && ownsPackage(previous));
   }
