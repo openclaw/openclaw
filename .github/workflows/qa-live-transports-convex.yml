@@ -366,7 +366,12 @@ jobs:
     name: Run live runtime token-efficiency lane
     needs: [authorize_actor, validate_selected_ref]
     if: github.event_name == 'schedule'
-    runs-on: *linux_runner_large
+    # On hosted runners, Codex needs Ubuntu 26.04's Bubblewrap AppArmor profile to create its sandbox.
+    runs-on: >-
+      ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
+      toJSON(inputs.runner_group), toJSON(contains(fromJSON('["github","boat"]'), vars.OPENCLAW_CI_RUNNER_BACKEND) && 'ubuntu-24.04' ||
+      'blacksmith-4vcpu-ubuntu-2404'))) || (contains(fromJSON('["github","boat"]'), vars.OPENCLAW_CI_RUNNER_BACKEND) && 'ubuntu-26.04'
+      || 'blacksmith-4vcpu-ubuntu-2404') }}
     timeout-minutes: 45
     environment: qa-live-shared
     env:
