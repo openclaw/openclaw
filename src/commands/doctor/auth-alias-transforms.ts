@@ -204,9 +204,13 @@ export function canonicalizeLegacyAuthOrder(
     ),
     ...profileIdMap.values(),
   ]);
-  const unresolved = (entry: unknown): boolean =>
+  const unresolved = (entry: unknown, provider: string): boolean =>
     typeof entry !== "string" ||
-    Boolean(options?.preserveUnmappedLegacyIds && !profileIdMap.has(entry));
+    Boolean(
+      options?.preserveUnmappedLegacyIds &&
+      !profileIdMap.has(entry) &&
+      (provider !== "gemini" || entry.trim().toLowerCase().startsWith("gemini:")),
+    );
   const rewrite = (entry: unknown): unknown => {
     if (typeof entry !== "string") {
       return entry;
@@ -249,8 +253,8 @@ export function canonicalizeLegacyAuthOrder(
       if (!Array.isArray(entries)) {
         continue;
       }
-      const retained = entries.filter(unresolved);
-      const resolved = entries.filter((entry) => !unresolved(entry));
+      const retained = entries.filter((entry) => unresolved(entry, provider));
+      const resolved = entries.filter((entry) => !unresolved(entry, provider));
       if (resolved.length > 0 || entries.length === 0) {
         hasResolvedAlias = true;
         moved.push(...resolved.map(rewrite));

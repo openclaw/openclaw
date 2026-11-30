@@ -55,8 +55,11 @@ Doctor removes the retired plugin registration, install record, and identified
 load paths, but never deletes plugin files. Runtime readers accept only the
 current Google credential shape; there is no retired-plugin compatibility reader.
 Profiles whose ownership or provider realm cannot be verified keep their
-Gemini references and plugin registration. Doctor reports deferred profiles
-and references while migrating independent, verified accounts.
+Gemini references and plugin registration, including unchanged model fallbacks
+and per-model settings through later stale-model cleanup. Doctor reports
+deferred profiles and references while migrating independent, verified accounts.
+Foreign or dangling non-Gemini profile IDs in `auth.order.gemini` move to
+`auth.order.google`; they do not defer the Gemini migration.
 
 ## Plugin prompt-modification permission
 

@@ -71,7 +71,7 @@ export function finishGeminiAuthConfigRepair(params: {
     }
   }
   for (const id of source.auth?.order?.gemini ?? []) {
-    if (!profileIdMap.has(id)) {
+    if (id.startsWith("gemini:") && !profileIdMap.has(id)) {
       deferred.add(id);
     }
   }
@@ -123,7 +123,7 @@ export function canRetireGeminiPlugin(config: OpenClawConfig): boolean {
     Object.entries(config.auth?.profiles ?? {}).some(
       ([id, profile]) => id.startsWith("gemini:") || profile.provider === "gemini",
     ) ||
-    config.auth?.order?.gemini?.length
+    config.auth?.order?.gemini?.some((id) => id.startsWith("gemini:"))
   ) {
     return false;
   }
