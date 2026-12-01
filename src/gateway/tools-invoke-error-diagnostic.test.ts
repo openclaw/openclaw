@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { attachErrorDiagnostic } from "../infra/error-diagnostics.js";
+import { attachCallerErrorDiagnostic, attachErrorDiagnostic } from "../infra/error-diagnostics.js";
 import { handleToolsInvokeHttpRequest } from "./tools-invoke-http.js";
 import {
   createToolsInvokeHttpTestServer,
@@ -66,10 +66,10 @@ const postToolsInvoke = async (body: Record<string, unknown>, scopes = "operator
     body: JSON.stringify(body),
   });
 
-it("surfaces a diagnostic the failing owner attached, next to the generic message", async () => {
+it("surfaces a diagnostic the failing owner opted into the caller-visible channel", async () => {
   await withToolsInvokeTestState({ label: "tool-error-diagnostic" }, async () => {
     runtime.execute.mockRejectedValueOnce(
-      attachErrorDiagnostic(
+      attachCallerErrorDiagnostic(
         new Error("bridge halted before completion"),
         "decision.evaluate rejected the decision: transport",
       ),
@@ -84,6 +84,26 @@ it("surfaces a diagnostic the failing owner attached, next to the generic messag
         type: "tool_error",
         message: "tool execution failed\ndecision.evaluate rejected the decision: transport",
       },
+    });
+  });
+});
+
+it("does not forward a display-only diagnostic to the caller", async () => {
+  await withToolsInvokeTestState({ label: "tool-error-display-only" }, async () => {
+    // A stack trace another core owner attached for a terminal log must stay out of the response.
+    runtime.execute.mockRejectedValueOnce(
+      attachErrorDiagnostic(
+        new Error("worker failed"),
+        "Error: worker failed\n    at placement-turn-authority.ts:209:7",
+      ),
+    );
+
+    const response = await postToolsInvoke({ name: "session_status", sessionKey: "main" });
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      ok: false,
+      error: { type: "tool_error", message: "tool execution failed" },
     });
   });
 });

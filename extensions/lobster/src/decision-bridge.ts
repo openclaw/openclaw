@@ -40,6 +40,23 @@ export const DECISION_REJECTION_MARKER = Symbol("openclaw.lobster.decisionBridge
 /** Bound on any rejection text that leaves this module (items stay short, logs stay sane). */
 export const MAX_REJECTION_REASON_CHARS = 400;
 
+/**
+ * One terminal decision rejection, recorded for the run that produced it.
+ *
+ * Inside a workflow *file* the engine reports a halted stage as a failed envelope and drops the
+ * halted item, so the item the runner inspects on the inline path is gone. The sink below is how
+ * the stage and reason still reach the runner on that path.
+ */
+export type DecisionRejection = {
+  /** Stage that halted; the bridge names it so the runner does not hardcode a command id. */
+  readonly stage: string;
+  /** The same bounded reason the halted item would carry. */
+  readonly reason: string;
+};
+
+/** Per-run recipient for a terminal decision rejection. Called at most once per rejection. */
+export type DecisionRejectionSink = (rejection: DecisionRejection) => void;
+
 /** The host-bound evaluator the plugin injects; mirrors `DecisionRuntimeV1["evaluate"]`. */
 export type DecisionEvaluator = DecisionRuntimeV1["evaluate"];
 
@@ -98,6 +115,11 @@ export type DecisionBridgeOptions = {
   defaultTimeoutMs?: number;
   /** Upper bound for `--timeout-ms`; defaults to 5 minutes. */
   maxTimeoutMs?: number;
+  /**
+   * Records a terminal rejection for the run. The halted item reaches the runner only on the
+   * inline path; a workflow file drops it, so the runner needs this record to explain the halt.
+   */
+  onRejection?: DecisionRejectionSink;
 };
 
 /**
@@ -493,9 +515,14 @@ export function createDecisionEvaluateCommand(options: DecisionBridgeOptions): L
           0,
           MAX_REJECTION_REASON_CHARS,
         );
+        // Record the rejection for the run before returning the halted item: inside a workflow
+        // file the engine will drop that item, and this sink is the runner's only remaining
+        // source of the stage and reason.
+        options.onRejection?.({ stage: DECISION_COMMAND_NAME, reason });
         // No stderr write here: the runner's stderr sink is byte-capped and has no error
         // listener, so an over-long write would crash the process instead of failing the run.
-        // The reason is carried on the halted item and surfaced by the engine/runner.
+        // The reason is carried on the halted item (inline path) and on the per-run sink
+        // (workflow-file path, where the engine drops the item).
         const item: Record<string | symbol, unknown> = { status: "rejected", reason };
         item[DECISION_REJECTION_MARKER] = true;
         return { halt: true, output: asStream([item]) };

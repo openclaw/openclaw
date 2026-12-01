@@ -1,4 +1,4 @@
-import { formatErrorMessageForDisplay } from "openclaw/plugin-sdk/error-runtime";
+import { formatErrorMessageForCaller } from "openclaw/plugin-sdk/error-runtime";
 import { describe, expect, it } from "vitest";
 import { DECISION_REJECTION_MARKER } from "./decision-bridge.js";
 import { createEmbeddedLobsterRunner } from "./lobster-runner.js";
@@ -46,9 +46,9 @@ describe("lobster decision rejection diagnostic", () => {
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe("decision.evaluate rejected the decision: transport");
-    // The gateway replaces a thrown tool error with a generic message, so the attached diagnostic
-    // is the caller's only channel for the stage and the reason of a rejected decision.
-    expect(formatErrorMessageForDisplay(error, "tool execution failed")).toBe(
+    // The gateway replaces a thrown tool error with a generic message, so the caller-visible
+    // diagnostic is the caller's only channel for the stage and the reason of a rejected decision.
+    expect(formatErrorMessageForCaller(error, "tool execution failed")).toBe(
       "tool execution failed\ndecision.evaluate rejected the decision: transport",
     );
   });
@@ -60,7 +60,7 @@ describe("lobster decision rejection diagnostic", () => {
 
     const error = await captureRejection(runner.run(runParams()));
 
-    expect(formatErrorMessageForDisplay(error, "tool execution failed")).toBe(
+    expect(formatErrorMessageForCaller(error, "tool execution failed")).toBe(
       "tool execution failed\ndecision.evaluate rejected the decision: no reason provided",
     );
   });
