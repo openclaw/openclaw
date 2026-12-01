@@ -3,6 +3,7 @@ import { definePage } from "@openclaw/uirouter";
 import { routePageSpec } from "../../app-route-paths.ts";
 import type { SolidRouteProps } from "../../app-route-types.tsx";
 import type { ApplicationContext } from "../../app/context.ts";
+import { pluginPageParams } from "../plugin/route.tsx";
 import {
   resolveWorkboardRouteLocation,
   workboardRouteLocation,
@@ -27,7 +28,10 @@ export const page = definePage({
         <module.PluginPage
           pluginId="workboard"
           tabId="workboard"
-          params={{ boardId: props.data?.boardFilter ?? "__all__" }}
+          params={{
+            ...pluginPageParams(props.data?.search ?? ""),
+            boardId: props.data?.boardFilter ?? "__all__",
+          }}
         />
       ),
     })),

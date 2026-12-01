@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createOperationalRunInstanceRef } from "../agents/operational-run-instance.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -102,6 +103,69 @@ const LINKED_JOB = {
 };
 
 describe("admitScheduledOccurrence", () => {
+  it.each([
+    ["cron", "isolated", undefined, ["other"]],
+    ["cron", "session:agent:main:named", { channel: "telegram", to: "123" }, ["other"]],
+    ["cron", "main", { channel: "telegram", to: "123" }, ["other"]],
+    ["cron", "current", { channel: "telegram", to: "123" }, ["other"]],
+    ["event", "isolated", undefined, ["other"]],
+    ["event", "session:agent:main:hook", undefined, ["other"]],
+    ["event", "session:agent:main:hook", { channel: "telegram", to: "123" }, undefined],
+  ] as const)(
+    "scopes Telegram senders for %s %s runs with route %j",
+    async (trigger, sessionTarget, executionSessionDelivery, blocked) => {
+      const cfg: OpenClawConfig = {
+        bindings: [
+          { agentId: "main", match: { channel: "telegram", accountId: "own" } },
+          { agentId: "operations", match: { channel: "telegram", accountId: "OTHER" } },
+          { agentId: "operations", match: { channel: "telegram", accountId: "shared" } },
+          { agentId: "main", match: { channel: "telegram", accountId: "shared" } },
+          {
+            agentId: "operations",
+            match: {
+              channel: "telegram",
+              accountId: "peer-only",
+              peer: { kind: "direct", id: "123" },
+            },
+          },
+          {
+            agentId: "main",
+            match: { channel: "telegram", accountId: "other", peer: { kind: "direct", id: "123" } },
+          },
+          { agentId: "main", match: { channel: "telegram", accountId: "*" } },
+        ],
+      };
+      if (sessionTarget === "current") {
+        readSessionEntryInWorker.mockResolvedValue({
+          sessionId: LINKED_JOB.sourceConversation.sessionId,
+        });
+      }
+      const occurrence = await admitScheduledOccurrence({
+        cfg,
+        job: job({ ...(sessionTarget === "current" ? LINKED_JOB : {}), sessionTarget }),
+        agentId: "main",
+        trigger,
+        ingressBoundary: "gateway.hooks.agent",
+      });
+      const run = await occurrence.mint({ ...RUN, cfg, executionSessionDelivery });
+      if (sessionTarget === "current") {
+        expect(run.result).toMatchObject({ status: "ready", facts: { placement: "child" } });
+      }
+      const instance = createOperationalRunInstanceRef(RUN.runId);
+      try {
+        run.bind(instance, () => {});
+        const targets = readScheduledToolTargets({ operationalRunInstance: instance });
+        expect(targets).toBeDefined();
+        expect(targets?.telegramPostingRestrictions?.map((rule) => rule.accountId)).toEqual(
+          blocked,
+        );
+      } finally {
+        run.release();
+        occurrence.release();
+      }
+    },
+  );
+
   it("rechecks a stored Discord requester's owner status for each occurrence", async () => {
     readSessionEntryInWorker.mockResolvedValue({
       sessionId: "parent-session",
@@ -386,6 +450,33 @@ describe("admitScheduledOccurrence", () => {
       facts: { placement: "in-session", principal: { kind: "unbound-parent" } },
     });
   });
+
+  it("reads a key-only job's conversation for memory without holding its generation", async () => {
+    readSessionEntryInWorker.mockResolvedValue({ sessionId: "parent-session" });
+    const { occurrence, minted } = await mint(job({ owner: LINKED_JOB.owner }));
+    expect(occurrence.pause).toBeUndefined();
+    expect(occurrence.childParent).toBeUndefined();
+    expect(prepareSessionGenerationFacts).not.toHaveBeenCalled();
+    expect(minted.result).toMatchObject({
+      status: "ready",
+      facts: {
+        placement: "detached",
+        resources: { memory: { source: "parent", parent: { sessionKey: PARENT_KEY } } },
+      },
+    });
+    occurrence.release();
+  });
+
+  it("runs a key-only job with its own memory when the conversation read fails", async () => {
+    readSessionEntryInWorker.mockRejectedValue(new Error("worker unavailable"));
+    const { occurrence, minted } = await mint(job({ owner: LINKED_JOB.owner }));
+    expect(occurrence.pause).toBeUndefined();
+    expect(minted.result).toMatchObject({
+      status: "ready",
+      facts: { resources: { memory: { source: "run-session" } } },
+    });
+    occurrence.release();
+  });
 });
 
 describe("occurrence pause", () => {
@@ -398,7 +489,7 @@ describe("occurrence pause", () => {
     },
   });
 
-  it("does not read anything for jobs without an exact parent link", async () => {
+  it("does not read anything for jobs without a parent", async () => {
     expect((await admit(job())).pause).toBeUndefined();
     expect(readSessionEntryInWorker).not.toHaveBeenCalled();
   });
