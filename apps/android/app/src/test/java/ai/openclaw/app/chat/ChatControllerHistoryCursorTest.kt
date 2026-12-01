@@ -298,6 +298,41 @@ class ChatControllerHistoryCursorTest {
   fun refreshBatchesImportedRowsBetweenAdjacentLocalPositions() = checkMixedPageRefresh(listOf(201, 302), appended = 101, firstLoaded = 201)
 
   @Test
+  fun refreshingFullyLoadedImportsKeepsLargePages() =
+    runTest {
+      val ids = (1..750).map { "note-$it" }
+      for (localBoundaries in listOf(false, true)) {
+        var reads = 0
+        var marker = "before"
+        val controller =
+          openPagedChat(ids, pageCap = 250, onRead = { reads++ }) { id ->
+            when {
+              localBoundaries && id == "note-1" -> positioned(id, 1)
+              localBoundaries && id == "note-501" -> positioned(id, 2)
+              id == "note-2" -> row(id, text = marker)
+              else -> row(id)
+            }
+          }
+        repeat(2) {
+          controller.loadHistoryPage(older = true)
+          runCurrent()
+        }
+        assertEquals(ids, controller.messages.value.map { it.entryId })
+        assertTrue(controller.historyPaging.value.olderComplete)
+
+        reads = 0
+        marker = "refreshed"
+        controller.refresh()
+        runCurrent()
+        val refreshed = controller.messages.value
+        assertEquals(ids, refreshed.map { it.entryId })
+        assertEquals(marker, refreshed[1].content.single().text)
+        assertTrue(controller.historyPaging.value.olderComplete)
+        assertEquals(3, reads)
+      }
+    }
+
+  @Test
   fun refreshKeepsTheOlderCursorAfterABackdatedImport() = checkMixedPageRefresh(listOf(101, 103, 202), appended = 101, firstLoaded = 101, initialSize = 500) { add(150, "backdated") }
 
   @Test

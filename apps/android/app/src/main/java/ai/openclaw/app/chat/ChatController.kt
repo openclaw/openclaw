@@ -8135,7 +8135,9 @@ class ChatController internal constructor(
       val cursor = page.olderCursor ?: break
       // Hidden rows and placeholders can advance a cursor without exposing its physical offset.
       if (!seen.add(cursor)) throw InvalidHistoryCursor()
-      val count = remaining.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
+      // A previously exhausted window needs every older page, including rows without local positions.
+      val pageSize = if (throughBeginning) maxOf(remaining, firstOverlap.toLong()) else remaining
+      val count = pageSize.coerceIn(1L, CHAT_HISTORY_MAX_ENTRIES.toLong()).toInt()
       page = readPage(cursor, count, null)
       if (page.sessionId != tail.sessionId || page.isDelta || page.olderCursor in seen) throw InvalidHistoryCursor()
       val next = page.oldestPagingRow()?.displayPosition
