@@ -27,17 +27,21 @@ type QaGatewayCallEnv = Pick<
   "gateway" | "primaryModel" | "alternateModel" | "providerMode"
 >;
 
+type QaSessionTranscriptSeedMessage =
+  | {
+      role: "assistant" | "user";
+      text: string;
+      timestamp: number;
+      // Assistant tool calls let seeds carry paired tool results for compaction flows.
+      toolCalls?: readonly { id: string; name: string }[];
+    }
+  | { role: "toolResult"; toolCallId: string; toolName: string; text: string; timestamp: number };
+
 type QaSessionTranscriptSeedParams = {
-  label?: string;
-  messages: readonly {
-    role: "assistant" | "user";
-    text: string;
-    timestamp: number;
-  }[];
+  messages: readonly QaSessionTranscriptSeedMessage[];
   sessionId: string;
   sessionKey: string;
-  updatedAt: number;
-};
+} & ({ mode: "append" } | { mode?: "seed"; label?: string; updatedAt: number });
 
 type QaSessionEntrySeed = {
   agentId: string;
@@ -323,6 +327,33 @@ async function seedQaSessionEntries(
   }
 }
 
+function buildSeedTranscriptMessage(seed: QaSessionTranscriptSeedMessage) {
+  if (seed.role === "toolResult") {
+    return {
+      role: seed.role,
+      toolCallId: seed.toolCallId,
+      toolName: seed.toolName,
+      isError: false,
+      timestamp: seed.timestamp,
+      content: [{ type: "text" as const, text: seed.text }],
+    };
+  }
+  const toolCalls = seed.role === "assistant" ? (seed.toolCalls ?? []) : [];
+  return {
+    role: seed.role,
+    timestamp: seed.timestamp,
+    content: [
+      ...(seed.text ? [{ type: "text" as const, text: seed.text }] : []),
+      ...toolCalls.map((call) => ({
+        type: "toolCall" as const,
+        id: call.id,
+        name: call.name,
+        arguments: {},
+      })),
+    ],
+  };
+}
+
 async function seedQaSessionTranscript(
   env: Pick<QaSuiteRuntimeEnv, "gateway">,
   params: QaSessionTranscriptSeedParams,
@@ -341,18 +372,21 @@ async function seedQaSessionTranscript(
     agentId: "qa",
     env: runtimeEnv,
   });
-  const label = params.label?.trim();
-  await upsertSessionEntry({
-    agentId: "qa",
-    env: runtimeEnv,
-    sessionKey,
-    storePath,
-    entry: {
-      sessionId,
-      updatedAt: params.updatedAt,
-      ...(label ? { origin: { label } } : {}),
-    },
-  });
+  // Gateway-created conversations already have their own entry and access metadata.
+  if (params.mode !== "append") {
+    const label = params.label?.trim();
+    await upsertSessionEntry({
+      agentId: "qa",
+      env: runtimeEnv,
+      sessionKey,
+      storePath,
+      entry: {
+        sessionId,
+        updatedAt: params.updatedAt,
+        ...(label ? { origin: { label } } : {}),
+      },
+    });
+  }
 
   for (const seed of params.messages) {
     const appended = await appendSessionTranscriptMessageByIdentity({
@@ -362,11 +396,7 @@ async function seedQaSessionTranscript(
       sessionKey,
       storePath,
       now: seed.timestamp,
-      message: {
-        role: seed.role,
-        timestamp: seed.timestamp,
-        content: [{ type: "text", text: seed.text }],
-      },
+      message: buildSeedTranscriptMessage(seed),
     });
     if (!appended?.appended) {
       throw new Error(`failed to seed QA session transcript for ${sessionKey}`);

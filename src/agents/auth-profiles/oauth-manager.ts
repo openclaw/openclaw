@@ -4,14 +4,13 @@
  * locks, adopts safer main-store credentials, and mirrors refreshed tokens.
  */
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeSecretInputString } from "../../config/types.secrets.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { OAUTH_REFRESH_CALL_TIMEOUT_MS, authProfilesLog } from "./constants.js";
 import { observeCanonicalAuthProfileCredentials } from "./credential-observation.js";
-import { hasUsableOAuthCredential } from "./credential-state.js";
+import { hasRefreshableOAuthGrant, hasUsableOAuthCredential } from "./credential-state.js";
 import { resolveEffectiveOAuthCredentialCore } from "./effective-oauth.js";
 import {
   isPersistedExternalCliAuthProfile,
@@ -49,7 +48,6 @@ import {
   mergeOAuthRefreshPeerClaims,
   OAuthRefreshPeerFenceError,
   rollbackOAuthRefreshPeerClaims,
-  settleOAuthRefreshPeerClaims,
   type OAuthRefreshPeerClaim,
 } from "./oauth-refresh-peers.js";
 import { createOAuthRefreshQueue } from "./oauth-refresh-queue.js";
@@ -70,7 +68,8 @@ import {
   persistOAuthRefreshClaim,
   rollbackOAuthRefreshOwnerClaim,
   rollbackTransientOAuthRefreshClaim,
-  resolveAuthoritativeSharedOAuthCredentialUnderLock,
+  resolveOAuthAccessBesideStateOwner,
+  settleOAuthRefreshPeerClaimsUnderLock,
   settleOAuthRefreshClaim,
   type OAuthRefreshClaim,
   type OAuthRefreshFailureSettlement,
@@ -92,33 +91,6 @@ const oauthRefreshRecoveryBuildFailures = new WeakSet<Error>();
 /** Create an independent OAuth refresh queue using the native provider operations. */
 export function createOAuthManager() {
   const refreshQueue = createOAuthRefreshQueue();
-
-  async function settlePeerClaimsUnderRefreshLock(params: {
-    claim: Extract<OAuthRefreshClaim, { kind: "claimed" }>;
-    claims: readonly OAuthRefreshPeerClaim[];
-    replacement: OAuthCredential;
-    validateCredential?: (credential: OAuthCredential) => void;
-  }): Promise<void> {
-    validateSettlementCredential(params.validateCredential, params.replacement);
-    if (params.claim.personalStore) {
-      return;
-    }
-    const authoritativeSharedCredential =
-      params.claim.authPath === resolveSharedAuthStorePath()
-        ? params.replacement
-        : await resolveAuthoritativeSharedOAuthCredentialUnderLock({
-            profileId: params.claim.profileId,
-            candidate: params.replacement,
-            validateCredential: params.validateCredential,
-          });
-    await settleOAuthRefreshPeerClaims({
-      profileId: params.claim.profileId,
-      fence: params.claim.fence,
-      claims: params.claims,
-      authoritativeSharedCredential,
-      replacement: params.replacement,
-    });
-  }
 
   async function claimOAuthRefresh(params: OAuthRefreshParams): Promise<OAuthRefreshClaim> {
     const personalProfile = isUserModelAuthProfileId(params.profileId);
@@ -302,7 +274,7 @@ export function createOAuthManager() {
             await failTerminalPeers(cred);
             return { kind: "unavailable" };
           }
-          if (normalizeSecretInputString(credentialToRefresh.refresh) === undefined) {
+          if (!hasRefreshableOAuthGrant(credentialToRefresh)) {
             return { kind: "unavailable" };
           }
           if (!(await canRefreshOAuthCredential(credentialToRefresh.provider, params.cfg))) {
@@ -579,7 +551,7 @@ export function createOAuthManager() {
             }
             if (supersedingOwner && cleanupErrors.length === 0) {
               try {
-                await settlePeerClaimsUnderRefreshLock({
+                await settleOAuthRefreshPeerClaimsUnderLock({
                   claim,
                   claims: activePeerClaims,
                   replacement: supersedingOwner,
@@ -738,7 +710,7 @@ export function createOAuthManager() {
               return null;
             }
             try {
-              await settlePeerClaimsUnderRefreshLock({
+              await settleOAuthRefreshPeerClaimsUnderLock({
                 claim,
                 claims: activePeerClaims,
                 replacement: claimSettlement.credential,
@@ -895,6 +867,10 @@ export function createOAuthManager() {
       hasUsableOAuthCredential(effectiveCredential)
     ) {
       return await buildValidatedOAuthAccess(effectiveCredential, params);
+    }
+    const besideStateOwner = await resolveOAuthAccessBesideStateOwner(effectiveCredential, params);
+    if (besideStateOwner) {
+      return besideStateOwner;
     }
 
     try {

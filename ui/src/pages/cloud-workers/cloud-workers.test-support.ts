@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { createRouter } from "@openclaw/uirouter";
 import { createComponent, flush } from "solid-js";
 import { afterEach, beforeEach, expect, onTestFinished, vi } from "vitest";
 import type { EnvironmentSummary } from "../../../../packages/gateway-protocol/src/index.js";
@@ -72,7 +73,7 @@ function mountPage(
   const context = {
     gateway: harness.gateway,
     runtimeConfig,
-    router: { subscribe: () => () => {} },
+    router: createRouter({ routes: [] }),
     navigate: vi.fn(),
   } as unknown as ApplicationContext;
   const mounted = mountSolid(() =>
@@ -157,7 +158,8 @@ export function click(page: Element, label: string) {
 
 export const configSnapshot = (config: Record<string, unknown>, hash: string) => ({
   ...sourceConfigSnapshot(config, hash),
-  appliedConfigHash: hash,
+  configRevisionHash: `resolved:${hash}`,
+  appliedConfigHash: `resolved:${hash}`,
 });
 
 type Request = ReturnType<typeof mountPage>["request"];

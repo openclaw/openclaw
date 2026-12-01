@@ -8,7 +8,6 @@ import { BoardWidgetSandboxHost } from "../../lib/board/widget-sandbox-host.ts";
 import { remainingBoardWidgetTicketTtlMs } from "../../lib/board/widget-ticket-lifetime.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
-import { isLoopbackHostname } from "../../lib/gateway-locality.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { subscribeDocumentVisibility } from "../../lib/reactive/platform.ts";
 import { observeWindowMessage } from "../../lib/reactive/window-message.ts";
@@ -20,6 +19,10 @@ import { McpAppConfirmation } from "../mcp-app-confirm-solid.tsx";
 import { createMcpAppConfirm } from "../mcp-app-confirm.ts";
 import { resolveGatewayHttpOrigin, resolveSandboxHostUrl } from "../sandbox-host.ts";
 import { PanelLoadingSkeleton } from "../solid/panel-loading-skeleton.tsx";
+import {
+  derivedRemoteSandboxOrigin,
+  resolveBoardFrameFailureMessage,
+} from "./board-widget-error.tsx";
 import { BoardWidgetTicketRefresh, type FrameRefresh } from "./board-widget-ticket-refresh.ts";
 
 registerEnglishCatalog(registerBoardEnglish);
@@ -35,26 +38,6 @@ const MAX_FRAME_REFRESH_ATTEMPTS = 3;
 
 function documentHidden(): boolean {
   return typeof document !== "undefined" && document.visibilityState === "hidden";
-}
-
-// Without mcp.apps.sandboxOrigin the sandbox URL is the gateway origin with the
-// sandbox port substituted. On a non-loopback host that derived port often sits
-// behind a reverse proxy or tunnel that does not route it, and the browser
-// cannot distinguish that from a real authorization failure — so the terminal
-// message keeps the authorization fact but adds the deployment hint operators
-// otherwise never find.
-function resolveBoardFrameFailureMessage(
-  widget: Pick<BoardWidget, "sandboxOrigin">,
-  resolvedSandboxOrigin: string,
-): string {
-  if (
-    !widget.sandboxOrigin &&
-    resolvedSandboxOrigin &&
-    !isLoopbackHostname(new URL(resolvedSandboxOrigin).hostname)
-  ) {
-    return t("board.widget.sandboxOriginRequired");
-  }
-  return t("board.widget.frameAuthorizationFailed");
 }
 
 export type BoardWidgetFrameOwner = ReturnType<typeof createBoardWidgetFrame>;
@@ -78,6 +61,9 @@ export function createBoardWidgetFrame(host: {
   let frameElement: HTMLIFrameElement | undefined;
   let releaseTheme: (() => void) | undefined;
   let waiting = false;
+  // The outer sandbox frame never announced readiness, as opposed to a slow or
+  // failed widget document read from the Gateway origin.
+  let sandboxUnreachable = false;
   let renderStalled = false;
   let frameFailureKey = "";
   let frameRefreshAttempts = 0;
@@ -225,6 +211,7 @@ export function createBoardWidgetFrame(host: {
     confirmation.cancel();
     linkFailed = false;
     waiting = false;
+    sandboxUnreachable = false;
     renderStalled = false;
     contentVisible = false;
     initialPaint = false;
@@ -328,12 +315,19 @@ export function createBoardWidgetFrame(host: {
       onFrameUrl: (url) => {
         lastFrameUrl = url;
       },
-      onLoadFailed: () => waitForConnection(),
+      onLoadFailed: () => {
+        sandboxUnreachable = false;
+        waitForConnection();
+      },
       onUnauthorized: (currentWidget) => api.refreshFailedFrame(currentWidget),
-      onReadyTimeout: () => waitForConnection(),
+      onReadyTimeout: () => {
+        sandboxUnreachable = true;
+        waitForConnection();
+      },
       onPending: () => waitForConnection(),
       onLoaded: () => {
         waiting = false;
+        sandboxUnreachable = false;
         contentVisible = false;
         frameFailureKey = "";
         frameRefreshAttempts = 0;
@@ -346,6 +340,7 @@ export function createBoardWidgetFrame(host: {
         // whose wrapper predates the private bridge-ready notification.
         api.postBoardHostState(frame);
         waiting = false;
+        sandboxUnreachable = false;
         renderStalled = false;
         setError("");
         initialPaint = false;
@@ -414,6 +409,7 @@ export function createBoardWidgetFrame(host: {
     retryContent(): void {
       renderStalled = false;
       waiting = false;
+      sandboxUnreachable = false;
       sandboxHost?.reset();
       changes.emit();
     },
@@ -603,6 +599,7 @@ export function createBoardWidgetFrame(host: {
         visible: contentVisible,
         painting: initialPaint && !waiting && !renderStalled,
         waiting,
+        sandboxUnreachable: sandboxUnreachable && derivedRemoteSandboxOrigin(value, sandboxOrigin),
         stalled: renderStalled,
         covered: host.loadingCovered?.(),
         linkFailed,
@@ -696,8 +693,25 @@ export function BoardWidgetFrame(props: {
               </div>
             </Match>
             <Match when={view().waiting}>
-              <div class="board-widget__notice" role="status">
+              {/* Disclosed guidance must stay readable in narrow cards and reachable
+                  in short ones. Inline keeps this rarely shown state out of the
+                  shared Control UI stylesheet. */}
+              <div
+                class="board-widget__notice"
+                style={
+                  view().sandboxUnreachable
+                    ? { "max-width": "64ch", "white-space": "normal", "overflow-y": "auto" }
+                    : undefined
+                }
+                role="status"
+              >
                 {t("board.widget.waitingForConnection")}
+                <Show when={view().sandboxUnreachable}>
+                  <details>
+                    <summary>{t("board.widget.moreInfo")}</summary>
+                    <p style={{ margin: "4px 0 0" }}>{t("board.widget.sandboxUnreachableHint")}</p>
+                  </details>
+                </Show>
               </div>
             </Match>
           </Switch>

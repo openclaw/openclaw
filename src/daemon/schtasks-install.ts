@@ -52,6 +52,7 @@ import {
   isStartupEntryInstalled,
   launchFallbackTaskScript,
   removeStartupEntries,
+  resolveControllableFallbackRuntime,
   resolveFallbackRuntime,
   waitForFallbackTakeoverRuntime,
   waitForScheduledTaskRunningEvidence,
@@ -320,6 +321,7 @@ export async function installScheduledTask(
         activationAttempted = true;
         const passwordTaskActivation = await runScheduledTaskOrThrow({
           taskName,
+          beforeMutation: args.beforeMutation,
           env: activationEnv,
           scriptPath,
           allowFallback: false,
@@ -425,8 +427,25 @@ export async function installScheduledTask(
             }),
             mode: 0o600,
           });
+          // Reinstalling a login item replaces its supervisor, not just its serving child.
+          // Match the old command: the launcher on disk already names the new port.
+          const previous =
+            startupEntryInstalled && registration && !registration.registered
+              ? await resolveControllableFallbackRuntime(fallbackEnv, installedCommand)
+              : null;
+          if (previous?.pid) {
+            await registration?.assertCurrent();
+            await terminateGatewayProcessTree(previous.pid, args.assertCurrent);
+          }
           registration?.retainRecovery();
-          await launchFallbackTaskScript(activationEnv);
+          try {
+            await launchFallbackTaskScript(activationEnv);
+          } catch (error) {
+            if (previous?.pid && installedCommand) {
+              await launchFallbackTaskScript(fallbackEnv, installedCommand);
+            }
+            throw error;
+          }
           writeFormattedLines(stdout, [
             { label: "Installed Windows login item", value: startupEntryPath },
             { label: "Startup mode", value: "Per-user desktop (requires interactive logon)" },
@@ -443,6 +462,7 @@ export async function installScheduledTask(
       activationAttempted = true;
       const taskActivation = await runScheduledTaskOrThrow({
         taskName,
+        beforeMutation: args.beforeMutation,
         env: activationEnv,
         scriptPath,
         assertCurrent: definitionTransaction?.assertCurrent,
@@ -486,6 +506,7 @@ export async function installScheduledTask(
         // Re-reading ownership now would inspect the replacement command, not the captured fallback.
         await restartRegisteredScheduledTask({
           env: activationEnv,
+          beforeMutation: args.beforeMutation,
           stdout: args.stdout,
           mode: { kind: "fallback-takeover" },
           onRunMutation: () => {
@@ -513,11 +534,22 @@ export async function installScheduledTask(
     // The caller's definition transaction owns rollback and native lifecycle recovery.
     return install();
   }
+  // The caller's recovery hook waits for task recovery to stop the replacement and settle
+  // its processes; as with the shared wrapper, a failing hook never skips native recovery.
   return withGatewayServiceInstallationRecovery(install, async () => {
     if (!recovery || !restoreTask) {
       return false;
     }
-    return restoreTask.restore(recovery, activationAttempted);
+    let hookFailure: { error: unknown } | undefined;
+    const restored = await restoreTask.restore(recovery, activationAttempted, async () => {
+      await args.beforeRecovery?.().catch((error: unknown) => {
+        hookFailure = { error };
+      });
+    });
+    if (hookFailure) {
+      throw hookFailure.error;
+    }
+    return restored;
   }).catch((error: unknown) => {
     if (
       (error instanceof GatewayServiceAuthorityError && error.outcome === "recovery-pending") ||

@@ -133,6 +133,57 @@ suite.define(() => {
     });
   });
 
+  it("keeps a long retained Talk provider editable on a phone", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, hasTouch: true },
+      async ({ page }) => {
+        const provider = "internationalmeetingsspeechaccessibilityandinterpretationservice";
+        const config = { talk: { realtime: { provider } } };
+        await installMockGateway(page, {
+          methodResponses: {
+            "config.get": { exists: true, ...configSnapshot(config, "retained-provider") },
+            "config.schema": configSchema({
+              type: "object",
+              properties: { talk: { type: "object", additionalProperties: true } },
+            }),
+            "talk.catalog": {
+              realtime: {
+                activeProvider: "openai",
+                providers: [
+                  { id: "openai", label: "OpenAI", configured: true, models: ["realtime"] },
+                ],
+              },
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "settings/talk");
+        const liveVoice = page.locator("section.settings-section", {
+          has: page.getByRole("heading", { name: "Live voice", exact: true }),
+        });
+        const trigger = liveVoice.locator("openclaw-select-picker .picker-select__trigger").first();
+        const customProvider = liveVoice.getByRole("textbox", { name: "Provider", exact: true });
+        await expect.poll(() => trigger.textContent()).toContain("Custom…");
+        await expect.poll(() => customProvider.inputValue()).toBe(provider);
+        await page.evaluate(() => document.fonts.ready.then(() => {}));
+        const fits = await customProvider.evaluate((input) => {
+          const bounds = input.getBoundingClientRect();
+          return (
+            bounds.width > 0 &&
+            bounds.left >= 0 &&
+            bounds.right <= window.innerWidth &&
+            document.documentElement.scrollWidth <= window.innerWidth
+          );
+        });
+        expect(fits, "the retained provider does not widen the phone page").toBe(true);
+        await trigger.click();
+        const auto = page.getByRole("option", { name: /^Auto(?: \(|$)/ });
+        await auto.click();
+        await expect.poll(() => trigger.textContent()).toMatch(/Auto/);
+        await expect.poll(() => customProvider.count()).toBe(0);
+      },
+    );
+  });
+
   it("keeps the speaker voice editable and saved in Talk settings", async () => {
     await suite.withPage({}, async ({ page }) => {
       const config = {

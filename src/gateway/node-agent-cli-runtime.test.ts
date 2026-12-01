@@ -3,6 +3,8 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { NODE_CLAUDE_THINKING_ENV_KEYS } from "../agents/cli-runner/execute-logging.js";
 import { NODE_CLAUDE_THINKING_ENV_CAPABILITY } from "../infra/node-commands.js";
 import { decodeClaudeCliNodeRunParams } from "../node-host/invoke-agent-cli-claude-params.js";
+import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
@@ -10,15 +12,6 @@ const mocks = vi.hoisted(() => ({
   getRuntimeConfig: vi.fn(() => ({})),
   isNodeCommandAllowed: vi.fn(),
   resolveNodeCommandAllowlist: vi.fn(() => new Set<string>()),
-}));
-
-vi.mock("../plugins/runtime/gateway-request-scope.js", () => ({
-  getPluginRuntimeGatewayRequestScope: () => ({
-    context: {
-      getRuntimeConfig: mocks.getRuntimeConfig,
-      nodeRegistry: { get: mocks.get, invoke: mocks.invoke },
-    },
-  }),
 }));
 
 vi.mock("./node-command-policy.js", async (importOriginal) => ({
@@ -31,16 +24,26 @@ import { invokeNodeClaudeCliRun } from "./node-agent-cli-runtime.js";
 import { NodeRegistry } from "./node-registry.js";
 import { makeClient } from "./node-registry.test-helpers.js";
 
+const gateway = {
+  getRuntimeConfig: mocks.getRuntimeConfig,
+  nodeRegistry: { get: mocks.get, invoke: mocks.invoke },
+} as unknown as GatewayRequestContext;
+
+// Turns run under the Gateway's resolver after the originating request ends, without a direct context.
 function invoke(overrides: Partial<Parameters<typeof invokeNodeClaudeCliRun>[0]> = {}) {
-  return invokeNodeClaudeCliRun({
-    nodeId: "node-1",
-    argv: ["-p"],
-    stdin: "hello",
-    timeoutMs: 10_000,
-    idleTimeoutMs: 1_000,
-    onProgress: () => {},
-    ...overrides,
-  });
+  return withPluginRuntimeGatewayContextResolver(
+    () => gateway,
+    () =>
+      invokeNodeClaudeCliRun({
+        nodeId: "node-1",
+        argv: ["-p"],
+        stdin: "hello",
+        timeoutMs: 10_000,
+        idleTimeoutMs: 1_000,
+        onProgress: () => {},
+        ...overrides,
+      }),
+  );
 }
 
 describe("invokeNodeClaudeCliRun", () => {
@@ -109,7 +112,6 @@ describe("invokeNodeClaudeCliRun", () => {
       await expect(invoke({ nativeAuthOnly: true })).resolves.toEqual({ ok: true });
     },
   );
-
   it.each([false, true])(
     "negotiates thinking environment keys with node support (%s)",
     async (supported) => {
@@ -155,7 +157,7 @@ describe("invokeNodeClaudeCliRun", () => {
     },
   );
 
-  it("withholds private history revoked while node pairing is pending", async () => {
+  it("rechecks the saved account after node pairing resolves", async () => {
     const pairingEntered = createDeferred();
     const pairing = createDeferred<{ identity: string; generation: string }>();
     const resolveCurrentPairingState = vi.fn(() => {
@@ -175,26 +177,26 @@ describe("invokeNodeClaudeCliRun", () => {
       registry.invoke(params),
     );
     mocks.isNodeCommandAllowed.mockReturnValue({ ok: true });
-    let readable = true;
-    const revoked = new Error("session history access revoked");
-    const assertReadable = vi.fn(async () => {
-      if (!readable) {
-        throw revoked;
+    const removed = new Error("saved account removed");
+    let accountRemoved = false;
+    const prepareCredentialUse = vi.fn(async () => {
+      if (accountRemoved) {
+        throw removed;
       }
     });
     const invocation = invoke({
       stdin: "private conversation history",
-      assertReadable,
+      prepareCredentialUse,
     });
     try {
       await Promise.race([pairingEntered.promise, invocation]);
       expect(resolveCurrentPairingState).toHaveBeenCalledOnce();
-      expect(assertReadable).not.toHaveBeenCalled();
+      expect(prepareCredentialUse).not.toHaveBeenCalled();
       expect(transport.send).not.toHaveBeenCalled();
-      readable = false;
+      accountRemoved = true;
       pairing.resolve(pairingIdentity);
-      await expect(invocation).rejects.toBe(revoked);
-      expect(assertReadable).toHaveBeenCalledOnce();
+      await expect(invocation).rejects.toBe(removed);
+      expect(prepareCredentialUse).toHaveBeenCalledOnce();
       expect(transport.send).not.toHaveBeenCalled();
       expect(transport.sendRaw).not.toHaveBeenCalled();
     } finally {

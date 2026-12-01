@@ -7,7 +7,7 @@ import {
   NODE_CLAUDE_NATIVE_AUTH_CAPABILITY,
   NODE_CLAUDE_THINKING_ENV_CAPABILITY,
 } from "../infra/node-commands.js";
-import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
 import {
   invokeNodeClaudeSkillRuntime,
   type NodeClaudeSkillRuntime,
@@ -17,7 +17,6 @@ import type { NodeInvokeResult } from "./node-registry.js";
 
 export async function invokeNodeClaudeCliRun(params: {
   assertCurrent?: () => void;
-  assertReadable?: () => void | Promise<void>;
   prepareCredentialUse?: () => Promise<void>;
   nodeId: string;
   argv: string[];
@@ -37,10 +36,7 @@ export async function invokeNodeClaudeCliRun(params: {
   signal?: AbortSignal;
   skillRuntime?: NodeClaudeSkillRuntime;
 }): Promise<NodeInvokeResult> {
-  const scope = getPluginRuntimeGatewayRequestScope();
-  // Detached chat turns keep the live Gateway resolver and drop the captured
-  // request context. Node dispatch reads that current Gateway.
-  const context = scope?.context ?? scope?.resolveGatewayContext?.();
+  const context = getInProcessGatewayRequestContext();
   if (!context) {
     return {
       ok: false,
@@ -76,18 +72,15 @@ export async function invokeNodeClaudeCliRun(params: {
     };
   }
   params.skillRuntime?.assertCurrent();
-  const assertReadable = params.assertReadable;
-  const authorizeDispatch =
-    assertReadable || params.prepareCredentialUse
-      ? async () => {
-          // History authorization awaits before the registry writes the invoke.
-          // Recheck the saved account after that wait, immediately before dispatch.
-          await assertReadable?.();
-          await params.prepareCredentialUse?.();
-          params.assertCurrent?.();
-          return true;
-        }
-      : undefined;
+  const authorizeDispatch = params.prepareCredentialUse
+    ? async () => {
+        // Pairing resolution awaits before this callback. Recheck the saved
+        // account after that wait, immediately before dispatch.
+        await params.prepareCredentialUse?.();
+        params.assertCurrent?.();
+        return true;
+      }
+    : undefined;
   // Released nodes reject thinking keys they never allowlisted. A newer node
   // advertises the capability before the Gateway forwards those keys.
   const thinkingEnvSupported = node.caps.includes(NODE_CLAUDE_THINKING_ENV_CAPABILITY);

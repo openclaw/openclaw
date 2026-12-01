@@ -12,7 +12,9 @@ type CronJobMutationOptions = Pick<
   | "pluginCommand"
   | "pluginCommandSourceDigest"
   | "streamSandbox"
+  | "streamOperatorSource"
   | "enabledExplicit"
+  | "keepDeclarationFor"
   | "systemOwned"
   | "createdActor"
   | "inferenceBinding"
@@ -25,6 +27,7 @@ type CronJobMutationOptions = Pick<
 > & {
   scheduledToolPolicy?: CronScheduledToolPolicy | null;
   bindSourceConversation?: NonNullable<CronStoredJob["sourceConversation"]>;
+  watchedCommandExited?: true;
   captured: boolean;
   runtimeAuthority?: CronRuntimeAuthority;
 };

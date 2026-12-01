@@ -16,7 +16,6 @@ import {
 } from "../../agents/cli-runner/auth-profile-preparation-error.js";
 import { executeNodeClaudeRun } from "../../agents/cli-runner/execute-node-claude.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
-import type { CliExecutionHistoryWriter } from "../../config/sessions/cli-history-boundary.js";
 import {
   claimAgentRunDelegatedAuthority,
   releaseAgentRunDelegatedAuthority,
@@ -151,33 +150,18 @@ it("traces paired-node Claude dispatch and account removal on a loopback Gateway
         });
     },
   });
-  const run = (options?: { history?: () => Promise<void>; approval?: boolean }) => {
+  const run = (options?: { duringDispatch?: () => Promise<void>; approval?: boolean }) => {
     const context = buildPreparedCliRunContext({
       timeoutMs: options?.approval ? 20_000 : 15_000,
       agentId: "main",
       sessionKey: "agent:main:account-trace",
     });
     context.executionTarget = { kind: "node", placement: { nodeId: identity.deviceId } };
-    context.preparedBackend.prepareCredentialUse = check;
-    if (options?.history) {
-      context.cliHistoryWriter = {
-        target: {
-          agentId: "main",
-          sessionId: "account-trace",
-          sessionKey: "agent:main:account-trace",
-          storePath: "account-trace",
-        },
-        runId: "account-trace",
-        authFingerprint: "trace",
-        assertCurrent: () => {},
-        assertReadable: options.history,
-        bindsNativeLogin: false,
-        checkNativeLoginBoundary: () => {},
-        bindExecutionEnv: () => {},
-        replaysHistory: false,
-        settleNativeLogin: async () => {},
-      } as CliExecutionHistoryWriter;
-    }
+    const prepareCredentialUse = async () => {
+      await options?.duringDispatch?.();
+      await check();
+    };
+    context.preparedBackend.prepareCredentialUse = prepareCredentialUse;
     return withTestRunAdmission(
       {
         admittedRunContext: context.params.admittedRunContext,
@@ -196,7 +180,7 @@ it("traces paired-node Claude dispatch and account removal on a loopback Gateway
                 executionArgs: ["-p"],
                 stdinPayload: "hello",
                 noOutputTimeoutMs: 2_000,
-                prepareCredentialUse: check,
+                prepareCredentialUse,
                 consumeStdout: () => {},
                 consumeStderr: () => {},
               }),
@@ -251,13 +235,13 @@ it("traces paired-node Claude dispatch and account removal on a loopback Gateway
     requests.length = 0;
     await expect(
       run({
-        history: async () => {
+        duringDispatch: async () => {
           await removeAuthProfilesAcrossOwnerStores({ agentDir, profileIds: [profileId] });
         },
       }),
     ).rejects.toBeInstanceOf(CliCredentialRemovedError);
     expect(requests).toEqual([]);
-    trace("history authorization: account removed during the wait; node frames=0");
+    trace("dispatch recheck: account removed before the node invoke; node frames=0");
 
     await upsertAuthProfileAsync({
       profileId,

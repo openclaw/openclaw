@@ -86,6 +86,8 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
 
     Tool-progress lines are the short status updates shown while tools run (command execution, file reads, planning updates, patch summaries, Codex preamble/commentary in app-server mode). `partial` and `block` previews show them by default; the `progress` draft shows them only with `streaming.progress.toolProgress: true`. Compaction status follows the same settings and appears as soon as compaction starts, including before the first model output.
 
+    In the rolling log, each tool row keeps its tool/category icon and separates a bold operation label from regular context with `·`. Running, failed, and other non-completed states remain visible as italic status text; completed operations omit the redundant status word. These statuses describe the operation, not whether the overall task is verified. Successful catalog dispatchers collapse into their recorded operation when its result is accepted, instead of lingering as a second operation until the agent turn ends.
+
     In default `progress` mode, `/verbose on` sends separate tool summaries and `/verbose full` also sends completed tool output. An explicit `toolProgress: false` wins over `/verbose`; `streaming.mode: "off"` also suppresses these diagnostics.
 
     Native questions keep their buttons and remain visible when a progress update is retired at the same time. Progress cleanup and question delivery share the draft's ordering, so cleanup cannot discard a pending question or delete an accepted one.
@@ -209,6 +211,8 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
     With `first`, message-tool sends share one implicit reply target per turn; each admitted queued follow-up starts with a fresh target. Explicit replies are still honored. Final answers and streaming previews keep their own reply-target tracking.
 
     When reply threading is enabled and the original text/caption is available, OpenClaw adds a native quote excerpt automatically. Telegram caps native quote text at 1024 UTF-16 code units; longer messages are quoted from the start and fall back to a plain reply if Telegram rejects the quote.
+
+    With `all`, if you quote selected text from another person’s message and send `/followup` while a turn is running, the queued answer replies to that selection rather than to the `/followup` command.
 
     `off` disables implicit reply threading only; explicit `[[reply_to_*]]` tags are still honored.
 

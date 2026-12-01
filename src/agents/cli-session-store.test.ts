@@ -13,7 +13,7 @@ import {
   buildCliSessionForkRunParams,
   persistCliSessionBindingResult,
   persistStoppedFirstCliSessionInStore,
-  restoreCliSessionForkInStore,
+  armCliSessionForkInStore,
 } from "./cli-session-store.js";
 import { getCliSessionBinding, resolveCliSessionReuse } from "./cli-session.js";
 import {
@@ -280,14 +280,26 @@ it.for(["aborted-publish", "aborted-clear", "closed-clear"])(
   },
 );
 
-it.for([
-  ["claim", true],
-  ["restore", true],
-  ["successor", true],
-  ["successor", false],
-] as const)(
-  "%s preserves checkpoint and account checks with forceReuse=%s",
-  async ([operation, forceReuse], { f }) => {
+it("leaves a crashed fork recoverable until its successor is durable", async ({ f }) => {
+  const source = { sessionId: "claude-source-session", forkNextResume: true as const };
+  await f.seed(makeSessionEntry({ cliSessionBindings: { "claude-cli": source } }));
+  expect(await f.fork().claimCliSessionFork()).toBe(true);
+
+  // Restart from the durable row, with no cleanup from the process that claimed the fork.
+  const restarted = createStoreFixture(f.target.storePath);
+  restarted.sessionStore[f.target.sessionKey] = f.read()!;
+  expect(getCliSessionBinding(restarted.sessionStore[f.target.sessionKey], "claude-cli")).toEqual(
+    source,
+  );
+  const next = restarted.fork();
+  expect(await next.claimCliSessionFork()).toBe(true);
+  await next.persistCliSessionForkSuccessor("child-native");
+  expect(getCliSessionBinding(f.read(), "claude-cli")).toEqual({ sessionId: "child-native" });
+});
+
+it.for([true, false])(
+  "keeps checkpoint and account checks through fork handoff (forceReuse=%s)",
+  async (forceReuse, { f }) => {
     const { storePath, sessionKey } = f.target;
     const sourceBinding = {
       sessionId: "claude-source-session",
@@ -297,35 +309,20 @@ it.for([
       authEpoch: "epoch-1",
       authEpochVersion: 3,
     };
-    const source = makeSessionEntry({
-      cliSessionBindings: {
-        "claude-cli": {
-          ...sourceBinding,
-          ...(operation === "claim" ? { forkNextResume: true } : {}),
-        },
-      },
-    });
+    const source = makeSessionEntry({ cliSessionBindings: { "claude-cli": sourceBinding } });
     const sessionStore = await f.seed(source);
     await replaceSessionEntry({ storePath, sessionKey }, { ...source, label: "concurrent update" });
     const callbacks = f.fork();
-    if (operation === "claim") {
-      expect(await callbacks.claimCliSessionFork()).toBe(true);
-    } else if (operation === "restore") {
-      const restored = await restoreCliSessionForkInStore(f.forkParams);
-      expect(restored?.cliSessionBindings?.["claude-cli"]?.forkNextResume).toBe(true);
-    } else {
-      await callbacks.persistCliSessionForkSuccessor("claude-fork-session");
-    }
+    await armCliSessionForkInStore(f.forkParams);
+    expect(await callbacks.claimCliSessionFork()).toBe(true);
+    expect(await callbacks.claimCliSessionFork()).toBe(false);
+    await callbacks.persistCliSessionForkSuccessor("claude-fork-session");
     for (const value of [sessionStore[sessionKey], f.read()]) {
       expect(value?.cliSessionBindings?.["claude-cli"]).toEqual({
         ...sourceBinding,
-        sessionId: operation === "successor" ? "claude-fork-session" : "claude-source-session",
-        ...(operation === "restore" ? { forkNextResume: true } : {}),
+        sessionId: "claude-fork-session",
       });
       expect(value?.label).toBe("concurrent update");
-    }
-    if (operation === "claim") {
-      await expect(callbacks.claimCliSessionFork()).resolves.toBe(false);
     }
     if (!forceReuse) {
       expect(
@@ -347,7 +344,7 @@ it.for([
   ["consume", "lifecycle-replaced"],
   ["consume", "writer-replaced"],
   ["consume", "claim-released"],
-  ["restore", "claim-released"],
+  ["arm", "claim-released"],
   ["successor", "claim-released"],
 ] as const)(
   "rejects a stale %s after the durable row is %s",
@@ -356,7 +353,7 @@ it.for([
     const sourceBinding = {
       sessionId: "claude-source-session",
       forceReuse: true,
-      ...(operation === "consume" ? { forkNextResume: true as const } : {}),
+      ...(operation !== "arm" ? { forkNextResume: true as const } : {}),
     };
     const cached = makeSessionEntry({
       lifecycleRevision: "source-lifecycle",
@@ -380,20 +377,22 @@ it.for([
     const before = f.read();
 
     let open = true;
-    const callbacks = f.fork({
-      assertCommitAllowed: () => {
-        if (!open) {
-          throw new Error("claim released");
-        }
-      },
-    });
+    const assertCommitAllowed = () => {
+      if (!open) {
+        throw new Error("claim released");
+      }
+    };
+    const callbacks = f.fork({ assertCommitAllowed });
+    if (operation === "successor") {
+      expect(await callbacks.claimCliSessionFork()).toBe(true);
+    }
     const result =
       operation === "publish"
         ? f.publish(nativeResult("late-native-session"))
         : operation === "consume"
           ? callbacks.claimCliSessionFork()
-          : operation === "restore"
-            ? callbacks.restoreCliSessionFork()
+          : operation === "arm"
+            ? armCliSessionForkInStore({ ...f.forkParams, assertCommitAllowed })
             : callbacks.persistCliSessionForkSuccessor("claude-successor-session");
 
     if (durableState === "claim-released") {

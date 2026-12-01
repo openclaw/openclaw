@@ -33,12 +33,14 @@ import {
   loadLegacySessionStore,
   updateLegacySessionStore,
 } from "../../../infra/state-migrations.legacy-session-store.js";
+import { prepareProviderModelPolicySurfaces } from "../../../plugins/provider-model-routes.js";
 import { isValidAgentHarnessSessionStoreEntry } from "../../../sessions/agent-harness-session-key.js";
 import { isModelSelectionLocked } from "../../../sessions/model-overrides.js";
 import { createRetainedAgentDatabaseMatcher } from "../../../state/agent-deletion-discovery.js";
 import { isArtifactPreservingStateRead } from "../../../state/artifact-preserving-state-reads.js";
 import { getActiveOpenClawStateDatabaseReadSnapshotAsync } from "../../../state/openclaw-state-db-readonly.js";
 import { resolveLegacyAuthProfilesPath } from "../../doctor-auth-legacy-paths.js";
+import { canRetireGeminiPlugin } from "../auth-config-profile-refs.js";
 import {
   isOpenAICodexAuthProfileRef,
   isBlockedLegacyCodexModelPair,
@@ -51,6 +53,10 @@ import {
   type LegacyCodexModelIdentity,
 } from "./codex-route-model-ref.js";
 import type { CodexSessionRouteRepairSummary } from "./codex-route-types.js";
+import {
+  rewriteGeminiSessionRoutes,
+  repairSessionAuthProfileReferences,
+} from "./gemini-pilot-migration.js";
 import { migrateLegacyClaudeSessionField } from "./legacy-cli-session-binding.js";
 import {
   migrateLegacyRuntimeModelRef,
@@ -235,38 +241,19 @@ function repairProviderlessCodexSessionOverride(
   return true;
 }
 
-function repairSessionAuthProfileReferences(
-  entry: SessionEntry,
-  profileIdMap: ReadonlyMap<string, string> | undefined,
-): boolean {
-  let changed = false;
-  const repair = <K extends "authProfileOverride" | "prevAuthProfileOverride">(
-    record: Partial<Record<K, string>> | undefined,
-    key: K,
-  ) => {
-    const value = record?.[key];
-    const replacement = typeof value === "string" ? profileIdMap?.get(value.trim()) : undefined;
-    if (record && replacement !== undefined && replacement !== value) {
-      record[key] = replacement;
-      changed = true;
-    }
-  };
-  repair(entry, "authProfileOverride");
-  repair(entry.modelFallback, "prevAuthProfileOverride");
-  return changed;
-}
-
 /** Complete account renames or repair legacy session bindings and model routes. */
 function repairCodexSessionStoreRoutes(params: {
   store: Record<string, SessionEntry>;
   blockedModelIdentities?: ReadonlySet<LegacyCodexModelIdentity>;
   authProfileIdMap?: ReadonlyMap<string, string>;
+  migrateUnpinnedGemini?: boolean;
   authProfileOnly?: boolean;
   providerRenameOnly?: boolean;
   retirement?: SessionModelRetirement;
   providerRenames?: readonly ProviderRename[];
   warnings?: string[];
   onConstrainedSelection?: () => void;
+  onGeminiRoute?: () => void;
 }): string[] {
   const now = Date.now();
   const sessionKeys: string[] = [];
@@ -282,9 +269,21 @@ function repairCodexSessionStoreRoutes(params: {
       params.onConstrainedSelection?.();
     }
     if (params.authProfileOnly) {
+      if (isValidAgentHarnessSessionStoreEntry(sessionKey, entry)) {
+        continue;
+      }
+      // An accepted credential import moves the pilot's routes together with its account pins.
+      const changedGeminiRoute = rewriteGeminiSessionRoutes(
+        entry,
+        params.authProfileIdMap,
+        params.migrateUnpinnedGemini,
+      );
+      if (changedGeminiRoute) {
+        params.onGeminiRoute?.();
+      }
       if (
-        !isValidAgentHarnessSessionStoreEntry(sessionKey, entry) &&
-        repairSessionAuthProfileReferences(entry, params.authProfileIdMap)
+        repairSessionAuthProfileReferences(entry, params.authProfileIdMap) ||
+        changedGeminiRoute
       ) {
         entry.updatedAt = now;
         sessionKeys.push(sessionKey);
@@ -308,6 +307,12 @@ function repairCodexSessionStoreRoutes(params: {
     const runtimeWasExplicit =
       entry.agentRuntimeOverride !== undefined &&
       normalizeOptionalAgentRuntimeId(entry.agentRuntimeOverride) !== "auto";
+    const changedGeminiRoute =
+      !params.providerRenameOnly &&
+      rewriteGeminiSessionRoutes(entry, params.authProfileIdMap, params.migrateUnpinnedGemini);
+    if (changedGeminiRoute) {
+      params.onGeminiRoute?.();
+    }
     const changedProviderRoute = params.providerRenames?.length
       ? rewriteRenamedSessionRoutes({
           entry,
@@ -379,6 +384,7 @@ function repairCodexSessionStoreRoutes(params: {
       : false;
     if (
       !changedProviderRoute &&
+      !changedGeminiRoute &&
       !changedModelRoute &&
       !changedFallbackNotice &&
       !changedRuntimePins &&
@@ -434,7 +440,9 @@ function resolveVerifiedSessionAuthProfileIdMap(params: {
       const provider =
         isLegacyCodexProviderId(legacyProvider) || legacyProfileId === "openai:codex-cli"
           ? "openai"
-          : resolveLegacyRuntimeModelProviderAlias(legacyProvider)?.provider;
+          : legacyProvider === "gemini"
+            ? "google"
+            : resolveLegacyRuntimeModelProviderAlias(legacyProvider)?.provider;
       if (!provider) {
         return false;
       }
@@ -489,12 +497,15 @@ export async function maybeRepairCodexSessionRoutes(params: {
   providerRenames?: readonly ProviderRename[];
 }): Promise<CodexSessionRouteRepairSummary> {
   const env = params.env ?? process.env;
+  const migrateUnpinnedGemini = canRetireGeminiPlugin(params.cfg);
   const authProfileOnly =
     !params.providerRenameOnly && !params.shouldRepair && params.authProfileOnly === true;
   const shouldRepair = params.shouldRepair || authProfileOnly;
   const warnings: string[] = [];
   let requiresFullDoctor = false;
+  let geminiRoutesRepaired = false;
   await getActiveOpenClawStateDatabaseReadSnapshotAsync({ env });
+  await prepareProviderModelPolicySurfaces();
   const pending = readDeferredPluginMigrations({ env });
   const isRetained = createRetainedAgentDatabaseMatcher(env, () =>
     resolveConfiguredAgentDatabaseTargets(params.cfg, { env }),
@@ -586,11 +597,15 @@ export async function maybeRepairCodexSessionRoutes(params: {
         store,
         blockedModelIdentities: params.blockedModelIdentities,
         authProfileIdMap,
+        migrateUnpinnedGemini,
         authProfileOnly,
         providerRenameOnly: params.providerRenameOnly,
         retirement,
         providerRenames,
         warnings,
+        onGeminiRoute: () => {
+          geminiRoutesRepaired = true;
+        },
         onConstrainedSelection: () => {
           requiresFullDoctor = true;
         },
@@ -704,7 +719,7 @@ export async function maybeRepairCodexSessionRoutes(params: {
         ? [
             authProfileOnly
               ? `Updated auth-profile references in ${repairedScope}.`
-              : `Repaired legacy bindings or retired model routes in ${repairedScope} while preserving auth-profile pins.`,
+              : `Repaired legacy bindings or retired model routes in ${repairedScope} while preserving auth-profile pins.${geminiRoutesRepaired ? " Migrated Gemini pilot model refs to google." : ""}`,
           ]
         : [],
   };
