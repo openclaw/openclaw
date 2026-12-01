@@ -372,7 +372,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
   },
   {
     closeResource: closeRetainedOpenClawStateReadConnections,
-    releaseRetainedResources: () => closeRetainedOpenClawStateReadConnections(),
+    releaseRetainedResources: () => closeRetainedOpenClawStateReadConnections(undefined, true),
     transferList: (reply) =>
       reply.ok && reply.type === "localWorkspace.manifest" ? [reply.snapshot.buffer] : [],
   },

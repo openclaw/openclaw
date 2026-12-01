@@ -272,6 +272,19 @@ it.skipIf(typeof sqlite.requireNodeSqlite().DatabaseSync.prototype.setAuthorizer
   },
 );
 
+it("leaves a reader open for the read holding it when a sibling lane releases idle readers", () => {
+  const held = fixture();
+  const idle = fixture();
+  const idleReader = idle.read(({ db }) => db);
+  held.read(({ db }) => {
+    // A stopping lane of the shared host releases what it retains; this read belongs to another.
+    closeRetainedOpenClawStateReadConnections(undefined, true);
+    expect(db.isOpen).toBe(true);
+    expect(db.prepare("SELECT value FROM sample").get()?.value).toBe(1);
+  });
+  expect(idleReader.isOpen).toBe(false);
+});
+
 it("retries idle reader disposal while other databases remain active", () => {
   const first = fixture();
   const sibling = fixture();

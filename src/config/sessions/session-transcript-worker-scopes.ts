@@ -108,11 +108,16 @@ export async function withHistoryDatabase<T>(
   }
 }
 
-/** Close every retained history database, as isolate exit would. */
+/**
+ * Close every retained history database no task is reading, as isolate exit would. Lanes of one
+ * shared host share these scopes; a sibling lane's read in progress keeps its scope open.
+ */
 export function closeHistoryDatabaseScopes(): void {
   for (const [identity, retained] of historyDatabaseScopes) {
-    retained.scope.close();
-    historyDatabaseScopes.delete(identity);
+    retained.scope.closeIfIdle();
+    if (!retained.scope.hasRetainedConnection) {
+      historyDatabaseScopes.delete(identity);
+    }
   }
 }
 

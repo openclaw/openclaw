@@ -138,10 +138,17 @@ function scheduleReaderRetirement(reader: RetainedReader): void {
 }
 
 /** The host joins this receipt before allowing replacement or deletion of live state. */
-export function closeRetainedOpenClawStateReadConnections(identity?: string): void {
+export function closeRetainedOpenClawStateReadConnections(
+  identity?: string,
+  idleOnly = false,
+): void {
   const errors: unknown[] = [];
   for (const reader of retainedReaders.values()) {
-    if (identity === undefined || reader.identity.key === identity) {
+    // Lanes of one shared host share these readers; a stopping lane leaves a sibling's read open.
+    if (
+      (identity === undefined || reader.identity.key === identity) &&
+      !(idleOnly && reader.borrowed)
+    ) {
       try {
         retireReader(reader);
       } catch (error) {
