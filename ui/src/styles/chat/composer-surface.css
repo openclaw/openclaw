@@ -1545,9 +1545,9 @@
   }
 }
 
-/* With the model and effort chips, a narrow composer cannot always fit Dictation,
-   Talk and Send on one row. When Talk adds the third target, the actions wrap to a
-   trailing row only if they do not fit; composers that fit keep one row and height. */
+/* With Talk shown, a narrow composer may not fit Dictation, Talk and Send on one
+   row; the actions then wrap to a trailing row. Composers that fit keep one row,
+   so the new-session to thread handoff keeps its height. */
 @container chat-composer (max-width: 360px) {
   .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live) {
     flex-wrap: wrap;
@@ -1556,6 +1556,29 @@
   .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live)
     .agent-chat__composer-actions {
     margin-inline-start: auto;
+  }
+
+  /* The model and effort chips cannot also fit: the leading controls take the first
+     row, and context, the chips and the actions share the second. Flex lines break
+     on content width before shrinking, so the chips start from a zero basis and
+     take the space the actions leave; a long model name truncates instead of
+     pushing the actions under the chips. */
+  .agent-chat__composer-footer:has(.chat-send-btn--talk-idle, .chat-send-btn--voice-live):has(
+      [data-chat-model-select]
+    ) {
+    .agent-chat__composer-lead {
+      flex-basis: 100%;
+    }
+
+    /* Keep the chips beside context; the grown group's free space trails them. */
+    .agent-chat__composer-controls {
+      flex: 1 1 0;
+      justify-content: flex-start;
+    }
+
+    .chat-composer-model-control {
+      margin-left: 0;
+    }
   }
 }
 
