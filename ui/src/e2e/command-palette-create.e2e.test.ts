@@ -1,10 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
-import {
-  expectPaletteProjectGrouping,
-  expectPaletteSettingsAlignment,
-} from "./command-palette-settings.test-support.ts";
+import { captureUiProof } from "./chat-flow.test-support.ts";
+import { expectPaletteProjectGrouping } from "./command-palette-settings.test-support.ts";
 import {
   foregroundDraft,
   scenario,
@@ -26,28 +24,22 @@ async function changePicker(
   eventType: "overlay-after-show" | "overlay-after-hide",
   action: () => Promise<void>,
 ) {
-  await Promise.all([
-    picker.evaluate(
-      (element, type) =>
-        new Promise<void>((resolve, reject) => {
-          const timer = window.setTimeout(() => {
-            element.removeEventListener(type, settled);
-            reject(new Error(`Missing ${type} from ${element.className}`));
-          }, 10_000);
-          const settled = (event: Event) => {
-            if (event.target !== element) {
-              return;
-            }
-            window.clearTimeout(timer);
-            element.removeEventListener(type, settled);
-            resolve();
-          };
-          element.addEventListener(type, settled);
-        }),
-      eventType,
-    ),
-    action(),
-  ]);
+  // Arm the browser listener before input can finish the transition.
+  await picker.evaluate((element, type) => {
+    element.removeAttribute("data-test-transition");
+    const settled = (event: Event) => {
+      if (event.target !== element) {
+        return;
+      }
+      element.removeEventListener(type, settled);
+      element.setAttribute("data-test-transition", type);
+    };
+    element.addEventListener(type, settled);
+  }, eventType);
+  await action();
+  await expect
+    .poll(() => picker.getAttribute("data-test-transition"), { timeout: 10_000 })
+    .toBe(eventType);
 }
 
 suite.define(() => {
@@ -55,7 +47,7 @@ suite.define(() => {
     { width: 1280, colorScheme: "dark", reducedMotion: "no-preference" },
     { width: 390, colorScheme: "light", reducedMotion: "reduce" },
   ] as const)(
-    "collapses prompt searches in place and restores them at $width px",
+    "switches Search and Compose in place and remembers the chosen mode at $width px",
     async (options) => {
       await suite.withPage(
         {
@@ -79,8 +71,8 @@ suite.define(() => {
           const original = (await palette.locator(".cmd-palette").boundingBox())!;
           const inputTop = (await input.boundingBox())!.y;
           const initialHeight = (await search.boundingBox())!.height;
-          const prompt = "Help me plan the next steps for this small project this week";
-          const samples = await input.evaluateHandle((element: HTMLTextAreaElement, value) => {
+          await captureUiProof(suite, page, "cmdk-modes", `search-${options.width}.png`);
+          const samples = await input.evaluateHandle((element: HTMLTextAreaElement) => {
             const frames: Array<{
               x: number;
               y: number;
@@ -106,10 +98,11 @@ suite.define(() => {
               }
             };
             requestAnimationFrame(sample);
-            element.value = value;
-            element.dispatchEvent(new Event("input", { bubbles: true }));
+            element.dispatchEvent(
+              new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }),
+            );
             return frames;
-          }, prompt);
+          });
           await expect
             .poll(() => search.evaluate((element: HTMLElement) => element.inert))
             .toBe(true);
@@ -124,19 +117,32 @@ suite.define(() => {
             expect(frame.width).toBeCloseTo(original.width, 1);
             expect(frame.inputY).toBeCloseTo(inputTop, 1);
           }
-          if (options.reducedMotion === "no-preference") {
+          // The card swaps content in one frame: an in-between height would read as jitter.
+          for (const frame of frames) {
             expect(
-              frames.some(
-                (frame) => frame.searchHeight > 0 && frame.searchHeight < initialHeight - 1,
-              ),
+              frame.searchHeight === 0 || Math.abs(frame.searchHeight - initialHeight) < 1,
             ).toBe(true);
-          } else {
-            expect(
-              await search.evaluate((element) =>
-                Number.parseFloat(getComputedStyle(element).transitionDuration),
-              ),
-            ).toBeLessThanOrEqual(0.00001);
           }
+          await captureUiProof(suite, page, "cmdk-modes", `compose-${options.width}.png`);
+          expect(await input.inputValue()).toBe("appearance");
+          await input.press("Escape");
+          await page.keyboard.press("ControlOrMeta+K");
+          await input.waitFor({ state: "visible" });
+          await expect
+            .poll(() =>
+              palette
+                .getByRole("tab", { name: "Compose", exact: true })
+                .getAttribute("aria-selected"),
+            )
+            .toBe("true");
+          const composeTab = palette.getByRole("tab", { name: "Compose", exact: true });
+          await composeTab.focus();
+          await composeTab.press("ArrowLeft");
+          const searchTab = palette.getByRole("tab", { name: "Search", exact: true });
+          await expect.poll(() => searchTab.getAttribute("aria-selected")).toBe("true");
+          expect(await searchTab.evaluate((element) => document.activeElement === element)).toBe(
+            true,
+          );
           await input.fill("");
           await expect
             .poll(() => search.evaluate((element: HTMLElement) => element.inert))
@@ -152,7 +158,7 @@ suite.define(() => {
     { mode: "dark", width: 1280 },
     { mode: "light", width: 390 },
   ] as const)(
-    "aligns settings and preserves keyboard focus in $mode at $width",
+    "preserves settings navigation and keyboard focus in $mode at $width",
     async ({ mode, width }) => {
       await suite.withPage(
         {
@@ -163,47 +169,42 @@ suite.define(() => {
         },
         async ({ page }) => {
           await installMockGateway(page, scenario());
-          const { palette } = await openFromForeground(page, suite.server.baseUrl);
-          const popup = palette.locator(".oc-popover.palette-session-settings");
+          const { palette, input } = await openFromForeground(page, suite.server.baseUrl);
+          await input.press("Tab");
+          const popup = palette.getByRole("dialog", {
+            name: "New session settings",
+            includeHidden: true,
+            exact: true,
+          });
           await changePicker(popup, "overlay-after-show", () =>
             palette.getByRole("button", { name: "New session settings", exact: true }).click(),
           );
-          await expectPaletteSettingsAlignment(popup);
           const remember = popup.getByRole("checkbox", { name: /Remember settings for/ });
           expect(await remember.isVisible()).toBe(true);
-          const workspaceButton = popup.locator(".palette-session-settings__workspace");
-          const search = popup.getByRole("searchbox", { name: "Search", exact: true });
-          const searchToggle = popup.locator(".header-search__toggle");
-          await workspaceButton.click();
-          await searchToggle.waitFor({ state: "visible" });
-          await expectPaletteProjectGrouping(popup);
-          expect.soft(await remember.count()).toBe(0);
-          // Pointer entry keeps focus inside the nested view without summoning a
-          // text caret (or a touch keyboard). Tab still reaches its search control.
-          await page.keyboard.press("Tab");
-          expect
-            .soft(await searchToggle.evaluate((element) => document.activeElement === element))
-            .toBe(true);
-          await page.keyboard.press("Escape");
-          expect(await remember.isVisible()).toBe(true);
-          expect(
-            await workspaceButton.evaluate((element) => document.activeElement === element),
-          ).toBe(true);
-          await workspaceButton.press("Enter");
-          await searchToggle.waitFor({ state: "visible" });
-          expect(await searchToggle.evaluate((element) => document.activeElement === element)).toBe(
-            true,
+          expect(await popup.getByRole("switch", { name: "New worktree" }).count()).toBe(0);
+          const workspaceButton = palette.locator(".palette-session-settings__workspace");
+          const projects = palette.locator(".palette-session-project");
+          await changePicker(projects, "overlay-after-show", () => workspaceButton.click());
+          const search = projects.getByRole("searchbox", { name: "Search", exact: true });
+          await expectPaletteProjectGrouping(projects);
+          expect(await remember.isVisible()).toBe(false);
+          expect(await projects.getByRole("checkbox", { name: /Remember/ }).count()).toBe(0);
+          await search.fill("no-such-workspace");
+          expect(await projects.locator("[data-machine]").count()).toBe(0);
+          await search.press("Escape");
+          expect(await search.inputValue()).toBe("");
+          await changePicker(projects, "overlay-after-hide", () => page.keyboard.press("Escape"));
+          expect(await workspaceButton.evaluate((el) => el === document.activeElement)).toBe(true);
+          await changePicker(projects, "overlay-after-show", () => workspaceButton.press("Enter"));
+          expect(await search.inputValue()).toBe("");
+          expect(await search.evaluate((el) => el === document.activeElement)).toBe(true);
+          const worktree = projects.getByRole("switch", { name: "New worktree" });
+          await worktree.check();
+          expect(await workspaceButton.getAttribute("aria-label")).toContain("New worktree");
+          await changePicker(projects, "overlay-after-hide", () =>
+            projects.locator('[data-machine="local"][data-project=""]').click(),
           );
-          await page.keyboard.type("no-such-workspace");
-          await search.waitFor({ state: "visible" });
-          expect(await search.evaluate((element) => document.activeElement === element)).toBe(true);
-          expect(await popup.locator("[data-machine]").count()).toBe(0);
-          await popup.getByRole("button", { name: "Back", exact: true }).click();
-          expect(await remember.isVisible()).toBe(true);
-          await workspaceButton.press("Enter");
-          expect(await search.count()).toBe(0);
-          await popup.locator('[data-machine="local"][data-project=""]').click();
-          expect(await remember.isVisible()).toBe(true);
+          expect(await workspaceButton.evaluate((el) => el === document.activeElement)).toBe(true);
         },
       );
     },
@@ -242,6 +243,7 @@ suite.define(() => {
             page,
             suite.server.baseUrl,
           );
+          await input.press("Tab");
           const prompt = "Investigate missing worker error messages.\n".repeat(6).trimEnd();
           const finalLine = "Keep the changes focused.";
           const emptySearch = { ts: 1, path: "", defaults: {}, count: 0, sessions: [] };
@@ -272,7 +274,11 @@ suite.define(() => {
             ),
           ).toEqual([]);
 
-          const settings = palette.locator(".oc-popover.palette-session-settings");
+          const settings = palette.getByRole("dialog", {
+            name: "New session settings",
+            includeHidden: true,
+            exact: true,
+          });
           await changePicker(settings, "overlay-after-show", () =>
             palette.getByRole("button", { name: "New session settings", exact: true }).click(),
           );
@@ -298,35 +304,28 @@ suite.define(() => {
           expect(await input.isVisible()).toBe(true);
           expect(page.url()).toBe(url);
 
+          const project = palette.locator(".palette-session-settings__workspace");
+          const projects = palette.locator(".palette-session-project");
+          await changePicker(projects, "overlay-after-show", () => project.click());
           if (destination === "local") {
-            const worktree = settings.getByRole("switch", { name: "New worktree", exact: true });
+            const worktree = projects.getByRole("switch", { name: "New worktree", exact: true });
             if ((await worktree.getAttribute("aria-checked")) !== "true") {
               await worktree.click();
             }
+            await changePicker(projects, "overlay-after-hide", () => worktree.press("Escape"));
           }
           if (destination === "device") {
             await gateway.waitForRequest("environments.list");
-            const workspaceChoice = settings.locator(".palette-session-settings__workspace");
-            await workspaceChoice.click();
-            await settings.locator(".header-search__toggle").click();
-            const search = settings.getByRole("searchbox");
+            const search = projects.getByRole("searchbox");
             await search.fill("Palette runner");
-            await search.press("Escape");
-            await page.keyboard.press("Escape");
-            await workspaceChoice.waitFor({ state: "visible" });
-            expect(await input.isVisible()).toBe(true);
-            await workspaceChoice.press("Enter");
-            const runner = settings.locator(
+            const runner = projects.locator(
               '[data-machine="device:palette-runner"][data-project=""]',
             );
             await runner.waitFor();
             await runner.focus();
             await runner.press("Enter");
-            await expect.poll(() => workspaceChoice.textContent()).toContain("Palette runner");
+            await expect.poll(() => project.getAttribute("aria-label")).toContain("Palette runner");
           }
-          await changePicker(settings, "overlay-after-hide", () =>
-            settings.locator(".palette-session-settings__workspace").press("Escape"),
-          );
           const start = palette.getByRole("button", {
             name: "Start new session in background",
             exact: true,
@@ -334,7 +333,6 @@ suite.define(() => {
           await expect.poll(() => start.isEnabled()).toBe(true);
           expect(await palette.locator(".agent-chat__composer-shell").count()).toBe(0);
           expect(await palette.locator(".chat-composer-model-control").count()).toBe(0);
-          expect(await palette.locator(".new-session-page__visibility").count()).toBe(0);
           const bounds = (await palette.locator(".cmd-palette").boundingBox())!;
           expect(bounds.x).toBeGreaterThanOrEqual(0);
           expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
@@ -408,6 +406,7 @@ suite.define(() => {
         page,
         suite.server.baseUrl,
       );
+      await input.press("Tab");
       const prompt = "Keep this accepted session recoverable.\nDo not send the same request twice.";
       await input.fill(prompt);
       const start = palette.getByRole("button", {
@@ -437,16 +436,19 @@ suite.define(() => {
 
   it("starts a second prompt while the first is pending and retries a failed start", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const firstKey = "agent:main:dashboard:palette-retried";
+      const secondKey = "agent:main:dashboard:palette-second";
       const gateway = await installMockGateway(
         page,
         scenario({
-          "sessions.create": { key: "agent:main:dashboard:palette-retried", runStarted: true },
+          "sessions.create": { key: secondKey, runStarted: true },
         }),
       );
       const { composer, url, palette, input } = await openFromForeground(
         page,
         suite.server.baseUrl,
       );
+      await input.press("Tab");
       const prompt = "Preserve this task when creation is denied.\nRetry only after I ask.";
       const second = "A second task while the first one starts.\nKeep both.";
       const start = palette.getByRole("button", {
@@ -470,24 +472,31 @@ suite.define(() => {
       await input.press("ControlOrMeta+Enter");
       await input.waitFor({ state: "hidden" });
       await expect.poll(async () => (await gateway.getRequests("sessions.create")).length).toBe(2);
-      const toast = page.locator(".app-toast");
-      await expect.poll(() => toast.textContent()).toContain("Running");
-      await toast.getByRole("button", { name: "Dismiss", exact: true }).click();
+      const started = page.locator('.app-toast--success[data-active="true"]');
+      await expect.poll(() => started.textContent()).toContain("Session started");
+      await page.locator(".app-toast-lane--top-center").hover();
       await gateway.rejectDeferred("sessions.create", {
         code: "INVALID_REQUEST",
         message: "Fixture denied creation; correct the request and retry.",
       });
-      await expect.poll(() => toast.textContent()).toContain("Session didn't start");
-      expect(await toast.textContent()).toContain("Fixture denied creation");
-      await toast.getByRole("button", { name: "Try again", exact: true }).click();
+      const errorToast = page.locator('.app-toast--error[data-active="true"]');
+      await expect.poll(() => errorToast.textContent()).toContain("Couldn’t start the session");
+      expect(await errorToast.textContent()).toContain("Fixture denied creation");
+      await gateway.deferNext("sessions.create", { message: prompt });
+      await errorToast.getByRole("button", { name: "Try again", exact: true }).click();
       const retry = await gateway.waitForRequest("sessions.create", { after: 2 });
       expect(retry.params).toMatchObject({ agentId: "main", message: prompt });
-      await expect.poll(() => toast.textContent()).toContain("Running");
+      await gateway.resolveDeferred("sessions.create", { key: firstKey, runStarted: true });
+      await expect.poll(() => started.count()).toBe(2);
       expect(await gateway.getRequests("sessions.create")).toHaveLength(3);
       expect(await gateway.getRequests("chat.send")).toEqual([]);
-      // Notice actions retire their own button; the foreground route and draft stay intact.
       expect(page.url()).toBe(url);
       expect(await composer.inputValue()).toBe(foregroundDraft);
+      await page.locator(".app-toast-lane--top-center").hover();
+      await started.nth(1).getByRole("button", { name: "Open session", exact: true }).click();
+      await expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(secondKey));
+      await started.getByRole("button", { name: "Open session", exact: true }).click();
+      await expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(firstKey));
     });
   });
 });

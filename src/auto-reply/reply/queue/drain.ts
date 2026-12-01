@@ -1,7 +1,10 @@
-import { createHash } from "node:crypto";
 import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
-import { runAgentHarnessBeforeMessageWriteHook } from "../../../agents/harness/hook-helpers.js";
 import { compareChannelAdmissionParticipants } from "../../../channels/message-access/admission-evidence.js";
+import { runWithoutSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";
+import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
+import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
+import { GatewayDispatchUnavailableError } from "../../../infra/restart-recovery-errors.js";
+import { PluginInstanceUnavailableError } from "../../../plugins/plugin-instance-error.js";
 import {
   getGatewayRestartDrainSignal,
   isGatewayRestartDrainError,
@@ -11,6 +14,7 @@ import {
 import { defaultRuntime } from "../../../runtime.js";
 import type { ReplyOperation } from "../../../sessions/session-controller.contracts.js";
 import { deferSessionControllerClaimBeforeExecution } from "../../../sessions/session-controller.mailbox-claim.js";
+import { detachSessionControllerSummarySources } from "../../../sessions/session-controller.mailbox-cleanup.js";
 import { isSessionControllerSourceQueued } from "../../../sessions/session-controller.mailbox-source.js";
 import {
   detachSessionControllerSources,
@@ -25,15 +29,12 @@ import {
   getSessionControllerEntryForOperation,
   type SessionControllerEntry,
 } from "../../../sessions/session-controller.state.js";
-import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "../../../state/agent-database-admission-error.js";
-import { buildCollectPrompt, previewQueueSummaryPrompt } from "../../../utils/queue-helpers.js";
-import {
-  collectCurrentInboundContext,
-  collectRuntimeMetadata,
-  resolveFollowupReplyDeliveryKey,
-} from "./delivery-context.js";
-import { runOutsideAdmittedGenerationScopes } from "./drain-admission-scope.js";
+import { buildCollectPrompt } from "../../../utils/queue-helpers.js";
+import { bindCommandOwnerAuthority } from "../../command-owner-authority.js";
+import { attachAmbientOverflowContext } from "./ambient-context.js";
+import { collectRuntimeMetadata, resolveFollowupReplyDeliveryKey } from "./delivery-context.js";
+import { runOutsideAdmittedTurnScopes } from "./drain-admission-scope.js";
 import {
   buildCollectTranscriptInput,
   collectQueuedPromptMedia,
@@ -41,7 +42,6 @@ import {
   createCollectUserTurnTranscriptRecorder,
   renderCollectItem,
   resolveAggregateOwner,
-  resolveFollowupTranscriptTarget,
   resolveOriginRoutingMetadata,
 } from "./envelope.js";
 import {
@@ -85,61 +85,6 @@ export function handoffCompletedSourceReply(operation: ReplyOperation, source: F
   ]);
 }
 
-function consumeQueueSummaryDelivery(
-  queue: Pick<
-    SessionControllerMailbox,
-    "summarySources" | "summaryLines" | "summaryElisions" | "droppedCount"
-  >,
-  delivery: { droppedCount: number; sources: readonly FollowupRun[] },
-  completeLifecycles = true,
-): void {
-  let consumedCount = delivery.sources.length === 0 ? delivery.droppedCount : 0;
-  for (const source of delivery.sources) {
-    const sourceIndex = queue.summarySources.indexOf(source);
-    const entry =
-      sourceIndex < 0
-        ? queue.summaryElisions.find(
-            (candidate) => candidate.sources.includes(source) || candidate.sourceRefs.has(source),
-          )
-        : undefined;
-    if (sourceIndex >= 0 || entry) {
-      const index = entry
-        ? entry.sources.indexOf(entry.sourceRefs.get(source) ?? source)
-        : sourceIndex;
-      if (index >= 0) {
-        (entry?.sources ?? queue.summarySources).splice(index, 1);
-        (entry?.summaryLines ?? queue.summaryLines).splice(index, 1);
-      }
-      consumedCount += 1;
-      if (entry) {
-        for (const [original, compact] of entry.sourceRefs) {
-          if (compact === source || original === source) {
-            entry.sourceRefs.delete(original);
-          }
-        }
-        entry.count = entry.sources.length;
-        if (entry.sources.length === 0) {
-          queue.summaryElisions.splice(queue.summaryElisions.indexOf(entry), 1);
-        }
-      }
-    }
-    if (completeLifecycles) {
-      completeFollowupRunLifecycle(source);
-    }
-  }
-  queue.droppedCount = Math.max(0, queue.droppedCount - consumedCount);
-}
-
-// Overflow retries must reuse one transcript identity, while the same provider-local
-// message ID on a different channel route remains an independent user turn.
-function buildOverflowTranscriptIdempotencyKey(source: FollowupRun, prompt: string): string {
-  const promptHash = createHash("sha256").update(prompt).digest("hex");
-  const routeHash = createHash("sha256")
-    .update(resolveFollowupReplyDeliveryKey(source))
-    .digest("hex");
-  return `followup-overflow:${source.run.sessionId}:${routeHash}:${source.messageId ?? source.enqueuedAt}:${promptHash}`;
-}
-
 function resolveCollectedRun(items: readonly FollowupRun[], source: FollowupRun["run"]) {
   const participantComparison = compareChannelAdmissionParticipants(
     items.map((item) => item.channelAdmissionEvidence),
@@ -154,16 +99,24 @@ function resolveCollectedRun(items: readonly FollowupRun[], source: FollowupRun[
   }
   // Mixed or unverifiable people share no downstream sender authority. The
   // opaque admission aggregate records unknown identity at the run boundary.
-  return {
+  const collected = {
     ...source,
     senderId: undefined,
+    mcpRequesterProfileId: undefined,
     senderName: undefined,
     senderUsername: undefined,
     senderE164: undefined,
     senderIsOwner: false,
     traceAuthorized: false,
     ownerNumbers: [],
+    requesterOrigin: source.requesterOrigin
+      ? { ...source.requesterOrigin, senderId: undefined, senderE164: undefined }
+      : undefined,
   };
+  // Spreading the source also copies its private owner grant. Replace it with
+  // a source-free denial so no requester identity or recovery reference survives.
+  bindCommandOwnerAuthority(collected, { isCurrent: () => false });
+  return collected;
 }
 
 /** Executes an already-selected claim. This adapter never chooses a successor. */
@@ -201,32 +154,8 @@ async function executeClaim(
     }
   };
   for (const item of sources) {
-    if (claim.summary) {
-      queue.activeSummarySources.add(item);
-    }
+    attachAmbientOverflowContext(item);
   }
-  // A summary prompt shows only the newest cap lines; source context pairs with those lines.
-  const summarizedSources = queue.cap > 0 ? sources.slice(-queue.cap) : sources;
-  const summaryLines = summarizedSources.map((item) => {
-    const index = queue.summarySources.indexOf(item);
-    if (index >= 0) {
-      return queue.summaryLines[index] ?? "";
-    }
-    for (const elision of queue.summaryElisions) {
-      const elisionIndex = elision.sources.indexOf(item);
-      if (elisionIndex >= 0) {
-        return elision.summaryLines[elisionIndex] ?? "";
-      }
-    }
-    return item.summaryLine ?? item.prompt;
-  });
-  const prompt = claim.summary
-    ? (previewQueueSummaryPrompt({ droppedCount: sources.length, summaryLines }) ?? "")
-    : buildCollectPrompt({
-        title: "[Queued messages while agent was busy]",
-        items: sources,
-        renderItem: renderCollectItem,
-      });
   const settleSources = async (outcome?: "consumed") => {
     for (const item of sources) {
       completeFollowupRunLifecycle(item, outcome);
@@ -234,33 +163,20 @@ async function executeClaim(
     await Promise.all(sources.flatMap((item) => item.controllerInput?.custody.settling ?? []));
   };
   let run = source;
-  if (claim.summary || sources.length > 1) {
-    const recorder = claim.summary
-      ? createUserTurnTranscriptRecorder({
-          input: {
-            text: prompt,
-            idempotencyKey: buildOverflowTranscriptIdempotencyKey(source, prompt),
-            senderIsOwner: source.run.senderIsOwner,
-            requesterOrigin: source.run.requesterOrigin,
-            provenance: source.run.inputProvenance,
-          },
-          pendingInputSources: sources.flatMap((item) => item.userTurnTranscriptRecorder ?? []),
-          target: () => resolveFollowupTranscriptTarget(source),
-          beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
-          errorContext: "mailbox overflow transcript",
-        })
-      : createCollectUserTurnTranscriptRecorder(sources);
+  // Collect and overflow batches render the same way: every source keeps its full text.
+  if (sources.length > 1) {
     run = {
       ...source,
       ...resolveOriginRoutingMetadata(sources),
       ...collectRuntimeMetadata(sources, cancellation.signal),
       ...collectQueuedPromptMedia(sources),
-      ...(claim.summary
-        ? { currentInboundContext: collectCurrentInboundContext(summarizedSources) }
-        : {}),
-      prompt,
-      transcriptPrompt: claim.summary ? prompt : buildCollectTranscriptInput(sources).text,
-      userTurnTranscriptRecorder: recorder,
+      prompt: buildCollectPrompt({
+        title: "[Queued messages while agent was busy]",
+        items: sources,
+        renderItem: renderCollectItem,
+      }),
+      transcriptPrompt: buildCollectTranscriptInput(sources).text,
+      userTurnTranscriptRecorder: createCollectUserTurnTranscriptRecorder(sources),
       run: resolveCollectedRun(sources, source.run),
       controllerInput: source.controllerInput,
       controllerClaim: claim,
@@ -277,6 +193,8 @@ async function executeClaim(
   }
   let adoptionRefused = false;
   let waitForFreshKick = false;
+  let pluginUnavailable = false;
+  let executionFailed = false;
   try {
     if (admissionSessionRebind && run.run.sessionId === admissionSessionRebind.from) {
       run = { ...run, admissionSessionId: admissionSessionRebind.to };
@@ -285,6 +203,27 @@ async function executeClaim(
       (source.controllerInput && followupSourceRunners.get(source.controllerInput)) ?? execute;
     await runFollowup(run);
   } catch (error) {
+    executionFailed = true;
+    if (claim.retryBeforeExecution && error instanceof PluginInstanceUnavailableError) {
+      pluginUnavailable = !error.replacement;
+      if (error.replacement) {
+        // Keep FIFO custody until replacement or rollback, but let channel stop
+        // return the unexecuted source to ingress before disposing its instance.
+        const signal = AbortSignal.any([
+          claim.abortController.signal,
+          generation.signal,
+          getGatewayRestartDrainSignal(),
+          ...(cancellation.signal ? [cancellation.signal] : []),
+        ]);
+        try {
+          await racePromiseWithAbortSignal(error.replacement, signal);
+        } catch (waitError) {
+          if (!signal.aborted) {
+            throw waitError;
+          }
+        }
+      }
+    }
     updateFollowupRetryHeartbeats(error, sources);
     adoptionRefused = sources.some((item) => {
       const custody = item.controllerInput?.custody;
@@ -299,40 +238,38 @@ async function executeClaim(
     }
     waitForFreshKick =
       claim.retryBeforeExecution === true &&
-      error instanceof AgentDatabaseExecutionAdmissionClosedError;
+      (error instanceof AgentDatabaseExecutionAdmissionClosedError ||
+        isOperatorAuthorityUnavailable(error) ||
+        (error instanceof GatewayDispatchUnavailableError && error.retryable));
     defaultRuntime.error?.("mailbox execution failed for " + queue.key + ": " + String(error));
   } finally {
-    // Only the execution producer can return an explicit pre-execution refusal.
-    // Generic throws/returns and the operation's broader preparation marker never
-    // grant or revoke replayability; the producer-local receipt is authoritative.
+    // Only a producer receipt retries within this mailbox. An escaped runner error
+    // instead abandons unadopted lifecycle-backed input for durable ingress replay.
     const preparationRefused = claim.retryBeforeExecution === true;
-    const retrySources = claim.retryBeforeExecution
-      ? sources.filter((item) => {
-          try {
-            item.operatorAuthority?.assertCurrent();
-          } catch {
-            return false;
-          }
-          return (
-            !isFollowupRunAborted(item) &&
-            !item.controllerInput?.retirementRequested &&
-            (!adoptionRefused || !item.controllerInput?.custody.adopted) &&
-            !item.controllerInput?.custody.completed
-          );
-        })
-      : [];
+    if (preparationRefused && !pluginUnavailable && !waitForFreshKick) {
+      // Every retry yields so failed preparation cannot starve reload or cancellation.
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 250).unref?.();
+      });
+    }
+    // An unavailable owner without a replacement cannot recover in this drain.
+    // Preserve the preparation refusal so its source records abandonment.
+    const retrySources =
+      claim.retryBeforeExecution && !pluginUnavailable
+        ? sources.filter(
+            (item) =>
+              !isFollowupRunAborted(item) &&
+              !item.controllerInput?.retirementRequested &&
+              (!adoptionRefused || !item.controllerInput?.custody.adopted) &&
+              !item.controllerInput?.custody.completed,
+          )
+        : [];
     if (!retrySources.length) {
       claim.retryBeforeExecution = false;
     }
     const consumed = sources.filter((item) => !retrySources.includes(item));
     detachSessionControllerSources(consumed);
-    if (claim.summary) {
-      consumeQueueSummaryDelivery(
-        queue,
-        { sources: consumed, droppedCount: consumed.length },
-        false,
-      );
-    }
+    detachSessionControllerSummarySources(queue, (item) => consumed.includes(item));
     for (const item of retrySources) {
       item.controllerInput!.payload = claim.summary ? "summary" : "ready";
     }
@@ -340,18 +277,16 @@ async function executeClaim(
       queue.lastEnqueuedAt = performance.now();
     }
     for (const item of sources) {
-      queue.activeSummarySources.delete(item);
-      for (const elision of queue.summaryElisions) {
-        const compact = elision.sourceRefs.get(item);
-        if (compact) {
-          queue.activeSummarySources.delete(compact);
-        }
-      }
       if (retrySources.includes(item)) {
         continue;
       }
       try {
-        completeFollowupRunLifecycle(item, preparationRefused ? undefined : "consumed");
+        completeFollowupRunLifecycle(
+          item,
+          preparationRefused || (executionFailed && item.turnAdoptionLifecycle)
+            ? undefined
+            : "consumed",
+        );
       } catch (error) {
         defaultRuntime.error?.("mailbox custody settlement failed: " + String(error));
       }
@@ -385,13 +320,15 @@ export function rememberFollowupDrainCallback(
       // after the request that triggered the drain has closed its own scope.
       await runWithGatewayDetachedWorkContinuation(
         () =>
-          runOutsideAdmittedGenerationScopes(() => {
+          runOutsideAdmittedTurnScopes(() => {
             entered = true;
             // Consume this request; a kick during execution re-enables dispatch.
             mailbox.dispatchEnabled = false;
             // The retiring turn may wake this mailbox from its own async context.
             return runWithSessionControllerCleanup(() =>
-              executeClaim(claim, runFollowup, admissionSessionRebind),
+              runWithoutSessionActorStorage(() =>
+                executeClaim(claim, runFollowup, admissionSessionRebind),
+              ),
             );
           }),
         "session:mailbox-turn",
@@ -414,13 +351,7 @@ export function rememberFollowupDrainCallback(
         completeFollowupRunLifecycle(source);
       }
       detachSessionControllerSources(claim.sources);
-      if (claim.summary) {
-        consumeQueueSummaryDelivery(
-          mailbox,
-          { sources: claim.sources, droppedCount: claim.sources.length },
-          false,
-        );
-      }
+      detachSessionControllerSummarySources(mailbox, (item) => claim.sources.includes(item));
       releaseSessionControllerClaim(claim);
     }
   };
@@ -452,7 +383,7 @@ export async function dropAbortedFollowups(
       !queue.inFlight.has(source),
   );
   detachSessionControllerSources(sources);
-  consumeQueueSummaryDelivery(queue, { sources, droppedCount: 0 }, false);
+  detachSessionControllerSummarySources(queue, (item) => sources.includes(item));
   for (const source of sources) {
     const execute =
       (source.controllerInput && followupSourceRunners.get(source.controllerInput)) ?? runFollowup;

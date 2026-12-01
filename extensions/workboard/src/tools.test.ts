@@ -6,9 +6,10 @@ import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawPluginApi } from "../api.js";
 import plugin from "../index.js";
+import { facts } from "./sessions-board.test-support.js";
 import { WorkboardStore } from "./store.js";
 import { toolsByName } from "./test/interaction-fixtures.js";
-import { startEmptySessionsBoardService } from "./test/sessions-board.js";
+import { referenceGateway, startEmptySessionsBoardService } from "./test/sessions-board.js";
 import {
   createWorkboardSqliteTestHarness,
   createWorkboardSqliteTestStore,
@@ -111,7 +112,11 @@ describe("workboard tools", () => {
   it("defaults Sessions board tools only when one Sessions board exists", async () => {
     vi.useFakeTimers();
     const store = createWorkboardSqliteTestStore();
-    const sessionsBoard = await startEmptySessionsBoardService(store);
+    const mobile = facts("mobile");
+    const hidden = facts("dashboard:long-running");
+    let readable = [mobile, hidden];
+    const gateway = referenceGateway(() => readable);
+    const sessionsBoard = await startEmptySessionsBoardService(store, gateway);
     try {
       using openStore = vi.spyOn(WorkboardStore, "openSqlite");
       openStore.mockReturnValue(store);
@@ -123,7 +128,7 @@ describe("workboard tools", () => {
       if (!Array.isArray(sessionsTools)) {
         throw new Error("Expected Sessions board tools from the registered factory.");
       }
-      const tools = toolsByName([...createWorkboardTools({ store }), ...sessionsTools]);
+      const tools = toolsByName([...createWorkboardTools({ store, gateway }), ...sessionsTools]);
       const read = expectDefined(tools.get("workboard_sessions_board_read"), "Sessions board read");
       const update = expectDefined(
         tools.get("workboard_sessions_board_update"),
@@ -132,21 +137,55 @@ describe("workboard tools", () => {
       const move = expectDefined(tools.get("workboard_sessions_board_move"), "Sessions board move");
       await expect(read.execute("none", {})).rejects.toThrow("No Sessions board exists");
       const create = expectDefined(tools.get("workboard_board_create"), "Board create");
-      expect(Value.Check(create.parameters, { id: "sessions", kind: "sessions" })).toBe(true);
-      await create.execute("create", { id: "sessions", name: "My sessions", kind: "sessions" });
+      const initialScope = {
+        includeSessionKeys: [mobile.key],
+        group: "Mobile",
+        projectId: "app",
+        titleContains: "iOS",
+      };
+      const createInput = {
+        id: "sessions",
+        name: "My sessions",
+        kind: "sessions",
+        scope: initialScope,
+      };
+      expect(Value.Check(create.parameters, createInput)).toBe(true);
+      await expect(
+        create.execute("restricted", {
+          ...createInput,
+          scope: { includeSessionKeys: [facts("private").key] },
+        }),
+      ).rejects.toThrow(/not available/i);
+      expect((await store.listBoards()).boards.map(({ id }) => id)).not.toContain("sessions");
+      await create.execute("create", createInput);
+      readable = [hidden];
       expect(readPayload(await read.execute("one", {}))).toMatchObject({
-        board: { id: "sessions", kind: "sessions" },
+        board: {
+          id: "sessions",
+          kind: "sessions",
+          sessions: { scope: { ...initialScope, includeSessionKeys: [] } },
+        },
         sessions: [],
       });
-      const scope = { includeArchived: true, includeAutomation: true, includeHome: true };
+      const scope = {
+        ...initialScope,
+        includeSessionKeys: [],
+        includeArchived: true,
+        includeAutomation: true,
+        includeHome: true,
+        includeSubagents: false,
+        hiddenSessionKeys: [hidden.key],
+      };
       expect(Value.Check(update.parameters, { scope })).toBe(true);
-      for (const field of ["includeAutomation", "includeHome"]) {
+      expect(Value.Check(update.parameters, { scope: { hiddenSessionKeys: [""] } })).toBe(false);
+      for (const field of ["includeAutomation", "includeHome", "includeSubagents"]) {
         expect(Value.Check(update.parameters, { scope: { [field]: false } })).toBe(true);
         expect(Value.Check(update.parameters, { scope: { [field]: "true" } })).toBe(false);
       }
       await update.execute("update-one", { scope });
+      const savedScope = { ...scope, includeSessionKeys: initialScope.includeSessionKeys };
       await expect(store.getSessionsBoard("sessions")).resolves.toMatchObject({
-        sessions: { scope },
+        sessions: { scope: savedScope },
       });
       const columns = [
         {
@@ -165,7 +204,7 @@ describe("workboard tools", () => {
       ).toBe(false);
       await update.execute("update-any-of", { columns });
       await expect(store.getSessionsBoard("sessions")).resolves.toMatchObject({
-        sessions: { columns, scope },
+        sessions: { columns, scope: savedScope },
       });
       await store.upsertBoard({ id: "another", kind: "sessions" });
       for (const [tool, input] of [
@@ -186,7 +225,7 @@ describe("workboard tools", () => {
       );
       await expect(read.execute("invalid", { boardId: 42 })).rejects.toThrow();
       await expect(store.getSessionsBoard("sessions")).resolves.toMatchObject({
-        sessions: { scope },
+        sessions: { scope: savedScope },
       });
     } finally {
       await sessionsBoard.stop();
@@ -280,6 +319,74 @@ describe("workboard tools", () => {
         expect.objectContaining({ id: closed.id, archivedAt: archived.metadata?.archivedAt }),
       ]),
     );
+  });
+
+  it("accepts the same unique short card ID in read, claim, comment, and move", async () => {
+    const store = createWorkboardSqliteTestStore();
+    const card = await store.create({ title: "Short ID card" });
+    const id = card.id.slice(0, 8);
+    using list = vi.spyOn(store, "list");
+    const tools = toolSet(store);
+
+    expect(await runTool(tools, "read", { id })).toMatchObject({ card: { id: card.id } });
+    expect(await runTool(tools, "claim", { id })).toMatchObject({
+      card: { id: card.id, status: "running" },
+    });
+    await runTool(tools, "comment", { id, body: "Using the displayed ID" });
+    await runTool(tools, "move", { id, status: "review" });
+    expect(await runTool(tools, "read", { id: card.id })).toMatchObject({
+      card: {
+        id: card.id,
+        status: "review",
+        metadata: { comments: [expect.objectContaining({ body: "Using the displayed ID" })] },
+      },
+    });
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("rejects ambiguous card prefixes without changing matching cards", async () => {
+    const { store, stores } = createWorkboardSqliteTestHarness();
+    const first = await store.create({ title: "First" });
+    const id = first.id.slice(0, 8);
+    const secondId = `${id}-second`;
+    await stores.cards.register(secondId, {
+      version: 1,
+      card: { ...first, id: secondId, title: "Second", events: [] },
+    });
+    const thirdId = `${id}-third`;
+    await stores.cards.register(thirdId, {
+      version: 1,
+      card: { ...first, id: thirdId, title: "Third", events: [] },
+    });
+    const before = await store.list();
+    const tools = toolSet(store);
+
+    await expect(executeTool(tools, "read", { id })).rejects.toThrow(
+      `Ambiguous card id prefix: ${id} (at least 2 matches)`,
+    );
+    await expect(executeTool(tools, "move", { id, status: "ready" })).rejects.toThrow(
+      `Ambiguous card id prefix: ${id} (at least 2 matches)`,
+    );
+    expect(await store.list()).toEqual(before);
+  });
+
+  it("prefers exact IDs and treats punctuation, case and Unicode literally", async () => {
+    const { store, stores } = createWorkboardSqliteTestHarness();
+    const card = await store.create({ title: "Template" });
+    for (const id of ["A%_🌟", "A%_🌟-longer", "Axy🌟-other", "ä-id", "\u{10ffff}-id"]) {
+      await stores.cards.register(id, { version: 1, card: { ...card, id, events: [] } });
+    }
+    const tools = toolSet(store);
+    expect(await runTool(tools, "read", { id: " A%_🌟 " })).toMatchObject({
+      card: { id: "A%_🌟" },
+    });
+    expect(await runTool(tools, "read", { id: "A%_🌟-" })).toMatchObject({
+      card: { id: "A%_🌟-longer" },
+    });
+    for (const id of ["ä", "\u{10ffff}"]) {
+      expect(await runTool(tools, "read", { id })).toMatchObject({ card: { id: `${id}-id` } });
+    }
+    await expect(executeTool(tools, "read", { id: "a%_" })).rejects.toThrow("card not found");
   });
 
   it("keeps the read card and context together and reads committed edits on the next call", async () => {
@@ -473,9 +580,22 @@ describe("workboard tools", () => {
     const read = await runTool(tools, "read", { id: parent.id });
     expect(read.workerContext).toContain("Parent");
     expect(read.card).toMatchObject({ metadata: { claim: { token: "[redacted]" } } });
-    const released = await runTool(tools, "release", {
+    const claimOnlyRelease = await runTool(tools, "release", {
       id: parent.id,
       token: claimed.token,
+    });
+    expect(claimOnlyRelease.card).toMatchObject({ status: "running" });
+    expect((await store.get(parent.id))?.metadata?.claim).toBeUndefined();
+    expect(tools.get("workboard_release")).toMatchObject({
+      description:
+        "Release this agent's Workboard claim. Omitting status only clears the claim and preserves the current card status, including running. Pass status (e.g. todo, ready, or review) to pause or hand off work.",
+      parameters: {
+        properties: { status: { description: "Omit: clear claim only, preserve status." } },
+      },
+    });
+    const released = await runTool(tools, "release", {
+      id: parent.id,
+      token: (await runTool(tools, "claim", { id: parent.id })).token,
       status: "review",
     });
     expect(released.card).toMatchObject({ status: "review" });
@@ -696,6 +816,68 @@ describe("workboard tools", () => {
       });
     }
     expect(await previousStore.list()).toEqual([]);
+  });
+
+  it("refuses a late completion from a run the card has already retried", async () => {
+    const store = createWorkboardSqliteTestStore();
+    const card = await store.create({ title: "Quiet slow job", status: "ready" });
+    const sessionKey = "agent:alpha:subagent:workboard-quiet-slow";
+    // Dispatch an attempt the way the dispatcher does: claim, prepare, accept.
+    const launch = async (runId: string) => {
+      const claim = await store.claim(card.id, { ownerId: "alpha" });
+      const prepared = await store.prepareExecutionLaunch(card.id, {
+        requestedSessionKey: sessionKey,
+        now: claim.card.updatedAt + 1,
+        scope: { ownerId: "alpha", token: claim.token },
+      });
+      await store.acceptExecutionLaunch(card.id, {
+        expectedLaunch: prepared.launch,
+        expectedSessionKey: prepared.launch.requestedSessionKey,
+        expectedRunId: prepared.launch.provisionalRunId,
+        sessionKey,
+        runId,
+        execution: { ...prepared.card.execution!, sessionKey, runId },
+        acceptedAt: prepared.launch.preparedAt + 1,
+      });
+    };
+    await launch("old-run");
+    // The operator gives up on the silent first run and retries the card.
+    await store.block(card.id, { reason: "Silent; retrying." }, null);
+    await store.unblock(card.id);
+    await store.move(card.id, "ready", undefined);
+    await launch("new-run");
+
+    const oldRun = toolsByName(
+      createWorkboardTools({ store, context: { agentId: "alpha", runId: "old-run" } }),
+    );
+    await expect(
+      executeTool(oldRun, "complete", { id: card.id, summary: "OLD-17" }),
+    ).rejects.toThrow("superseded");
+    expect(await store.get(card.id)).toMatchObject({
+      status: "running",
+      runId: "new-run",
+      metadata: {
+        attempts: [
+          { runId: "old-run", status: "blocked" },
+          { runId: "new-run", status: "running" },
+        ],
+      },
+    });
+
+    const newRun = toolsByName(
+      createWorkboardTools({ store, context: { agentId: "alpha", runId: "new-run" } }),
+    );
+    const completed = await runTool(newRun, "complete", { id: card.id, summary: "NEW-62" });
+    expect(completed.card).toMatchObject({
+      status: "done",
+      metadata: {
+        automation: { summary: "NEW-62" },
+        attempts: [
+          { runId: "old-run", status: "blocked" },
+          { runId: "new-run", status: "succeeded" },
+        ],
+      },
+    });
   });
 });
 

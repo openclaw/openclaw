@@ -1,5 +1,6 @@
 import { asOptionalObjectRecord, asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { getInternalToolResultProvenance } from "../../packages/agent-core/src/internal-hooks.js";
 import { projectAgentToolActivity } from "../infra/agent-activity-events.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
@@ -57,11 +58,10 @@ import {
   buildCommandItemId,
   buildCommandItemTitle,
   buildToolCallSummary,
-  buildToolStartKey,
   emitAgentEventCallbackBestEffort,
   emitToolActivityEvent,
+  finalizeToolActivity,
   isExecToolName,
-  toolStartData,
 } from "./embedded-agent-subscribe.handlers.tools.start.js";
 import type { ToolHandlerContext } from "./embedded-agent-subscribe.handlers.types.js";
 import {
@@ -89,6 +89,8 @@ import {
 import { resolveFileMutationToolName } from "./tool-mutation-names.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { isToolResultError, readToolResultDetails } from "./tool-result-error.js";
+import { buildToolStartKey, toolStartData } from "./tool-start-data.js";
+import { successfulToolUsage } from "./tool-usage.js";
 import { cancelAskUserPromptDelivery } from "./tools/ask-user-tool.js";
 import { isAutomationsToolName } from "./tools/automations-tool-name.js";
 
@@ -97,6 +99,7 @@ export async function prepareToolExecutionEnd(
   ctx: ToolHandlerContext,
   evt: Extract<AgentEvent, { type: "tool_execution_end" }>,
   readResult: () => unknown,
+  nestedToolUsageId?: string | null,
 ) {
   const toolName = normalizeToolPolicyName(evt.toolName);
   const toolCallId = evt.toolCallId;
@@ -119,10 +122,10 @@ export async function prepareToolExecutionEnd(
       // A later successful app result supersedes the earlier launch target.
       ctx.state.latestMcpAppChannelView = channelView;
     }
-    const connectAction = readMcpConnectAction(result);
-    if (connectAction) {
-      ctx.state.latestMcpConnectAction = connectAction;
-    }
+  }
+  const connectAction = readMcpConnectAction(result);
+  if (connectAction) {
+    ctx.state.latestMcpConnectAction = connectAction;
   }
   try {
     ctx.params.onAgentToolResult?.({
@@ -157,6 +160,16 @@ export async function prepareToolExecutionEnd(
     initialCallSummary?.ownerKey,
     structuredReplaySafe,
   );
+  if (
+    !observerIsError &&
+    ctx.params.codeModeExecToolNames?.has(toolName) &&
+    startData?.codeModeReadResult &&
+    typeof result === "object" &&
+    result !== null &&
+    getInternalToolResultProvenance(result) === startData.codeModeReadResult
+  ) {
+    callSummary.replaySafe = true;
+  }
   // A racing observer can consume the active wrapper boundary. Settled and
   // custom producers use their terminal fact, while policy blocks override it.
   const executionStarted =
@@ -229,12 +242,28 @@ export async function prepareToolExecutionEnd(
             ...(terminalErrorMessage ? { error: terminalErrorMessage } : {}),
             ...(terminalDiagnostic ? { terminalDiagnostic } : {}),
             ...(validationErrorSummary ? { validationErrorSummary } : {}),
+            ...(evt.executionStarted === false && evt.errorKind === "unknown-tool"
+              ? { unknownTool: true as const }
+              : {}),
             timedOut: isToolResultTimedOut(sanitizedResult) || undefined,
             middlewareError: isMiddlewareToolResultError(sanitizedResult) || undefined,
           },
         }
       : {}),
   });
+  const toolUsageId = nestedToolUsageId === undefined ? startData?.toolUsageId : nestedToolUsageId;
+  if (
+    ctx.params.toolUsageRecorder &&
+    toolUsageId &&
+    (trackedExecutionStarted ?? evt.executionStarted) === true &&
+    successfulToolUsage({
+      isError: observerIsError,
+      result,
+      executionStarted: terminal.executionStarted,
+    })
+  ) {
+    ctx.params.toolUsageRecorder.record(toolUsageId);
+  }
   ctx.state.lastToolError = terminal.lastToolError;
   const terminalErrorStatus = terminal.executionStarted ? "failed" : "blocked";
   const toolErrorSummary = ctx.state.lastToolError
@@ -336,7 +365,6 @@ export async function prepareToolExecutionEnd(
   }
   if (didDeliverMessagingResult && messageText) {
     ctx.state.messagingToolSentTexts.push(messageText);
-    ctx.state.messagingToolSentTextsNormalized.push(normalizeTextForComparison(messageText));
     ctx.trimMessagingToolSent();
   }
   if (didDeliverMessagingResult && confirmedMessageTarget) {
@@ -377,13 +405,6 @@ export async function prepareToolExecutionEnd(
       ctx.trimMessagingToolSent();
     }
   }
-  ctx.state.turnToolsOnlySourceProgress =
-    (ctx.state.turnToolsOnlySourceProgress ?? true) &&
-    sourceReplyFinal === false &&
-    isMessagingSend &&
-    !isToolError &&
-    !messageDelivery?.partialDelivery;
-  ctx.state.lastToolTurnOnlySourceProgress = ctx.state.turnToolsOnlySourceProgress;
   // Track committed reminders only when cron.add completed successfully.
   if (
     !isToolError &&
@@ -495,6 +516,9 @@ export async function prepareToolExecutionEnd(
       stream: "tool",
       data: createResultData(),
     });
+
+    ctx.state.toolActivityPresentation.complete(terminalMeta);
+    finalizeToolActivity(ctx);
 
     if (isExecToolName(toolName)) {
       const commandItemId = buildCommandItemId(toolCallId);

@@ -14,6 +14,7 @@ import {
   GATEWAY_SHUTDOWN_RESERVE_MS,
   GATEWAY_SHUTDOWN_TIMEOUT_MS,
 } from "../infra/gateway-shutdown-budget.js";
+import * as stateOwnerHeartbeat from "../infra/gateway-state-owner-heartbeat.js";
 import {
   acquireGatewayStateOwner,
   resolveGatewayStateOwnerPath,
@@ -31,6 +32,7 @@ import {
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { beginDoctorRepair } from "./doctor-maintenance.admission.test-support.js";
 import { beginDoctorMaintenance } from "./doctor-maintenance.js";
+import { mockDoctorMaintenancePollClock } from "./doctor-maintenance.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 // With no recorded rehearsal, waits end 30 min after Doctor started, less the 10 min floor.
@@ -95,9 +97,7 @@ function holdState(databasePath: string, gateway = false) {
 }
 
 function startDoctor(waitForMaintenance = false, assertCurrent?: () => void) {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
-  let now = 0;
-  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const advancePoll = mockDoctorMaintenancePollClock();
   const listeners = new Set<(message: string) => void>();
   const log = vi.fn((message: unknown) =>
     listeners.forEach((listener) => listener(String(message))),
@@ -130,10 +130,7 @@ function startDoctor(waitForMaintenance = false, assertCurrent?: () => void) {
   return {
     log,
     result,
-    advanceTo: async (ms = now) => {
-      now = ms;
-      await vi.advanceTimersToNextTimerAsync();
-    },
+    advanceTo: (ms?: number) => advancePoll(result, ms),
     logged,
     firstWait: logged("Waiting"),
     isSettled: () => settled,
@@ -235,8 +232,9 @@ it.each([false, true])(
       if (stateHolder) {
         await doctor.logged("Waiting up to 1200 s for the OpenClaw agent-embedded process");
         stateHolder.release();
+        const agentWait = doctor.logged("to close an agent database");
         await doctor.advanceTo(900_000);
-        await doctor.logged("to close an agent database");
+        await agentWait;
       } else {
         await doctor.firstWait;
       }
@@ -321,6 +319,20 @@ function holdForegroundState(published: boolean) {
 it.each(["slow-released", "authority-lost", "rowless-released"] as const)(
   "settles the foreground state owner before update Doctor admission: %s",
   async (outcome) => {
+    const heartbeatStops: Promise<void>[] = [];
+    const startHeartbeat = stateOwnerHeartbeat.startGatewayStateOwnerHeartbeat;
+    vi.spyOn(stateOwnerHeartbeat, "startGatewayStateOwnerHeartbeat").mockImplementation(
+      (...args) => {
+        const heartbeat = startHeartbeat(...args);
+        const stop = heartbeat.stop;
+        vi.spyOn(heartbeat, "stop").mockImplementation(() => {
+          const stopped = stop();
+          heartbeatStops.push(stopped);
+          return stopped;
+        });
+        return heartbeat;
+      },
+    );
     const { databasePath, predecessor } = holdForegroundState(outcome !== "rowless-released");
     const before = fs.readFileSync(databasePath);
     let authorized = true;
@@ -377,6 +389,8 @@ it.each(["slow-released", "authority-lost", "rowless-released"] as const)(
       }
       const completed = await doctor.result;
       await ("maintenance" in completed ? completed.maintenance?.release() : undefined);
+      // Lease release is synchronous; its requested heartbeat shutdown still owns a deadline.
+      await Promise.all(heartbeatStops);
       if (outcome === "rowless-released") {
         expect(vi.getTimerCount()).toBe(0);
       }

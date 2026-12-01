@@ -5,6 +5,7 @@ import {
   AutomationOutcomeSchema,
   AutomationResultSummarySchema,
 } from "../../../packages/gateway-protocol/src/schema/cron-automation-result.js";
+import { CyberAccessProgramSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { parseCronPacingBounds } from "../../cron/pacing.js";
 import type { CronPacing } from "../../cron/types.js";
 import { CRON_MANAGEMENT_METHODS } from "../../gateway/cron-creator-authority-grant.js";
@@ -18,6 +19,22 @@ import {
 } from "../schema/typebox.js";
 import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
 
+export const CRON_CREATION_PLAN_MAX_SLOTS = 24;
+export const CronCreationSlotsSchema = Type.Array(
+  Type.Object(
+    {
+      slotId: Type.String({ minLength: 1, maxLength: 64 }),
+      name: Type.String({ minLength: 1, maxLength: 200 }),
+    },
+    { additionalProperties: false },
+  ),
+  {
+    minItems: 1,
+    maxItems: CRON_CREATION_PLAN_MAX_SLOTS,
+    description: "Plan: ordered slots, with distinct IDs and user-facing names.",
+  },
+);
+
 export const REMINDER_CONTEXT_MESSAGES_MAX = 10;
 export const CRON_TOOL_LIST_MAX_LIMIT = 200;
 
@@ -30,6 +47,7 @@ const CRON_ACTIONS = [
   "status",
   "list",
   "get",
+  "plan",
   "add",
   "update",
   "remove",
@@ -431,7 +449,18 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
             Type.Null(),
           ]),
         ),
-        idleOnly: Type.Optional(Type.Union([Type.Boolean(), Type.Null()])),
+        cyberAccessProgram: Type.Optional(
+          Type.Union([CyberAccessProgramSchema, Type.Null()], {
+            description:
+              "Access for this scheduled agent turn: standard, daybreak_blue, or daybreak_red. Subject to current role and account grants at execution. Null clears the override.",
+          }),
+        ),
+        idleOnly: Type.Optional(
+          Type.Union([Type.Boolean(), Type.Null()], {
+            description:
+              "True waits for agent-wide quiet, including other cron jobs and foreground sessions, not just the target session; continuations may defer indefinitely on busy shared agents. False/unset uses normal admission; null clears.",
+          }),
+        ),
         ...(triggersEnabled ? { trigger: createCronTriggerSchema() } : {}),
         sessionTarget: Type.Optional(
           Type.String({
@@ -487,6 +516,33 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
           : actions,
       ),
       ...gatewayCallOptionSchemaProperties(),
+      ...(!managementOnly && !options?.selfRemoveOnly
+        ? {
+            names: Type.Optional(
+              Type.Array(Type.String({ minLength: 1, maxLength: 200 }), {
+                minItems: 1,
+                maxItems: CRON_CREATION_PLAN_MAX_SLOTS,
+                description:
+                  "Plan: supply all automation names from the request in order, even for one job.",
+              }),
+            ),
+            position: optionalPositiveIntegerSchema({
+              maximum: CRON_CREATION_PLAN_MAX_SLOTS,
+              description: "Add: one-based position in your plan; omit for a single job.",
+            }),
+            slots: Type.Optional(CronCreationSlotsSchema),
+            planId: Type.Optional(
+              Type.String({
+                description: "Optional explicit binding for callers using slots instead of names.",
+              }),
+            ),
+            slotId: Type.Optional(
+              Type.String({
+                description: "Optional explicit slot binding; not needed with names and position.",
+              }),
+            ),
+          }
+        : {}),
       includeDisabled: Type.Optional(
         Type.Boolean({ description: "List: false by default; true includes disabled saved jobs." }),
       ),
@@ -496,7 +552,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       }),
       offset: optionalNonNegativeIntegerSchema({
         description:
-          'Offset for action="list" or action="runs"; use nextOffset to load the next page',
+          "Use nextOffset for the next list, runs, or scratch_get page (scratch_get also requires expectedRevision).",
       }),
       job: managementOnly ? Type.Optional(Type.Omit(job, ["declarationKey", "owner"])) : job,
       toolsAllowMode: Type.Optional(
@@ -509,6 +565,14 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       id: Type.Optional(Type.String()),
       content: Type.Optional(Type.Union([Type.String({ maxLength: 262144 }), Type.Null()])),
       expectedRevision: optionalNonNegativeIntegerSchema(),
+      ...(!managementOnly
+        ? {
+            maxChars: optionalPositiveIntegerSchema({
+              description:
+                "scratch_get: smaller page size in UTF-16 units for retrying a cut read at the same offset.",
+            }),
+          }
+        : {}),
       outcome: Type.Optional(AutomationOutcomeSchema),
       summary: Type.Optional(AutomationResultSummarySchema),
       in: Type.Optional(
@@ -560,7 +624,9 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
         : [
             "in",
             "runId",
-            ...(options.activeRun ? ["content", "expectedRevision", "outcome", "summary"] : []),
+            ...(options.activeRun
+              ? ["content", "expectedRevision", "offset", "maxChars", "outcome", "summary"]
+              : []),
           ]),
     ]);
   }

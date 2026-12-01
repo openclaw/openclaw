@@ -464,12 +464,14 @@ A liveness check sent to your own number can therefore become agent input with `
 
 `channels.whatsapp.replyToMode` controls native reply quoting (outbound replies visibly quote the inbound message):
 
-| Value             | Behavior                                                       |
-| ----------------- | -------------------------------------------------------------- |
-| `"off"` (default) | Never quote; send as a plain message                           |
-| `"first"`         | Quote only the first outbound reply chunk                      |
-| `"all"`           | Quote every outbound reply chunk                               |
-| `"batched"`       | Quote queued batched replies; leave immediate replies unquoted |
+| Value       | Behavior                                                       |
+| ----------- | -------------------------------------------------------------- |
+| `"off"`     | Never quote, even when the sender used Reply                   |
+| `"first"`   | Quote only the first outbound reply chunk                      |
+| `"all"`     | Quote every outbound reply chunk                               |
+| `"batched"` | Quote queued batched replies; leave immediate replies unquoted |
+
+When the setting is omitted, ordinary replies are plain. If the sender uses WhatsApp’s Reply action on an earlier message, a final text answer can quote the sender’s new message, not the older one. Set `"off"` explicitly to disable that quote too.
 
 If the original message text and media details are no longer cached, OpenClaw sends the reply as a plain message. The reply body is preserved, but its visual link to the original message is lost.
 
@@ -619,6 +621,21 @@ openclaw channels status
     ```
 
     If `~/.openclaw/logs/whatsapp-health.log` says `Gateway inactive` but `openclaw gateway status` and `openclaw channels status --probe` both show healthy, run `openclaw doctor`. On Linux, doctor warns about legacy crontab entries invoking the retired `~/.openclaw/bin/ensure-whatsapp.sh` script; remove those entries with `crontab -e` — cron can lack the systemd user-bus environment and make that old script misreport gateway health.
+
+  </Accordion>
+
+  <Accordion title="Connection remains locked after a crash">
+    An interrupted lock acquisition can leave an empty or malformed `<authDir>.lock` next to the account's auth directory. WhatsApp reports `whatsapp_connection_owner_busy`; `openclaw doctor` identifies locks without a valid owner PID and prints recovery guidance.
+
+    Doctor leaves ambiguous locks in place, including with `--fix`: an empty file can still belong to a suspended live process. Its age and the absence of an open file handle do not prove that it is abandoned.
+
+    For offline recovery:
+
+    1. Stop every process using that auth directory, including Gateways, login commands, standalone lookups, and processes on other hosts sharing the directory. Disable automatic restarts while repairing it, and verify that no owner remains running or suspended.
+    2. Move only the exact `.lock` sidecar reported by Doctor to a backup location outside the auth directory. Keep the account directory and its credentials unchanged. If you cannot establish that all owners have stopped, leave the lock in place.
+    3. Start one Gateway and run `openclaw channels status --probe` to check reconnection. Re-linking is not required solely to clear an orphaned ownership lock.
+
+    This is an explicit offline repair; OpenClaw does not reclaim empty locks automatically or by age.
 
   </Accordion>
 

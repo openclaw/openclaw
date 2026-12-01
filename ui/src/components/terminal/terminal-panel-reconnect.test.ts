@@ -8,7 +8,7 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import type { TerminalGatewayClient } from "./terminal-connection.ts";
-import { mountPanel as mount } from "./terminal-panel-lifecycle.test-support.ts";
+import { eventGateway, mountPanel as mount } from "./terminal-panel-lifecycle.test-support.ts";
 import {
   createTerminalController,
   createTerminalGatewayClient,
@@ -45,6 +45,56 @@ describe("OpenClawTerminalPanel reconnect", () => {
     vi.mocked(refreshControlUiServiceWorker).mockResolvedValue(false);
     vi.unstubAllGlobals();
     await i18n.setLocale("en");
+  });
+
+  it("keeps listed sessions during refresh but not across a Gateway change", async () => {
+    createGhosttyTerminalMock.mockImplementation(async () => createTerminalController());
+    const listed = (title: string) => ({
+      sessions: [{ ...terminalOpenResult(title), title, attached: false, createdAtMs: 1 }],
+    });
+    const refresh = createDeferred<ReturnType<typeof listed>>();
+    const replacement = createDeferred<ReturnType<typeof listed>>();
+    let refreshing = false;
+    const previous = eventGateway((method) =>
+      method === "terminal.list"
+        ? refreshing
+          ? refresh.promise
+          : listed("Workspace")
+        : terminalOpenResult("current"),
+    );
+    const next = eventGateway((method) =>
+      method === "terminal.list" ? replacement.promise : terminalOpenResult("next"),
+    );
+    const panel = mount(TERMINAL_PANEL_ELEMENT_NAME, { client: previous.client, available: true });
+    const openPicker = () =>
+      panel.querySelector<HTMLButtonElement>('[aria-label="Terminal sessions"]')!.click();
+    await waitForFast(() => expect(previous.calls("terminal.list").length).toBeGreaterThan(0));
+    openPicker();
+    const row = () => panel.querySelector<HTMLButtonElement>(".tp-session");
+    await waitForFast(() => expect(row()?.textContent).toContain("Workspace"));
+    const workspace = row();
+    refreshing = true;
+    const before = previous.calls("terminal.list").length;
+    panel.querySelector<HTMLButtonElement>(".tp-session-refresh")!.click();
+    await waitForFast(() => expect(previous.calls("terminal.list")).toHaveLength(before + 1));
+    await vi.dynamicImportSettled();
+    expect(row()).toBe(workspace);
+    expect(panel.querySelector(".tp-session-menu [data-panel-skeleton]")).toBeNull();
+
+    panel.client = next.client;
+    await waitForFast(() => expect(panel.querySelector(".tp-session-menu")).toBeNull());
+    await vi.dynamicImportSettled();
+    openPicker();
+    await waitForFast(() =>
+      expect(panel.querySelector(".tp-session-menu [data-panel-skeleton]")).not.toBeNull(),
+    );
+    expect(row()).toBeNull();
+    replacement.resolve(listed("Review"));
+    await waitForFast(() => expect(row()?.textContent).toContain("Review"));
+    refresh.resolve(listed("Retired"));
+    await vi.dynamicImportSettled();
+    expect(row()?.textContent).toContain("Review");
+    expect(panel.querySelectorAll(".tp-session")).toHaveLength(1);
   });
 
   it("finishes a catalog request persisted by v2026.9.4 exactly once", async () => {
@@ -197,7 +247,7 @@ describe("OpenClawTerminalPanel reconnect", () => {
     );
     await waitForFast(() =>
       expect(panel.querySelector(".tp-error")?.textContent).toContain(
-        "Terminal delivery could not be confirmed",
+        "Couldn’t confirm input delivery",
       ),
     );
 
@@ -303,7 +353,7 @@ describe("OpenClawTerminalPanel reconnect", () => {
     recovery.reject(new Error("temporary attach failure"));
     await waitForFast(() =>
       expect(panel.querySelector(".tp-error")?.textContent).toContain(
-        "Could not attach terminal session",
+        "Couldn’t connect to this terminal session. Try again.",
       ),
     );
     expect(panel.hostedTabs[0]?.className).toBe("is-live");
@@ -312,7 +362,7 @@ describe("OpenClawTerminalPanel reconnect", () => {
     await panel.updateComplete;
     expectRetainedDraft();
     expect(panel.querySelector(".tp-error")?.textContent).toContain(
-      "Could not attach terminal session",
+      "Couldn’t connect to this terminal session. Try again.",
     );
 
     panel.querySelector<HTMLButtonElement>(".tp-error .btn")!.click();
@@ -389,7 +439,7 @@ describe("OpenClawTerminalPanel reconnect", () => {
         expect(panel.hostedTabs[0]?.id).toBe(tabId);
         await waitForFast(() =>
           expect(panel.querySelector('.tp-error[role="alert"]')?.textContent).toContain(
-            "Terminal delivery could not be confirmed",
+            "Couldn’t confirm input delivery",
           ),
         );
         armed = false;
@@ -399,7 +449,7 @@ describe("OpenClawTerminalPanel reconnect", () => {
         await panel.updateComplete;
         expect(panel.hostedTabs[0]?.id).toBe(tabId);
         expect(panel.querySelector('.tp-error[role="alert"]')?.textContent).toContain(
-          "Terminal delivery could not be confirmed",
+          "Couldn’t confirm input delivery",
         );
       }
     },
@@ -628,7 +678,6 @@ describe("OpenClawTerminalPanel reconnect", () => {
 
   it("replays and deduplicates explicit terminal actions after a same-client reconnect fence", async () => {
     createGhosttyTerminalMock
-      .mockResolvedValueOnce(createTerminalController())
       .mockResolvedValueOnce(createTerminalController())
       .mockResolvedValueOnce(createTerminalController())
       .mockResolvedValueOnce(createTerminalController());

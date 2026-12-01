@@ -128,6 +128,26 @@ Collect the proof before stopping the remote lease. This scenario proves Linux
 behavior; it does not establish Windows or macOS activation coverage. See
 [Node auto-updates](/cli/node#automatic-updates) for the operator contract.
 
+## Saved system-event account upgrade proof
+
+On a disposable Linux test host, install the old release into a fresh npm prefix.
+The test **updates that prefix in place**. Supply the absolute path to the candidate
+tarball built from this checkout and reserve loopback ports 19780, 19880, and 19980:
+
+```bash
+work=$(mktemp -d)
+version=2026.10.34
+npm install --global --prefix "$work/prefix" "openclaw@$version"
+pnpm test:e2e:system-event-account "$work/prefix" "$work/proof" \
+  "$candidate" "$(git rev-parse HEAD)" "$version" literal 19780
+```
+
+The released CLI saves and runs a reminder. After the update, the test checks the
+installed commit, saved settings, run history, and which account reached the loopback
+model. Use a fresh prefix and proof directory for each run. The other account cases
+are `stored`, `env-ref`, and `no-model`. Like the node auto-update proof, this is an
+explicit E2E command, not part of the default test suite.
+
 ## Docker lanes
 
 The Docker lanes are the product-level proof. They install or update a real
@@ -249,14 +269,18 @@ OPENCLAW_UPGRADE_SURVIVOR_LIVE_MODELS="openai/gpt-5.5 anthropic/claude-opus-5 go
 pnpm test:docker:published-upgrade-survivor
 ```
 
-Source-pinned tarball runs of `base` and `sqlite-volume` verify the candidate
-commit before the update and compare the installed application payload with the
-frozen tarball afterward, before candidate checks. This distinguishes different
-builds with the same version string. npm still owns dependency reification;
-manual tarball runs without a selected source SHA retain their existing contract.
+Source-pinned tarball runs of `base`, `sqlite-volume`, and `legacy-operator-state`
+verify the candidate commit before the update and compare the installed
+application payload with the frozen tarball afterward, before subsequent
+candidate checks. The `2026.9.2`
+legacy scenario first observes deferred-schema Doctor behavior, preserving the
+old updater's natural schema header before this package check. This distinguishes
+different builds with the same version string. npm still owns dependency
+reification; manual tarball runs without a selected source SHA retain their existing contract.
 These generic scenarios do not require a worker-cell baseline identity artifact.
 After the update, missing or unreadable tarballs and installed payloads fail with
-the corresponding candidate identity diagnostic before any candidate checks run.
+the corresponding candidate identity diagnostic before subsequent candidate
+checks run.
 
 Useful published-upgrade survivor variants:
 
@@ -363,9 +387,15 @@ The `legacy-operator-state` scenario uses the published baseline's own CLI to
 create a second agent, allowlist exec approvals, and two command cron jobs: one
 without an explicit agent and one owned by `ops`. It leaves `systemAgent`
 unset, installs one version-matched npm plugin through the local registry, and
-preserves a workspace skill. It also configures DuckDuckGo without an install
-record: bundled baselines use their own CLI web-search settings; newer baselines
-receive the retained configuration of an already-broken upgrade. The local
+preserves a workspace skill. It explicitly disables autonomous Skill Workshop
+learning through the baseline CLI, selecting `enabled: false` or `mode: "off"` from
+that release's config schema and recording the native field in its baseline receipt.
+After update it requires canonical `mode: "off"`, either in core settings or in the
+marked plugin configuration after Doctor migrates them. Missing, reactivated,
+duplicate settings or a retained `enabled` field fail acceptance. The restrictive
+plugin allowlist remains intact. It also configures DuckDuckGo
+without an install record: bundled baselines use their own CLI web-search settings;
+newer baselines receive the retained configuration of an already-broken upgrade. The local
 registry supplies the candidate's official external DuckDuckGo package. Before
 standalone Doctor or consent repair, assertions require the npm install record,
 candidate package version and integrity, `plugins list` entry, and clean
@@ -680,7 +710,11 @@ Start with the artifact identity:
   config recipe coverage.
 
 The `legacy-operator-state` survivor installs a matching published companion
-through a moving tag (`latest`, `beta`, or `alpha`). If npm confirms that the
+through a moving tag (`latest`, `beta`, or `alpha`). A controlled ClawHub URL
+first serves the independently fetched published companion archive, then serves
+the sealed candidate plugin manifest and archives at that same URL. The recorded
+ClawHub source survives the upgrade; version, archive digests, integrity, and
+capability consent remain checked against the selected artifact. If npm confirms that the
 exact companion version was never published, the row records that companion as
 unavailable in `baselineCompanion` and continues the remaining operator-state
 and external-plugin migration checks. Registry errors still fail fixture setup.

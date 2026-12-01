@@ -154,13 +154,11 @@ function webClient(options: { deviceId?: string; userProfileId?: string }) {
   } as never;
 }
 
-function subscribe(
-  options: {
-    deviceId?: string;
-    userProfileId?: string;
-    config?: Record<string, unknown>;
-  } = {},
-) {
+function subscribe(options: {
+  deviceId?: string;
+  userProfileId?: string;
+  config?: Record<string, unknown>;
+}) {
   return request(
     "push.web.subscribe",
     { endpoint, keys },
@@ -171,7 +169,7 @@ function subscribe(
 
 function boundRequest(
   method: "push.web.preferences.get" | "push.web.preferences.set" | "push.web.unsubscribe",
-  params: Record<string, unknown> = {},
+  params: Record<string, unknown>,
   options: { deviceId?: string; userProfileId?: string } = {},
 ) {
   return request(
@@ -371,7 +369,19 @@ describe("push.web.subscribe handler", () => {
   it.each([
     { options: {}, error: "paired browser device identity required" },
     {
-      options: { deviceId: "browser-device", config: { gateway: { roles: { definitions: {} } } } },
+      options: {
+        deviceId: "browser-device",
+        config: {
+          gateway: {
+            roles: {
+              default: "guest",
+              definitions: {
+                guest: { sessions: { others: "none" as const }, agents: [], scopes: [] },
+              },
+            },
+          },
+        },
+      },
       error: "authenticated user profile",
     },
   ])("rejects subscriptions missing $error", async ({ options, error }) => {

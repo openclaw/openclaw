@@ -49,7 +49,9 @@ The bridge does not relay structured user questions. Its turns omit `ask_user`,
 so the assistant asks in ordinary text. A later turn from a supported client,
 such as the Control UI, restores structured questions in the same Gateway session.
 
-Gateway failure explanations appear as `[OpenClaw interruption]` message updates before the prompt settles and are included in session replay. A partial answer that reaches the model output token limit returns the ACP stop reason `max_tokens`; user cancellation returns `cancelled`.
+Gateway failure explanations appear as `[OpenClaw interruption]` message updates before the prompt settles and are included in session replay. A partial answer that reaches the model output token limit returns the ACP stop reason `max_tokens`; user cancellation returns `cancelled`. If you press Stop during a bridge disconnect, keep the bridge open: it sends the Stop for that specific run when it reconnects.
+
+If a prompt also delivers its reply to a channel (`_meta.deliver: true`), a brief bridge reconnect resumes the pending editor prompt without resending the message to the channel. If the Gateway confirms a timed-out run had no reply, the editor shows the timeout. If its reply is still being published, the bridge rechecks the run and recovers the saved text. If live delivery resumes and the Gateway has not reported a final result yet, the prompt keeps waiting for its reply.
 
 ## Known limitations
 
@@ -89,13 +91,20 @@ through Gateway session creation, so later prompts execute in that directory.
 The directory is on the Gateway host and follows its existing workspace and
 `operator.admin` policy. Sessions selected by key or label retain their existing
 Gateway-owned directory. `--no-prefix-cwd` only controls the prompt's directory
-hint.
+hint. Text-only commands registered on the Gateway, such as `/compact` or an
+active plugin’s `/pair qr`, go through without the hint. The Gateway also
+recognizes `/ pair qr` and `/pair: status`. With an explicit `--session` key,
+the first prompt can be a command; `--require-existing` still requires the
+session to exist. Ordinary text such as `/etc contains the defaults` keeps the hint.
 
 ## ACP client (debug)
 
 Use the built-in ACP client to sanity-check the bridge without an IDE. It spawns the ACP bridge and lets you type prompts interactively.
 
 After a session is established, an unexpected server signal exit makes the client exit with status `1`. An explicit `exit` or `quit` remains successful when it stops the server by signal. Numeric server exit codes are propagated, including a nonzero code returned during an explicit quit. Closing interactive input, including Ctrl-D at an empty prompt, uses the same client-owned shutdown path; it does not wait for an in-flight response to finish.
+
+During startup, SIGINT or SIGTERM stops and joins the spawned server before the
+client exits with status `130` or `143`, respectively, without opening a prompt.
 
 ```bash
 openclaw acp client

@@ -439,22 +439,23 @@ export function copyProviderAcceptanceObserver<T extends object>(source: unknown
   return observer ? writeProviderAcceptanceObserver(target, observer) : target;
 }
 
-async function awaitProviderLifecycleCallback(
-  callback: (() => void | Promise<void>) | undefined,
+export async function awaitProviderLifecycleCallback<T>(
+  callback: (() => T | Promise<T>) | undefined,
   signal?: AbortSignal,
-): Promise<void> {
+): Promise<T | undefined> {
   if (signal?.aborted) {
     throw transportAbortError(signal);
   }
   if (!callback) {
-    return;
+    return undefined;
   }
   const callbackPromise = Promise.resolve().then(callback);
   getAiTransportHost().observePendingProviderWork?.(callbackPromise);
-  await racePromiseWithAbortSignal(callbackPromise, signal, transportAbortError);
+  const result = await racePromiseWithAbortSignal(callbackPromise, signal, transportAbortError);
   if (signal?.aborted) {
     throw transportAbortError(signal);
   }
+  return result;
 }
 
 function startProviderStreamCancellation(cancelStream: ProviderStreamCancel, error: unknown): void {
@@ -560,30 +561,37 @@ export async function notifyProviderStreamOpened(params: {
   });
 }
 
-/** Run a provider-response hook before start/body consumption inside the first-event deadline. */
-export function withProviderResponseHook<T = never>(params: {
-  stream?: AsyncIterable<T>;
+/** Run the hook and signal readiness before reading any provider events. */
+export async function prepareProviderResponseStream(params: {
   signal: AbortSignal;
   abort: (reason: Error) => void;
   hook?: () => void | Promise<void>;
   onReady?: () => void;
-}): AsyncIterable<T> {
+}): Promise<void> {
+  try {
+    await awaitProviderLifecycleCallback(params.hook, params.signal);
+    // Hooks may finish together after waiting through earlier work budgets.
+    for (let wait; (wait = waitForModelStreamTurn(params.signal, MODEL_STREAM_START_WORK));) {
+      await wait;
+    }
+  } catch (error) {
+    params.abort(error instanceof Error ? error : new Error(String(error)));
+    throw error;
+  }
+  if (params.signal.aborted) {
+    throw transportAbortError(params.signal);
+  }
+  params.onReady?.();
+}
+
+export function withProviderResponseHook<T = never>(
+  params: {
+    stream?: AsyncIterable<T>;
+  } & Parameters<typeof prepareProviderResponseStream>[0],
+): AsyncIterable<T> {
   return {
     async *[Symbol.asyncIterator]() {
-      try {
-        await awaitProviderLifecycleCallback(params.hook, params.signal);
-        // Hooks may finish together after waiting through earlier work budgets.
-        for (let wait; (wait = waitForModelStreamTurn(params.signal, MODEL_STREAM_START_WORK));) {
-          await wait;
-        }
-      } catch (error) {
-        params.abort(error instanceof Error ? error : new Error(String(error)));
-        throw error;
-      }
-      if (params.signal.aborted) {
-        throw transportAbortError(params.signal);
-      }
-      params.onReady?.();
+      await prepareProviderResponseStream(params);
       if (params.stream) {
         yield* params.stream;
       }
@@ -603,6 +611,9 @@ export function finalizeTransportStream(params: {
   if (output.stopReason === "aborted" || output.stopReason === "error") {
     throw new Error(output.errorMessage ?? "An unknown error occurred");
   }
+  // A turn that recorded no provider measurement completes as explicitly unmeasured, so context
+  // pressure never reads a silently absent size.
+  output.usage.contextUsage ??= { state: "unavailable" };
   stream.push({ type: "done", reason: output.stopReason, message: output });
   stream.end();
 }

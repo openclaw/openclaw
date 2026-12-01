@@ -75,6 +75,12 @@ const receiptSettlements = resolveGlobalSingleton(
   () => new WeakMap<SystemEvent, (adopted: boolean) => void>(),
 );
 
+/** Occurrences admitted to start their own turn, bounded apart from passive notices. */
+const wakeEvents = resolveGlobalSingleton(
+  Symbol.for("openclaw.systemEvents.wakeEvents"),
+  () => new WeakSet<SystemEvent>(),
+);
+
 function settleSystemEventReceipt(event: SystemEvent, adopted: boolean): void {
   const settle = receiptSettlements.get(event);
   receiptSettlements.delete(event);
@@ -211,8 +217,9 @@ export function isSystemEventContextChanged(
 export function enqueueSystemEventEntry(
   text: string,
   options: SystemEventOptions,
+  receiptOptions?: { throwOnFull?: boolean },
 ): SystemEvent | null {
-  const event = enqueueOwnedSystemEventEntry(text, options);
+  const event = enqueueOwnedSystemEventEntry(text, options, receiptOptions);
   return event ? cloneSystemEvent(event) : null;
 }
 
@@ -225,6 +232,7 @@ export function enqueueRequiredSystemEventEntry(
   const event = enqueueOwnedSystemEventEntry(text, options, {
     ...receiptOptions,
     throwOnFull: true,
+    wake: true,
   });
   return event ? cloneSystemEvent(event) : null;
 }
@@ -232,7 +240,7 @@ export function enqueueRequiredSystemEventEntry(
 function enqueueOwnedSystemEventEntry(
   text: string,
   options: SystemEventOptions,
-  receiptOptions?: ReceiptOptions & { throwOnFull?: boolean },
+  receiptOptions?: ReceiptOptions & { throwOnFull?: boolean; wake?: boolean },
 ): SystemEvent | null {
   const key = requireSessionKey(options.sessionKey);
   if (readExecRequestOwners(options)?.some((owner) => owner.signal.aborted)) {
@@ -280,7 +288,14 @@ function enqueueOwnedSystemEventEntry(
       return null;
     }
   }
-  if (entry.queue.length >= MAX_EVENTS && !(options.replace && entry.queue.some(matches))) {
+  // Passive notices wait for the next turn to drain them; waking occurrences start their own
+  // turn. Notices that arrive during one long turn (for example hidden-subagent exec
+  // completions) can still fill the queue before its handoff wake, so bound each pool
+  // separately: a refused wake would leave the session waiting with nothing to resume it.
+  // Accepted edge: a session may hold up to 2 * MAX_EVENTS entries.
+  const wake = receiptOptions?.wake === true;
+  const pooled = entry.queue.filter((event) => wakeEvents.has(event) === wake).length;
+  if (pooled >= MAX_EVENTS && !(options.replace && entry.queue.some(matches))) {
     const error = new SystemEventQueueFullError();
     log.warn(error.message, { sessionKey: key });
     if (receiptOptions?.throwOnFull) {
@@ -306,6 +321,9 @@ function enqueueOwnedSystemEventEntry(
     },
     readExecRequestOwners(options),
   );
+  if (wake) {
+    wakeEvents.add(event);
+  }
   entry.queue.push(event);
   // Install the replacement before cancellation callbacks can enqueue more work.
   retireSystemEvents(replaced);
@@ -446,6 +464,7 @@ export function enqueueAutomationSystemEvent(
   const event = enqueueOwnedSystemEventEntry(text, options, {
     allowDuplicate: true,
     throwOnFull: true,
+    wake: true,
   });
   if (!event) {
     throw new Error("Deferred automation event was not accepted");
@@ -644,9 +663,8 @@ export function consumeSelectedSystemEventEntries(
 export function adoptSelectedSystemEventEntries(
   sessionKey: string,
   consumedEntries: readonly SystemEvent[],
-  options?: { deferredEventIds?: readonly string[] },
 ): SystemEvent[] {
-  return consumeSelectedSystemEventEntriesCore(sessionKey, consumedEntries, options, true);
+  return consumeSelectedSystemEventEntriesCore(sessionKey, consumedEntries, undefined, true);
 }
 
 function consumeSelectedSystemEventEntriesCore(
@@ -660,8 +678,8 @@ function consumeSelectedSystemEventEntriesCore(
   if (!entry || entry.queue.length === 0 || consumedEntries.length === 0) {
     return [];
   }
-  // Prompt admission can defer captured occurrences to a delivery owner. Selection
-  // still resolves against the live queue, in captured order, never late arrivals.
+  // Consumers can retain captured occurrences while consuming the returned selection.
+  // Selection resolves against the live queue, in captured order, never late arrivals.
   const deferredIds = new Set(options?.deferredEventIds);
   const selected: SystemEvent[] = [];
   const retired: SystemEvent[] = [];

@@ -1,8 +1,7 @@
-import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
+import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
-import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
@@ -13,31 +12,14 @@ import {
   stopSession,
   type SessionStopHookContext,
 } from "../../sessions/session-controller.stop.js";
-import { stopSkillExperienceReview } from "../../skills/workshop/experience-review-default.js";
-import { abortChatRunById, type ChatAbortOps } from "../chat-abort.js";
-import { abortControlledSubagents } from "./chat-abort-descendants.js";
+import { notifySessionRunStopped } from "../../sessions/session-run-stopped.js";
+import { abortChatRunById, createChatAbortSignalReason, type ChatAbortOps } from "../chat-abort.js";
 
 type ExactClientRunStopResult = {
   aborted: boolean;
   descendants?: Awaited<ReturnType<typeof abortControlledSubagents>>;
   failure?: { error: unknown };
 };
-
-/** Retain the physical source across asynchronous Stop metadata preparation. */
-export function captureSourceAssertion(input: RpcSourceRef["input"], assertCurrent?: () => void) {
-  const selected = getSessionControllerSourceIdentity(input);
-  return () => {
-    assertCurrent?.();
-    const current = getSessionControllerSourceIdentity(input);
-    if (
-      current.sessionKey !== selected.sessionKey ||
-      current.sessionId !== selected.sessionId ||
-      current.agentId !== selected.agentId
-    ) {
-      throw new Error("Run changed before cancellation; retry Stop.");
-    }
-  };
-}
 
 /**
  * Stops one exact Gateway RPC run through Stop source `client-run`: its source
@@ -48,6 +30,9 @@ export async function stopExactClientRun(params: {
   cfg: OpenClawConfig;
   runId: string;
   active: RpcSourceRef;
+  userInitiated?: boolean;
+  /** Stop label on the aborted run; an exact chat.abort is "rpc". */
+  stopReason?: string;
   lifecycleRevision?: string;
   assertCurrent?: () => void;
   hookContext: Omit<SessionStopHookContext, "sessionKey" | "sessionId">;
@@ -56,11 +41,13 @@ export async function stopExactClientRun(params: {
   /** Runs after the chat abort is prepared, before it commits. */
   onAbortPrepared?: () => (() => void) | void;
   /**
-   * Explicit authorized chat Stop: cancel this session's Workshop review and suppress the
-   * stopped run right before its cancellation commits. Absent for non-chat callers such as
-   * realtime talk, which keep their own Stop contract.
+   * Explicit authorized chat Stop: announce the stopped run right before its cancellation
+   * commits. Absent for non-chat callers such as realtime talk, which keep their own Stop
+   * contract.
    */
-  experienceReview?: { agentId?: string; sessionKey: string };
+  stoppedSession?: { agentId?: string; sessionKey: string };
+  /** Unlike the run-stopped hook, the descendant notice only describes a chat Stop. */
+  notifyStoppedSubagents?: boolean;
   /** Records only this captured run's committed cancellation. */
   onAborted?: () => void;
 }): Promise<ExactClientRunStopResult> {
@@ -69,7 +56,6 @@ export async function stopExactClientRun(params: {
   const capture = captureSessionControllerStop({ inputs: [active.input] });
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
   const result: ExactClientRunStopResult = { aborted: false };
-  const assertSource = captureSourceAssertion(active.input, params.assertCurrent);
   const markAborted = () => {
     if (!result.aborted) {
       result.aborted = true;
@@ -77,7 +63,7 @@ export async function stopExactClientRun(params: {
     }
   };
   const assertCurrent = () => {
-    assertSource();
+    params.assertCurrent?.();
     const replacement = getRpcSourceForGateway(runId, getGatewayContextResolver(active.input));
     if (replacement && replacement !== active) {
       throw new Error("Run changed before cancellation; retry Stop.");
@@ -88,7 +74,7 @@ export async function stopExactClientRun(params: {
       source: "client-run",
       capture,
       assertCurrent,
-      reason: createAgentRunDirectAbortError(),
+      reason: createChatAbortSignalReason(params.stopReason ?? "rpc", params.userInitiated),
       hookContext: { ...params.hookContext, sessionKey, sessionId },
       afterParent: params.afterParent,
       continueChildStop: () => result.aborted,
@@ -100,17 +86,27 @@ export async function stopExactClientRun(params: {
       cancelInput: (_input, cancel) =>
         abortChatRunById(ops, {
           runId,
-          sessionKey,
           expectedEntry: active,
           cancel,
           assertCurrent,
-          stopReason: "rpc",
+          stopReason: params.stopReason ?? "rpc",
+          // An exact chat.abort is a deliberate cancellation of the pending input,
+          // independently of the caller's userInitiated presentation flag.
+          pendingInputEndCause:
+            params.stoppedSession &&
+            active.adapter.kind === "chat-send" &&
+            active.input.phase === "injecting"
+              ? "user-stop"
+              : undefined,
           onAbortPrepared: () => {
-            // The run is about to commit cancellation, so its own completion must not re-arm a
-            // review. Review bookkeeping is best-effort and never fails Stop.
-            const review = params.experienceReview;
-            if (review) {
-              stopSkillExperienceReview({ sessions: [review], runIds: [runId] });
+            // Announce before the run commits cancellation, so consumers act before its own
+            // completion arrives. The notification never fails Stop.
+            if (params.stoppedSession) {
+              notifySessionRunStopped({
+                source: "client-run",
+                sessions: [params.stoppedSession],
+                runIds: [runId],
+              });
             }
             return params.onAbortPrepared?.();
           },
@@ -127,6 +123,7 @@ export async function stopExactClientRun(params: {
           assertCurrent,
           beforeKill: applyParentStop,
           parentStopAccepted: () => result.aborted,
+          stopSource: params.notifyStoppedSubagents ? "client-run" : undefined,
         });
         return {
           stopped: result.descendants?.killed ?? 0,

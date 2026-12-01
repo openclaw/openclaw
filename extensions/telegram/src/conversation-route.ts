@@ -236,7 +236,15 @@ export function prepareTelegramConversationRouteInspection(
       if (!selected) {
         throw new Error("Telegram route selection did not run");
       }
-      return applyTelegramRuntimeRoute(selected, runtimeRoute);
+      // Read after selection: eager full-roster selection rejects ambiguous rosters
+      // that a runtime binding resolves. Only consulted when not runtime-bound.
+      const explicitlyBound =
+        selected.bindingMode.kind === "configured" ||
+        Boolean(params.topicAgentId?.trim()) ||
+        selected.route.matchedBy === "binding.peer" ||
+        selected.route.matchedBy === "binding.peer.parent" ||
+        selected.route.matchedBy === "binding.peer.wildcard";
+      return { ...applyTelegramRuntimeRoute(selected, runtimeRoute), explicitlyBound };
     },
   };
 }
@@ -283,6 +291,19 @@ export function resolveTelegramOutboundDirectBaseSessionKey(params: {
   });
 }
 
+/** A DM thread gets a session of its own unless a binding selects the session. */
+export function hasTelegramDmThreadSession(params: {
+  bindingMode: TelegramConversationBindingMode;
+  dmThreadId?: number;
+  botHasTopicsEnabled?: boolean;
+}): boolean {
+  return (
+    params.bindingMode.kind !== "runtime-bound" &&
+    params.bindingMode.kind !== "configured" &&
+    shouldUseTelegramDmThreadSession(params)
+  );
+}
+
 export function resolveTelegramTargetSession(params: {
   cfg: OpenClawConfig;
   route: TelegramResolvedRoute;
@@ -301,7 +322,7 @@ export function resolveTelegramTargetSession(params: {
     resolveDefaultTelegramAccountId(params.cfg),
     params,
   );
-  return shouldUseTelegramDmThreadSession(params) && params.dmThreadId != null
+  return hasTelegramDmThreadSession(params) && params.dmThreadId != null
     ? resolveThreadSessionKeys({
         baseSessionKey,
         threadId: `${params.chatId}:${params.dmThreadId}`,

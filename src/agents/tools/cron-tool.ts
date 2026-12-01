@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { getRuntimeConfig } from "../../config/config.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveCronCreationDelivery } from "../../cron/delivery-context.js";
+import { resolveCronDefaultDeliveryDestination } from "../../cron/delivery-defaults.js";
 import { assertCronDeliveryInputNonBlankFields } from "../../cron/delivery-target-validation.js";
 import { normalizeCronJobCreate, normalizeCronJobPatch } from "../../cron/normalize.js";
 import { readCronStreamApprovalEnded } from "../../cron/stream-approval-outcome.js";
@@ -27,7 +28,6 @@ import {
   bindCronRequesterGrant,
 } from "../cron-creator-authority-context.js";
 import { CRON_TOOL_DISPLAY_SUMMARY } from "../tool-description-presets.js";
-import { withToolEffectBoundary } from "../tool-effect-receipt.js";
 import { setToolTerminalPresentation } from "../tool-terminal-presentation.js";
 import { AUTOMATIONS_TOOL_NAME } from "./automations-tool-name.js";
 import {
@@ -50,6 +50,11 @@ import {
   stripExistingContext,
 } from "./cron-tool-context.js";
 import {
+  createCronCreationPlans,
+  cronMutationResult,
+  executePlannedCronMutation,
+} from "./cron-tool-creation-plan.js";
+import {
   applyCronToolDefaults,
   assertInheritedCronToolCaptureReady,
   capCronJobToolsAllowOnCreate,
@@ -57,7 +62,7 @@ import {
   resolveCronCreatorExecToolTarget,
 } from "./cron-tool-creator-cap.js";
 import { buildCronToolDescription } from "./cron-tool-description.js";
-import { createCronToolGatewayCaller } from "./cron-tool-gateway.js";
+import { createCronToolGatewayCaller, isOlderGatewayRejectingParam } from "./cron-tool-gateway.js";
 import { CronToolOutputSchema } from "./cron-tool-output-schema.js";
 import { formatCronTerminalPresentation } from "./cron-tool-presentation.js";
 import {
@@ -129,15 +134,6 @@ function assertCronSelfRemoveScope(
   throw new Error(CRON_SELF_REMOVE_SCOPE_ERROR);
 }
 
-function isOlderGatewayRejectingParam(error: unknown, method: string, param: string): boolean {
-  return (
-    error instanceof GatewayClientRequestError &&
-    error.gatewayCode === "INVALID_REQUEST" &&
-    error.message.includes(`invalid ${method} params`) &&
-    error.message.includes(`unexpected property '${param}'`)
-  );
-}
-
 export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const config = opts?.config ?? getRuntimeConfigSnapshot() ?? undefined;
   const assertStreamConfigCurrent = captureCronStreamPolicyConfigCurrentness(opts);
@@ -145,6 +141,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const requesterAuthority = bindCronRequesterGrant(opts?.runId);
   const allowCommandJobs = config?.tools?.gatewayPolicy?.automations?.allowCommandJobs !== false;
   const automation = createCronAutomationActions(opts);
+  const creationPlans = createCronCreationPlans(opts?.requireCreationPlan);
   const { activeRun, nextCheckEnabled, assertCurrent: assertCurrentRun } = automation;
   // Trigger-gated surfaces default on, matching cron/service/jobs-validation.ts.
   const triggersEnabled = opts?.config?.cron?.triggers?.enabled !== false;
@@ -164,6 +161,11 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       nextCheckEnabled,
       managementOnly: managementAuthority?.managementOnly,
       allowCommandJobs,
+      defaultDestinationConfigured:
+        resolveCronDefaultDeliveryDestination({
+          cronConfig: config?.cron,
+          agentId: parseAgentSessionKey(opts?.agentSessionKey)?.agentId,
+        }) !== undefined,
     }),
     outputSchema: CronToolOutputSchema,
     parameters: createCronToolSchema({
@@ -181,19 +183,6 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       assertCurrentRun?.();
       let streamExecPolicy: CronStreamExecPolicy | undefined;
       let streamExecutionApproval: CronStreamExecApprovalReceipt | undefined;
-      const mutationResult = (result: unknown) =>
-        jsonResult(
-          streamExecutionApproval && isRecord(result)
-            ? {
-                ...result,
-                streamExecutionApproval: {
-                  ...streamExecutionApproval,
-                  message:
-                    "A human operator approved this watcher and its automatic restarts. The approver's identity is not supplied.",
-                },
-              }
-            : result,
-        );
       const params = args as Record<string, unknown>;
       const action = readToolStringParam(params, "action", { required: true });
       if (
@@ -205,6 +194,9 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
         );
       }
       assertCronSelfRemoveScope(opts, action, params);
+      if (action === "plan") {
+        return jsonResult(creationPlans.declare(params.slots, params.names));
+      }
       const parsedGatewayOpts = readGatewayCallOptions(params);
       const gatewayOpts: GatewayCallOptions = {
         ...parsedGatewayOpts,
@@ -271,6 +263,9 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
         );
       };
 
+      const slot = action === "add" ? creationPlans.bindAdd(params) : undefined;
+      const mutationResult = (result: unknown) =>
+        cronMutationResult(result, slot?.result, streamExecutionApproval);
       const executeAction = async (onEffectsStart?: () => void) => {
         const prepareStreamExecAuthority = async (
           creatorTools: readonly CronCreatorToolAllowlistEntry[] | undefined,
@@ -303,9 +298,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
           }
           const target = await callGateway("cron.get", gatewayOpts, { id });
           operationSignal?.throwIfAborted();
-          if (getGatewayToolCallerIdentity()?.receiptAuthority?.() === false) {
-            throw new Error("The requesting turn is no longer active.");
-          }
+          getGatewayToolCallerIdentity()?.receiptAuthority?.();
           if (!isRecord(target) || typeof target.configRevision !== "string") {
             throw new Error(
               "Automation target has no current revision. Inspect it again before retrying.",
@@ -517,14 +510,13 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                   const inferred = await resolveCronCreationDelivery({
                     cfg: runtimeConfig,
                     agentId: callerAgentId,
+                    job: { agentId: job.agentId, delivery },
+                    requesterOrigin: getGatewayToolCallerIdentity()?.requesterOrigin,
                     currentDeliveryContext: opts.currentDeliveryContext,
                     agentSessionKey: opts.agentSessionKey,
                   });
                   if (inferred) {
-                    job.delivery = {
-                      ...inferred,
-                      ...delivery,
-                    } satisfies CronDelivery;
+                    job.delivery = { ...inferred, ...delivery } satisfies CronDelivery;
                   }
                 }
               }
@@ -715,14 +707,15 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               ? readCronStreamApprovalEnded(error.details)
               : undefined;
           if (ended && ended.action === action) {
-            return jsonResult(ended);
+            return cronMutationResult(ended, slot?.result);
           }
           throw error;
         });
       };
-      return await (action === "add" || action === "update"
-        ? withToolEffectBoundary(executeAction)
-        : executeAction());
+      if (action !== "add" && action !== "update") {
+        return await executeAction();
+      }
+      return await executePlannedCronMutation(executeAction, slot?.release);
     },
   };
   return setToolTerminalPresentation(tool, formatCronTerminalPresentation);
