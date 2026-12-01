@@ -366,6 +366,15 @@ struct RootTabs: View {
                 // Sidebar open/close rebuilds this branch with fresh closures; the gate keeps
                 // that from re-running the chat tab and its transcript (see `ChatProTab ==`).
                     .equatable()
+                    // Pulling past the end of the transcript opens the session list.
+                    .environment(
+                        \.openClawChatEndPull,
+                        OpenClawChatEndPull(
+                            title: SidebarDestination.sessions.title,
+                            systemImage: SidebarDestination.sessions.systemImage)
+                        {
+                            self.selectSidebarDestination(.sessions)
+                        })
                     .environment(\.openClawOpenChildChat) { key, name in
                         guard let chat = self.appModel.chatPresentation.viewModel else { return }
                         let parent = chat.sessionKey
@@ -381,6 +390,8 @@ struct RootTabs: View {
                             headerSidebarAction: nil,
                             startFirstGatewaySetup: nil)
                             .tint(.primary)
+                            // A subagent's chat goes back to its parent, not to the session list.
+                            .environment(\.openClawChatEndPull, nil)
                     }
                     .onChange(of: self.appModel.chatPresentation.viewModel?.sessionKey) { _, key in
                         if let child = self.subagentChat, key != child.key { self.subagentChat = nil }
