@@ -713,6 +713,10 @@ The Gateway isolated/database-worker cohort keeps its two-worker budget, includi
 roomy serial Blacksmith and hybrid jobs, to leave cold startup headroom within
 existing test deadlines. Other packed groups retain their existing caps.
 
+When new timings overflow the hourly hybrid plan, bounded split recovery retains
+the existing row cap and checks both native and hosted retry costs. See
+[capacity and shard weights](/ci/capacity).
+
 Commands tests share the existing worker budget across independent files. The
 Doctor session SQLite cases are split by operation while preserving the complete
 repair and recovery coverage; see [shard weights](/ci/capacity#measured-shard-weights).

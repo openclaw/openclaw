@@ -295,6 +295,7 @@ export function shouldUseRuntimeOnlyVitestWorkers(
       config === "test/vitest/vitest.tooling.config.ts" ||
       config === "test/vitest/vitest.tooling-isolated.config.ts" ||
       config === "test/vitest/vitest.unit.config.ts" ||
+      config === "test/vitest/vitest.unit-src.config.ts" ||
       config === "test/vitest/vitest.unit-fast.config.ts" ||
       config === "test/vitest/vitest.unit-fast-isolated.config.ts" ||
       config === "test/vitest/vitest.gateway-client.config.ts" ||
@@ -321,9 +322,11 @@ export function resolveVitestRuntimeCliSelections(
   config: string,
   args: string[],
   env: NodeJS.ProcessEnv,
+  sourceMode = false,
 ): VitestRuntimeTestSelection[] {
   return resolveVitestRuntimeConfigScopes(config).map(({ file: scopedFile, configs, dir }) => ({
     configs,
+    sourceMode,
     matchesFile: (file, included, includePatterns) =>
       file === scopedFile &&
       matchesVitestCliSelection(file, included ? [file] : [], args, dir, env, includePatterns),

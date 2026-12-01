@@ -35,6 +35,7 @@ type SetupCommandRunner = (args: string[], env: NodeJS.ProcessEnv) => Promise<nu
 export type VitestRuntimeTestSelection = {
   configs?: readonly string[];
   includePatterns?: readonly string[] | null;
+  sourceMode?: boolean;
   matchesFile?: (
     file: string,
     included: boolean,
@@ -45,7 +46,13 @@ export type VitestRuntimeTestSelection = {
 // These tests consume built runtime artifacts. Prepare their strongest
 // prerequisite before admitting any workers: a child build invalidates dist
 // while unrelated workers may still be importing its public plugin facades.
-const runtimeConsumers = [
+const runtimeConsumers: readonly {
+  file: string;
+  configs: readonly string[];
+  mode: VitestPretestBuildMode;
+  dir: string;
+  compiledWorkerAlternative?: boolean;
+}[] = [
   {
     file: "src/process/exec.windows.integration.test.ts",
     configs: ["test/vitest/vitest.process.config.ts"],
@@ -273,9 +280,6 @@ const runtimeConsumers = [
     "src/agents/agent-command-local.test.ts",
     "src/cli/acp-cli-exit.process.test.ts",
     "src/cli/update-dry-run-state.process.test.ts",
-    "src/cli/update-cli/update-command-migrated-schema.test.ts",
-    "src/cli/update-cli/update-command-migrated.test.ts",
-    "src/cli/update-cli/update-command-rollback.test.ts",
     "src/cli/update-cli/update-command-post-update-recovery.test.ts",
     "src/cli/update-cli/update-command-service.integration.test.ts",
     "src/cli/update-cli/update-command-preflight.integration.test.ts",
@@ -286,9 +290,20 @@ const runtimeConsumers = [
     dir: "",
   })),
   ...[
+    "src/cli/update-cli/update-command-migrated-schema.test.ts",
+    "src/cli/update-cli/update-command-migrated.test.ts",
+    "src/cli/update-cli/update-command-rollback.test.ts",
+  ].map((file) => ({
+    file,
+    configs: ["test/vitest/vitest.cli-process.config.ts"],
+    mode: "runtime" as const,
+    dir: "",
+    // Watch keeps source declarations; normal runs stage these candidates from compiled workers.
+    compiledWorkerAlternative: true,
+  })),
+  ...[
     "src/infra/database-engine/cli-oneshot.postgres.test.ts",
     "src/infra/database-engine/interactive-setup.integration.test.ts",
-    "src/infra/update-managed-service-handoff-lifecycle.test.ts",
     "src/plugin-state/plugin-state-store.runtime.test.ts",
   ].map((file) => ({
     file,
@@ -389,7 +404,7 @@ const runtimeConsumers = [
     mode: "runtime" as const,
     dir: "",
   })),
-] as const;
+];
 
 export function includesRuntimeConfig(
   configs: readonly string[] | undefined,
@@ -431,8 +446,10 @@ export function resolveVitestRuntimeConfigScopes(config: string) {
  */
 export function listVitestRuntimeConsumerFiles(configs: readonly string[]): string[] {
   return runtimeConsumers
-    .filter((consumer) =>
-      consumer.configs.some((candidate) => includesRuntimeConfig(configs, candidate)),
+    .filter(
+      (consumer) =>
+        !consumer.compiledWorkerAlternative &&
+        consumer.configs.some((candidate) => includesRuntimeConfig(configs, candidate)),
     )
     .map((consumer) => consumer.file);
 }
@@ -460,15 +477,20 @@ export function resolveVitestPretestBuildMode(
   });
   return mergeVitestPretestBuildModes(
     runtimeConsumers
-      .filter(({ file, configs: consumerConfigs }) =>
-        preparedSelections.some(({ configs, includePatterns, matchesFile, includedFiles }) => {
-          const included = includePatterns
-            ? includedFiles.has(file)
-            : consumerConfigs.some((config) => includesRuntimeConfig(configs, config));
-          // Only project the canonical consumers; config loading and test discovery
-          // stay with Vitest. Include-file overrides still intersect emitted filters.
-          return matchesFile ? matchesFile(file, included, includePatterns) : included;
-        }),
+      .filter(({ file, configs: consumerConfigs, compiledWorkerAlternative }) =>
+        preparedSelections.some(
+          ({ configs, includePatterns, sourceMode, matchesFile, includedFiles }) => {
+            if (compiledWorkerAlternative && !sourceMode) {
+              return false;
+            }
+            const included = includePatterns
+              ? includedFiles.has(file)
+              : consumerConfigs.some((config) => includesRuntimeConfig(configs, config));
+            // Only project the canonical consumers; config loading and test discovery
+            // stay with Vitest. Include-file overrides still intersect emitted filters.
+            return matchesFile ? matchesFile(file, included, includePatterns) : included;
+          },
+        ),
       )
       .map(({ mode }) => mode),
   );
