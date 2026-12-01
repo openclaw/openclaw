@@ -461,3 +461,144 @@ it.each([
     expect(onDismiss).toHaveBeenCalledExactlyOnceWith(pullRequest);
   },
 );
+
+it("keeps verified task PR facts visible without checkout CI actions and removes orphan separators when metadata is absent", async () => {
+  await page.viewport(900, 700);
+  document.body.append(container);
+  const verifiedTask = {
+    number: 208412,
+    owner: "openclaw",
+    repo: "openclaw",
+    branch: "fix/setup-labels",
+    title: "fix: let people choose their AI during setup",
+    url: "https://github.com/openclaw/openclaw/pull/208412",
+    state: "draft" as const,
+    additions: 148,
+    deletions: 32,
+    checks: { state: "passing" as const, passed: 14, failed: 0, skipped: 1, running: 0 },
+    checksUrl: "https://github.com/openclaw/openclaw/pull/208412/checks",
+    taskOnly: true as const,
+  };
+  const mergedTask = {
+    number: 208390,
+    owner: "openclaw",
+    repo: "openclaw",
+    branch: "fix/keyboard-selection",
+    title: "fix: wait for keyboard selection in picker",
+    url: "https://github.com/openclaw/openclaw/pull/208390",
+    state: "merged" as const,
+    additions: 24,
+    deletions: 6,
+    taskOnly: true as const,
+  };
+  const unverifiedTask = {
+    number: 208415,
+    owner: "openclaw",
+    repo: "openclaw",
+    branch: "chore/lazy-preview",
+    title: "chore: wait for lazy Files preview mount",
+    url: "https://github.com/openclaw/openclaw/pull/208415",
+    state: undefined,
+    taskOnly: true as const,
+  };
+  mounted = mountSolid(
+    () => (
+      <>
+        <style>{`${baseStyles}${componentsStyles}${layoutStyles}${detailsStyles}${desktopDetailsStyles}`}</style>
+        <section
+          class="chat-details"
+          data-desktop
+          data-open
+          data-instant
+          style={{
+            position: "relative",
+            width: "300px",
+            "max-width": "none",
+            "margin-left": "auto",
+          }}
+        >
+          {createComponent(ChatDetailsSession, {
+            presented: true,
+            props: {
+              sessionKey: "agent:main:task-prs",
+              selectedSession: undefined,
+              currentAgentId: "main",
+              messages: [],
+              pullRequests: [],
+              displayPullRequests: [verifiedTask, unverifiedTask, mergedTask],
+              onDismissPullRequest: vi.fn(),
+            },
+          })}
+        </section>
+      </>
+    ),
+    { container },
+  );
+  const host = container.querySelector("openclaw-chat-details-session")!;
+  await host.updateComplete;
+  await waitForSolid(() => expect(container.querySelectorAll("article.chat-pr")).toHaveLength(3));
+
+  const rowFor = (url: string) =>
+    [...container.querySelectorAll<HTMLElement>("article.chat-pr")].find(
+      (article) => article.querySelector(`a.chat-pr__link[href="${url}"]`) !== null,
+    )!;
+
+  // 1. Verified task PR keeps its metadata and external Checks link without checkout CI panels.
+  const draftRow = rowFor(verifiedTask.url);
+  await page
+    .elementLocator(draftRow.querySelector<HTMLButtonElement>(".chat-pr__actions-trigger")!)
+    .click();
+  const draftMenu = draftRow.querySelector<HTMLElement>('[role="menu"]')!;
+  await expect.poll(() => draftMenu.getAttribute("data-phase")).toBe("open");
+  const facts = draftMenu.querySelector<HTMLElement>(".chat-pr-menu__facts")!;
+  expect(facts.textContent).toContain("openclaw/openclaw");
+  expect(facts.textContent).toContain("#208412");
+  expect(facts.textContent).toContain("+148");
+  expect(facts.textContent).toContain("−32");
+  expect(facts.textContent).toContain("Draft");
+  const checksLink = draftMenu.querySelector<HTMLAnchorElement>('[data-value="checks-external"]')!;
+  expect(checksLink.getAttribute("href")).toBe(verifiedTask.checksUrl);
+  expect(checksLink.textContent).toContain("Passed");
+  expect(checksLink.textContent).toContain("14");
+  expect(draftMenu.querySelector('[data-value="checks"], [data-value="monitoring"]')).toBeNull();
+  expect(Math.round(draftMenu.getBoundingClientRect().width)).toBe(300);
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => draftMenu.matches(":popover-open")).toBe(false);
+
+  // 2. Verified task PR without checks keeps facts and omits the Checks group.
+  const mergedRow = rowFor(mergedTask.url);
+  await page
+    .elementLocator(mergedRow.querySelector<HTMLButtonElement>(".chat-pr__actions-trigger")!)
+    .click();
+  const mergedMenu = mergedRow.querySelector<HTMLElement>('[role="menu"]')!;
+  await expect.poll(() => mergedMenu.getAttribute("data-phase")).toBe("open");
+  expect(mergedMenu.querySelector(".chat-pr-menu__facts")?.textContent).toContain("Merged");
+  expect(
+    mergedMenu.querySelector('[data-value="checks-external"], [data-value="checks"]'),
+  ).toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => mergedMenu.matches(":popover-open")).toBe(false);
+
+  // 3. Metadata-absent PR drops the orphan top border/gap and uses compact menu geometry.
+  const absentRow = rowFor(unverifiedTask.url);
+  await page
+    .elementLocator(absentRow.querySelector<HTMLButtonElement>(".chat-pr__actions-trigger")!)
+    .click();
+  const absentMenu = absentRow.querySelector<HTMLElement>('[role="menu"]')!;
+  await expect.poll(() => absentMenu.getAttribute("data-phase")).toBe("open");
+  expect(absentMenu.querySelector(".chat-pr-menu__facts")).toBeNull();
+  const groups = [...absentMenu.querySelectorAll<HTMLElement>(".chat-pr-menu__group")];
+  expect(groups).toHaveLength(2);
+  const firstGroupStyle = getComputedStyle(groups[0]!);
+  expect(firstGroupStyle.borderTopWidth).toBe("0px");
+  expect(firstGroupStyle.marginTop).toBe("0px");
+  expect(firstGroupStyle.paddingTop).toBe("0px");
+  const hideGroupStyle = getComputedStyle(groups[1]!);
+  expect(hideGroupStyle.borderTopWidth).toBe("1px");
+  const firstItem = absentMenu.querySelector<HTMLElement>('[role="menuitem"]')!;
+  expect(
+    Math.round(firstItem.getBoundingClientRect().top - absentMenu.getBoundingClientRect().top),
+  ).toBe(8);
+  expect(Math.round(absentMenu.getBoundingClientRect().width)).toBe(220);
+  await userEvent.keyboard("{Escape}");
+});

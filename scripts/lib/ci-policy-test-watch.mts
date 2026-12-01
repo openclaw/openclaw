@@ -46,6 +46,12 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: ["src/plugins/provider-replay-helpers.ts"],
   },
   {
+    // bash32Sources discovers every .sh helper under these roots via git ls-files.
+    testFile: "test/scripts/build-and-run-mac.test.ts",
+    watchGlobs: ["scripts/{lib,pr-lib,e2e/lib,docker/install-sh-common}/**/*.sh"],
+    includeDotPaths: true,
+  },
+  {
     // Match the native scanner's source roots, not all Apple/Android build inputs.
     testFile: "test/scripts/native-app-i18n.test.ts",
     watchGlobs: [
@@ -204,7 +210,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   },
   {
     // sessions.create reaches fork normalization through four imports, beyond the PR walk.
-    testFile: "src/gateway/server.sessions.create.reset-fork.test.ts",
+    testFile: "src/gateway/server.sessions.create.fork-search.test.ts",
     watchGlobs: ["src/config/sessions/session-accessor.sqlite-parent-fork.ts"],
   },
   // server.close() reaches these owners through the kernel's lazy shutdown
@@ -277,6 +283,8 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "src/gateway/server{,-close,-close.runtime,-lifecycle,-shutdown,-shutdown.runtime}.ts",
       "src/cli/gateway-cli/run-loop*.ts",
       "src/cli/one-shot-exit.ts",
+      "src/cli/runtime-cleanup{,-resources,-scope}.ts",
+      "src/logging/logger-file-transport.ts",
       "src/infra/sqlite-worker-store.ts",
       "src/state/openclaw-state.worker.ts",
       "src/plugins/plugin-source-capture-directory.ts",

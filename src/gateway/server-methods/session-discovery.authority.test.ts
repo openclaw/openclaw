@@ -68,7 +68,11 @@ async function withDiscoveryState(
     projection: Awaited<ReturnType<typeof createSessionRowProjection>>;
     context: GatewayRequestContext;
     setConfig: (cfg: OpenClawConfig) => void;
-    call: (method: keyof typeof handlers, client?: GatewayClient) => Promise<Parameters<RespondFn>>;
+    call: (
+      method: keyof typeof handlers,
+      client?: GatewayClient,
+      key?: string,
+    ) => Promise<Parameters<RespondFn>>;
   }) => Promise<void>,
 ) {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
@@ -93,11 +97,11 @@ async function withDiscoveryState(
           cfg = value;
           setRuntimeConfigSnapshot(cfg);
         },
-        async call(method, client) {
+        async call(method, client, key = sessionKey) {
           const responses: Parameters<RespondFn>[] = [];
           await handlers[method]({
             req: { type: "req", id: method, method },
-            params: { sessionKey, agentId: "main" },
+            params: { sessionKey: key, agentId: "main" },
             client: client ?? participant(),
             context,
             isWebchatConnect: () => true,
@@ -117,6 +121,16 @@ async function seed() {
   await upsertSessionEntryCore(scope, sessionEntry);
   addSessionMember(scope, { identityId: "alice", addedBy: "owner" });
 }
+
+it("lists agent commands before the first chat.send creates an explicit session", async () => {
+  await withDiscoveryState(async ({ call }) => {
+    const [ok, result] = await call("commands.list", participant(), "agent:main:not-created");
+    expect(ok).toBe(true);
+    expect(result).toMatchObject({
+      commands: expect.arrayContaining([expect.objectContaining({ name: "help" })]),
+    });
+  });
+});
 
 it.each(["commands.list", "skills.status"] as const)(
   "%s discovers for a participant before and after topology invalidation without caller-thread SQL",

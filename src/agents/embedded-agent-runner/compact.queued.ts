@@ -153,13 +153,16 @@ export async function compactQueuedEmbeddedAgentSession(
         ...params,
         missingSessionKey: "resolve-existing",
       }));
+    // Turns and Stop select a session by the caller's store scope; the runtime target is only
+    // the storage address. Admitting under the address made a second controller entry Stop missed.
+    const controllerStorePath = params.sessionTarget?.storePath ?? runtimeTarget.storePath;
     if (
       params.trigger === "manual" &&
       !sourceOperation &&
       getSessionControllerOperation(
         runtimeTarget.sessionKey,
         captureSessionTarget({
-          storeScope: runtimeTarget.storePath,
+          storeScope: controllerStorePath,
           sessionKey: runtimeTarget.sessionKey,
           agentId: runtimeTarget.agentId,
           incarnation: runtimeTarget.sessionId,
@@ -170,12 +173,26 @@ export async function compactQueuedEmbeddedAgentSession(
     }
     return await withQueuedCompactionCancellationResult(params, () =>
       withQueuedCompactionTurn(
-        { ...runtimeTarget, replyOperation: sourceOperation, abortSignal: params.abortSignal },
+        {
+          ...runtimeTarget,
+          storePath: controllerStorePath,
+          replyOperation: sourceOperation,
+          abortSignal: params.abortSignal,
+          requester: options.requester,
+        },
         async (operation, operationSignal, onSettled) => {
           host.replyOperation = operation;
+          // A committed compaction cannot be stopped, so a later Stop never reports it as stopped.
+          // A borrowed chat turn stays stoppable for the rest of its reply.
+          host.onTranscriptCommitted = () => {
+            if (!sourceOperation) {
+              operation?.freezeAbort();
+            }
+          };
           const onCommitted = host.onCommitted;
           host.onCommitted = (accepted) => {
             operation?.updateSessionId(accepted.sessionId);
+            host.onTranscriptCommitted?.();
             onCommitted?.(accepted);
           };
           const releaseForeground =

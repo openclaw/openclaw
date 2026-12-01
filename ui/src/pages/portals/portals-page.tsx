@@ -5,10 +5,7 @@ import {
   For,
   Loading,
   Show,
-  action,
-  affects,
   createMemo,
-  createOptimistic,
   createUniqueId,
   latest,
   onCleanup,
@@ -132,41 +129,31 @@ function EmptyState(props: { model: PortalsModel; mobile?: boolean }) {
   );
 }
 
-function PortalPreview(props: {
-  model: PortalsModel;
-  portal: PortalSummary;
-  mobile?: boolean;
-  closing: string | null;
-  closePortal: (portal: PortalSummary) => void;
-}) {
+function PortalPreview(props: { model: PortalsModel; portal: PortalSummary; mobile?: boolean }) {
   const state = () => props.model.state();
   const embedded = () => props.model.presentation().embedded;
   const desktop = () => embedded() && !props.mobile;
   const menuId = createUniqueId();
-  const identityLabels: HTMLElement[] = [];
+  let originLabel: HTMLSpanElement | undefined;
   onSettled(() => {
-    if (identityLabels.length === 0) {
+    const label = originLabel;
+    if (!label) {
       return undefined;
     }
-    const update = () => {
-      for (const label of identityLabels) {
-        label.toggleAttribute("data-overflow", label.scrollWidth > label.clientWidth);
-      }
-    };
+    const update = () =>
+      label.toggleAttribute("data-overflow", label.scrollWidth > label.clientWidth);
     const observer = new ResizeObserver(update);
-    for (const label of identityLabels) {
-      observer.observe(label);
-      if (label.firstElementChild) {
-        observer.observe(label.firstElementChild);
-      }
+    observer.observe(label);
+    if (label.firstElementChild) {
+      observer.observe(label.firstElementChild);
     }
     update();
     return () => observer.disconnect();
   });
   const portalUrl = () => props.portal.url ?? "";
-  const previewError = () =>
-    state().error ??
-    (state().closeFailure?.portalId === props.portal.id ? state().closeFailure?.message : null);
+  const previewError = () => state().error ?? state().closeFailures.get(props.portal.id);
+  const closeDisabled = () =>
+    !state().canClosePortal || state().closingPortalIds.has(props.portal.id);
   const origin = () => new URL(props.portal.publicUrl).origin;
   const canLaunch = () => Boolean(props.portal.tokenQuery && portalUrl());
   const displayUrl = () => {
@@ -212,17 +199,13 @@ function PortalPreview(props: {
             <Icon name="panelsTopLeft" />
           </span>
           <div class="session-panel-rail__identity portals-embedded__identity">
-            <span
-              class="portals-embedded__name"
-              title={props.portal.title}
-              ref={(node) => identityLabels.push(node)}
-            >
-              <span>{props.portal.title}</span>
+            <span class="portals-embedded__name" title={props.portal.title}>
+              <bdi>{props.portal.title}</bdi>
             </span>
             <span
               class="portals-embedded__origin"
               title={origin()}
-              ref={(node) => identityLabels.push(node)}
+              ref={(node) => (originLabel = node)}
             >
               <span>{origin()}</span>
             </span>
@@ -269,12 +252,12 @@ function PortalPreview(props: {
                   id: "close",
                   label: t("portalsPage.embeddedClose"),
                   icon: <Icon name="x" class="portals-embedded__menu-icon" />,
-                  disabled: !state().canClosePortal || props.closing === props.portal.id,
+                  disabled: closeDisabled(),
                 },
               ]}
               onSelect={(item) => {
                 if (item.id === "close") {
-                  props.closePortal(props.portal);
+                  void props.model.closePortal(props.portal);
                 }
                 if (item.id === "copy") {
                   void copyToClipboard(props.portal.publicUrl).then((copied) =>
@@ -332,8 +315,8 @@ function PortalPreview(props: {
               icon="x"
               label={t("portalsPage.closePortal", { title: props.portal.title })}
               tooltip={false}
-              disabled={!state().canClosePortal || props.closing === props.portal.id}
-              onClick={() => props.closePortal(props.portal)}
+              disabled={closeDisabled()}
+              onClick={() => void props.model.closePortal(props.portal)}
             />
           </header>
         </Show>
@@ -478,40 +461,6 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
       throw new Error(current.error);
     }
   });
-  const epoch = createMemo(() => {
-    state();
-    return props.model.presentationEpoch;
-  });
-  const presentation = createMemo(() => {
-    const currentEpoch = epoch();
-    const [closing, setClosing] = createOptimistic<string | null>(null);
-    return { epoch: currentEpoch, closing, setClosing };
-  });
-  const presentClose = action(function* (
-    view: ReturnType<typeof presentation>,
-    portalId: string,
-    pending: Promise<void>,
-    retired: Promise<void>,
-  ) {
-    if (view.epoch === props.model.presentationEpoch) {
-      view.setClosing(portalId);
-      affects(ready);
-    }
-    yield Promise.race([pending, retired]);
-  });
-  const closePortal = async (portal: PortalSummary) => {
-    const view = presentation();
-    if (!state().canClosePortal || state().closingPortalId) {
-      return;
-    }
-    const retired = props.model.retired;
-    const pending = props.model.closePortal(portal);
-    await Promise.resolve();
-    await presentClose(view, portal.id, pending, retired).catch((error: unknown) =>
-      showToast({ severity: "error", message: formatUiError(error) }),
-    );
-  };
-  const closing = () => presentation().closing() ?? state().closingPortalId;
   const readReady = () => {
     if (state().listReady) {
       latest(ready);
@@ -563,7 +512,9 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                             aria-current={portal().id === selectedPortal()!.id ? "true" : undefined}
                             onClick={() => props.model.selectPortal(portal())}
                           >
-                            <span class="portals-rail__title">{portal().title}</span>
+                            <span class="portals-rail__title" title={portal().title}>
+                              <bdi>{portal().title}</bdi>
+                            </span>
                             <span class="portals-rail__port">
                               {t("portalsPage.portLabel", { port: String(portal().port) })}
                             </span>
@@ -574,12 +525,7 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                         )}
                       </For>
                     </aside>
-                    <PortalPreview
-                      model={props.model}
-                      portal={selectedPortal()!}
-                      closing={closing()}
-                      closePortal={(portal) => void closePortal(portal)}
-                    />
+                    <PortalPreview model={props.model} portal={selectedPortal()!} />
                   </section>
                 </Show>
               </PortalReadiness>
@@ -599,8 +545,6 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                   model={props.model}
                   portal={selectedPortal()!}
                   mobile={props.mobile}
-                  closing={closing()}
-                  closePortal={(portal) => void closePortal(portal)}
                 />
               </Show>
             </PortalReadiness>
