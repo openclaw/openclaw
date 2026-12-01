@@ -44,13 +44,27 @@ const WORKSPACE_CONFINED_SANDBOX_TOOLS = new Set([
   "write",
 ]);
 
-function elevatedAllowFromCanGrant(allowFrom: AgentElevatedAllowFromConfig | undefined): boolean {
-  if (!allowFrom) {
+function providerAllowFromCanGrant(
+  allowFrom: AgentElevatedAllowFromConfig | undefined,
+  provider: string,
+): boolean {
+  const entries = allowFrom?.[provider];
+  return Array.isArray(entries) && entries.some((entry) => String(entry).trim().length > 0);
+}
+
+function defaultOnElevatedCanGrant(
+  globalAllowFrom: AgentElevatedAllowFromConfig | undefined,
+  agentAllowFrom: AgentElevatedAllowFromConfig | undefined,
+): boolean {
+  if (!globalAllowFrom) {
     return false;
   }
-  return Object.values(allowFrom).some(
-    (entries) => Array.isArray(entries) && entries.some((entry) => String(entry).trim().length > 0),
-  );
+  return Object.keys(globalAllowFrom).some((provider) => {
+    if (!providerAllowFromCanGrant(globalAllowFrom, provider)) {
+      return false;
+    }
+    return agentAllowFrom === undefined || providerAllowFromCanGrant(agentAllowFrom, provider);
+  });
 }
 
 function findUnconfinedAllowedTool(
@@ -119,14 +133,13 @@ export function resolveSandboxWorkspaceAuthority(params: {
     const agentConfig = resolveAgentConfig(params.config, runtime.agentId);
     const globalElevated = params.config.tools?.elevated;
     const elevated = agentConfig?.tools?.elevated;
-    // Host exec treats an omitted enabled flag as on. An explicit true still
-    // reports even with an empty allow list. A default-on flag reports only
-    // when some allowFrom entry can approve a sender.
+    // An omitted enabled flag is on. Explicit true reports with an empty allow
+    // list. Otherwise the global allowFrom entry must be able to match, and a
+    // present agent allowFrom list must allow that same provider.
     const elevatedEnabled = globalElevated?.enabled !== false && elevated?.enabled !== false;
     const elevatedCanGrant =
       globalElevated?.enabled === true ||
-      elevatedAllowFromCanGrant(globalElevated?.allowFrom) ||
-      elevatedAllowFromCanGrant(elevated?.allowFrom);
+      defaultOnElevatedCanGrant(globalElevated?.allowFrom, elevated?.allowFrom);
     if (elevatedEnabled && elevatedCanGrant) {
       confinementError = "target agent can request host-level elevated execution.";
     }
