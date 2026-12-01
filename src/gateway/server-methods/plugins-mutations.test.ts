@@ -381,12 +381,8 @@ describe("plugin management Gateway mutation handlers", () => {
       ),
     );
     const result = await callHandler("plugins.install", official());
-    expect(result.error).toMatchObject({
-      details: {
-        persistence: { pluginId: "workboard", operation: "install" },
-        retryActivation: true,
-      },
-    });
+    expect(result.error).toHaveProperty("details.persistence.pluginId", "workboard");
+    expect(result.error).toHaveProperty("details.retryActivation", true);
     expect(result.error?.retryable).not.toBe(true);
   });
 

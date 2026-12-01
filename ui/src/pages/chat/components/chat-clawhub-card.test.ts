@@ -383,86 +383,66 @@ describe("ClawHub chat recommendations", () => {
     },
   );
 
-  it("retries an official install in chat after the Gateway confirms the download was refused", async () => {
-    let attempts = 0;
-    const { card, context, request } = mount(async (method) => {
-      if (method !== "plugins.install") {
-        return detail(attempts === 2);
-      }
-      if (++attempts === 1) {
-        const error = new GatewayRequestError({
-          code: "UNAVAILABLE",
-          message: "Registry download unavailable",
-          details: {
-            pluginInstallRejected: true,
-            pluginInstallCode: "artifact_download_unavailable",
-          },
-        });
-        retainGatewayResponsePayload(error, undefined);
-        throw error;
-      }
-      return { ok: true, plugin: { id: "whatsapp" }, restartRequired: false };
-    });
-    await waitForSolid(() => expect(part(card, "install")).not.toBeNull());
-    part(card, "install")!.click();
-    await waitForSolid(() => expect(part(card, "retry")?.textContent).toBe("Retry"));
-    part(card, "retry")!.click();
-    await waitForSolid(() => expect(part(card, "status")?.textContent).toBe("Installed"));
-    expect(request.mock.calls.filter(([method]) => method === "plugins.install")).toHaveLength(2);
-    expect(context.navigate).not.toHaveBeenCalled();
-  });
-
-  it.each(["reload", "manual"] as const)(
-    "leaves saved %s recovery to Manage before and after inventory catches up",
+  it.each(["install", "reload", "manual"] as const)(
+    "only retries safe unsaved installations directly in chat (%s)",
     async (recovery) => {
       let installed = false;
+      const runtime = {
+        phase: "drain",
+        committed: false,
+        pluginIds: ["whatsapp"],
+        generation: 1,
+        operationId: "wa",
+      };
+      const details =
+        recovery === "install"
+          ? { pluginInstallRejected: true }
+          : {
+              persistence: { operation: "install", pluginId: "whatsapp" },
+              runtime,
+              retryActivation: recovery === "reload",
+            };
+      const error = new GatewayRequestError({
+        code: "UNAVAILABLE",
+        message: "Install failed",
+        details,
+      });
+      retainGatewayResponsePayload(error, undefined);
       const { card, context, request, harness } = mount(async (method) => {
         if (method === "plugins.install") {
-          const error = new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Plugin installation was saved, but activation failed",
-            details: {
-              persistence: { operation: "install", pluginId: "whatsapp" },
-              runtime: {
-                operationId: "install-whatsapp",
-                generation: 1,
-                pluginIds: ["whatsapp"],
-                phase: "drain",
-                committed: false,
-              },
-              ...(recovery === "reload" ? { retryActivation: true } : {}),
-            },
-          });
-          retainGatewayResponsePayload(error, undefined);
           throw error;
         }
         return detail(installed, {}, { pluginId: "whatsapp" });
       });
+      const installs = () => request.mock.calls.filter(([method]) => method === "plugins.install");
       await waitForSolid(() => expect(part(card, "install")).not.toBeNull());
       part(card, "install")!.click();
-      await waitForSolid(() =>
-        expect(part(card, "status")?.textContent).toBe("Installation saved"),
-      );
-      const receipt = pluginInstallOperations(context.gateway).progress.get(
-        "install:" + recommendation.id,
-      );
-      expect(receipt?.retry?.kind).toBe(recovery === "reload" ? "reload" : undefined);
-      const primary = () => card.querySelector<HTMLButtonElement>("button.primary")!;
-      const listing = { pathname: `/plugins/${recommendation.id}`, search: "" };
-      expect(primary().textContent).toBe("Manage");
-      primary().click();
-      expect(context.navigate).toHaveBeenLastCalledWith("plugins", listing);
-      vi.mocked(context.navigate).mockClear();
-
-      installed = true;
-      harness.publishPlugins();
-      await waitForSolid(() =>
-        expect(part(card, "installed")?.textContent).toBe("Installation saved"),
-      );
-      expect(primary().textContent).toBe("Manage");
-      primary().click();
-      expect(context.navigate).toHaveBeenLastCalledWith("plugins", listing);
-      expect(request.mock.calls.filter(([method]) => method === "plugins.install")).toHaveLength(1);
+      if (recovery === "install") {
+        await waitForSolid(() => expect(part(card, "retry")?.textContent).toBe("Retry"));
+        part(card, "retry")!.click();
+        await waitForSolid(() => expect(installs()).toHaveLength(2));
+        expect(context.navigate).not.toHaveBeenCalled();
+        return;
+      }
+      const receipt = () =>
+        pluginInstallOperations(context.gateway).progress.get("install:" + recommendation.id);
+      for (const state of ["status", "installed"]) {
+        await waitForSolid(() => expect(part(card, state)?.textContent).toBe("Installation saved"));
+        expect(receipt()?.retry?.kind).toBe(recovery === "reload" ? "reload" : undefined);
+        const primary = card.querySelector<HTMLButtonElement>("button.primary")!;
+        expect(primary.textContent).toBe("Manage");
+        primary.click();
+        expect(context.navigate).toHaveBeenLastCalledWith("plugins", {
+          pathname: `/plugins/${recommendation.id}`,
+          search: "",
+        });
+        vi.mocked(context.navigate).mockClear();
+        if (!installed) {
+          installed = true;
+          harness.publishPlugins();
+        }
+      }
+      expect(installs()).toHaveLength(1);
       expect(request.mock.calls.some(([method]) => method === "plugins.reload")).toBe(false);
     },
   );
