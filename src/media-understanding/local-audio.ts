@@ -274,8 +274,9 @@ export async function inspectLocalAudioSelection(language?: string): Promise<Loc
     "-of",
     "{{OutputBase}}",
     "-nt",
-    // whisper.cpp assumes English without a language, unlike Python Whisper's autodetection.
-    ...languageArgs,
+    // whisper.cpp assumes English unless told to autodetect, unlike Python Whisper.
+    "--language",
+    languageCode ?? "auto",
     "{{AttachmentPath}}",
   ];
   const sherpaArgs = [
