@@ -1683,7 +1683,7 @@ src/gateway/probe.ts	1
 src/gateway/restart-trace.ts	2
 src/gateway/secret-input-paths.ts	1
 src/gateway/server-chat-state.ts	1
-src/gateway/server-chat.ts	3
+src/gateway/server-chat.ts	1
 src/gateway/server-core-runtime.ts	1
 src/gateway/server-cron-reconciled.ts	1
 src/gateway/server-cron.ts	1

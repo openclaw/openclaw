@@ -15,9 +15,12 @@ const CHAT_ERROR_KINDS = new Set<ChatErrorKind>([
 
 /** A wire chat error kind, or undefined for anything else. */
 export function readChatErrorKind(value: unknown): ChatErrorKind | undefined {
-  return typeof value === "string" && CHAT_ERROR_KINDS.has(value as ChatErrorKind)
-    ? (value as ChatErrorKind)
-    : undefined;
+  for (const kind of CHAT_ERROR_KINDS) {
+    if (kind === value) {
+      return kind;
+    }
+  }
+  return undefined;
 }
 
 // Refusal is a stop-reason fact; other badges use the canonical failover classification.

@@ -2,8 +2,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 import { createAgentEventTestHarness } from "./server-chat.agent-events.test-harness.js";
 
-// mock-isolation: The terminal path reads config and session rows; neither is under test.
+// mock-isolation: the terminal path reads runtime config, which is not under test.
 vi.mock("../config/io.js", () => ({ getRuntimeConfig: () => ({}) }));
+// mock-isolation: the terminal path reads session rows from the store worker, not under test.
 vi.mock("./session-utils-store-worker.js", () => ({ loadGatewaySessionRow: () => null }));
 
 afterEach(() => clearAgentRunContext("run-managed-media"));
