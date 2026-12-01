@@ -13,7 +13,7 @@ const inside = (root, file) => file === root || file.startsWith(`${root}${path.s
 const inputLimit = 32 * 1024 * 1024;
 const fileLimit = 4 * 1024 * 1024;
 const references = {
-  current: "3a4a400365027e8aa16c83bbc33aafc9bbcf7009d3ee03fc6ff520bf29b6536b",
+  current: "b8d78e052de278e6ad74182b3ae16a5d7a3690b439193ea5a56b3b3a97335011",
   historical: "5f2cc18f26292c6bcaf0cdaad22e25a872814865540d7e3a1311287b6812bca2",
 };
 

@@ -170,6 +170,18 @@ it("binds the current CLI's complete reference including reviewed and source-loc
           "sha512-Vh3dmFbc4wZeox7M9I/0L9GfFd83Su4+yCck/OF9Gi/P/dAHn0RT7X4K9R7gMNMhDck3DvhR6QXsnQdjjgwNvQ==",
       },
     },
+    "brace-expansion@5.1.2": {
+      resolution: {
+        integrity:
+          "sha512-ELhY3JEerIBbhgW+rh0/8glkZAaMqn1x3BAvp3yTULSEGozMK/5PT6WTdBgsdvJqwwmv7MAQNOydfYbvK1Vgfw==",
+      },
+    },
+    "lru-cache@11.5.4": {
+      resolution: {
+        integrity:
+          "sha512-B8nJCTi8JuSaDBg0tBdnImV6j5O2CXaqKfdj24ZTCFbyivN8KZ2Z+RL3aHjwJAfLutD9cNnObG4SIgW4gMufiw==",
+      },
+    },
     "@acemir/cssom@0.9.33": {
       resolution: {
         integrity:
@@ -177,7 +189,7 @@ it("binds the current CLI's complete reference including reviewed and source-loc
       },
     },
   });
-  for (const key of ["brace-expansion@5.0.12", "@acemir/cssom@0.9.32"]) {
+  for (const key of ["brace-expansion@5.0.12", "lru-cache@11.5.3", "@acemir/cssom@0.9.32"]) {
     expect(reference.packages[key]?.resolution.integrity).toMatch(/^sha512-/u);
   }
   for (const relative of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]) {
