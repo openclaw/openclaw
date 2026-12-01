@@ -129,6 +129,35 @@ it("idle /stop twice says nothing was running, not its own message as queued", a
   }
 });
 
+// A channel that dropped the sender's batched messages for this Stop reports the count on the
+// Stop's context; without the field, the reply is unchanged (the test above).
+it("idle /stop counts the batched messages its channel dropped", async () => {
+  stopChildren.mockImplementation(async (params) => {
+    await params.beforeKill?.(() => {});
+    return { stopped: 0, failed: 0 };
+  });
+  const base = await idleStopParams();
+  const ctx = buildTestCtx({
+    Body: "/stop",
+    CommandBody: "/stop",
+    RawBody: "/stop",
+    Provider: "slack",
+    Surface: "slack",
+    From: "slack:U12345678",
+    To: "slack:G12345678",
+    SenderId: "U12345678",
+    CommandAuthorized: true,
+    SessionKey: sessionKey,
+    CommandCancelledQueuedCount: 1,
+  });
+  const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
+  const sendFinalReply = vi.spyOn(dispatcher, "sendFinalReply");
+  await dispatchReplyFromConfig({ ctx, cfg: base.cfg, dispatcher, replyOptions: base.opts });
+  expect(sendFinalReply).toHaveBeenCalledWith(
+    expect.objectContaining({ text: "⚙️ Cancelled 1 queued message." }),
+  );
+});
+
 const idle: SessionStopOutcome = {
   aborted: false,
   alreadyFinalizing: false,

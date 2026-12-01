@@ -665,7 +665,10 @@ export async function executeFastAbortRequest(
       return { handled: false, aborted: false };
     }
     // The kernel's stopChildren adapter returned this Stop's children result.
-    return { handled: true, ...resolveAbortReplyOutcome(executionOutcome) };
+    return {
+      handled: true,
+      ...resolveAbortReplyOutcome(executionOutcome, ctx.CommandCancelledQueuedCount),
+    };
   }
 
   const auth = await resolveCommandAuthorizationAsync({

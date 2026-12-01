@@ -154,10 +154,14 @@ describe("Telegram commands during buffered message processing", () => {
             MessageThreadId: 99,
           });
         }
-        // Topic 100 has no active turn. Telegram drops any buffered input before session dispatch.
+        // Topic 100 has no active turn. Telegram drops the person's batched message there before
+        // session dispatch; the Stop reply counts it. Without one (/help row), nothing ran.
         expect(apiCalls).toHaveBeenCalledWith(
           "sendMessage",
-          expect.objectContaining({ text: "⚙️ Nothing was running.", message_thread_id: 100 }),
+          expect.objectContaining({
+            text: authorized ? "⚙️ Cancelled 1 queued message." : "⚙️ Nothing was running.",
+            message_thread_id: 100,
+          }),
         );
         release.resolve();
         await active.settled("completed");
