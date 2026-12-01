@@ -14,6 +14,7 @@ struct AutomationDetail: View {
     @State private var models: [OpenClawChatModelChoice] = []
     @State private var editing: AutomationGateway.Definition?
     @State private var deletion: AutomationGateway.Definition?
+    @State private var showingMore = false
     @State private var advanced = false
     @State private var busy = false
     @State private var message: String?
@@ -176,21 +177,22 @@ struct AutomationDetail: View {
                 } else {
                     Spacer()
                 }
-                Menu {
-                    Button { self.advanced = true } label: {
-                        Label { Text("Open in Dashboard") } icon: { Image(systemName: "arrow.up.right") }
-                    }
-                    if self.gateway.canManage {
-                        Button(role: .destructive) { self.deletion = job } label: {
-                            Label { Text("Delete automation") } icon: { Image(systemName: "trash") }
-                        }
-                        .disabled(self.busy || job.configRevision == nil)
-                    }
-                } label: {
+                Button { self.showingMore = true } label: {
                     Image(systemName: "ellipsis").font(OpenClawType.headline).frame(width: 22, height: 22)
                 }
                 .accessibilityLabel(Text("More"))
                 .buttonBorderShape(.circle)
+                .confirmationDialog("More", isPresented: self.$showingMore, titleVisibility: .hidden) {
+                    Button { self.advanced = true } label: {
+                        Text("Open in Dashboard").font(OpenClawType.body)
+                    }
+                    if self.gateway.canManage {
+                        Button(role: .destructive) { self.deletion = job } label: {
+                            Text("Delete automation").font(OpenClawType.body)
+                        }
+                        .disabled(self.busy || job.configRevision == nil)
+                    }
+                }
             }
             .buttonStyle(.glass).buttonBorderShape(.capsule).controlSize(.large)
         }

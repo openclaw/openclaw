@@ -1638,6 +1638,7 @@
     {"path":"apps/ios/Sources/Design/AutomationDetail.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e77e5ba2f36056be","source":"This deletes “%@” and stops future runs."},
     {"path":"apps/ios/Sources/Design/AutomationDetail.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a0003bed72203534","source":"Unknown"},
     {"path":"apps/ios/Sources/Design/AutomationDetail.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.afb1697cd6da82e1","source":"Delete automation?"},
+    {"path":"apps/ios/Sources/Design/AutomationDetail.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.9c34a36565196b06","source":"More"},
     {"path":"apps/ios/Sources/Design/AutomationDetail.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.4c8d5c87ee0f3c7d","source":"Run history"},
     {"path":"apps/macos/Sources/OpenClaw/VoiceWakeTestCard.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.20b5e71c20b5c0ed","source":"Start test"},
     {"path":"apps/macos/Sources/OpenClaw/VoiceWakeTestCard.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.82619b4478a04c37","source":"Stop"},

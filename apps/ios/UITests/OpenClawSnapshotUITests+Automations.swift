@@ -2,6 +2,33 @@ import UIKit
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testAutomationDashboardReturnsToTheSameJob() throws {
+        let target = ScreenshotTarget(initialTab: "chat", initialDestination: "cron", name: "automation-dashboard")
+        self.launchApp(for: target, appearance: "light", additionalArguments: ["--openclaw-info-populated"])
+        let app = try XCTUnwrap(self.app)
+        let row = app.buttons["automation-sweep"]
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        let more = app.buttons["More"]
+        more.tap()
+        app.buttons["Open in Dashboard"].tap()
+        let done = app.buttons["DashboardPage.Close"]
+        XCTAssertTrue(done.waitForExistence(timeout: 8))
+        XCTAssertEqual(done.label, "Done")
+        done.tap()
+        XCTAssertTrue(more.waitForExistence(timeout: 8))
+        XCTAssertTrue(more.isHittable)
+        XCTAssertTrue(app.staticTexts["Screenshot sweep"].exists)
+        XCTAssertFalse(done.exists)
+
+        more.tap()
+        app.buttons["Delete automation"].tap()
+        let confirm = app.alerts["Delete automation?"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        confirm.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["Screenshot sweep"].exists)
+    }
+
     /// Rows scrolled under a sidebar destination's bar fade out; they never meet an opaque band and a hairline.
     func testAutomationsListFadesUnderItsBar() throws {
         let target = ScreenshotTarget(initialTab: "chat", initialDestination: "cron", name: "automations-scroll-edge")
@@ -49,8 +76,13 @@ extension OpenClawSnapshotUITests {
         let width = cgImage.width, height = cgImage.height
         var pixels = [UInt8](repeating: 0, count: width * height)
         let context = try XCTUnwrap(CGContext(
-            data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
-            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width,
+            space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue))
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
         let scale = CGFloat(width) / image.size.width
         let x0 = Int(columns.lowerBound * scale), x1 = Int(columns.upperBound * scale)
