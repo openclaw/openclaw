@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -10,7 +10,10 @@ import {
   createManagedOutgoingMediaBlocks,
 } from "../../gateway/managed-image-attachments.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
+import { prepareParticipationTestRun } from "../participation-ceiling.test-support.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
@@ -232,6 +235,7 @@ describe("prepareHarnessContextMedia", () => {
           sandbox?: SandboxContext;
           policy?: Pick<EmbeddedRunAttemptParams, "permissionMode" | "requireWorkspaceOnly">;
           configWorkspaceOnly?: true;
+          admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
         }) => {
           const prepare = bindHarnessMedia({
             attempt: {
@@ -239,6 +243,9 @@ describe("prepareHarnessContextMedia", () => {
               workspaceDir: params.workspaceDir,
               ...(params.sandbox ? { sandbox: params.sandbox } : {}),
               ...params.policy,
+              ...(params.admittedRunContext
+                ? { admittedRunContext: params.admittedRunContext }
+                : {}),
               model: makeProviderModelFixture({
                 id: "context-model",
                 provider: "fixture",
@@ -313,15 +320,56 @@ describe("prepareHarnessContextMedia", () => {
       }),
     );
 
-    it("widens only a Full-access attempt that config does not confine to its workspace", () =>
-      withWorktreeWorld(false, async ({ canonicalWorkspace, worktree, stage, replay }) => {
-        const imagePath = await stage(canonicalWorkspace, "before-worktree.png");
-        const factWorkspaceDir = canonicalWorkspace;
-        const policy = { permissionMode: "full" } as const;
-        const read = { workspaceDir: worktree, imagePath, factWorkspaceDir, policy };
-        expect(await replay(read)).toEqual(loaded);
-        expect(await replay({ ...read, configWorkspaceOnly: true })).toEqual(refused);
-      }));
+    // An unset mode has no session permission policy: it is the unrestricted default.
+    it.each([
+      ["an unset permission mode", {}],
+      ["Full permission", { permissionMode: "full" }],
+    ] as const)(
+      "widens a worktree attempt with %s only while config leaves it unrestricted",
+      (_, policy) =>
+        withWorktreeWorld(false, async ({ canonicalWorkspace, worktree, stage, replay }) => {
+          const imagePath = await stage(canonicalWorkspace, "before-worktree.png");
+          const factWorkspaceDir = canonicalWorkspace;
+          const read = { workspaceDir: worktree, imagePath, factWorkspaceDir, policy };
+          expect(await replay(read)).toEqual(loaded);
+          expect(await replay({ ...read, configWorkspaceOnly: true })).toEqual(refused);
+        }),
+    );
+
+    it.each(["guarded", "full"] as const)(
+      "keeps a worktree attempt under a %s participation ceiling on its session roots",
+      (permission) =>
+        withWorktreeWorld(false, async ({ canonicalWorkspace, worktree, stage, replay }) => {
+          const canonical = await stage(canonicalWorkspace, "before-worktree.png");
+          const own = await stage(worktree, "own.png");
+          const read = (
+            imagePath: string,
+            factWorkspaceDir: string,
+            admittedRunContext: EmbeddedRunAttemptParams["admittedRunContext"],
+          ) => replay({ workspaceDir: worktree, imagePath, factWorkspaceDir, admittedRunContext });
+          // Control: the same admitted operator path without a ceiling widens.
+          const operator = createTestOperatorAuthority({ profileId: "guest", scopes: [] });
+          const open = prepareSystemAgentRunAdmission(
+            {},
+            "media",
+            "main",
+            "test",
+            undefined,
+            operator,
+          );
+          onTestFinished(open.close);
+          const uncapped = await open.admit("plugin-harness", "fixture");
+          expect(await read(canonical, canonicalWorkspace, uncapped)).toEqual(loaded);
+          const capped = await prepareParticipationTestRun({
+            kind: "send",
+            profileId: "guest",
+            sessionKey: "agent:main:guest",
+            permission,
+          }).preparedRunAdmission.admit("plugin-harness", "fixture");
+          expect(await read(canonical, canonicalWorkspace, capped)).toEqual(refused);
+          expect(await read(own, worktree, capped)).toEqual(loaded);
+        }),
+    );
 
     it("loads the session's own worktree media and the canonical session's media (controls)", () =>
       withWorktreeWorld(false, async ({ canonicalWorkspace, worktree, stage, replay }) => {
