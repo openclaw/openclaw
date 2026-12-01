@@ -355,7 +355,8 @@ export function TemplatesDetailView(props: { view: TemplatesCatalogViewProps }) 
             <SettingsPage wide carapace>
               <PluginDetailShell
                 id="template-catalog-detail"
-                name={detail()?.agentName ?? selected().displayName}
+                // The manifest name belongs to the agent Add creates, not the catalog listing.
+                name={selected().displayName}
                 summary={detail()?.agentDescription ?? selected().summary}
                 backHref={pathForRoute("templates", view().basePath)}
                 backLabel={t("tabs.templates")}

@@ -39,17 +39,33 @@ suite.define(() => {
   it.each([400, 820, 1280])(
     "keeps the clicked release visible while its contents load at %i px",
     async (width) => {
-      const { page, gateway } = await fixture(
-        { width, height: 820 },
-        { ...workflowOperator, iconUrl: "/apple-touch-icon.png" },
-      );
+      const entry = {
+        ...workflowOperator,
+        // The agent created by a Template can have a shorter name than the catalog listing.
+        displayName:
+          width === 400
+            ? "Workflow Operator for International Travel and Field Operations"
+            : workflowOperator.displayName,
+        iconUrl: "/apple-touch-icon.png",
+      };
+      const { page, gateway } = await fixture({ width, height: 820 }, entry);
+      if (width === 400) {
+        const category = page.getByRole("button", { name: "Research", exact: true });
+        await category.click();
+        await page.locator("[data-templates-search]").fill("workflow");
+        await gateway.waitForRequest("templates.catalog.search", {
+          match: { category: "research", query: "workflow" },
+        });
+        await page.locator("[data-templates-results] [data-templates-entry]").first().waitFor();
+      }
       await gateway.deferNext(detailMethod);
       const card = page.locator("[data-templates-entry]").first();
       await card.locator(".agents-home__template-card-link").click();
       await gateway.waitForRequest(detailMethod, { match: workflowRelease });
       const detail = page.locator(".plugin-catalog-detail");
       const hero = detail.locator(".plugin-catalog-detail__hero");
-      await hero.getByRole("heading", { name: workflowOperator.displayName }).waitFor();
+      const title = hero.getByRole("heading", { name: entry.displayName, exact: true });
+      await title.waitFor();
       expect(await hero.locator("img[src='/apple-touch-icon.png']").count()).toBe(1);
       await hero.getByRole("link", { name: "@openclaw" }).waitFor();
       await detail.getByText(workflowOperator.summary).waitFor();
@@ -75,8 +91,19 @@ suite.define(() => {
       await gateway.resolveDeferred(detailMethod);
       await detail.getByText(soulExcerpt, { exact: true }).waitFor();
       expect(await stable()).toEqual(before);
+      expect(await title.isVisible()).toBe(true);
       expect(await add.isEnabled()).toBe(true);
       expect(await gateway.getRequests("templates.add.apply")).toHaveLength(0);
+      if (width === 400) {
+        await detail.getByRole("link", { name: "Templates", exact: true }).click();
+        await page.locator("[data-templates-results] [data-templates-entry]").first().waitFor();
+        expect(await page.locator("[data-templates-search]").inputValue()).toBe("workflow");
+        expect(
+          await page
+            .getByRole("button", { name: "Research", exact: true })
+            .getAttribute("aria-pressed"),
+        ).toBe("true");
+      }
     },
   );
 
