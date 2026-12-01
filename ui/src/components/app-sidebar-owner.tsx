@@ -90,7 +90,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   isOrdinaryPinRoot(pin: SidebarRecentSession): boolean {
-    // Only the Gateway-filtered roster establishes involvement. A readable descriptor does not.
+    // Involving me requires membership in the roster returned by the Gateway.
     if (pin.offPageRoot && !this.sessionInvolvingMeFilterActive) {
       return !this.catalogOnlySessionKeys()?.has(pin.key);
     }
