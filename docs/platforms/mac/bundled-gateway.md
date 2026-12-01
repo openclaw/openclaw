@@ -396,7 +396,9 @@ directory to the child. To use a separate PostgreSQL config, set
 `OPENCLAW_CONFIG_PATH` when launching the app. Changing only the config keeps
 the profile's state directory, including its `.env` file. Set the Gateway's
 credentials in the selected config or the app environment. Use a separate state
-directory or named profile when you also need separate credentials.
+directory or named profile when you also need separate credentials. To use
+background hosting, select PostgreSQL in that profile's standard
+`openclaw.json`.
 
 Set `OPENCLAW_STATE_DIR` to a local path only when you need an override.
 `openclaw doctor` warns about common cloud-synced state paths and recommends

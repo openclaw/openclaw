@@ -44,14 +44,23 @@ struct OpenClawPaths {
     }
 
     func usesServicePaths(for profile: AppProfile) -> Bool {
-        let standard = Self(profile: profile, statePath: nil, configPath: nil)
+        self.matches(Self(profile: profile, statePath: nil, configPath: nil))
+    }
+
+    func childStateDirectory(for profile: AppProfile) -> URL {
+        let standard = profile.stateDirectoryURL()
+        return self.stateDirectory.resolvingSymlinksInPath().standardizedFileURL.path ==
+            standard.resolvingSymlinksInPath().standardizedFileURL.path ? standard : self.stateDirectory
+    }
+
+    func matches(_ other: Self) -> Bool {
         func resolvedPath(_ url: URL) -> String {
             url.resolvingSymlinksInPath().standardizedFileURL.path
         }
         // Relative includes follow the selected file's parent, even when the file is a symlink.
-        return resolvedPath(self.stateDirectory) == resolvedPath(standard.stateDirectory) &&
+        return resolvedPath(self.stateDirectory) == resolvedPath(other.stateDirectory) &&
             resolvedPath(self.config.deletingLastPathComponent()) ==
-            resolvedPath(standard.config.deletingLastPathComponent()) &&
-            resolvedPath(self.config) == resolvedPath(standard.config)
+            resolvedPath(other.config.deletingLastPathComponent()) &&
+            resolvedPath(self.config) == resolvedPath(other.config)
     }
 }

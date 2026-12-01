@@ -308,7 +308,7 @@ extension GatewayProcessManager {
         environment["PATH"] = ([runtime.bun.deletingLastPathComponent().path] + servicePaths + searchPaths)
             .filter { seen.insert($0).inserted }.joined(separator: ":")
         environment["OPENCLAW_PROFILE"] = profile.name ?? "default"
-        environment["OPENCLAW_STATE_DIR"] = paths.stateDirectory.path
+        environment["OPENCLAW_STATE_DIR"] = paths.childStateDirectory(for: profile).path
         environment["OPENCLAW_CONFIG_PATH"] = paths.config.path
         return environment
     }

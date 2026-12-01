@@ -419,6 +419,16 @@ struct GatewayEndpointStoreTests {
         #expect(resolved == (isRemote ? "stale-environment-secret" : "configured-secret"))
     }
 
+    @Test(arguments: [true, false])
+    func `alternate local config only uses credentials from its matching service`(matches: Bool) {
+        let local = ["OPENCLAW_CONFIG_PATH": "/fixture/postgres.json"]
+        let service = self.makeLaunchAgentSnapshot(env: matches ? local : [:], token: "service-token")
+        let root: [String: Any] = ["gateway": ["auth": ["mode": "token"], "remote": ["token": "remote-token"]]]
+        let credential = GatewayEndpointStore.resolveGatewayCredential(
+            .token, isRemote: false, root: root, env: local, launchdSnapshot: service)
+        #expect(credential == (matches ? "service-token" : nil))
+    }
+
     @Test func `resolve gateway token prefers env and falls back to launchd`() {
         let snapshot = self.makeLaunchAgentTokenSnapshot("launchd-token")
 

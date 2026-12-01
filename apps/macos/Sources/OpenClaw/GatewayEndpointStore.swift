@@ -144,6 +144,10 @@ actor GatewayEndpointStore {
         env: [String: String],
         launchdSnapshot: LaunchAgentPlistSnapshot? = nil) -> String?
     {
+        let serviceMatches = isRemote || launchdSnapshot.map {
+            Self.localServiceMatchesSelection(environment: env, service: $0.environment)
+        } ?? true
+        let launchdSnapshot = serviceMatches ? launchdSnapshot : nil
         let serviceEnv = launchdSnapshot?.environment ?? [:]
         if !isRemote,
            self.localAuthSurface(root: root, env: env, launchdSnapshot: launchdSnapshot) != kind.rawValue
@@ -189,7 +193,7 @@ actor GatewayEndpointStore {
         if let configured {
             return configured
         }
-        guard !isRemote else { return nil }
+        guard !isRemote, serviceMatches else { return nil }
         let serviceValue = kind == .token ? launchdSnapshot?.token : launchdSnapshot?.password
         if let serviceValue = serviceValue?.nonEmpty {
             return serviceValue
@@ -201,6 +205,22 @@ actor GatewayEndpointStore {
         case .token: GatewayRemoteConfig.resolveTokenString(root: root)
         case .password: GatewayRemoteConfig.resolvePasswordString(root: root)
         }
+    }
+
+    private static func localServiceMatchesSelection(
+        environment: [String: String], service: [String: String]) -> Bool
+    {
+        guard environment["OPENCLAW_CONFIG_PATH"]?.nonEmpty != nil ||
+            environment["OPENCLAW_STATE_DIR"]?.nonEmpty != nil else { return true }
+        let profile = AppProfile(environment: environment)
+        let selected = OpenClawPaths(profile: profile, environment: environment)
+        if selected.usesServicePaths(for: profile) { return true }
+        var service = service
+        if service["OPENCLAW_PROFILE"]?.nonEmpty == nil {
+            service["OPENCLAW_PROFILE"] = profile.name ?? "default"
+        }
+        return AppProfile(environment: service) == profile &&
+            selected.matches(OpenClawPaths(profile: profile, environment: service))
     }
 
     private static func localAuthMode(root: [String: Any]) -> String? {
