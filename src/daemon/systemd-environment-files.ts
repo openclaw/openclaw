@@ -136,6 +136,7 @@ export async function readSystemdEnvironmentFile(
   const environment: Record<string, string> = {};
   const literalShellReferenceKeys = new Set<string>();
   const content = await fs.readFile(pathname, "utf8");
+  let version = managerVersion;
   // A header starts a physical line; only the value parser knows which newline ends it.
   const header = /(?:^|[\r\n])[ \t]*(?:([#;])|([^#;= \t\r\n][^=\r\n]*)=)/gu;
   for (let match = header.exec(content); match; match = header.exec(content)) {
@@ -156,13 +157,13 @@ export async function readSystemdEnvironmentFile(
           ) {
             break;
           }
-          if (managerVersion === undefined) {
+          if (version === undefined) {
             throw new UnknownSystemdCommentSyntax();
           }
-          if (typeof managerVersion !== "number") {
-            managerVersion = await managerVersion();
+          if (typeof version !== "number") {
+            version = await version();
           }
-          if (managerVersion >= 254) {
+          if (version >= 254) {
             break;
           }
         }

@@ -136,9 +136,9 @@ it.skipIf(process.platform === "win32").each([252, 259, undefined])(
     await fs.writeFile(drop, `[Service]\nEnvironmentFile=-${file}\n`);
     const content = [
       "PORT=first",
-      "# note" + "\\",
+      "# note\\",
       "PORT=second",
-      "; note" + "\\",
+      "; note\\",
       "ONLY_MODERN=1",
       "OPENCLAW_GATEWAY_TOKEN=synthetic",
     ].join("\n");
