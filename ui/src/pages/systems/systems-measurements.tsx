@@ -89,7 +89,7 @@ export function SystemMeasurements(props: {
   const observedAt = () => row().node?.hostStats?.updatedAtMs ?? controller().sampledAtMs();
   const gatewayHost = () => row()!.environment.id === "gateway";
   const lastKnown = () =>
-    !controller().connected() ||
+    !controller().telemetryIsCurrent(row()) ||
     row()!.environment.status !== "available" ||
     Boolean(controller().state.inventory?.errors[gatewayHost() ? "systemInfo" : "nodes"]) ||
     (observedAt() !== null &&

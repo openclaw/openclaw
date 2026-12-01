@@ -100,6 +100,7 @@ export function createSystems(context: ApplicationContext) {
   let subscriptions: Array<() => void> = [];
 
   type TelemetrySource = "systemInfo" | "nodes";
+  const telemetryEpochs: Partial<Record<TelemetrySource, number>> = {};
   const telemetryRequests = new Map<
     TelemetrySource,
     { controller: AbortController; selection: string | null | undefined }
@@ -441,6 +442,7 @@ export function createSystems(context: ApplicationContext) {
         delete errors[source];
         state.inventory = { ...state.inventory, ...patch, errors };
         state.rows = projectSystemsTelemetry(state.rows, patch);
+        telemetryEpochs[source] = scope.epoch;
         recordTelemetry(source === "systemInfo");
       } catch (error) {
         const inventoryFailure = await inventoryReady;
@@ -482,6 +484,11 @@ export function createSystems(context: ApplicationContext) {
     connected,
     needsInventoryRefresh,
     loading,
+    // A reconnect retains the old numbers, but only an accepted read makes them current.
+    telemetryIsCurrent: (row: SystemsInventoryRow) =>
+      connected() &&
+      telemetryEpochs[row.environment.id === "gateway" ? "systemInfo" : "nodes"] ===
+        lifecycle.epoch,
     telemetryLoading: (row: SystemsInventoryRow) =>
       row.environment.id === "gateway"
         ? telemetryRequests.has("systemInfo")
