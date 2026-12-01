@@ -29,7 +29,9 @@ export const PROVIDER_ICON_MAX_BYTES = 2 * 1024 * 1024;
 export const PROVIDER_ICON_MAX_SIDE = 4096;
 const MAX_PIXELS = 16 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 5000;
-export const REMOTE_CACHE_MS = 5 * 60 * 1000;
+const REMOTE_CACHE_MS = 5 * 60 * 1000;
+// A failed load is retained briefly so a broken URL does not re-fetch on every request.
+const FAILURE_RETAIN_MS = 30_000;
 const processor = createImageProcessorWithPixelLimits({
   inputPixels: MAX_PIXELS,
   outputPixels: 256 * 256,
@@ -129,17 +131,13 @@ function loadProviderIcon(
   remoteIcons.set(key, entry);
   void entry.image.then((image) => {
     if (!image) {
-      entry.expiresAt = monotonicNow() + 30_000;
+      entry.expiresAt = monotonicNow() + FAILURE_RETAIN_MS;
     }
   });
   return entry.image;
 }
 
-export function clearProviderIconCacheForTest(): void {
-  remoteIcons.clear();
-}
-
-export async function handleProviderIconHttpRequest(
+export async function handleProviderIconHttpRequestTEMP(
   req: IncomingMessage,
   res: ServerResponse,
   opts: GatewayHttpRequestAuthOptions & { config: OpenClawConfig; basePath?: string },
