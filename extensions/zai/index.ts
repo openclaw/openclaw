@@ -72,21 +72,38 @@ function wrapZaiStreamFn(ctx: ProviderWrapStreamFnContext) {
   });
 }
 
+type SimpleReasoningLevel = NonNullable<NonNullable<Parameters<StreamFn>[2]>["reasoning"]>;
+
+function readRowDefaultReasoning(compat: unknown): SimpleReasoningLevel | undefined {
+  if (typeof compat !== "object" || compat === null || !("defaultThinkingLevel" in compat)) {
+    return undefined;
+  }
+  switch (compat.defaultThinkingLevel) {
+    case "off":
+    case "minimal":
+    case "low":
+    case "medium":
+    case "high":
+    case "xhigh":
+    case "max":
+      return compat.defaultThinkingLevel;
+    default:
+      return undefined;
+  }
+}
+
 function wrapZaiSimpleCompletionStreamFn(ctx: ProviderWrapStreamFnContext): StreamFn {
   // Direct completion wrappers are prepared once and reused across requests.
   return (model, context, options) => {
-    const rowDefault = (model.compat as { defaultThinkingLevel?: unknown } | undefined)
-      ?.defaultThinkingLevel;
+    const rowDefault = readRowDefaultReasoning(model.compat);
     const thinkingLevel =
       options?.reasoning ??
       ctx.thinkingLevel ??
-      (typeof rowDefault === "string"
-        ? (rowDefault as ProviderWrapStreamFnContext["thinkingLevel"])
-        : undefined) ??
+      rowDefault ??
       resolveThinkingProfile({ provider: ctx.provider, modelId: model.id }).defaultLevel;
     const nextOptions =
-      options?.reasoning === undefined && typeof rowDefault === "string"
-        ? { ...options, reasoning: thinkingLevel }
+      options?.reasoning === undefined && rowDefault !== undefined
+        ? { ...options, reasoning: rowDefault }
         : options;
     return wrapZaiStreamFn({ ...ctx, modelId: model.id, thinkingLevel })(
       model,
