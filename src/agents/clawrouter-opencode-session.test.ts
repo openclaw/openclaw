@@ -560,6 +560,7 @@ describe("actual OpenCode proxy SDK session bridge", () => {
           });
           const host = getAiTransportHost();
           const projected = host.inheritManagedTransport(prepared, { ...prepared });
+          expect(plugin.resolveTransportTurnState).toBeTypeOf("function");
           const state = host.plugin.resolveTransportTurnState({
             provider: "clawrouter",
             modelId: model.id,
@@ -574,6 +575,7 @@ describe("actual OpenCode proxy SDK session bridge", () => {
               transport: "stream",
             },
           });
+          expect(state).toEqual({ headers: { "x-opencode-session": "native-conversation" } });
           const stream = host.plugin.wrapSimpleCompletionStream({
             provider: "clawrouter",
             context: {
@@ -603,6 +605,8 @@ describe("actual OpenCode proxy SDK session bridge", () => {
             })
           ).result();
           expect(result.stopReason, result.errorMessage).toBe("stop");
+          expect(result.provider).toBe("clawrouter");
+          expect(result.model).toBe(model.id);
           expect(requests).toHaveLength(1);
           expect(requests[0]?.url).toBe(expectedUrl);
           expect(requests[0]?.headers.get("x-clawrouter-session-id")).toBe("native-conversation");

@@ -24,7 +24,7 @@ import {
 } from "./capability-offers.js";
 import { converseBaseUrl, selectConverseOffer } from "./converse-offer.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
-import { selectOpenCodeProxyOffer } from "./opencode-session.js";
+import { selectOpenCodeProxyOffer } from "./opencode-offer.js";
 import { CLAWROUTER_ROUTE_METADATA_KEY as ROUTE_METADATA_KEY } from "./provider-policy-api.js";
 
 export const decisionCapabilities = ModelInferenceCapabilitiesSchema.parse(

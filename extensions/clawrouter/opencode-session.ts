@@ -16,8 +16,10 @@ import {
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { containsAsciiControlCharacter } from "openclaw/plugin-sdk/string-normalization-runtime";
-import type { ClawRouterCapabilityOffer } from "./capability-offers.js";
+import { OPEN_CODE_TRANSPORTS } from "./opencode-offer.js";
 import { CLAWROUTER_ROUTE_METADATA_KEY } from "./provider-policy-api.js";
+
+export { selectOpenCodeProxyOffer } from "./opencode-offer.js";
 
 const NATIVE_SESSION = "x-opencode-session";
 const ROUTER_SESSION = "x-clawrouter-session-id";
@@ -27,80 +29,6 @@ const SESSION_HEADERS = new Set([
   "x-claude-code-session-id",
   "session-id",
 ]);
-
-const OPEN_CODE_TRANSPORTS = [
-  {
-    api: "openai-responses",
-    capability: "llm.responses",
-    format: "openai.responses",
-    suffix: "/responses",
-  },
-  {
-    api: "openai-completions",
-    capability: "llm.chat",
-    format: "openai.chat_completions",
-    suffix: "/chat/completions",
-  },
-  {
-    api: "anthropic-messages",
-    capability: "llm.messages",
-    format: "anthropic.messages",
-    suffix: "/v1/messages",
-  },
-] as const;
-
-/** Select only offers already validated against this credential's catalog origin. */
-export function selectOpenCodeProxyOffer(
-  providerId: string,
-  modelId: string,
-  upstream: string,
-  capabilities: readonly string[],
-  offers: readonly ClawRouterCapabilityOffer[],
-) {
-  if (
-    (providerId !== "opencode" && providerId !== "opencode-go") ||
-    modelId !== `${providerId}/${upstream}`
-  ) {
-    return undefined;
-  }
-  for (const transport of OPEN_CODE_TRANSPORTS) {
-    if (!capabilities.includes(transport.capability)) {
-      continue;
-    }
-    const eligible = offers.filter(
-      (offer) =>
-        offer.providerId === providerId &&
-        offer.model?.id === modelId &&
-        offer.model.upstream === upstream &&
-        offer.methods.includes("POST") &&
-        offer.requestFormat === transport.format &&
-        offer.responseFormat === transport.format &&
-        offer.url.endsWith(transport.suffix) &&
-        (offer.routeKind === "native" || offer.routeKind === "unified"),
-    );
-    const native = eligible.filter((offer) => offer.routeKind === "native");
-    const selected = native.length > 0 ? native : eligible;
-    // Multiple distinct endpoint declarations are not ordered routing policy.
-    if (selected.length !== 1) {
-      if (selected.length > 1) {
-        return undefined;
-      }
-      continue;
-    }
-    const offer = selected[0]!;
-    return {
-      providerId,
-      modelId,
-      upstream,
-      api: transport.api,
-      endpoint: offer.endpoint,
-      url: offer.url,
-      routeKind: offer.routeKind,
-      baseUrl: offer.url.slice(0, -transport.suffix.length),
-    };
-  }
-  return undefined;
-}
 
 function selectedOpenCode(model: ProviderRuntimeModel, sourceApi = model.api) {
   if (model.provider !== "clawrouter") {
