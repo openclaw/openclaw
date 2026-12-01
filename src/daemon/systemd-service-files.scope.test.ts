@@ -6,16 +6,17 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { ExecResult } from "./exec-file.js";
 import { findSystemdServiceAccountMismatch } from "./service-inspection-error.js";
 import type { SystemdServiceReadTarget } from "./service-types.js";
+import * as stateIdentity from "./systemd-state-identity.js";
 
 const systemBus = vi.hoisted(() => vi.fn<typeof import("./systemd-exec.js").execBusctlSystem>());
 const userBus = vi.hoisted(() => vi.fn<typeof import("./systemd-exec.js").execBusctlUser>());
 const findScope = vi.hoisted(() => vi.fn());
-vi.mock("./systemd-service-account-command.js", async (original) => ({
-  ...(await original<typeof import("./systemd-service-account-command.js")>()),
-  readSystemdManagerRuntimeEnvironment: async ({ passed }: { passed: string[] }) => ({
-    NODE_OPTIONS: passed.includes("NODE_OPTIONS") ? "--no-experimental-sqlite" : "--trace-warnings",
-    LD_LIBRARY_PATH: "/executor/lib",
-  }),
+const defaultsProperty = vi.hoisted(() =>
+  vi.fn<typeof import("../process/exec.js").runCommandBuffered>(),
+);
+vi.mock("../process/exec.js", async (original) => ({
+  ...(await original<typeof import("../process/exec.js")>()),
+  runCommandBuffered: defaultsProperty,
 }));
 vi.mock("./systemd-exec.js", async (original) => ({
   ...(await original<typeof import("./systemd-exec.js")>()),
@@ -56,6 +57,14 @@ const defaults = {
 };
 let state = { ...defaults };
 
+const privateReply = (stdout: string, stderr = "", code = 0) => ({
+  stdout: Buffer.from(stdout),
+  stderr: Buffer.from(stderr),
+  code,
+  termination: "exit" as const,
+  signal: null,
+  killed: false,
+});
 const success = (stdout: string): ExecResult => nativeExit(stdout);
 const property = (type: string, data: unknown) => ({ type, data });
 const reply = (type: string, data: unknown) => success(JSON.stringify(property(type, data)));
@@ -362,18 +371,85 @@ describe("system-scope effective command", () => {
     },
   );
 
-  it("retains passed loader settings before applying unit overrides and exact unsets", async () => {
+  it.each(["absent", "equal", "different", "malformed", "denied"])(
+    "projects only required manager keys before an exact unset (%s)",
+    async (mode) => {
+      const unrelatedKey = "UNRELATED_MANAGER_FIXTURE";
+      const unrelatedValue = "not-for-the-runtime-probe";
+      const entries = [unrelatedKey + "=" + unrelatedValue, "NODE_OPTIONS=--inspect"];
+      if (mode !== "absent") {
+        entries.push("LD_LIBRARY_PATH=" + (mode === "different" ? "/other" : "/unit/lib"));
+      }
+      defaultsProperty.mockResolvedValue(
+        privateReply(
+          "as " +
+            entries.length +
+            " " +
+            entries.map((entry) => JSON.stringify(entry)).join(" ") +
+            (mode === "malformed" ? " trailing" : ""),
+          mode === "denied" ? entries[0] : "",
+          mode === "denied" ? 1 : 0,
+        ),
+      );
+      state.serviceUser = "other";
+      state.passed = ["NODE_OPTIONS"];
+      state.assignments = ["HOME=/srv/other", "PATH=/unit/bin", "NODE_OPTIONS=--trace-warnings"];
+      state.unset = ["LD_LIBRARY_PATH=/unit/lib"];
+      const mismatch = await readLoaded().catch(findSystemdServiceAccountMismatch);
+      if (!mismatch || !("readEnvironment" in mismatch)) {
+        throw new Error("Expected cross-account unit");
+      }
+      const read = mismatch.readEnvironment(1_000);
+      if (mode === "malformed" || mode === "denied") {
+        await expect(read).rejects.toMatchObject({
+          message: "Could not inspect systemd's runtime environment.",
+        });
+      } else {
+        await expect(read).resolves.toEqual({
+          HOME: "/srv/other",
+          PATH: "/unit/bin",
+          NODE_OPTIONS: "--trace-warnings",
+          ...(mode === "different" ? { LD_LIBRARY_PATH: "/other" } : {}),
+        });
+      }
+      expect(defaultsProperty).toHaveBeenLastCalledWith(
+        [
+          "/usr/bin/busctl",
+          "--system",
+          "--auto-start=no",
+          "get-property",
+          ":1.42",
+          "/org/freedesktop/systemd1",
+          "org.freedesktop.systemd1.Manager",
+          "Environment",
+        ],
+        expect.objectContaining({ discardOutput: { stderr: true } }),
+      );
+    },
+  );
+
+  it.each([245, 257])("preserves systemd %i's service HOME and search PATH", async (version) => {
     state.serviceUser = "other";
-    state.passed = ["NODE_OPTIONS"];
-    state.assignments = ["LD_LIBRARY_PATH=/unit/lib"];
-    state.unset = ["NODE_OPTIONS=--trace-warnings", "LD_LIBRARY_PATH=/unit/lib"];
+    state.assignments = [];
+    vi.spyOn(stateIdentity, "readSystemdAccountHome").mockResolvedValue("/home/other");
+    defaultsProperty
+      .mockReset()
+      .mockResolvedValueOnce(
+        privateReply('as 2 "HOME=/manager" "PATH=/default/bin"\ns "' + version + '"'),
+      );
+    if (version >= 255) {
+      defaultsProperty.mockResolvedValueOnce(privateReply('b false\nas 2 "/one" "/two"'));
+    }
     const mismatch = await readLoaded().catch(findSystemdServiceAccountMismatch);
     if (!mismatch || !("readEnvironment" in mismatch)) {
       throw new Error("Expected cross-account unit");
     }
-    await expect(mismatch.readEnvironment(1_000)).resolves.toEqual({
-      NODE_OPTIONS: "--no-experimental-sqlite",
-    });
+    await expect(mismatch.readEnvironment(1_000)).resolves.toEqual(
+      version === 245
+        ? { HOME: "/home/other", PATH: "/default/bin" }
+        : { HOME: "/manager", PATH: "/one:/two" },
+    );
+    expect(defaultsProperty).toHaveBeenCalledTimes(version === 245 ? 1 : 2);
   });
 
   it.each(["uid", "replacement"])("rejects an unverified system manager: %s", async (fault) => {

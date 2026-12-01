@@ -302,6 +302,8 @@ async function readSystemdManagerCommand(
                 (
                   await readSnapshot((explicit) =>
                     readSystemdManagerRuntimeEnvironment({
+                      destination,
+                      unitPath,
                       user,
                       passed,
                       unset,

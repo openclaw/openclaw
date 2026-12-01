@@ -21,7 +21,7 @@ import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection
 import { gatewayServiceCommandMatchesRoot } from "../daemon/service-layout.js";
 import { execSystemctl } from "../daemon/systemd-exec.js";
 import {
-  ConditionalSystemdLoaderError,
+  UnresolvedSystemdPassEnvironmentError,
   SYSTEMD_RUNTIME_ENV_KEYS,
   findRootOwnedRunuser,
   resolveServiceAccountName,
@@ -167,11 +167,11 @@ export async function updateSystemServicePackage(
   const environment = await unit
     .readEnvironment(Math.min(remaining(), 10_000))
     .catch((cause: unknown) => {
-      if (cause instanceof ConditionalSystemdLoaderError) {
+      if (cause instanceof UnresolvedSystemdPassEnvironmentError) {
         throw new Error(`${cause.message} The package was not changed.`);
       }
       throw new Error(
-        `Could not establish the runtime environment of ${unit.unitName}. Check systemd-run, PassEnvironment=, and the unit's environment files. The package was not changed.`,
+        `Could not establish the runtime environment of ${unit.unitName}. Check the system manager and the unit's environment files. The package was not changed.`,
       );
     });
   // Keep loader assignments off the command line and out of the privileged runuser environment.

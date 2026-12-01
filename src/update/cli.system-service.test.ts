@@ -392,6 +392,8 @@ it.each(["LD_LIBRARY_PATH", "LD_PRELOAD"])(
     const mismatch = serviceAccountMismatch();
     mismatch.mismatch.readEnvironment = (timeoutMs) =>
       readSystemdManagerRuntimeEnvironment({
+        destination: ":1.42",
+        unitPath: "/org/freedesktop/systemd1/unit/test",
         user: "only-a-test-account",
         passed: [key],
         unset: [key + "=/private/fixture"],
@@ -400,7 +402,9 @@ it.each(["LD_LIBRARY_PATH", "LD_PRELOAD"])(
       });
     native.command.mockRejectedValue(mismatch);
     const update = updateCommand({ yes: true });
-    await expect(update).rejects.toThrow("Cannot safely inspect inherited " + key);
+    await expect(update).rejects.toThrow(
+      "Cannot verify " + key + " inherited through PassEnvironment=",
+    );
     await expect(update).rejects.not.toThrow("/private/fixture");
     expect(native.probe).not.toHaveBeenCalled();
     expect(native.install).not.toHaveBeenCalled();

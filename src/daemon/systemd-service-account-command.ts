@@ -1,7 +1,10 @@
 import fs from "node:fs/promises";
+import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { runCommandBuffered } from "../process/exec.js";
 import { execFileUtf8 } from "./exec-file.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
+import { decodeLegacyBusctlOutput } from "./systemd-busctl-legacy.js";
+import { readSystemdAccountHome } from "./systemd-state-identity.js";
 
 /** util-linux installs runuser in one of these root-owned locations; PATH is never consulted. */
 const RUNUSER_PATHS = ["/usr/sbin/runuser", "/sbin/runuser"] as const;
@@ -33,16 +36,18 @@ export const SYSTEMD_RUNTIME_ENV_KEYS = [
   "OPENCLAW_SQLITE_LIBRARY",
 ];
 
-export class ConditionalSystemdLoaderError extends Error {
+export class UnresolvedSystemdPassEnvironmentError extends Error {
   constructor(key: string) {
     super(
-      `Cannot safely inspect inherited ${key} with a value-specific UnsetEnvironment=. Set the loader value explicitly in the unit or unset it by name, then retry.`,
+      `Cannot verify ${key} inherited through PassEnvironment=. Set it in the unit's Environment= or EnvironmentFile=, or unset it by name, then retry.`,
     );
   }
 }
 
-/** Ask the system executor, not Manager.Environment: PassEnvironment reads executor getenv. */
+/** Manager defaults are not the executor's getenv() used by PassEnvironment. */
 export async function readSystemdManagerRuntimeEnvironment(params: {
+  destination: string;
+  unitPath: string;
   user: string;
   passed: string[];
   unset: string[];
@@ -55,76 +60,114 @@ export async function readSystemdManagerRuntimeEnvironment(params: {
   if (!needed.length) {
     return {};
   }
-  // A dynamic reader would load the library before it could compare the inherited value.
-  // Explicit assignments and unconditional unsets are already excluded from needed.
-  for (const key of ["LD_PRELOAD", "LD_LIBRARY_PATH"]) {
-    if (
-      needed.includes(key) &&
-      params.unset.some((assignment) => assignment.startsWith(key + "="))
-    ) {
-      throw new ConditionalSystemdLoaderError(key);
+  const passed = needed.find((key) => params.passed.includes(key));
+  if (passed) {
+    throw new UnresolvedSystemdPassEnvironmentError(passed);
+  }
+  // The reply may contain secrets. Read it only after package identification, through a
+  // private bounded pipe, never the CLI/logging path. Decoder and transport errors stay here.
+  const unavailable = () => new Error("Could not inspect systemd's runtime environment.");
+  const deadline = performance.now() + params.timeoutMs;
+  const read = async (path: string, iface: string, properties: Record<string, string>) => {
+    const timeoutMs = Math.floor(deadline - performance.now());
+    if (timeoutMs <= 0) {
+      throw unavailable();
     }
-  }
-  const unavailable = () =>
-    new Error("Could not inspect the systemd executor's runtime environment.");
-  const id = await execFileUtf8("/usr/bin/id", ["-u", "--", params.user], {
-    timeout: Math.min(params.timeoutMs, 1_000),
-  });
-  const uid = id.stdout.trim();
-  if (id.code !== 0 || !/^[1-9]\d*$/u.test(uid)) {
-    throw unavailable();
-  }
-  // Start only an unprivileged, collected reader. Never fetch the manager's whole environment,
-  // or load a shadowed LD_PRELOAD/LD_LIBRARY_PATH that the real executable would not see.
-  const passed = needed.filter((key) => params.passed.includes(key));
-  const shadowed = SYSTEMD_RUNTIME_ENV_KEYS.filter((key) => !needed.includes(key));
-  const result = await runCommandBuffered(
-    [
-      "/usr/bin/systemd-run",
-      "--system",
-      "--quiet",
-      "--wait",
-      "--pipe",
-      "--collect",
-      `--uid=${uid}`,
-      "--property=NoNewPrivileges=yes",
-      `--property=RuntimeMaxSec=${Math.ceil(params.timeoutMs / 1000)}`,
-      ...(passed.length ? [`--property=PassEnvironment=${passed.join(" ")}`] : []),
-      ...(shadowed.length ? [`--property=UnsetEnvironment=${shadowed.join(" ")}`] : []),
-      "--",
-      "/bin/sh",
-      "-s",
-    ],
+    const reply = await runCommandBuffered(
+      [
+        "/usr/bin/busctl",
+        "--system",
+        "--auto-start=no",
+        "get-property",
+        params.destination,
+        path,
+        iface,
+        ...Object.keys(properties),
+      ],
+      {
+        cwd: "/",
+        baseEnv: resolveServiceManagerEnv(),
+        timeoutMs,
+        maxOutputBytes: 1024 * 1024,
+        discardOutput: { stderr: true },
+      },
+    );
+    if (reply.code !== 0 || reply.termination !== "exit" || reply.error) {
+      throw unavailable();
+    }
+    return decodeLegacyBusctlOutput(
+      reply.stdout.toString("utf8"),
+      Object.values(properties),
+      false,
+    );
+  };
+  try {
+    const environment: Record<string, string> = {};
+    const needsHome = needed.includes("HOME");
+    const needsPath = needed.includes("PATH");
+    let version = 0;
     {
-      cwd: "/",
-      baseEnv: resolveServiceManagerEnv(),
-      timeoutMs: params.timeoutMs,
-      maxOutputBytes: 1024 * 1024,
-      discardOutput: { stderr: true },
-      input: `printf '%s\\0' ${needed.map((key) => `"\${${key}+=}\${${key}-}"`).join(" ")}\n`,
-    },
-  );
-  const values = new TextDecoder("utf-8", { fatal: true }).decode(result.stdout).split("\0");
-  if (
-    result.code !== 0 ||
-    result.termination !== "exit" ||
-    values.pop() !== "" ||
-    values.length !== needed.length
-  ) {
-    throw unavailable();
-  }
-  return Object.fromEntries(
-    needed.flatMap((key, i) => {
-      const value = values[i];
-      if (!value) {
-        return [];
-      }
-      if (!value.startsWith("=")) {
+      const [entries, release] = await read(
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        { Environment: "as", ...((needsHome || needsPath) && { Version: "s" }) },
+      );
+      if (!isStringArray(entries)) {
         throw unavailable();
       }
-      return [[key, value.slice(1)]];
-    }),
-  );
+      for (const entry of entries) {
+        const split = entry.indexOf("=");
+        if (split < 1) {
+          throw unavailable();
+        }
+        const key = entry.slice(0, split);
+        if (needed.includes(key)) {
+          environment[key] = entry.slice(split + 1);
+        }
+      }
+      if (needsHome || needsPath) {
+        version = typeof release === "string" ? Number.parseInt(release, 10) : NaN;
+        if (!Number.isFinite(version)) {
+          throw unavailable();
+        }
+      }
+    }
+    // systemd overlays User='s login home and ExecSearchPath on manager defaults. These
+    // properties did not exist on older managers; don't require them for an ordinary unit.
+    const login = needsHome && version >= 255;
+    const search = needsPath && version >= 250;
+    let synthesizeHome = needsHome;
+    if (login || search) {
+      const settings = await read(params.unitPath, "org.freedesktop.systemd1.Service", {
+        ...(login && { SetLoginEnvironment: "b" }),
+        ...(search && { ExecSearchPath: "as" }),
+      });
+      if (login) {
+        synthesizeHome = settings[0] === true;
+      }
+      if (search) {
+        const paths = settings.at(-1);
+        if (!isStringArray(paths)) {
+          throw unavailable();
+        }
+        if (paths.length) {
+          environment.PATH = paths.join(":");
+        }
+      }
+    }
+    if (synthesizeHome) {
+      const home = await readSystemdAccountHome(params.user);
+      if (!home) {
+        throw unavailable();
+      }
+      if (home !== "/") {
+        environment.HOME = home;
+      }
+    }
+    return environment;
+  } catch {
+    throw unavailable();
+  }
 }
 
 /** runuser takes a login name, while systemd's User= also accepts a numeric UID. */
