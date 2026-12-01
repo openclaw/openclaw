@@ -397,6 +397,61 @@ describe("completed-effect budget (side_effect_budget)", () => {
   // rather than pinning timing-fragile behaviour here.
 
 
+  it("keeps batch termination non-terminal when every admitted call failed to settle", async () => {
+    // ClawSweeper P2: parallel admission can record a stop verdict for the
+    // second call before either body runs. If the admitted execution then
+    // fails (ok=false), settlement releases its reservation without spending,
+    // so the turn must NOT end on the pre-execution refusal verdict — the
+    // model keeps its retry opportunity with an unspent budget.
+    let executed = 0;
+    const failing: AgentTool = {
+      ...makeTool("deliver", []),
+      parameters: Type.Object({}, { additionalProperties: true }),
+      sideEffect: true,
+      execute: async () => {
+        executed += 1;
+        return { content: [{ type: "text", text: "boom" }], details: { ok: false } };
+      },
+    };
+    const { agent } = captureAgent([failing], {}, [
+      // One assistant message, two parallel calls of the same target: the
+      // second receives a stop verdict at admission; the first fails on settle.
+      [makeCall("deliver", { n: 1 }, "p1"), makeCall("deliver", { n: 2 }, "p2")],
+      answer,
+    ]);
+    await agent.prompt("start");
+
+    // Exactly one executed (admission cap); the refusal verdict did not end
+    // the turn, so the scripted final answer was still produced.
+    expect(executed).toBe(1);
+    const last = agent.state.messages.at(-1);
+    expect(last).toMatchObject({ role: "assistant" });
+    expect(
+      (agent.state.messages.at(-1) as { errorCode?: string } | undefined)?.errorCode,
+    ).not.toBe("side_effect_budget");
+  });
+
+  it("terminates the turn after a settled completion spends the budget", async () => {
+    // Counterpart guard: with a real success the refusal verdict IS terminal
+    // (the existing alternate-signature stop behaviour must survive).
+    const executed: string[] = [];
+    const { agent } = captureAgent(
+      [sideEffectTool("lobster", executed)],
+      {},
+      [
+        [makeCall("lobster", { action: "run" }, "t1")],
+        [makeCall("lobster", { action: "resume" }, "t2")],
+        answer,
+      ],
+    );
+    await agent.prompt("start");
+    expect(executed).toEqual(["lobster"]);
+    expect(agent.state.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      errorCode: "side_effect_budget",
+    });
+  });
+
   it("leaves tools without the sideEffect declaration unaffected by the budget", async () => {
     const executed: string[] = [];
     const { agent } = captureAgent([makeTool("read", executed)], {}, turns(5, (i) => makeCall("read", {}, `r${i}`)));

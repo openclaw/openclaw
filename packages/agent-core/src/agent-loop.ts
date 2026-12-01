@@ -759,16 +759,27 @@ async function executeToolCallGroups(
     throw mergeToolExecutionFailure(fatal, error).error;
   }
 
+  // Only a settled successful occupancy makes budget exhaustion terminal.
+  // If the admitted call failed (details.ok=false), settlement released its
+  // reservation without spending budget, so the model must keep the promised
+  // recovery opportunity instead of the batch ending on a refusal verdict
+  // recorded before execution (#204076 P2).
   if (sideEffectStopVerdict && finalizedCalls.length > 0) {
-    batch.onTerminalLoop?.();
-    return {
-      messages,
-      steeringMessages,
-      terminalToolCallIds: finalizedCalls.map((f) => f.toolCall.id),
-      terminate: true,
-      repeatStop: { ...sideEffectStopVerdict, count: sideEffectStopVerdict.completedCount },
-      ...(fatal ? { fatal } : {}),
-    };
+    // The refusal verdict's completedCount snapshot was taken before the
+    // settled calls charged their completions; read the authoritative count
+    // after settlement so a failed admitted call does not become terminal.
+    const completedCount = batch.sideEffectBudgetState?.counts.get(sideEffectStopVerdict.toolName);
+    if (completedCount !== undefined && completedCount > 0) {
+      batch.onTerminalLoop?.();
+      return {
+        messages,
+        steeringMessages,
+        terminalToolCallIds: finalizedCalls.map((f) => f.toolCall.id),
+        terminate: true,
+        repeatStop: { ...sideEffectStopVerdict, count: completedCount },
+        ...(fatal ? { fatal } : {}),
+      };
+    }
   }
   return {
     messages,

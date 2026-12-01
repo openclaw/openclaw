@@ -162,6 +162,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       runId: attempt.runId,
       contextTokenBudget: attempt.contextTokenBudget,
       executeTool: params.toolSearchCatalogExecutor,
+      // Catalog dispatch must charge the same run-owned map as the Agent session.
+      sideEffectBudgetState: params.sideEffectBudgetState,
     },
     pluginExecutionAuthority,
   );
