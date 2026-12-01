@@ -10,7 +10,6 @@ import { readTranscriptEventId } from "./session-accessor.sqlite-read.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import type { TranscriptRewriteOptions } from "./session-accessor.sqlite-transcript-rewrite.types.js";
 import {
-  readTranscriptGenerationInTransaction,
   readTranscriptMutationStateInTransaction,
   recordTranscriptReplacementMutation,
   rotateTranscriptGenerationInTransaction,
@@ -89,7 +88,15 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
           ? undefined
           : preparePriorWorkspaceRewriteInTransaction(database, resolved);
       const db = getSessionKysely(database.db);
-      const rewrite = prepareSqliteQuerySync<(typeof rewrites)[number]>(database.db, (parameter) =>
+      // An unbound writer has no validated generation. Capture it from the exact-row
+      // mutation before rotating the watermark, without another statement at commit.
+      const captureGeneration =
+        options.previousGeneration == null && !admissionUnchanged && !options.legacyTextStorage;
+      let previousGeneration = options.previousGeneration;
+      const rewrite = prepareSqliteQuerySync<
+        (typeof rewrites)[number],
+        { generation?: string | null }
+      >(database.db, (parameter) =>
         db
           .updateTable("transcript_events")
           .set(
@@ -121,13 +128,30 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
             options.legacyTextStorage ? "event_json" : transcriptEventJsonSql(database.db),
             "=",
             parameter((row) => row.expectedEventJson),
+          )
+          .$if(captureGeneration, (query) =>
+            query.returning((eb) =>
+              eb
+                .case()
+                .when("seq", "=", firstChangedSeq)
+                .then(
+                  eb
+                    .selectFrom("transcript_rewrite_watermarks")
+                    .select("generation")
+                    .where("session_id", "=", resolved.sessionId),
+                )
+                .else(null)
+                .end()
+                .as("generation"),
+            ),
           ),
       );
       for (const row of rewrites) {
         const result = rewrite(row);
-        if (result.numAffectedRows !== 1n) {
+        if (captureGeneration ? result.rows.length !== 1 : result.numAffectedRows !== 1n) {
           throw new SqliteTranscriptMutationConflictError(resolved.sessionId);
         }
+        previousGeneration ??= result.rows[0]?.generation;
         if (!options.legacyTextStorage) {
           clearSessionTranscriptActiveFacts(database.db, resolved.sessionId, row.seq);
         }
@@ -135,11 +159,6 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
       rewriteSessionActorContextStats(database, resolved, rewrites, projectionUnchanged);
       // Correlation and identical prompt captures preserve admitted input; other
       // payload rewrites still invalidate admissions and cursors.
-      const previousGeneration =
-        admissionUnchanged || options.legacyTextStorage
-          ? undefined
-          : (options.previousGeneration ??
-            readTranscriptGenerationInTransaction(database, resolved.sessionId));
       const generation = admissionUnchanged
         ? undefined
         : rotateTranscriptGenerationInTransaction(database, resolved.sessionId);
