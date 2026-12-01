@@ -186,7 +186,8 @@ export async function handleEmbeddedAssistantFailure(input: {
     !continuationFallback &&
     (terminalAssistantError ||
       isEmbeddedRunTimeoutFinal(attempt) ||
-      !isCurrentAttemptReplaySafe(attempt))
+      !isCurrentAttemptReplaySafe(attempt) ||
+      (assistantFailoverReason === "rate_limit" && !attempt.replayMetadata.replaySafe))
   ) {
     return buildOutcome(input, {
       action: "proceed",

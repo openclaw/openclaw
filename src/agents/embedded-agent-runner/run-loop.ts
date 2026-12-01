@@ -154,7 +154,9 @@ export async function runPreparedEmbeddedLoop(
   const runRetryBudget = createRunRetryBudget(
     resolveMaxRunRetryIterations(profileCandidates.length),
   );
-  const contextRecoveryState = createEmbeddedRunContextRecoveryState();
+  const contextRecoveryState = createEmbeddedRunContextRecoveryState(
+    transcriptContinuation ? true : undefined,
+  );
   let bootstrapPromptWarningSignaturesSeen =
     params.bootstrapPromptWarningSignaturesSeen ??
     (params.bootstrapPromptWarningSignature ? [params.bootstrapPromptWarningSignature] : []);
