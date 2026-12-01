@@ -95,6 +95,59 @@ it.each([
   }
 });
 
+it("shows the question in the chat that started the run", async () => {
+  type Delivery = NonNullable<Parameters<typeof createMcpClientElicitationHandler>[0]["delivery"]>;
+  const delivered = createDeferred();
+  let requestId: string | undefined;
+  let questionId: string | undefined;
+  const onBlockReply = vi.fn<NonNullable<Delivery["onBlockReply"]>>(async () => {
+    delivered.resolve();
+  });
+  const gatewayCall: AgentHarnessQuestionGatewayCall = async (method, _options, raw) => {
+    if (method === "question.request") {
+      const request = z
+        .object({ id: z.string(), questions: z.array(z.object({ questionId: z.string() })) })
+        .parse(raw);
+      requestId = request.id;
+      questionId = request.questions[0]?.questionId;
+      return { id: request.id };
+    }
+    if (method === "question.waitAnswer") {
+      // Answer once the chat has the prompt: an earlier answer would close it first.
+      await Promise.race([
+        delivered.promise,
+        new Promise((resolve) => {
+          setTimeout(resolve, 1000);
+        }),
+      ]);
+      if (!questionId) {
+        throw new Error("Elicitation did not register a question");
+      }
+      return { status: "answered", answers: { answers: { [questionId]: ["Allow"] } } };
+    }
+    if (method === "question.resolve") {
+      return { status: "cancelled" };
+    }
+    throw new Error(`Unexpected elicitation method: ${method}`);
+  };
+  const result = await createMcpClientElicitationHandler({
+    sessionKey: "agent:main:telegram:direct:test",
+    assertCurrent() {},
+    gatewayCall,
+    delivery: { onBlockReply },
+  })({
+    method: "elicitation/create",
+    params: { message: "Keep this setting?", requestedSchema: { type: "object", properties: {} } },
+    signal: new AbortController().signal,
+  });
+  expect(result).toEqual({ action: "accept", content: {} });
+  expect(onBlockReply).toHaveBeenCalledTimes(1);
+  expect(onBlockReply.mock.calls[0]?.[0]).toMatchObject({
+    text: expect.stringContaining("Keep this setting?"),
+    channelData: { askUser: { questionId: requestId } },
+  });
+});
+
 async function fixture() {
   const client = new SessionMcpClient(
     { name: "test", version: "1" },
