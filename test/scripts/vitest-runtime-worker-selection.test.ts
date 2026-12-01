@@ -26,6 +26,8 @@ const gatewayMethods = "test/vitest/vitest.gateway-methods.config.ts";
 const gatewayAggregate = "test/vitest/vitest.gateway.config.ts";
 const githubReadTarget = "src/gateway/server-methods/sessions-github-read.target.test.ts";
 const streamApproval = "src/gateway/server-methods/cron-stream-approval.integration.test.ts";
+const recapFreshness = "src/gateway/session-activity-summaries.freshness.test.ts";
+const statusText = "src/status/status-text.test.ts";
 const cronCompletion = "src/gateway/server-cron-completion.test.ts";
 const cronService = "src/gateway/server-cron.test.ts";
 const cronCohort = [
@@ -86,6 +88,31 @@ it.each([
   },
   { name: "broad Gateway aggregate", config: gatewayAggregate, files: [], runtime: false },
   { name: "stream approval", config: gatewayMethods, files: [streamApproval], runtime: true },
+  { name: "recap freshness", config: gatewayDatabase, files: [recapFreshness], runtime: true },
+  {
+    name: "status text",
+    config: "test/vitest/vitest.unit.config.ts",
+    files: [statusText],
+    runtime: true,
+  },
+  {
+    name: "mixed status text",
+    config: "test/vitest/vitest.unit.config.ts",
+    files: [statusText, "src/status/unknown.test.ts"],
+    runtime: false,
+  },
+  {
+    name: "aggregate recap freshness",
+    config: gatewayAggregate,
+    files: [recapFreshness],
+    runtime: true,
+  },
+  {
+    name: "mixed recap freshness",
+    config: gatewayDatabase,
+    files: [recapFreshness, "src/gateway/unknown.test.ts"],
+    runtime: false,
+  },
   {
     name: "mixed stream approval",
     config: gatewayMethods,
@@ -319,6 +346,8 @@ it.each([
   },
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },
   { name: "stream approval", targets: [streamApproval], config: gatewayAggregate },
+  { name: "recap freshness", targets: [recapFreshness], config: gatewayDatabase },
+  { name: "status text", targets: [statusText], config: "test/vitest/vitest.unit.config.ts" },
   { name: "cron completion", targets: [cronCompletion], config: gatewayServer },
   { name: "cron service", targets: [cronService], config: gatewayServer },
   { name: "complete cron cohort", targets: cronCohort, config: gatewayServer },
@@ -353,6 +382,11 @@ it.each([
   { targets: [githubReadTarget, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [streamApproval], extraArgs: false, preset: "runtime" },
   { targets: [streamApproval, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [recapFreshness], extraArgs: false, preset: "runtime" },
+  { targets: [recapFreshness, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [statusText], extraArgs: false, preset: "runtime" },
+  { targets: [statusText, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [statusText], extraArgs: true, preset: "full" },
   { targets: [cronCompletion], extraArgs: false, preset: "runtime" },
   { targets: [cronCompletion, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [cronService], extraArgs: false, preset: "runtime" },

@@ -20,7 +20,7 @@ vi.mock("../config/sessions/legacy-main-session-migration.js", () => ({
 
 const { ensureOnboardingAgent } = await import("./onboard-agent.js");
 type AgentOptions = Parameters<typeof ensureOnboardingAgent>[0];
-const ensureAgent = (options: Partial<AgentOptions> = {}) =>
+const ensureAgent = (options: Partial<AgentOptions>) =>
   ensureOnboardingAgent({ config: {}, workspace: "/tmp/work", ...options });
 const mainConfig = { agents: { entries: { main: {} } } };
 
