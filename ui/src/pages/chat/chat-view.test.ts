@@ -3556,8 +3556,11 @@ describe("right-click Reply", () => {
       },
       onClearReply,
     });
-    const preview = await waitForElement(container, ".chat-reply-preview__text");
-    expect(preview.textContent).toBe(`${"x".repeat(119)}...`);
+    await vi.dynamicImportSettled();
+    flush();
+    expect(container.querySelector(".chat-reply-preview__text")?.textContent).toBe(
+      `${"x".repeat(119)}...`,
+    );
     container.querySelector<HTMLButtonElement>(".chat-reply-preview__dismiss")!.click();
     expect(onClearReply).toHaveBeenCalledTimes(1);
   });
