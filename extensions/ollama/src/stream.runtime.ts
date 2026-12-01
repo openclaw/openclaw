@@ -11,7 +11,10 @@ import type {
   Usage,
 } from "openclaw/plugin-sdk/llm";
 import { createAssistantMessageEventStream, transformMessages } from "openclaw/plugin-sdk/llm";
-import { asNonNegativeFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import {
+  asNonNegativeFiniteNumber,
+  asPositiveFiniteNumber,
+} from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth-markers";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
@@ -366,6 +369,12 @@ export function buildAssistantMessage(
   });
   const promptNs = asNonNegativeFiniteNumber(response.prompt_eval_duration);
   const evalNs = asNonNegativeFiniteNumber(response.eval_duration);
+  if (response.done && reportedOutputTokens !== undefined && evalNs && evalNs > 0) {
+    const rate = asPositiveFiniteNumber(reportedOutputTokens / (evalNs / 1e9));
+    if (rate !== undefined) {
+      message.usage.generationTokensPerSecond = rate;
+    }
+  }
   const processingMs =
     promptNs !== undefined && evalNs !== undefined
       ? asNonNegativeFiniteNumber((promptNs + evalNs) / 1e6)

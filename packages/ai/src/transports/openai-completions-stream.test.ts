@@ -513,7 +513,10 @@ describe("OpenAI-compatible provider processing timing", () => {
             timings: { prompt_ms: 100, predicted_ms: 200 },
           }),
           makeCompletionsChunk({}, "stop", { timings: { prompt_ms: 3, predicted_ms: 5 } }),
-          { ...usageChunk(2), timings: { prompt_ms: 1.25, predicted_ms: 2.5 } },
+          {
+            ...usageChunk(2),
+            timings: { prompt_ms: 1.25, predicted_ms: 2.5, predicted_per_second: 24.5 },
+          },
         ],
         direct ? { mode: "direct", beforeContentBlock() {} } : undefined,
       );
@@ -521,6 +524,7 @@ describe("OpenAI-compatible provider processing timing", () => {
         previousDiagnostic,
         { type: "provider_timing", timestamp: expect.any(Number), details: { processingMs: 3.75 } },
       ]);
+      expect(output.usage.generationTokensPerSecond).toBe(24.5);
     },
   );
 

@@ -339,6 +339,8 @@ export interface Usage {
    * Omitted on older transcripts and adapters that do not report completeness.
    */
   usageReport?: { state: "available" | "unavailable" };
+  /** Provider-measured output generation rate for this call, excluding prompt processing. */
+  generationTokensPerSecond?: number;
   /** Exact context snapshot for the final provider iteration. */
   contextUsage?:
     | { state: "available"; promptTokens: number; totalTokens: number }

@@ -64,7 +64,7 @@ type OpenAICompatibleChatCompletionChunk = Omit<ChatCompletionChunk, "choices"> 
     // Some compatible providers stream a complete message in place of delta.
     message?: ChatCompletionChunk["choices"][number]["delta"];
   })[];
-  timings?: { prompt_ms?: number; predicted_ms?: number };
+  timings?: { prompt_ms?: number; predicted_ms?: number; predicted_per_second?: number };
 };
 
 function extractToolCallThoughtSignature(toolCall: unknown): string | undefined {
@@ -412,6 +412,7 @@ export async function processCompletionsStream(
   const events = directMode ? responseStream : iterateModelStream(responseStream, options?.signal);
   let maxReasoningTokens = 0;
   let providerProcessingMs: number | undefined;
+  let generationTokensPerSecond: number | undefined;
   for await (const rawChunk of events) {
     throwIfModelStreamAborted(options?.signal);
     chunkPushedEvent = false;
@@ -448,6 +449,7 @@ export async function processCompletionsStream(
     ) {
       const promptMs = asNonNegativeFiniteNumber(chunk.timings?.prompt_ms);
       const predictedMs = asNonNegativeFiniteNumber(chunk.timings?.predicted_ms);
+      generationTokensPerSecond = asPositiveFiniteNumber(chunk.timings.predicted_per_second);
       providerProcessingMs =
         promptMs !== undefined && predictedMs !== undefined
           ? asNonNegativeFiniteNumber(promptMs + predictedMs)
@@ -680,6 +682,9 @@ export async function processCompletionsStream(
       timestamp: Date.now(),
       details: { processingMs: providerProcessingMs },
     });
+  }
+  if (generationTokensPerSecond !== undefined) {
+    output.usage.generationTokensPerSecond = generationTokensPerSecond;
   }
   if (suppressedReasoning) {
     const error = recordSuppressedReasoning(output);

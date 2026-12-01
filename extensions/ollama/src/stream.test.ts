@@ -234,6 +234,19 @@ describe("buildAssistantMessage", () => {
 });
 
 describe("createOllamaStreamFn thinking events", () => {
+  it("measures generation from reported output and decode time only", async () => {
+    const events = await streamOllamaEvents([
+      chunk({ content: "ok" }),
+      {
+        ...makeOllamaResponse({}),
+        prompt_eval_duration: 3_000_000_000,
+        eval_duration: 2_000_000_000,
+        load_duration: 4_000_000_000,
+      },
+    ]);
+    expect(doneEvent(events)?.message.usage.generationTokensPerSecond).toBe(25);
+  });
+
   it.each([
     [
       { prompt_eval_duration: 1_250_000, eval_duration: 2_500_000, load_duration: 900_000_000 },

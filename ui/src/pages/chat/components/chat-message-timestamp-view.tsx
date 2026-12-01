@@ -1,3 +1,4 @@
+import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show, useContext } from "solid-js";
@@ -5,7 +6,7 @@ import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-cha
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { formatDurationCompact } from "../../../lib/format-duration.ts";
 import { formatCompactTokenCount, formatTimeAgo } from "../../../lib/format.ts";
-import { formatCost } from "../../../lib/reactive/format.ts";
+import { formatCost, formatNumber } from "../../../lib/reactive/format.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
@@ -149,6 +150,7 @@ export function ChatTimestamp(props: { timestamp: number; metadata?: JSX.Element
 
 type GroupMeta = {
   usageUnavailable?: true;
+  generationTokensPerSecond?: number;
   input: number;
   output: number;
   cacheRead: number;
@@ -173,6 +175,7 @@ export function extractGroupMeta(
   let maxLegacyPromptTokens = 0;
   let hasContextUsage = false;
   let usageUnavailable = false;
+  let generationTokensPerSecond: number | undefined;
 
   for (const { message } of group.messages) {
     // SAFETY: Grouped transcript entries are admitted message objects; the role is checked below.
@@ -183,7 +186,13 @@ export function extractGroupMeta(
     if (typeof m.model === "string" && m.model !== "gateway-injected") {
       model = m.model;
     }
-    if (asNullableRecord(asNullableRecord(m.usage)?.usageReport)?.state === "unavailable") {
+    const usageRecord = asNullableRecord(m.usage);
+    // The metric belongs to the last call; don't carry a previous step's rate forward.
+    generationTokensPerSecond =
+      group.isStreaming || m.stopReason === "error" || m.stopReason === "aborted"
+        ? undefined
+        : asPositiveFiniteNumber(usageRecord?.generationTokensPerSecond);
+    if (asNullableRecord(usageRecord?.usageReport)?.state === "unavailable") {
       usageUnavailable = true;
       continue;
     }
@@ -229,6 +238,7 @@ export function extractGroupMeta(
   if (usageUnavailable) {
     return {
       usageUnavailable: true,
+      generationTokensPerSecond,
       input: 0,
       output: 0,
       cacheRead: 0,
@@ -249,7 +259,16 @@ export function extractGroupMeta(
       ? Math.min(Math.round((promptTokens / contextWindow) * 100), 100)
       : null;
 
-  return { input, output, cacheRead, cacheWrite, cost, model, contextPercent };
+  return {
+    input,
+    output,
+    cacheRead,
+    cacheWrite,
+    cost,
+    model,
+    contextPercent,
+    generationTokensPerSecond,
+  };
 }
 
 const TOKEN_FIELDS = [
@@ -280,6 +299,15 @@ function MessageMetadata(props: { meta: GroupMeta | null; duration: string | und
           </Show>
         )}
       </For>
+      <Show when={props.meta?.generationTokensPerSecond}>
+        {(rate) => (
+          <span class="msg-meta__rate" title={t("chat.messages.generationRateHint")}>
+            {t("chat.messages.generationRate", {
+              rate: formatNumber(rate(), { maximumSignificantDigits: 3 }),
+            })}
+          </span>
+        )}
+      </Show>
       <Show when={props.meta && props.meta.cost > 0}>
         <span class="msg-meta__cost">{formatCost(props.meta?.cost ?? 0)}</span>
       </Show>
@@ -316,6 +344,7 @@ export function MessageMeta(props: {
     (props.meta &&
       Boolean(
         props.meta.usageUnavailable ||
+        props.meta.generationTokensPerSecond ||
         props.meta.input ||
         props.meta.output ||
         props.meta.cacheRead ||
