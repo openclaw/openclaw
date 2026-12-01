@@ -3,6 +3,7 @@ import type { ControlUiSettingsPlacement } from "../../../src/plugin-sdk/control
 import { registerPluginManagementEnglish } from "../i18n/locales/en-plugin-management.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import { loadControlUiPluginAssets } from "./control-ui-asset-loader.ts";
 import { controlUiSettingsDistributions } from "./control-ui-settings-distribution.ts";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
@@ -52,7 +53,6 @@ export async function loadPackagedSettingsView(
   disposers.add(listen(lifetime, "abort", dispose, { once: true }));
   const styles: HTMLLinkElement[] = [];
   try {
-    const { loadControlUiPluginAssets } = await import("./control-ui-loader.ts");
     const module = await raceWithTimeout(
       loadControlUiPluginAssets(
         distribution.pluginId,

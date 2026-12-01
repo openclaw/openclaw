@@ -15,10 +15,14 @@ import * as controlUiLoader from "./control-ui-loader.ts";
 import { ControlUiPluginRuntime } from "./control-ui-runtime.ts";
 
 vi.spyOn(controlUiLoader, "initializeControlUiPlugin").mockResolvedValue(undefined);
-const packaged = vi.hoisted(() => [] as ControlUiPluginDistribution[]);
+const distributionState = vi.hoisted(() => ({
+  current: [] as ControlUiPluginDistribution[],
+}));
 vi.mock("./control-ui-distribution.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./control-ui-distribution.ts")>()),
-  controlUiPluginDistributions: packaged,
+  get controlUiPluginDistributions() {
+    return distributionState.current;
+  },
 }));
 
 const catalogMethods = ["plugins.controlUi.list", "plugins.controlUi.report"];
@@ -47,7 +51,8 @@ afterEach(() => {
   for (const runtime of runtimes.splice(0)) {
     runtime.dispose();
   }
-  packaged.length = 0;
+  distributionState.current = [];
+  document.documentElement.removeAttribute("data-openclaw-hosted-plugins");
   vi.mocked(controlUiLoader.initializeControlUiPlugin).mockReset().mockResolvedValue(undefined);
   vi.unstubAllGlobals();
 });
@@ -282,7 +287,7 @@ it.each(["cross-origin", "authenticated HTTP", "pending import"])(
       styles: [new URL("/assets/plugins/workboard/same-bytes/index.css", location.href).href],
       imports: [],
     };
-    packaged.push(distribution);
+    distributionState.current.push(distribution);
     let descriptor: PluginsControlUiCatalog["plugins"][number] = {
       ...distribution,
       entryUrl: "/untrusted-gateway-path.js",
@@ -721,5 +726,123 @@ it.each([true, false])(
     await pending;
     expect(runtime.errors).toContainEqual(expect.objectContaining({ message }));
     expect(translate).toHaveBeenCalledWith("pluginUi.activationTimedOut");
+  },
+);
+
+it.each([
+  "missing-package-identity",
+  "mismatched-host-revision",
+  "mismatched-host-package-version",
+  "valid-hosted-override",
+] as const)(
+  "handles host-injected workboard overrides on a separate Gateway origin: %s",
+  async (scenario) => {
+    const revision = "c".repeat(64);
+    const newerRevision = "d".repeat(64);
+    const bundledDistribution = {
+      packageName: "@openclaw/workboard",
+      packageVersion: "1.0.0",
+    };
+    const bundledWorkboard: ControlUiPluginDistribution = {
+      pluginId: "workboard",
+      revision,
+      bundledDistribution,
+      entry: new URL(`/assets/plugins/workboard/${revision}/index.js`, location.href).href,
+      styles: [new URL(`/assets/plugins/workboard/${revision}/index.css`, location.href).href],
+      imports: [],
+    };
+    distributionState.current.push(bundledWorkboard);
+
+    const hostedPayload =
+      scenario === "missing-package-identity"
+        ? [
+            {
+              pluginId: "workboard",
+              revision,
+              entry: "/host/workboard.js",
+              styles: ["/host/workboard.css"],
+              imports: [],
+            },
+          ]
+        : scenario === "mismatched-host-revision"
+          ? [
+              {
+                pluginId: "workboard",
+                revision: newerRevision,
+                bundledDistribution,
+                entry: "/host/workboard-next.js",
+                styles: ["/host/workboard-next.css"],
+                imports: [],
+              },
+            ]
+          : scenario === "mismatched-host-package-version"
+            ? [
+                {
+                  pluginId: "workboard",
+                  revision,
+                  bundledDistribution: {
+                    packageName: "@openclaw/workboard",
+                    packageVersion: "2.0.0",
+                  },
+                  entry: "/host/workboard-v2.js",
+                  styles: ["/host/workboard-v2.css"],
+                  imports: [],
+                },
+              ]
+            : [
+                {
+                  pluginId: "workboard",
+                  revision,
+                  bundledDistribution,
+                  entry: "/host/workboard.js",
+                  styles: ["/host/workboard.css"],
+                  imports: [],
+                },
+              ];
+    document.documentElement.setAttribute(
+      "data-openclaw-hosted-plugins",
+      JSON.stringify(hostedPayload),
+    );
+
+    const descriptor: PluginsControlUiCatalog["plugins"][number] = {
+      pluginId: "workboard",
+      name: "Workboard",
+      revision,
+      bundledDistribution,
+      entryUrl: `http://gateway.example/__openclaw__/plugins/control-ui/workboard/${revision}/index.js`,
+      styles: [],
+    };
+    const reports: unknown[] = [];
+    const resolvedEntries: string[] = [];
+    const client = {
+      gatewayUrl: "ws://gateway.example/ws",
+      request: async (method: string, params: unknown) => {
+        if (method === "plugins.controlUi.list") {
+          return catalog([descriptor]);
+        }
+        reports.push(params);
+        return { ok: true };
+      },
+    };
+    const context = connectedContext(client, configForRuntime(), "", catalogMethods);
+    initializeWith((host, owner) => {
+      resolvedEntries.push(controlUiPluginAssetUrls(owner.descriptor, "").entry);
+      host.ui.registerNavigation({ id: "board", label: "Workboard", page: { id: "board" } });
+    });
+
+    const runtime = runtimeFor(context);
+    runtime.start();
+    await runtime.refresh();
+
+    expect(runtime.errors).toEqual([]);
+    expect(runtime.registrations("navigation")).toHaveLength(1);
+    expect(resolvedEntries).toEqual([
+      scenario === "valid-hosted-override" ? "/host/workboard.js" : bundledWorkboard.entry,
+    ]);
+    expect(reports).toEqual([
+      {
+        reports: [{ pluginId: "workboard", revision, status: "activated" }],
+      },
+    ]);
   },
 );

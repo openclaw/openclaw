@@ -297,3 +297,35 @@ it("leaves the Labs-owned Access island to the flag-gated Gateway catalog", asyn
     code: "ENOENT",
   });
 });
+
+it("wires host-injected runtime merging when control-ui-hosted-plugins.ts is present", async () => {
+  await fixture();
+  await writeFiles(root, {
+    "ui/src/plugins/control-ui-hosted-plugins.ts": [
+      "export function mergeHostedPluginDistributions(entries) { return entries; }",
+      "export function mergeHostedSettingsDistributions(entries) { return entries; }",
+    ].join("\n"),
+    "ui/src/plugins/control-ui-settings-distribution.ts":
+      "export const controlUiSettingsDistributions = [];",
+  });
+  const server = await createServer({
+    root,
+    ...viteOptions,
+    server: { host: "127.0.0.1", port: 0 },
+    plugins: [controlUiPluginDistributionsPlugin(root, new Set())],
+  });
+  try {
+    await server.listen();
+    const url = server.resolvedUrls!.local[0]!;
+    const runtimeInventory = await (
+      await fetch(new URL("ui/src/plugins/control-ui-distribution.ts", url))
+    ).text();
+    const settingsInventory = await (
+      await fetch(new URL("ui/src/plugins/control-ui-settings-distribution.ts", url))
+    ).text();
+    expect(runtimeInventory).toContain("controlUiPluginDistributions");
+    expect(settingsInventory).toContain("mergeHostedSettingsDistributions");
+  } finally {
+    await server.close();
+  }
+});
