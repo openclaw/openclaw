@@ -74,8 +74,14 @@ export async function withNotificationSessionFacts<T>(
   }
 }
 
-/** Session sharing access for one recipient, from one authority snapshot. */
-function notificationSessionAccess(snapshot: NotificationAuthoritySnapshot, client: GatewayClient) {
+/**
+ * Session sharing access for one recipient, from one authority snapshot.
+ * @public The notification intent on the #209743 branch imports this helper's return type.
+ */
+export function notificationSessionAccess(
+  snapshot: NotificationAuthoritySnapshot,
+  client: GatewayClient,
+) {
   return {
     sharing: prepareProjectedSessionSharing({
       cfg: snapshot.cfg,

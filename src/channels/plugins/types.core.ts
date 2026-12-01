@@ -439,8 +439,11 @@ export type ChannelDirectTarget = {
   threadId?: string | number;
 };
 
-/** Result of mapping a channel user id to a direct-message target. */
-type ChannelDirectTargetResolution =
+/**
+ * Result of mapping a channel user id to a direct-message target.
+ * @public The channel contract on the #209743 notification branch re-exports this type.
+ */
+export type ChannelDirectTargetResolution =
   | ChannelDirectTarget
   | {
       /** The id names a user this channel knows it cannot message directly. */
