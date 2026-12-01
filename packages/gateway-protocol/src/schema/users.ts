@@ -474,7 +474,11 @@ const ChannelIdentityTarget = {
   accountId: Type.String({ minLength: 1, maxLength: 128 }),
 };
 export const UsersChannelIdentityParamsSchema = Type.Union([
-  closedObject({ action: Type.Literal("status"), channelId: ChannelIdentityTarget.channelId }),
+  // Without a channel, status covers every configured channel.
+  closedObject({
+    action: Type.Literal("status"),
+    channelId: Type.Optional(ChannelIdentityTarget.channelId),
+  }),
   closedObject({
     action: Type.Literal("start"),
     ...ChannelIdentityTarget,
@@ -493,6 +497,8 @@ export const UsersChannelIdentityParamsSchema = Type.Union([
     requestId: NonEmptyString,
   }),
   closedObject({ action: Type.Literal("disconnect"), ...ChannelIdentityTarget }),
+  // A short-lived code the member sends to the bot in a direct message.
+  closedObject({ action: Type.Literal("code"), ...ChannelIdentityTarget }),
 ]);
 export const UsersChannelIdentityResultSchema = closedObject({
   status: Type.Union([
@@ -505,6 +511,8 @@ export const UsersChannelIdentityResultSchema = closedObject({
   accounts: Type.Optional(
     Type.Array(
       closedObject({
+        channelId: NonEmptyString,
+        label: NonEmptyString,
         accountId: NonEmptyString,
         available: Type.Boolean(),
         senderIds: Type.Array(NonEmptyString),
@@ -513,6 +521,8 @@ export const UsersChannelIdentityResultSchema = closedObject({
   ),
   requestId: Type.Optional(NonEmptyString),
   authorizationUrl: Type.Optional(NonEmptyString),
+  code: Type.Optional(NonEmptyString),
+  expiresAt: Type.Optional(Type.Integer({ minimum: 0 })),
   message: Type.Optional(NonEmptyString),
 });
 export type UsersChannelIdentityParams = Static<typeof UsersChannelIdentityParamsSchema>;
