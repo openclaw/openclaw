@@ -358,6 +358,7 @@ export function createDiscordMessageDispatcher(
                 botUserId: params.botUserId,
               },
               channelId,
+              replyTargetId,
             );
           }, abortSignal);
           abortSignal.throwIfAborted();
