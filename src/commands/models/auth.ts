@@ -145,6 +145,8 @@ async function runProviderAuthMethod(
 ) {
   params.signal?.throwIfAborted();
   params.assertCurrent?.();
+  // Shared credentials serve every inheriting agent, so they change no agent's model settings.
+  const credentialOnly = params.credentialOnly || params.sharedCredentials;
   const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir);
   const existingProfiles = Object.entries(store.profiles)
     .filter(
@@ -157,7 +159,7 @@ async function runProviderAuthMethod(
     method: params.method,
     config: params.config,
     existingProfiles,
-    credentialOnly: params.credentialOnly,
+    credentialOnly,
     assertCurrent: params.assertCurrent,
     env: params.env ?? process.env,
     agentDir: params.agentDir,
@@ -172,7 +174,7 @@ async function runProviderAuthMethod(
     browserAuthorization: params.browserAuthorization,
   });
   params.signal?.throwIfAborted();
-  const connectionResult: ProviderAuthResult = params.credentialOnly
+  const connectionResult: ProviderAuthResult = credentialOnly
     ? {
         profiles: result.profiles,
         notes: result.notes,
@@ -320,7 +322,7 @@ async function runProviderAuthMethod(
     throw error;
   }
   const modelAccess =
-    persistedProfiles.length > 0 && !params.sharedCredentialOnly
+    persistedProfiles.length > 0 && !params.sharedCredentials
       ? await allowLoginProviderModels(params, params.agentId, params.provider.id)
       : undefined;
   // The provider's own result: a credential-only sign-in applies none of its recommendations,
@@ -594,13 +596,9 @@ async function runModelsAuthLoginFlow(
     rawAgentId: opts.agent,
     config: opts.config,
     ownerPluginId: opts.ownerPluginId,
-    sharedLogin: true,
-    env: opts.env,
   });
-  if (context.sharedCredentialOnly && opts.setDefault) {
-    throw new Error(
-      "Shared credential sign-in cannot set a default model. Select a configured agent to change its model.",
-    );
+  if (context.sharedCredentials && opts.setDefault) {
+    throw new Error("Shared sign-in cannot set a default model. Pass --agent <id> to set one.");
   }
   const prompter = opts.prompter;
   let authProviders = context.providers.filter((provider) => provider.auth.length > 0);
@@ -616,8 +614,6 @@ async function runModelsAuthLoginFlow(
     context = await resolveModelsAuthContext({
       rawAgentId: opts.agent,
       config: context.config,
-      sharedLogin: true,
-      env: opts.env,
     });
     authProviders = context.providers.filter((provider) => provider.auth.length > 0);
   }
@@ -634,8 +630,8 @@ async function runModelsAuthLoginFlow(
   } else if (requestedProviderId && !requestedProvider) {
     requestedProvider = resolveRequestedLoginProviderOrThrow(authProviders, requestedProviderId);
   }
-  if (context.sharedCredentialOnly || (await showScopeNote(context.config))) {
-    await showModelsAuthScopeNote(prompter, context.agentId, context.sharedCredentialOnly);
+  if (context.sharedCredentials || (await showScopeNote(context.config))) {
+    await showModelsAuthScopeNote(prompter, context.agentId, context.sharedCredentials);
   }
   const selectedProvider =
     requestedProvider ??
@@ -685,8 +681,8 @@ async function runModelsAuthLoginFlow(
     method: chosenMethod,
   });
   const imported =
-    !context.sharedCredentialOnly &&
     !opts.credentialOnly &&
+    !context.sharedCredentials &&
     !opts.force &&
     !opts.profileId &&
     !opts.setDefault
@@ -755,7 +751,6 @@ async function runModelsAuthLoginFlow(
   const { result, profiles, authRefresh, modelAccess } = await runProviderAuthMethod({
     ...opts,
     ...context,
-    credentialOnly: context.sharedCredentialOnly || opts.credentialOnly,
     provider: selectedProvider,
     method: chosenMethod,
     prompter,

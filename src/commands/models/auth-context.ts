@@ -1,11 +1,7 @@
-import { listAgentIds, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
-import {
-  captureAuthProfileOwnerScope,
-  prepareSharedAuthStoreOwnership,
-} from "../../agents/auth-profiles/path-resolve.js";
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { resolveSharedMainAuthLoginTarget } from "../../agents/auth-profiles/shared-login-target.js";
 import { normalizeProviderId } from "../../agents/model-ref-shared.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/config.js";
 import { resolvePluginProvidersCore } from "../../plugins/providers.runtime.js";
 import {
   resolvePluginSetupProviderCore,
@@ -15,50 +11,31 @@ import type { ProviderPlugin } from "../../plugins/types.js";
 import { normalizeManualAuthProvider } from "./auth-manual-input.js";
 import { loadValidConfigSnapshotOrThrow, resolveModelsTargetAgent } from "./shared.js";
 
-export type ResolvedModelsAuthContext = Awaited<ReturnType<typeof resolveModelsAuthContext>>;
+export type ResolvedModelsAuthContext = {
+  config: OpenClawConfig;
+  configSnapshot: ConfigFileSnapshot;
+  agentId: string;
+  /** `main` named the shared credential store outside the agent roster. */
+  sharedCredentials: boolean;
+  agentDir: string;
+  workspaceDir: string;
+  providers: ProviderPlugin[];
+};
 
+/** Resolves the credential target and the auth providers for a models auth command. */
 export async function resolveModelsAuthContext(params?: {
   requestedProvider?: string;
   rawAgentId?: string | null;
   config?: OpenClawConfig;
   ownerPluginId?: string;
-  sharedLogin?: boolean;
-  env?: NodeJS.ProcessEnv;
-}) {
+}): Promise<ResolvedModelsAuthContext> {
   const configSnapshot = await loadValidConfigSnapshotOrThrow();
   const config = params?.config ?? configSnapshot.runtimeConfig;
-  if (
-    params?.sharedLogin &&
-    params.rawAgentId?.trim() === "main" &&
-    config.agents?.defaults?.authInheritance?.agentId?.trim() === "main" &&
-    !listAgentIds(config).includes("main")
-  ) {
-    await prepareSharedAuthStoreOwnership(params.env);
-  }
-  const sharedTarget = params?.sharedLogin
-    ? resolveSharedMainAuthLoginTarget(config, params.rawAgentId, params.env)
-    : undefined;
-  if (sharedTarget) {
-    const selectedOwner = captureAuthProfileOwnerScope(params?.env);
-    const processOwner = captureAuthProfileOwnerScope();
-    if (
-      selectedOwner.stateDir !== processOwner.stateDir ||
-      selectedOwner.sharedMainDir !== processOwner.sharedMainDir
-    ) {
-      throw new Error(
-        "Shared credential sign-in must run on the intended Gateway or state owner. Invoke the native login there.",
-      );
-    }
-  }
+  const sharedTarget = resolveSharedMainAuthLoginTarget(config, params?.rawAgentId);
   const { agentId, agentDir } =
     sharedTarget ??
-    resolveModelsTargetAgent(config, params?.rawAgentId ?? undefined, {
-      kind: "mutation",
-    });
-  const contextAgentId = sharedTarget
-    ? resolveModelsTargetAgent(config, undefined, { kind: "read" }).agentId
-    : agentId;
-  const workspaceDir = resolveAgentWorkspaceDir(config, contextAgentId, params?.env);
+    resolveModelsTargetAgent(config, params?.rawAgentId ?? undefined, { kind: "mutation" });
+  const workspaceDir = resolveAgentWorkspaceDir(config, agentId);
   const requestedProvider = params?.requestedProvider?.trim();
   const providerRef = requestedProvider
     ? normalizeManualAuthProvider(requestedProvider)
@@ -99,8 +76,8 @@ export async function resolveModelsAuthContext(params?: {
   return {
     config,
     configSnapshot,
-    sharedCredentialOnly: Boolean(sharedTarget),
     agentId,
+    sharedCredentials: Boolean(sharedTarget),
     agentDir,
     workspaceDir,
     providers: authProviders,
