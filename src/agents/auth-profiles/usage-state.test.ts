@@ -114,13 +114,13 @@ it("resets expired account failure counters during an unrelated model hold", () 
 });
 
 it.each([
-  ["primary", "primary"],
-  ["primary", undefined],
-  [undefined, undefined],
+  ["primary", "primary", later],
+  ["primary", undefined, until],
+  [undefined, undefined, later],
 ])(
   "carries provider timing tagged %s out of a retired timeout with scope %s",
-  (model, cooldownModel) => {
-    const reset = { at: until, model };
+  (model, cooldownModel, at) => {
+    const reset = { at, model };
     const stats = coerceProfileUsageStats({
       cooldownUntil: later,
       cooldownReason: "timeout",
@@ -131,9 +131,9 @@ it.each([
     });
     expect(stats).toEqual(
       model && model === cooldownModel
-        ? { modelCooldowns: { [model]: until } }
+        ? { modelCooldowns: { [model]: later } }
         : {
-            cooldownUntil: model ? later : until,
+            cooldownUntil: later,
             cooldownReason: "rate_limit",
             rateLimitReset: reset,
           },

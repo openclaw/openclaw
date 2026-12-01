@@ -156,12 +156,16 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
     delete stats.rateLimitReset;
     // A later transient failure could relabel the scalar without clearing the provider reset.
     if (retiredLocalCooldown && reset) {
-      if (reset.model && reset.model === scopedModel) {
-        addWindow(reset.model, reset.at);
+      const sameScopedModel =
+        !survivingCooldownReason && scopedModel !== undefined && reset.model === scopedModel;
+      if (sameScopedModel && (scalarUntil ?? 0) <= reset.at) {
+        addWindow(scopedModel, reset.at);
       } else {
-        stats.cooldownUntil =
-          survivingCooldownReason || reset.model ? Math.max(scalarUntil ?? 0, reset.at) : reset.at;
+        stats.cooldownUntil = Math.max(scalarUntil ?? 0, reset.at);
         stats.cooldownReason ??= "rate_limit";
+        if (sameScopedModel) {
+          stats.cooldownModel = scopedModel;
+        }
         stats.rateLimitReset = reset;
       }
     }

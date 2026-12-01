@@ -1,0 +1,2 @@
+# Covers distinct legacy SQLite reload paths alongside fallback, CLI, SDK and channel regressions.
+45

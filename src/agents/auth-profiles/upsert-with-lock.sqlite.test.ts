@@ -234,6 +234,49 @@ it("lifts only a legacy model hold with attributable provider timing", async () 
   });
 });
 
+it.each(["account-wide", "model-scoped"] as const)(
+  "honors a longer %s legacy rate-limit hold after a timeout relabels it",
+  async (scope) => {
+    await withAgentDir(async (agentDir) => {
+      const profileId = "openai:shared";
+      const model = "model-a";
+      const scoped = scope === "model-scoped";
+      const now = Date.now();
+      const cooldownUntil = now + 20 * 60_000;
+      saveAuthProfileStore(
+        keyStore({ [profileId]: "synthetic-key" }, { lastGood: { openai: profileId } }),
+        agentDir,
+      );
+      const { db } = openOpenClawAgentDatabase({
+        agentId: "work",
+        path: resolveAuthProfileDatabasePath(agentDir),
+      });
+      // Seed the row left by a shorter timed 429 followed by a timeout.
+      const result = db.prepare("UPDATE auth_profile_state SET state_json = ?").run(
+        JSON.stringify({
+          usageStats: {
+            [profileId]: {
+              cooldownUntil,
+              cooldownReason: "timeout",
+              ...(scoped ? { cooldownModel: model } : {}),
+              failureCounts: { timeout: 1 },
+              rateLimitReset: { at: now + 60_000, ...(scoped ? { model } : {}) },
+            },
+          },
+        }),
+      );
+      assert(result.changes === 1);
+
+      const reloaded = readPersistedStore(agentDir);
+      assert(reloaded);
+      expect(isProfileInCooldown(reloaded, profileId, cooldownUntil - 1, model)).toBe(true);
+      expect(isProfileInCooldown(reloaded, profileId, cooldownUntil, model)).toBe(false);
+      expect(isProfileInCooldown(reloaded, profileId, cooldownUntil - 1, "model-c")).toBe(!scoped);
+      expect(getStoredRateLimitResetAt(reloaded, [profileId], model)).toBeUndefined();
+    });
+  },
+);
+
 it("preserves a relabeled auth cooldown without keeping retired timeout windows", async () => {
   await withAgentDir(async (agentDir) => {
     const auth = "openai:auth";
