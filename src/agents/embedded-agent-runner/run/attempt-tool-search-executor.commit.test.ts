@@ -165,6 +165,74 @@ it("reads back nested activity that a hidden coordination turn stored without di
   }
 });
 
+// Some OpenAI-compatible gateways encode thought signatures into the tool-call id (3-8k chars).
+const LONG_PROVIDER_CALL_ID = `call_${"x".repeat(4_000)}`;
+
+it("returns a nested tool's real result when the provider's parent call id is long", async () => {
+  const manager = SessionManager.inMemory();
+  const { subscription } = createSubscribedSessionHarness({ runId: "long-parent-run" });
+  const nestedToolActivityState = { scopeId: "scope", successfulToolNames: new Set<string>() };
+  const execute = vi.fn(async () => ({
+    content: [{ type: "text" as const, text: "sent" }],
+    details: {},
+  }));
+  const executor = createSubscribedToolSearchExecutor({
+    attempt: { runId: "long-parent-run", sessionKey: "key" },
+    runSignal: new AbortController().signal,
+    sessionManager: manager,
+    subscription,
+    isCurrent: () => true,
+    isReplaySafeTool: () => false,
+    nestedToolActivityState,
+  });
+  try {
+    const result = await executor({
+      tool: { ...createStubTool("sessions_send"), execute },
+      toolName: "sessions_send",
+      toolId: "openclaw:core:sessions_send",
+      source: "openclaw",
+      sourceName: "core",
+      toolCallId: "nested-send",
+      parentToolCallId: LONG_PROVIDER_CALL_ID,
+      input: { sessionKey: "agent:main:child", message: "ACK" },
+      acceptResultBeforeProjection: async (accepted) => accepted,
+    });
+    expect(result).toMatchObject({ content: [{ type: "text", text: "sent" }] });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(await readAttemptNestedToolActivity(manager, nestedToolActivityState)).toMatchObject([
+      { details: { toolCallId: "nested-send", parentToolCallId: LONG_PROVIDER_CALL_ID } },
+    ]);
+  } finally {
+    subscription.unsubscribe();
+  }
+});
+
+it("reads back a stored nested activity whose parent call id is long", () => {
+  const stored = {
+    role: "custom",
+    customType: "openclaw.nested-tool.v1",
+    display: true,
+    excludeFromContext: true,
+    content: "",
+    details: {
+      runId: "run",
+      scopeId: "scope",
+      afterEntryId: null,
+      startOrder: 0,
+      parentToolCallId: LONG_PROVIDER_CALL_ID,
+      toolCallId: "nested-send",
+      toolName: "sessions_send",
+      input: {},
+      result: { content: [{ type: "text", text: "sent" }] },
+      isError: false,
+      startedAt: 1,
+      timestamp: 2,
+    },
+    timestamp: 1,
+  };
+  expect(readNestedToolActivity(stored)?.details.parentToolCallId).toBe(LONG_PROVIDER_CALL_ID);
+});
+
 function createReadRuntime(
   tools: AnyAgentTool[],
   wrap: (native: ToolSearchCatalogToolExecutor) => ToolSearchCatalogToolExecutor = (native) =>
