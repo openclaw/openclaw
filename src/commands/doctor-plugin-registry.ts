@@ -59,10 +59,6 @@ import {
 } from "./doctor-plugin-host-links.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 import {
-  repairStaleLocalPluginInstallRecords,
-  hasRetiredGeminiPluginRecord,
-} from "./doctor/shared/gemini-pilot-plugin-records.js";
-import {
   migrateOfficialPluginInstallProvenance,
   preflightPluginRegistryDoctorMigration,
   readPluginRegistryDoctorMigration,
@@ -428,6 +424,33 @@ export function maybeRepairStaleManagedNpmBundledPlugins(
   return { installRecords, removedPluginIds };
 }
 
+/** Removes local install records that shadow current bundled plugin sources. */
+async function maybeRepairStaleLocalBundledPluginInstallRecords(
+  params: PluginRegistryDoctorRepairParams,
+): Promise<string[]> {
+  const stale = await listStaleLocalBundledPluginInstallRecordShadows(params);
+  if (stale.length === 0) {
+    return [];
+  }
+
+  const shouldRepair = params.prompter.shouldRepair;
+  note(
+    [
+      shouldRepair
+        ? "Removed stale local bundled plugin install record(s) shadowing bundled plugins:"
+        : "Local bundled plugin install records shadow bundled plugins:",
+      ...stale.map((record) => `- ${record.pluginId}: ${shortenHomePath(record.stalePath)}`),
+      ...(!shouldRepair
+        ? [
+            `Repair with ${formatCliCommand("openclaw doctor --fix")} to remove stale local install records and rebuild the plugin registry.`,
+          ]
+        : []),
+    ].join("\n"),
+    "Plugin registry",
+  );
+  return shouldRepair ? stale.map((record) => record.pluginId) : [];
+}
+
 async function loadRepairedPluginInstallRecords(
   params: PluginRegistryDoctorRepairParams,
   pluginIds: readonly string[],
@@ -611,9 +634,6 @@ export async function checkPluginRegistryRepairPending(
       if (preflight?.action !== "skip-existing") {
         return preflight ? "work" : "undecidable";
       }
-      if (await hasRetiredGeminiPluginRecord(params)) {
-        return "work";
-      }
       const current = loadInstalledPluginIndex({
         ...params,
         config: withoutPluginInstallRecords(params.config),
@@ -680,10 +700,8 @@ async function inspectOrRepairPluginRegistryState(
   clearLoadInstalledPluginIndexInstallRecordsCache();
 
   const staleManagedNpmBundledPluginRepair = maybeRepairStaleManagedNpmBundledPlugins(params);
-  const removedStaleLocalBundledPluginIds = await repairStaleLocalPluginInstallRecords(
-    params,
-    await listStaleLocalBundledPluginInstallRecordShadows(params),
-  );
+  const removedStaleLocalBundledPluginIds =
+    await maybeRepairStaleLocalBundledPluginInstallRecords(params);
   await maybeRepairStaleManagedNpmInstallGenerations(params);
   const repairedPluginOpenClawHostLinks = await maybeRepairPluginOpenClawHostLinks(params);
   const stalePluginIdsToRemove = [
