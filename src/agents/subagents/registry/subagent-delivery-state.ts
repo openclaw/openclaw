@@ -250,6 +250,17 @@ export function hasConsumedRequesterInput(entry: SubagentRunRecord): boolean {
   return entry.delivery?.requesterDelivery?.state === "consumed";
 }
 
+export function markSubagentDelivered(entry: SubagentRunRecord, deliveredAt: number): void {
+  Object.assign(ensureDeliveryState(entry), {
+    status: "delivered",
+    disposition: "delivered",
+    deliveredAt,
+    announcedAt: deliveredAt,
+    lastDropReason: undefined,
+  });
+  clearSubagentPendingDelivery(entry);
+}
+
 /** A result committed to the requester transcript is delivered, whatever the turn did next. */
 export function resolveRequesterDeliveryOutcome(
   entries: readonly SubagentRunRecord[],

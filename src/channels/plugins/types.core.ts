@@ -431,8 +431,37 @@ export type ChannelThreadingToolContext = {
   skipCrossContextDecoration?: boolean;
 };
 
+/** Outbound target that opens a direct message with one channel user. */
+export type ChannelDirectTarget = {
+  kind: "direct";
+  /** Channel-native `to` accepted by this channel's outbound send. */
+  to: string;
+  threadId?: string | number;
+};
+
+/** Result of mapping a channel user id to a direct-message target. */
+export type ChannelDirectTargetResolution =
+  | ChannelDirectTarget
+  | {
+      /** The id names a user this channel knows it cannot message directly. */
+      kind: "unreachable";
+      reason: string;
+    };
+
 /** Channel-owned messaging helpers for target parsing, routing, and payload shaping. */
 export type ChannelMessagingAdapter = {
+  /**
+   * Map a channel user id, in the form inbound messages report as the sender,
+   * to the outbound target for a direct message with that user. Config-only:
+   * resolving a target does not prove a send will succeed, since some channels
+   * deliver only to a DM that already exists. Return `undefined` when the id
+   * is not a user this channel can address.
+   */
+  resolveDirectTarget?: (params: {
+    cfg: OpenClawConfig;
+    accountId?: string | null;
+    senderId: string;
+  }) => ChannelDirectTargetResolution | undefined;
   /**
    * Provider prefixes accepted in explicit targets, including aliases not used
    * as channel-selection aliases. Core uses these to reject cross-channel
@@ -474,6 +503,19 @@ export type ChannelMessagingAdapter = {
       refs: readonly ConversationRef[],
     ) => Promise<() => readonly SessionBindingInspection[]>,
   ) => Promise<readonly NonNullable<ChannelMessagingAdapter["resolveConversationRouteOwner"]>[]>;
+  /** Capture explicit conversation ownership for a run and the sessions it spawns. */
+  captureBoundConversationPermissions?: (params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    agentId: string;
+    hasActivePluginClaimOwner: (pluginId: string) => boolean;
+  }) => Promise<Record<string, boolean>>;
+  /** Pin the native outbound destination in the action params and return its keys, most specific first. */
+  prepareOutboundConversationPermissionKeys?: (params: {
+    to: string;
+    params: Record<string, unknown>;
+    toolContext?: ChannelThreadingToolContext;
+  }) => readonly string[];
   /** DM targets rebuilt from session keys require an explicit `user:` kind prefix. */
   directTargetStyle?: "user-prefixed";
   /** Equality rule for ids carried by prefixed outbound targets. */

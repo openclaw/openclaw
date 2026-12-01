@@ -22,7 +22,7 @@ vi.mock("../config/sessions/session-accessor.entry.js", async (importOriginal) =
   };
 });
 
-function createReq(headers: Record<string, string> = {}): IncomingMessage {
+function createReq(headers: Record<string, string>): IncomingMessage {
   return { headers } as IncomingMessage;
 }
 

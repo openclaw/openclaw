@@ -27,6 +27,7 @@ import {
   isCurrentSessionControllerOperation,
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
+import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
 import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -360,6 +361,8 @@ export async function runActiveReplySteer(
       }
     };
     const text = followupRun.prompt;
+    const queueIdentity = resolveAcceptedSteerRunId(params);
+    const steerNow = { target: injectionTarget, queueIdentity };
     const injectionAttempt = await beginReplyMessageInjectionTarget(injectionTarget, text, {
       currentInboundContext: followupRun.currentInboundContext,
       inboundAudio: followupRun.currentInboundAudio === true,
@@ -404,9 +407,9 @@ export async function runActiveReplySteer(
       ...(followupRun.imageOrder?.length ? { imageOrder: followupRun.imageOrder } : {}),
       ...(followupRun.media?.length ? { media: followupRun.media } : {}),
       waitForTranscriptCommit: true,
-      queueIdentity: resolveAcceptedSteerRunId(params),
+      queueIdentity,
       abortSignal: resolveFollowupAbortSignal(followupRun),
-      onQueueAccepted: parked.accepted,
+      onQueueAccepted: (accepted) => parked.accepted(accepted, steerNow),
       ...(resolvedQueue.debounceMs !== undefined ? { debounceMs: resolvedQueue.debounceMs } : {}),
       ...(followupRun.run.sourceReplyDeliveryMode
         ? { sourceReplyDeliveryMode: followupRun.run.sourceReplyDeliveryMode }
@@ -449,8 +452,12 @@ export async function runActiveReplySteer(
     parked.consume("consumed");
     custodyFinished = true;
     if (finalization.status === "indeterminate") {
+      // The runtime's error describes its receipt transport; the sender needs only the outcome.
+      diagnosticLogger.warn("steering receipt unconfirmed; input kept without replay", {
+        error: finalization.outcome.errorMessage.slice(0, 512),
+      });
       return markReplyPayloadForSourceSuppressionDelivery({
-        text: finalization.outcome.errorMessage,
+        text: AGENT_INPUT_UNCONFIRMED_MESSAGE,
         isError: true,
       });
     }

@@ -478,6 +478,8 @@ describe("gateway agent handler", () => {
   ])("requires image understanding for a $name with acpTurnSource", async ({ sessionKey }) => {
     mocks.loadConfigReturn = {
       agents: { defaults: { model: { primary: "test/text-only" } } },
+      // This fixture has no vision provider; skip unrelated plugin discovery.
+      plugins: { enabled: false },
     };
     primeMainAgentRun({ cfg: mocks.loadConfigReturn });
     mocks.readAcpSessionMetaAsync.mockResolvedValue(undefined);
@@ -954,7 +956,7 @@ describe("gateway agent handler", () => {
         },
         idempotencyKey: "test-inter-session-marker",
       },
-      { reqId: "inter-session-marker" },
+      { reqId: "inter-session-marker", client: createSyntheticPluginRuntimeClient() },
     );
 
     const callArgs = await waitForAgentCommandCall<

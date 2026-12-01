@@ -240,17 +240,18 @@ async function collectPrivmsgBodies(
   server: LoopbackIrcServer,
   text: string,
   messageChunkMaxChars?: number,
+  target = "#general",
 ): Promise<string[]> {
   const client = await connectTestClient(server, {
     connectTimeoutMs: 5000,
     messageChunkMaxChars,
   });
-  await client.sendPrivmsg("#general", text);
+  await client.sendPrivmsg(target, text);
   client.quit("test complete");
   await withTimeout(server.quitReceived, 5000, "IRC PRIVMSG output");
   return server.lines
-    .filter((line) => line.startsWith("PRIVMSG #general :"))
-    .map((line) => line.slice("PRIVMSG #general :".length));
+    .filter((line) => line.startsWith(`PRIVMSG ${target} :`))
+    .map((line) => line.slice(`PRIVMSG ${target} :`.length));
 }
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
@@ -259,10 +260,10 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
 // that relayed line, so measure it with the longest user@host a server can give us.
 const RELAY_PREFIX = `:bot!${"u".repeat(11)}@${"h".repeat(63)} `;
 
-function maxRelayedLineBytes(bodies: string[]): number {
+function maxRelayedLineBytes(bodies: string[], target = "#general"): number {
   return Math.max(
     ...bodies.map((body) =>
-      Buffer.byteLength(`${RELAY_PREFIX}PRIVMSG #general :${body}\r\n`, "utf8"),
+      Buffer.byteLength(`${RELAY_PREFIX}PRIVMSG ${target} :${body}\r\n`, "utf8"),
     ),
   );
 }
@@ -343,8 +344,45 @@ describe("irc client PRIVMSG chunking on the wire", () => {
     ]);
   });
 
+  it.each(
+    ["x", "漢", "😀", "👨‍👩‍👧‍👦"].flatMap((unit) =>
+      ["#short", `#${"t".repeat(49)}`].flatMap((target) =>
+        [65, 500].flatMap((limit) => {
+          const payloadBytes = 512 - maxRelayedLineBytes([""], target);
+          const capacity = Math.min(
+            Math.floor(limit / unit.length),
+            Math.floor(payloadBytes / Buffer.byteLength(unit, "utf8")),
+          );
+          return [capacity - 1, capacity, capacity * 2 + 1].map((count) => ({
+            unit,
+            target,
+            limit,
+            count,
+            multipleChunks: count > capacity,
+          }));
+        }),
+      ),
+    ),
+  )(
+    "preserves $count $unit units for $target at cap $limit",
+    async ({ unit, target, limit, count, multipleChunks }) => {
+      const server = await startLoopbackIrcServer();
+      const text = unit.repeat(count);
+      const bodies = await collectPrivmsgBodies(server, text, limit, target);
+      expect(bodies.join("")).toBe(text);
+      expect(maxRelayedLineBytes(bodies, target)).toBeLessThanOrEqual(512);
+      for (const body of bodies) {
+        expect(body.length).toBeGreaterThan(0);
+        expect(body.length).toBeLessThanOrEqual(limit);
+        expect(body).toBe(unit.repeat(body.length / unit.length));
+      }
+      if (multipleChunks) {
+        expect(bodies.length).toBeGreaterThanOrEqual(3);
+      }
+    },
+  );
+
   it.each<[string, string, number?, string[]?, string?]>([
-    ["emoji byte limit", "😀".repeat(300)],
     [
       "joined emoji at the character cap",
       `${"x".repeat(348)}👨‍👩‍👧‍👦tail`,
