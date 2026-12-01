@@ -153,15 +153,19 @@ timing weights, process boundaries, runner requirements, and admission limits
 remain authoritative. If compaction cannot fit the complete inventory, preflight
 fails instead of dropping work or increasing either cap.
 
-GitHub-hosted compact plans retain their usual short time targets when they fit.
+GitHub-hosted and hybrid compact plans retain their usual short split targets when they fit.
 If newly measured work still exceeds the row cap after normal packing retries,
 the planner rebuilds from the same owners with a larger non-tooling time target.
-It tries a scale based on the excess row count, then at most an eightfold scale;
-the largest composite target is 1,680 seconds, below half the ordinary 60-minute
+It tries a scale based on the excess row count, then at most an eightfold scale.
+GitHub-hosted plans cap the composite target at 1,680 seconds, below half the ordinary 60-minute
 deadline. These are planning targets, not wall-time guarantees. Tooling file
 partitions, incident-backed file ceilings, distinct-family rules, worker limits,
 prerequisite ownership, row caps, and execution deadlines remain in force.
 Every resulting job must fit its existing deadline, or admission still fails.
+Hybrid recovery changes only the split targets: native bin budgets stay fixed.
+The same split owner retains a separate hosted retry estimate, including complete
+timing generations and worker-specific observations. Each recovered hybrid job
+must also fit its existing deadline after adding hosted preparation once.
 
 Pure Blacksmith partitioning uses its native timing history, file costs, and
 preparation budget. GitHub-only measurements cannot add native partitions.

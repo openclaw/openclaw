@@ -248,6 +248,28 @@ it("retains a complete-generation cost when an owner is reunited", () => {
   ).toBeGreaterThanOrEqual(100);
 });
 
+it("rejects an overdue hosted retry after native worker pricing", () => {
+  vi.stubEnv("CI", "true");
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", "");
+  const readTimings = testTimings.readCompactGroupTimings;
+  vi.spyOn(testTimings, "readCompactGroupTimings").mockImplementation((profile) => ({
+    ...readTimings(profile),
+    ...(profile === "github" ? { "changed-agentic-commands-runtime#file-parallel-2": 3_601 } : {}),
+  }));
+
+  expect(() =>
+    createNodeTestShardBundles({
+      ...options,
+      runnerBackend: "hybrid",
+      compactMode: "pull-request",
+      mainValidation: true,
+      includeReleaseOnlyToolingShards: true,
+      compactNodeJobCap: 75,
+    }),
+  ).toThrow(/compact hybrid node test plan exceeds the existing .* deadline/);
+});
+
 describe("scripts/lib/ci-node-test-plan.mts", () => {
   type TestGroup = CompactNodeTestShard["groups"][number];
 
