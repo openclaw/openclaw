@@ -226,6 +226,30 @@ describe("web session", () => {
     openMock.restore();
   });
 
+  it("advertises WhatsApp's live version over a stale Baileys pin, else logs the fallback", async () => {
+    const logPath = path.join(createTempAuthDir("openclaw-wa-version-log"), "session.log");
+    setLoggerOverride({ level: "warn", file: logPath });
+    vi.mocked(baileys.fetchLatestBaileysVersion).mockResolvedValue({
+      version: [2, 3000, 1043857760],
+      isLatest: true,
+    });
+    vi.mocked(baileys.fetchLatestWaWebVersion)
+      .mockResolvedValueOnce({ version: [2, 3000, 1056616254], isLatest: true })
+      .mockResolvedValueOnce({ version: [2, 3000, 1], isLatest: false, error: new Error("503") });
+
+    await createWaSocket(false, false, { authDir: createTempAuthDir("openclaw-wa-live") });
+    await createWaSocket(false, false, { authDir: createTempAuthDir("openclaw-wa-fallback") });
+
+    const versions = vi.mocked(baileys.makeWASocket).mock.calls.map(([options]) => options.version);
+    expect(versions).toEqual([
+      [2, 3000, 1056616254],
+      [2, 3000, 1043857760],
+    ]);
+    await vi.waitFor(() =>
+      expect(fsSync.readFileSync(logPath, "utf8")).toContain("2.3000.1043857760"),
+    );
+  });
+
   it("creates standalone directory sockets without inbound message consumers", async () => {
     const authDir = createTempAuthDir("openclaw-wa-directory-socket");
     const ws = new EventEmitter() as EventEmitter & { close: ReturnType<typeof vi.fn> };
