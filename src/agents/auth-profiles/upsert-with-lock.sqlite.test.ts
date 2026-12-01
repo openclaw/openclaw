@@ -213,6 +213,63 @@ it("lifts a proven legacy model hold but preserves a scalar with only a tagged r
   });
 });
 
+it("preserves a relabeled auth cooldown without keeping retired timeout windows", async () => {
+  await withAgentDir(async (agentDir) => {
+    const auth = "openai:auth";
+    const billing = "openai:billing";
+    const timeout = "openai:timeout";
+    const now = 1_700_000_000_000;
+    const cooldownUntil = now + 30_000;
+    const disable = { disabledReason: "billing", disabledUntil: now + 60_000 };
+    saveAuthProfileStore(
+      keyStore(
+        { [auth]: "fixture-a", [billing]: "fixture-b", [timeout]: "fixture-c" },
+        { lastGood: { openai: auth } },
+      ),
+      agentDir,
+    );
+    const { db } = openOpenClawAgentDatabase({
+      agentId: "work",
+      path: resolveAuthProfileDatabasePath(agentDir),
+    });
+    const retired = { cooldownUntil, cooldownReason: "timeout", errorCount: 1 };
+    const result = db.prepare("UPDATE auth_profile_state SET state_json = ?").run(
+      JSON.stringify({
+        usageStats: {
+          [auth]: { ...retired, errorCount: 2, failureCounts: { auth: 1, timeout: 1 } },
+          [billing]: {
+            ...retired,
+            ...disable,
+            errorCount: 2,
+            failureCounts: { billing: 1, timeout: 1 },
+          },
+          [timeout]: { ...retired, failureCounts: { timeout: 1 } },
+        },
+      }),
+    );
+    assert(result.changes === 1);
+
+    const reloaded = readPersistedStore(agentDir);
+    assert(reloaded);
+    expect(reloaded.usageStats?.[auth]).toEqual({
+      cooldownUntil,
+      cooldownReason: "auth",
+      errorCount: 1,
+      failureCounts: { auth: 1 },
+    });
+    expect(isProfileInCooldown(reloaded, auth, now, "sibling")).toBe(true);
+    expect(isProfileInCooldown(reloaded, auth, cooldownUntil, "sibling")).toBe(false);
+    expect(reloaded.usageStats?.[billing]).toEqual({
+      ...disable,
+      errorCount: 1,
+      failureCounts: { billing: 1 },
+    });
+    expect(isProfileInCooldown(reloaded, billing, cooldownUntil, "sibling")).toBe(true);
+    expect(isProfileInCooldown(reloaded, timeout, now, "sibling")).toBe(false);
+    expect(reloaded.usageStats?.[timeout]).toBeUndefined();
+  });
+});
+
 it("persists OAuth login credentials without querying SQLite on the host", async () => {
   await withAgentDir(async (agentDir) => {
     save({}, agentDir);

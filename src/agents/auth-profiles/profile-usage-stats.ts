@@ -122,7 +122,19 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   }
   const retiredLocalCooldown = isRetiredLocalCooldownReason(cooldownReason);
   const { cooldownModel: scopedModel, cooldownUntil: scalarUntil, rateLimitReset: reset } = stats;
-  let releaseScalar = retiredLocalCooldown;
+  // The legacy writer could relabel an active account window with a later transient failure.
+  const survivingCooldownReason =
+    retiredLocalCooldown && stats.failureCounts
+      ? [...AUTH_PROFILE_FAILURE_REASONS].find(
+          (reason) =>
+            reason !== "billing" &&
+            reason !== "auth_permanent" &&
+            reason !== "rate_limit" &&
+            !isRetiredLocalCooldownReason(reason) &&
+            (stats.failureCounts?.[reason] ?? 0) > 0,
+        )
+      : undefined;
+  let releaseScalar = retiredLocalCooldown && !survivingCooldownReason;
   if (cooldownReason === "rate_limit") {
     // The reset can name the winning model even if an earlier 429 was account-wide.
     releaseScalar = localRateLimitCount > 0 || scopedModel !== undefined;
@@ -131,9 +143,13 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       addWindow(scopedModel, reset?.model === scopedModel ? reset.at : scalarUntil);
     }
   }
-  if (releaseScalar) {
-    delete stats.cooldownUntil;
-    delete stats.cooldownReason;
+  if (releaseScalar || survivingCooldownReason) {
+    if (survivingCooldownReason) {
+      stats.cooldownReason = survivingCooldownReason;
+    } else {
+      delete stats.cooldownUntil;
+      delete stats.cooldownReason;
+    }
     delete stats.cooldownClassification;
     delete stats.cooldownModel;
     delete stats.rateLimitReset;
@@ -142,8 +158,9 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
       if (reset.model && reset.model === scopedModel) {
         addWindow(reset.model, reset.at);
       } else {
-        stats.cooldownUntil = reset.model ? Math.max(scalarUntil ?? 0, reset.at) : reset.at;
-        stats.cooldownReason = "rate_limit";
+        stats.cooldownUntil =
+          survivingCooldownReason || reset.model ? Math.max(scalarUntil ?? 0, reset.at) : reset.at;
+        stats.cooldownReason ??= "rate_limit";
         stats.rateLimitReset = reset;
       }
     }
