@@ -3,21 +3,18 @@ import type { SubagentRequestSessionOrigin } from "../../agents/subagents/regist
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { isCurrentSessionControllerTurnInput } from "../../sessions/session-controller.context.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
-import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
-import { inputMatchesSessionId } from "../../sessions/session-controller.lifecycle-projections.js";
+import { effectMatchesSessionId } from "../../sessions/session-controller.lifecycle-projections.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import {
-  getRpcSourceIdentity,
+  isRpcSourceQueued,
   isRpcSourceRegistered,
   listRpcSourceEntries,
   listRpcSourceEntriesForSession,
-  type RpcSourceRef,
+  listRpcSourceEntriesForTarget,
 } from "../../sessions/session-controller.rpc-sources.js";
-import {
-  getAttachedBackend,
-  getSessionControllerEntryForOperation,
-} from "../../sessions/session-controller.state.js";
+import { getAttachedBackend } from "../../sessions/session-controller.state.js";
+import { inputMatchesStopIncarnation } from "../../sessions/session-controller.stop-capture.js";
 import {
   captureSessionControllerStop,
   stopSession,
@@ -33,18 +30,14 @@ import {
   waitForChatAbortTerminalPersistence,
 } from "../chat-abort-lifecycle-internal.js";
 import { abortChatRunById, createChatAbortSignalReason } from "../chat-abort.js";
-import {
-  captureGatewayScopeMatcher,
-  captureRpcSourceScopeMatcher,
-} from "../session-runtime-scope.js";
+import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
 import type { WorkerInferenceCancellation } from "../worker-environments/inference-control-internal.js";
 import {
   bindChatAbortManagedSession,
   canRequesterAbortChatRun,
   captureSessionAbortRequestOrigin,
   inputStartedBy,
-  resolveAuthorizedRunsForSessionKeys,
-  resolveAuthorizedQueuedTurnsForSession,
+  selectAuthorizedRpcSourceRuns,
 } from "./chat-abort-authorization.js";
 import type { ChatSessionAbortParams, ChatSessionAbortResult } from "./chat-abort-runtime.types.js";
 import { createSessionAbortPersistence } from "./session-abort-persistence.js";
@@ -64,7 +57,6 @@ export function prepareChatSessionAbort(
     listRpcSourceEntriesForSession({
       sessionKeys,
       sessionIds: [params.sessionId],
-      requiredSessionId: params.requiredSessionId,
       agentId: params.agentId,
       defaultAgentId: params.defaultAgentId,
     }).flatMap(({ entry }) =>
@@ -76,14 +68,11 @@ export function prepareChatSessionAbort(
     params.controllerTargets?.[0]?.storeScope ??
     session?.storePath ??
     (sourceStores.size === 1 ? sourceStores.values().next().value : undefined);
-  const matchesScope = storePath
-    ? captureRpcSourceScopeMatcher({ storePath, resolveGatewayContext })
-    : () => false;
   const acceptsRequest: SubagentRequestSessionOrigin["acceptsRequest"] = (identity) =>
     canRequesterAbortChatRun(
       {
-        ...identity,
         requester: { connectionId: identity.ownerConnId, deviceId: identity.ownerDeviceId },
+        initiatingPersonalOperator: identity.initiatingPersonalOperator,
       },
       requester,
     ) &&
@@ -102,42 +91,12 @@ export function prepareChatSessionAbort(
   // A lifecycle disposer must not join the source whose cleanup it is performing.
   const includesSource = (input: SessionControllerInput) =>
     params.stopSource !== "mutation" || !isCurrentSessionControllerTurnInput(input);
-  const ownerScope = {
-    sessionKeys,
-    matchesScope: (entry: RpcSourceRef) => matchesScope(entry) && includesSource(entry.input),
-    requiredSessionId: params.requiredSessionId,
-    agentId: params.agentId,
-    defaultAgentId: params.defaultAgentId,
-    requester,
-    preserveSideRuns: params.preserveSideRuns,
-    includeProtectedRuns: params.includeProtectedRuns,
-  };
-  const queuedPlan = resolveAuthorizedQueuedTurnsForSession({
-    ...ownerScope,
-    sessionId: params.sessionId,
-  });
-  const {
-    authorizedRuns,
-    matchedRunIds: matchedActiveRunIds,
-    hasUnauthorizedRuns: hasUnauthorizedActiveRuns,
-    hasUnauthorizedProtectedRuns: hasUnauthorizedProtectedActiveRuns,
-    hasProtectedRuns: hasProtectedActiveRuns,
-  } = resolveAuthorizedRunsForSessionKeys({
-    ...ownerScope,
-    sessionIds: [params.sessionId],
-  });
-  const hasAuthorizedGatewayRuns = authorizedRuns.length > 0 || queuedPlan.authorized.length > 0;
-  const isLifecycleAbort = Boolean(params.cascadeDescendants);
-  const hasWorkerRun = Boolean(
-    (!hasAuthorizedGatewayRuns || isLifecycleAbort) && workerCancellation?.runIds.length,
-  );
-  // The worker manager admits at most one active inference per session, and a
-  // worker-backed turn shares its controller's runId. One exact match therefore
-  // represents the only worker owner instead of inventing a second owner.
-  const hasControllerRepresentedWorkerRun =
-    hasWorkerRun && matchedActiveRunIds.some((runId) => workerCancellation?.runIds.includes(runId));
-  const capturedTargets = [...queuedPlan.authorized, ...authorizedRuns];
-  const targetByInput = new Map(capturedTargets.map((target) => [target.entry.input, target]));
+  // Narrow admission limits a full-session Stop to the admitted incarnation. The target carries
+  // no incarnation: as an alias it would also select other chats that share that transcript id.
+  const inIncarnation = (input: SessionControllerInput) =>
+    inputMatchesStopIncarnation(input, params.requiredSessionId);
+  const operationInIncarnation = (operation: ReplyOperation) =>
+    params.requiredSessionId === undefined || operation.hasOwnedSessionId(params.requiredSessionId);
   const targets =
     params.controllerTargets ??
     (storePath
@@ -147,24 +106,62 @@ export function prepareChatSessionAbort(
             sessionKey: params.sessionKey,
             aliases: params.sessionKeyAliases,
             agentId: params.agentId,
-            // Only narrow admission limits a full-session Stop to one incarnation.
-            incarnation: params.requiredSessionId,
           }),
         ]
       : []);
+  // Membership in the chat's controller selects its sources; authority is the request's.
+  const chatSources = [
+    ...new Map(
+      targets
+        .flatMap((target) => listRpcSourceEntriesForTarget(target))
+        .filter(
+          ([, entry]) =>
+            matchesGateway(entry.input) &&
+            includesSource(entry.input) &&
+            inIncarnation(entry.input),
+        )
+        .map(([runId, entry]) => [entry, { runId, entry }]),
+    ).values(),
+  ];
+  const authority = {
+    requester,
+    preserveSideRuns: params.preserveSideRuns,
+    includeProtectedRuns: params.includeProtectedRuns,
+  };
+  const queuedPlan = selectAuthorizedRpcSourceRuns(
+    chatSources.filter(({ entry }) => isRpcSourceQueued(entry)),
+    authority,
+  );
+  const {
+    authorizedRuns,
+    matchedRunIds: matchedActiveRunIds,
+    hasUnauthorizedRuns: hasUnauthorizedActiveRuns,
+    hasUnauthorizedProtectedRuns: hasUnauthorizedProtectedActiveRuns,
+    hasProtectedRuns: hasProtectedActiveRuns,
+  } = selectAuthorizedRpcSourceRuns(
+    chatSources.filter(({ entry }) => !isRpcSourceQueued(entry)),
+    authority,
+  );
+  const hasAuthorizedGatewayRuns =
+    authorizedRuns.length > 0 || queuedPlan.authorizedRuns.length > 0;
+  const isLifecycleAbort = Boolean(params.cascadeDescendants);
+  const hasWorkerRun = Boolean(
+    (!hasAuthorizedGatewayRuns || isLifecycleAbort) && workerCancellation?.runIds.length,
+  );
+  // The worker manager admits at most one active inference per session, and a
+  // worker-backed turn shares its controller's runId. One exact match therefore
+  // represents the only worker owner instead of inventing a second owner.
+  const hasControllerRepresentedWorkerRun =
+    hasWorkerRun && matchedActiveRunIds.some((runId) => workerCancellation?.runIds.includes(runId));
+  const capturedTargets = [...queuedPlan.authorizedRuns, ...authorizedRuns];
+  const targetByInput = new Map(capturedTargets.map((target) => [target.entry.input, target]));
   const candidates = captureSessionControllerStop({ targets, resolveGatewayContext });
   const candidateInputs = candidates.inputs.filter(
-    (input) =>
-      input.target?.storeScope === storePath && matchesGateway(input) && includesSource(input),
+    (input) => includesSource(input) && inIncarnation(input),
   );
   const candidateOperations = params.requester.participationOnly
     ? []
-    : candidates.operations.filter(
-        (operation) =>
-          getSessionControllerEntryForOperation(operation).target?.storeScope === storePath &&
-          matchesGateway(operation) &&
-          (params.requiredSessionId === undefined || sessionKeys.includes(operation.key)),
-      );
+    : candidates.operations.filter(operationInIncarnation);
   // Native inputs and bare operations that record no owner follow the RPC sources' rule: a refused
   // one is reported as unauthorized and never selected, announced or stopped.
   const rpcInputs = new Set(listRpcSourceEntries().map(([, entry]) => entry.input));
@@ -182,7 +179,6 @@ export function prepareChatSessionAbort(
         ) &&
         !canRequesterAbortChatRun(
           {
-            ...getSessionControllerSourceIdentity(input),
             requester: adapter?.requester,
             initiatingPersonalOperator: inputStartedBy(input, adapter),
           },
@@ -194,11 +190,7 @@ export function prepareChatSessionAbort(
   const isBareOperation = (operation: ReplyOperation) =>
     !candidates.inputs.some((input) => input.claim?.operation === operation);
   const canStopOperation = (operation: ReplyOperation) =>
-    !isBareOperation(operation) ||
-    canRequesterAbortChatRun(
-      { sessionKey: operation.key, sessionId: operation.sessionId },
-      requester,
-    );
+    !isBareOperation(operation) || canRequesterAbortChatRun({}, requester);
   const refusedOperations = new Set(
     candidateOperations.filter((operation) => !canStopOperation(operation)),
   );
@@ -226,8 +218,7 @@ export function prepareChatSessionAbort(
           (effect) =>
             effect.run !== undefined &&
             acceptsRequest(effect.run) &&
-            (params.requiredSessionId === undefined ||
-              (effect.run.sessionKey !== undefined && sessionKeys.includes(effect.run.sessionKey))),
+            effectMatchesSessionId(effect.effect, params.requiredSessionId),
         )
       : [],
   });
@@ -328,6 +319,9 @@ export function prepareChatSessionAbort(
         const persistence = persistSessionAbort(controllerRun);
         terminalWrites.push(persistence);
         void persistence.catch(() => undefined);
+      } else if ("instance" in target && target.protocolRunId) {
+        // Channel input has no Gateway source but may carry its accepted protocol run id.
+        recordRun(target.protocolRunId);
       } else {
         result.aborted = true;
       }
@@ -339,11 +333,7 @@ export function prepareChatSessionAbort(
           return false;
         }
         params.assertCurrent?.();
-        if (
-          !inputMatchesSessionId(input, params.requiredSessionId) ||
-          (params.requiredSessionId !== undefined &&
-            !sessionKeys.includes(getSessionControllerSourceIdentity(input).sessionKey))
-        ) {
+        if (!inIncarnation(input)) {
           return false;
         }
         const source = rpcSourceByInput.get(input);
@@ -355,7 +345,6 @@ export function prepareChatSessionAbort(
               (params.preserveSideRuns && adapter?.turnKind === "btw"))) ||
           !canRequesterAbortChatRun(
             {
-              ...getSessionControllerSourceIdentity(input),
               requester: adapter?.requester,
               initiatingPersonalOperator: inputStartedBy(input, adapter),
             },
@@ -366,19 +355,12 @@ export function prepareChatSessionAbort(
         }
         return cancel();
       }
-      const { runId, sessionKey, sessionId, agentId, entry } = target;
-      const identity = getRpcSourceIdentity(entry);
-      if (
-        !isRpcSourceRegistered(entry) ||
-        identity.sessionKey !== sessionKey ||
-        identity.sessionId !== sessionId ||
-        identity.agentId !== agentId
-      ) {
+      const { runId, entry } = target;
+      if (!isRpcSourceRegistered(entry)) {
         return false;
       }
       return abortChatRunById(params.ops, {
         runId,
-        sessionKey,
         expectedEntry: entry,
         cancel,
         assertCurrent: params.assertCurrent,
@@ -431,9 +413,7 @@ export function prepareChatSessionAbort(
         if (
           !canRunLifecycleCleanup ||
           !canStopOperation(operation) ||
-          (params.requiredSessionId !== undefined &&
-            (operation.sessionId !== params.requiredSessionId ||
-              !sessionKeys.includes(operation.key)))
+          !operationInIncarnation(operation)
         ) {
           return false;
         }
