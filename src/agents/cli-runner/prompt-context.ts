@@ -22,6 +22,7 @@ import {
   buildCurrentInboundPrompt,
   buildRuntimeContextCustomMessage,
 } from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { remapSkillReferencePaths } from "../embedded-agent-runner/sandbox-skills.js";
 import { resolveSessionGitCoauthorPrompt } from "../git-coauthor-prompt.js";
 import { projectRuntimeContextFragments } from "../internal-runtime-context.js";
 import { buildMediaTaskRuntimeContext } from "../media-generation-task-status.js";
@@ -334,6 +335,22 @@ export function buildCliCurrentPrompt(
         privateContext ? undefined : { prependContext: notes.sessionGapContext },
       ),
   };
+}
+
+export function prepareCliToolResolvedPrompt(
+  run: RunCliAgentParams,
+  messageToolAvailable: boolean,
+  skills: Awaited<ReturnType<typeof resolveCliSkillsPrompt>>,
+): string {
+  if (run.controlOperation !== undefined) {
+    return run.prompt;
+  }
+  const prompt =
+    run.finalizePromptForResolvedTools?.({ prompt: run.prompt, messageToolAvailable }) ??
+    run.prompt;
+  return run.skillsSnapshot?.librarySelections?.length
+    ? remapSkillReferencePaths(prompt, skills.usagePaths)
+    : prompt;
 }
 
 export async function prepareCliPromptSources(params: {

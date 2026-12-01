@@ -62,6 +62,7 @@ import {
 } from "./message-action-context.js";
 import {
   buildGatewayDeliveryPayload,
+  captureProgressPostMutation,
   createGatewayInflightAuthorityFailure,
   createGatewayInflightResult,
   createGatewayInflightSuccess,
@@ -114,6 +115,8 @@ export const sendHandlers: GatewayRequestHandlers = {
       authorization: trustedContext.messageActionAuthorization,
       assertClientUploadAllowed,
     });
+    const runId = client?.internal?.agentRuntimeIdentity?.operationalRunInstance.runId;
+    const settleMutation = captureProgressPostMutation(runId, request.action);
     const assertDirectAdapterHandoff = messageAuthority.assertDirectAdapterHandoff;
     const onPlatformSendDispatch = messageAuthority.onPlatformSendDispatch;
     const downstreamToolContext = trustedContext.toolContext
@@ -278,7 +281,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                 idempotencyKey: request.idempotencyKey,
                 toolCallId: trustedContext.sourceReplyToolCallId,
                 sourceReplyFinal: trustedContext.sourceReplyFinal,
-                runId: client?.internal?.agentRuntimeIdentity?.operationalRunInstance.runId,
+                runId,
               };
               // Attachment preparation may outlive the caller's turn capability.
               if (!authorize()) {
@@ -344,6 +347,9 @@ export const sendHandlers: GatewayRequestHandlers = {
                   },
                 });
                 payload = result.payload;
+                if (result.kind === "action") {
+                  settleMutation?.(channel, accountId, result.toolResult);
+                }
               } else {
                 await messageAuthority.beforeDeliveryAttempt();
                 assertDirectAdapterHandoff?.();
@@ -363,6 +369,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                   });
                 }
                 payload = extractToolPayload(handled);
+                settleMutation?.(channel, accountId, handled);
               }
               await scheduleDeliveredSourceReplyTranscriptMirror({
                 context,

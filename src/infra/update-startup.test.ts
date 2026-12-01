@@ -14,6 +14,7 @@ import {
   closeUpdateFixtureDatabases,
   resetUpdateFixtureModules,
 } from "./update-fixture.test-support.js";
+import { createUpdateRunRecordFixture } from "./update-run-record.test-support.js";
 import type { AutoUpdateRunner } from "./update-startup-auto-run.js";
 import {
   updateResult,
@@ -297,6 +298,15 @@ describe("update-startup", () => {
     const run = vi.fn(implementation);
     vi.spyOn(autoRun, "runAutoUpdateCommand").mockImplementation((params) => run(params));
     return run;
+  }
+
+  function mockFailedPreparation(reason: string, message: string) {
+    prepare.mockImplementationOnce(async ({ runId }) => ({
+      status: "failed",
+      reason,
+      message,
+      record: createUpdateRunRecordFixture(runId, { trigger: "campaign", reason }),
+    }));
   }
 
   function autoConfig(
@@ -1127,11 +1137,7 @@ describe("update-startup", () => {
   it("does not publish triage from a stopped scheduler over a newer restart", async ({
     signal,
   }) => {
-    prepare.mockResolvedValueOnce({
-      status: "failed",
-      reason: "no-target",
-      message: "The pinned package target is unavailable.",
-    });
+    mockFailedPreparation("no-target", "The pinned package target is unavailable.");
     const entered = createDeferred();
     const pendingTriage = createDeferred<typeof triageResult>();
     triage.mockImplementationOnce(pauseAt(entered, pendingTriage));
@@ -1259,7 +1265,7 @@ describe("update-startup", () => {
     const reason = "release-check-failed";
     const message = "The new version failed its checks. The current version is still running.";
     mockPackageUpdateStatus("beta", "2.0.0-beta.1");
-    prepare.mockResolvedValueOnce({ status: "failed", reason, message });
+    mockFailedPreparation(reason, message);
     triage.mockResolvedValueOnce({
       status: "failed",
       hint: "Triage could not complete: collector failed. Run openclaw triage.",

@@ -269,10 +269,13 @@ async function handleSlackApprovalInteraction(
     params.ctx.runtime.log?.(
       `slack:interaction approval resolve failed id=${params.approval.approvalId}: ${String(error)}`,
     );
-    // The clicker must see an outcome: pruned/expired records and gateway
-    // outages otherwise ack the click silently (Discord's sibling responds).
+    // The clicker must see an outcome: a not-found answer can mean expired,
+    // resolved, or refused, so it claims no cause (Discord's sibling matches).
     if (isApprovalNotFoundError(error)) {
-      await respondEphemeral(params.respond, "This approval is no longer pending.");
+      await respondEphemeral(
+        params.respond,
+        "OpenClaw couldn't apply this decision. Open the Control UI to see pending approvals.",
+      );
       return true;
     }
     await respondEphemeral(
