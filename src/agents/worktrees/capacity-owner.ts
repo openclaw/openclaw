@@ -89,8 +89,13 @@ export function createWorktreeCapacityOwner({
       ({ removed } = await enforce(maxCount - 1, progress, guard, new Map(), new Map()));
     } while (progress.result.limitsSatisfied !== true && removed.length > 0);
     if (progress.result.limitsSatisfied !== true) {
-      if (pending) {
-        throw new WorktreePendingContentionError(pending.record.id);
+      // A concurrent creator that evicted our candidate now holds that slot pending:
+      // wait for it and retry instead of reporting the cap as exhausted.
+      const contended =
+        pending ??
+        (await readPendingWorktrees(env ?? process.env)).find(({ state }) => state === "pending");
+      if (contended) {
+        throw new WorktreePendingContentionError(contended.record.id);
       }
       const { records: remainingRecords, leases } = await readWorktreeCleanupState(
         env ?? process.env,
