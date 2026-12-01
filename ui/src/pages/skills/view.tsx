@@ -26,6 +26,7 @@ import { registerSkillLibraryEnglish } from "../../i18n/locales/en-skill-library
 import { registerSkillsBrowserEnglish } from "../../i18n/locales/en-skills-browser.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { clampText } from "../../lib/format.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createProgressiveList } from "../../lib/reactive/progressive-list.ts";
 import "../../styles/carapace-control-ui.css";
@@ -401,11 +402,13 @@ function SkillRow(props: { skill: SkillStatusEntry; view: SkillsProps }) {
       id={`skills.entries.${props.skill.skillKey}`}
     >
       <SkillTile emoji={props.skill.emoji} />
-      <button
-        type="button"
+      <a
         class="settings-row__text plugins-item__detail-button"
         aria-label={t("skillsPage.openDetails", { name: props.skill.name })}
-        onClick={() => props.view.onDetailOpen(props.skill.skillKey)}
+        href={props.view.installedHref(props.skill.skillKey)}
+        onClick={(event) =>
+          handleNavigationClick(event, () => props.view.onDetailOpen(props.skill.skillKey))
+        }
       >
         <span class="settings-row__title">
           <span class="skill-inventory-row__name">{props.skill.name}</span>
@@ -414,7 +417,7 @@ function SkillRow(props: { skill: SkillStatusEntry; view: SkillsProps }) {
           </Show>
         </span>
         <span class="settings-row__desc">{clampText(props.skill.description, 140)}</span>
-      </button>
+      </a>
       <div class="settings-row__control">
         <SkillStateStatus skill={props.skill} verdict={verdict()} showLabel />
         <Show

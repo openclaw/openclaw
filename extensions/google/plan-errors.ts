@@ -26,9 +26,10 @@ function readPlanError({ errorMessage, status, modelId }: ProviderFailoverErrorC
       )?.[1];
     return { kind: "daily-limit", pool, resetsIn } satisfies PlanError;
   }
+  // API keys get 402 too (prepaid credit used up), so a refusal counts only when it names the plan.
   if (
-    httpStatus === 402 ||
-    (httpStatus === 403 && /AI Ultra|one\.google\.com/i.test(errorMessage))
+    (httpStatus === 402 || httpStatus === 403) &&
+    /AI Ultra|one\.google\.com/i.test(errorMessage)
   ) {
     return { kind: "not-entitled" } satisfies PlanError;
   }

@@ -62,6 +62,16 @@ export function DetailView(
     // refreshes reach its child accessor without remounting the open panel.
     return job && resolveCronJobAttention(job) ? { job } : undefined;
   };
+  const historyEmptyHint = () => {
+    const job = selectedJob();
+    return props.canManage &&
+      job?.payloadSource?.kind === "scriptCopy" &&
+      job.payloadSource.runAsProfileId &&
+      !job.enabled &&
+      job.state.lastRunAtMs === undefined
+      ? t("cron.runs.turnOnCopy")
+      : undefined;
+  };
   const conditionActivity = () => {
     const job = selectedJob();
     return job?.trigger
@@ -100,49 +110,31 @@ export function DetailView(
             </>
           ) : (
             <>
-              <Show when={promptJob()} keyed>
-                {(job) => <SavedPrompt {...props} job={job} />}
-              </Show>
-              <Show
-                when={selectedJob()}
-                keyed
-                fallback={<p role="status">{t("common.loading")}</p>}
-              >
-                {(job) => (
-                  <>
-                    <Show when={attentionJob()}>
-                      {(current) => (
-                        <AttentionDetails
-                          job={current().job}
-                          onReviewRun={(() => {
-                            const currentJob = current().job;
-                            // A retained blocker may predate the last quiet run. Only execution
-                            // failures identify that last run; never link an old result to it.
-                            if (resolveCronJobAttention(currentJob) !== "error") {
-                              return undefined;
-                            }
-                            const runId = failedRunId(currentJob);
-                            return runId ? () => props.onSelectJob(currentJob, runId) : undefined;
-                          })()}
-                        />
-                      )}
-                    </Show>
-                    <RunHistory
-                      {...props}
-                      title={t("cron.detail.historyTitle")}
-                      emptyHint={
-                        props.canManage &&
-                        job.payloadSource?.kind === "scriptCopy" &&
-                        job.payloadSource.runAsProfileId &&
-                        !job.enabled &&
-                        job.state.lastRunAtMs === undefined
-                          ? t("cron.runs.turnOnCopy")
-                          : undefined
-                      }
-                      conditionActivity={conditionActivity()}
+              <Show when={promptJob()}>{(job) => <SavedPrompt {...props} job={job()} />}</Show>
+              <Show when={selectedJob()} fallback={<p role="status">{t("common.loading")}</p>}>
+                <Show when={attentionJob()}>
+                  {(current) => (
+                    <AttentionDetails
+                      job={current().job}
+                      onReviewRun={(() => {
+                        const currentJob = current().job;
+                        // A retained blocker may predate the last quiet run. Only execution
+                        // failures identify that last run; never link an old result to it.
+                        if (resolveCronJobAttention(currentJob) !== "error") {
+                          return undefined;
+                        }
+                        const runId = failedRunId(currentJob);
+                        return runId ? () => props.onSelectJob(currentJob, runId) : undefined;
+                      })()}
                     />
-                  </>
-                )}
+                  )}
+                </Show>
+                <RunHistory
+                  {...props}
+                  title={t("cron.detail.historyTitle")}
+                  emptyHint={historyEmptyHint()}
+                  conditionActivity={conditionActivity()}
+                />
               </Show>
             </>
           )}
