@@ -22,7 +22,7 @@ import { renderAssistantRequestFailureCopy } from "../../failover/assistant-requ
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import {
   renderAuthProfileFailoverCopy,
-  renderProviderUsageLimitCopy,
+  renderRateLimitReplyCopy,
 } from "../../failover/user-copy.js";
 import { buildProviderAuthRecoveryHint } from "../../provider-auth-recovery-hint.js";
 import {
@@ -207,13 +207,15 @@ export function resolveIncompleteTurnPayloadText(params: {
     (failureFacts
       ? (failureFacts.requestFailureText ??
         failureFacts.providerRequestError?.userMessage ??
-        renderProviderUsageLimitCopy({
-          message: formatErrorMessage(promptError),
-          reason: failureFacts.reason,
-          provider: failureFacts.provider ?? params.terminalFailure?.provider,
-          code: failureFacts.code,
-          sanitizeText: (text) => sanitizeUserFacingText(text, { errorContext: true }),
-        }) ??
+        (failureFacts.reason === "rate_limit"
+          ? renderRateLimitReplyCopy({
+              message: formatErrorMessage(promptError),
+              reason: failureFacts.reason,
+              provider: failureFacts.provider ?? params.terminalFailure?.provider,
+              code: failureFacts.code,
+              sanitizeText: (text) => sanitizeUserFacingText(text, { errorContext: true }),
+            })
+          : undefined) ??
         renderAssistantRequestFailureCopy({
           reason: failureFacts.reason,
           status: failureFacts.status,

@@ -1,6 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import {
+  hasNonEmptyString,
+  normalizeLowercaseStringOrEmpty,
+} from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import {
   buildOAuthRefreshFailureLoginCommand,
   classifyOAuthRefreshFailure,
@@ -25,6 +29,7 @@ import {
   renderAssistantRequestFailureCopy,
   renderRuntimeCoordinationFailureCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
+import { classifyFailoverReason } from "../../agents/failover/classify.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import {
   ContextPreparationTimeoutError,
@@ -466,6 +471,53 @@ export function buildExternalRunFailureReply(
         : GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
     isGenericRunnerFailure: true,
   };
+}
+
+/**
+ * A result with only error payloads shows classified rate-limit or overload copy, never the
+ * raw provider error. OpenAI/Codex usage limits keep the provider text that names the reset.
+ */
+export function renderFailureOnlyReplyPayloads(
+  result: Pick<EmbeddedAgentRunResult, "payloads" | "meta">,
+  provider: string,
+): ReplyPayload[] | undefined {
+  if (
+    result.payloads?.some(
+      (p) => !p.isError && !p.isReasoning && hasOutboundReplyContent(p, { trimText: true }),
+    )
+  ) {
+    return undefined;
+  }
+  const providerFailure = result.payloads
+    ?.filter((payload) => payload.isError)
+    .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)
+    .find((failure) => failure?.rateLimitRetriesExhausted !== undefined);
+  const errorCandidate =
+    (result.meta?.error?.message ?? "") ||
+    (result.payloads?.find(
+      (p) => p.isError && hasNonEmptyString(p.text) && !p.text.startsWith("⚠️"),
+    )?.text ??
+      "");
+  const reason =
+    providerFailure?.reason ?? (errorCandidate ? classifyFailoverReason(errorCandidate) : null);
+  const rateLimitRetriesExhausted = providerFailure?.rateLimitRetriesExhausted;
+  const text =
+    reason === "rate_limit" && provider === "openai"
+      ? renderRateLimitReplyCopy({
+          message: errorCandidate,
+          reason,
+          provider,
+          rateLimitRetriesExhausted,
+          sanitizeText: (rawText) => sanitizeUserFacingText(rawText, { errorContext: true }),
+        })
+      : reason === "rate_limit" || reason === "overloaded"
+        ? renderRateLimitOrOverloadedCopy({
+            reason,
+            raw: errorCandidate,
+            rateLimitRetriesExhausted,
+          })
+        : undefined;
+  return text ? [markAgentRunFailureReplyPayload({ text, isError: true })] : undefined;
 }
 
 export function markAgentRunFailureReplyPayload<T extends ReplyPayload>(payload: T): T {

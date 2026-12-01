@@ -27,8 +27,8 @@ import { renderAssistantRequestFailureCopy } from "../../failover/assistant-requ
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import {
-  renderProviderUsageLimitCopy,
   renderRateLimitOrOverloadedCopy,
+  renderRateLimitReplyCopy,
 } from "../../failover/user-copy.js";
 import { isProviderModelRerouted } from "../../provider-model-route.js";
 import type { ReplyDeliveryState } from "../../reply-completion.js";
@@ -298,15 +298,12 @@ export function prepareEmbeddedRunTerminal(input: {
     const failure = resolveReplyFailoverFacts(promptError, message, runParams.config);
     const copy =
       failure.requestFailureText ??
-      (failure.reason === "rate_limit" || failure.reason === "overloaded"
-        ? (renderProviderUsageLimitCopy({
-            message,
-            reason: failure.reason,
-            provider: failure.provider ?? input.provider,
-            code: failure.code,
-          }) ?? renderRateLimitOrOverloadedCopy({ reason: failure.reason, raw: message }))
-        : (failure.providerRequestError?.userMessage ??
-          renderAssistantRequestFailureCopy(failure)));
+      (failure.reason === "rate_limit" && (failure.provider ?? input.provider) === "openai"
+        ? renderRateLimitReplyCopy({ message, reason: failure.reason, provider: "openai" })
+        : failure.reason === "rate_limit" || failure.reason === "overloaded"
+          ? renderRateLimitOrOverloadedCopy({ reason: failure.reason, raw: message })
+          : (failure.providerRequestError?.userMessage ??
+            renderAssistantRequestFailureCopy(failure)));
     if (copy) {
       const failurePayload = {
         text: sanitizeUserFacingText(copy, { errorContext: true }),

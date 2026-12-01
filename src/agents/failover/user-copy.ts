@@ -225,43 +225,6 @@ export function renderRateLimitOrOverloadedCopy(
   return extractProviderRateLimitMessage(raw) ?? RATE_LIMIT_ERROR_USER_MESSAGE;
 }
 
-/**
- * OpenAI/Codex and periodic usage-limit text names the used-up quota and its reset;
- * generic "short break" copy would hide both.
- */
-export function renderProviderUsageLimitCopy(params: {
-  message: string;
-  reason?: FailoverReason;
-  provider?: string;
-  code?: string;
-  sanitizeText?: (text: string) => string;
-}): string | undefined {
-  return params.reason === "rate_limit" &&
-    params.code !== AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
-    (params.provider === "openai" || isPeriodicUsageLimitErrorMessage(params.message))
-    ? renderProviderUsageLimitText(params.message, params.sanitizeText)
-    : undefined;
-}
-
-function renderProviderUsageLimitText(
-  text: string,
-  sanitizeText?: (text: string) => string,
-): string | undefined {
-  // Error-context rendering reclassifies the text without its provider and would turn
-  // a long usage-limit notice back into generic retry copy.
-  const message = renderSanitizedUserFacingText(sanitizeText?.(text) ?? text)
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .join(" ")
-    .trim();
-  if (!message) {
-    return undefined;
-  }
-  const truncated = message.length > 500 ? `${truncateUtf16Safe(message, 497)}...` : message;
-  return truncated.startsWith("⚠️") ? truncated : `⚠️ ${truncated}`;
-}
-
 export function formatDiskSpaceErrorCopy(raw: string): string | undefined {
   const lower = normalizeLowercaseStringOrEmpty(raw);
   return /\benospc\b/i.test(raw) ||
@@ -540,9 +503,19 @@ export function renderRateLimitReplyCopy(
   const text =
     usageAttempt?.error ??
     (directProvider === "openai" && directReason === "rate_limit" ? providerMessage : undefined);
-  const usageLimitCopy = text ? renderProviderUsageLimitText(text, sanitizeText) : undefined;
-  if (usageLimitCopy) {
-    return usageLimitCopy;
+  if (text) {
+    // Error-context rendering reclassifies without the provider and turns a long
+    // usage-limit notice into generic retry copy.
+    const message = renderSanitizedUserFacingText(sanitizeText?.(text) ?? text)
+      .split(/\r?\n/u)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+    if (message) {
+      const truncated = message.length > 500 ? `${truncateUtf16Safe(message, 497)}...` : message;
+      return truncated.startsWith("⚠️") ? truncated : `⚠️ ${truncated}`;
+    }
   }
 
   if (attempts.some((attempt) => attempt.reason === "billing") || params.reason === "billing") {
@@ -552,7 +525,6 @@ export function renderRateLimitReplyCopy(
     if (params.reason === "rate_limit" && isPeriodicUsageLimitErrorMessage(providerMessage)) {
       const copy = renderSanitizedUserFacingText(
         params.sanitizeText?.(providerMessage) ?? providerMessage,
-        { errorContext: true },
       );
       return copy.startsWith("⚠️") ? copy : `⚠️ ${copy}`;
     }
