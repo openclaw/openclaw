@@ -149,10 +149,11 @@ function chineseRecallRequest(message: string) {
     if (clause.quoted || (!transform && !explain)) {
       continue;
     }
-    const [, demonstrative, sentence] = /^(?:([這这那])|[上前])(.{0,2}句)?/u.exec(object) ?? [];
+    const previous = /^[上前]([一二兩两三四五六七八九十]|[1-9]\d*)?句[話话]?$/u.exec(object.trim());
+    const [, demonstrative, sentence] =
+      /^([這这那])([一二兩两三四五六七八九十\d]*整?句)?/u.exec(object) ?? [];
     const following = /^(?:以下|下[面列述])/u.test(object);
-    // An explicit previous sentence stays the operand even before another request.
-    const step = sentence && (!demonstrative || !clauses[index + 1]) ? -1 : 1;
+    const step = previous || (sentence && !clauses[index + 1]) ? -1 : 1;
     const first = clauses[index + step];
     if (!first) {
       continue;
@@ -164,19 +165,22 @@ function chineseRecallRequest(message: string) {
       continue;
     }
     const literal =
+      previous ||
       following ||
       sentence ||
       (transform ? colon && demonstrative : /(?:意思|含[義义])$/u.test(object));
     if (!literal && !(transform && (!object || colon) && !source)) {
       continue;
     }
+    const count = previous?.[1]?.replace(/[兩两]/u, "二") ?? "一";
+    let remaining = Number(count) || "一二三四五六七八九十".indexOf(count) + 1;
     let part = first;
     for (let i = index + step; ; i += step) {
       part.supplied = true;
       const adjacent = clauses[i + step];
       if (
         !adjacent ||
-        sentenceEnd.test(step > 0 ? part.end : adjacent.end) ||
+        (sentenceEnd.test(step > 0 ? part.end : adjacent.end) && --remaining === 0) ||
         (part.quoted && !part.words.trim())
       ) {
         break;
