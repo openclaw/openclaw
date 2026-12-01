@@ -6,6 +6,7 @@ import {
 } from "../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { clearRuntimeAuthProfileStoreSnapshots } from "./auth-profiles/runtime-snapshots.js";
 import { writePersistedAuthProfileStateRaw } from "./auth-profiles/sqlite.js";
 import { ensureAuthProfileStore } from "./auth-profiles/store-runtime.js";
 import { FailoverError } from "./failover-error.js";
@@ -96,6 +97,7 @@ describe("personal account fallback cooldown summaries", () => {
         },
         agentDir,
       );
+      clearRuntimeAuthProfileStoreSnapshots();
       markProbeAttempt(now, resolveProbeThrottleKey("openai", agentDir));
       const run = vi.fn(async () => "fixture reply");
       await expect(

@@ -140,11 +140,11 @@ describe("provider-driven rate-limit cooldowns", () => {
       );
       const loaded = reload(auth.agentDir);
       expect(isProfileInCooldown(loaded, profileId, now, "sibling")).toBe(false);
-      expect(isProfileInCooldown(loaded, profileId, now, model)).toBe(reason === "rate_limit");
-      expect(loaded.usageStats?.[profileId]?.cooldownUntil).toBeUndefined();
-      expect(loaded.usageStats?.[profileId]?.modelCooldowns).toEqual(
-        reason === "rate_limit" ? { [model]: until } : undefined,
+      expect(isProfileInCooldown(loaded, profileId, until - 1, model)).toBe(
+        reason === "rate_limit",
       );
+      expect(isProfileInCooldown(loaded, profileId, until, model)).toBe(false);
+      expect(getStoredRateLimitResetAt(loaded, [profileId], model)).toBeUndefined();
     },
   );
 
