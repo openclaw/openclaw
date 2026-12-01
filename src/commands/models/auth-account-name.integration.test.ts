@@ -237,7 +237,9 @@ it.each([
     expect(saved?.displayName).toBe(test.name);
     if (test.updateMiss || test.promptError) {
       expect(plain).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("set a display name in OpenClaw config"),
+        expect.stringContaining(
+          "choose Rename for this account in Settings → Models → Provider access",
+        ),
         { optional: true },
       );
       expect(runtime.error).not.toHaveBeenCalled();

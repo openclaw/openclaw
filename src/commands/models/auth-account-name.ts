@@ -85,7 +85,7 @@ export async function offerSavedAuthProfileName(
     return;
   }
   const warning =
-    "The account is connected, but OpenClaw could not save its name. You can keep its current label or set a display name in OpenClaw config (auth.profiles.<profile-id>.displayName).";
+    "The account is connected, but OpenClaw could not save its name. You can keep its current label or choose Rename for this account in Settings → Models → Provider access.";
   try {
     await (prompter.plain ? prompter.plain(warning, { optional: true }) : prompter.note(warning));
   } catch (error) {
