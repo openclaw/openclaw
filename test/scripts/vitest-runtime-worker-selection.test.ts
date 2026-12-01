@@ -74,6 +74,7 @@ const ciVolumeTargets = [
 ];
 const ciFailedTests = "test/scripts/ci-failed-tests.test.ts";
 const lifecycleCheck = "test/scripts/check-runtime-process-lifecycle.test.ts";
+const ciGitChecks = ["test/scripts/ci-git-owner.test.ts", "test/scripts/ci-linux-git.test.ts"];
 
 it.each([
   {
@@ -349,6 +350,12 @@ it.each([
 
 it.each([
   {
+    name: "CI Git process fixtures",
+    targets: ciGitChecks,
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
     name: "worker lifecycle source checker",
     targets: [lifecycleCheck],
     config: "test/vitest/vitest.tooling.config.ts",
@@ -389,6 +396,11 @@ it.each([
 });
 
 it.each([
+  { targets: [ciGitChecks[0]!], extraArgs: false, preset: "tooling" },
+  { targets: [ciGitChecks[1]!], extraArgs: false, preset: "tooling" },
+  { targets: ciGitChecks, extraArgs: false, preset: "tooling" },
+  { targets: [...ciGitChecks, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: ciGitChecks, extraArgs: true, preset: "full" },
   { targets: [lifecycleCheck], extraArgs: false, preset: "tooling" },
   { targets: [lifecycleCheck, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [lifecycleCheck], extraArgs: true, preset: "full" },
