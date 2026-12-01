@@ -25,6 +25,37 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+function stubXaiDeviceCodeFetch(tokens: () => object, catalog?: object) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn<typeof fetch>(async (input) => {
+      const pathname = new URL(requestUrl(input)).pathname;
+      switch (pathname) {
+        case "/.well-known/openid-configuration":
+          return jsonResponse({
+            device_authorization_endpoint: "https://auth.x.ai/oauth2/device/code",
+            token_endpoint: "https://auth.x.ai/oauth2/token",
+          });
+        case "/oauth2/device/code":
+          return jsonResponse({
+            device_code: "fixture-device",
+            user_code: "FIXTURE",
+            verification_uri: "https://auth.x.ai/device",
+            expires_in: 600,
+            interval: 1,
+          });
+        case "/oauth2/token":
+          return jsonResponse(tokens());
+        case "/v1/models":
+          if (catalog) {
+            return jsonResponse(catalog);
+          }
+      }
+      throw new Error(`Unexpected xAI fixture request: ${pathname}`);
+    }),
+  );
+}
+
 it("removes copied xAI thinking fields from disk through runModelsAuthLoginFlowCore", async () => {
   const gatewayPort = await acquireTestPortBlock({ offsets: [0] });
   onTestFinished(() => gatewayPort.release());

@@ -50,7 +50,7 @@ describe("Google AI Ultra plan errors", () => {
         'Google Interactions API error HTTP 402: {"error":{"message":"Your prepayment credits are depleted. Please go to AI Studio at https://ai.studio/projects to manage your project and billing. Learn more at https://ai.google.dev/gemini-api/docs/billing#prepay. ","code":"payment_required"}}',
     };
     // undefined hands the error to core, which classifies a 402 as billing with its own copy.
-    expect(google.formatUserFacingError?.(prepay)).toBeUndefined();
+    expect(formatGooglePlanError(prepay)).toBeUndefined();
     expect(google.classifyFailoverReason?.(prepay)).toBeUndefined();
 
     const plan = {
@@ -59,7 +59,7 @@ describe("Google AI Ultra plan errors", () => {
       errorMessage:
         'Google Interactions API error HTTP 402: {"error":{"message":"Upgrade at https://one.google.com/ai to use AI Ultra in third-party apps."}}',
     };
-    expect(google.formatUserFacingError?.(plan)).toContain("no eligible Google AI Ultra plan");
+    expect(formatGooglePlanError(plan)).toContain("no eligible Google AI Ultra plan");
     expect(google.classifyFailoverReason?.(plan)).toBe("billing");
   });
 });
