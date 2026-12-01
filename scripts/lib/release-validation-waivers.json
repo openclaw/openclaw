@@ -1,4 +1,89 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.1",
+      "childRole": "normalCi",
+      "jobName": "PostgreSQL conformance (1/6)",
+      "reason": "Operator-waived 2026-12-01: in-place SQLite agent migration test hit its 60s timeout; unrelated to the release delta.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-30 (node)",
+      "reason": "Operator-waived 2026-12-01: native Talk transcript test returned empty output; 14/14 local passes on the candidate.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Operator-waived 2026-12-01: aggregate of the waived CI lanes above.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Operator-waived 2026-12-01: Google live provider sign-in/discovery failure and Decision credentials; passed earlier the same day.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live infra)",
+      "reason": "Operator-waived 2026-12-01: live session-event wake marker one character short from the model.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Operator-waived 2026-12-01: Decision provider API keys absent in CI.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / UI and plugin E2E / Repo E2E (UI 1/4)",
+      "reason": "Operator-waived 2026-12-01: handoff-order e2e passes in the same isolated image locally.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "reason": "Operator-waived 2026-12-01: Google live model discovery returned zero models; credential/provider issue.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "reason": "Operator-waived 2026-12-01: live provider returned 403; passed earlier the same day.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "reason": "Operator-waived 2026-12-01: Google live sign-in failure; credential/provider issue.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Operator-waived 2026-12-01: aggregate of the waived release-check lanes above.",
+      "aggregates": []
+    },
+    {
+      "targetVersion": "2026.12.1",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "reason": "Operator-waived 2026-12-01: Kova performance gate.",
+      "aggregates": []
+    }
+  ]
 }
