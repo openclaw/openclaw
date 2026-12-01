@@ -1998,6 +1998,18 @@ const enSettings = {
       agentsSelected: "{count} selected",
       selectAgentRequired: "Choose at least one agent, or switch to All agents.",
       inherit: "Use account default",
+      chatApps: "Chat apps",
+      chatAppsHint:
+        "Send notifications as direct messages to your linked chat accounts. Each account is off until you turn it on, and uses the account defaults above unless you override them.",
+      chatAppsAccountHint: "Direct messages from the {account} account",
+      chatAppsDetail: "Message detail",
+      chatAppsNone: "No linked chat accounts",
+      chatAppsNoneHint: "Link a chat account to your profile to receive notifications there.",
+      chatAppsLinkPrompt: "Link {entry} on {channel} to you?",
+      chatAppsLinkPromptHint:
+        "This account is on the channel's direct-message allowlist. Linking lets OpenClaw recognize it as you.",
+      chatAppsLink: "Link",
+      chatAppsDismiss: "Dismiss",
       inheritDetail: "Use account detail level",
       inheritQuietHours: "Use account quiet hours",
     },

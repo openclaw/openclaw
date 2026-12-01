@@ -265,6 +265,36 @@ export function approvalNotificationIntent(params: {
   };
 }
 
+/**
+ * Alerts the claw owner's person that an OpenClaw ID request waits for an owner device.
+ * The alert grants nothing: approval stays on an owner device, so it requires no scope.
+ */
+export function openclawIdOwnerApprovalIntent(params: {
+  inviteId: string;
+  recipientProfileId: string;
+  isCurrent: () => boolean;
+}): NotificationIntent {
+  const id = createHash("sha256").update(params.inviteId).digest("base64url");
+  const body = "An OpenClaw ID request is waiting. Approve it on an owner device.";
+  return {
+    category: "approval-requested",
+    title: "OpenClaw ID approval requested",
+    body,
+    identifiedBody: body,
+    tag: `openclaw-id-owner-approval-${id}`,
+    path: "devices",
+    sessionKeys: [],
+    requiredScopes: [],
+    recipient: {
+      profileId: params.recipientProfileId,
+      prepare: async () => {},
+      isCurrent: params.isCurrent,
+    },
+    urgency: "high",
+    canReceive: () => true,
+  };
+}
+
 /** Renders intent copy at one detail level; `sessionLabel` applies only to `labelsSession` intents. */
 export function renderNotificationCopy(
   intent: NotificationIntent,

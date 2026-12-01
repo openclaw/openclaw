@@ -5,6 +5,7 @@ import {
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 // This state is transport-fed but can be constructed without HTTP or WebSocket servers.
+import { createChannelNotificationDestination } from "./channel-notification-destination.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
 import { createMentionInbox } from "./mention-inbox.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
@@ -90,7 +91,15 @@ export function createGatewayConnectionState(params: {
   );
   // Lifecycle owns viewer declarations; agent-finished pushes fail open until it attaches them.
   let sessionViewers: SessionViewerPresenceDeclarations | undefined;
+  const isSessionViewedByProfile = (profileId: string, sessionKey: string) =>
+    sessionViewers?.isViewedByProfile(profileId, sessionKey) === true;
+  const channelNotifications = createChannelNotificationDestination({
+    getRuntimeConfig: loadRuntimeConfig,
+    isViewedByProfile: isSessionViewedByProfile,
+    getSessionRowProjection: () => sessionRowProjection,
+  });
   const notifications = createNotificationDelivery([
+    channelNotifications,
     createWebPushNotificationDestination(
       loadRuntimeConfig,
       {
@@ -251,6 +260,8 @@ export function createGatewayConnectionState(params: {
       sessionViewers = declarations;
     },
     clients,
+    channelNotifications,
+    isSessionViewedByProfile,
     forgetConnectionAncestors,
     connectionWork: new GatewayConnectionWork(),
     mentionInbox,
