@@ -253,25 +253,8 @@ export function completeEmbeddedAttemptResult(
   );
   const clientToolCalls =
     completedClientToolCalls.length > 0 ? completedClientToolCalls : undefined;
-  // The runtime has settled. Progress sent as the last tool batch was written
-  // after every other tool result; an empty stop after it is the reply.
   const terminalAssistant = state.currentAttemptCompletedAssistant ?? state.currentAttemptAssistant;
   const closingReply = prepareTerminalAssistantReply(terminalAssistant);
-  const progressIsReply =
-    subscription.endsWithSourceProgress() &&
-    resolveReplyExpectation(attempt) !== "result-required" &&
-    state.terminal.kind === "ok" &&
-    terminalAssistant?.stopReason === "stop" &&
-    closingReply.terminalReply.disposition !== "visible";
-  const completeLastProgress = <T extends { sourceReplyFinal?: boolean }>(sends: T[]): T[] => {
-    const index = sends.findLastIndex((send) => send.sourceReplyFinal === false);
-    return progressIsReply && index >= 0
-      ? sends.with(index, Object.assign({}, sends[index], { sourceReplyFinal: true }))
-      : sends;
-  };
-  const messagingToolSourceReplyPayloads = completeLastProgress(
-    evidence.messagingToolSourceReplyPayloads,
-  );
   const settledTurnFinalizationContext = resolveSettledTurnFinalizationContext({
     assistant: state.currentAttemptCompletedAssistant ?? state.currentAttemptAssistant,
     assistantTexts,
@@ -341,9 +324,6 @@ export function completeEmbeddedAttemptResult(
     latestMcpAppChannelView: subscription.getLatestMcpAppChannelView(),
     latestMcpConnectAction: subscription.getLatestMcpConnectAction(),
     lastAssistantTextMessageIndex: subscription.getLastAssistantTextMessageIndex(),
-    messagingToolSentTargets: completeLastProgress(evidence.messagingToolSentTargets),
-    messagingToolSourceReplyPayloads,
-    sourceReplyDeliveryState: progressIsReply ? "delivered" : evidence.sourceReplyDeliveryState,
     cloudCodeAssistFormatError: Boolean(
       state.lastAssistant?.errorMessage &&
       isCloudCodeAssistFormatError(state.lastAssistant.errorMessage),
@@ -364,7 +344,9 @@ export function completeEmbeddedAttemptResult(
       : 0;
   const visibleBlockReplyCount = subscription.getVisibleBlockReplyCount();
   const synthesizedPayloadCount =
-    visibleBlockReplyCount + pendingToolMediaPayloadCount + messagingToolSourceReplyPayloads.length;
+    visibleBlockReplyCount +
+    pendingToolMediaPayloadCount +
+    evidence.messagingToolSourceReplyPayloads.length;
   const emptyAssistantReplyIsSilent = shouldTreatEmptyAssistantReplyAsSilent({
     terminalReplyExpectation: resolveReplyExpectation(attempt),
     payloadCount: 0,

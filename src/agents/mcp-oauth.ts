@@ -173,13 +173,17 @@ export async function resolveMcpOAuthAccessToken(
         params.interactiveAuthorizationRequired === true &&
         challengeAppliesToCurrentState
       ) {
-        throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, true);
+        throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, "additional");
       }
       if (store.pendingAuthorizationChallenge?.requiresAuthorization === true) {
-        throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, true);
+        throw mcpOAuthAuthorizationRequiredError(params.identity, context.admission, "additional");
       }
       if (store.refreshClaim) {
-        throw new Error("MCP OAuth refresh outcome is uncertain; sign in again.");
+        throw mcpOAuthAuthorizationRequiredError(
+          params.identity,
+          context.admission,
+          "uncertainRefresh",
+        );
       }
       if (!tokens?.access_token) {
         if (params.allowMissingToken === true) {
