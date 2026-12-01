@@ -109,7 +109,8 @@ it("resizes each managed history image once and sends its stored copy on every l
     fs.stat(path.join(inboundDir, "shot-1.png")),
     fs.stat(path.join(derivatives, "shot-1.png", "1200x5242880.jpg")),
   ]);
-  expect(copy.mtimeMs).toBe(original.mtimeMs);
+  expect(copy.mtimeMs).toBeLessThanOrEqual(original.mtimeMs);
+  expect(copy.mtimeMs).toBeGreaterThan(original.mtimeMs - 1_000);
 
   await deleteMediaBuffer("shot-0.png");
   await expect(fs.readdir(path.join(derivatives, "shot-0.png"))).resolves.toEqual([]);

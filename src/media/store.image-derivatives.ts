@@ -47,7 +47,8 @@ export async function readInboundImageDerivative(
 
 /**
  * Stores the JPEG our image sanitizer produced from an inbound original for `variant`. The copy
- * takes the original's timestamps, so the media TTL prune retires both together.
+ * takes the original's mtime rounded down to the second (exact in seconds, never later), so the
+ * media TTL prune never keeps it after its original.
  */
 export async function writeInboundImageDerivative(
   id: string,
@@ -60,7 +61,8 @@ export async function writeInboundImageDerivative(
     tempPrefix: "image-derivative",
     durable: false,
   });
-  await fs.utimes(written, original.atime, original.mtime);
+  const seconds = Math.floor(original.mtimeMs / 1000);
+  await fs.utimes(written, seconds, seconds);
 }
 
 /** Removes every derivative of an inbound original; the original's deletion owns the call. */
