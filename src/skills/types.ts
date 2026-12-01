@@ -157,6 +157,17 @@ export type SkillSnapshot = {
   resolvedSkills?: Skill[];
   /** Runtime-only model-discoverable skills before prompt budgeting; excludes hidden skills. */
   discoverySkills?: Skill[];
+  /**
+   * Effective prompt-rendering inputs that budgeted this snapshot's catalog. Catalog rebuilds
+   * (sandbox skill sync, worker resource transfer, worker materialization) must reuse these so the
+   * configured (and per-agent overridden) limits survive every re-render instead of falling back to
+   * the built-in default budget.
+   */
+  promptLimits?: {
+    maxSkillsInPrompt?: number;
+    maxSkillsPromptChars?: number;
+    remoteNote?: string;
+  };
   /** Present only when a session merges skills from distinct agent and execution roots. */
   skillRoots?: {
     agentWorkspaceDir: string;

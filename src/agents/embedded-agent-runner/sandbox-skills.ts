@@ -196,7 +196,11 @@ export function resolveSandboxSkillRuntimeInputs(params: {
         ...snapshot,
         resolvedSkills,
         discoverySkills,
-        prompt: formatSkillsForPromptBounded({ skills: resolvedSkills, preserveOrder: true }),
+        prompt: formatSkillsForPromptBounded({
+          skills: resolvedSkills,
+          preserveOrder: true,
+          ...snapshot.promptLimits,
+        }),
       };
       prepareSkillReadIndex(selectedSnapshot);
     }

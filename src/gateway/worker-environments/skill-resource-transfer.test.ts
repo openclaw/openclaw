@@ -366,6 +366,30 @@ it("keeps node-hosted discovery instructions when they are omitted from the prom
   });
 });
 
+it("rebuilds the worker catalog within the snapshot's prompt limits", async () => {
+  const description = "T".repeat(600);
+  const workspace = await fs.realpath(temps.make("remote-skill-limits-"));
+  for (let index = 0; index < 40; index++) {
+    const baseDir = path.join(workspace, "skills", `guide-${String(index).padStart(2, "0")}`);
+    await writeFile(baseDir, "SKILL.md", `---\ndescription: ${description}\n---\n# Guide\n`);
+  }
+  const snapshot = await buildSkillSnapshot(workspace, {
+    entries: loadWorkspaceSkills(workspace, { workspaceOnly: true }),
+    config: { skills: { limits: { maxSkillsPromptChars: 80_000 } } },
+  });
+  expect(snapshot.promptLimits).toEqual({ maxSkillsPromptChars: 80_000 });
+  const carrier = await createCarrier("node");
+  const resources = (await transfer(carrier, snapshot, { workspaceDir: workspace }))!;
+  try {
+    expect(resources.snapshot.prompt).not.toContain("compact format");
+    expect(resources.snapshot.prompt).not.toContain("⚠️");
+    expect(resources.snapshot.prompt.match(/<skill>/g)).toHaveLength(40);
+    expect(resources.snapshot.prompt).toContain(`<description>${description}</description>`);
+  } finally {
+    await resources.cleanup();
+  }
+});
+
 it("transfers host bytes rather than stale Gateway bytes", async () => {
   const source = await createSource(16);
   const hostRoot = temps.make("skill-resource-host-");

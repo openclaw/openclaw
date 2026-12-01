@@ -27,5 +27,15 @@ export type SessionSkillSnapshot = {
   resolvedSkills?: Skill[];
   /** Runtime-only model-discoverable catalog before prompt budgeting; never persisted. */
   discoverySkills?: Skill[];
+  /**
+   * Effective prompt-rendering inputs used to budget this snapshot's catalog. Persisted so catalog
+   * rebuilds on a resumed session keep the configured skill prompt budget instead of the default;
+   * runtime-only fields above are stripped separately.
+   */
+  promptLimits?: {
+    maxSkillsInPrompt?: number;
+    maxSkillsPromptChars?: number;
+    remoteNote?: string;
+  };
   version?: number;
 };

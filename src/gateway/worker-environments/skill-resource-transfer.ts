@@ -304,7 +304,11 @@ export async function transferSkillResources(params: {
           (skill) => skill.filePath.startsWith("node://") && !skill.disableModelInvocation,
         ),
       ],
-      prompt: formatSkillsForPromptBounded({ skills: resolvedSkills, preserveOrder: true }),
+      prompt: formatSkillsForPromptBounded({
+        skills: resolvedSkills,
+        preserveOrder: true,
+        ...params.snapshot.promptLimits,
+      }),
     };
     prepareSkillReadIndex(snapshot);
     return {

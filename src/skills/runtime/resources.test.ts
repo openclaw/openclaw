@@ -131,6 +131,26 @@ it("reserves delivery slots for prompted and explicit skills before additional d
   expect(refreshed?.skills.some((skill) => skill.name === "guide-255")).toBe(true);
 });
 
+it("carries the snapshot prompt limits through worker materialization", async () => {
+  const description = "W".repeat(600);
+  for (let index = 0; index < 40; index++) {
+    await writeSkill(
+      `guide-${String(index).padStart(2, "0")}`,
+      `---\ndescription: ${description}\n---\n# Guide\n`,
+    );
+  }
+  const snapshot = await loadSnapshot({
+    skills: { limits: { maxSkillsPromptChars: 80_000 } },
+  });
+  const delivery = (await prepare(snapshot))!;
+  expect(delivery.promptLimits).toEqual({ maxSkillsPromptChars: 80_000 });
+  const worker = await materialize(delivery);
+  expect(worker.snapshot.prompt).not.toContain("compact format");
+  expect(worker.snapshot.prompt).not.toContain("⚠️");
+  expect(worker.snapshot.prompt.match(/<skill>/g)).toHaveLength(40);
+  expect(worker.snapshot.prompt).toContain(`<description>${description}</description>`);
+});
+
 it("recreates stable session paths and prompt bytes independent of delivery order", async () => {
   privateInputs("skill-stable-inputs-&-");
   const scope = { sessionId: "stable-session", workspaceDir: workspace };
