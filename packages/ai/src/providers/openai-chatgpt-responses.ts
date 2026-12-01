@@ -13,7 +13,6 @@ import {
   type AiTransportHost,
 } from "../host.js";
 import { PROVIDER_STATE_SCOPE, registerSessionResourceCleanup } from "../session-resources.js";
-import { buildManagedModelFetch } from "../transports/host-policy.js";
 import {
   claimResponsesCompactRequest,
   copyResponsesCompactRequest,
@@ -33,6 +32,7 @@ import {
   resolveNextResponsesEncryptedContentAttempt,
   type ResponsesEncryptedContentAttempt,
 } from "../transports/openai-responses-replay-internal.js";
+import { buildManagedResponsesFetch } from "../transports/openai-responses-request-fetch.js";
 import { responsesRequestLifecycle } from "../transports/openai-responses-request-lifecycle.js";
 import { processResponsesStream } from "../transports/openai-responses-stream-internal.js";
 import type { CompletedResponse } from "../transports/openai-responses-stream-types-internal.js";
@@ -481,7 +481,7 @@ export const streamOpenAICodexResponses: StreamFunction<
 
         let attemptResponse: Response;
         try {
-          const requestFetch = buildManagedModelFetch(model, transportHost) ?? fetch;
+          const requestFetch = buildManagedResponsesFetch(model, transportHost) ?? fetch;
           const lifecycle = responsesRequestLifecycle.get(options);
           if (lifecycle) {
             await lifecycle.beforeDispatch(activeSignal);

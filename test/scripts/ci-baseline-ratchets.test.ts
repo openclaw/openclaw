@@ -33,7 +33,7 @@ it.each([false, true])(
         releaseDatabase();
       }
       running -= 1;
-      return args?.[0] === "check:max-lines-ratchet" ? 17 : 0;
+      return args?.[0] === "check:update-lines-ratchet" ? 17 : 0;
     });
 
     expect(await main(["--base", "exact-base", "--no-merge-base"])).toBe(1);
@@ -43,6 +43,7 @@ it.each([false, true])(
     expect(run.mock.calls.map(([command]) => command.args)).toEqual([
       ["check:database-worker-ratchet", "--base", "exact-base", "--no-merge-base"],
       ["check:max-lines-ratchet", "--base", "exact-base", "--no-merge-base"],
+      ["check:update-lines-ratchet", "--base", "exact-base", "--no-merge-base"],
       ...(pr ? [["check:line-cap-ratchet", "--base", "exact-base", "--no-merge-base"]] : []),
       ["check:assertion-safety", "--base", "exact-base", "--no-merge-base"],
       ["check:session-identity-ratchet", "--base", "exact-base", "--no-merge-base"],

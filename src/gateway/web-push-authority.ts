@@ -99,15 +99,7 @@ export function listCurrentWebPushTargets(
       return [];
     }
     const rolePolicy = openclawIdSubjectRolePolicy(principal, () =>
-      userProfileId
-        ? resolveOperatorRolePolicyForAssignment(
-            userProfileId,
-            profile?.role ?? null,
-            cfg,
-            profile?.githubLogin ?? null,
-            operatorRoleSubject(profile),
-          )
-        : undefined,
+      userProfileId && profile ? notificationRecipientRolePolicy(cfg, profile) : undefined,
     );
     if (
       isOperatorRoleEnforcedFor(cfg, operatorRoleSubject(profile)) &&
@@ -241,6 +233,74 @@ export async function withCurrentWebPushAuthority<T>(
   );
   // Session facts are released; provider completion is awaited by the caller.
   return delivery?.value;
+}
+
+type NotificationRecipientProfile = NonNullable<GatewayClient["preparedSessionProfile"]> & {
+  role?: string | null;
+  githubLogin?: string | null;
+};
+
+/** A notification recipient's current named role; delivery is the work start that reads it. */
+function notificationRecipientRolePolicy(
+  cfg: OpenClawConfig,
+  profile: NotificationRecipientProfile,
+) {
+  return resolveOperatorRolePolicyForAssignment(
+    profile.profileId,
+    profile.role ?? null,
+    cfg,
+    profile.githubLogin ?? null,
+    operatorRoleSubject(profile),
+  );
+}
+
+/**
+ * A person reached without a paired device (a linked chat account) as a Gateway client, or
+ * undefined when their current named role does not grant `requiredScopes`. Without a role,
+ * only intents that require no scope pass. Visibility scopes are added when the role grants them.
+ */
+export function notificationPersonClient(params: {
+  cfg: OpenClawConfig;
+  profile: NotificationRecipientProfile;
+  requiredScopes: readonly string[];
+  visibilityScopes?: readonly string[];
+}): GatewayClient | undefined {
+  const { profile } = params;
+  const rolePolicy = notificationRecipientRolePolicy(params.cfg, profile);
+  const allowed = (requestedScopes: readonly string[]) =>
+    requestedScopes.length === 0 ||
+    (rolePolicy !== undefined &&
+      roleScopesAllow({ role: OPERATOR_ROLE, requestedScopes, allowedScopes: rolePolicy.scopes }));
+  if (!allowed(params.requiredScopes)) {
+    return undefined;
+  }
+  const scopes = [
+    ...new Set([
+      ...params.requiredScopes,
+      ...(params.visibilityScopes ?? []).filter((scope) => allowed([scope])),
+    ]),
+  ];
+  return {
+    preparedSessionProfile: profile,
+    connect: {
+      minProtocol: 1,
+      maxProtocol: 1,
+      client: {
+        id: GATEWAY_CLIENT_IDS.CONTROL_UI,
+        version: "channel-notification",
+        platform: "server",
+        mode: GATEWAY_CLIENT_MODES.WEBCHAT,
+      },
+      role: OPERATOR_ROLE,
+      scopes,
+    },
+    authenticatedUserProfile: {
+      profileId: profile.profileId,
+      displayName: null,
+      hasAvatar: false,
+      updatedAt: 0,
+    },
+  };
 }
 
 export function webPushTargetClient(target: CurrentWebPushTarget): GatewayClient {

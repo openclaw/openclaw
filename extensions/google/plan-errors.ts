@@ -26,9 +26,10 @@ function readPlanError({ errorMessage, status, modelId }: ProviderFailoverErrorC
       )?.[1];
     return { kind: "daily-limit", pool, resetsIn } satisfies PlanError;
   }
+  // API keys get 402 too (prepaid credit used up), so a refusal counts only when it names the plan.
   if (
-    httpStatus === 402 ||
-    (httpStatus === 403 && /AI Ultra|one\.google\.com/i.test(errorMessage))
+    (httpStatus === 402 || httpStatus === 403) &&
+    /AI Ultra|one\.google\.com/i.test(errorMessage)
   ) {
     return { kind: "not-entitled" } satisfies PlanError;
   }
@@ -55,7 +56,8 @@ export function formatGooglePlanError(ctx: ProviderFailoverErrorContext): string
     return `You've reached today's Google AI Ultra plan limit for ${error.pool}.${error.resetsIn ? ` It refreshes in ${error.resetsIn}.` : ""} Until then, switch to another Gemini model or use a Gemini API key.`;
   }
   if (error?.kind === "not-entitled") {
-    return `This Google account has no eligible Google AI Ultra plan. Upgrade to Google AI Ultra: ${UPGRADE_URL} Or use a Gemini API key.`;
+    // Chat titles the notice with the first line, so the long upgrade link goes below it.
+    return `This Google account has no eligible Google AI Ultra plan.\nUpgrade to Google AI Ultra: ${UPGRADE_URL}\nOr use a Gemini API key.`;
   }
   return undefined;
 }

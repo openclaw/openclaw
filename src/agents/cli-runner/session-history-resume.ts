@@ -28,6 +28,7 @@ export function selectCliResumeEntries(
   localSessionId: string | undefined,
   lastOrdinaryReply: number | undefined,
   eligible: ReadonlySet<SessionEntry>,
+  requesterUserEntryId?: string,
 ): SessionEntry[] {
   const start = resolveCliTranscriptResumeStart({
     entries,
@@ -60,7 +61,10 @@ export function selectCliResumeEntries(
       }
     } else if (message.role === "user") {
       const key = asOptionalRecord(message)?.idempotencyKey;
-      if (typeof key === "string" && stoppedInputs.has(key)) {
+      if (
+        entry.id === requesterUserEntryId ||
+        (typeof key === "string" && stoppedInputs.has(key))
+      ) {
         turns.push(entry);
       }
     }

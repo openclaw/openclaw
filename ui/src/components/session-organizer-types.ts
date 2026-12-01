@@ -21,7 +21,7 @@ export interface SessionOrganizerDependencies {
   sessionsGrouping: SidebarSessionsGrouping;
   releaseSidebarSnapshot(): void;
   effectiveSessionsGrouping(): SidebarSessionsGrouping;
-  personalPinReturnsToOther(key: string): boolean;
+  isOrdinaryPinRoot(pin: SidebarRecentSession): boolean;
   sessionsShowCron: boolean;
   sessionsShowPreview: boolean;
   sessionsShowSystem: boolean;

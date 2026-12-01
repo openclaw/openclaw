@@ -421,7 +421,12 @@ export function prepareSessionWorkspace(
         },
       );
     },
-    onOpenDiff: diffContent ? () => state.handleOpenSidebar(diffContent) : undefined,
+    onOpenDiff: diffContent
+      ? () =>
+          state.handleOpenSidebar(
+            state.sessionWorktreeRemoved ? null : resolveSessionDiffSidebarContent(state),
+          )
+      : undefined,
   };
 }
 

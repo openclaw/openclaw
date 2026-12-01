@@ -49,13 +49,17 @@ import {
 import * as Deadline from "./execute-ask-user-deadline.js";
 import {
   appendUniqueCliMessagingEvidence,
-  buildMessagingToolSendEvidenceKey,
+  recordCliMessagingTarget,
   CLI_MESSAGING_EVIDENCE_MAX_CALLS,
   extractCliMessagingContent,
   extractCliMessagingTarget,
   isPreparedCliInternalSourceReply,
 } from "./execute-messaging.js";
-import { createCliTurnInterruptRequest, createCliYieldTurnEnd } from "./execute-turn-interrupt.js";
+import {
+  type CliTerminalSourceReply,
+  createCliTurnInterruptRequest,
+  createCliYieldTurnEnd,
+} from "./execute-turn-interrupt.js";
 import type { PreparedCliRunContext } from "./types.js";
 
 const CLI_LOOPBACK_CORRELATION_MAX_CALLS = 64;
@@ -72,7 +76,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
   let didSendViaMessagingTool = false;
   let didDeliverSourceReplyViaMessageTool = false;
   let sourceReplyDelivered: true | undefined;
-  let terminalSourceReplyDelivered = false;
+  let terminalSourceReply: CliTerminalSourceReply | undefined;
   let latestStartedTool: CliLoopbackCall | string | undefined;
   const observeToolResult = (
     call: CliLoopbackCall | undefined,
@@ -84,7 +88,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       (cliToolCallId !== undefined && latestStartedTool === cliToolCallId);
     // A delayed CLI mirror of an observed loopback result is not new work.
     if (!isLatest && !alreadyObserved) {
-      terminalSourceReplyDelivered = false;
+      terminalSourceReply = undefined;
       latestStartedTool = undefined;
     }
     return isLatest;
@@ -287,7 +291,14 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         ? resolveMessageToolSourceReplyFinal(toolArgs, context.params.messageToolFinalByDefault)
         : undefined;
     if (params.isLatestToolResult) {
-      terminalSourceReplyDelivered = deliveredCurrentSourceReply && sourceReplyFinal === true;
+      terminalSourceReply =
+        deliveredCurrentSourceReply && sourceReplyFinal === true
+          ? {
+              mirrorKey: sourceReplyPayload?.transcriptOwner
+                ? sourceReplyPayload.idempotencyKey
+                : undefined,
+            }
+          : undefined;
     }
     if (isMessagingSend) {
       appendUniqueCliMessagingEvidence(messagingToolSentTexts, content.text ? [content.text] : []);
@@ -311,25 +322,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         });
       }
     }
-    if (!confirmedTarget) {
-      return;
+    if (confirmedTarget) {
+      recordCliMessagingTarget(messagingToolSentTargets, {
+        ...confirmedTarget,
+        ...content,
+        ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
+      });
     }
-    const targetWithContent = {
-      ...confirmedTarget,
-      ...content,
-      ...(sourceReplyFinal !== undefined ? { sourceReplyFinal } : {}),
-    };
-    const evidenceKey = buildMessagingToolSendEvidenceKey(targetWithContent);
-    if (messagingToolSentTargets.has(evidenceKey)) {
-      return;
-    }
-    if (messagingToolSentTargets.size >= CLI_MESSAGING_EVIDENCE_MAX_CALLS) {
-      for (const oldest of messagingToolSentTargets.keys()) {
-        messagingToolSentTargets.delete(oldest);
-        break;
-      }
-    }
-    messagingToolSentTargets.set(evidenceKey, targetWithContent);
   };
   const beginGatewayCapture = (captureKey: string | undefined, assertCurrent: () => void) => {
     if (!captureKey || gatewayCaptureKey === captureKey) {
@@ -358,7 +357,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         inFlightUnclassifiedMcpRequests = Math.max(0, inFlightUnclassifiedMcpRequests - 1);
       },
       onToolCallStart: (call) => {
-        terminalSourceReplyDelivered = false;
+        terminalSourceReply = undefined;
         const retained = retainCliLoopbackCall(call);
         latestStartedTool = retained;
         const candidates = matchingActiveCliTools(call);
@@ -480,7 +479,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     });
   };
   const handleCliToolUseStart = (event: CliToolUseStartDelta) => {
-    terminalSourceReplyDelivered = false;
+    terminalSourceReply = undefined;
     latestStartedTool = event.toolCallId;
     if (event.kind !== "server_tool_use") {
       const activeTool: ActiveCliTool = {
@@ -559,8 +558,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       });
     }
     // A final current-source reply ends the turn, as on the embedded runner; running siblings do not.
-    if (terminalSourceReplyDelivered && isLatestToolResult && activeCliTools.size === 0) {
-      turnInterrupt.request("source_reply");
+    if (terminalSourceReply && isLatestToolResult) {
+      if (!activeTool?.loopbackAmbiguous && !event.isError) {
+        terminalSourceReply.nativeCheckpoint = event.nativeCheckpoint;
+      }
+      if (activeCliTools.size === 0) {
+        turnInterrupt.request("source_reply", terminalSourceReply);
+      }
     }
     return activeTool?.loopbackAmbiguous ? undefined : activeTool?.loopbackCall?.current.args;
   };
@@ -671,6 +675,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     async waitForTurnInterrupt(this: void) {
       await turnInterrupt.wait();
     },
+    // The requested interrupt retains its own receipt. An uninterrupted backend
+    // may advance to a new assistant record even if that record has no UUID.
+    onAssistantRecord() {
+      if (terminalSourceReply?.nativeCheckpoint) {
+        terminalSourceReply = { mirrorKey: terminalSourceReply.mirrorKey };
+      }
+    },
     onInputSubmitted: () => yieldTurnEnd.beginInput(),
     shouldSuppressAssistantOutput,
     getActiveLoopbackAskUserDeadline: askUserDeadlines.get,
@@ -696,7 +707,7 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
         ...(yieldTurnEnd.yielded() ? { yielded: true as const } : {}),
         ...(yieldAcknowledgment ? { yieldAcknowledgment } : {}),
         ...projectCliMessagingDeliveryEvidence(current),
-        ...(terminalSourceReplyDelivered ? { terminalSourceReplyDelivered: true as const } : {}),
+        ...turnInterrupt.sourceReplyEvidence(terminalSourceReply, output.resumeCheckpointId),
         ...(current.toolMediaUrls.length > 0 ? { toolMediaUrls: current.toolMediaUrls } : {}),
         ...(current.toolAudioAsVoice ? { toolAudioAsVoice: true } : {}),
         ...(current.toolTrustedLocalMedia ? { toolTrustedLocalMedia: true } : {}),
