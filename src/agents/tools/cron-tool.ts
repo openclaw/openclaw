@@ -168,6 +168,14 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
         }) !== undefined,
     }),
     outputSchema: CronToolOutputSchema,
+    // `run` waits for the Gateway inside the call; the harness watchdog must allow that wait.
+    getExecutionTimeoutMs: (args) => {
+      if (!isRecord(args) || args.action !== "run") {
+        return undefined;
+      }
+      const requested = readGatewayCallOptions(args as Record<string, unknown>).timeoutMs;
+      return Math.min(requested ?? 60_000, CRON_RUN_MAX_WAIT_MS) + CRON_RUN_ENQUEUE_TIMEOUT_MS;
+    },
     parameters: createCronToolSchema({
       allowCommandJobs,
       agentSessionKey: opts?.agentSessionKey,
