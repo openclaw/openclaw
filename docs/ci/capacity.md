@@ -166,6 +166,10 @@ Hybrid recovery changes only the split targets: native bin budgets stay fixed.
 The same split owner retains a separate hosted retry estimate, including complete
 timing generations and worker-specific observations. Each recovered hybrid job
 must also fit its existing deadline after adding hosted preparation once.
+Packing checks that combined retry cost before joining groups, including runtime
+placement, measured rebalancing, and final row-cap compaction. Native overlap
+does not discount the serial hosted retry. Whole-config jobs retain their existing
+120-minute allowance; a merge retains the shorter contributing job deadline.
 
 Hosted tooling packing searches exchanges only for incoming tooling units.
 Other owner groups remain separate anchors that can receive tooling; moving an
