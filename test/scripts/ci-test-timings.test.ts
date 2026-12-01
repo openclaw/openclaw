@@ -238,6 +238,7 @@ function samplerDirectLog(seconds: number) {
 type SamplerFixture = {
   gitDirectory?: string;
   observedAt?: string;
+  failedEndpoint?: string;
   runs: ReturnType<typeof samplerRun>[];
   jobs: ReturnType<typeof samplerJob>[];
   pushRuns?: ReturnType<typeof samplerRun>[];
@@ -286,6 +287,10 @@ const endpoint = new URL(args[1], "https://api.github.com/");
 const page = Number(endpoint.searchParams.get("page") || 1);
 const size = Number(endpoint.searchParams.get("per_page") || 100);
 const slice = rows => rows.slice((page - 1) * size, page * size);
+if (args[1] === fixture.failedEndpoint) {
+  console.error("upstream read failed");
+  process.exit(1);
+}
 if (args[1] === "--help") {
   console.log("--allow-escape-sequences");
 } else if (endpoint.pathname.includes("/workflows/")) {
@@ -482,6 +487,15 @@ describe("CI timing sampler provenance", () => {
     expect(new URL(url, "https://api.github.com").searchParams.get("created")).toBe(
       `2026-08-21T12:00:00.000Z..${sampleNow}`,
     );
+  it("identifies failed GitHub reads without replacing saved timings", () => {
+    const endpoint = "repos/fixture/repo/actions/jobs/11/logs";
+    const fixture = makeFixture({ failedEndpoint: endpoint });
+    const result = fixture.invoke();
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain(`GitHub read failed (api ${endpoint}`);
+    expect(result.stderr).toContain("upstream read failed");
+    expect(fixture.contents()).toBe(fixture.original);
+  });
   it("reports complete and incomplete parent generations without changing their contribution", () => {
     const parentShardName = "agentic-control-plane-agent-chat";
     const complete = splitTimingGeneration({
