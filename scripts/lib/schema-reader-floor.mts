@@ -237,19 +237,22 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
         `schema-reader-floor: the ${store.sqlite}'s allowlists change: ${bypasses.join("; ")}. These entries name tables, columns or indexes the store already has, so a removed or changed object would pass as compatible, and builds at the old floor ${before.version} could meet a store they cannot read; the new floor cannot be checked. The additive way: leave the allowlist entries for existing objects as they are, and add new data as a nullable column with no default or a new table that its owner creates on first use.${stateGreenPath} ${LANDING}`,
       );
     }
-    for (const step of after.postgresSteps.filter(({ version }) => version > before.version)) {
-      const declared = step.minReader !== undefined && step.minReader < step.version;
+    for (const { version, minReader } of after.postgresSteps.filter(
+      (step) => step.version > before.version,
+    )) {
       let reason: string | undefined;
-      if (!declared) {
-        reason = `declares no lower floor (\`minReader\`), so its floor rises from ${before.version} to ${step.version}`;
+      if (minReader === undefined || minReader >= version) {
+        reason = `declares no lower floor (\`minReader\`), so its floor rises from ${before.version} to ${version}`;
+      } else if (minReader > before.version) {
+        reason = `declares floor ${minReader}, above the old floor ${before.version}, so its floor rises from ${before.version} to ${minReader}`;
       } else if (family === "state") {
-        reason = `declares floor ${step.minReader}, but the shared-state store has no check that a step is additive, so its floor counts as ${step.version} (old floor ${before.version})`;
+        reason = `declares floor ${minReader}, but the shared-state store has no check that a step is additive, so its floor counts as ${version} (old floor ${before.version})`;
       } else if (issues.length > 0) {
-        reason = `declares floor ${step.minReader}, but the same per-agent SQLite step is not additive (${causes}), so its floor counts as ${step.version} (old floor ${before.version})`;
+        reason = `declares floor ${minReader}, but the same per-agent SQLite step is not additive (${causes}), so its floor counts as ${version} (old floor ${before.version})`;
       }
       if (reason) {
         messages.push(
-          `schema-reader-floor: the ${store.postgres} migration to schema ${step.version} ${reason}. ${additiveWay(issues)}${stateGreenPath} ${LANDING}`,
+          `schema-reader-floor: the ${store.postgres} migration to schema ${version} ${reason}. ${additiveWay(issues)}${stateGreenPath} ${LANDING}`,
         );
       }
     }

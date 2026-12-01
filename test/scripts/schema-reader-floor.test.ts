@@ -34,7 +34,7 @@ function evaluate(
   family: SchemaFamily,
   change: {
     sql?: (sql: string) => string;
-    bump?: boolean;
+    bump?: number;
     postgresSteps?: PostgresStep[];
     compatibility?: Sides[SchemaFamily]["compatibility"];
   } = {},
@@ -47,7 +47,7 @@ function evaluate(
     state: { ...current.state, postgresSteps: [] },
   };
   head[family] = {
-    version: before.version + (change.bump ? 1 : 0),
+    version: before.version + (change.bump ?? 0),
     sql: change.sql ? change.sql(before.sql) : before.sql,
     compatibility: change.compatibility ?? before.compatibility,
     postgresSteps: change.postgresSteps ?? [],
@@ -86,7 +86,7 @@ describe.each(["agent", "state"] as const)("%s store", (family) => {
   it("fails a non-null column with a version bump and names the floors", () => {
     const version = current[family].version;
     const [message] = evaluate(family, {
-      bump: true,
+      bump: 1,
       sql: (sql) => addColumn(sql, table, "floor_probe INTEGER NOT NULL DEFAULT 0"),
     });
     expect(message).toContain(`floor rises from ${version} to ${version + 1}`);
@@ -114,12 +114,12 @@ describe.each(["agent", "state"] as const)("%s store", (family) => {
 it("keeps the per-agent floor for a nullable column step and fails the shared-state step", () => {
   expect(
     evaluate("agent", {
-      bump: true,
+      bump: 1,
       sql: (sql) => addColumn(sql, "session_windows", "floor_probe TEXT"),
     }),
   ).toEqual([]);
   const [message] = evaluate("state", {
-    bump: true,
+    bump: 1,
     sql: (sql) => addColumn(sql, "cron_jobs", "floor_probe TEXT"),
   });
   expect(message).toContain("raises its floor on every version bump");
@@ -130,21 +130,32 @@ it("requires a declared PostgreSQL floor that the SQLite step supports", () => {
   const agent = current.agent.version;
   const sql = addColumn(current.agent.sql, "session_windows", "floor_probe TEXT");
   expect(
-    evaluate("agent", { bump: true, sql: () => sql, postgresSteps: [{ version: agent + 1 }] })[0],
+    evaluate("agent", { bump: 1, sql: () => sql, postgresSteps: [{ version: agent + 1 }] })[0],
   ).toContain("declares no lower floor");
   expect(
     evaluate("agent", {
-      bump: true,
+      bump: 1,
       sql: () => sql,
       postgresSteps: [{ version: agent + 1, minReader: agent }],
     }),
   ).toEqual([]);
   const state = current.state.version;
   const messages = evaluate("state", {
-    bump: true,
+    bump: 1,
     postgresSteps: [{ version: state + 1, minReader: state }],
   });
   expect(messages[1]).toContain("has no check that a step is additive");
+});
+
+it("fails a declared PostgreSQL floor above the base version", () => {
+  const agent = current.agent.version;
+  const [message, ...rest] = evaluate("agent", {
+    bump: 2,
+    sql: (sql) => addColumn(sql, "session_windows", "floor_probe TEXT"),
+    postgresSteps: [{ version: agent + 2, minReader: agent + 1 }],
+  });
+  expect(rest).toEqual([]);
+  expect(message).toContain(`floor rises from ${agent} to ${agent + 1}`);
 });
 
 it("fails any classifier edit", () => {
