@@ -60,6 +60,7 @@ export function resolveCliExecutionTarget(context: {
   params: Pick<RunCliAgentParams, "sessionEntry" | "controlOperation">;
   backendId: string;
   execute?: CliBackendExecute;
+  executeCompact?: CliBackendExecute;
 }): CliExecutionTarget {
   const entry = context.params.sessionEntry;
   // Claude placement owns its CLI, auth, transcript, and exec tools together.
@@ -73,9 +74,9 @@ export function resolveCliExecutionTarget(context: {
       placement: { nodeId, ...(entry.execCwd?.trim() ? { cwd: entry.execCwd.trim() } : {}) },
     };
   }
-  return context.execute && context.params.controlOperation !== "compact"
-    ? { kind: "plugin", execute: context.execute }
-    : { kind: "process" };
+  const execute =
+    context.params.controlOperation === "compact" ? context.executeCompact : context.execute;
+  return execute ? { kind: "plugin", execute } : { kind: "process" };
 }
 
 /**

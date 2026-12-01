@@ -583,7 +583,8 @@ export async function executePluginOwnedProcess(params: {
       next = await waitForIteratorValue(executionIterator, signal);
     }
 
-    if (terminalResult === "none") {
+    // Native compact acknowledgements are validated by the shared process-result owner.
+    if (terminalResult === "none" && run.controlOperation !== "compact") {
       throw new Error("CLI plugin runtime completed without a terminal result.");
     }
     await params.mcpCapture?.waitForTurnInterrupt?.();
@@ -595,7 +596,10 @@ export async function executePluginOwnedProcess(params: {
       }
       termination.reason = "manual-cancel";
     }
-    if (termination.reason === "exit" && terminalResult !== "error") {
+    if (
+      termination.reason === "exit" &&
+      (terminalResult !== "error" || run.controlOperation === "compact")
+    ) {
       if (
         params.liveSession?.requiredGeneration &&
         noOutputPolicy.isReplaySafeCliResumeControlOnly(

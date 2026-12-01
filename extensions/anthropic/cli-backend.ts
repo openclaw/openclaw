@@ -1,4 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
+import type { ClaudeAgentSdkCliBackendOptions } from "openclaw/plugin-sdk/claude-agent-sdk-runtime";
 import type {
   CliBackendExecuteContext,
   CliBackendPlugin,
@@ -27,6 +28,8 @@ import {
 } from "./cli-shared.js";
 import { appendClaudeCliToolNamingGuidance } from "./cli-tool-naming.js";
 
+export type { ClaudeAgentSdkCliBackendOptions } from "openclaw/plugin-sdk/claude-agent-sdk-runtime";
+
 type ClaudeCliAuthCredential =
   | { type: "oauth"; access: string; expires: number }
   | { type: "token"; token: string }
@@ -35,10 +38,11 @@ type ClaudeCliAuthCredential =
 
 type ClaudeCliPreparedExecution = CliBackendPreparedExecution & {
   isolatedCompletionEnforced?: true;
-  secretInput: {
+  secretInput?: {
     fd: 3;
     fingerprint: string;
     createData: () => Buffer;
+    envName?: "ANTHROPIC_AUTH_TOKEN";
   };
 };
 
@@ -141,9 +145,42 @@ function createClaudeCliAuthInput(params: {
   };
 }
 
+function createClaudeCliAuthTokenInput(value: string): ClaudeCliPreparedExecution | undefined {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  // Z.AI's documented Claude Code contract is specifically ANTHROPIC_AUTH_TOKEN.
+  // Claude's private OAuth descriptor selects Anthropic OAuth semantics instead
+  // and Z.AI rejects that request even when the underlying token is valid.
+  const source = Buffer.from(trimmed, "utf8");
+  let disposed = false;
+  return {
+    clearEnv: [...CLAUDE_CLI_CLEAR_ENV],
+    secretInput: {
+      fd: 3,
+      envName: "ANTHROPIC_AUTH_TOKEN",
+      fingerprint: createHmac("sha256", CLAUDE_CLI_CREDENTIAL_FINGERPRINT_KEY)
+        .update(source)
+        .digest("hex"),
+      createData: () => {
+        if (disposed) {
+          throw new Error("Claude CLI auth input is no longer available.");
+        }
+        return Buffer.from(source);
+      },
+    },
+    cleanup: async () => {
+      disposed = true;
+      source.fill(0);
+    },
+  };
+}
+
 function resolveClaudeCliAuthInput(
   credential: ClaudeCliAuthCredential | undefined,
   isOAuthToken: (value: string) => boolean,
+  options: { apiKeyAsAuthToken?: boolean } = {},
 ): ClaudeCliPreparedExecution | undefined {
   // Forwarded OAuth here is OpenClaw-managed material (its refresh path is
   // OpenClaw-owned). Native `claude` logins are never forwarded; the current
@@ -175,6 +212,9 @@ function resolveClaudeCliAuthInput(
     });
   }
   if (credential?.type === "api_key" && "key" in credential && typeof credential.key === "string") {
+    if (options.apiKeyAsAuthToken) {
+      return createClaudeCliAuthTokenInput(credential.key);
+    }
     // Claude Code rejects an OAuth token on its API-key descriptor ("Invalid API key").
     // Older imports stored subscription tokens as api_key profiles; send them the way
     // the Anthropic HTTP route already does, by the credential's own shape.
@@ -188,17 +228,21 @@ function resolveClaudeCliAuthInput(
   return undefined;
 }
 
-export function buildAnthropicCliBackend(
-  options: {
-    ensureDynamicSystemPromptSectionsSupport?: () => Promise<void>;
-    supportsDynamicSystemPromptSections?: () => boolean;
-  } = {},
+/**
+ * Build a Claude Agent SDK CLI backend for an Anthropic-protocol provider.
+ *
+ * The execution bridge remains deliberately shared: it owns host-mediated
+ * native-tool permissions, AskUserQuestion mediation, warm sessions, and
+ * protected descriptor-based credential delivery.
+ */
+export function buildClaudeAgentSdkCliBackend(
+  options: ClaudeAgentSdkCliBackendOptions = {},
 ): CliBackendPlugin {
   return {
-    id: CLAUDE_CLI_BACKEND_ID,
-    modelProvider: "anthropic",
+    id: options.backendId ?? CLAUDE_CLI_BACKEND_ID,
+    modelProvider: options.modelProvider ?? "anthropic",
     liveTest: {
-      defaultModelRef: CLAUDE_CLI_DEFAULT_MODEL_REF,
+      defaultModelRef: options.defaultModelRef ?? CLAUDE_CLI_DEFAULT_MODEL_REF,
       defaultImageProbe: true,
       defaultMcpProbe: true,
       docker: {
@@ -248,7 +292,7 @@ export function buildAnthropicCliBackend(
     // tokens to metered extra-usage billing (or rejects them without balance);
     // opted-in embedded runs on subscription credentials execute through this
     // backend on plan limits instead.
-    subscriptionAuthDispatch: true,
+    subscriptionAuthDispatch: options.subscriptionAuthDispatch ?? true,
     config: {
       command: CLAUDE_CLI_COMMAND,
       args: [...CLAUDE_CLI_DEFAULT_ARGS],
@@ -258,10 +302,11 @@ export function buildAnthropicCliBackend(
       // emits the matching transcript UUID on assistant records.
       resumeAtArg: "--resume-session-at",
       output: "jsonl",
+      jsonlDialect: "claude-stream-json",
       liveSession: "claude-stdio",
       input: "stdin",
       modelArg: "--model",
-      modelAliases: CLAUDE_CLI_MODEL_ALIASES,
+      modelAliases: options.modelAliases ?? CLAUDE_CLI_MODEL_ALIASES,
       imageArg: "@",
       imagePathScope: "workspace",
       sessionArgs: ["--session-id", "{sessionId}"],
@@ -279,7 +324,9 @@ export function buildAnthropicCliBackend(
     // Bare ids keep the CLI default; an explicit 1M selection must override
     // Claude's settings.json 200K limit. The 200K choice is enforced by env below.
     resolveModelId: ({ modelId, contextWindow }) =>
-      contextWindow === "1m" ? `${modelId}[1m]` : modelId,
+      options.supportsOneMillionModelSuffix !== false && contextWindow === "1m"
+        ? `${modelId}[1m]`
+        : modelId,
     authEpochMode: "profile-only",
     autoSelectAuthProfile: false,
     prepareExecution: (context) => {
@@ -289,10 +336,16 @@ export function buildAnthropicCliBackend(
         isolatedCompletionSystemPrompt?: string;
       };
       const prepare = (isOAuthToken: (value: string) => boolean = () => false) => {
-        const authInput = resolveClaudeCliAuthInput(credentialContext.authCredential, isOAuthToken);
+        const authInput = resolveClaudeCliAuthInput(
+          credentialContext.authCredential,
+          isOAuthToken,
+          {
+            apiKeyAsAuthToken: options.apiKeyAsAuthToken,
+          },
+        );
         const isolatedCompletion = credentialContext.isolatedCompletionPrompt !== undefined;
         const cliExecution =
-          !isolatedCompletion && context.executionMode === "agent"
+          options.apiKeyAsAuthToken || (!isolatedCompletion && context.executionMode === "agent")
             ? {
                 async *execute(executionContext: CliBackendExecuteContext) {
                   const { executeClaudeCli } = await import("./cli.runtime.js");
@@ -318,6 +371,7 @@ export function buildAnthropicCliBackend(
           ...resolveClaudeCliAutoCompactEnv(context.contextTokenBudget),
           ...(context.contextWindow === "200k" ? { CLAUDE_CODE_DISABLE_1M_CONTEXT: "1" } : {}),
           ...resolveClaudeCliThinkingEnv(context.thinkingLevel),
+          ...(options.endpoint ? { ANTHROPIC_BASE_URL: options.endpoint } : {}),
           ...authInput?.env,
         };
         return {
@@ -329,12 +383,20 @@ export function buildAnthropicCliBackend(
           ...(authInput?.secretInput ? { secretInput: authInput.secretInput } : {}),
           ...(authInput?.cleanup ? { cleanup: authInput.cleanup } : {}),
           ...cliExecution,
+          ...(options.apiKeyAsAuthToken
+            ? {
+                async *executeCompact(executionContext: CliBackendExecuteContext) {
+                  const { executeClaudeCliCompact } = await import("./cli-compact.runtime.js");
+                  yield* executeClaudeCliCompact(executionContext, authInput?.secretInput);
+                },
+              }
+            : {}),
         };
       };
       const supportProbe = options.ensureDynamicSystemPromptSectionsSupport?.();
       // The setup entry stays light: only API-key profiles need the shared credential classifier.
       const classifier =
-        credentialContext.authCredential?.type === "api_key"
+        credentialContext.authCredential?.type === "api_key" && !options.apiKeyAsAuthToken
           ? import("openclaw/plugin-sdk/provider-stream-shared").then(
               (sdk) => sdk.isAnthropicOAuthApiKey,
             )
@@ -351,4 +413,14 @@ export function buildAnthropicCliBackend(
         excludeDynamicSystemPromptSections: options.supportsDynamicSystemPromptSections?.(),
       }),
   };
+}
+
+/** Build the bundled Anthropic Claude CLI backend plugin descriptor. */
+export function buildAnthropicCliBackend(
+  options: Pick<
+    ClaudeAgentSdkCliBackendOptions,
+    "ensureDynamicSystemPromptSectionsSupport" | "supportsDynamicSystemPromptSections"
+  > = {},
+): CliBackendPlugin {
+  return buildClaudeAgentSdkCliBackend(options);
 }

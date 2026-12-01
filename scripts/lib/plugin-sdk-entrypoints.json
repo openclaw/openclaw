@@ -135,6 +135,7 @@
   "cli-state-owner",
   "node-cli-runtime",
   "cli-backend",
+  "claude-agent-sdk-runtime",
   "claude-model-runtime",
   "codex-mcp-projection",
   "native-hook-relay-runtime",
