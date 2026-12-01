@@ -293,7 +293,7 @@ it("waits for uninstall confirmation and sends nothing when cancelled", async ()
 });
 
 it.each([false, true])(
-  "presents the requested enabled state and restores it after rejection (enabled=%s)",
+  "keeps the confirmed switch position while saving and after rejection (enabled=%s)",
   async (enabled) => {
     const pending = deferred<PluginMutationResult>();
     const plugin = createPlugin({ enabled, state: enabled ? "enabled" : "disabled" });
@@ -306,7 +306,8 @@ it.each([false, true])(
     const action = () => findPluginSwitch(page, "Workboard")!;
     await waitForSolid(() => {
       expect(action().getAttribute("aria-disabled")).toBe("true");
-      expect(action().checked).toBe(!enabled);
+      expect(action().checked).toBe(enabled);
+      expect(page.textContent).toContain(enabled ? "Disabling" : "Enabling");
     });
     action().click();
     expect(methodCalls(request, "plugins.setEnabled")).toHaveLength(1);
