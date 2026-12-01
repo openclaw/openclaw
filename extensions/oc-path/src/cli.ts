@@ -98,7 +98,23 @@ async function loadOcPathFile(
   const kind = addressKind ?? inferKind(absPath);
   // A blocking open can hang on a FIFO before stat can reject it. O_NONBLOCK
   // preserves regular-file and symlink reads while making that check reachable.
-  const handle = await fs.open(absPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+  const handle = await fs
+    .open(absPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK)
+    .catch((error: unknown) => {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+        throw error;
+      }
+      emitError(
+        mode,
+        `File not found. Check the file path and retry: ${absPath}`,
+        "OC_PATH_FILE_NOT_FOUND",
+      );
+      process.exitCode = 1;
+      return null;
+    });
+  if (handle === null) {
+    return null;
+  }
   let raw: string;
   try {
     const stat = await handle.stat();

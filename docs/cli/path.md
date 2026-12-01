@@ -566,11 +566,11 @@ openclaw path emit ./gateway.jsonc --json
 
 ## Exit codes
 
-| Code | Meaning                                                                                             |
-| ---- | --------------------------------------------------------------------------------------------------- |
-| `0`  | Success. (`resolve` / `find`: at least one match. `set`: write succeeded.)                          |
-| `1`  | No match, invalid `validate` input, missing required arguments, or `set` rejected by the substrate. |
-| `2`  | Path or file parse error, refused pattern, or invalid mutation options.                             |
+| Code | Meaning                                                                                           |
+| ---- | ------------------------------------------------------------------------------------------------- |
+| `0`  | Success. (`resolve` / `find`: at least one match. `set`: write succeeded.)                        |
+| `1`  | Missing file, no match, invalid `validate` input, missing required arguments, or `set` rejection. |
+| `2`  | Path or file parse error, refused pattern, or invalid mutation options.                           |
 
 ## Output mode
 
@@ -578,9 +578,15 @@ openclaw path emit ./gateway.jsonc --json
 stdout is piped or redirected. `--json` and `--human` override the
 auto-detection.
 
-Path/file parse errors and refused patterns in JSON mode write one error object to stdout, with `ok: false`
-and an `error` containing `type: "cli_error"`, the domain `code`, and `message`.
-Human-mode diagnostics remain on stderr. Refusals still return a nonzero exit code.
+Missing files, path/file parse errors, and refused patterns in JSON mode write
+one error object to stdout, with `ok: false` and an `error` containing
+`type: "cli_error"`, the domain `code`, and `message`. Human-mode diagnostics
+remain on stderr. Errors still return a nonzero exit code.
+
+The `OC_PATH_FILE_NOT_FOUND` diagnostic shows the actual path the command
+tried to open, including any `--file` override. Correct the path or restore
+the file and retry. This is distinct from an existing file with no matching
+item or field.
 
 ## Notes
 
