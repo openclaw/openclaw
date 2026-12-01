@@ -411,6 +411,10 @@ async function runDoctorHealthFlowWithResult(
         }),
       );
       resources.use(configResult);
+      const retriedJournal = preparedRuntime.deletionJournalDeferred
+        ? await startup.retryDeferredDoctorDeletionJournal(preflightOptions, doctorRuntime, options)
+        : undefined;
+      schemas = retriedJournal?.schemas ?? schemas;
       // Relocation changes the inspected scope; unchanged fleets retain their prepared facts.
       const admissionSchemas =
         schemas.agentDatabaseMigrationDiscovery &&
@@ -458,6 +462,7 @@ async function runDoctorHealthFlowWithResult(
         updateWarnings: normalizeUpdatePostInstallDoctorWarnings([
           ...(startupFindings.updateWarnings ?? []),
           ...preparedRuntime.warnings,
+          ...(retriedJournal?.warnings ?? []),
         ]),
         preparedAgentCount: Math.max(
           admissionSchemas.agentDatabaseMigrationDiscovery?.configuredAgentDatabaseTargets.length ??
