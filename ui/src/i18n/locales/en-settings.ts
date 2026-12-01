@@ -1237,7 +1237,7 @@ const enSettings = {
       resetOrderHint: "Use the default account order for this agent. Accounts stay connected.",
       clearConfigOrder: "Clear auth.order for all agents",
       clearConfigOrderHint:
-        "Remove auth.order.{provider} from the Gateway configuration. Every agent then uses the default account order. Accounts stay connected.",
+        "Remove auth.order.{provider} from the Gateway configuration for all agents. An agent with its own custom order keeps it. Accounts stay connected.",
       clearConfigOrderNote: "Removed auth.order.{provider}.",
       clearConfigOrderChanged: "auth.order.{provider} is no longer in the Gateway configuration.",
       addAccount: "Add account",
