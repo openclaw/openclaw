@@ -17,15 +17,19 @@ const mocks = vi.hoisted(() => ({
   nativeRoute: vi.fn(() => false),
 }));
 
+// mock-isolation: records sends instead of reaching a live channel.
 vi.mock("../channels/message/runtime.js", () => ({ sendDurableMessageBatchCore: mocks.send }));
+// mock-isolation: stands in for a loaded channel plugin's direct-target hook.
 vi.mock("../channels/plugins/index.js", () => ({
   getLoadedChannelPlugin: () => ({
     messaging: { resolveDirectTarget: mocks.resolveDirectTarget },
   }),
 }));
+// mock-isolation: native approval handlers register only in a running Gateway.
 vi.mock("../infra/approval-native-route-coordinator.js", () => ({
   hasActiveNativeApprovalRoute: mocks.nativeRoute,
 }));
+// mock-isolation: profiles come from the test table, not the shared state database.
 vi.mock("../state/user-profile-list.js", () => ({
   readUserProfileSnapshot: async () => ({
     profiles: [...mocks.links.keys()].map((id) => ({ id })),
@@ -38,6 +42,7 @@ vi.mock("../state/user-profile-list.js", () => ({
     release: () => {},
   }),
 }));
+// mock-isolation: preferences come from the test table, not the shared state database.
 vi.mock("../state/user-preferences.js", () => ({
   getUserPreferenceValues: async (profileIds: readonly string[], key: string) => ({
     values: new Map(
@@ -49,6 +54,7 @@ vi.mock("../state/user-preferences.js", () => ({
     isCurrent: () => true,
   }),
 }));
+// mock-isolation: links come from the test table, not the shared state database.
 vi.mock("../state/user-channel-identity-operations.js", () => ({
   listCanonicalUserChannelIdentities: async (profileId: string) =>
     (mocks.links.get(profileId) ?? []).map((identity) => ({ profileId, identity })),

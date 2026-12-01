@@ -167,6 +167,7 @@ export class ChatAppNotificationsState {
       }
       this.accounts = linked.flat();
       const stored = prefs.status === "ok" ? prefs.entries[CHAT_APP_NOTIFICATIONS_KEY] : undefined;
+      // SAFETY: only this view writes this key, and the Gateway normalizes every field it reads.
       this.settings = stored && typeof stored === "object" ? (stored as StoredSettings) : {};
       this.prompt =
         this.admin && this.accounts.length === 0 && !this.settings.linkPromptDismissed
