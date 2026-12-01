@@ -61,7 +61,10 @@ You can answer from any supported conversation surface:
 - On a supported messaging channel, a plain-text reply can answer a question
   created by an active OpenClaw run when your current permissions match the
   creator's. Reply with a number, an option label, or your own answer. For
-  multi-select questions, separate choices with commas.
+  multi-select questions, separate choices with commas. If the prompt asks several questions,
+  send one message with one answer per line in the order shown. For example,
+  if it asks for a city and a budget, put the city on the first line and the
+  budget on the second. If a reply is rejected as incomplete, resend both.
 
 Questions from a standalone [attached MCP client](/cli/attach) do not carry an
 OpenClaw run's creator binding. Answer those using the question controls in the
