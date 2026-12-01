@@ -636,8 +636,8 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         setResult({ kind: "failed", code, cause });
       }
     },
-    abort: (reason) => abortIfAbortable(() => reason ?? createAgentRunDirectAbortError()),
-    abortByUser: () => abortIfAbortable(() => createAgentRunDirectAbortError(true)),
+    abort: (reason) => abortIfAbortable(() => reason),
+    abortByUser: () => abortIfAbortable(() => createAgentRunDirectAbortError("user-stop")),
     abortForRestart: () => abortIfAbortable(createAgentRunRestartAbortError),
     abortForStall() {
       if (!isReplyOperationAbortable(operation)) {

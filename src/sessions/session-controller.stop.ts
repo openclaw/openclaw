@@ -1,7 +1,9 @@
 import {
+  type ChatAbortDiagnosticReason,
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
   createAgentRunSupersededAbortError,
+  createCausedAbortError,
 } from "../agents/run-termination.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { createInternalHookEvent, triggerInternalHook } from "../hooks/internal-hooks.js";
@@ -66,6 +68,19 @@ export type SessionStopSource =
   | "watchdog"
   | "operator-revocation"
   | "supersede";
+
+/** The cause each Stop source names when its caller supplies no typed reason. */
+const STOP_SOURCE_CAUSE = {
+  "channel-user": "user-stop",
+  "client-session": "rpc",
+  "client-run": "rpc",
+  talk: "talk",
+  interrupt: "interrupt",
+  restart: "restart",
+  watchdog: "watchdog",
+  "operator-revocation": "authority-revoked",
+  supersede: "superseded",
+} as const satisfies Record<Exclude<SessionStopSource, "mutation">, ChatAbortDiagnosticReason>;
 
 type SessionStopPolicy = Readonly<{
   cancelQueued: boolean;
@@ -167,10 +182,13 @@ export type SessionStopRequest = SessionStopRequestBase &
     | {
         source: "mutation";
         mutation: Readonly<{ cancelQueued: boolean; stopChildren: boolean }>;
+        /** A mutation (reset, delete, compaction, ...) names its own cause. */
+        cause: ChatAbortDiagnosticReason;
       }
     | {
         source: Exclude<SessionStopSource, "mutation">;
         mutation?: never;
+        cause?: never;
       }
   );
 
@@ -209,7 +227,12 @@ function applySessionControllerStop(
     | "onCancelled"
     | "onEffectCancelled"
     | "onError"
-  > & { phase?: "all" | "queued" | "active"; pendingInputs?: readonly SessionControllerInput[] },
+  > & {
+    /** Why this Stop cancels; names every reason this sequencer creates. */
+    cause: ChatAbortDiagnosticReason;
+    phase?: "all" | "queued" | "active";
+    pendingInputs?: readonly SessionControllerInput[];
+  },
 ): SessionControllerStopResult {
   const result: SessionControllerStopResult = {
     queuedCancelled: 0,
@@ -239,6 +262,7 @@ function applySessionControllerStop(
       result.localModelMayStillBeFinishing = true;
     }
   };
+  const sourceCause = params.cause;
   const reason =
     params.reason ??
     (params.source === "restart"
@@ -246,7 +270,7 @@ function applySessionControllerStop(
       : params.source === "supersede"
         ? createAgentRunSupersededAbortError()
         : params.source === "channel-user"
-          ? createAgentRunDirectAbortError(true)
+          ? createAgentRunDirectAbortError(sourceCause)
           : undefined);
   const once = (
     effect: () => boolean,
@@ -296,7 +320,16 @@ function applySessionControllerStop(
     const wasRetiring = input.retirementRequested;
     const wasAborted = input.abortSignal.aborted;
     const cancel = once(
-      () => abortSessionControllerInput(input, reason, assertCurrent),
+      // Without a typed reason, keep today's reason shape and name the source's cause on it.
+      () =>
+        abortSessionControllerInput(
+          input,
+          reason ??
+            (operation
+              ? createAgentRunDirectAbortError(sourceCause)
+              : createCausedAbortError(sourceCause)),
+          assertCurrent,
+        ),
       () =>
         (!hadResult && operation?.result?.kind === "aborted") ||
         (!wasRetiring &&
@@ -393,7 +426,9 @@ function applySessionControllerStop(
           if (!isCurrentSessionControllerOperation(operation)) {
             return false;
           }
-          return params.source === "watchdog" ? operation.abortForStall() : operation.abort(reason);
+          return params.source === "watchdog"
+            ? operation.abortForStall()
+            : operation.abort(reason ?? createAgentRunDirectAbortError(sourceCause));
         },
         () =>
           !hadResult &&
@@ -420,7 +455,7 @@ function applySessionControllerStop(
       const cancel = once(
         () => {
           const receipt = captured.interrupt(
-            reason instanceof Error ? reason : createAgentRunDirectAbortError(),
+            reason instanceof Error ? reason : createAgentRunDirectAbortError(sourceCause),
           );
           matchedRun = receipt?.run;
           return Boolean(receipt);
@@ -444,7 +479,7 @@ function applySessionControllerStop(
 /** Exact source teardown cancels its captured input without adopting session-wide Stop policy. */
 export function cancelCapturedSessionControllerSource(
   capture: SessionControllerStopCapture,
-  params: Omit<Parameters<typeof applySessionControllerStop>[1], "source" | "phase"> = {},
+  params: Omit<Parameters<typeof applySessionControllerStop>[1], "source" | "phase">,
 ): SessionControllerStopResult {
   return applySessionControllerStop(capture, {
     ...params,
@@ -509,6 +544,7 @@ export function stopSession(request: SessionStopRequest): SessionStopExecution {
     const pendingInputs = policy.cancelQueued ? capture.selectPendingInputs() : [];
     const applied = applySessionControllerStop(capture, {
       ...request,
+      cause: request.source === "mutation" ? request.cause : STOP_SOURCE_CAUSE[request.source],
       phase: policy.cancelQueued ? "all" : "active",
       pendingInputs,
       onError: (target, error) => {
