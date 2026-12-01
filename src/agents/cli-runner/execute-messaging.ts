@@ -38,8 +38,11 @@ export function extractCliMessagingTarget(
   });
 }
 
-export function buildMessagingToolSendEvidenceKey(send: MessagingToolSend): string {
-  return sha256Hex(
+export function recordCliMessagingTarget(
+  targets: Map<string, MessagingToolSend>,
+  send: MessagingToolSend,
+): void {
+  const key = sha256Hex(
     JSON.stringify([
       send.tool,
       send.provider,
@@ -52,6 +55,16 @@ export function buildMessagingToolSendEvidenceKey(send: MessagingToolSend): stri
       send.mediaUrls,
     ]),
   );
+  if (targets.has(key)) {
+    return;
+  }
+  if (targets.size >= CLI_MESSAGING_EVIDENCE_MAX_CALLS) {
+    for (const oldest of targets.keys()) {
+      targets.delete(oldest);
+      break;
+    }
+  }
+  targets.set(key, send);
 }
 
 export function extractCliMessagingContent(

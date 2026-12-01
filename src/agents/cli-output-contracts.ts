@@ -94,6 +94,8 @@ export type CliOutput = {
   sourceReplyDelivered?: true;
   /** A completed source reply was the last tool action; later model text is redundant. */
   terminalSourceReplyDelivered?: true;
+  /** Candidate native receipt, publishable once the delivered local row has been correlated. */
+  sourceReplyCheckpoint?: { mirrorKey: string; resultId: string };
   messagingToolSentTexts?: string[];
   messagingToolSentMediaUrls?: string[];
   messagingToolSentTargets?: MessagingToolSend[];
@@ -145,6 +147,8 @@ export type CliToolInputDelta = LiveEditDiffProgress;
 
 /** Tool-call result event reconstructed from CLI stream output. */
 export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name"> & {
+  /** Native result carrier and the assistant record that requested the tool. */
+  nativeCheckpoint?: { resultId: string; assistantId?: string };
   isError: boolean;
   result?: unknown;
 };

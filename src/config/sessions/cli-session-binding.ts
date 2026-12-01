@@ -2,6 +2,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { SessionEntry as TranscriptEntry } from "../../agents/sessions/session-manager-types.js";
 import type { CliSessionBinding, CliSessionReseedReceipt, SessionEntry } from "./types.js";
 
@@ -34,10 +35,12 @@ export function resolveCliTranscriptResumeStart(params: {
       if (
         entry.type !== "message" ||
         entry.message.role !== "assistant" ||
-        entry.message.provider !== "claude-cli"
+        (entry.message.provider !== "claude-cli" &&
+          !isTranscriptArtifactProvider(entry.message.provider))
       ) {
         return false;
       }
+      // A delivered reply keeps OpenClaw as its transcript author and Claude as its native origin.
       const meta = asOptionalRecord(asOptionalRecord(entry.message)?.["__openclaw"]);
       return (
         meta?.importedFrom === "claude-cli" &&

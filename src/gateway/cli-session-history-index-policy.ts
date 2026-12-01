@@ -12,6 +12,7 @@ import { stripCliSessionDriftNote } from "../agents/cli-session-drift.js";
 import { isOpenClawCliImageCachePath } from "../agents/embedded-agent-runner/run/images.media-refs.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
+import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags.js";
 
 export const DEDUPE_TIMESTAMP_WINDOW_MS = 5 * 60 * 1000;
@@ -172,7 +173,14 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
     drift_text:
       comparable.driftNoteText === undefined ? null : JSON.stringify(comparable.driftNoteText),
     timestamp: asFiniteNumber(record?.timestamp) ?? null,
-    external_key: resolveImportedExternalIdentityKey(meta) ?? null,
+    // A delivery points at the native tool receipt for fork continuity. The
+    // delivered answer and native tool activity remain separate in chat history.
+    external_key:
+      localSeq !== undefined &&
+      meta?.importedFrom === "claude-cli" &&
+      isOpenClawDeliveryMirrorAssistantMessage(record)
+        ? null
+        : (resolveImportedExternalIdentityKey(meta) ?? null),
     media_key:
       localSeq === undefined
         ? (comparable.cliImageTurnKey ?? null)
@@ -186,7 +194,7 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
   };
 }
 
-export type HistoryMatch = Pick<HistoryRow, "id" | "text" | "metadata" | "role">;
+export type HistoryMatch = Pick<HistoryRow, "id" | "text" | "metadata" | "role" | "external_key">;
 export type HistoryTextMatch = {
   role: string;
   text: string;
@@ -294,7 +302,11 @@ export function mergeCliHistoryRow(
     consume({
       id: duplicate.id,
       metadata: metadataChanged ? JSON.stringify(meta) : duplicate.metadata,
-      external_key: resolveImportedExternalIdentityKey(meta) ?? null,
+      // A text match can identify the native echo of a delivery. Its lookup key
+      // belongs to that echo, while the stored checkpoint still belongs to the receipt.
+      external_key: metadataChanged
+        ? (resolveImportedExternalIdentityKey(meta) ?? null)
+        : (duplicate.external_key ?? imported.external_key),
     });
     advance(duplicate);
     return true;
