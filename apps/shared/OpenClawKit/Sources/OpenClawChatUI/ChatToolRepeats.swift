@@ -76,30 +76,24 @@ struct ChatToolRepeats: Equatable {
     }
 }
 
-/// Names for the chats tool calls address, from the session list's own titles
-/// (`ChatSessionSidebarModel.displayName(for:)`). A key the list cannot name has no entry:
-/// the key is routing, never a name (web chat-spawned-subagent.ts:212-216).
-struct ChatSessionNames: Equatable {
-    private var names: [String: String] = [:]
-
-    static let none = Self()
-
-    init() {}
-
-    init(sessions: [OpenClawChatSessionEntry]) {
-        for session in sessions {
-            let name = ChatSessionSidebarModel.displayName(for: session)
-            guard name != ChatSessionSidebarModel.displayName(forKey: session.key) else { continue }
-            self.names[Self.normalized(session.key)] = name
+extension ChatSessionSidebarModel {
+    /// A tool row names the chat it addresses, never the routing key. Read the roster in the row,
+    /// not while building the open transcript: the row can rename without rebuilding history.
+    static func addressedChatName(for key: String, in sessions: [OpenClawChatSessionEntry]) -> String? {
+        let normalized = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for session in sessions.reversed() where session.key == key ||
+            session.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalized
+        {
+            let name = self.displayName(for: session)
+            if name != self.displayName(forKey: session.key) { return name }
         }
+        return nil
     }
+}
 
-    func name(for key: String) -> String? {
-        self.names[Self.normalized(key)]
-    }
-
-    private static func normalized(_ key: String) -> String {
-        key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+extension OpenClawChatViewModel {
+    func addressedChatName(for key: String) -> String? {
+        ChatSessionSidebarModel.addressedChatName(for: key, in: self.sessions)
     }
 }
 
@@ -107,7 +101,7 @@ struct ChatSessionNames: Equatable {
 struct ChatTranscriptPresentation {
     let rows: [ChatTranscriptRow]
     let metadata: [UUID: ChatMessageMetadata]
-    var tools: ChatToolRowContext = .none
+    var repeats: ChatToolRepeats = .none
     var inspectionRows: [ChatTranscriptRow] = []
     var narratedStretch: (run: String, messages: Set<UUID>)?
 
@@ -165,7 +159,7 @@ struct ChatTranscriptPresentation {
             } else if let last, let suffix = inputs.history.plainAppend(after: last.inputs.history) {
                 prepared = PreparedHistory(
                     rows: last.prepared.rows + suffix.compactMap(ChatTranscriptRow.init),
-                    tools: last.prepared.tools)
+                    repeats: last.prepared.repeats)
             } else {
                 prepared = inputs.history.prepare()
             }
@@ -217,15 +211,15 @@ struct ChatTranscriptPresentation {
                     runWorking: false,
                     activeRunIDs: [],
                     narratedRunID: nil)
-                let projected = inputs.project(.init(rows: Array(prior), tools: .none), state: settled)
+                let projected = inputs.project(.init(rows: Array(prior), repeats: .none), state: settled)
                 prefix = SettledPrefix(source: prior, runs: runs, rows: projected.rows, metadata: projected.metadata)
                 self.prefix = prefix
             }
-            let projected = inputs.project(.init(rows: Array(tail), tools: .none))
+            let projected = inputs.project(.init(rows: Array(tail), repeats: .none))
             return ChatTranscriptPresentation(
                 rows: prefix.rows + projected.rows,
                 metadata: prefix.metadata.merging(projected.metadata) { _, latest in latest },
-                tools: prepared.tools,
+                repeats: prepared.repeats,
                 inspectionRows: prepared.rows,
                 narratedStretch: projected.narratedStretch)
         }
@@ -242,7 +236,7 @@ struct ChatTranscriptPresentation {
 
     fileprivate struct PreparedHistory {
         let rows: [ChatTranscriptRow]
-        let tools: ChatToolRowContext
+        let repeats: ChatToolRepeats
     }
 
     /// A change in live text visibility or run ownership can reclassify existing rows without
@@ -255,7 +249,6 @@ struct ChatTranscriptPresentation {
         let searchActive: Bool
         #if os(iOS)
         let calls: [OpenClawChatPendingToolCall]
-        let sessions: [OpenClawChatSessionEntry]
         #endif
 
         @MainActor
@@ -272,7 +265,6 @@ struct ChatTranscriptPresentation {
             self.searchActive = searchActive
             #if os(iOS)
             self.calls = includesTools ? model.toolActivities : []
-            self.sessions = model.sessions
             #endif
         }
     }
@@ -286,7 +278,7 @@ extension ChatTranscriptPresentation.HistorySource {
               self.owner == previous.owner, self.session == previous.session,
               self.sessionID == previous.sessionID, self.searchActive == previous.searchActive else { return nil }
         #if os(iOS)
-        guard self.calls.isEmpty, previous.calls.isEmpty, self.sessions == previous.sessions else { return nil }
+        guard self.calls.isEmpty, previous.calls.isEmpty else { return nil }
         #endif
         let added = self.messages.dropFirst(previous.messages.count)
         guard added.allSatisfy({ message in
@@ -322,12 +314,11 @@ extension ChatTranscriptPresentation.HistorySource {
             default: return nil
             }
         }
-        let (merged, tools) = ChatToolRowContext.present(
-            messagesWithTools, sessions: self.sessions, searchActive: self.searchActive)
         #else
-        let (merged, tools) = ChatToolRowContext.present(self.messages, sessions: [], searchActive: self.searchActive)
+        let messagesWithTools = self.messages
         #endif
-        return .init(rows: ChatTranscriptRow.build(from: merged), tools: tools)
+        let (merged, repeats) = ChatToolRepeats.present(messagesWithTools, searchActive: self.searchActive)
+        return .init(rows: ChatTranscriptRow.build(from: merged), repeats: repeats)
     }
 }
 
@@ -393,32 +384,22 @@ extension ChatTranscriptPresentation.Inputs {
         return ChatTranscriptPresentation(
             rows: rows,
             metadata: metadata,
-            tools: prepared.tools,
+            repeats: prepared.repeats,
             inspectionRows: inspectionRows,
             narratedStretch: narratedStretch)
     }
 }
 
-/// What a tool row needs from the whole transcript: which failures it carries, and chat names.
-struct ChatToolRowContext: Equatable {
-    var repeats: ChatToolRepeats = .none
-    var names: ChatSessionNames = .none
-
-    static let none = Self()
-
-    /// Merges results into their calls and retires dispatcher envelopes; on iPhone, also groups
-    /// repeated failures (the rows they fold into leave) and names addressed chats.
+extension ChatToolRepeats {
+    /// Merges results into their calls and retires dispatcher envelopes. Search keeps all matches visible.
     static func present(
         _ messages: [OpenClawChatMessage],
-        sessions: [OpenClawChatSessionEntry],
-        searchActive: Bool) -> (messages: [OpenClawChatMessage], context: Self)
+        searchActive: Bool) -> (messages: [OpenClawChatMessage], repeats: Self)
     {
         let merged = ChatTranscriptRow.retiringDispatchEnvelopes(in: ChatTranscriptRow.mergeToolResults(in: messages))
         #if os(iOS)
-        // Search lists matching rows on their own; a match must not hide inside another row.
-        let repeats = searchActive ? ChatToolRepeats.none : ChatToolRepeats.project(merged)
-        let context = Self(repeats: repeats, names: ChatSessionNames(sessions: sessions))
-        return (merged.filter { !repeats.absorbsAll(of: $0) }, context)
+        let repeats = searchActive ? Self.none : Self.project(merged)
+        return (merged.filter { !repeats.absorbsAll(of: $0) }, repeats)
         #else
         return (merged, .none)
         #endif
@@ -426,5 +407,5 @@ struct ChatToolRowContext: Equatable {
 }
 
 extension EnvironmentValues {
-    @Entry var openClawToolRowContext: ChatToolRowContext = .none
+    @Entry var openClawToolRepeats: ChatToolRepeats = .none
 }
