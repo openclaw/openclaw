@@ -472,7 +472,10 @@ describe("chat run cancel cause", () => {
 
   it("writes no cancel line for an Incognito session", () => {
     logMocks.info.mockClear();
-    const { registration, entry } = register("run-incognito", "agent:main:dashboard:incognito-w24");
+    const { registration, entry } = register(
+      "run-incognito",
+      "agent:main:dashboard:incognito-cancel",
+    );
     registration.controller.abort(createAgentRunDirectAbortError("user-stop"));
     expect(entry.input.abortSignal.aborted).toBe(true);
     expect(logMocks.info).not.toHaveBeenCalled();
