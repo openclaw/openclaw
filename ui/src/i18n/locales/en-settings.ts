@@ -2014,6 +2014,7 @@ const enSettings = {
       chatAppsHint:
         "Send notifications as direct messages to your linked chat accounts. Each account is off until you turn it on, and uses the account defaults above unless you override them.",
       chatAppsAccountHint: "Direct messages from the {account} account",
+      chatAppsUnreachable: "Not delivered: {reason}",
       chatAppsDetail: "Message detail",
       chatAppsNone: "No linked chat accounts",
       chatAppsNoneHint: "Link a chat account to your profile to receive notifications there.",

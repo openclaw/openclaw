@@ -516,6 +516,10 @@ export const UsersChannelIdentityResultSchema = closedObject({
         accountId: NonEmptyString,
         available: Type.Boolean(),
         senderIds: Type.Array(NonEmptyString),
+        /** Linked senders notifications cannot reach, with the reason shown to the person. */
+        unreachable: Type.Optional(
+          Type.Array(closedObject({ senderId: NonEmptyString, reason: NonEmptyString })),
+        ),
       }),
     ),
   ),
