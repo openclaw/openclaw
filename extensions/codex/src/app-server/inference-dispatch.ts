@@ -57,12 +57,17 @@ export function createCodexBoundedInferenceModelBinding(params: {
   };
 }
 
+export const CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE =
+  "Your operator role cannot use this model. Choose an allowed model or ask a gateway administrator to update your role's model policy.";
+export const CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE =
+  "Codex cannot verify the owner of this model request. Start a fresh request before retrying.";
+
 export class CodexInferenceAuthorizationError extends Error {
   constructor(reason: "model" | "owner") {
     super(
       reason === "model"
-        ? "Your operator role cannot use this model. Choose an allowed model or ask a gateway administrator to update your role's model policy."
-        : "Codex cannot verify the owner of this model request. Start a fresh request before retrying.",
+        ? CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE
+        : CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE,
     );
   }
 }
