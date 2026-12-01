@@ -4,6 +4,7 @@ import type {
   SignalDataTypeMap,
   SignalKeyStore,
   WAMessageKey,
+  WAVersion,
   proto,
 } from "baileys";
 import { formatCliCommand, VERSION } from "openclaw/plugin-sdk/cli-runtime";
@@ -26,9 +27,11 @@ import {
   writeWebCredsRawAtomically,
 } from "./creds-persistence.js";
 import { renderQrTerminal } from "./qr-terminal.js";
-import { getStatusCode } from "./session-errors.js";
+import { formatError, getStatusCode } from "./session-errors.js";
 import {
   createBaileysSignalRepository,
+  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   makeWASocket,
   useMultiFileAuthState,
@@ -37,7 +40,6 @@ import {
   DEFAULT_WHATSAPP_SOCKET_TIMING,
   type WhatsAppSocketTimingOptions,
 } from "./socket-timing.js";
-import { resolveWhatsAppWebVersion } from "./web-version.js";
 export { formatError, getStatusCode } from "./session-errors.js";
 export { newConnectionId } from "./reconnect.js";
 
@@ -61,6 +63,7 @@ const WHATSAPP_WEBSOCKET_PROXY_TARGET = "https://mmg.whatsapp.net/";
 const CREDS_FLUSH_TIMEOUT_MESSAGE =
   "Queued WhatsApp creds save did not finish before auth bootstrap; skipping repair and continuing with primary creds.";
 const OPENCLAW_WHATSAPP_WEB_SOCKET_URL_ENV = "OPENCLAW_WHATSAPP_WEB_SOCKET_URL";
+const LIVE_WA_WEB_VERSION_TIMEOUT_MS = 10_000;
 
 async function rejectUnsafeWebCredsPath(authDir: string): Promise<void> {
   await assertWebCredsPathRegularFileOrMissing(resolveWebCredsPath(authDir));
@@ -164,7 +167,7 @@ async function createWaSocketInternal(
   const saveCreds = async () => {
     await writeCredsJsonAtomically(authDir, state.creds);
   };
-  const version = await resolveWhatsAppWebVersion(sessionLogger);
+  const version = await resolveWaWebVersion(sessionLogger);
   const waWebSocketUrl = resolveWaWebSocketUrl(opts.waWebSocketUrl) ?? resolveEnvWaWebSocketUrl();
   // The media agent owns proxy failures; an absent agent permits direct uploads.
   const fetchAgent = createNodeProxyAgent({ mode: "env", protocol: "https" });
@@ -372,6 +375,23 @@ export async function createWaDirectorySocket(
   authDir: string,
 ): Promise<ReturnType<typeof makeWASocket>> {
   return await createWaSocketInternal(false, false, { authDir }, "directory");
+}
+
+// WhatsApp closes clients older than its live Web revision with status 405, and the
+// version on Baileys' master branch can lag behind it.
+async function resolveWaWebVersion(logger: ReturnType<typeof getChildLogger>): Promise<WAVersion> {
+  const live = await fetchLatestWaWebVersion({
+    signal: AbortSignal.timeout(LIVE_WA_WEB_VERSION_TIMEOUT_MS),
+  });
+  if (live.isLatest) {
+    return live.version;
+  }
+  const { version } = await fetchLatestBaileysVersion();
+  logger.warn(
+    { error: formatError(live.error), version: version.join(".") },
+    "Failed to read the live WhatsApp Web version; using the Baileys version",
+  );
+  return version;
 }
 
 function resolveEnvProxyAgent(
