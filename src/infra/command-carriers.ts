@@ -185,6 +185,7 @@ export function parseEnvInvocationPrelude(
     return null;
   }
   let usesModifiers = false;
+  let optionsAllowed = true;
   const assignmentKeys: string[] = [];
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
@@ -196,12 +197,24 @@ export function parseEnvInvocationPrelude(
       assignmentKeys.push(token.slice(0, token.indexOf("=")));
       continue;
     }
-    if (token === "--" || token === "-") {
-      return index + 1 < argv.length
-        ? { assignmentKeys, commandIndex: index + 1, usesModifiers }
-        : null;
+    if (token === "-" || token === "--") {
+      // GNU coreutils treats a bare `-` as `-i` (clear the inherited
+      // environment) and still accepts `KEY=VALUE` assignments afterwards;
+      // `--` also leaves assignment operands in play. Both only terminate
+      // option flags, never the assignment prelude, so keep scanning the
+      // assignment tokens instead of returning early: otherwise assignments
+      // following either separator would bypass the env-key guards.
+      // After a bare `-`, the system `env` binary enters operand-only mode:
+      // every following token is an assignment until the first
+      // non-assignment token, which starts the command. After `--`, option
+      // flags end too, and the first non-assignment token is the command.
+      optionsAllowed = false;
+      if (token === "-") {
+        usesModifiers = true;
+      }
+      continue;
     }
-    if (token.startsWith("-")) {
+    if (optionsAllowed && token.startsWith("-")) {
       const option = parseCarrierOptionToken(token, ENV_STANDALONE_OPTIONS, ENV_OPTIONS_WITH_VALUE);
       if (!option) {
         return null;
