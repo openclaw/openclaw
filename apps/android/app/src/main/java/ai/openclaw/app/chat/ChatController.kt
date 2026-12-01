@@ -4864,13 +4864,14 @@ class ChatController internal constructor(
                     pendingRuns.filterNotTo(mutableSetOf()) { it in runIdsOwnedAtRequest }
                   }
                 latestAppliedHistoryRequest = requestSequence
-                val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
+                val activeWindow = historyWindow?.takeIf { it.owner == windowOwner }
+                val paging = activeWindow?.paging == true
                 historyWindow =
                   HistoryWindow(
                     windowOwner,
                     history,
                     window?.mutex ?: Mutex(),
-                    loadedOlder = window?.loadedOlder == true && history.sessionId == window.history.sessionId,
+                    loadedOlder = activeWindow?.loadedOlder == true && history.sessionId == activeWindow.history.sessionId,
                     paging = paging,
                   )
                 historyPagingMutable.value = ChatHistoryPaging(history.olderCursor != null, history.newerCursor != null, loading = paging, olderComplete = history.olderComplete)

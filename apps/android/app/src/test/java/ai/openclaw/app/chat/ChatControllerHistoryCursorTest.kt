@@ -644,6 +644,47 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
+  fun replacementWindowPublishesNextAudioWithoutReloadingOlderPages() =
+    runTest {
+      val note240 = positioned("note-240", 240)
+      val note241 = row("note-241")
+      val audio = """{"type":"attachment","attachment":{"kind":"audio","label":"reply.wav","mimeType":"audio/wav"}}"""
+      val spoken241 = """{"role":"assistant","content":[{"type":"text","text":"note-241"},$audio],"__openclaw":{"id":"note-241"}}"""
+      val tails =
+        ArrayDeque(
+          listOf(
+            page(note240, """, "olderCursor":"older", "deltaCursor":"original-delta""""),
+            pageWithOlder("replaced-page", note240),
+            page(listOf(positioned("note-239", 239), note240, note241).joinToString(","), """, "olderCursor":"replacement-page", "deltaCursor":"replacement-delta""""),
+            pageWithOlder("unneeded-page", note240, spoken241),
+          ),
+        )
+      val held = CompletableDeferred<String>()
+      val reads = mutableListOf<String?>()
+      val controller =
+        openChatAndLoadOlder { cursor, _ ->
+          reads += cursor
+          when (cursor) {
+            null -> tails.removeFirst()
+            "older" -> page(positioned("marker", 1))
+            "original-delta", "replacement-delta" -> """{"kind":"reset"}"""
+            "replaced-page" -> """{"windowReset":true}"""
+            "unneeded-page" -> held.await()
+            else -> error("Unexpected cursor $cursor")
+          }
+        }
+      controller.invalidate()
+      runCurrent()
+      assertEquals(listOf("note-239", "note-240", "note-241"), controller.messages.value.map { it.entryId })
+      reads.clear()
+      controller.invalidate()
+      runCurrent()
+      val reply = controller.messages.value.single { it.entryId == "note-241" }
+      assertEquals("Second update: $reads", listOf("reply.wav"), reply.content.filter { it.type == "audio" }.map { it.fileName })
+      assertEquals(listOf("replacement-delta", null), reads)
+    }
+
+  @Test
   fun resetMalformedAndWindowResetReopenWithoutPublishingPartialRows() =
     runTest {
       for (invalid in listOf(
