@@ -307,8 +307,20 @@ suite.define(() => {
         "users.channelIdentity": {
           status: "ready",
           accounts: [
-            { accountId: "community", available: true, senderIds: [] },
-            { accountId: "retained", available: false, senderIds: ["123456789012345678"] },
+            {
+              channelId: "discord",
+              label: "Discord",
+              accountId: "community",
+              available: true,
+              senderIds: [],
+            },
+            {
+              channelId: "discord",
+              label: "Discord",
+              accountId: "retained",
+              available: false,
+              senderIds: ["123456789012345678"],
+            },
           ],
         },
       });
@@ -346,7 +358,13 @@ suite.define(() => {
   });
   it("links and disconnects Discord below linked emails without changing GitHub identity", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
-      const account = { accountId: "team", available: true, senderIds: [] as string[] };
+      const account = {
+        channelId: "discord",
+        label: "Discord",
+        accountId: "team",
+        available: true,
+        senderIds: [] as string[],
+      };
       const gateway = await openProfilePage(page, {
         "users.channelIdentity": { status: "ready", accounts: [account] },
       });
@@ -408,6 +426,62 @@ suite.define(() => {
       expect(
         await page.locator("body").evaluate((element) => element.scrollWidth),
       ).toBeLessThanOrEqual(1280);
+    });
+  });
+  it("connects a channel account with a direct-message code and shows the new link", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const slack = {
+        channelId: "slack",
+        label: "Slack",
+        accountId: "default",
+        available: false,
+        senderIds: [] as string[],
+      };
+      const telegram = {
+        channelId: "telegram",
+        label: "Telegram",
+        accountId: "default",
+        available: false,
+        senderIds: ["100000001"],
+      };
+      const gateway = await openProfilePage(page, {
+        "users.channelIdentity": { status: "ready", accounts: [slack, telegram] },
+      });
+      const section = page.locator("#settings-profile-identity");
+      const row = (title: string) =>
+        section.locator(".settings-row").filter({
+          has: page.locator(".settings-row__title", { hasText: new RegExp(`^${title}$`, "u") }),
+        });
+      await expect(row("Channel accounts")).toContainText("channel-owner authority");
+      await expect(row("Telegram")).toContainText("100000001");
+      await expect(
+        row("Telegram").getByRole("button", { name: "Remove Telegram link" }),
+      ).toBeEnabled();
+      await screenshot(page, "40-channel-accounts.png");
+
+      const afterCode = await gateway.deferNext("users.channelIdentity", { action: "code" });
+      await row("Slack").getByRole("button", { name: "Connect Slack" }).click();
+      await gateway.waitForRequest("users.channelIdentity", {
+        match: { action: "code", channelId: "slack", accountId: "default" },
+        after: afterCode,
+      });
+      await gateway.resolveDeferred("users.channelIdentity", {
+        status: "pending",
+        code: "ABCD-EFGH",
+        expiresAt: Date.now() + 10 * 60_000,
+      });
+      await expect(row("Slack")).toContainText("link ABCD-EFGH");
+      await expect(row("Slack").getByRole("button", { name: "Cancel" })).toBeEnabled();
+      await screenshot(page, "41-channel-code.png");
+
+      await gateway.setMethodResponse("users.channelIdentity", {
+        status: "ready",
+        accounts: [{ ...slack, senderIds: ["U0123456789"] }, telegram],
+      });
+      await gateway.emitGatewayEvent("sessions.changed", { reason: "profile-identity" });
+      await expect(row("Slack")).toContainText("U0123456789");
+      await expect(row("Slack")).not.toContainText("ABCD-EFGH");
+      await screenshot(page, "42-channel-linked.png");
     });
   });
 });

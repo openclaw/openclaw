@@ -131,6 +131,14 @@ export function bindUnlinkedChannelRequester(context: MsgContext, isCurrent: () 
   });
 }
 
+/** Ingress verified this exact sender: `profileId` is its linked profile, or null when unlinked. */
+export function readVerifiedChannelRequester(
+  context: MsgContext,
+): { profileId: string | null } | undefined {
+  const identity = RequesterProfile.read(Reflect.get(context, REQUESTER_PROFILE), context);
+  return identity && { profileId: "id" in identity ? identity.id : null };
+}
+
 /** The finding belongs to one admitted run, never its children or later system turns. */
 export function admitUnlinkedChannelRequester(
   carrier: object,
