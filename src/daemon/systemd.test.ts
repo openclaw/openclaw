@@ -1770,11 +1770,8 @@ describe("systemd service install and uninstall", () => {
           expect(requireFirstWrite(write)).toContain("Removed systemd service");
         }
       }
-      const actions = ["status"];
-      if (scenario !== "read-refused") actions.push("disable");
-      if (scenario !== "read-refused" && scenario !== "unlink-refused")
-        actions.push("daemon-reload");
-      expectActions(...actions);
+      const count = scenario === "read-refused" ? 1 : scenario === "unlink-refused" ? 2 : 3;
+      expectActions(...["status", "disable", "daemon-reload"].slice(0, count));
     },
   );
 });
