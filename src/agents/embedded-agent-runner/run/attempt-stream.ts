@@ -1,14 +1,12 @@
 import { measuredRequestPressure } from "@openclaw/ai/internal/openai";
 import type { FirstStreamEventInternalOptions } from "@openclaw/ai/internal/runtime";
 import type { CompactionReplayRejection } from "@openclaw/ai/transports";
-import { setInternalRepetitionGuard } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
 import { DEFAULT_UNDICI_STREAM_TIMEOUT_MS } from "../../../infra/net/undici-global-dispatcher.js";
 import type { AssistantMessage } from "../../../llm/types.js";
 import type { DiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
 import { resolveToolCallArgumentsEncoding } from "../../../plugins/provider-model-compat.js";
 import { captureAsyncWorkTracker } from "../../../shared/async-work-scope.js";
-import { isSmallModel } from "../../../shared/model-param-b.js";
 import {
   assertOperatorModelAllowed,
   readRunOperatorAuthority,
@@ -22,7 +20,10 @@ import { withSessionManagerWrite } from "../../sessions/session-manager-write-ad
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import type { NormalizedUsage } from "../../usage.js";
 import { log } from "../logger.js";
-import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
+import {
+  createPromptCacheRequestObserver,
+  type MeasuredRequestContext,
+} from "../prompt-cache-request-observer.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
 import {
   repairRejectedCompactionReplayInSessionManager,
@@ -58,6 +59,7 @@ import {
   streamWithIdleTimeout,
 } from "./llm-idle-timeout.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
+import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
 import { wrapStreamObjectSettlement } from "./stream-wrapper.js";
 
 type CompactionReplayStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
@@ -131,7 +133,6 @@ export function installEmbeddedAttemptStreamGuards(
       providerTextTransforms,
     },
   } = input.prepared.sessionRuntime;
-  setInternalRepetitionGuard(session.agent, isSmallModel);
   const { liveAllowedToolNames, replayAllowedToolNames } =
     input.prepared.toolCatalog.toolSearchRunPlan;
   const installStreamWrapper = <Args extends unknown[]>(
@@ -467,29 +468,41 @@ export function installEmbeddedAttemptStreamGuards(
   });
   return {
     normalizeToolCallIds,
-    /** Returns the measured predecessor that may anchor this exact request's pressure. */
+    /**
+     * Returns the measured predecessor that may anchor this exact request's pressure.
+     * `extendsRequest` is the anchor of a request this one only appends to; the
+     * caller owns that prefix, so the adjacency rule for ordinary requests does not apply.
+     */
     onModelRequest: async (
       ...args: [
         ...Parameters<typeof cacheObserver.onModelRequest>,
         fixedTokenPressure?: FixedRequestTokenPressure,
+        extendsRequest?: MeasuredRequestContext,
       ]
     ) => {
       const previous = cacheObserver.getContextUsage();
       const request = await cacheObserver.onModelRequest(args[0], args[1], args[2]);
-      const previousRequest =
-        previous?.requestIndex === request.requestIndex - 1 &&
+      const adjacent = previous?.requestIndex === request.requestIndex - 1;
+      // Same system prompt, tools and history as the session's previous request.
+      const prefixKept =
         request.prefixUnchanged &&
         (request.changes ?? []).every(
           ({ code }) => code === "pruning" || code === "aggregateToolResultTruncation",
-        )
-          ? previous
-          : undefined;
+        );
+      const previousRequest =
+        args[4] ??
+        (adjacent && prefixKept ? previous : undefined) ??
+        // A run's first request: that previous request belongs to an earlier run, and its
+        // measured response is in the transcript. A pinned series fixes the system prompt since.
+        (request.requestIndex === 1 && prefixKept && request.systemPromptSeries === "pinned"
+          ? resolvePersistedRequestAnchor(args[1].messages, args[0])
+          : undefined);
       const pressure = await contextGuards.checkMidTurnPrecheck({
         context: args[1],
         fixedTokenPressure: args[3],
         previousRequest,
         measuredContextTokens:
-          previous?.requestIndex === request.requestIndex - 1 ? previous.contextTokens : undefined,
+          args[4]?.contextTokens ?? (adjacent ? previous?.contextTokens : undefined),
         boundarySafe: callbacks.isToolBoundarySafe,
       });
       if (args[0].api === "openai-completions") {

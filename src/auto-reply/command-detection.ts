@@ -1,12 +1,8 @@
 /** Command detectors used by inbound authorization and control-command routing. */
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalLowercaseString,
-} from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.js";
 import { matchPluginCommand } from "../plugins/commands.js";
 import { listChatCommands, listChatCommandsForConfig } from "./commands-registry-list.js";
-import { normalizeCommandBody } from "./commands-registry-normalize.js";
+import { matchesNormalizedTextAlias, normalizeCommandBody } from "./commands-registry-normalize.js";
 import type { CommandNormalizeOptions } from "./commands-registry.types.js";
 import { isAbortTrigger } from "./reply/abort-trigger-text.js";
 import { isBangCommandInput } from "./reply/bash-command-input.js";
@@ -20,19 +16,9 @@ function hasNormalizedControlCommand(normalizedBody: string, cfg?: OpenClawConfi
   if (!normalizedBody) {
     return false;
   }
-  const lowered = normalizeLowercaseStringOrEmpty(normalizedBody);
-  const commands = cfg ? listChatCommandsForConfig(cfg) : listChatCommands();
-  return commands.some((command) =>
-    command.textAliases.some((alias) => {
-      const normalized = normalizeOptionalLowercaseString(alias);
-      return Boolean(
-        normalized &&
-        (lowered === normalized ||
-          (command.acceptsArgs &&
-            lowered.startsWith(normalized) &&
-            /\s/.test(normalizedBody.charAt(normalized.length)))),
-      );
-    }),
+  return matchesNormalizedTextAlias(
+    normalizedBody,
+    cfg ? listChatCommandsForConfig(cfg) : listChatCommands(),
   );
 }
 

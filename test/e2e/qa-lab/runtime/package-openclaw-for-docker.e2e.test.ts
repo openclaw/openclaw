@@ -323,8 +323,12 @@ describe("package-openclaw-for-docker", () => {
       const pluginRoot = path.join(sourceDir, "extensions/demo");
       const selectedManifest = {
         ...pluginPackage,
-        dependencies: { ...pluginPackage.dependencies, "fixture-codec": "1.0.0" },
-        bundleDependencies: ["fixture-codec"],
+        dependencies: {
+          ...pluginPackage.dependencies,
+          "fixture-codec": "1.0.0",
+          "codec-support": "1.0.0",
+        },
+        bundleDependencies: ["fixture-codec", "codec-support"],
       };
       for (const relative of ["extensions/demo", "dist/extensions/demo"]) {
         fs.writeFileSync(
@@ -372,6 +376,7 @@ describe("package-openclaw-for-docker", () => {
       );
       const codecLink = path.join(pluginRoot, "node_modules/fixture-codec");
       fs.symlinkSync(codecRoot, codecLink, "junction");
+      fs.symlinkSync(supportRoot, path.join(pluginRoot, "node_modules/codec-support"), "junction");
       if (rootDecoy) {
         // An ordinary root dependency must not replace the plugin's patched bytes.
         const decoy = path.join(sourceDir, "node_modules/fixture-codec");
@@ -381,6 +386,7 @@ describe("package-openclaw-for-docker", () => {
           JSON.stringify({ name: "fixture-codec", version: "1.0.0", main: "index.cjs" }),
         );
         fs.writeFileSync(path.join(decoy, "index.cjs"), 'module.exports = "unpatched";');
+        fs.linkSync(path.join(decoy, "index.cjs"), path.join(codecStore, "cached-index.cjs"));
       }
       const originalLink = fs.readlinkSync(codecLink);
       const tarball = await packOpenClawPackageForDocker(sourceDir, outputDir, {
@@ -394,6 +400,7 @@ describe("package-openclaw-for-docker", () => {
       const { createRequire } = await import("node:module");
       const requirePacked = createRequire(path.join(packedRoot, "package.json"));
       expect(requirePacked("fixture-codec")).toBe("patched:ready");
+      expect(requirePacked("codec-support").value).toBe("ready");
       expect(fs.readlinkSync(codecLink)).toBe(originalLink);
       expect(fs.readFileSync(path.join(codecRoot, "package.json"), "utf8")).toBe(codecManifest);
       expect(

@@ -365,5 +365,5 @@ export async function createRealPublicationWorkspace(params: {
     interrupt("index", "synthetic ref update response lost", argv.includes("update-ref"));
     return result;
   });
-  return { cwd, git, effects };
+  return { cwd, git, local, effects };
 }

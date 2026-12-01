@@ -380,6 +380,7 @@ export function buildElevenLabsSpeechProvider({
         ...definedSettings({
           voiceId: trimToUndefined(talkProviderConfig.voiceId),
           modelId: normalizeElevenLabsTtsModelId(trimToUndefined(talkProviderConfig.modelId)),
+          outputFormat: trimToUndefined(talkProviderConfig.outputFormat),
           seed: normalizeElevenLabsSeed(talkProviderConfig.seed),
           applyTextNormalization: normalizeApplyTextNormalization(
             trimToUndefined(talkProviderConfig.applyTextNormalization),

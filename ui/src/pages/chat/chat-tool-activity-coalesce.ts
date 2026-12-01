@@ -13,6 +13,7 @@ import type { ChatItem, ToolCard } from "../../lib/chat/chat-types.ts";
 import { normalizeRoleForGrouping, resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
 import { readPreparedActivity } from "../../lib/chat/tool-call-grouping.ts";
 import { extractToolBlockCardsCached, extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
+import { omitRepeatedSubagentStops } from "./chat-subagent-completions.ts";
 import { resolveToolBlockId } from "./chat-thread-items.ts";
 import { chatItemStartsDisplayTurn } from "./chat-turn-boundary.ts";
 import { buildToolStreamIdentity, extractToolMessageRefs } from "./tool-stream-identity.ts";
@@ -559,7 +560,7 @@ function coalesceTurn(items: ChatItem[]): ChatItem[] {
   for (const [owner, next] of nextBySource) {
     messagesBySource.set(owner, next);
   }
-  return result;
+  return omitRepeatedSubagentStops(result);
 }
 
 export function coalesceToolActivityMessages(
