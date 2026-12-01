@@ -10,6 +10,7 @@ import {
   createManagedOutgoingMediaBlocks,
 } from "../../gateway/managed-image-attachments.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
@@ -229,12 +230,15 @@ describe("prepareHarnessContextMedia", () => {
           imagePath: string;
           factWorkspaceDir: string;
           sandbox?: SandboxContext;
+          policy?: Pick<EmbeddedRunAttemptParams, "permissionMode" | "requireWorkspaceOnly">;
+          configWorkspaceOnly?: true;
         }) => {
           const prepare = bindHarnessMedia({
             attempt: {
               agentId: "main",
               workspaceDir: params.workspaceDir,
               ...(params.sandbox ? { sandbox: params.sandbox } : {}),
+              ...params.policy,
               model: makeProviderModelFixture({
                 id: "context-model",
                 provider: "fixture",
@@ -243,7 +247,9 @@ describe("prepareHarnessContextMedia", () => {
                 input: ["text", "image"],
               }),
             },
-            config,
+            config: params.configWorkspaceOnly
+              ? { ...config, tools: { fs: { workspaceOnly: true } } }
+              : config,
             signal: new AbortController().signal,
             assertActive: () => {},
           }).capabilities.prepareContextMedia!;
@@ -282,6 +288,40 @@ describe("prepareHarnessContextMedia", () => {
           );
         }),
     );
+
+    it.each([
+      ["workspace", { permissionMode: "workspace" }],
+      ["guarded", { permissionMode: "guarded" }],
+      ["read-only", { permissionMode: "read-only" }],
+      ["required-workspace", { permissionMode: "full", requireWorkspaceOnly: true }],
+    ] as const)("keeps a %s attempt in a worktree on its session roots", (_, policy) =>
+      withWorktreeWorld(false, async ({ canonicalWorkspace, worktree, stage, replay }) => {
+        const imagePath = await stage(canonicalWorkspace, "before-worktree.png");
+        const factWorkspaceDir = canonicalWorkspace;
+        expect(
+          await replay({ workspaceDir: worktree, imagePath, factWorkspaceDir, policy }),
+        ).toEqual(refused);
+        const own = await stage(worktree, "own.png");
+        expect(
+          await replay({
+            workspaceDir: worktree,
+            imagePath: own,
+            factWorkspaceDir: worktree,
+            policy,
+          }),
+        ).toEqual(loaded);
+      }),
+    );
+
+    it("widens only a Full-access attempt that config does not confine to its workspace", () =>
+      withWorktreeWorld(false, async ({ canonicalWorkspace, worktree, stage, replay }) => {
+        const imagePath = await stage(canonicalWorkspace, "before-worktree.png");
+        const factWorkspaceDir = canonicalWorkspace;
+        const policy = { permissionMode: "full" } as const;
+        const read = { workspaceDir: worktree, imagePath, factWorkspaceDir, policy };
+        expect(await replay(read)).toEqual(loaded);
+        expect(await replay({ ...read, configWorkspaceOnly: true })).toEqual(refused);
+      }));
 
     it("loads the session's own worktree media and the canonical session's media (controls)", () =>
       withWorktreeWorld(false, async ({ canonicalWorkspace, worktree, stage, replay }) => {
