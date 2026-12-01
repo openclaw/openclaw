@@ -18,7 +18,11 @@ export function SkillPageSection(props: { title: JSX.Element; children: JSX.Elem
 }
 
 /** An installed skill's switch, the same wherever the skill's page shows it. */
-export function SkillEnabledSwitch(props: { skill: SkillStatusEntry; view: SkillsProps }) {
+export function SkillEnabledSwitch(props: {
+  skill: SkillStatusEntry;
+  view: SkillsProps;
+  preview?: boolean;
+}) {
   const saving = () => props.view.toggleSavingSkillKey === props.skill.skillKey;
   const locked = () =>
     props.view.saving || props.view.loading || props.view.state.skillOperation !== null;
@@ -31,6 +35,7 @@ export function SkillEnabledSwitch(props: { skill: SkillStatusEntry; view: Skill
         checked={!props.skill.disabled}
         saving={saving()}
         disabled={
+          props.preview ||
           !props.view.canUpdate ||
           (props.view.toggleDisabled ?? props.view.loading) ||
           (!saving() && locked())

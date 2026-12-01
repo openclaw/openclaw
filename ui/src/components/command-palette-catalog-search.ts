@@ -5,6 +5,7 @@ import type {
   AgentsListResult,
   GatewaySessionRow,
   ModelCatalogResult,
+  SkillStatusEntry,
   SkillStatusReport,
 } from "../api/types.ts";
 import {
@@ -13,6 +14,8 @@ import {
   visibleSettingsNavigationGroups,
 } from "../app-navigation.ts";
 import type { RouteId } from "../app-route-paths.ts";
+import type { ApplicationContext } from "../app/context.ts";
+import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import type { NativeDeviceSettingsCapability } from "../app/native-device-settings.ts";
 import { t } from "../i18n/index.ts";
 import { registerAppsEnglish } from "../i18n/locales/en-apps.ts";
@@ -21,6 +24,7 @@ import { registerRouteSubtitlesEnglish } from "../i18n/locales/en-route-subtitle
 import { readCronInventory } from "../lib/cron/inventory.ts";
 import type { PluginListResult } from "../lib/plugins/index.ts";
 import { settingsNavigationLabelForRoute } from "../lib/settings-navigation.ts";
+import { withInstalledSkillPreview } from "../lib/skills/status-report.ts";
 import { SETTINGS_SEARCH_TARGETS } from "../pages/config/settings-targets.ts";
 import type { IconName } from "./icon-data.ts";
 import { askBrandLabel } from "./theme-brand-label.ts";
@@ -56,6 +60,7 @@ export type CommandPaletteItem = {
   hash?: string;
   agentId?: string;
   skillKey?: string;
+  installedSkill?: SkillStatusEntry;
   pluginId?: string;
   catalogId?: string;
   hasPluginIcon?: boolean;
@@ -64,6 +69,60 @@ export type CommandPaletteItem = {
   /** Searchable only while the current model catalog permits unrestricted selection. */
   primaryModel?: string;
 };
+
+export function captureCatalogScope(context: ApplicationContext, client: GatewayBrowserClient) {
+  return {
+    client,
+    hello: context.gateway.snapshot.hello,
+    presentation: gatewayPresentationScope(context.gateway),
+    agentRevision: context.agentSelection.intentRevision,
+  };
+}
+
+export type CommandPaletteCatalogRead = ReturnType<typeof captureCatalogScope> & {
+  agentId: string;
+  promise: Promise<void>;
+  loadedAt?: number;
+};
+
+export function isCatalogScopeCurrent(
+  context: ApplicationContext,
+  receipt: ReturnType<typeof captureCatalogScope>,
+): boolean {
+  const { gateway } = context;
+  const { client, hello, phase } = gateway.snapshot;
+  return (
+    phase === "connected" &&
+    client === receipt.client &&
+    hello === receipt.hello &&
+    gatewayPresentationScope(gateway) === receipt.presentation &&
+    context.agentSelection.intentRevision === receipt.agentRevision
+  );
+}
+
+export function skillNavigator(
+  context: ApplicationContext,
+  receipt: CommandPaletteCatalogRead | undefined,
+  items: readonly CommandPaletteItem[],
+) {
+  return (item: CommandPaletteItem, navigate: () => void): void => {
+    if (
+      item.installedSkill &&
+      item.search &&
+      receipt?.loadedAt !== undefined &&
+      isCatalogScopeCurrent(context, receipt) &&
+      items.some((result) => result.installedSkill === item.installedSkill)
+    ) {
+      withInstalledSkillPreview(
+        context,
+        { skill: item.installedSkill, search: item.search, scope: receipt.presentation.key },
+        navigate,
+      );
+    } else {
+      navigate();
+    }
+  };
+}
 
 const CATEGORY_LABEL_KEYS = new Map([
   ["search", "palette.categories.search"],
@@ -324,6 +383,7 @@ export async function loadCommandPaletteCatalogItems(params: {
       category: "skills" as const,
       action: "nav:skills",
       skillKey: skill.skillKey,
+      installedSkill: skill,
       search: `?agent=${encodeURIComponent(params.agentId)}`,
       description: skill.description,
       searchText: [skill.skillKey, skill.source].filter(Boolean).join(" "),

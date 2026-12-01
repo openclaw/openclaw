@@ -9,6 +9,9 @@ import {
   type SkillPageRef,
 } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
+import type { SkillsState } from "../../lib/skills/index.ts";
+import type { InstalledSkillPreview } from "../../lib/skills/status-report.ts";
 import { skillPageForLocation, skillsRouteLocation } from "./route-location.ts";
 
 type Surface = "discovery" | "settings";
@@ -46,6 +49,7 @@ function createSkillPageRoute(options: {
   const clawHubPath = (ref: string) => pathForClawHubSkill(ref, context.basePath);
   return {
     page,
+    location,
     setLocation,
     listHref: () => `${pathForRoute(listRoute(), context.basePath)}${agentSearch(listRoute())}`,
     installedHref: (skillKey: string) => installedPath(skillKey) + agentSearch(listRoute()),
@@ -162,6 +166,7 @@ export function createSkillPages(options: {
     agentRevision: number;
   };
   report: () => SkillStatusReport | null | undefined;
+  inventory: () => Pick<SkillsState, "skillsRead" | "skillsLoading">;
   openedKey: () => string | null;
   setOpenedKey: (skillKey: string | null) => void;
   loadCard: (skillKey: string) => void;
@@ -170,6 +175,23 @@ export function createSkillPages(options: {
   closeClawHub: () => void;
 }) {
   const route = createSkillPageRoute(options);
+  const [preview, setPreview] = createSignal<{
+    value: InstalledSkillPreview;
+    read: SkillsState["skillsRead"];
+  } | null>(null);
+  const installedPreview = createMemo(() => {
+    const seed = preview();
+    const inventory = options.inventory();
+    const page = route.page();
+    return seed &&
+      inventory.skillsLoading &&
+      inventory.skillsRead === seed.read &&
+      page?.kind === "installed" &&
+      page.skillKey === seed.value.skill.skillKey &&
+      skillsRouteLocation(route.location()).search === seed.value.search
+      ? seed.value.skill
+      : undefined;
+  });
   const reads = createSkillPageReads({
     ...options,
     page: route.page,
@@ -182,5 +204,26 @@ export function createSkillPages(options: {
       }
     },
   });
-  return { ...route, ...reads };
+  return {
+    ...route,
+    ...reads,
+    installedPreview,
+    adoptInstalledPreview(
+      value: InstalledSkillPreview | undefined,
+      read: SkillsState["skillsRead"],
+    ) {
+      setPreview(
+        value?.scope === gatewayPresentationScope(options.context.gateway).key
+          ? { value, read }
+          : null,
+      );
+    },
+    setLocation(location: RouteLocation) {
+      const previous = route.location();
+      if (location.pathname !== previous.pathname || location.search !== previous.search) {
+        setPreview(null);
+      }
+      route.setLocation(location);
+    },
+  };
 }

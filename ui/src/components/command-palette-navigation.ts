@@ -65,7 +65,7 @@ export function selectItem(item: CommandPaletteItem, props: CommandPaletteProps)
   const page = pageDestination(item, props);
   if (page) {
     if (page.options) {
-      props.onNavigate?.(page.routeId, page.options);
+      props.withSkillPreview(item, () => props.onNavigate?.(page.routeId, page.options));
     } else {
       props.onNavigate?.(page.routeId);
     }

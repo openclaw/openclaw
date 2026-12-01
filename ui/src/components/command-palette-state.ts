@@ -24,8 +24,12 @@ import {
 import { PaletteSessionDraft } from "../pages/new-session/palette-session-draft.ts";
 import { PluginIconOwner, pluginIconFetchContext } from "../pages/plugins/plugin-icon-owner.ts";
 import {
+  captureCatalogScope,
   getCommandPaletteModelItems,
+  isCatalogScopeCurrent,
   loadCommandPaletteCatalogItems,
+  skillNavigator,
+  type CommandPaletteCatalogRead,
   type CommandPaletteItem,
 } from "./command-palette-catalog-search.ts";
 import {
@@ -139,12 +143,7 @@ export class CommandPaletteState {
 
   private sessionSearchTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private sessionSearchId = 0;
-  private catalogLoad?: {
-    client: NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
-    agentId: string;
-    promise: Promise<void>;
-    loadedAt?: number;
-  };
+  private catalogLoad?: CommandPaletteCatalogRead;
   private modelItems: readonly CommandPaletteItem[] = [];
   private modelSearchRead: { promise: Promise<unknown> } | undefined;
   private readonly modelReader = new ModelCatalogReader(
@@ -443,11 +442,13 @@ export class CommandPaletteState {
     }
     const agentId =
       context.agentSelection.state.selectedId ?? resolveUiSelectedGlobalAgentId(gateway.snapshot);
+    const snapshot = gateway.snapshot;
+    const scope = captureCatalogScope(context, client);
     const current = this.catalogLoad;
     const reuseCatalog =
       !force &&
-      current?.client === client &&
-      current.agentId === agentId &&
+      current?.agentId === agentId &&
+      isCatalogScopeCurrent(context, current) &&
       (current.loadedAt === undefined || Date.now() - current.loadedAt < CATALOG_CACHE_TTL_MS);
     const rebound = this.modelReader.bind(gateway, { agentId });
     if (
@@ -459,8 +460,6 @@ export class CommandPaletteState {
     if (reuseCatalog) {
       return current.promise;
     }
-    const snapshot = gateway.snapshot;
-    const scope = gatewayPresentationScope(gateway);
     const promise = loadCommandPaletteCatalogItems({
       client,
       agentId,
@@ -469,11 +468,7 @@ export class CommandPaletteState {
         hasOperatorReadAccess(snapshot.hello?.auth ?? null) &&
         Boolean(isGatewayMethodAdvertised(snapshot, method)),
     }).then((items) => {
-      if (
-        this.catalogLoad?.promise === promise &&
-        gatewayPresentationScope(gateway) === scope &&
-        gateway.snapshot.client === client
-      ) {
+      if (this.catalogLoad?.promise === promise && isCatalogScopeCurrent(context, scope)) {
         this.catalogItems = items;
         const eligible = new Set(
           items.flatMap((item) => (item.hasPluginIcon && item.pluginId ? [item.pluginId] : [])),
@@ -489,7 +484,7 @@ export class CommandPaletteState {
         this.changed();
       }
     });
-    this.catalogLoad = { client, agentId, promise };
+    this.catalogLoad = { ...scope, agentId, promise };
     return promise;
   }
 
@@ -645,6 +640,7 @@ export class CommandPaletteState {
     const gateway = this.context?.gateway.snapshot;
     return {
       ...this.props,
+      withSkillPreview: skillNavigator(this.context, this.catalogLoad, this.catalogItems),
       basePath: this.context?.basePath ?? "",
       mainKey: resolveUiConfiguredMainKey({ agentsList, hello: gateway?.hello }),
       open: this.open,

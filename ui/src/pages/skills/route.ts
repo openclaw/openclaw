@@ -3,8 +3,11 @@ import { routePageSpec } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { loadSkillStatusReport } from "../../lib/skills/status-report.ts";
-import { skillsRouteLocation } from "./route-location.ts";
+import {
+  loadSkillStatusReport,
+  takeInstalledSkillPreview,
+} from "../../lib/skills/status-report.ts";
+import { skillPageForLocation, skillsRouteLocation } from "./route-location.ts";
 import type { SkillsRouteData } from "./view-types.ts";
 
 function defineSkillsPage(routeId: "skills" | "skill-settings", surface: "discovery" | "settings") {
@@ -17,7 +20,13 @@ function defineSkillsPage(routeId: "skills" | "skill-settings", surface: "discov
       context: ApplicationContext,
       options: RouteLoaderOptions,
     ): Promise<SkillsRouteData> => {
-      const search = new URLSearchParams(skillsRouteLocation(options.location).search);
+      const location = skillsRouteLocation(options.location);
+      const search = new URLSearchParams(location.search);
+      const page = skillPageForLocation(location, context.basePath);
+      const preview =
+        surface === "discovery" && options.cause === "navigation" && page?.kind === "installed"
+          ? takeInstalledSkillPreview(context, page.skillKey, location.search)
+          : undefined;
       const gateway = context.gateway;
       const gatewaySnapshot = gateway.snapshot;
       const agents = context.agents;
@@ -62,6 +71,7 @@ function defineSkillsPage(routeId: "skills" | "skill-settings", surface: "discov
         selectedAgentId,
         selectionIntentRevision,
         reportRead,
+        installedPreview: reportRead && preview,
         error,
       };
     },

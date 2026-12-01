@@ -259,6 +259,7 @@ export function SkillsPage(props: SkillsPageProps) {
     surface,
     scope: detailScope,
     report: () => skills.read().skillsReport,
+    inventory: skills.read,
     openedKey: () => local.skillsDetailKey,
     setOpenedKey: (skillKey) => setLocal((state) => void (state.skillsDetailKey = skillKey)),
     loadCard: (skillKey) => void loadSkillCard(data, skillKey),
@@ -469,6 +470,7 @@ export function SkillsPage(props: SkillsPageProps) {
     data.skillsError = route.error;
     if (!route.error) {
       void loadSkills(data, { reportRead: route.reportRead });
+      pageRoute.adoptInstalledPreview(route.installedPreview, data.skillsRead);
     }
   }
 
@@ -598,6 +600,7 @@ export function SkillsPage(props: SkillsPageProps) {
           <Skills
             state={viewState()}
             mutationSkills={mutations.rows()}
+            installedPreview={pageRoute.installedPreview()}
             saving={mutations.saving()}
             toggleSavingSkillKey={mutations.toggle()?.skillKey}
             toggleDisabled={

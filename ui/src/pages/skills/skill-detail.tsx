@@ -115,6 +115,7 @@ function verdictTone(
 export function InstalledSkillPage(props: {
   skill: SkillStatusEntry;
   view: SkillsProps;
+  pendingInventory: boolean;
   controlsLocked: boolean;
   installLocked: boolean;
 }) {
@@ -202,7 +203,13 @@ export function InstalledSkillPage(props: {
           </Show>
         </>
       }
-      actions={<SkillEnabledSwitch skill={props.skill} view={props.view} />}
+      actions={
+        <SkillEnabledSwitch
+          skill={props.skill}
+          view={props.view}
+          preview={props.pendingInventory}
+        />
+      }
       notices={
         <>
           <Show when={!props.view.canUpdate}>
@@ -362,7 +369,11 @@ export function InstalledSkillPage(props: {
             )}
           </Show>
           <Show when={props.skill.skillCard?.present}>
-            <InstalledSkillCard skill={props.skill} view={props.view} />
+            <InstalledSkillCard
+              skill={props.skill}
+              view={props.view}
+              pendingInventory={props.pendingInventory}
+            />
           </Show>
         </>
       }
@@ -471,7 +482,11 @@ function InstalledSecurityFact(props: {
   );
 }
 
-function InstalledSkillCard(props: { skill: SkillStatusEntry; view: SkillsProps }) {
+function InstalledSkillCard(props: {
+  skill: SkillStatusEntry;
+  view: SkillsProps;
+  pendingInventory: boolean;
+}) {
   const acceptedContent = createMemo(
     () => props.view.state.skillCardContents[props.skill.skillKey],
   );
@@ -513,19 +528,17 @@ function InstalledSkillCard(props: { skill: SkillStatusEntry; view: SkillsProps 
       </Show>
     );
   };
+  const loadingCard = () => (
+    <div class="plugin-catalog-detail__readme-well skill-page__card-pending">
+      <span class="muted" role="status">
+        {t("skillsPage.loadingSkillCard")}
+      </span>
+    </div>
+  );
   // The page reads the card when it opens; the block keeps the clamped card's height meanwhile.
   return (
     <SkillPageSection title={t("skillsPage.skillCard")}>
-      <Loading
-        on={acceptedContent() === undefined ? completion() : null}
-        fallback={
-          <div class="plugin-catalog-detail__readme-well skill-page__card-pending">
-            <span class="muted" role="status">
-              {t("skillsPage.loadingSkillCard")}
-            </span>
-          </div>
-        }
-      >
+      <Loading on={acceptedContent() === undefined ? completion() : null} fallback={loadingCard()}>
         <Errored
           fallback={(error) => (
             <div class="plugin-catalog-detail__readme-well skill-page__card-pending">
@@ -547,7 +560,9 @@ function InstalledSkillCard(props: { skill: SkillStatusEntry; view: SkillsProps 
             </div>
           )}
         >
-          <CardContent />
+          <Show when={!props.pendingInventory} fallback={loadingCard()}>
+            <CardContent />
+          </Show>
         </Errored>
       </Loading>
     </SkillPageSection>

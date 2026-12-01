@@ -11,6 +11,7 @@ import type {
   loadClawHubDetail,
   SkillsState,
 } from "../../lib/skills/index.ts";
+import type { InstalledSkillPreview } from "../../lib/skills/status-report.ts";
 
 export type SkillsRouteData = {
   gateway: ApplicationContext["gateway"];
@@ -20,6 +21,7 @@ export type SkillsRouteData = {
   selectionIntentRevision: number;
   /** An admitted prefetch adopted by the mounted Skills request owner. */
   reportRead?: Promise<SkillStatusReport | undefined>;
+  installedPreview?: InstalledSkillPreview;
   error: string | null;
 };
 
@@ -48,6 +50,7 @@ export type SkillsPresentation = {
 export type SkillsProps = {
   state: SkillsState & SkillsPresentation;
   mutationSkills: SkillStatusEntry[];
+  installedPreview?: SkillStatusEntry;
   saving: boolean;
   toggleSavingSkillKey?: string;
   toggleDisabled?: boolean;

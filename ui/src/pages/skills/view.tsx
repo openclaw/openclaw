@@ -128,6 +128,10 @@ export function Skills(props: SkillsProps) {
       ? (skills().find((skill) => skill.skillKey === props.state.skillsDetailKey) ?? null)
       : null,
   );
+  const previewSkill = () =>
+    props.installedPreview?.skillKey === props.state.skillsDetailKey
+      ? props.installedPreview
+      : undefined;
   const pageOpen = () => Boolean(props.state.skillsDetailKey || props.state.clawhubDetailRef);
   let list!: HTMLDivElement;
   let opener: HTMLElement | null = null;
@@ -201,21 +205,33 @@ export function Skills(props: SkillsProps) {
               {(skillKey) => (
                 <SkillPageBoundary onBack={() => props.onDetailClose()}>
                   <Show
-                    when={detailSkill()}
+                    when={detailSkill() ?? previewSkill()}
                     fallback={
                       <SkillPageAbsent
                         view={props}
                         name={skillKey()}
-                        pending={!props.state.skillsReport && !props.error}
+                        pending={
+                          !props.state.skillsReport &&
+                          !props.error &&
+                          (!props.state.skillsRead || props.state.skillsLoading)
+                        }
+                        message={
+                          props.error ? (
+                            <InlineAlert tone="danger" role="alert">
+                              {props.error}
+                            </InlineAlert>
+                          ) : undefined
+                        }
                       />
                     }
                   >
                     {(skill) => (
                       <InstalledSkillPage
                         skill={skill()}
+                        pendingInventory={!detailSkill()}
                         view={props}
-                        controlsLocked={skillControlsLocked(props)}
-                        installLocked={skillInstallLocked(props)}
+                        controlsLocked={!detailSkill() || skillControlsLocked(props)}
+                        installLocked={!detailSkill() || skillInstallLocked(props)}
                       />
                     )}
                   </Show>
