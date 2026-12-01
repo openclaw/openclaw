@@ -228,6 +228,10 @@ registry. It checks synthetic Git trees and lifecycle declarations without loadi
 a Gateway or runtime fixture. Mixed selections and extra Vitest arguments retain
 the full registry.
 
+The CI Git-owner and Linux checkout fixtures also use the tooling-only registry.
+They execute native Git, Python, and JavaScript fixtures without compiled runtime
+workers; mixed selections keep the full registry.
+
 When the artifact producer selects both channels and core support checks with
 matching compiler heap options, they share one full compiled-worker generation.
 Both test commands still run concurrently with their original configurations,
