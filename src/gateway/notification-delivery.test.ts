@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockReplyOperation } from "../auto-reply/reply/test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
-import { markReplyOperationUserReplyAccepted } from "../sessions/session-controller.storage.js";
+import { markReplyOperationUserReplyAccepted } from "../sessions/reply-operation-accepted-reply.js";
 import {
   canNotificationRecipientReceive,
   resolveNotificationPath,

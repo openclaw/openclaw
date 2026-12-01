@@ -31,8 +31,8 @@ import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
-import { markReplyOperationUserReplyAccepted } from "../../sessions/session-controller.storage.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";

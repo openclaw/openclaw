@@ -3,7 +3,7 @@ import { attachToolAllowlistIntersection } from "../../agents/tool-policy-shared
 import {
   markReplyOperationUserReplyAccepted,
   readReplyOperationAcceptedUserReply,
-} from "../../sessions/session-controller.storage.js";
+} from "../../sessions/reply-operation-accepted-reply.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import { completeFollowupRunLifecycle, markFollowupRunEnqueued } from "./queue/lifecycle.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";

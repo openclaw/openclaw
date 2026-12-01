@@ -18,6 +18,7 @@ import {
   listLiveAgentRunIds,
 } from "../infra/agent-run-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
@@ -26,7 +27,6 @@ import {
   activeSessionOperations,
   hasCommittedReplyOperationOutcome,
 } from "../sessions/session-controller.state.js";
-import { readReplyOperationAcceptedUserReply } from "../sessions/session-controller.storage.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";

@@ -2,7 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { assert, expect, it, vi } from "vitest";
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { MISSING_REPLY_NOTICE_TEXT } from "../../agents/reply-completion.js";
-import { markReplyOperationUserReplyAccepted } from "../../sessions/session-controller.storage.js";
+import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
 import type { GetReplyOptions } from "../types.js";
 import { setupExecutionSuite } from "./agent-runner-execution-suite.test-support.js";

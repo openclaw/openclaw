@@ -4,11 +4,11 @@ import {
   resolveReplyExpectation,
 } from "../../agents/reply-completion.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
-import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import {
   markReplyOperationUserReplyAccepted,
   readReplyOperationAcceptedUserReply,
-} from "../../sessions/session-controller.storage.js";
+} from "../../sessions/reply-operation-accepted-reply.js";
+import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import type { SourceReplyDeliveryMode } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata, isReplyPayloadTerminalContent } from "../reply-payload.js";

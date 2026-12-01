@@ -9,8 +9,7 @@ import {
   isExecCompletionInputProvenance,
   type InputProvenance,
 } from "../sessions/input-provenance.js";
-import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
-import { readReplyOperationAcceptedUserReply } from "../sessions/session-controller.storage.js";
+import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
 import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../shared/assistant-error-format.js";
 import {
   INTERNAL_MESSAGE_CHANNEL,
@@ -160,7 +159,7 @@ export function isSyntheticSourceReplyTurn(params: {
 /** Resolve legacy runtime inputs once; explicit host requiredness always wins. */
 export function resolveReplyExpectation(params: {
   /** A person who joined this operation after admission is owed an answer. */
-  replyOperation?: ReplyOperation;
+  replyOperation?: object;
   terminalReplyExpectation?: ReplyExpectation;
   allowEmptyAssistantReplyAsSilent?: boolean;
   scheduledAutomation?: boolean;

@@ -12,8 +12,8 @@ import { closeDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import { getModelProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { projectNestedToolActivityForHooks } from "../../../sessions/nested-tool-activity.js";
+import { markReplyOperationUserReplyAccepted } from "../../../sessions/reply-operation-accepted-reply.js";
 import type { ReplyToolAuthorityPreparation } from "../../../sessions/session-controller.contracts.js";
-import { markReplyOperationUserReplyAccepted } from "../../../sessions/session-controller.storage.js";
 import { emitSessionLifecycleEvent } from "../../../sessions/session-lifecycle-events.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { prepareAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";

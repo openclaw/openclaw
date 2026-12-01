@@ -6,6 +6,7 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { makeCronJob } from "../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_TURN } from "../cron/scheduled-occurrence.test-support.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import { markReplyOperationUserReplyAccepted } from "../sessions/reply-operation-accepted-reply.js";
 import { attachSessionControllerInputOperation } from "../sessions/session-controller.mailbox-claim.js";
 import {
   bindSessionControllerSource,
@@ -13,7 +14,6 @@ import {
   reserveSessionControllerSource,
 } from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
-import { markReplyOperationUserReplyAccepted } from "../sessions/session-controller.storage.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { persistRunningSessionsForRestart } from "./session-restart-resume.js";
