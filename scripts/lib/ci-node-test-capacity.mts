@@ -97,9 +97,9 @@ export function resolveSelectedNodeTestRunner(
               (group.configs[0] === "test/vitest/vitest.agents-core.config.ts" &&
                 group.includePatterns[0] === "src/agents/cli-runner.helpers.test.ts")))) &&
         [BUNDLED_NODE_TEST_RUNNER, DEFAULT_NODE_TEST_RUNNER].includes(group.runner) &&
-        (group.env?.OPENCLAW_VITEST_MAX_WORKERS === "2" ||
-          (group.env?.OPENCLAW_VITEST_MAX_WORKERS === undefined &&
-            group.fallbackMaxWorkers === 2)) &&
+        (group.env?.OPENCLAW_VITEST_MAX_WORKERS ??
+          job.env?.OPENCLAW_VITEST_MAX_WORKERS ??
+          String(group.fallbackMaxWorkers)) === "2" &&
         (group.minTotalMemoryBytes === undefined || isQualifiedBoardStore) &&
         !group.requiresDist &&
         !group.pretestBuildMode &&

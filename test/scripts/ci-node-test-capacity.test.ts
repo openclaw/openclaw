@@ -110,7 +110,7 @@ it.each([
     targets: [target],
   })),
   ...qualifiedIsolatedSelections.flatMap(({ family, target }) =>
-    ["hybrid", "pinned"].map((mode) => ({ family, mode, targets: [target] })),
+    ["hybrid", "pinned", "job-pinned"].map((mode) => ({ family, mode, targets: [target] })),
   ),
 ])(
   "uses 16-class capacity for qualified $family selections ($mode)",
@@ -120,8 +120,12 @@ it.each([
       delete job.groups[0]!.fallbackMaxWorkers;
       job.groups[0]!.env = { OPENCLAW_VITEST_MAX_WORKERS: "2" };
     }
+    if (mode === "job-pinned") {
+      delete job.groups[0]!.fallbackMaxWorkers;
+      job.env = { OPENCLAW_VITEST_MAX_WORKERS: "2" };
+    }
     const before = structuredClone(job);
-    expect(resolveSelectedNodeTestRunner(job, mode === "pinned" ? "hybrid" : mode)).toBe(
+    expect(resolveSelectedNodeTestRunner(job, mode?.endsWith("pinned") ? "hybrid" : mode)).toBe(
       "blacksmith-16vcpu-ubuntu-2404",
     );
     expect(job).toEqual(before);
@@ -149,6 +153,12 @@ it.each<[string, Partial<CompactNodeTestShard>, Partial<Group>]>([
     {},
     { env: { OPENCLAW_VITEST_MAX_WORKERS: "4" } },
   ],
+  [
+    "explicit wide group pin despite a two-worker job pin",
+    { env: { OPENCLAW_VITEST_MAX_WORKERS: "2" } },
+    { env: { OPENCLAW_VITEST_MAX_WORKERS: "4" } },
+  ],
+  ["wide job pin", { env: { OPENCLAW_VITEST_MAX_WORKERS: "4" } }, {}],
 ])("retains 32-class capacity for %s", (_reason, jobOverrides, groupOverrides) => {
   const job = Object.assign(selectedCliJob(), jobOverrides);
   Object.assign(job.groups[0]!, groupOverrides);
