@@ -334,9 +334,6 @@ export function renderChatAbortActionSolid(
 
 export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
   const MicrophonePicker = renderMicrophonePickerSolid;
-  const microphonePicker = (
-    <Show when={props.microphonePicker}>{(picker) => <MicrophonePicker {...picker()} />}</Show>
-  );
   const hasComposedContent = () => Boolean(props.draft.trim() || props.hasAttachments);
   const labels = () =>
     props.suggestionComposer
@@ -423,12 +420,6 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
   );
   const talkLabel = () =>
     t(props.voiceActive ? "chat.composer.stopVoiceInput" : "chat.composer.realtimeTalkCapability");
-  const talkDisabled = () =>
-    !props.voiceActive &&
-    (!props.connected ||
-      props.sending ||
-      Boolean(props.submitDisabledReason) ||
-      Boolean(props.readDictation?.()?.locksComposer));
   const activeCapture = () => props.readDictation?.();
   const clipSelected = () => {
     const capture = activeCapture();
@@ -438,25 +429,61 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
     props.microphonePicker?.mode === "talk" &&
     !activeCapture()?.locksComposer &&
     !activeCapture()?.preparingClip;
-  const TalkButton = () => (
+  const canStartTalk = () =>
+    props.talkReady &&
+    props.connected &&
+    !props.sending &&
+    !props.submitDisabledReason &&
+    !activeCapture()?.locksComposer &&
+    !activeCapture()?.preparingClip;
+  const showIdleTalk = () =>
+    !talkSelected() &&
+    props.onToggleVoice &&
+    canStartTalk() &&
+    !props.isBusy &&
+    !props.canAbort &&
+    !props.submissionLabel &&
+    !props.preparingAttachments &&
+    !props.draft &&
+    !props.hasAttachments;
+  const microphonePicker = (
+    <Show when={props.microphonePicker}>
+      {(picker) => (
+        <MicrophonePicker
+          {...picker()}
+          onStartTalk={
+            props.canAbort && !talkSelected() && !props.voiceActive && canStartTalk()
+              ? props.onToggleVoice
+              : undefined
+          }
+        />
+      )}
+    </Show>
+  );
+  const AbortAction = renderChatAbortActionSolid;
+  const VoiceButton = renderComposerVoiceButtonSolid;
+  const TalkAction = (action: { inMicrophone?: boolean }) => (
     <openclaw-tooltip
       prop:content={
-        props.voiceActive || props.talkReady
-          ? (props.submitDisabledReason ?? talkLabel())
-          : t("chat.composer.realtimeTalkProviderUnavailable")
+        props.voiceActive
+          ? talkLabel()
+          : props.talkReady
+            ? (props.submitDisabledReason ?? talkLabel())
+            : t("chat.composer.realtimeTalkProviderUnavailable")
       }
     >
       <button
         class={[
           "chat-send-btn",
-          props.voiceActive
-            ? "chat-send-btn--voice-live"
-            : "chat-send-btn--voice chat-send-btn--talk-idle",
-          { "chat-send-btn--voice-error": voiceErrored() },
+          props.voiceActive ? "chat-send-btn--voice-live" : "chat-send-btn--talk-idle",
+          {
+            "chat-send-btn--voice": action.inMicrophone && !props.voiceActive,
+            "chat-send-btn--voice-error": voiceErrored(),
+          },
         ]}
         type="button"
         onClick={() => props.onToggleVoice?.()}
-        disabled={talkDisabled() || (!props.voiceActive && !props.talkReady)}
+        disabled={!props.voiceActive && !canStartTalk()}
         aria-label={talkLabel()}
         aria-pressed={props.voiceActive ? "true" : "false"}
       >
@@ -475,8 +502,6 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
       </button>
     </openclaw-tooltip>
   );
-  const AbortAction = renderChatAbortActionSolid;
-  const VoiceButton = renderComposerVoiceButtonSolid;
   const PrimaryAction = () => (
     <>
       {props.readDictation?.()?.active && !clipSelected() ? (
@@ -491,6 +516,8 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
         )
       ) : props.canAbort && !hasSendableContent() ? (
         <AbortAction {...props} />
+      ) : showIdleTalk() ? (
+        <TalkAction />
       ) : (
         <SendAction />
       )}
@@ -512,11 +539,11 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
           clip={clipSelected()}
           holdToRecord={props.microphonePicker?.holdToRecord}
           showCancel={props.microphonePicker?.mode !== undefined}
-          alternate={talkSelected() ? <TalkButton /> : undefined}
+          alternate={talkSelected() ? <TalkAction inMicrophone /> : undefined}
         />
       </Show>
-      <Show when={!talkSelected() && props.onToggleVoice && (props.voiceActive || props.talkReady)}>
-        <TalkButton />
+      <Show when={!talkSelected() && props.onToggleVoice && props.voiceActive}>
+        <TalkAction />
       </Show>
       <Show when={props.voiceActive && !voiceErrored() && props.voiceStatus !== "connecting"}>
         <span
