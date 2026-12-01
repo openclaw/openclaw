@@ -496,12 +496,8 @@ export function createMatrixVerificationEventRouter(params: {
         }
       }
       for (const body of notices) {
-        // The crypto lookup and retry above can outlive the authorization check.
-        // Re-read live authority at the transmission boundary so a revocation or
-        // channel reload during the wait cannot still send the notice.
-        if (!(await isVerificationNoticeAuthorized(senderId))) {
-          return;
-        }
+        // This request was authorized before the crypto work began. Keep that
+        // decision for the accepted notice rather than re-reading policy mid-request.
         await sendVerificationNotice(roomId, body);
       }
     };

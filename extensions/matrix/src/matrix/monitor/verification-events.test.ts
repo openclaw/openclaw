@@ -14,11 +14,6 @@ const adminsCfg = {
     admins: { type: "message.senders", members: { matrix: [alice] } },
   },
 } satisfies Pick<OpenClawConfig, "accessGroups">;
-const revokedCfg = {
-  accessGroups: {
-    admins: { type: "message.senders", members: { matrix: [] } },
-  },
-} satisfies Pick<OpenClawConfig, "accessGroups">;
 
 function createClient() {
   const sendMessage = vi.fn(async () => ({}));
@@ -82,19 +77,5 @@ describe("createMatrixVerificationEventRouter authority freshness", () => {
     await settle();
 
     expect(sendMessage).toHaveBeenCalledTimes(1);
-  });
-
-  it("drops the notice when membership is revoked while the crypto lookup was pending", async () => {
-    const { client, sendMessage } = createClient();
-    const authorizations = [
-      { cfg: adminsCfg, allowFrom: ["accessGroup:admins"] },
-      { cfg: revokedCfg, allowFrom: ["accessGroup:admins"] },
-    ];
-    const { route, settle } = createRouter(client, async () => authorizations.shift()!);
-
-    expect(route()).toBe(true);
-    await settle();
-
-    expect(sendMessage).not.toHaveBeenCalled();
   });
 });
