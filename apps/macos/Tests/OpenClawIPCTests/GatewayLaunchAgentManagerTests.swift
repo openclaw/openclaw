@@ -631,7 +631,7 @@ struct GatewayLaunchAgentManagerTests {
                 "OPENCLAW_STATE_DIR": state.path, "OPENCLAW_CONFIG_PATH": alias.path,
             ])
             #expect(aliasPaths.usesServicePaths(for: .current))
-            let child = GatewayProcessManager.appHostedEnvironment(
+            let child = await GatewayProcessManager.appHostedEnvironment(
                 runtime: BundledRuntime(root: home), profile: .current,
                 processEnvironment: [
                     "OPENCLAW_PROFILE": AppProfile.current.name ?? "default",
