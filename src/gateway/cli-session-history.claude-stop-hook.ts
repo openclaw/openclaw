@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { isClaudeCompletedReplyStopReason } from "../agents/cli-output-records.js";
+import { isClaudeStopHookEligibleReason } from "../agents/cli-output-records.js";
 import { isThinkingLikeBlock } from "../agents/thinking-block.js";
 import type { ClaudeCliProjectEntry } from "./cli-session-history.claude.js";
 
@@ -76,12 +76,12 @@ export function bufferClaudeStopHookDraft(
       linked &&
       entry.type === "attachment" &&
       (entry.attachment?.type === "prompt_snapshot" || entry.attachment?.hookEvent === "Stop");
-    const completedReply = isClaudeCompletedReplyStopReason(message?.stop_reason);
+    const hookEligible = isClaudeStopHookEligibleReason(message?.stop_reason);
     const replyRow =
       entry.type === "assistant" &&
       typeof entry.uuid === "string" &&
       message?.role === "assistant" &&
-      (message.stop_reason == null || completedReply) &&
+      (message.stop_reason == null || hookEligible) &&
       Array.isArray(message.content) &&
       message.content.length > 0 &&
       message.content.every(
@@ -140,7 +140,7 @@ export function bufferClaudeStopHookDraft(
       group.through = lineNumber;
       group.leaf = key(entry.uuid, !group.rows);
       if (!chainAttachment) {
-        group.stage = stopFeedback ? "feedback" : completedReply ? "end" : "partial";
+        group.stage = stopFeedback ? "feedback" : hookEligible ? "end" : "partial";
       }
       return;
     }

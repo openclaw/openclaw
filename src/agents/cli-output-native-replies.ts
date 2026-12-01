@@ -2,7 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CliNativeReply, CliNativeReplyCallbacks } from "./cli-output-contracts.js";
 import { claudeVisibleText } from "./cli-output-events.js";
 import {
-  isClaudeCompletedReplyStopReason,
+  isClaudeStopHookEligibleReason,
   isClaudeStopHookFeedbackRecord,
   isClaudeStopHookNotification,
   isClaudeSubagentRecord,
@@ -51,19 +51,22 @@ export function createClaudeNativeReplies(
   let messageId: string | undefined;
   let textStart = 0;
   let rejectedAt: number | undefined;
-  // The parent reply finished its turn; recovery nudges follow other stop reasons.
-  let turnEnded = false;
+  let hookEligible = false;
   const ids = new Set<string>();
+  const startSegment = () => {
+    hookEligible = false;
+    ids.clear();
+    textStart = textLength();
+  };
   const start = (id: unknown) => {
     if (typeof id !== "string" || id !== messageId) {
-      turnEnded = false;
-      ids.clear();
-      textStart = textLength();
+      startSegment();
       messageId = typeof id === "string" ? id : undefined;
     }
   };
   return {
     start,
+    startSegment,
     flushCommentary(visibleLength: number) {
       textStart = Math.min(textStart, visibleLength);
     },
@@ -72,7 +75,7 @@ export function createClaudeNativeReplies(
     },
     /**
      * Tracks the parent message and classifies Stop hook records. A blocking hook sends its
-     * feedback as Claude's own input after a finished reply, also on repeated blocks and
+     * feedback as Claude's own input after an eligible reply, also on repeated blocks and
      * before a slower hook releases the notification. A warning sends only the
      * notification, which ends the reply segment without refusing the reply.
      */
@@ -85,10 +88,10 @@ export function createClaudeNativeReplies(
         start(isRecord(event.message) ? event.message.id : undefined);
       } else if (event.type === "message_delta") {
         const reason = isRecord(event.delta) ? event.delta.stop_reason : undefined;
-        turnEnded = isClaudeCompletedReplyStopReason(reason);
+        hookEligible = isClaudeStopHookEligibleReason(reason);
       }
-      if (turnEnded && isClaudeStopHookFeedbackRecord(record)) {
-        return "refused";
+      if (hookEligible && isClaudeStopHookFeedbackRecord(record)) {
+        return ids.size > 0 || textLength() > textStart ? "refused" : "boundary";
       }
       return isClaudeStopHookNotification(record) ? "boundary" : undefined;
     },
@@ -122,7 +125,7 @@ export function createClaudeNativeReplies(
     },
     reject(text: string) {
       rejectedAt = textStart;
-      turnEnded = false;
+      hookEligible = false;
       for (const id of ids) {
         callbacks.onNativeReplyRejected?.(id);
       }

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { CliStreamingDelta } from "./cli-output-contracts.js";
 import {
+  claudeBlockStart,
+  claudeBlockStop,
   claudeStopHookFeedback as blockFeedback,
   claudeStreamEvent,
+  claudeTextDelta,
   createClaudeParser,
   joinJsonlFrames,
 } from "./cli-output.test-helpers.js";
@@ -15,24 +18,26 @@ const replay = {
   parent_tool_use_id: null,
   isReplay: true,
 };
-const message = (id: string, text: string, stopReason = "end_turn") => [
-  claudeStreamEvent({ type: "message_start", message: { id } }),
-  claudeStreamEvent({ type: "content_block_start", index: 0, content_block: { type: "text" } }),
-  claudeStreamEvent({
-    type: "content_block_delta",
-    index: 0,
-    delta: { type: "text_delta", text },
-  }),
+const textBlock = (id: string, text: string, uuid: string, index: number) => [
+  claudeBlockStart({ type: "text", text: "" }, index),
+  claudeTextDelta(text, index),
   {
     type: "assistant",
-    uuid: `${id}-row`,
+    uuid,
     session_id: "native",
     parent_tool_use_id: null,
     message: { id, role: "assistant", stop_reason: null, content: [{ type: "text", text }] },
   },
-  claudeStreamEvent({ type: "content_block_stop", index: 0 }),
+  claudeBlockStop(index),
+];
+const end = (stopReason: string) => [
   claudeStreamEvent({ type: "message_delta", delta: { stop_reason: stopReason } }),
   claudeStreamEvent({ type: "message_stop" }),
+];
+const message = (id: string, text: string, stopReason = "end_turn") => [
+  claudeStreamEvent({ type: "message_start", message: { id } }),
+  ...textBlock(id, text, `${id}-row`, 0),
+  ...end(stopReason),
 ];
 const notification = { type: "system", subtype: "notification", key: "stop-hook-error" };
 const result = (text: string) => ({ type: "result", subtype: "success", result: text });
@@ -72,12 +77,39 @@ describe("Claude CLI Stop hook outcomes", () => {
     expect(output?.text).toBe("Fixture draft.");
   });
 
-  it("retracts a blocked reply as soon as the hook feedback arrives", () => {
-    // A second, slower Stop hook can hold the notification back; the run may stop first.
-    const { replies, deltas, output } = run(...message("draft", "Fixture draft."), blockFeedback);
-    expect(replies).toEqual([]);
-    expect(deltas.at(-1)).toMatchObject({ text: "", replace: true });
-    expect(output).toMatchObject({ text: "", partialOutputRejected: true });
+  it.each(["end_turn", "pause_turn"])(
+    "retracts a blocked %s reply as soon as the hook feedback arrives",
+    (reason) => {
+      // A second, slower Stop hook can hold the notification back; the run may stop first.
+      const { replies, deltas, output } = run(
+        ...message("draft", "Fixture draft.", reason),
+        blockFeedback,
+      );
+      expect(replies).toEqual([]);
+      expect(deltas.at(-1)).toMatchObject({ text: "", replace: true });
+      expect(output).toMatchObject({ text: "", partialOutputRejected: true });
+    },
+  );
+
+  it.each(["end_turn", "pause_turn"])("retains narration before a blocked %s suffix", (reason) => {
+    const tool = { type: "server_tool_use", id: "search", name: "web_search", input: {} };
+    const prefix = [
+      claudeStreamEvent({ type: "message_start", message: { id: "one" } }),
+      ...textBlock("one", "Checking.", "narration", 0),
+      claudeBlockStart(tool, 1),
+      claudeBlockStop(1),
+    ];
+    const blocked = run(
+      ...prefix,
+      ...textBlock("one", "Draft.", "draft", 2),
+      ...end(reason),
+      blockFeedback,
+    );
+    expect(blocked.replies).toEqual(["narration"]);
+    expect(blocked.deltas.at(-1)).toMatchObject({ text: "Checking.", replace: true });
+    const noSuffix = run(...prefix, ...end(reason), blockFeedback);
+    expect(noSuffix.replies).toEqual(["narration"]);
+    expect(noSuffix.deltas.some((delta) => delta.replace)).toBe(false);
   });
 
   it("retracts every blocked round, including repeats without a notification", () => {

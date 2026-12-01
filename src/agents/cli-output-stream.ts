@@ -139,6 +139,13 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
   };
 
+  const beginToolSegment = () => {
+    sawToolUseSinceText = true;
+    finalItemText = undefined;
+    currentMessageHadToolUse = true;
+    flushPendingClaudeText("commentary");
+  };
+
   const emitClaudeVisibleText = (delta: string) => {
     if (!delta) {
       return;
@@ -546,16 +553,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         isRecord(evt.content_block) &&
         isClaudeToolUseBlockType(evt.content_block.type);
       if (isToolUseBlockStart) {
-        sawToolUseSinceText = true;
-        finalItemText = undefined;
-        currentMessageHadToolUse = true;
-      }
-      if (classifyClaudeCommentary) {
-        if (isToolUseBlockStart) {
-          flushPendingClaudeText("commentary");
-        } else if (evt.type === "content_block_start" || evt.type === "message_stop") {
-          flushPendingClaudeText("assistant");
-        }
+        beginToolSegment();
+      } else if (
+        classifyClaudeCommentary &&
+        (evt.type === "content_block_start" || evt.type === "message_stop")
+      ) {
+        flushPendingClaudeText("assistant");
       }
     }
 
@@ -611,21 +614,21 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
             ? parsed.message
             : undefined;
         if (snapshot) {
-          sawToolUseSinceText = true;
-          finalItemText = undefined;
-          currentMessageHadToolUse = true;
-          if (classifyClaudeCommentary) {
-            flushPendingClaudeText("commentary");
-          }
+          beginToolSegment();
         }
         // A snapshot can introduce a call and later text together. In that case the
         // current wire offset is not the call's boundary; don't claim it.
-        const followsText =
+        const atToolBoundary =
           claudeStreamJson &&
+          (!snapshot || claudeSnapshotEndsAtTool(snapshot.content, tool.toolCallId));
+        if (atToolBoundary) {
+          nativeReplies.startSegment();
+        }
+        const followsText =
+          atToolBoundary &&
           !classifyClaudeCommentary &&
           !pendingMessageSeparator &&
-          currentClaudeMessageText &&
-          (!snapshot || claudeSnapshotEndsAtTool(snapshot.content, tool.toolCallId));
+          currentClaudeMessageText;
         params.onToolUseStart?.(followsText ? { ...tool, followsAssistantText: true } : tool);
       };
       dispatchClaudeCliStreamingToolEvent({
