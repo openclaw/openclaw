@@ -370,12 +370,10 @@ async function main() {
           if (source === "packed-release") {
             packedReleaseRunIds.add(run.id);
           }
-        }
-        if (source === "release" || contributes) {
           sampled += 1;
-        }
-        if (sampled === count) {
-          return;
+          if (sampled === count) {
+            return;
+          }
         }
       }
       if (listed.size === payload.total_count) {
