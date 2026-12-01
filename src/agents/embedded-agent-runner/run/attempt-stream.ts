@@ -59,6 +59,7 @@ import {
   streamWithIdleTimeout,
 } from "./llm-idle-timeout.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
+import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
 import { wrapStreamObjectSettlement } from "./stream-wrapper.js";
 
 type CompactionReplayStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
@@ -490,6 +491,9 @@ export function installEmbeddedAttemptStreamGuards(
           ({ code }) => code === "pruning" || code === "aggregateToolResultTruncation",
         )
           ? previous
+          : undefined) ??
+        (request.requestIndex === 1 && request.systemPromptSeries === "pinned"
+          ? resolvePersistedRequestAnchor(args[1].messages, args[0])
           : undefined);
       const pressure = await contextGuards.checkMidTurnPrecheck({
         context: args[1],

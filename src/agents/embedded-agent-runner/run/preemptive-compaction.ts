@@ -288,6 +288,39 @@ export function shouldPreemptivelyCompactBeforePrompt(params: {
   };
 }
 
+/**
+ * A run's first request has no in-run predecessor. Its newest persisted measured request on
+ * the same model already counted the pinned system prompt, tools and history through it;
+ * later prompt updates are appended messages. Only a caller that knows the series is pinned
+ * may use this. Accepted edge: a route restart whose own requests all failed leaves the
+ * pre-restart measurement as the anchor of the next pinned turn.
+ */
+export function resolvePersistedRequestAnchor(
+  messages: AgentMessage[],
+  model: Pick<Model, "provider" | "id" | "api">,
+): MeasuredRequestContext | undefined {
+  const boundary = resolveProviderContextBoundary(messages);
+  const measured = boundary ? messages[boundary.index] : undefined;
+  if (
+    !boundary ||
+    measured?.role !== "assistant" ||
+    measured.provider !== model.provider ||
+    measured.model !== model.id ||
+    measured.api !== model.api
+  ) {
+    return undefined;
+  }
+  // Async results persisted between the response's fragments were not in its request.
+  const firstUnmeasured = boundary.unmeasured.at(-1);
+  return {
+    requestIndex: 0,
+    messageCount: firstUnmeasured ? messages.indexOf(firstUnmeasured) : boundary.index + 1,
+    contextTokens: boundary.totalTokens,
+    responseId: measured.responseId?.trim() || undefined,
+    turnId: measured.turnId?.trim() || undefined,
+  };
+}
+
 /** Price a request only after its caller has matched the measured predecessor. */
 export function estimateProjectedRequestTokenPressure(params: {
   context: Parameters<StreamFn>[1];
