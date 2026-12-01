@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -202,6 +203,32 @@ export function isGenericProviderInternalError(raw: string): boolean {
     GENERIC_PROVIDER_INTERNAL_ERROR_RE.test(trimmed) &&
     (/help\.openai\.com/i.test(trimmed) || SUPPORT_REQUEST_ID_RE.test(trimmed))
   );
+}
+
+/** Reads a direct bad-request envelope only, not proxy attempts or diagnostic details. */
+export function readPrimaryApiErrorCode(raw?: string): string | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const response = extractErrorHttpStatus(raw);
+  if (response && response.code !== 400) {
+    return undefined;
+  }
+  const candidate = response?.rest ?? raw.trim();
+  // The transport may append this presentation suffix after projecting the body.
+  const body = candidate.replace(
+    /; Retry-After: (?:\d+(?:\.\d+)?(?:e[+-]?\d+)?|Infinity) seconds$/i,
+    "",
+  );
+  if (!body.startsWith("{") || !body.endsWith("}")) {
+    return undefined;
+  }
+  const code = asOptionalRecord(safeParseJsonRecord(body)?.error)?.code;
+  return typeof code === "number" && Number.isSafeInteger(code)
+    ? String(code)
+    : typeof code === "string"
+      ? code
+      : undefined;
 }
 
 export function parseApiErrorInfo(raw?: string) {
