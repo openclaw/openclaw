@@ -83,6 +83,7 @@ export function bindHarnessMedia(params: {
       sessionId: attempt.sessionId,
       channelId: attempt.messageChannel ?? attempt.messageProvider,
       accountId: attempt.agentAccountId,
+      sandboxEnabled: attempt.sandbox?.enabled === true,
       ...(attempt.sandbox?.enabled && attempt.sandbox.fsBridge
         ? {
             sandbox: {

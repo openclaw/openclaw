@@ -1,3 +1,4 @@
+import path from "node:path";
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import { buildInboundMediaNoteProjection } from "../../auto-reply/media-note.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -32,6 +33,8 @@ export async function prepareHarnessContextMedia(params: {
   sessionId?: string;
   channelId?: string;
   accountId?: string;
+  /** Whether the session is sandboxed (with or without a bridge); omitted keeps session roots. */
+  sandboxEnabled?: boolean;
   sandbox?: { root: string; bridge: SandboxFsBridge };
   assertCurrent: () => void;
   signal?: AbortSignal;
@@ -104,12 +107,7 @@ export async function prepareHarnessContextMedia(params: {
     workspaceOnly,
     localRoots: workspaceOnly
       ? undefined
-      : () =>
-          (localRoots ??= getAgentScopedMediaLocalRoots(
-            params.config ?? {},
-            params.agentId,
-            params.workspaceDir,
-          )),
+      : () => (localRoots ??= resolveContextMediaLocalRoots(params)),
     sandbox: params.sandbox,
     ...limits,
   });
@@ -153,6 +151,24 @@ export async function prepareHarnessContextMedia(params: {
       .toSorted((left, right) => left.sourceIndex - right.sourceIndex)
       .map(({ image }) => image),
   };
+}
+
+/**
+ * Host roots for a retained-media read. A sandboxed session keeps the session-scoped roots: its
+ * own sandbox workspace, without the shared agent workspace. A full-access session keeps the
+ * agent-scoped roots and adds only its own workspace, so a session running in a worktree still
+ * reads media retained from the canonical workspace before it moved there.
+ */
+function resolveContextMediaLocalRoots(
+  params: Parameters<typeof prepareHarnessContextMedia>[0],
+): readonly string[] {
+  const config = params.config ?? {};
+  if (params.sandboxEnabled !== false) {
+    return getAgentScopedMediaLocalRoots(config, params.agentId, params.workspaceDir);
+  }
+  const roots = getAgentScopedMediaLocalRoots(config, params.agentId);
+  const sessionRoot = path.resolve(params.workspaceDir);
+  return roots.includes(sessionRoot) ? roots : [...roots, sessionRoot];
 }
 
 async function prepareAssistantContextImages(
