@@ -678,10 +678,22 @@ it("keeps a streamed partial when a Stop route cancels the run directly, as a pa
   await withInvitedGuestGateway(
     signal,
     async (fixture) => {
-      const replies = holdReplies(fixture);
       const sessionKey = await sharedSession(fixture, signal, "Cancelled directly");
+      holdReplies(fixture);
       await startHeld(fixture, signal, "sender", sessionKey, "hold-direct");
-      await until(() => replies.held("hold-direct"), "streaming run");
+      // A provider write does not prove the Gateway has consumed the partial yet.
+      await vi.waitFor(
+        () =>
+          expect(chatEvents(fixture, "hold-direct")).toContainEqual(
+            expect.objectContaining({
+              state: "delta",
+              message: expect.objectContaining({
+                content: [{ type: "text", text: "partial hold-direct" }],
+              }),
+            }),
+          ),
+        { timeout: 10_000 },
+      );
 
       // Child cascade and reset cancel the controller source directly, with no Stop-side capture.
       const source = getRpcSource("hold-direct");
