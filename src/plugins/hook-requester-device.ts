@@ -27,6 +27,11 @@ export function recordRunInjectedInputDevice(
   injectedInputDevices.set(runId, entry);
 }
 
+/** True once any human input was steered into the run after its opening turn. */
+export function hasRunInjectedInput(runId: string | undefined): boolean {
+  return runId !== undefined && injectedInputDevices.has(runId);
+}
+
 function inputCameOnlyFrom(runId: string | undefined, deviceId: string): boolean {
   const entry = runId ? injectedInputDevices.get(runId) : undefined;
   return !entry || [...entry.devices].every((device) => device === deviceId);

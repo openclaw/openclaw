@@ -67,7 +67,10 @@ export function finalizeCliMcpGrant(
     abortSignal: source.abortSignal,
     assertCurrent: source.assertCurrent,
     ...(personalToolParticipants ? { personalToolParticipants } : {}),
-    reviewTranscript: createAdmittedTurnReviewTranscript(source.userTurnTranscriptRecorder),
+    reviewTranscript: createAdmittedTurnReviewTranscript(
+      source.userTurnTranscriptRecorder,
+      context.runId,
+    ),
   };
 }
 
