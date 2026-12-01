@@ -695,4 +695,52 @@ describe("plugin peer links", () => {
       expectHostLink(linkPath);
     },
   );
+
+  it.runIf(process.platform !== "win32").each(["outside the extensions root", "another plugin"])(
+    "refuses a saved install path that resolves to %s",
+    async (destination) => {
+      const { packageDir, extensionsDir } = peerFixture("stale-link", true);
+      const target = peerFixture("stale-link");
+      if (destination === "another plugin") {
+        const otherDir = path.join(extensionsDir, "other-plugin");
+        fs.renameSync(target.packageDir, otherDir);
+        target.packageDir = otherDir;
+        target.linkPath = path.join(otherDir, "node_modules", "openclaw");
+      }
+      const savedPath = path.join(makeTempDir(), "saved-plugin");
+      fs.symlinkSync(target.packageDir, savedPath, "dir");
+      const warnings: string[] = [];
+      const result = await reconcileRegisteredOpenClawHostLinks({
+        ...registeredRepair(packageDir),
+        installRecords: { "peer-plugin": { source: "npm", installPath: savedPath } },
+        logger: { warn: (message) => warnings.push(message) },
+      });
+
+      expect(result.repaired).toBe(0);
+      expect(fs.readlinkSync(target.linkPath)).toBe(target.oldHost);
+      expect(warnings).toEqual([
+        `Skipped registered plugin peer-plugin: ${destination === "another plugin" ? "resolves to another plugin" : destination}.`,
+      ]);
+    },
+  );
+
+  it.each(["", "missing-plugin"])(
+    "reports a missing registered install path (%s)",
+    async (saved) => {
+      const { packageDir } = peerFixture("stale-link", true);
+      const warnings: string[] = [];
+      const result = await reconcileRegisteredOpenClawHostLinks({
+        ...registeredRepair(packageDir),
+        installRecords: {
+          "peer-plugin": {
+            source: "npm",
+            installPath: saved && path.join(makeTempDir(), saved),
+          },
+        },
+        logger: { warn: (message) => warnings.push(message) },
+      });
+      expect(result.repaired).toBe(0);
+      expect(warnings).toEqual(["Skipped registered plugin peer-plugin: install path missing."]);
+    },
+  );
 });
