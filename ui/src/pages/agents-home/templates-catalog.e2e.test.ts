@@ -727,7 +727,9 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     for (const anchor of [first, other]) {
       await expect
         .poll(() =>
-          anchor.locator("img").evaluateAll((images) => images.map((image) => image.currentSrc)),
+          anchor.evaluate((link) =>
+            [...link.querySelectorAll("img")].map((image) => image.currentSrc),
+          ),
         )
         .toEqual([entry.iconUrl]);
     }
