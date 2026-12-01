@@ -551,6 +551,38 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
+  fun deltaResetRestoresOnlyFreshRowsFromTheOverlappingTranscript() =
+    runTest {
+      var tail = page(row("tail"), """, "olderCursor":"old-page", "deltaCursor":"old-delta"""")
+      val controller =
+        openChatAndLoadOlder { cursor, _ ->
+          when (cursor) {
+            null -> tail
+            "old-page" -> page(listOf(row("marker", "old text"), row("removed")).joinToString(","))
+            "old-delta", "new-delta" -> """{"kind":"reset"}"""
+            "new-page" -> page(row("marker", "updated text"))
+            else -> error("Unexpected cursor $cursor")
+          }
+        }
+      val marker = controller.messages.value.first()
+      tail = page(row("tail"), """, "olderCursor":"new-page", "deltaCursor":"new-delta"""")
+      controller.invalidate()
+      runCurrent()
+      val restored = controller.messages.value
+      assertEquals(listOf("marker", "tail"), restored.map { it.entryId })
+      val restoredMarker = restored.first()
+      assertEquals(marker.id, restoredMarker.id)
+      assertEquals("updated text", restoredMarker.content.single().text)
+      assertTrue(controller.historyPaging.value.olderComplete)
+
+      tail = pageWithOlder("unseen", row("disjoint"))
+      controller.invalidate()
+      runCurrent()
+      assertEquals(listOf("disjoint"), controller.messages.value.map { it.entryId })
+      assertTrue(controller.historyPaging.value.hasOlder)
+    }
+
+  @Test
   fun resetMalformedAndWindowResetReopenWithoutPublishingPartialRows() =
     runTest {
       for (invalid in listOf(

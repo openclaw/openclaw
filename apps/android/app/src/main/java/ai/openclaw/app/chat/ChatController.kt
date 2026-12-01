@@ -4771,12 +4771,12 @@ class ChatController internal constructor(
                 val previous = window?.takeIf { it.needsDefaults || (it.loadedOlder && cursor == null) }?.history
 
                 suspend fun readWindow(
-                  cursor: String?,
-                  limit: Int? = null,
+                  restore: ChatHistory?,
+                  limit: Int?,
                 ): ChatHistory {
-                  val page = readHistory(cursor, limit)
-                  if (previous == null) return page
-                  return refreshLoadedHistory(previous, page) { pageCursor, count, messageId ->
+                  val page = readHistory(null, limit)
+                  if (restore == null) return page
+                  return refreshLoadedHistory(restore, page) { pageCursor, count, messageId ->
                     readHistory(pageCursor, count, directional = true, messageId = messageId)
                   }
                 }
@@ -4784,12 +4784,13 @@ class ChatController internal constructor(
                 val count = previous?.messages?.size ?: 0
                 val limit = count.coerceAtMost(CHAT_HISTORY_MAX_ENTRIES).takeIf { it > CHAT_HISTORY_DEFAULT_ENTRIES }
                 try {
-                  readWindow(cursor, limit)
+                  if (cursor == null) readWindow(previous, limit) else readHistory(cursor)
                 } catch (err: InvalidHistoryCursor) {
                   if (cursor == null && previous == null) throw err
                   if (!synchronized(gatewayScopeApplyLock) { isCurrent() }) return HistoryRefreshResult.Superseded
-                  // Reopen with fresh cursors. If it is still the same window, retry the restore once.
-                  readWindow(null, limit)
+                  // A delta reset invalidates the cursor, not necessarily the reader's position.
+                  val restore = if (cursor != null && err.deltaReset && window.loadedOlder) window.history else previous
+                  readWindow(restore, limit)
                 }
               } catch (err: CancellationException) {
                 throw err
@@ -8030,7 +8031,9 @@ class ChatController internal constructor(
     scope.launch { refresh() }
   }
 
-  private class InvalidHistoryCursor : IllegalStateException("History changed; reload the conversation.")
+  private class InvalidHistoryCursor(
+    val deltaReset: Boolean = false,
+  ) : IllegalStateException("History changed; reload the conversation.")
 
   private suspend fun refreshLoadedHistory(
     previous: ChatHistory,
@@ -8136,7 +8139,8 @@ class ChatController internal constructor(
       runCatching { json.parseToJsonElement(historyJson).asObjectOrNull() }.getOrNull()
         ?: throw InvalidHistoryCursor()
     val kind = root["kind"].asJsonStringOrNull()
-    if (kind == "reset" || root["windowReset"] == JsonPrimitive(true)) throw InvalidHistoryCursor()
+    if (root["windowReset"] == JsonPrimitive(true)) throw InvalidHistoryCursor()
+    if (kind == "reset") throw InvalidHistoryCursor(deltaReset = true)
     val delta = kind == "delta"
     if (kind != null && !delta) throw InvalidHistoryCursor()
     if (delta && (previousHistory == null || directional || root.nonBlankString("deltaCursor") == null)) throw InvalidHistoryCursor()
