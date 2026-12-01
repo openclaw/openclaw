@@ -158,6 +158,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
       const pauseBytes = MANUAL_COMMIT_PAUSE_SECONDS * sampleRate * (mulaw ? 1 : 2);
       let trailingQuietBytes: number | undefined;
       let pendingTimestampEcho: string | undefined;
+      let closing = false;
 
       return createRealtimeTranscriptionWebSocketSession<ElevenLabsRealtimeTranscriptionEvent>({
         providerId: "elevenlabs",
@@ -227,6 +228,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
           });
         },
         onClose: (transport) => {
+          closing = true;
           transport.sendJson({
             message_type: "input_audio_chunk",
             audio_base_64: "",
@@ -236,6 +238,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
         },
         onMessage: (event, transport) => {
           if (event.message_type === "session_started") {
+            closing = false;
             trailingQuietBytes = undefined;
             pendingTimestampEcho = undefined;
             transport.markReady();
@@ -262,6 +265,9 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
                 if (!isEcho) {
                   req.onTranscript?.(event.text);
                 }
+              }
+              if (closing) {
+                transport.closeNow();
               }
               return;
             default:

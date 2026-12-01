@@ -28,6 +28,11 @@ it("distinguishes ID presence and type checks from identity comparisons", () => 
     ["expectedSessionId !== undefined", 1],
     ["generation !== undefined && generation !== captured", 1],
     ['throw new Error("session was replaced")', 1],
+    ["currentIdentity.sessionKey !== withdrawalScope.sessionKey", 1],
+    ["getRpcSourceIdentity(entry).agentId === agentId", 1],
+    ["key === identity?.sessionKey", 1],
+    ["identity.sessionKey === undefined", 0],
+    ["entry.sessionKey === target.sessionKey", 0],
   ];
   for (const [source, expected] of cases) {
     expect(countSessionIdentityPins(source), source).toBe(expected);
