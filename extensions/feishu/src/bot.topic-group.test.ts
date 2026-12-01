@@ -1,7 +1,7 @@
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createRuntimeEnv } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./bot.cleanup.test-support.js";
 import type { ClawdbotConfig, PluginRuntime } from "../runtime-api.js";
 import { handleFeishuMessage, type FeishuMessageEvent } from "./bot.js";
@@ -75,6 +75,10 @@ describe("Feishu native topic-group inbound routing", () => {
         },
       },
     });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -280,5 +284,55 @@ describe("Feishu native topic-group inbound routing", () => {
       }),
     );
     expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps native topic-group routing stable when metadata refresh fails after TTL expiry", async () => {
+    vi.useFakeTimers();
+    const chatId = "oc_native_refresh";
+    getChat
+      .mockResolvedValueOnce({
+        code: 0,
+        data: { chat_mode: "topic", name: "Ops Q&A" },
+      })
+      .mockRejectedValueOnce(new Error("temporary timeout"));
+    const cfg = makeConfig(chatId, { groupSessionScope: "group_topic" });
+
+    await dispatchMessage({
+      cfg,
+      event: createFeishuTestEvent({
+        messageId: "om_refresh_starter",
+        chatId,
+        chatType: "group",
+        senderOpenId: "ou-topic-user",
+        text: "Opening question",
+        message: { thread_id: "omt_native_refresh" },
+      }),
+    });
+
+    // Expire the 30-minute metadata cache TTL so turn 2 triggers a refresh that fails.
+    vi.advanceTimersByTime(30 * 60_000);
+
+    await dispatchMessage({
+      cfg,
+      event: createFeishuTestEvent({
+        messageId: "om_refresh_followup",
+        chatId,
+        chatType: "group",
+        senderOpenId: "ou-topic-user",
+        text: "Follow-up after refresh failure",
+        message: { root_id: "om_refresh_starter", thread_id: "omt_native_refresh" },
+      }),
+    });
+
+    const expectedPeer = { kind: "group" as const, id: `${chatId}:topic:omt_native_refresh` };
+    expect(resolveRoute).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ peer: expectedPeer }),
+    );
+    expect(resolveRoute).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ peer: expectedPeer }),
+    );
+    expect(getChat).toHaveBeenCalledTimes(2);
   });
 });

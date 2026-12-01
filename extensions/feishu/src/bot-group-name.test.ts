@@ -105,4 +105,29 @@ describe("resolveGroupName", () => {
     ).resolves.toEqual({});
     expect(mockGetChatInfo).not.toHaveBeenCalled();
   });
+
+  it("preserves verified chatMode when a refresh fails after TTL expiry", async () => {
+    vi.useFakeTimers();
+    mockGetChatInfo.mockResolvedValueOnce({ name: "Ops Topic Group", chat_mode: "topic" });
+
+    await expect(
+      resolveGroupMetadata({ account, chatId: "oc_topic_refresh", log }),
+    ).resolves.toEqual({
+      name: "Ops Topic Group",
+      chatMode: "topic",
+    });
+
+    vi.advanceTimersByTime(30 * 60_000);
+    mockGetChatInfo.mockRejectedValueOnce(new Error("temporary outage"));
+
+    await expect(
+      resolveGroupMetadata({ account, chatId: "oc_topic_refresh", log }),
+    ).resolves.toEqual({
+      chatMode: "topic",
+    });
+    expect(mockGetChatInfo).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledWith(
+      "feishu[test-account]: getChatInfo failed for oc_topic_refresh: Error: temporary outage",
+    );
+  });
 });

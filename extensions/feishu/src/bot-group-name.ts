@@ -15,7 +15,7 @@ export async function resolveGroupMetadata(params: {
 
   const { value } = await feishuGroupNameCache.read(
     `${account.accountId}:${chatId}`,
-    async () => {
+    async (previous) => {
       try {
         const chatInfo = await getChatInfo(createFeishuClient(account), chatId);
         const name = chatInfo.name?.trim() || undefined;
@@ -26,7 +26,9 @@ export async function resolveGroupMetadata(params: {
         return { name, chatMode };
       } catch (err) {
         log(`feishu[${account.accountId}]: getChatInfo failed for ${chatId}: ${String(err)}`);
-        return {};
+        // Preserve previously verified chatMode on refresh failure so an established
+        // native topic group does not transiently fall back to ordinary-group routing.
+        return previous?.chatMode ? { chatMode: previous.chatMode } : {};
       }
     },
     { allowStale: false },
