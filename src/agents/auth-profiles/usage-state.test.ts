@@ -61,11 +61,26 @@ it("lifts a legacy model rate limit but keeps unscoped provider timing", () => {
     modelCooldowns: { primary: later },
   });
   expect(
+    coerceProfileUsageStats({
+      ...account,
+      cooldownModel: "primary",
+      rateLimitReset: { at: until, model: "primary" },
+    }),
+  ).toEqual({ modelCooldowns: { primary: until } });
+  expect(
     resolveProfileUnusableUntilForDisplay(
       makeStore({ [anthropic]: { modelCooldowns: { primary: later } } }),
       anthropic,
     ),
   ).toBeNull();
+});
+
+it("preserves model-less reason diagnostics without returning a scoped reason for a sibling", () => {
+  const store = makeStore({ [anthropic]: { modelCooldowns: { primary: later } } });
+  const params = { store, profileIds: [anthropic], now };
+  expect(resolveProfilesUnavailableReason(params)).toBe("rate_limit");
+  expect(resolveProfilesUnavailableReason({ ...params, forModel: "primary" })).toBe("rate_limit");
+  expect(resolveProfilesUnavailableReason({ ...params, forModel: "sibling" })).toBeNull();
 });
 
 it("drops retired transient windows and counts without releasing a billing hold", () => {

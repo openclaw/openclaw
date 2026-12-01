@@ -2,7 +2,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { resolveProviderManagesOwnAvailability } from "../../plugins/provider-availability-policy.js";
 import { isStringOption } from "../../utils/string-readers.js";
-import { readModelCooldown } from "./model-cooldowns.js";
+import { keepActiveModelCooldowns, readModelCooldown } from "./model-cooldowns.js";
 import type { AuthProfileFailureReason, AuthProfileStore, ProfileUsageStats } from "./types.js";
 
 const FAILURE_REASON_PRIORITY: AuthProfileFailureReason[] = [
@@ -75,24 +75,6 @@ export function isRetiredLocalCooldownReason(
   reason: AuthProfileFailureReason | undefined,
 ): boolean {
   return reason === "timeout" || reason === "model_not_found" || reason === "overloaded";
-}
-
-function keepActiveModelCooldowns(
-  windows: ProfileUsageStats["modelCooldowns"],
-  now: number,
-  settledModel?: string,
-): ProfileUsageStats["modelCooldowns"] {
-  if (!windows) {
-    return undefined;
-  }
-  const key = settledModel?.trim();
-  const entries = Object.entries(windows);
-  const kept = entries.filter(([model, until]) => model !== key && until > now);
-  return kept.length === entries.length
-    ? windows
-    : kept.length
-      ? Object.fromEntries(kept)
-      : undefined;
 }
 
 /** Reasons a provider that manages its own availability recovers without a local cooldown. */
@@ -446,7 +428,14 @@ export function resolveProfilesUnavailableReason(params: {
       !isCooldownScopedToDifferentModel(stats, params.forModel) &&
       isActiveUnusableWindow(stats.cooldownUntil, now);
     if (!cooldownActive) {
-      if (isActiveUnusableWindow(readModelCooldown(stats, params.forModel), now)) {
+      // Like the legacy scalar, model-less diagnostics report a reason, not account availability.
+      const modelRateLimited =
+        params.forModel === undefined
+          ? Object.values(stats.modelCooldowns ?? {}).some((until) =>
+              isActiveUnusableWindow(until, now),
+            )
+          : isActiveUnusableWindow(readModelCooldown(stats, params.forModel), now);
+      if (modelRateLimited) {
         addScore("rate_limit", 1_000);
       }
       continue;

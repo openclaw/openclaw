@@ -659,6 +659,17 @@ describe("markAuthProfileFailure — WHAM-aware Codex cooldowns", () => {
     });
   });
 
+  it("lets the authenticated reset replace the failed model’s retry window, not its sibling’s", async () => {
+    const resetAt = testNow + 60_000;
+    const store = codexStore({ modelCooldowns: { sibling: testNow + 900_000 } });
+    mockWhamResponse(200, whamResponse(true, whamWindow(100, 60)));
+    await markCodexFailureAt({ store, modelId: "primary", retryAfterMs: 600_000 });
+
+    expect(isProfileInCooldown(store, codexId, resetAt - 1, "primary")).toBe(true);
+    expect(isProfileInCooldown(store, codexId, resetAt + 1, "primary")).toBe(false);
+    expect(isProfileInCooldown(store, codexId, resetAt + 1, "sibling")).toBe(true);
+  });
+
   it.each([
     ["fresh available quota", available, undefined, "fresh"],
     ["active provider window", available, 6 * 3_600_000, "cooldown"],

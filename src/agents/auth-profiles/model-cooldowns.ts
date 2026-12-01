@@ -20,3 +20,21 @@ export function boundModelCooldowns(
   }
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
+
+export function keepActiveModelCooldowns(
+  windows: ProfileUsageStats["modelCooldowns"],
+  now: number,
+  settledModel?: string,
+): ProfileUsageStats["modelCooldowns"] {
+  if (!windows) {
+    return undefined;
+  }
+  const key = settledModel?.trim();
+  const entries = Object.entries(windows);
+  const kept = entries.filter(([model, until]) => model !== key && until > now);
+  return kept.length === entries.length
+    ? windows
+    : kept.length
+      ? Object.fromEntries(kept)
+      : undefined;
+}

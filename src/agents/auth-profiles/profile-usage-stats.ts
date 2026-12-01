@@ -124,7 +124,12 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   if (cooldownReason === "rate_limit") {
     releaseScalar = localRateLimitCount > 0 || stats.cooldownModel !== undefined;
     if (localRateLimitCount === 0 && stats.cooldownModel) {
-      addWindow(stats.cooldownModel, stats.cooldownUntil);
+      // Older writes can enforce a longer local backoff than the provider reported.
+      const reset = stats.rateLimitReset;
+      addWindow(
+        stats.cooldownModel,
+        reset?.model === stats.cooldownModel ? reset.at : stats.cooldownUntil,
+      );
     }
   }
   if (releaseScalar) {

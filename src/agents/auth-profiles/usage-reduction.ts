@@ -3,6 +3,7 @@ import {
   asDateTimestampMs,
   isFutureDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { keepActiveModelCooldowns } from "./model-cooldowns.js";
 import type {
   AuthProfileCooldownClassification,
   AuthProfileCredential,
@@ -49,6 +50,7 @@ function applyWhamCooldownResult(params: {
   computed: ProfileUsageStats;
   now: number;
   reason: AuthProfileFailureReason;
+  modelId?: string;
   whamResult: WhamCooldownProbeResult;
 }): ProfileUsageStats {
   const existingActiveCooldownUntil = resolveActiveWindowUntil(
@@ -70,6 +72,9 @@ function applyWhamCooldownResult(params: {
       cooldownClassification: undefined,
       cooldownModel: undefined,
       rateLimitReset: undefined,
+      modelCooldowns: params.modelId
+        ? keepActiveModelCooldowns(params.computed.modelCooldowns, params.now, params.modelId)
+        : params.computed.modelCooldowns,
     };
   }
   const { cooldownClassification } = params.whamResult;
@@ -195,6 +200,13 @@ export function reduceAuthProfileFailure(
       : (stored ?? {});
   const computed = computeNextProfileUsageStats({ existing, now, reason, modelId, retryAfterMs });
   return currentWhamResult
-    ? applyWhamCooldownResult({ existing, computed, now, reason, whamResult: currentWhamResult })
+    ? applyWhamCooldownResult({
+        existing,
+        computed,
+        now,
+        reason,
+        modelId,
+        whamResult: currentWhamResult,
+      })
     : computed;
 }
