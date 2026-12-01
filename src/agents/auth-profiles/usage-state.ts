@@ -231,14 +231,22 @@ function shouldBypassModelScopedCooldown(
   );
 }
 
-function isModelRateLimitActive(
+function readActiveModelRateLimitUntil(
   stats: ProfileUsageStats,
   now: number,
   forModel?: string | null,
-): boolean {
-  return forModel === undefined
-    ? Object.values(stats.modelCooldowns ?? {}).some((until) => isActiveUnusableWindow(until, now))
-    : isActiveUnusableWindow(readModelCooldown(stats, forModel), now);
+): number | undefined {
+  if (forModel !== undefined) {
+    const until = readModelCooldown(stats, forModel);
+    return isActiveUnusableWindow(until, now) ? until : undefined;
+  }
+  let latest: number | undefined;
+  for (const until of Object.values(stats.modelCooldowns ?? {})) {
+    if (isActiveUnusableWindow(until, now) && (latest === undefined || until > latest)) {
+      latest = until;
+    }
+  }
+  return latest;
 }
 
 /** Checks any cooldown when the model is omitted; pass null for account-wide holds only. */
@@ -416,14 +424,22 @@ export function resolveProfilesUnavailableReason(params: {
     const cooldownActive =
       !isCooldownScopedToDifferentModel(stats, params.forModel) &&
       isActiveUnusableWindow(stats.cooldownUntil, now);
+    // Like the legacy scalar, model-less diagnostics report a reason, not account availability.
+    const modelRateLimitUntil =
+      params.includeModelCooldowns === false
+        ? undefined
+        : readActiveModelRateLimitUntil(stats, now, params.forModel);
+    if (
+      modelRateLimitUntil !== undefined &&
+      (!cooldownActive ||
+        (modelRateLimitUntil > (stats.cooldownUntil ?? 0) &&
+          (isRetiredLocalCooldownReason(stats.cooldownReason) ||
+            stats.cooldownReason === "rate_limit")))
+    ) {
+      addScore("rate_limit", 1_000);
+      continue;
+    }
     if (!cooldownActive) {
-      // Like the legacy scalar, model-less diagnostics report a reason, not account availability.
-      if (
-        params.includeModelCooldowns !== false &&
-        isModelRateLimitActive(stats, now, params.forModel)
-      ) {
-        addScore("rate_limit", 1_000);
-      }
       continue;
     }
 

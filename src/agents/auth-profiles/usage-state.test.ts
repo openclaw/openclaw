@@ -84,6 +84,37 @@ it("preserves model-less reason diagnostics without returning a scoped reason fo
   expect(resolveProfilesUnavailableReason({ ...params, forModel: "sibling" })).toBeNull();
 });
 
+it.each([
+  ["timeout", 60_000, "rate_limit", true],
+  ["timeout", 660_000, "timeout", false],
+  ["auth", 60_000, "auth", false],
+] as const)(
+  "reports the controlling reason with a legacy %s hold of %ims",
+  (legacyReason, legacyDuration, reason, showsReset) => {
+    const resetAt = now + 600_000;
+    const store = makeStore({
+      [anthropic]: {
+        cooldownReason: legacyReason,
+        cooldownUntil: now + legacyDuration,
+        ...(legacyReason === "timeout" ? { cooldownModel: "a" } : {}),
+        modelCooldowns: { a: resetAt },
+      },
+    });
+    using clock = vi.spyOn(Date, "now");
+    clock.mockReturnValue(now);
+    const profileIds = [anthropic];
+    const forModel = "a";
+    const unavailable = resolveProfilesUnavailableReason({ store, profileIds, forModel, now });
+    expect({
+      reason: unavailable,
+      resetAt:
+        unavailable === "rate_limit"
+          ? getStoredRateLimitResetAt(store, profileIds, forModel)
+          : undefined,
+    }).toEqual({ reason, resetAt: showsReset ? resetAt : undefined });
+  },
+);
+
 it("preserves omitted-model SDK checks without making the credential unavailable account-wide", () => {
   const stats = { modelCooldowns: { primary: later } };
   const store = makeStore({ [anthropic]: stats, "inline-api-key:anthropic": stats });
@@ -121,6 +152,25 @@ it.each(["still stored", "pruned"] as const)(
     });
   },
 );
+
+it("starts a fresh auth hold after an expired saved timeout on a sibling", () => {
+  const existing: Stats = {
+    cooldownReason: "timeout",
+    cooldownModel: "a",
+    cooldownUntil: now - 1,
+    lastFailureAt: now - 60_000,
+    errorCount: 2,
+    failureCounts: { timeout: 2 },
+  };
+  const updated = computeNextProfileUsageStats({ existing, now, reason: "auth", modelId: "b" });
+  expect(updated).toMatchObject({
+    cooldownReason: "auth",
+    cooldownModel: undefined,
+    cooldownUntil: now + 30_000,
+    errorCount: 1,
+  });
+  expect(updated.failureCounts).toEqual({ auth: 1 });
+});
 
 it("keeps only the 128 latest valid persisted deadlines", () => {
   const entries = Object.fromEntries(
