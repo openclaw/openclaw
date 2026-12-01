@@ -847,13 +847,13 @@ suite.define(() => {
             .poll(async () => {
               const toolbar = await panel.locator(".desktop-touch-toolbar").boundingBox();
               const stage = await panel.locator(".desktop-stage").boundingBox();
-              return !!(
+              return Boolean(
                 toolbar &&
                 stage &&
                 toolbar.y >= offsetTop &&
                 toolbar.y + toolbar.height <= offsetTop + 160 &&
                 stage.height > 0 &&
-                stage.y + stage.height <= toolbar.y
+                stage.y + stage.height <= toolbar.y,
               );
             })
             .toBe(true);
