@@ -1112,6 +1112,34 @@ it.each([
   },
 );
 
+it("keeps the trusted-proxy avatar navigation from loading an agent-written SVG as a document", async () => {
+  const tmp = testTempDirs.make("openclaw-avatar-trusted-proxy-");
+  const active =
+    '<svg xmlns="http://www.w3.org/2000/svg"><script href="/__openclaw__/assistant-media?source=p.js"/></svg>';
+  const passive = '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>';
+  await fs.writeFile(path.join(tmp, "x.svg"), active);
+  await fs.writeFile(path.join(tmp, "ok.svg"), passive);
+  const ambient = trustedProxyRequest({ "x-openclaw-scopes": "operator.sessions.write" });
+  const config = (avatar: string) => createAvatarConfig(tmp, avatar);
+
+  expectNotFoundResponse(
+    await runAvatarRequest({ url: "/avatar/main", ...ambient, config: config("x.svg") }),
+  );
+
+  const accepted = await runAvatarRequest({
+    url: "/avatar/main",
+    ...ambient,
+    config: config("ok.svg"),
+  });
+  expectStatus(accepted);
+  expect(accepted.headers).toMatchObject({
+    "content-type": "image/svg+xml",
+    "content-security-policy": SANDBOX_CSP,
+    "content-disposition": 'attachment; filename="avatar"',
+  });
+  expect(accepted.end).toHaveBeenCalledWith(Buffer.from(passive));
+});
+
 it("serves raster workspace avatars as sandboxed attachments", async () => {
   const tmp = testTempDirs.make("openclaw-avatar-raster-");
   await fs.writeFile(path.join(tmp, "avatar.png"), REAL_PNG);
