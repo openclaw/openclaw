@@ -40,7 +40,7 @@ export type ClaudeCliProjectEntry = {
   timestamp?: unknown;
   uuid?: unknown;
   parentUuid?: unknown;
-  attachment?: { type?: unknown };
+  attachment?: { type?: unknown; hookEvent?: unknown };
   rowSource?: unknown;
   hookText?: unknown;
   hookErrors?: unknown;
@@ -615,7 +615,7 @@ export async function visitClaudeCliProjectEntries(
         return true;
       }
     }
-    await draft.flush();
+    await draft.finish();
     return throughCheckpointId === undefined;
   } finally {
     replayCursor?.close();

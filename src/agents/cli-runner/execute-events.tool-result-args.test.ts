@@ -19,6 +19,7 @@ import {
 } from "../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
+import { claudeStopHookFeedback } from "../cli-output.test-helpers.js";
 import { createCliEventHandlers } from "./execute-events.js";
 import { buildContext, buildToolTracking } from "./execute-events.tool-result-args.test-support.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
@@ -608,10 +609,14 @@ describe("CLI prepared live output", () => {
         });
       }
       snapshot("draft", "Rejected draft.");
+      push({
+        type: "stream_event",
+        event: { type: "message_delta", delta: { stop_reason: "end_turn" } },
+      });
       push({ type: "stream_event", event: { type: "message_stop" } });
       const draft = data("assistant").at(-1);
       expect(draft?.text).toContain("Rejected draft.");
-      push({ type: "system", subtype: "notification", key: "stop-hook-error" });
+      push(claudeStopHookFeedback);
       expect(data("assistant").at(-1)).toMatchObject({
         itemId: draft?.itemId,
         text: prior,

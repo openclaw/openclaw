@@ -23,7 +23,6 @@ import { createClaudeNativeReplies } from "./cli-output-native-replies.js";
 import {
   claudeSnapshotEndsAtTool,
   decodeCliRecords,
-  isClaudeStopHookFeedbackRecord,
   isClaudeStreamJsonDialect,
   isClaudeSyntheticNoResponse,
   isClaudeSubagentRecord,
@@ -410,19 +409,21 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       return;
     }
 
-    const stopHookFeedback = claudeStreamJson && isClaudeStopHookFeedbackRecord(parsed);
-    if (parsed.type === "result" || stopHookFeedback) {
+    const stopHook = claudeStreamJson ? nativeReplies.observe(parsed) : undefined;
+    if (parsed.type === "result" || stopHook) {
       finishTaggedReasoningMessage();
       if (classifyClaudeCommentary) {
         flushPendingClaudeText("assistant");
       }
     }
 
-    if (stopHookFeedback) {
+    if (stopHook === "refused") {
       assistantText = nativeReplies.reject(assistantText);
       params.onAssistantDelta({ text: assistantText, delta: "", replace: true, sessionId, usage });
       resumeCheckpointId = undefined;
       pendingNativeText = "";
+    }
+    if (stopHook) {
       resetReplySegment();
     }
 
@@ -536,11 +537,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       // gluing the pre-tool text to the next message's first delta.
       if (evt.type === "message_start") {
         const message = isRecord(evt.message) ? evt.message : undefined;
-        const messageId = typeof message?.id === "string" ? message.id : undefined;
-        if (!isClaudeSubagentRecord(parsed)) {
-          nativeReplies.start(messageId);
-        }
-        beginClaudeMessage(messageId);
+        beginClaudeMessage(typeof message?.id === "string" ? message.id : undefined);
       } else if (evt.type === "message_stop") {
         finishTaggedReasoningMessage();
       }
@@ -756,8 +753,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         diagnosticUsage,
         pendingNativeText,
         texts,
-        assistantText: assistantText.slice(segmentStart),
-        afterRejection: nativeReplies.afterRejection,
+        assistantText: assistantText.slice(nativeReplies.rejectedAt),
+        afterRejection: nativeReplies.rejectedAt !== undefined,
         sessionId,
         usage,
         resumeCheckpointId,

@@ -79,15 +79,23 @@ it("omits only the Stop-hook-rejected reply from native history and fallback con
         uuid: "snapshot",
         parentUuid: "draft-2",
       },
+      { type: "last-prompt" },
       feedback("feedback", "snapshot"),
       { ...hookSummary("feedback", ["Other thread."]), isSidechain: true },
       {
         type: "attachment",
-        attachment: { type: "hook_blocking_error" },
+        attachment: { type: "hook_blocking_error", hookEvent: "Stop" },
         uuid: "block",
         parentUuid: "feedback",
       },
-      hookSummary("block", ["Rewrite."]),
+      feedback("second-feedback", "block"),
+      {
+        type: "attachment",
+        attachment: { type: "hook_additional_context", hookEvent: "Stop" },
+        uuid: "context",
+        parentUuid: "second-feedback",
+      },
+      hookSummary("context", ["Rewrite.", "Try again."]),
       reply("accepted"),
       hookSummary("accepted", []),
     ]);
@@ -100,6 +108,28 @@ it("omits only the Stop-hook-rejected reply from native history and fallback con
     expect(await readMessages({ throughCheckpointId: "feedback" })).toMatchObject(
       nativeRows(...prefix, "draft-1", "draft-2"),
     );
+  }));
+
+it("does not revive a rejected draft if Claude stops before writing the hook summary", () =>
+  withClaudeProjectsDir(async ({ filePath, readMessages, sessionId, projectsDir }) => {
+    const rows = [
+      reply("earlier"),
+      reply("draft"),
+      { type: "last-prompt" },
+      { type: "atis-latch" },
+      feedback("blocked", "draft"),
+      { type: "last-prompt" },
+      { type: "cost-state" },
+    ];
+    await writeRows(filePath, rows);
+    expect(await readMessages()).toMatchObject(nativeRows("earlier"));
+    const seed = await readClaudeCliFallbackSeed({ cliSessionId: sessionId, projectsDir });
+    expect(seed?.recentTurns).toMatchObject(nativeRows("earlier"));
+    expect(await readMessages({ throughCheckpointId: "draft" })).toMatchObject(
+      nativeRows("earlier", "draft"),
+    );
+    await writeRows(filePath, [...rows, { ...reply("resumed"), parentUuid: "blocked" }]);
+    expect(await readMessages()).toMatchObject(nativeRows("earlier", "resumed"));
   }));
 
 it("omits rejected and preserves accepted native replies beyond the Stop-hook lookahead budget", () =>

@@ -12,7 +12,7 @@ export type ClaudeHistoryEntryVisitor = (
 
 // Claude stores one assistant message as multiple block rows. Hold only its text
 // until the native Stop hook has had a chance to reject it. A failed hook by
-// itself is not a rejection: the private feedback must link the reply to the summary.
+// itself is not a rejection: private feedback must belong to this reply's chain.
 export function bufferClaudeStopHookDraft(
   visit: ClaudeHistoryEntryVisitor,
   replay: (from: number, through: number) => Promise<void>,
@@ -53,7 +53,16 @@ export function bufferClaudeStopHookDraft(
     lineChars: number,
     lineBytes: number,
   ) {
-    if (entry.isSidechain === true) {
+    // Claude interleaves bookkeeping with the linked conversation rows. It has
+    // no place in chat history and must not settle the pending assistant reply.
+    if (
+      entry.isSidechain === true ||
+      (entry.uuid === undefined &&
+        entry.parentUuid === undefined &&
+        entry.message === undefined &&
+        entry.type !== "system" &&
+        entry.type !== "summary")
+    ) {
       return;
     }
     const linked =
@@ -64,8 +73,7 @@ export function bufferClaudeStopHookDraft(
     const chainAttachment =
       linked &&
       entry.type === "attachment" &&
-      entry.attachment?.type ===
-        (group?.stage === "feedback" ? "hook_blocking_error" : "prompt_snapshot");
+      (entry.attachment?.type === "prompt_snapshot" || entry.attachment?.hookEvent === "Stop");
     const replyText =
       entry.type === "assistant" &&
       typeof entry.uuid === "string" &&
@@ -76,7 +84,7 @@ export function bufferClaudeStopHookDraft(
       message.content.every((block) => isRecord(block) && block.type === "text");
     const stopFeedback =
       linked &&
-      group?.stage === "end" &&
+      group?.stage !== "text" &&
       entry.type === "user" &&
       entry.isSidechain === false &&
       entry.isMeta === true &&
@@ -85,6 +93,15 @@ export function bufferClaudeStopHookDraft(
       message?.role === "user" &&
       typeof message.content === "string" &&
       message.content.startsWith("Stop hook feedback:\n");
+    // An interrupted chain can resume without a summary. The next linked turn
+    // continues from the hook's private feedback, not from the refused answer.
+    if (
+      linked &&
+      group?.stage === "feedback" &&
+      (replyText || (entry.type === "user" && !stopFeedback))
+    ) {
+      group = undefined;
+    }
     if (replyText) {
       if (
         group &&
@@ -141,5 +158,15 @@ export function bufferClaudeStopHookDraft(
     }
     visit(entry, lineNumber, lineChars);
   }
-  return { accept, flush };
+  return {
+    accept,
+    flush,
+    async finish() {
+      // Stop can close Claude while another hook is still running. At the live
+      // file's end the linked feedback is the tip; no summary need ever arrive.
+      if (group?.stage !== "feedback") {
+        await flush();
+      }
+    },
+  };
 }

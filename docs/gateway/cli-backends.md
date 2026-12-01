@@ -365,7 +365,9 @@ before rewriting. A `NO_REPLY` rewrite stays silent. Ordinary tool-split replies
 still preserve substantive pre-tool text. For new turns, chat history keeps the
 accepted rewrite, not the rejected draft, even after the native CLI session rotates.
 If you stop the turn before Claude rewrites the answer, the rejected draft is not
-saved as an interrupted reply. This does not remove drafts that older versions already saved in OpenClaw history.
+saved as an interrupted reply. A hook warning that does not reject the answer
+leaves it intact, even if you stop before Claude returns the final result. This
+does not remove drafts that older versions already saved in OpenClaw history.
 
 Interrupted turns can retain ordinary partial prose. If an unfinished reply contains
 standalone tool-protocol markup outside a code example, OpenClaw discards that

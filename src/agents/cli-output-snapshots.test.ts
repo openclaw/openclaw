@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { createClaudeParser, claudeTextDelta, joinJsonlFrames } from "./cli-output.test-helpers.js";
+import {
+  createClaudeParser,
+  claudeStopHookFeedback,
+  claudeStreamEvent,
+  claudeTextDelta,
+  joinJsonlFrames,
+} from "./cli-output.test-helpers.js";
 
 function claudePartialSnapshot(id: string, content: unknown[]) {
   return { type: "assistant", message: { id, content, stop_reason: null } };
@@ -49,6 +55,8 @@ describe("Claude CLI assistant snapshots", () => {
           event: { type: "message_start", message: { id: "nested" } },
         },
         snapshot("draft", "second-block"),
+        claudeStreamEvent({ type: "message_delta", delta: { stop_reason: "end_turn" } }),
+        claudeStopHookFeedback,
         { type: "system", subtype: "notification", key: "stop-hook-error" },
         "",
       ),

@@ -1,7 +1,12 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CliNativeReply, CliNativeReplyCallbacks } from "./cli-output-contracts.js";
 import { claudeVisibleText } from "./cli-output-events.js";
-import { isClaudeSyntheticNoResponse } from "./cli-output-records.js";
+import {
+  isClaudeStopHookFeedbackRecord,
+  isClaudeStopHookNotification,
+  isClaudeSubagentRecord,
+  isClaudeSyntheticNoResponse,
+} from "./cli-output-records.js";
 
 /**
  * One completed Claude assistant record as a native reply. Thinking, tool blocks and the
@@ -44,10 +49,13 @@ export function createClaudeNativeReplies(
 ) {
   let messageId: string | undefined;
   let textStart = 0;
-  let afterRejection = false;
+  let rejectedAt: number | undefined;
+  // The parent reply finished its turn; recovery nudges follow other stop reasons.
+  let turnEnded = false;
   const ids = new Set<string>();
   const start = (id: unknown) => {
     if (typeof id !== "string" || id !== messageId) {
+      turnEnded = false;
       ids.clear();
       textStart = textLength();
       messageId = typeof id === "string" ? id : undefined;
@@ -58,8 +66,30 @@ export function createClaudeNativeReplies(
     flushCommentary(visibleLength: number) {
       textStart = Math.min(textStart, visibleLength);
     },
-    get afterRejection() {
-      return afterRejection;
+    get rejectedAt() {
+      return rejectedAt;
+    },
+    /**
+     * Tracks the parent message and classifies Stop hook records. A blocking hook sends its
+     * feedback as Claude's own input after a finished reply, also on repeated blocks and
+     * before a slower hook releases the notification. A warning sends only the
+     * notification, which ends the reply segment without refusing the reply.
+     */
+    observe(record: Record<string, unknown>): "refused" | "boundary" | undefined {
+      if (isClaudeSubagentRecord(record)) {
+        return undefined;
+      }
+      const event = record.type === "stream_event" && isRecord(record.event) ? record.event : {};
+      if (event.type === "message_start") {
+        start(isRecord(event.message) ? event.message.id : undefined);
+      } else if (event.type === "message_delta") {
+        const reason = isRecord(event.delta) ? event.delta.stop_reason : undefined;
+        turnEnded = reason === "end_turn" || reason === "stop_sequence";
+      }
+      if (turnEnded && isClaudeStopHookFeedbackRecord(record)) {
+        return "refused";
+      }
+      return isClaudeStopHookNotification(record) ? "boundary" : undefined;
     },
     record(
       record: Record<string, unknown>,
@@ -90,7 +120,8 @@ export function createClaudeNativeReplies(
       return true;
     },
     reject(text: string) {
-      afterRejection = true;
+      rejectedAt = textStart;
+      turnEnded = false;
       for (const id of ids) {
         callbacks.onNativeReplyRejected?.(id);
       }
