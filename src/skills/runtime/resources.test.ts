@@ -244,13 +244,33 @@ it("rewrites catalog locations in a full system prompt that names the catalog ta
   const rawCatalog = formatSkillsCompactForPrompt([source]);
   const hostLocation = /<location>(.*)<\/location>/.exec(rawCatalog)?.[1];
   expect(hostLocation).not.toBe(escapeSkillXml(target.filePath));
-  expect(materialized.rewriteReferences(`${rawCatalog}\n${rawCatalog}`)).not.toContain(
-    `<location>${hostLocation}</location>`,
-  );
-  const userLine = `    <location>${path.join(path.dirname(source.filePath), "check.sh")}</location>`;
-  expect(materialized.rewriteReferences(`${prompt}\n${userLine}`)).toContain(
-    `    <location>${path.join(target.baseDir, "check.sh")}</location>`,
-  );
+  const warn = vi.fn();
+  const previousConsole = loggingState.rawConsole;
+  setLoggerOverride({ level: "silent", consoleLevel: "warn" });
+  loggingState.rawConsole = { log: vi.fn(), info: vi.fn(), warn, error: vi.fn() };
+  try {
+    expect(materialized.rewriteReferences(`${rawCatalog}\n${rawCatalog}`)).not.toContain(
+      `<location>${hostLocation}</location>`,
+    );
+    // The give-up is visible: one warning naming the cause and next step, never the text.
+    expect(warn).toHaveBeenCalledOnce();
+    const warning = warn.mock.calls.flat().map(String).join("\n");
+    expect(warning).toContain("more than one <available_skills> block");
+    expect(warning).not.toContain(String(hostLocation));
+    warn.mockClear();
+    // User messages normally hold no catalog block; they never warn.
+    const userLine = `    <location>${path.join(path.dirname(source.filePath), "check.sh")}</location>`;
+    for (const text of [userLine, `${prompt}\n${userLine}`]) {
+      expect(materialized.rewriteReferences(text)).toContain(
+        `    <location>${path.join(target.baseDir, "check.sh")}</location>`,
+      );
+    }
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    loggingState.rawConsole = previousConsole;
+    setLoggerOverride(null);
+    resetLogger();
+  }
 });
 
 it("never replaces or cleans a live session's skill inputs and isolates other sessions", async () => {

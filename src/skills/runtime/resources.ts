@@ -506,8 +506,8 @@ export async function materializeSkillResources(
       snapshot,
       // Prompts and user text both arrive here. Only the one catalog block maps by name (its XML
       // locations may be compact); all other text, location-shaped or not, gets raw path rewrites.
-      rewriteReferences: (text: string) =>
-        mapSkillsPromptCatalog(
+      rewriteReferences: (text: string) => {
+        const mapped = mapSkillsPromptCatalog(
           text,
           (name, location) => {
             const named = pathMappings.filter((mapping) => mapping[2] === name);
@@ -517,7 +517,14 @@ export async function materializeSkillResources(
             return targets.length === 1 ? { location: targets[0]! } : undefined;
           },
           rewritePaths,
-        ) ?? rewritePaths(text),
+        );
+        if (mapped === undefined && `\n${text}\n`.split("\n<available_skills>\n").length > 2) {
+          log.warn(
+            "Skill catalog locations not moved: the prompt holds more than one <available_skills> block (a workspace file likely contains a catalog-shaped example). Remove it so skills can be read.",
+          );
+        }
+        return mapped ?? rewritePaths(text);
+      },
       cleanup,
     };
   } catch (error) {
