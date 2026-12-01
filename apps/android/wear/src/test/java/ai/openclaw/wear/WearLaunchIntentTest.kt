@@ -98,6 +98,113 @@ class WearLaunchIntentTest {
   }
 
   @Test
+  fun coldDictateLaunchOpensVoiceAndRequestsDictationOnce() {
+    val intent = Intent().putExtra(extraWearLaunchTarget, "dictate")
+
+    val initial = WearLaunchState.initial(intent)
+
+    assertEquals(WearLaunchTarget.Dictate, initial.initialTarget)
+    assertEquals(WearHomePage.Voice, initial.initialTarget.initialPage)
+    assertEquals(1, initial.dictationRequestId)
+    assertNull(initial.dictationHandled(requestId = 1).dictationRequestId)
+    // The extra is consumed, so recreating from the same intent cannot dictate again.
+    assertNull(WearLaunchState.initial(intent).dictationRequestId)
+  }
+
+  @Test
+  fun dictateLauncherEntryStartsDictationWithoutAnExtra() {
+    val intent = launcherIntent(wearDictateLauncherClassName)
+
+    val initial = WearLaunchState.initial(intent)
+
+    assertEquals(WearLaunchTarget.Dictate, initial.initialTarget)
+    assertEquals(WearHomePage.Voice, initial.initialTarget.initialPage)
+    assertEquals(1, initial.dictationRequestId)
+    // Consumed like the extra: the same intent cannot start dictation again.
+    assertEquals(MainActivity::class.java.name, intent.component?.className)
+    assertNull(WearLaunchState.initial(intent).dictationRequestId)
+
+    val warm = WearLaunchState.initial(launcherIntent(MainActivity::class.java.name)).next(launcherIntent(wearDictateLauncherClassName))
+    assertEquals(WearNavigationRequest(1, WearLaunchTarget.Dictate), warm.navigationRequest)
+    assertEquals(1, warm.dictationRequestId)
+  }
+
+  @Test
+  fun appIconLaunchStillStartsOnChat() {
+    val initial = WearLaunchState.initial(launcherIntent(MainActivity::class.java.name))
+    val warm = initial.next(launcherIntent(MainActivity::class.java.name))
+
+    assertEquals(WearLaunchTarget.Chat, initial.initialTarget)
+    assertNull(initial.dictationRequestId)
+    assertEquals(WearNavigationRequest(1, WearLaunchTarget.Chat), warm.navigationRequest)
+    assertNull(warm.dictationRequestId)
+  }
+
+  @Test
+  fun recentsRelaunchKeepsVoiceWithoutDictating() {
+    for (intent in listOf(
+      launcherIntent(wearDictateLauncherClassName),
+      Intent().putExtra(extraWearLaunchTarget, "dictate"),
+    )) {
+      val relaunch = WearLaunchState.initial(intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY))
+
+      assertEquals(WearHomePage.Voice, relaunch.initialTarget.initialPage)
+      assertNull(relaunch.dictationRequestId)
+    }
+  }
+
+  @Test
+  fun launcherListsTheDictateEntryForButtonRemappers() {
+    val context = RuntimeEnvironment.getApplication()
+    val entries =
+      context.packageManager
+        .queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName), 0)
+        .associateBy { it.activityInfo.name }
+
+    assertEquals(setOf(MainActivity::class.java.name, wearDictateLauncherClassName), entries.keys)
+    val dictate = checkNotNull(entries[wearDictateLauncherClassName])
+    assertEquals(MainActivity::class.java.name, dictate.activityInfo.targetActivity)
+    assertEquals("OpenClaw Dictate", dictate.loadLabel(context.packageManager).toString())
+  }
+
+  @Test
+  fun restoredDictateLaunchKeepsVoiceWithoutDictating() {
+    val restored = WearLaunchState.initial(Intent().putExtra(extraWearLaunchTarget, "dictate"), restored = true)
+
+    assertEquals(WearHomePage.Voice, restored.initialTarget.initialPage)
+    assertNull(restored.dictationRequestId)
+  }
+
+  @Test
+  fun warmDictateLaunchRequestsDictationUntilHandledOrReplaced() {
+    val initial = WearLaunchState.initial(Intent(Intent.ACTION_MAIN))
+    val dictate = initial.next(Intent().putExtra(extraWearLaunchTarget, "dictate"))
+
+    assertNull(initial.dictationRequestId)
+    assertEquals(WearNavigationRequest(1, WearLaunchTarget.Dictate), dictate.navigationRequest)
+    assertEquals(1, dictate.dictationRequestId)
+    // Pager navigation and dictation settle independently.
+    assertEquals(1, dictate.handled(requestId = 1).dictationRequestId)
+    assertSame(dictate, dictate.dictationHandled(requestId = 0))
+    assertNull(dictate.navigate(WearLaunchTarget.Chat).dictationRequestId)
+    assertEquals(2, dictate.next(Intent().putExtra(extraWearLaunchTarget, "dictate")).dictationRequestId)
+  }
+
+  @Test
+  fun launchDictationWaitsForAReadySessionAndYieldsToLiveTalk() {
+    val session = WearSession("agent:main:main", "Main", null, false, "phone-a")
+    val ready = WearUiState(loading = false, connected = true, phoneNodeId = "phone-a", selectedSession = session)
+
+    assertEquals(true, launchDictationReadiness(ready, resumed = true))
+    assertNull(launchDictationReadiness(ready, resumed = false))
+    assertNull(launchDictationReadiness(WearUiState(), resumed = true))
+    assertNull(launchDictationReadiness(ready.copy(connected = false), resumed = true))
+    assertNull(launchDictationReadiness(ready.copy(selectedSession = null), resumed = true))
+    assertNull(launchDictationReadiness(ready.copy(activeRunId = "run-1"), resumed = true))
+    assertEquals(false, launchDictationReadiness(ready.copy(realtimeCapturing = true), resumed = true))
+  }
+
+  @Test
   fun activeRealtimeTalkKeepsWarmRoutesOnVoice() {
     assertEquals(
       WearHomePage.Voice,
@@ -183,5 +290,12 @@ class WearLaunchIntentTest {
       assertEquals(MainActivity::class.java.name, activity?.className)
       assertEquals(target.rawValue, pageExtra?.value)
     }
+  }
+
+  private fun launcherIntent(className: String): Intent {
+    val context = RuntimeEnvironment.getApplication()
+    return Intent(Intent.ACTION_MAIN)
+      .addCategory(Intent.CATEGORY_LAUNCHER)
+      .setClassName(context.packageName, className)
   }
 }
