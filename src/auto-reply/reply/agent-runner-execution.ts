@@ -13,7 +13,10 @@ import { resolveRunStartupPhase } from "../../agents/embedded-agent-runner/execu
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { classifyFailoverReason } from "../../agents/failover/classify.js";
-import { renderRateLimitOrOverloadedCopy } from "../../agents/failover/user-copy.js";
+import {
+  renderProviderUsageLimitCopy,
+  renderRateLimitOrOverloadedCopy,
+} from "../../agents/failover/user-copy.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
 import { leaseMcpAppModelContextForSessionTurn } from "../../agents/mcp-ui-resource.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
@@ -512,13 +515,17 @@ async function executeAgentTurnInternalLoop(
       providerFailure?.reason ?? (errorCandidate ? classifyFailoverReason(errorCandidate) : null);
     const formattedErrorCandidate =
       candidateReason === "rate_limit" || candidateReason === "overloaded"
-        ? renderRateLimitOrOverloadedCopy({
+        ? (renderProviderUsageLimitCopy({
+            message: errorCandidate,
+            reason: candidateReason,
+            provider: fallbackProvider,
+            sanitizeText: (text) => sanitizeUserFacingText(text, { errorContext: true }),
+          }) ??
+          renderRateLimitOrOverloadedCopy({
             reason: candidateReason,
             raw: errorCandidate,
-            provider: fallbackProvider,
             rateLimitRetriesExhausted: providerFailure?.rateLimitRetriesExhausted,
-            sanitizeText: (text) => sanitizeUserFacingText(text, { errorContext: true }),
-          })
+          }))
         : undefined;
     if (formattedErrorCandidate) {
       runResult.payloads = [

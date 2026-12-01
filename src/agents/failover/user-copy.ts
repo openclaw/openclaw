@@ -192,7 +192,6 @@ export function renderRateLimitOrOverloadedCopy(
     reason: Extract<FailoverReason, "rate_limit" | "overloaded">;
     raw?: string;
     rateLimitRetriesExhausted?: number;
-    sanitizeText?: (text: string) => string;
   },
 ): string {
   const resetCopy = params.reason === "rate_limit" ? renderRateLimitResetCopy(params) : undefined;
@@ -223,11 +222,7 @@ export function renderRateLimitOrOverloadedCopy(
       return fromLeg;
     }
   }
-  return (
-    extractProviderRateLimitMessage(raw) ??
-    renderProviderUsageLimitCopy({ ...params, message: raw }) ??
-    RATE_LIMIT_ERROR_USER_MESSAGE
-  );
+  return extractProviderRateLimitMessage(raw) ?? RATE_LIMIT_ERROR_USER_MESSAGE;
 }
 
 /**
@@ -252,9 +247,9 @@ function renderProviderUsageLimitText(
   text: string,
   sanitizeText?: (text: string) => string,
 ): string | undefined {
-  const message = renderSanitizedUserFacingText(sanitizeText?.(text) ?? text, {
-    errorContext: true,
-  })
+  // Error-context rendering reclassifies the text without its provider and would turn
+  // a long usage-limit notice back into generic retry copy.
+  const message = renderSanitizedUserFacingText(sanitizeText?.(text) ?? text)
     .split(/\r?\n/u)
     .map((line) => line.trim())
     .filter(Boolean)

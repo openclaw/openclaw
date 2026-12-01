@@ -26,7 +26,10 @@ import {
 import { renderAssistantRequestFailureCopy } from "../../failover/assistant-request-failure-copy.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
-import { renderRateLimitOrOverloadedCopy } from "../../failover/user-copy.js";
+import {
+  renderProviderUsageLimitCopy,
+  renderRateLimitOrOverloadedCopy,
+} from "../../failover/user-copy.js";
 import { isProviderModelRerouted } from "../../provider-model-route.js";
 import type { ReplyDeliveryState } from "../../reply-completion.js";
 import { isExecLikeToolName } from "../../tool-error-summary.js";
@@ -296,7 +299,12 @@ export function prepareEmbeddedRunTerminal(input: {
     const copy =
       failure.requestFailureText ??
       (failure.reason === "rate_limit" || failure.reason === "overloaded"
-        ? renderRateLimitOrOverloadedCopy({ reason: failure.reason, raw: message })
+        ? (renderProviderUsageLimitCopy({
+            message,
+            reason: failure.reason,
+            provider: failure.provider ?? input.provider,
+            code: failure.code,
+          }) ?? renderRateLimitOrOverloadedCopy({ reason: failure.reason, raw: message }))
         : (failure.providerRequestError?.userMessage ??
           renderAssistantRequestFailureCopy(failure)));
     if (copy) {
