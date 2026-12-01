@@ -1930,14 +1930,14 @@ describe("frozen admission workflow barriers", () => {
       job: "validate_selected_ref",
       multiline: {
         docker_lanes: "published-upgrade-survivor",
-        published_upgrade_survivor_baseline: "openclaw@2026.9.1",
-        published_upgrade_survivor_baselines: "openclaw@2026.9.1\r\nopenclaw@2026.7.33",
+        published_upgrade_survivor_baseline: "openclaw@2026.9.3",
+        published_upgrade_survivor_baselines: "openclaw@2026.9.3\r\nopenclaw@2026.9.4",
         published_upgrade_survivor_scenarios: "base\nabandoned-update",
       },
       normalized: {
         docker_lanes: "published-upgrade-survivor",
-        published_upgrade_survivor_baseline: "openclaw@2026.9.1",
-        published_upgrade_survivor_baselines: "openclaw@2026.9.1,openclaw@2026.7.33",
+        published_upgrade_survivor_baseline: "openclaw@2026.9.3",
+        published_upgrade_survivor_baselines: "openclaw@2026.9.3,openclaw@2026.9.4",
         published_upgrade_survivor_scenarios: "base,abandoned-update",
       },
     },
@@ -10794,7 +10794,7 @@ describe("package artifact reuse", () => {
     expect(weekly.secrets).toBeUndefined();
     expect(weekly.with).not.toHaveProperty("docker_e2e_bare_image");
     expect(weekly.with).not.toHaveProperty("docker_e2e_functional_image");
-    expect(weekly.with).not.toHaveProperty("allow_frozen_target_scenario_omissions");
+    expect(weekly.with).toHaveProperty("allow_frozen_target_scenario_omissions", true);
   });
 
   it.each([false, true])(
