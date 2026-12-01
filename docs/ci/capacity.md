@@ -163,6 +163,11 @@ partitions, incident-backed file ceilings, distinct-family rules, worker limits,
 prerequisite ownership, row caps, and execution deadlines remain in force.
 Every resulting job must fit its existing deadline, or admission still fails.
 
+Pure Blacksmith partitioning uses its native timing history, file costs, and
+preparation budget. GitHub-only measurements cannot add native partitions.
+GitHub and hybrid plans retain hosted costs; hybrid must still fit its hosted
+retry path. Native worker limits, file coverage, and packing budgets are unchanged.
+
 The approved row-cap increase raises compact plans from 80 to 90 rows and final Node matrices from 64/120 to 70/130 push/PR rows. It reserves room for the measured isolated Gateway-server family and measured plugin-envelope packing. At the limits, each run can admit six more Node registrations on push or ten more on PR; compact rows are already included in that total. Across the retained four-main/21-PR arrival envelope, the increase is `4 × 6 + 21 × 10 = 234`, taking the conservative ceiling from 4,776 to 5,010. Runner classes, workers, matrix concurrency and timeouts retain their existing policies. The cap increase alone does not establish a runtime improvement.
 
 Full manual Node plans split the Gateway isolated/database-worker cohort with
@@ -1027,7 +1032,10 @@ completeness or fold a selected subset into an unqualified family weight.
 The `CI Test Timings Refit` workflow runs daily at 09:43 UTC and supports manual
 dispatch on `main`. When weights change, it updates the single
 `ci/test-timings-refit` branch and PR with bounded sampled run IDs and a link to
-the complete report artifact, retained for 30 days. The full changed-entry table
+the complete report and generated JSON artifact, retained for 30 days. The JSON
+is captured after successful collection, before planner admission or publication,
+so rejected or deferred candidates remain available for diagnosis. Failed
+collection retains only the report. The full changed-entry table
 stays in that file instead of step outputs or the publisher's environment;
 invalid or oversized run-ID summaries fail publication without truncating the
 report. It never pushes to `main`; unchanged weights produce no commit or PR
