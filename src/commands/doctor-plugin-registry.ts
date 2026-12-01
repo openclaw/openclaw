@@ -304,6 +304,7 @@ async function listStaleLocalBundledPluginInstallRecordShadows(
 ): Promise<StaleLocalBundledPluginInstallRecord[]> {
   return listStaleLocalBundledPluginInstallRecords({
     installRecords: await loadInstalledPluginIndexInstallRecords(params),
+    loadPaths: params.config.plugins?.load?.paths,
     workspaceDir: params.workspaceDir,
     env: params.env,
     bundled: loadCurrentBundledPluginSources(params),

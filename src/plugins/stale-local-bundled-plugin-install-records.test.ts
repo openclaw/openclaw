@@ -68,6 +68,7 @@ it.each([
   "lookalike",
   "missing-source",
   "missing-other-plugin",
+  "missing-selected",
   "npm",
   "dev-source",
 ])("does not retire an unproven or selected source (%s)", (kind) => {
@@ -85,6 +86,8 @@ it.each([
     installPath = path.join(root, "checkout", "extensions", "probe");
   } else if (kind === "missing-other-plugin") {
     installPath = path.join(previous, "dist", "extensions", "other");
+  } else if (kind === "missing-selected") {
+    fs.rmSync(previous, { recursive: true });
   } else if (kind === "dev-source") {
     writeJsonFile(path.join(previous, "package.json"), { name: "openclaw" });
     fs.mkdirSync(path.join(previous, "src"));
@@ -97,6 +100,7 @@ it.each([
         probe: { source: kind === "npm" ? "npm" : "path", installPath, version: "2026.11.9" },
       },
       bundled,
+      loadPaths: kind === "missing-selected" ? [previousPath] : [],
       env: kind === "dev-source" ? { OPENCLAW_DEV_SOURCE_ROOT: previous } : {},
     }),
   ).toEqual([]);

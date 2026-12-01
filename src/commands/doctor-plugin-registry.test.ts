@@ -741,6 +741,22 @@ describe("maybeRepairPluginRegistryState", () => {
     },
   );
 
+  it("keeps a deleted bundled install record that plugins.load.paths still selects", async () => {
+    const { stateDir, staleDir, params } = await createStaleLocalFixture({ deleted: true });
+    const config = { plugins: { ...params.config.plugins, load: { paths: [staleDir] } } };
+
+    const result = await maybeRepairPluginRegistryState({
+      ...params,
+      config,
+      prompter: { shouldRepair: true },
+    });
+
+    expect(result.config).toEqual(config);
+    const persisted = await readRequiredPersistedInstalledPluginIndex(stateDir);
+    expect(persisted.installRecords).toHaveProperty("discord");
+    expect(vi.mocked(note).mock.calls.join("\n")).not.toContain("stale local bundled");
+  });
+
   it("removes stale managed npm packages from the package lock during repair", async () => {
     const { stateDir, managed, params } = createBundledNpmFixture({ packageLock: true });
     await writePersistedInstalledPluginIndex(createCurrentIndex(), { stateDir });

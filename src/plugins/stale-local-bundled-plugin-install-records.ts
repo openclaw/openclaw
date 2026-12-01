@@ -46,6 +46,8 @@ function isDeletedCompiledBundleRoot(stalePath: string, bundledPath: string): bo
 /** Lists path install records that still point at stale compiled bundled plugin output. */
 export function listStaleLocalBundledPluginInstallRecords(params: {
   installRecords: Record<string, PluginInstallRecord>;
+  /** Configured plugins.load.paths; a deleted root they still select stays explicit. */
+  loadPaths?: readonly string[];
   workspaceDir?: string;
   env?: NodeJS.ProcessEnv;
   bundled?: ReadonlyMap<string, BundledPluginSource>;
@@ -57,6 +59,9 @@ export function listStaleLocalBundledPluginInstallRecords(params: {
       env: params.env,
     });
   const stale: StaleLocalBundledPluginInstallRecord[] = [];
+  const selectedPaths = new Set(
+    (params.loadPaths ?? []).map((loadPath) => normalizePathForCompare(loadPath, params.env)),
+  );
 
   for (const [pluginId, record] of Object.entries(params.installRecords).toSorted(
     ([left], [right]) => left.localeCompare(right),
@@ -80,7 +85,7 @@ export function listStaleLocalBundledPluginInstallRecords(params: {
     if (
       !(
         isForeignBundledPluginRoot(stalePath, params.env) ||
-        isDeletedCompiledBundleRoot(stalePath, bundledPath)
+        (!selectedPaths.has(stalePath) && isDeletedCompiledBundleRoot(stalePath, bundledPath))
       ) ||
       isBundledPluginInsideDevSourceRoot({ rootDir: stalePath, env: params.env ?? process.env })
     ) {
