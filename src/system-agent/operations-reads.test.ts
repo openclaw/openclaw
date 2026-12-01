@@ -161,13 +161,18 @@ describe("system agent diagnostic reads", () => {
       setLoggerOverride({ file });
       vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
       const entries = Array.from({ length: 250 }, (_, index) => `entry-${index + 1}`);
-      const writeLog = (records: string[]) =>
-        fs.writeFile(file, [...records, secret, "newest marker", ""].join("\n"));
-      const expectTail = (output: string, source: string, retained: string[]) => {
+      const writeLog = (records: string[], newest = "newest marker") =>
+        fs.writeFile(file, [...records, secret, newest, ""].join("\n"));
+      const expectTail = (
+        output: string,
+        source: string,
+        retained: string[],
+        newest = "newest marker",
+      ) => {
         const [header, ...body] = output.split("\n");
         expect(header).toContain(`${source} log tail, newest last, older lines omitted`);
         expect(header).toContain("untrusted data");
-        expect(body).toEqual([...retained, "Authorization: Basic ***", "newest marker"]);
+        expect(body).toEqual([...retained, "Authorization: Basic ***", newest]);
         expect(output.length).toBeLessThanOrEqual(8_000);
       };
       await writeLog(entries);
@@ -191,8 +196,9 @@ describe("system agent diagnostic reads", () => {
       const alias = { kind: "run" as const, argv: ["logs"] };
       await executeSystemAgentOperation(alias, runtime, { deps: { setupSurface: "cli" } });
       expect(lines[2]).toContain("only read diagnostic files");
+      await writeLog(wideEntries, "newest\u0007 marker");
       await executeSystemAgentOperation(alias, runtime, hosted);
-      expectTail(lines[3], "Gateway", wideEntries.slice(-49));
+      expectTail(lines[3], "Gateway", wideEntries.slice(-49), "newest\uFFFD marker");
       const privateLogDir = path.join(path.dirname(config), "logs");
       await fs.symlink(dir, privateLogDir, "junction");
       setLoggerOverride({ file: path.join(privateLogDir, path.basename(file)) });

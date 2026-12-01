@@ -60,7 +60,7 @@ describe("system agent run aliases", () => {
         deps: { setupSurface: "gateway", loadOverview },
       });
       const output = lines.join("\n");
-      expect(output).toContain("Note: fixture diagnostic");
+      expect(output).toContain("diagnostic text omitted");
       for (const hidden of ["\u001b", "\r", "MULTILINE_CANARY", "STYLED_CANARY"]) {
         expect(output).not.toContain(hidden);
       }
