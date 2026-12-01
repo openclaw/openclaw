@@ -2,10 +2,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
 export const PROJECT_MOVE_NOTICE_TYPE = "openclaw.project-move";
 
-/** Display-only history fact: the chat continued in a project, with this many copied files. */
-export type ProjectMoveNotice = { projectName: string; unsavedFiles?: number };
-
-export function readProjectMoveNotice(message: unknown): ProjectMoveNotice | undefined {
+/** Display-only history fact: the chat continued in a project, with how many edited files came along. */
+export function readProjectMoveNotice(
+  message: unknown,
+): { projectName: string; unsavedFiles?: number } | undefined {
   const record = asOptionalRecord(message);
   const details = asOptionalRecord(record?.details);
   const projectName = details?.projectName;
@@ -14,12 +14,11 @@ export function readProjectMoveNotice(message: unknown): ProjectMoveNotice | und
     record?.role !== "custom" ||
     record.customType !== PROJECT_MOVE_NOTICE_TYPE ||
     typeof projectName !== "string" ||
-    !projectName ||
-    projectName.length > 512
+    !projectName
   ) {
     return undefined;
   }
-  return Number.isSafeInteger(unsavedFiles) && (unsavedFiles as number) > 0
-    ? { projectName, unsavedFiles: unsavedFiles as number }
+  return typeof unsavedFiles === "number" && unsavedFiles > 0
+    ? { projectName, unsavedFiles }
     : { projectName };
 }

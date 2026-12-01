@@ -1,4 +1,5 @@
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { publishTranscriptUpdate } from "../config/sessions/session-accessor.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.sqlite-transcript-reports.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "../config/sessions/session-entry-current-check.js";
 import { isUnboundProjectSession } from "../config/sessions/session-project-eligibility.js";
@@ -249,26 +250,26 @@ export async function moveSessionIntoProject(params: {
   });
   // The move already committed; a missing divider in the chat is the accepted cost of a failed note.
   try {
+    const chat = { ...target, sessionId: entry.sessionId };
     const noted = await runWithoutOwnedSessionTranscriptWrites(() =>
-      appendSessionTranscriptReport(
-        { ...target, sessionId: entry.sessionId },
-        {
-          kind: "custom",
-          customTypes: [PROJECT_MOVE_NOTICE_TYPE],
-          selectReport: () => ({
-            customType: PROJECT_MOVE_NOTICE_TYPE,
-            content: `Continued in ${projectName}.`,
-            display: true,
-            excludeFromContext: true,
-            details: {
-              projectName,
-              ...(moved.carried ? { unsavedFiles: moved.carried.unsavedFiles } : {}),
-            },
-          }),
-        },
-      ),
+      appendSessionTranscriptReport(chat, {
+        kind: "custom",
+        customTypes: [PROJECT_MOVE_NOTICE_TYPE],
+        selectReport: () => ({
+          customType: PROJECT_MOVE_NOTICE_TYPE,
+          content: `Continued in ${projectName}.`,
+          display: true,
+          excludeFromContext: true,
+          details: {
+            projectName,
+            ...(moved.carried ? { unsavedFiles: moved.carried.unsavedFiles } : {}),
+          },
+        }),
+      }),
     );
-    if (!noted.ok) {
+    if (noted.ok) {
+      await publishTranscriptUpdate(chat);
+    } else {
       log.warn(`project move note was not added to the chat: ${noted.error.code}`);
     }
   } catch (error) {
