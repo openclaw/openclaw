@@ -2,13 +2,14 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import {
+  attachErrorDiagnostic,
   extractErrorCode,
   toErrorObject as toLintErrorObject,
 } from "openclaw/plugin-sdk/error-runtime";
 import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
-import type { LobsterSchemaCompiler } from "./lobster-schema-compiler.js";
 import { DECISION_REJECTION_MARKER, type LobsterRegistry } from "./decision-bridge.js";
+import type { LobsterSchemaCompiler } from "./lobster-schema-compiler.js";
 
 type LobsterInputRequest = {
   type?: "input_request";
@@ -180,7 +181,13 @@ function normalizeEnvelope(
   ) as { reason?: unknown } | undefined;
   if (rejection) {
     const reason = typeof rejection.reason === "string" ? rejection.reason : "";
-    throw new Error(`decision.evaluate rejected the decision: ${reason}`);
+    // The gateway replaces a thrown tool error with a generic message, so an unreported reason
+    // makes a rejected decision indistinguishable from a crash. The diagnostic carries the stage
+    // and the reason the bridge already bounded; `attachErrorDiagnostic` redacts and truncates it.
+    throw attachErrorDiagnostic(
+      new Error(`decision.evaluate rejected the decision: ${reason}`),
+      `decision.evaluate rejected the decision: ${reason || "no reason provided"}`,
+    );
   }
   if (envelope.status === "needs_input" && !envelope.requiresInput?.resumeToken) {
     throw new Error("Lobster input request is missing its resume token");

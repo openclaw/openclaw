@@ -154,6 +154,12 @@ To help group policies resolve context, you can optionally set:
 | `429`  | Auth rate-limited (`Retry-After` set)                                                          |
 | `500`  | `{ ok: false, error: { type, message } }` (unexpected tool execution error; sanitized message) |
 
+A `500` keeps the generic `tool execution failed` message. When the failing tool's owner attached an
+owner-authored diagnostic (`attachErrorDiagnostic`), the response appends it after a newline, already
+redacted and truncated by the diagnostics owner. That lets a deliberate halt, such as a rejected Lobster
+`decision.evaluate`, read differently from an unexpected crash. Treat the whole string as opaque display
+text.
+
 ## Example
 
 ```bash
