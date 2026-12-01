@@ -4,6 +4,7 @@ import type { buildCronViewProps } from "./view-props.ts";
 type CronViewProps = ReturnType<typeof buildCronViewProps>;
 type OptionalViewProp =
   | "ownerOptions"
+  | "toggleSavingJobId"
   | "reads"
   | "eventSource"
   | "channelLabels"
@@ -18,7 +19,6 @@ export type CronProps = Omit<CronViewProps, OptionalViewProp | "gateway"> &
     /** No sidebar lists the automations (the native embed), so the page lists them itself. */
     listsJobs?: boolean;
     canManageJob?: (job: CronJob) => boolean;
-    toggleSavingJobId?: string | null;
   };
 
 export type CronPanelMode = "overview" | "create" | "job";

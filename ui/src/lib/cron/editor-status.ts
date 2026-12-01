@@ -18,7 +18,7 @@ type CronStatusState = Pick<
   | "cronEditingJob"
   | "cronStatus"
   | "cronError"
-  | "cronBusy"
+  | "cronMutations"
 >;
 
 type CronStatusRequest = {
@@ -58,7 +58,7 @@ export async function loadCronStatus(
   const request: CronStatusRequest = {
     client,
     selectedJob,
-    reportErrors: !opts?.coalesce || !state.cronBusy,
+    reportErrors: !opts?.coalesce || !state.cronMutations.size,
   };
   activeCronStatusRequests.set(state, request);
   const isCurrent = () =>

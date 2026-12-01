@@ -101,8 +101,6 @@ export function CronPageContent(props: { page: ReturnType<typeof createCronPage>
           }}
           canManageJob={canPresentJob}
           canCreate={canPresentCreate()}
-          busy={props.page.saving() || viewProps().busy}
-          toggleSavingJobId={props.page.toggleSavingJobId()}
         />
       </SettingsWorkspace>
     </>

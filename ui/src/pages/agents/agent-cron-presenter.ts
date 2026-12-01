@@ -129,7 +129,7 @@ export function createAgentCronPresenter(deps: {
     const scope = deps.currentState();
     if (
       !deps.canCall("cron.run", "operator.admin") ||
-      scope.cronBusy ||
+      scope.cronMutations.size > 0 ||
       !scope.cronJobs.some((job) => job.id === jobId)
     ) {
       return undefined;
