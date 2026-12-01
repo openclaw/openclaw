@@ -60,9 +60,9 @@ export function supportsAsyncFunctionCalling(model: string): boolean {
   return !isGemini31LiveModel(model);
 }
 
-// Continuation means an interim `willContinue` response scheduled WHEN_IDLE before the
-// final result. Extended Thinking rejects the scheduling and abandons the call after the
-// interim, so it gets one final response per call like Gemini 3.1 Live.
+// Continuation means an interim `willContinue` response with explicit scheduling before
+// the final result. Extended Thinking rejects the scheduling and abandons the call after
+// the interim, so it gets one final response per call like Gemini 3.1 Live.
 export function modelSupportsToolResultContinuation(model: string): boolean {
   return supportsAsyncFunctionCalling(model) && !isGemini38LiveExtendedThinkingModel(model);
 }
