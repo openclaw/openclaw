@@ -81,12 +81,13 @@ export function createWorktreeCapacityOwner({
       ({ state }) => state === "pending",
     );
     const progress = new WorktreeGcProgress();
-    const ranked = new Map<string, WorktreeEvictionCandidate>();
-    const repositories = new Map<string, RepositoryInventory>();
-    let more: boolean;
+    // Create-time eviction runs inside the creator's source custody and session
+    // lifecycle: oldest idle first, no Git ranking (gc keeps it), and another
+    // pass only after one freed a slot, so refused candidates cannot hold it.
+    let removed: string[];
     do {
-      ({ more } = await enforce(maxCount - 1, progress, guard, ranked, repositories));
-    } while (progress.result.limitsSatisfied !== true && more);
+      ({ removed } = await enforce(maxCount - 1, progress, guard, new Map(), new Map()));
+    } while (progress.result.limitsSatisfied !== true && removed.length > 0);
     if (progress.result.limitsSatisfied !== true) {
       if (pending) {
         throw new WorktreePendingContentionError(pending.record.id);
@@ -186,9 +187,7 @@ export function createWorktreeCapacityOwner({
       return false;
     };
     const reasons = new Map(
-      (await cached(ranked, (missing) => classify(missing, guard, repositories))(idle)).map(
-        ({ id, reason }) => [id, reason],
-      ),
+      idle.map((record) => [record.id, ranked.get(record.id + worktreeGcRevision(record))?.reason]),
     );
     const rank = (record: ManagedWorktreeRecord) => {
       const reason = reasons.get(record.id);
