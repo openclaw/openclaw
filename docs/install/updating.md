@@ -165,7 +165,10 @@ If that check fails or Node does not satisfy the target package's engine range,
 the CLI leaves the package and running unit alone. It uses `systemd-run` to read only
 the loader settings inherited by the service account (including `PassEnvironment=`),
 then applies the unit's `Environment=`, `EnvironmentFile=`, and final `UnsetEnvironment=`
-before running the check with util-linux's `runuser`.
+before running the check with util-linux's `runuser`. If the unit conditionally
+unsets an inherited `LD_PRELOAD` or `LD_LIBRARY_PATH` by value, the CLI refuses:
+the helper would have to load that library before it could compare the value.
+Set the value in the unit or unset the variable by name before retrying.
 
 The CLI checks that systemd reports the unit active and prints the commands to
 inspect the service. It does not assume HTTP when TLS is configured only in the

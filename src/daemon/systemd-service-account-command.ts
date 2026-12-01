@@ -33,6 +33,14 @@ export const SYSTEMD_RUNTIME_ENV_KEYS = [
   "OPENCLAW_SQLITE_LIBRARY",
 ];
 
+export class ConditionalSystemdLoaderError extends Error {
+  constructor(key: string) {
+    super(
+      `Cannot safely inspect inherited ${key} with a value-specific UnsetEnvironment=. Set the loader value explicitly in the unit or unset it by name, then retry.`,
+    );
+  }
+}
+
 /** Ask the system executor, not Manager.Environment: PassEnvironment reads executor getenv. */
 export async function readSystemdManagerRuntimeEnvironment(params: {
   user: string;
@@ -46,6 +54,16 @@ export async function readSystemdManagerRuntimeEnvironment(params: {
   );
   if (!needed.length) {
     return {};
+  }
+  // A dynamic reader would load the library before it could compare the inherited value.
+  // Explicit assignments and unconditional unsets are already excluded from needed.
+  for (const key of ["LD_PRELOAD", "LD_LIBRARY_PATH"]) {
+    if (
+      needed.includes(key) &&
+      params.unset.some((assignment) => assignment.startsWith(key + "="))
+    ) {
+      throw new ConditionalSystemdLoaderError(key);
+    }
   }
   const unavailable = () =>
     new Error("Could not inspect the systemd executor's runtime environment.");

@@ -10,6 +10,7 @@ import { registerUpdateCli } from "../cli/update-cli.js";
 import * as immutableUpdate from "../cli/update-cli/update-command-immutable.js";
 import { updateCommand } from "../cli/update-cli/update-command.js";
 import { SystemdServiceAccountRefusalError } from "../daemon/service-inspection-error.js";
+import { readSystemdManagerRuntimeEnvironment } from "../daemon/systemd-service-account-command.js";
 import * as installSource from "../infra/install-source-utils.js";
 import type * as registryTarget from "../infra/update-check-package-target.js";
 import { enableConsoleCapture } from "../logging/console.js";
@@ -384,6 +385,28 @@ it("does not inspect activity until the blocking systemctl restart completes", a
   await updating;
   expect(native.active).toHaveBeenCalledOnce();
 });
+
+it.each(["LD_LIBRARY_PATH", "LD_PRELOAD"])(
+  "does not load a conditionally removed %s to inspect it",
+  async (key) => {
+    const mismatch = serviceAccountMismatch();
+    mismatch.mismatch.readEnvironment = (timeoutMs) =>
+      readSystemdManagerRuntimeEnvironment({
+        user: "only-a-test-account",
+        passed: [key],
+        unset: [key + "=/private/fixture"],
+        explicit: {},
+        timeoutMs,
+      });
+    native.command.mockRejectedValue(mismatch);
+    const update = updateCommand({ yes: true });
+    await expect(update).rejects.toThrow("Cannot safely inspect inherited " + key);
+    await expect(update).rejects.not.toThrow("/private/fixture");
+    expect(native.probe).not.toHaveBeenCalled();
+    expect(native.install).not.toHaveBeenCalled();
+    expect(native.restart).not.toHaveBeenCalled();
+  },
+);
 
 it("refuses a future-major service runtime with affected SQLite before replacement or restart", async () => {
   const nightly = "27.0.0-nightly2026091922ab7d77f1";

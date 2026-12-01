@@ -21,6 +21,7 @@ import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection
 import { gatewayServiceCommandMatchesRoot } from "../daemon/service-layout.js";
 import { execSystemctl } from "../daemon/systemd-exec.js";
 import {
+  ConditionalSystemdLoaderError,
   SYSTEMD_RUNTIME_ENV_KEYS,
   findRootOwnedRunuser,
   resolveServiceAccountName,
@@ -163,11 +164,16 @@ export async function updateSystemServicePackage(
   if (typeof script !== "number") {
     throw new Error(`The recorded runtime flags could not be identified. ${nextStep}`);
   }
-  const environment = await unit.readEnvironment(Math.min(remaining(), 10_000)).catch(() => {
-    throw new Error(
-      `Could not establish the runtime environment of ${unit.unitName}. Check systemd-run, PassEnvironment=, and the unit's environment files. The package was not changed.`,
-    );
-  });
+  const environment = await unit
+    .readEnvironment(Math.min(remaining(), 10_000))
+    .catch((cause: unknown) => {
+      if (cause instanceof ConditionalSystemdLoaderError) {
+        throw new Error(`${cause.message} The package was not changed.`);
+      }
+      throw new Error(
+        `Could not establish the runtime environment of ${unit.unitName}. Check systemd-run, PassEnvironment=, and the unit's environment files. The package was not changed.`,
+      );
+    });
   // Keep loader assignments off the command line and out of the privileged runuser environment.
   // Keep the unit's flags, but replace the application, so the probe opens only an in-memory DB.
   const input = [
