@@ -9,10 +9,12 @@ import { formatPluginPackagingRuntimeOutputRecoveryHint } from "../config-recove
 /** Startup admission, or a diagnostic to report after recovery actions. */
 export async function getServiceActionPreflightFailure(
   action: "start" | "restart" | "stop" | "uninstall",
+  serviceNoun = "Gateway",
 ): Promise<{
   message: string;
   hints?: string[];
 } | null> {
+  const startingGateway = action === "start" && serviceNoun === "Gateway";
   let snapshot: ConfigFileSnapshot;
   try {
     if (action === "restart") {
@@ -23,6 +25,12 @@ export async function getServiceActionPreflightFailure(
       if (snapshot.valid) {
         snapshot = await readConfigFileSnapshot({ observe: false });
       }
+    } else if (startingGateway) {
+      const { readServiceStartConfig } = await import("./service-start-maintenance.js");
+      snapshot = await readServiceStartConfig(
+        () => readConfigFileSnapshot({ observe: false }),
+        (value) => value,
+      );
     } else {
       snapshot = await readConfigFileSnapshot({
         observe: false,
@@ -45,6 +53,9 @@ export async function getServiceActionPreflightFailure(
       };
     }
   } catch (error) {
+    if (startingGateway) {
+      throw error;
+    }
     return action === "restart" ? { message: formatErrorMessage(error) } : null;
   }
 

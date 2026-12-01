@@ -234,8 +234,32 @@ describe("ensureConfigReady", () => {
       await expect(guard("gateway start")).rejects.toBe(held);
       resetConfigGuardStateForTests();
       readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+      const owners = await import("../../infra/gateway-state-owner.js");
+      using admission = vi.spyOn(owners, "assertStateDatabaseAccessAllowed");
+      admission.mockImplementationOnce(() => {
+        throw held;
+      });
+      preflightMock.mockImplementationOnce(async () => {
+        expect(admission).toHaveBeenCalledTimes(2);
+        return preflightResult();
+      });
       await guard("daemon start");
-      expect(readSnapshotMock).toHaveBeenCalledWith({ observe: false });
+      expect(preflightMock).toHaveBeenCalledTimes(4);
+      resetConfigGuardStateForTests();
+      const failed = makeSnapshot();
+      failed.exists = true;
+      failed.valid = false;
+      failed.issues.push(
+        Object.assign(
+          { path: "", errorCode: "CONFIG_READ_FAILED", message: held.message },
+          { cause: held },
+        ),
+      );
+      preflightMock.mockResolvedValueOnce(preflightResult(failed));
+      readRuntime.mockResolvedValueOnce({ status: "running", pid: 42 });
+      await guard("gateway start");
+      expect(preflightMock).toHaveBeenCalledTimes(6);
+      expectNoCalls(readSnapshotMock, runtime.exit);
     } finally {
       resolve.mockRestore();
     }
