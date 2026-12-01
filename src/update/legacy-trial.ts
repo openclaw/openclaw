@@ -133,7 +133,7 @@ export async function disarmLegacyTrial(
 
 export async function recoverLegacyTrialRun(
   receipt: LegacyTrialReceipt,
-  onCompleted: (runId: string) => void,
+  onCompleted: (runId: string) => Promise<void>,
 ): Promise<boolean> {
   const context = captureOpenClawStateWorkerContext();
   const result = await persistInterruptedUpdateObservationAsync(context, {
@@ -154,7 +154,7 @@ export async function recoverLegacyTrialRun(
     void sendUpdateResultTelemetry(result.updateResult, { env: context.environment });
   }
   if (result?.run) {
-    onCompleted(result.run.runId);
+    await onCompleted(result.run.runId);
   }
   return result !== undefined && !result.retry;
 }

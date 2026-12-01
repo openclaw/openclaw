@@ -332,8 +332,7 @@ export async function observeLegacyTrialReadiness(
   const receipt = await disarmLegacyTrial(runningRoot, buildId, captured);
   return (
     receipt &&
-    (() =>
-      recoverLegacyTrialRun(receipt, (runId) => void schedulePluginMaintenance(undefined, runId)))
+    (() => recoverLegacyTrialRun(receipt, (runId) => schedulePluginMaintenance(undefined, runId)))
   );
 }
 

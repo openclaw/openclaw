@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { deadDriverFixture } from "../infra/update-run-fixture.test-support.js";
 import { persistInterruptedUpdateObservationAsync } from "../infra/update-run-interruption-worker.js";
-import { acknowledgeAbandonedUpdateRun } from "../infra/update-run-ledger.js";
+import { acknowledgeAbandonedUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { reconcileAbandonedUpdateRunsAsync } from "../infra/update-run-reconciliation.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
@@ -130,8 +130,9 @@ it.each(["running", "abandoned", "nested-slot", "complete-oldest-in-long-history
     }
     const recover = await observeLegacyTrialReadiness(f.trial.buildId, f.root);
     await expect(fs.stat(f.file)).rejects.toMatchObject({ code: "ENOENT" });
-    await recover!();
-    const run = await getUpdateRunAsync(f.runId);
+    await expect(recover!()).resolves.toBe(true);
+    // Without a Gateway watcher, recovery must finish recording the retry guidance itself.
+    const run = getUpdateRun(f.runId);
     if (historyFailure) {
       expect(await getUpdateRunAsync(historyFailure.runId)).toEqual(historyFailure);
     }
@@ -139,6 +140,13 @@ it.each(["running", "abandoned", "nested-slot", "complete-oldest-in-long-history
       status: "succeeded",
       after: { version: VERSION, buildId: f.trial.buildId },
     });
+    expect(run?.steps).toContainEqual(
+      expect.objectContaining({
+        step: "plugins",
+        status: "failed",
+        detail: expect.stringContaining("openclaw plugins update --all"),
+      }),
+    );
   },
 );
 
