@@ -127,6 +127,7 @@ packages/model-catalog-core/src/model-catalog-reasoning.ts
 packages/model-catalog-core/src/model-catalog-refs.ts
 packages/model-catalog-core/src/model-catalog-types.ts
 packages/model-catalog-core/src/model-inference-capabilities.ts
+packages/model-catalog-core/src/native-audio-route-capabilities.ts
 packages/model-catalog-core/src/provider-id.ts
 packages/model-catalog-core/src/provider-model-id-normalization.ts
 packages/model-catalog-core/src/provider-model-id-normalize.ts

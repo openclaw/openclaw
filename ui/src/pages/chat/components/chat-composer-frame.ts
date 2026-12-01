@@ -252,7 +252,7 @@ export function createChatComposerContext(
     !props.modelSwitching &&
     !isBusy &&
     !goalComposer.active &&
-    !/^[\s]*[\/!]/.test(draft);
+    !/^\s*[/!]/.test(draft);
   const isVoiceClip = (item: ChatAttachment) => item.inputMode === "native";
   const stagedVoiceClip = props.attachments?.some(isVoiceClip);
   const canSubmitDraft = (draft: string, submittingClip = false) =>
@@ -530,11 +530,10 @@ export function createChatComposerContext(
         issue: devicePicker.issue,
         mode: props.composerMicrophoneMode ?? "dictate",
         holdToRecord: props.composerMicrophoneGesture === "hold",
-        recording: Boolean(
+        recording:
           props.realtimeTalkActive ||
           voice.dictation.locksComposer ||
           voice.dictation.preparingClip,
-        ),
         showRealtimeCapability: props.composerMicrophoneMode === "talk",
         realtimeStatus: devicePicker.realtimeStatus,
         splitTalkMissing: devicePicker.splitTalkMissing,

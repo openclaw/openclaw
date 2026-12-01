@@ -1148,7 +1148,7 @@ describe("chat voice controls", () => {
   it.each([
     ["connecting", "Connecting voice input…"],
     ["thinking", "Asking the agent…"],
-  ] as const)("renders %s voice activity with the appropriate status region", (status, label) => {
+  ] as const)("announces %s voice activity", async (status, label) => {
     const inputLevel = new RealtimeTalkLevelSignal();
     inputLevel.set(0.64);
     const container = renderChatView({
@@ -1157,27 +1157,28 @@ describe("chat voice controls", () => {
       realtimeTalkInputLevel: inputLevel,
     });
 
-    const stopVoiceButton = container.querySelector('button[aria-label="Stop voice input"]');
-    const visualizer = stopVoiceButton?.querySelector<HTMLElement>(
-      `.agent-chat__voice-activity[data-status="${status}"]`,
+    const visualizer = await waitForElement(
+      container,
+      `button[aria-label="Stop voice input"] .agent-chat__voice-activity[data-status="${status}"]`,
     );
-    expect(visualizer?.getAttribute("data-level")).toBe(status === "connecting" ? "0" : "0.64");
-    expect(visualizer?.getAttribute("data-source")).toBe("microphone");
-    expect(visualizer?.getAttribute("aria-hidden")).toBe("true");
-    const statusRegion = container.querySelector(
+    expect(visualizer.getAttribute("data-level")).toBe(status === "connecting" ? "0" : "0.64");
+    expect(visualizer.getAttribute("data-source")).toBe("microphone");
+    expect(visualizer.getAttribute("aria-hidden")).toBe("true");
+    const statusRegion = await waitForElement(
+      container,
       status === "connecting"
         ? '[role="status"].agent-chat__talk-status'
         : '[role="status"].agent-chat__voice-status',
     );
-    expect(statusRegion?.getAttribute("aria-live")).toBe("polite");
-    expect(statusRegion?.getAttribute("aria-atomic")).toBe("true");
-    expect(statusRegion?.textContent?.trim()).toBe(label);
+    expect(statusRegion.getAttribute("aria-live")).toBe("polite");
+    expect(statusRegion.getAttribute("aria-atomic")).toBe("true");
+    expect(statusRegion.textContent?.trim()).toBe(label);
     if (status !== "connecting") {
       expect(container.querySelector(".agent-chat__talk-status")).toBeNull();
     }
   });
 
-  it("renders voice errors with the active-session controls", () => {
+  it("renders voice errors with the active-session controls", async () => {
     const detail = "Microphone unavailable";
     const onDismissRealtimeTalkError = vi.fn();
     const container = renderChatView({
@@ -1186,16 +1187,12 @@ describe("chat voice controls", () => {
       realtimeTalkDetail: detail,
       onDismissRealtimeTalkError,
     });
-    expect(
-      container
-        .querySelector('[role="alert"].agent-chat__composer-alert .callout__content')
-        ?.textContent?.trim(),
-    ).toBe(detail);
-    const stop = requireElement(
+    const alert = await waitForElement(
       container,
-      '[aria-label="Stop voice input"]',
-      "stop voice input button",
+      '[role="alert"].agent-chat__composer-alert .callout__content',
     );
+    expect(alert.textContent?.trim()).toBe(detail);
+    const stop = requireElement(container, '[aria-label="Stop voice input"]', "Stop button");
     expect(stop.classList.contains("chat-send-btn--voice-error")).toBe(true);
     expect(stop.querySelector(".agent-chat__voice-activity")).toBeNull();
     expect(container.querySelector(".agent-chat__voice-status")).toBeNull();
