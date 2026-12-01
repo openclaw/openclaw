@@ -25,25 +25,50 @@ final class ChatComposerAddRulesTests: XCTestCase {
         XCTAssertEqual(selection.attaching("c"), ["b", "c"])
     }
 
+    @MainActor
     func testSkillGoesInFrontOfTheDraftAndKeepsIt() {
-        XCTAssertEqual(OpenClawChatViewModel.draft("", insertingCommand: "/github"), "/github ")
+        XCTAssertEqual(OpenClawChatViewModel.draft("", insertingCommand: "/github", commands: []), "/github ")
         XCTAssertEqual(
-            OpenClawChatViewModel.draft("Which PRs touch the composer?", insertingCommand: "/github"),
+            OpenClawChatViewModel.draft("Which PRs touch the composer?", insertingCommand: "/github", commands: []),
             "/github Which PRs touch the composer?")
         XCTAssertEqual(
-            OpenClawChatViewModel.draft("  first line\nsecond line\n", insertingCommand: "/notion"),
+            OpenClawChatViewModel.draft("  first line\nsecond line\n", insertingCommand: "/notion", commands: []),
             "/notion first line\nsecond line\n")
     }
 
+    private let github = OpenClawChatCommandChoice(
+        id: "github", name: "github", textAliases: ["/gh"], description: "", source: .skill, acceptsArgs: true)
+
+    @MainActor
     func testSkillReplacesALeadingCommandOnly() {
         XCTAssertEqual(
-            OpenClawChatViewModel.draft("/github list my PRs", insertingCommand: "/gh_issues"),
+            OpenClawChatViewModel.draft("/gh list my PRs", insertingCommand: "/gh_issues", commands: [self.github]),
             "/gh_issues list my PRs")
-        XCTAssertEqual(OpenClawChatViewModel.draft("/github", insertingCommand: "/notion"), "/notion ")
+        XCTAssertEqual(
+            OpenClawChatViewModel.draft("/github", insertingCommand: "/notion", commands: [self.github]),
+            "/notion ")
+        // A usable skill can supply its own invocation before the catalog is available.
+        XCTAssertEqual(
+            OpenClawChatViewModel.draft("/github notes", insertingCommand: "/github", commands: []),
+            "/github notes")
         // A path or a doubled slash is text, not a command.
         XCTAssertEqual(
-            OpenClawChatViewModel.draft("//not a command", insertingCommand: "/notion"),
+            OpenClawChatViewModel.draft("//not a command", insertingCommand: "/notion", commands: [self.github]),
             "/notion //not a command")
+    }
+
+    @MainActor
+    func testSkillPreservesALeadingFilePath() {
+        XCTAssertEqual(
+            OpenClawChatViewModel.draft(
+                "/orchard/folio.txt compare notes", insertingCommand: "/github", commands: [self.github]),
+            "/github /orchard/folio.txt compare notes")
+        XCTAssertEqual(
+            OpenClawChatViewModel.draft(
+                "/gh@v2/README.md compare",
+                insertingCommand: "/github",
+                commands: [self.github]),
+            "/github /gh@v2/README.md compare")
     }
 
     func testConnectorTitleReadsTheServerNameAsAName() {

@@ -213,7 +213,7 @@ extension OpenClawChatViewModel {
         return String(name).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private static func isKnownSlashCommandText(
+    static func isKnownSlashCommandText(
         _ text: String,
         commands: [OpenClawChatCommandChoice]) -> Bool
     {

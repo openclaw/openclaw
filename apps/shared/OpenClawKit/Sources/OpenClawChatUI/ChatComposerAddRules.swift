@@ -27,10 +27,19 @@ struct ChatRecentPhotoSelection: Equatable {
 extension OpenClawChatViewModel {
     /// The draft with `invocation` in front of it. A command already leading the draft is replaced, and the rest
     /// of the draft is kept as it is.
-    nonisolated static func draft(_ draft: String, insertingCommand invocation: String) -> String {
+    static func draft(
+        _ draft: String,
+        insertingCommand invocation: String,
+        commands: [OpenClawChatCommandChoice]) -> String
+    {
         var rest = draft.drop(while: \.isWhitespace)
-        if rest.hasPrefix("/"), !rest.hasPrefix("//") {
-            rest = rest.drop(while: { !$0.isWhitespace }).drop(while: { $0 == " " || $0 == "\t" })
+        let token = rest.prefix { !$0.isWhitespace }
+        // An @ suffix can address a command, but a later slash belongs to a path.
+        let isKnownCommand = !token.dropFirst().contains("/") && self.isKnownSlashCommandText(
+            String(token),
+            commands: commands)
+        if token == invocation || isKnownCommand {
+            rest = rest[token.endIndex...].drop(while: { $0 == " " || $0 == "\t" })
         }
         // The space after the command stays, so the caret lands ready for the request.
         return invocation + " " + rest
@@ -62,7 +71,8 @@ extension OpenClawChatViewModel {
 
     /// Puts the skill's command in front of the draft. Nothing runs until the draft is sent.
     func insertComposerSkill(_ skill: OpenClawChatComposerSkill) {
-        self.input = Self.draft(self.input, insertingCommand: self.composerSkillInvocation(skill))
+        self.input = Self.draft(
+            self.input, insertingCommand: self.composerSkillInvocation(skill), commands: self.slashCommands)
         self.errorText = nil
     }
 
