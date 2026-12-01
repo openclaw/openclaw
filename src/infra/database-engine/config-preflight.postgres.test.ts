@@ -188,7 +188,7 @@ it.skipIf(!connection)(
   async () => {
     await withHistoricalPostgresState(
       { channels: { msteams: { enabled: true } } },
-      async ({ state, completion }) => {
+      async ({ state, source, completion }) => {
         const authored = await fs.readFile(state.configPath, "utf8");
         const prepared = resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli);
         const distRoot = fileURLToPath(new URL("./", prepared));
@@ -243,9 +243,9 @@ it.skipIf(!connection)(
         expect(output).toContain("Pinned channels.msteams.legacyWebhook");
         expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toMatchObject({
           ...JSON.parse(authored),
-          plugins: { allow: expect.arrayContaining(["skill-workshop"]) },
+          plugins: { ...source.plugins, allow: expect.arrayContaining(["msteams"]) },
         });
-        await expect(fs.stat(`${state.configPath}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await fs.readFile(`${state.configPath}.bak`, "utf8")).toBe(authored);
         expect(await completion()).toBeUndefined();
       },
     );
@@ -272,7 +272,7 @@ it.skipIf(!connection)(
         expect(await completion()).toEqual({ ...prior, msteams: [] });
         expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toMatchObject({
           ...JSON.parse(authored),
-          plugins: { allow: expect.arrayContaining(["skill-workshop"]) },
+          plugins: { ...source.plugins, allow: expect.arrayContaining(["msteams"]) },
         });
         await closeStateDatabaseForTest();
         resetDatabaseEngineSelectionForTest();

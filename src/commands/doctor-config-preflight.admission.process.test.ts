@@ -598,9 +598,11 @@ it.each<[string, string, boolean, string?]>([
       expect(result.stderr, output).toContain("__REFUSED__");
       expect(output).toContain(recovery);
       expect(output).toContain(reason);
+      expect(fs.readFileSync(configPath)).toEqual(configBefore);
     } else {
       expect(result.stdout, output).toContain("__READY__");
       expect(output).not.toContain("__REFUSED__");
+      expect(JSON.parse(fs.readFileSync(configPath, "utf8"))).toMatchObject(config);
       expect(fs.existsSync(approvalsPath)).toBe(false);
       expect(fs.existsSync(`${approvalsPath}.doctor-importing`)).toBe(false);
       const archives = fs
@@ -651,7 +653,6 @@ it.each<[string, string, boolean, string?]>([
       ).toEqual([]);
     }
     expect(fs.readFileSync(legacyPath)).toEqual(before);
-    expect(fs.readFileSync(configPath)).toEqual(configBefore);
     expect(hasActiveStartupMigrationLeaseForTest({ env })).toBe(false);
   },
   75_000,

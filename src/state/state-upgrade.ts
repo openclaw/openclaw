@@ -140,9 +140,7 @@ export async function upgradeStateDirectory(params: {
   let configRepair: AutomaticConfigRepairPlan | null = null;
   if (convergenceNeeded || !snapshot.valid || heartbeatMigration) {
     try {
-      configRepair = await withArtifactPreservingStateReads(() =>
-        planAutomaticConfigRepair(snapshot, heartbeatMigration, env),
-      );
+      configRepair = await planAutomaticConfigRepair(snapshot, heartbeatMigration, env);
     } catch (error) {
       if (!snapshot.valid) {
         throw error;

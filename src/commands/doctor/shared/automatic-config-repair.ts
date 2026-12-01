@@ -125,10 +125,7 @@ async function planConfigRepair(
   });
   const normalized = inheritLegacyDefaultAgentId(migration.next ?? migrationSource, migrated);
   const primary = pluginContracts
-    ? await withArtifactPreservingStateReads(
-        () => preserveImplicitOpenAIPrimary(normalized, { env }),
-        { agentDatabases: true },
-      )
+    ? await preserveImplicitOpenAIPrimary(normalized, { env })
     : { config: normalized, changes: [] };
   // Backup discovers owners before durable heartbeat retirement; its view must
   // never become the writable repair or replace the captured original bytes.
@@ -209,7 +206,10 @@ export async function planAutomaticConfigRepair(
   additionalMigration?: { config: OpenClawConfig; changes: string[]; pendingStateMigration?: true },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<AutomaticConfigRepairPlan | null> {
-  return planConfigRepair(snapshot, { pluginContracts: true, env }, additionalMigration);
+  return withArtifactPreservingStateReads(
+    () => planConfigRepair(snapshot, { pluginContracts: true, env }, additionalMigration),
+    { agentDatabases: true },
+  );
 }
 
 /** Core-only admission can inspect a candidate without obtaining a writable repair plan. */

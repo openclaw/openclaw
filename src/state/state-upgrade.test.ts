@@ -415,9 +415,8 @@ it.each([false, true])(
               })
             : expected,
         );
-        expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toEqual(
-          expect.any(String),
-        );
+        const build = readMachineState("state.upgrade.convergedBuild", { env: state.env });
+        expect(build).toBeTypeOf("string");
         const adopted = (await loadCronJobsStore(storePath)).jobs;
         await upgradeStateOnGatewayStart(state.env, () => true);
         expect(adoption).toHaveBeenCalledOnce();
