@@ -53,6 +53,7 @@ import { projectOwner } from "../../lib/reactive/projection.ts";
 import { createScrollPosition } from "../../lib/reactive/scroll-state.ts";
 import { uploadsEnabled } from "../../lib/uploads.ts";
 import { PROFILE_SETTINGS_TARGET_IDS } from "../config/settings-targets.ts";
+import { ChannelAccounts } from "./channel-accounts.tsx";
 import { DiscordIdentity } from "./discord-identity.tsx";
 import { ModelAccounts } from "./model-accounts.tsx";
 import { OpenClawIdIdentity } from "./openclaw-id-identity.tsx";
@@ -494,6 +495,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
                 />
                 <Show when={!isOwnerProfile()}>
                   <OpenClawIdIdentity />
+                  <ChannelAccounts />
                 </Show>
                 <Show when={view().identityError}>
                   <div class="settings-row identity-error" role="alert" data-settings-info>

@@ -38,6 +38,8 @@ export const databaseWorkerCoreTestFiles = [
   // Real fork recap delivery uses the host-owned SQLite broker.
   "src/auto-reply/reply/commands-fork.test.ts",
   "src/auto-reply/reply/commands-fork.authorization.test.ts",
+  // Direct-message link codes write the canonical channel identity link.
+  "src/auto-reply/reply/channel-link-code.test.ts",
   "src/agents/openclaw-tools.workshop-contract.test.ts",
   "src/agents/harness/context-media-runtime.test.ts",
   "src/agents/subagents/registry/subagent-controller-inputs.test.ts",

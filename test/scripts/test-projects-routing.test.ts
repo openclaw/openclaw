@@ -137,8 +137,10 @@ describe("test-projects args", () => {
     );
   });
 
-  it("uses compiled workers for repair tests while retaining packaged-runtime prerequisites", () => {
-    const repair = "src/cli/update-cli/update-command-post-update-repair.test.ts";
+  it.each([
+    "src/cli/update-cli/update-command-post-update-repair.test.ts",
+    "src/infra/update-managed-service-handoff-lifecycle.test.ts",
+  ])("uses compiled workers for %s while retaining packaged-runtime prerequisites", (repair) => {
     const recovery = "src/cli/update-cli/update-command-post-update-recovery.test.ts";
     const selection = { includePatterns: [repair] };
     expect(resolveVitestPretestBuildMode([selection])).toBeUndefined();
