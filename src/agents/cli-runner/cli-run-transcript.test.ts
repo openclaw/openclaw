@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterAll, afterEach, expect, it, onTestFinished } from "vitest";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { applyAssistantDeliveryDirectives } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -18,6 +19,7 @@ import {
   type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { persistCliTurnTranscript } from "../command/transcript-persistence.js";
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
 import {
   buildCliAssistantTranscriptUsage,
@@ -207,3 +209,78 @@ it.each([
     ]);
   },
 );
+
+it("keeps turn usage when a message-tool reply already delivered the answer", async () => {
+  const { target, runParams, persist } = await transcriptFixture("delivered");
+  const usage = { input: 3, output: 120, cacheRead: 250_000, cacheWrite: 9_000 };
+  const result = await persist({
+    text: "",
+    usage: (
+      await buildCliAssistantTranscriptUsage({
+        runParams: { provider: "claude-cli", config: {} },
+        modelId: "claude-sonnet-4-6",
+        usage,
+      })
+    ).usage,
+  });
+  // The delivered reply stays the run's answer; the receipt only says its usage is recorded.
+  expect(result).toEqual({ owned: false, turnUsagePersisted: true });
+  const messages = await transcriptMessages(target);
+  expect(messages).toMatchObject([
+    {
+      role: "assistant",
+      idempotencyKey: "cli-usage:cli-delivered-run",
+      content: [],
+      stopReason: "stop",
+      display: false,
+      provider: "claude-cli",
+      usage: expect.objectContaining(usage),
+    },
+  ]);
+  expect(sanitizeChatHistoryMessages(messages)).toEqual([]);
+  // A retried commit and the command fallback without a receipt reuse the same row.
+  await persist({ text: "", usage: (messages[0] as AssistantMessage).usage });
+  await persistCliTurnTranscript({
+    ...target,
+    body: "",
+    sessionEntry: undefined,
+    sessionAgentId: "main",
+    sessionCwd: runParams.workspaceDir,
+    config: {},
+    runId: runParams.runId,
+    skipUserTurn: true,
+    result: {
+      payloads: [
+        setReplyPayloadMetadata(
+          { text: "Sent" },
+          { sourceReplyTranscriptMirror: { sessionKey: target.sessionKey, text: "Sent" } },
+        ),
+      ],
+      meta: {
+        durationMs: 0,
+        agentMeta: {
+          sessionId: "native",
+          provider: "claude-cli",
+          model: "claude-sonnet-4-6",
+          diagnosticUsage: usage,
+        },
+      },
+    },
+  });
+  expect(await transcriptMessages(target)).toHaveLength(1);
+});
+
+it("writes nothing for an empty turn that measured no tokens", async () => {
+  const { target, persist } = await transcriptFixture("unmeasured");
+  expect(await persist({ text: "" })).toEqual({ owned: false });
+  await persist({
+    text: "",
+    usage: (
+      await buildCliAssistantTranscriptUsage({
+        runParams: { provider: "claude-cli", config: {} },
+        modelId: "claude-sonnet-4-6",
+      })
+    ).usage,
+  });
+  expect(await transcriptMessages(target)).toEqual([]);
+});

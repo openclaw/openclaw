@@ -1,0 +1,202 @@
+title: Claude CLI message-tool final reply keeps turn usage
+
+scenario:
+  id: claude-cli-message-tool-final-usage
+  surface: models
+  gatewayConfigPatch:
+    tools:
+      alsoAllow:
+        - message
+    agents:
+      entries:
+        qa:
+          tools:
+            alsoAllow:
+              - message
+  coverage:
+    primary:
+      - observability.model-usage
+    secondary:
+      - anthropic.claude-cli-compatibility
+  objective: Verify a Claude CLI turn that answers through the message tool with final true is counted in session usage with the whole-turn token total.
+  successCriteria:
+    - A source-shaped Claude CLI fixture calls the real message tool over the MCP loopback with final true.
+    - The reply reaches the qa-channel conversation exactly once and the host ends the turn without a Claude usage result.
+    - sessions.usage reports the turn's input, cache and final output tokens rebuilt from the call's stream events.
+    - Chat history shows the delivered reply and no empty usage row.
+  docsRefs:
+    - docs/gateway/cli-backends.md
+    - docs/concepts/usage-tracking.md
+  codeRefs:
+    - src/agents/cli-output-stream.ts
+    - src/agents/cli-runner/cli-run-transcript.ts
+    - extensions/anthropic/cli.runtime.ts
+  execution:
+    kind: flow
+    channel: qa-channel
+    retryCount: 0
+    suiteIsolation: isolated
+    isolationReason: Replaces the ephemeral gateway model route with a source-shaped Claude CLI fixture.
+    summary: Run a Claude CLI fixture that replies with the message tool (final true) and prove sessions.usage counts the turn.
+    config:
+      modelRef: anthropic/claude-haiku-4-5
+      modelId: claude-haiku-4-5
+      conversationId: qa-claude-cli-final-usage
+      finalMarker: CLAUDE-CLI-FINAL-USAGE-OK
+      expectedUsage:
+        input: 1200
+        cacheRead: 3400
+        cacheWrite: 560
+        output: 78
+        totalTokens: 5238
+      fixtureSource: |-
+        #!/usr/bin/env node
+        const fs = require("node:fs");
+        const { createInterface } = require("node:readline");
+        if (process.argv.includes("auth") && process.argv.includes("status")) {
+          process.stdout.write(`${JSON.stringify({ loggedIn: true, authMethod: "fixture" })}\n`);
+          process.exit(0);
+        }
+        if (process.argv.includes("--version")) {
+          process.stdout.write("2.1.252\n");
+          process.exit(0);
+        }
+        const argValue = (name) => {
+          const index = process.argv.indexOf(name);
+          return index >= 0 ? process.argv[index + 1] : undefined;
+        };
+        // The runner removes the MCP config after startup, so read it now.
+        const mcpConfigPath = argValue("--mcp-config");
+        const mcpServer = mcpConfigPath
+          ? JSON.parse(fs.readFileSync(mcpConfigPath, "utf8")).mcpServers?.openclaw
+          : undefined;
+        const sessionId = argValue("--session-id") ?? argValue("--resume") ?? "00000000-0000-4000-8000-000000000001";
+        const marker = "CLAUDE-CLI-FINAL-USAGE-OK";
+        const send = (frame) => process.stdout.write(`${JSON.stringify(frame)}\n`);
+        const expand = (value) => value.replace(/\$\{([A-Z0-9_]+)\}/g, (_, key) => process.env[key] ?? "");
+        let rpcId = 0;
+        const rpc = async (method, params) => {
+          const headers = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+          for (const [key, value] of Object.entries(mcpServer.headers ?? {})) {
+            headers[key] = expand(String(value));
+          }
+          const response = await fetch(mcpServer.url, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, ...(params ? { params } : {}) }),
+          });
+          return JSON.parse((await response.text()).trim());
+        };
+        const startUsage = { input_tokens: 1200, cache_read_input_tokens: 3400, cache_creation_input_tokens: 560, output_tokens: 1 };
+        const toolInput = { action: "send", message: marker, final: true };
+        const emitTurn = async () => {
+          send({ type: "system", subtype: "init", session_id: sessionId, tools: ["mcp__openclaw__message"], mcp_servers: [{ name: "openclaw", status: "connected" }] });
+          send({ type: "stream_event", session_id: sessionId, event: { type: "message_start", message: { id: "msg-final-usage-1", role: "assistant", content: [], usage: startUsage } } });
+          send({ type: "assistant", session_id: sessionId, message: { id: "msg-final-usage-1", role: "assistant", content: [{ type: "tool_use", id: "toolu-final-usage-1", name: "mcp__openclaw__message", input: toolInput }], stop_reason: null, usage: startUsage } });
+          send({ type: "stream_event", session_id: sessionId, event: { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 78 } } });
+          send({ type: "stream_event", session_id: sessionId, event: { type: "message_stop" } });
+          await rpc("tools/list");
+          const result = await rpc("tools/call", { name: "message", arguments: toolInput });
+          const text = (result.result?.content ?? []).map((block) => block.text ?? "").join("\n") || JSON.stringify(result.error ?? result);
+          // No result frame: after a final source reply the host ends the turn itself.
+          send({ type: "user", session_id: sessionId, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu-final-usage-1", content: text, is_error: Boolean(result.error || result.result?.isError) }] } });
+        };
+        (async () => {
+          for await (const line of createInterface({ input: process.stdin })) {
+            const message = JSON.parse(line);
+            if (message.type === "control_request" && message.request?.subtype === "initialize") {
+              send({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response: { commands: [], models: [] } } });
+            } else if (message.type === "user") {
+              await emitTurn();
+            }
+          }
+        })().catch((error) => {
+          process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);
+          process.exitCode = 1;
+        });
+
+flow:
+  steps:
+    - name: counts a Claude CLI turn answered by the message tool
+      actions:
+        - set: fixtureDir
+          value:
+            expr: path.join(env.gateway.tempRoot, "claude-cli-fixture")
+        - set: fixturePath
+          value:
+            expr: path.join(fixtureDir, "claude")
+        - call: fs.mkdir
+          args: [{ ref: fixtureDir }, { recursive: true }]
+        - call: fs.writeFile
+          args: [{ ref: fixturePath }, { ref: config.fixtureSource }, utf8]
+        - call: fs.chmod
+          args: [{ ref: fixturePath }, 493]
+        - call: env.gateway.restartAfterStateMutation
+          args:
+            - lambda:
+                async: true
+                params: [ctx]
+                expr: |-
+                  (async () => {
+                    const cfg = JSON.parse(await fs.readFile(ctx.configPath, "utf8"));
+                    ctx.runtimeEnv.PATH = `${fixtureDir}${path.delimiter}${ctx.runtimeEnv.PATH ?? ""}`;
+                    cfg.plugins = cfg.plugins ?? {};
+                    cfg.plugins.allow = [...new Set([...(cfg.plugins.allow ?? []), "anthropic"])];
+                    cfg.plugins.entries = cfg.plugins.entries ?? {};
+                    cfg.plugins.entries.anthropic = { enabled: true };
+                    cfg.models = cfg.models ?? { mode: "merge", providers: {} };
+                    cfg.models.mode = "merge";
+                    cfg.models.providers = cfg.models.providers ?? {};
+                    cfg.models.providers.anthropic = {
+                      models: [{ id: config.modelId, name: "Claude CLI fixture" }],
+                    };
+                    cfg.agents.defaults.model = { primary: config.modelRef };
+                    cfg.agents.defaults.models = {
+                      [config.modelRef]: { agentRuntime: { id: "claude-cli" } },
+                    };
+                    cfg.agents.defaults.modelPolicy = { allow: [config.modelRef] };
+                    cfg.agents.entries.qa.model = { primary: config.modelRef };
+                    await fs.writeFile(ctx.configPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
+                  })()
+        - call: waitForGatewayHealthy
+          args: [{ ref: env }, 60000]
+        - call: waitForQaChannelReady
+          args: [{ ref: env }, 60000]
+        - call: reset
+        - set: sessionKey
+          value:
+            expr: "`agent:qa:qa-channel:group:group:${config.conversationId}`"
+        - set: sinceIndex
+          value:
+            expr: "state.getSnapshot().messages.filter((row) => row.direction === 'outbound').length"
+        - set: sent
+          value:
+            expr: "await transport.sendInbound({ conversation: { id: config.conversationId, kind: 'group' }, senderId: 'qa-claude-cli-operator', senderName: 'QA Claude CLI Operator', text: '@openclaw Reply through the message tool.' })"
+        - set: reply
+          value:
+            expr: "await waitForCondition(() => state.getSnapshot().messages.filter((row) => row.direction === 'outbound').slice(sinceIndex).find((row) => row.conversation.id === config.conversationId && row.text.includes(config.finalMarker)), 90000, 250)"
+        - set: usageReport
+          value:
+            expr: "await waitForCondition(async () => { const report = await env.gateway.call('sessions.usage', { key: sessionKey, agentId: 'qa', range: 'all', limit: 1 }, { timeoutMs: 30000 }); const row = report.sessions?.find((session) => session.key === sessionKey); return row?.usage?.totalTokens > 0 ? row : undefined; }, 30000, 500).catch(async () => (await env.gateway.call('sessions.usage', { key: sessionKey, agentId: 'qa', range: 'all', limit: 1 }, { timeoutMs: 30000 })).sessions?.find((session) => session.key === sessionKey) ?? null)"
+        - set: replies
+          value:
+            expr: "state.getSnapshot().messages.filter((row) => row.direction === 'outbound').slice(sinceIndex).filter((row) => row.conversation.id === config.conversationId && row.text.includes(config.finalMarker))"
+        - set: history
+          value:
+            expr: "await env.gateway.call('chat.history', { sessionKey, limit: 20 }, { timeoutMs: 30000 })"
+        - set: emptyAssistantRows
+          value:
+            expr: "(history.messages ?? []).filter((message) => message.role === 'assistant' && (!Array.isArray(message.content) || message.content.length === 0))"
+        - assert:
+            expr: "replies.length === 1"
+            message:
+              expr: "`expected one delivered final reply, got ${replies.length}`"
+        - assert:
+            expr: "usageReport?.usage?.totalTokens === config.expectedUsage.totalTokens && usageReport.usage.input === config.expectedUsage.input && usageReport.usage.output === config.expectedUsage.output && usageReport.usage.cacheRead === config.expectedUsage.cacheRead && usageReport.usage.cacheWrite === config.expectedUsage.cacheWrite"
+            message:
+              expr: "`message-tool turn usage was not counted: ${JSON.stringify(usageReport?.usage ?? null)}`"
+        - assert:
+            expr: "emptyAssistantRows.length === 0"
+            message:
+              expr: "`chat history shows an empty assistant row: ${JSON.stringify(emptyAssistantRows)}`"
+      detailsExpr: "JSON.stringify({ verdict: 'PASS', scenario: scenario.id, providerPath: 'claude-cli-fixture', finalReplies: replies.length, usage: { input: usageReport.usage.input, output: usageReport.usage.output, cacheRead: usageReport.usage.cacheRead, cacheWrite: usageReport.usage.cacheWrite, totalTokens: usageReport.usage.totalTokens }, historyRows: (history.messages ?? []).map((message) => message.role) })"

@@ -1,7 +1,9 @@
 import path from "node:path";
 import { afterAll, expect, it } from "vitest";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import {
   findTranscriptEvent,
+  loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -88,4 +90,44 @@ it.each(["CLI", "ACP"] as const)("recovers full %s answer after a later turn", a
   expect(found?.event).toMatchObject({
     message: { ...assistantMessage(finalText), __openclaw: { runId } },
   });
+});
+
+it.each([
+  { receipt: false, rows: 1 },
+  { receipt: true, rows: 0 },
+])("writes a message-tool turn's usage only without a runner receipt", async (t) => {
+  const common = { ...(await createSession()), runId: "run-cli-message-tool", skipUserTurn: true };
+  const diagnosticUsage = { input: 6, output: 77, cacheRead: 54_631 };
+  await persistCliTurnTranscript({
+    ...common,
+    result: {
+      payloads: [
+        setReplyPayloadMetadata(
+          { text: "Sent" },
+          { sourceReplyTranscriptMirror: { sessionKey: common.sessionKey, text: "Sent" } },
+        ),
+      ],
+      meta: {
+        durationMs: 0,
+        agentMeta: {
+          sessionId: "native",
+          provider: "claude-cli",
+          model: "claude-sonnet-4-6",
+          lastCallUsage: { input: 2, output: 1, cacheRead: 27_376 },
+          diagnosticUsage,
+          ...(t.receipt ? { turnUsagePersisted: true as const } : {}),
+        },
+      },
+    },
+  });
+  const rows = (await loadTranscriptEvents(common)).flatMap((event) =>
+    typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
+  );
+  expect(rows).toHaveLength(t.rows);
+  if (t.rows) {
+    expect(rows[0]).toMatchObject({
+      idempotencyKey: "cli-usage:run-cli-message-tool",
+      usage: expect.objectContaining(diagnosticUsage),
+    });
+  }
 });

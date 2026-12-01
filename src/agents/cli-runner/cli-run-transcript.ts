@@ -52,7 +52,11 @@ import type { AgentMessage } from "../runtime/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
-import { cliAssistantItemId, cliInterimAssistantItemId } from "./assistant-identity.js";
+import {
+  cliAssistantItemId,
+  cliInterimAssistantItemId,
+  cliTurnUsageItemId,
+} from "./assistant-identity.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
@@ -248,6 +252,75 @@ function buildCliTranscriptCounters(
   return usage?.contextUsage ? { ...counters, contextUsage: usage.contextUsage } : counters;
 }
 
+function hasMeasuredUsage(usage: Usage | undefined): usage is Usage {
+  return Boolean(
+    usage &&
+    [usage.input, usage.output, usage.cacheRead, usage.cacheWrite].some((count) => count > 0),
+  );
+}
+
+/**
+ * Keeps the turn's usage when no answer row is written: a message-tool reply already owns the
+ * visible answer, and the CLI reports its token total only once, at the end of the turn. The row
+ * has no content and stays out of chat display. It matches the command fallback's usage row and
+ * key, and returns true once the row exists so that fallback skips its own write.
+ */
+async function persistCliTurnUsageWithoutReply(params: {
+  runParams: RunCliAgentParams;
+  modelId: string;
+  usage?: Usage;
+}): Promise<boolean> {
+  const { runParams, usage } = params;
+  if (!hasMeasuredUsage(usage) || !runParams.persistAssistantTranscript || !runParams.sessionKey) {
+    return false;
+  }
+  const hide = <T extends AgentMessage>(message: T): T =>
+    projectAgentHarnessTranscriptMessageForDisplay({
+      runId: runParams.runId,
+      hidden: true,
+      message,
+    });
+  try {
+    const result = await appendExactAssistantMessageToSessionTranscript({
+      sessionKey: runParams.sessionKey,
+      agentId: runParams.agentId,
+      expectedSessionId: runParams.sessionId,
+      ...(runParams.expectedLifecycleRevision !== undefined
+        ? { expectedLifecycleRevision: runParams.expectedLifecycleRevision }
+        : {}),
+      ...(runParams.expectedWriterRunId !== undefined
+        ? { expectedWriterRunId: runParams.expectedWriterRunId }
+        : {}),
+      storePath: runParams.storePath,
+      idempotencyKey: cliTurnUsageItemId(runParams.runId),
+      runId: runParams.runId,
+      config: runParams.config,
+      beforeMessageWrite: (write) => {
+        const message = runAgentHarnessBeforeMessageWriteHook({
+          ...write,
+          message: hide(write.message),
+        });
+        return message ? hide(message) : null;
+      },
+      message: buildAssistantMessage({
+        model: { api: "cli", provider: runParams.provider, id: params.modelId },
+        content: [],
+        stopReason: "stop",
+        usage,
+      }),
+    });
+    if (!result.ok) {
+      log.warn(`CLI turn usage persistence skipped: ${result.reason}`);
+      return false;
+    }
+    log.debug(`CLI run ${runParams.runId} recorded turn usage without an assistant reply row`);
+    return true;
+  } catch (error) {
+    log.warn(`CLI turn usage persistence failed: ${formatErrorMessage(error)}`);
+    return false;
+  }
+}
+
 export async function persistCliAssistantTranscript(params: {
   runParams: RunCliAgentParams;
   text: string;
@@ -267,6 +340,8 @@ export async function persistCliAssistantTranscript(params: {
 }): Promise<{
   owned: boolean;
   idempotencyKey?: string;
+  /** The turn's usage row exists; the visible answer is still owned by the delivered reply. */
+  turnUsagePersisted?: true;
   terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
 }> {
   const { runParams } = params;
@@ -295,9 +370,14 @@ export async function persistCliAssistantTranscript(params: {
     }
   }
   if (runParams.currentInboundEventKind === "room_event" || !params.text) {
+    const turnUsagePersisted =
+      runParams.currentInboundEventKind !== "room_event" &&
+      !params.interim &&
+      (await persistCliTurnUsageWithoutReply(params));
     const admission = runParams.userTurnTranscriptRecorder?.getAdmissionReceipt();
     return {
       owned: runParams.currentInboundEventKind === "room_event",
+      ...(turnUsagePersisted ? { turnUsagePersisted: true as const } : {}),
       ...(admission ? { terminalAnchor: admission } : {}),
     };
   }

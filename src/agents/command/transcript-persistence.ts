@@ -23,6 +23,7 @@ import {
   classifyAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../agent-run-terminal-outcome.js";
+import { cliTurnUsageItemId } from "../cli-runner/assistant-identity.js";
 import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
@@ -284,7 +285,9 @@ export async function persistCliTurnTranscript(
   const { result, skipUserTurn: requestedSkipUserTurn, ...transcript } = params;
   const replyText = resolveCliTranscriptReplyText(result);
   const skipUserTurn = requestedSkipUserTurn === true;
-  const assistantUsageOnly = hasSourceReplyTranscriptMirrors(result);
+  // The runner already wrote this turn's usage row, so another one would count the turn twice.
+  const assistantUsageOnly =
+    hasSourceReplyTranscriptMirrors(result) && result.meta.agentMeta?.turnUsagePersisted !== true;
 
   return await persistTextTurnTranscript({
     ...transcript,
@@ -295,7 +298,7 @@ export async function persistCliTurnTranscript(
     // Mirrors carry no usage. Keep the whole-turn counters without another visible reply.
     assistantUsageOnly,
     assistantIdempotencyKey:
-      assistantUsageOnly && params.runId ? `cli-usage:${params.runId}` : undefined,
+      assistantUsageOnly && params.runId ? cliTurnUsageItemId(params.runId) : undefined,
     assistant: {
       api: "cli",
       provider: result.meta.agentMeta?.provider?.trim() ?? "cli",

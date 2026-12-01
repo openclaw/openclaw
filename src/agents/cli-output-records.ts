@@ -144,6 +144,40 @@ function normalizeCliUsageRecord(raw: unknown): CliUsage | undefined {
   return Object.values(cliUsage).some((value) => (value ?? 0) > 0) ? cliUsage : undefined;
 }
 
+const CLI_USAGE_COUNTERS = [
+  "input",
+  "output",
+  "cacheRead",
+  "cacheWrite",
+  "cacheWrite1h",
+  "total",
+] as const;
+
+/** Merges two snapshots of the same model call, keeping each counter's largest value. */
+export function maxCliUsage(a: CliUsage, b: CliUsage): CliUsage {
+  const merged: CliUsage = {};
+  for (const key of CLI_USAGE_COUNTERS) {
+    const value = Math.max(a[key] ?? 0, b[key] ?? 0);
+    if (value > 0) {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+
+/** Adds per-call usage snapshots into one turn total; undefined when nothing was measured. */
+export function sumCliUsage(calls: Iterable<CliUsage>): CliUsage | undefined {
+  const sum: CliUsage = {};
+  for (const call of calls) {
+    for (const key of CLI_USAGE_COUNTERS) {
+      if (call[key]) {
+        sum[key] = (sum[key] ?? 0) + call[key];
+      }
+    }
+  }
+  return Object.values(sum).some((value) => (value ?? 0) > 0) ? sum : undefined;
+}
+
 export function readCliUsage(parsed: Record<string, unknown>): CliUsage | undefined {
   return (
     normalizeCliUsageRecord(isRecord(parsed.message) ? parsed.message.usage : undefined) ??
