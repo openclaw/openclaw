@@ -164,28 +164,26 @@ export async function detectZaiEndpoint(params: {
 
   const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 5_000);
   const probeCandidates = (() => {
+    const codingPrimary = PROBE_ENDPOINTS.map<ProbeCandidate>(({ endpoint, codingBaseUrl }) => ({
+      endpoint: `coding-${endpoint}`,
+      baseUrl: codingBaseUrl,
+      modelId: ZAI_CODING_DEFAULT_MODEL_ID,
+      note: `Verified GLM-5.3 on coding-${endpoint} endpoint.`,
+    }));
     const general = PROBE_ENDPOINTS.map<ProbeCandidate>(({ endpoint, baseUrl }) => ({
       endpoint,
       baseUrl,
       modelId: ZAI_DEFAULT_MODEL_ID,
       note: `Verified GLM-5.2 on ${endpoint} endpoint.`,
     }));
-    const codingModels = PROBE_ENDPOINTS.flatMap<ProbeCandidate>(({ endpoint, codingBaseUrl }) => [
-      {
-        endpoint: `coding-${endpoint}`,
-        baseUrl: codingBaseUrl,
-        modelId: ZAI_CODING_DEFAULT_MODEL_ID,
-        note: `Verified GLM-5.3 on coding-${endpoint} endpoint.`,
-      },
-      {
-        endpoint: `coding-${endpoint}`,
-        baseUrl: codingBaseUrl,
-        modelId: "glm-5.1",
-        note: `Verified GLM-5.1 on coding-${endpoint} endpoint; GLM-5.3 is unavailable.`,
-        fallback: true,
-      },
-    ]);
-    const codingFallback = PROBE_ENDPOINTS.map<ProbeCandidate>(({ endpoint, codingBaseUrl }) => ({
+    const coding51 = PROBE_ENDPOINTS.map<ProbeCandidate>(({ endpoint, codingBaseUrl }) => ({
+      endpoint: `coding-${endpoint}`,
+      baseUrl: codingBaseUrl,
+      modelId: "glm-5.1",
+      note: `Verified GLM-5.1 on coding-${endpoint} endpoint; GLM-5.3 is unavailable.`,
+      fallback: true,
+    }));
+    const coding47 = PROBE_ENDPOINTS.map<ProbeCandidate>(({ endpoint, codingBaseUrl }) => ({
       endpoint: `coding-${endpoint}`,
       baseUrl: codingBaseUrl,
       modelId: "glm-4.7",
@@ -193,7 +191,7 @@ export async function detectZaiEndpoint(params: {
       fallback: true,
     }));
 
-    const candidates = [...general, ...codingModels, ...codingFallback];
+    const candidates = [...codingPrimary, ...general, ...coding51, ...coding47];
     switch (params.endpoint) {
       case "global":
       case "cn":

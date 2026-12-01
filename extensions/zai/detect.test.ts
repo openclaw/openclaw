@@ -79,6 +79,20 @@ describe("detectZaiEndpoint", () => {
       expected: { endpoint: string; modelId: string } | null;
     }> = [
       {
+        responses: [
+          ["global", "glm-5.2", 200],
+          ["coding-global", "glm-5.3", 200],
+        ],
+        expected: { endpoint: "coding-global", modelId: "glm-5.3" },
+      },
+      {
+        responses: [
+          ["cn", "glm-5.2", 200],
+          ["coding-cn", "glm-5.3", 200],
+        ],
+        expected: { endpoint: "coding-cn", modelId: "glm-5.3" },
+      },
+      {
         responses: [["global", "glm-5.2", 200]],
         expected: { endpoint: "global", modelId: "glm-5.2" },
       },
