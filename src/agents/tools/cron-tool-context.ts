@@ -3,7 +3,7 @@ import { getRuntimeConfig } from "../../config/config.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { REMINDER_CONTEXT_MESSAGES_MAX } from "./cron-tool-schema.js";
 import type { ChatMessage, GatewayToolCaller } from "./cron-tool.types.js";
-import type { GatewayCallOptions } from "./gateway.js";
+import { readGatewayCallOptions, type GatewayCallOptions } from "./gateway.js";
 import { resolveInternalSessionKey, resolveMainSessionAlias } from "./sessions-helpers.js";
 
 const REMINDER_CONTEXT_PER_MESSAGE_MAX = 220;
@@ -82,5 +82,14 @@ export async function buildReminderContextLines(params: {
     return lines;
   } catch {
     return [];
+  }
+}
+
+/** A forced run's model-authored Gateway wait; invalid input stays with tool validation. */
+export function readCronRunGatewayTimeoutMs(args: Record<string, unknown>): number | undefined {
+  try {
+    return readGatewayCallOptions(args).timeoutMs;
+  } catch {
+    return undefined;
   }
 }

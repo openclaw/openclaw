@@ -14,4 +14,12 @@ describe("automations execution budget", () => {
     expect(tool.getExecutionTimeoutMs?.({ action: "list" })).toBeUndefined();
     expect(tool.getExecutionTimeoutMs?.(undefined)).toBeUndefined();
   });
+  it("never throws for an invalid timeout while the watchdog resolves the budget", () => {
+    const tool = createCronTool();
+    for (const timeoutMs of [0, -1, 1.5, "soon"]) {
+      expect(() =>
+        tool.getExecutionTimeoutMs?.({ action: "run", timeoutMs }),
+      ).not.toThrow();
+    }
+  });
 });

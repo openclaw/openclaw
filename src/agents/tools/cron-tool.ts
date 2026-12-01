@@ -48,6 +48,7 @@ import {
   buildReminderContextLines,
   REMINDER_CONTEXT_MARKER,
   stripExistingContext,
+  readCronRunGatewayTimeoutMs,
 } from "./cron-tool-context.js";
 import {
   createCronCreationPlans,
@@ -168,12 +169,11 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
         }) !== undefined,
     }),
     outputSchema: CronToolOutputSchema,
-    // `run` waits for the Gateway inside the call; the harness watchdog must allow that wait.
     getExecutionTimeoutMs: (args) => {
       if (!isRecord(args) || args.action !== "run") {
         return undefined;
       }
-      const requested = readGatewayCallOptions(args as Record<string, unknown>).timeoutMs;
+      const requested = readCronRunGatewayTimeoutMs(args as Record<string, unknown>);
       return Math.min(requested ?? 60_000, CRON_RUN_MAX_WAIT_MS) + CRON_RUN_ENQUEUE_TIMEOUT_MS;
     },
     parameters: createCronToolSchema({
