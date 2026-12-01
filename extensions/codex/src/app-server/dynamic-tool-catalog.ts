@@ -62,6 +62,11 @@ export function createCodexDynamicToolSpecs(params: {
   directToolNames?: Iterable<string>;
   /** Direct loading still namespaces direct-only tools; SIWC requires plain function specs. */
   functionToolsOnly?: boolean;
+  /**
+   * Restricted turns load tools directly, but model metadata can still select Code Mode, which
+   * copies every root direct declaration into one exec description without a size bound.
+   */
+  directOnly?: boolean;
 }): CodexDynamicToolSpec[] {
   const directToolNames = new Set([
     ...ALWAYS_DIRECT_DYNAMIC_TOOL_NAMES,
@@ -89,7 +94,11 @@ export function createCodexDynamicToolSpecs(params: {
       specs.push(functionSpec);
       continue;
     }
-    if (entry.tool.catalogMode === "direct-only" && !params.functionToolsOnly) {
+    if (
+      (entry.tool.catalogMode === "direct-only" ||
+        (params.directOnly && !directToolNames.has(entry.name))) &&
+      !params.functionToolsOnly
+    ) {
       directOnlyNamespaceTools.push(functionSpec);
       continue;
     }
