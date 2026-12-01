@@ -80,6 +80,7 @@ type PromptImageEntry = {
 export function detectImageReferences(prompt: string): MediaFileRef[] {
   const refs: MediaFileRef[] = [];
   const seen = new Set<string>();
+  const seenResolved = new Set<string>();
   const pathPrompt = prompt.replace(LEGACY_ATTACHMENT_MARKER_PATTERN, (marker) =>
     " ".repeat(marker.length),
   );
@@ -110,7 +111,14 @@ export function detectImageReferences(prompt: string): MediaFileRef[] {
     if (isOpenClawCliImageCachePath(resolved)) {
       return;
     }
+    // `file:///x.png` and `/x.png` are different raw keys but the same file, so
+    // dedupe the surviving references by the path they resolve to as well.
+    const resolvedKey = normalizeRefForDedupe(path.normalize(resolved));
+    if (seenResolved.has(resolvedKey)) {
+      return;
+    }
     seen.add(dedupeKey);
+    seenResolved.add(resolvedKey);
     refs.push({ raw: trimmed, type: "path", resolved });
   };
 
