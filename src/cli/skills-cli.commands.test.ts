@@ -209,7 +209,7 @@ describe("skills cli commands", () => {
           "cat src/example.ts",
           "```",
           "Run `cat src/example.ts` or write `./output.json`.",
-          "See another checkout’s docs/tips.md, {baseDir}/references/Makefile and ../Dockerfile. Check&#10;src/missing.ts.",
+          "See another checkout’s docs/tips.md. Read that directory's {baseDir}/references/Makefile and ../Dockerfile. Check&#10;src/missing.ts.",
         ].join("\r\n"),
       );
       await expectFailure(["lint", root, "--json"]);

@@ -232,9 +232,8 @@ name a subdirectory of the skill, or start with a source directory such as
 `src/`, `docs/`, or `scripts/`. In prose or inline code, `./scripts/run.sh`
 can refer to either the skill or the repository. Use `{baseDir}/scripts/run.sh`
 to select the skill directory. A bare `./output.txt` has no directory to
-identify it as a skill resource. A phrase such as “that directory’s
-`scripts/helper.py`” gives the path a different base, so the linter skips that
-mention. It also skips fenced examples, inline commands, external URLs, and
+identify it as a skill resource. The linter skips a bare mention such as “that directory’s
+`scripts/helper.py`” because its base is elsewhere. It also skips fenced examples, inline commands, external URLs, and
 anchor-only links.
 
 ## Release trust

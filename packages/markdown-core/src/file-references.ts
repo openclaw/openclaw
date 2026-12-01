@@ -19,7 +19,7 @@ export function findMarkdownFileReferences(source: string): MarkdownFileReferenc
   function addPath(target: string, line: number, precedingText: string): void {
     if (
       (SKILL_PATH.test(target) || NAMED_PATH.test(target)) &&
-      !OTHER_ROOT_QUALIFIER.test(precedingText)
+      (target.startsWith("{baseDir}/") || !OTHER_ROOT_QUALIFIER.test(precedingText))
     ) {
       references.push({ kind: "path", line, target });
     }
