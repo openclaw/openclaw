@@ -55,8 +55,8 @@ export async function reserveSubagentControllerSource(
     });
     if (preparation) {
       await preparation;
+      options.signal?.throwIfAborted();
     }
-    options.signal?.throwIfAborted();
     return reserveSessionControllerSource(canonicalKey, {
       reservationId,
       protocolRunId,
