@@ -5,6 +5,10 @@ import { expectDefined } from "@openclaw/normalization-core";
 import * as ts from "typescript/ast";
 import { expect } from "vitest";
 import {
+  listUnwatchedUiE2eFiles,
+  UI_E2E_UNWATCHED_ALLOWLIST_PATH,
+} from "../../scripts/lib/ci-ui-e2e-unwatched.mts";
+import {
   createUiRealGatewayTestShards,
   createUiTestShardGroups,
 } from "../../scripts/lib/ci-ui-test-plan.mts";
@@ -103,6 +107,27 @@ export function assertControlUiE2eOwnership(
       visit(parser.parseSourceFile(file, source))
     );
   });
+
+  // PR CI selects a mocked-Gateway e2e file only through an owner watch; without one it runs
+  // hourly, and a PR that breaks it lands green. Today's unwatched files are a generated list.
+  const unwatched = listUnwatchedUiE2eFiles(
+    execFileSync("git", ["ls-files", "--", "ui/src", "extensions/*/browser"], {
+      encoding: "utf8",
+    })
+      .split("\n")
+      .filter(Boolean),
+  );
+  const allowlisted: string[] = JSON.parse(
+    readFileSync(UI_E2E_UNWATCHED_ALLOWLIST_PATH, "utf8"),
+  ).files;
+  expect(
+    unwatched.filter((file) => !allowlisted.includes(file)),
+    "PR CI never runs these e2e files. Add an owner watch in scripts/lib/ci-ui-e2e-owner-inventory.mts (UI_E2E_OWNER_WATCHES), or list the file in RELEASE_ONLY_UI_TEST_FILES with a reason.",
+  ).toEqual([]);
+  expect(
+    allowlisted.filter((file) => !unwatched.includes(file)),
+    "These files are now watched or gone. Run node scripts/generate-ui-e2e-unwatched-allowlist.mts.",
+  ).toEqual([]);
 
   expect(privateServerFiles).toEqual(uiE2ePrivateServerTestFiles);
   expect(uiE2eRealGatewayTestFiles).toEqual(
