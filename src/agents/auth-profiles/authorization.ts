@@ -20,10 +20,8 @@ import {
   prepareAuthProfileMigrationCandidates,
 } from "./legacy-source-diagnostic.js";
 import { resolveLegacyAuthProfileSourceCandidates } from "./legacy-source-files.js";
-import {
-  resolveSharedAuthStoreOwnershipAsync,
-  resolveSharedAuthStorePath,
-} from "./path-resolve.js";
+import { resolveSharedAuthStoreOwnershipAsync } from "./path-resolve.async.js";
+import { resolveSharedAuthStorePath } from "./path-resolve.js";
 import { capturePersonalAuthProfileAuthorization } from "./personal-authorization.js";
 import { mergeLocalAuthProfileStoreWithInheritedStore } from "./runtime-snapshot-owner.js";
 import {
@@ -208,7 +206,7 @@ export async function captureAuthProfileAuthorization(params: {
       const selected = effective.profiles[profileId];
       if (!Object.hasOwn(effective.profiles, profileId) || !selected) {
         retired = true;
-        throw new AuthProfileAuthorizationError("retired");
+        throw new AuthProfileAuthorizationError("retired", { accountGone: true });
       }
       // Legacy reconciliation can replace a local profile with the shared credential.
       const selectedPath =
@@ -244,7 +242,7 @@ export async function captureAuthProfileAuthorization(params: {
                 (fact.expires !== undefined && fact.expires <= Date.now())
               ) {
                 retired = true;
-                throw new AuthProfileAuthorizationError("retired");
+                throw new AuthProfileAuthorizationError("retired", { accountGone: true });
               }
               if (fact.status === "pending") {
                 throw new AuthProfileAuthorizationError("unavailable");

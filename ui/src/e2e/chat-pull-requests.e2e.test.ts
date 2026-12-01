@@ -102,8 +102,7 @@ async function openPublicationChat(
       ? controlUiSessionUrl(suite.server.baseUrl, scenario.sessionKey)
       : `${suite.server.baseUrl}chat`,
   );
-  const watchedKey = await waitForWatchedSessionKey(gateway);
-  await openChatDetails(page);
+  const watchedKey = await waitForWatchedSessionKey(gateway, scenario.sessionKey);
   return { page, gateway, watchedKey };
 }
 
@@ -132,7 +131,6 @@ suite.define(() => {
       {},
       { viewport: { width: 393, height: 852 } },
     );
-    await closeChatDetails(page);
     await gateway.waitForRequest("sessions.github.options");
     const pill = page.locator('.activity-pill[data-family="publication"]');
     const empty = { pullRequests: [], rateLimited: false, status: "ready" };
@@ -177,7 +175,6 @@ suite.define(() => {
       {},
       { viewport: { width: 393, height: 852 } },
     );
-    await closeChatDetails(page);
     await gateway.waitForRequest("sessions.github.options");
     const pills = page.locator(".activity-pill");
     const publication = page.locator('.activity-pill[data-family="publication"]');
@@ -255,7 +252,6 @@ suite.define(() => {
       {},
       { viewport: { width: 393, height: 852 } },
     );
-    await closeChatDetails(page);
     await gateway.waitForRequest("sessions.github.options");
     const pills = page.locator(".activity-pill");
     const publication = page.locator('.activity-pill[data-family="publication"]');
@@ -388,7 +384,6 @@ suite.define(() => {
       });
       await page.goto(`${suite.server.baseUrl}chat`);
       const watchedKey = await waitForWatchedSessionKey(gateway);
-      await openChatDetails(page);
       await expect
         .poll(() => page.evaluate(() => document.documentElement.dataset.themeMode))
         .toBe(theme);

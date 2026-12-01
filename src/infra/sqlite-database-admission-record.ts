@@ -10,28 +10,27 @@ import {
 } from "./sqlite-database-admission-delta.js";
 import { SQLITE_DATABASE_ADMISSIONS_KEY } from "./sqlite-database-admission-key.js";
 import {
+  advanceSqliteDatabaseGeneration,
+  readSqliteDatabaseGeneration,
+  SqliteDatabaseGenerationSlot,
+  SQLITE_DATABASE_GENERATION_LENGTH,
+} from "./sqlite-database-generation.js";
+import {
   isSoleDatabaseFileDescriptor,
   readDatabaseIdentityBirthtime,
   normalizeDatabasePath,
   type DatabaseFileIdentity,
 } from "./sqlite-worker-identity.js";
 
+export {
+  advanceSqliteDatabaseGeneration,
+  readSqliteDatabaseGeneration,
+  SqliteDatabaseGenerationSlot,
+};
+
 export function readSqliteDatabaseAdmissionIdentity(file: BigIntStats): string {
   return `${file.dev}:${file.ino}:${readDatabaseIdentityBirthtime(file)}`;
 }
-
-export const SqliteDatabaseGenerationSlot = {
-  schemaRevision: 0,
-  factRevision: 1,
-  publicationRevision: 2,
-  retired: 3,
-  writeRevision: 4,
-  hostRevision: 5,
-  unscopedWriteRevision: 6,
-  writeScopeRevision: 7,
-  sealPresent: 8,
-} as const;
-const SQLITE_DATABASE_GENERATION_LENGTH = Object.keys(SqliteDatabaseGenerationSlot).length;
 
 const decodedValue = Symbol.for("openclaw.sqliteDatabaseAdmission.decodedValue");
 
@@ -210,18 +209,6 @@ export function readSqliteDatabaseFactRevision(
   return readSqliteDatabaseGeneration(record, schemaDependent ? "schemaRevision" : "factRevision");
 }
 
-export function readSqliteDatabaseGeneration(
-  record: Pick<Admission, "generation">,
-  slot: keyof typeof SqliteDatabaseGenerationSlot,
-): number {
-  return Atomics.load(new Int32Array(record.generation), SqliteDatabaseGenerationSlot[slot]);
-}
-export function advanceSqliteDatabaseGeneration(
-  record: Admission,
-  slot: keyof typeof SqliteDatabaseGenerationSlot,
-): number {
-  return Atomics.add(new Int32Array(record.generation), SqliteDatabaseGenerationSlot[slot], 1);
-}
 export function publishSqliteDatabaseFact(
   record: Admission,
   key: Pick<

@@ -253,16 +253,29 @@ it.each(["initial", "load", "patch refusal"])(
 );
 it("starts the selected connector and keeps a usable link when the popup is blocked", async () => {
   const { card, request, open, connection } = await mountLoginCard();
-  request
-    .mockResolvedValueOnce({ done: false, status: "running" })
-    .mockResolvedValueOnce(browserStep)
-    .mockResolvedValue({ status: "cancelled" });
+  request.mockImplementation(async (method) => {
+    switch (method) {
+      case "mcp.authLogin":
+        return { done: false, status: "running" };
+      case "wizard.next":
+        return browserStep;
+      case "wizard.cancel":
+      case "wizard.status":
+        return { status: "cancelled" };
+      default:
+        throw new Error(`Unexpected request: ${method}`);
+    }
+  });
   expect([request.mock.calls, open.mock.calls]).toEqual([[], []]);
   expect(card.querySelector('[aria-label="Sign in to docs"]')).toBeNull();
   openRow(card, "docs");
   expectNamedAction(card, "Sign in to docs", "Sign in");
   actionButton(card, "Sign in").click();
-  await waitForFast(() => expect(card.querySelector(".wizard-step__external-link")).not.toBeNull());
+  await waitForFast(() =>
+    expect(open).toHaveBeenCalledWith(loginUrl, "_blank", "noopener,noreferrer"),
+  );
+  await vi.dynamicImportSettled();
+  flush();
   expect(request).toHaveBeenCalledWith(
     "mcp.authLogin",
     { sessionId: loginSessionId, serverName: "docs" },
@@ -273,7 +286,6 @@ it("starts the selected connector and keeps a usable link when the popup is bloc
     "browser sign-in recovery link",
   );
   expect(link).toMatchObject({ href: loginUrl, target: "_blank" });
-  expect(open).toHaveBeenCalledWith(loginUrl, "_blank", "noopener,noreferrer");
   connection.publish({
     ...connection.gateway.snapshot,
     lastError: "Unrelated connection notice",
@@ -451,6 +463,32 @@ it.each([
   await submitAddForm(card, name, target, transport);
   await waitForFast(() => expect(message(card, "alert")).toContain(error));
   expect(harness.patch).not.toHaveBeenCalled();
+});
+it("keeps the parent server closed when the manually opened server disappears", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValue(configSnapshot(configWith({ docs: localServer }), "next"));
+  request.mockResolvedValueOnce(
+    configSnapshot(configWith({ docs: localServer, "docs.v2": localServer }), "first"),
+  );
+  const { runtimeConfig } = createConfigCapabilityHarness(request);
+  try {
+    await runtimeConfig.ensureLoaded();
+    const { card } = await mountCard({ runtimeConfig });
+    openRow(card, "docs.v2");
+    expect(card.querySelector(".mcp-server-row--open")?.getAttribute("data-mcp-name")).toBe(
+      "docs.v2",
+    );
+    await runtimeConfig.refresh();
+    flush();
+    expect(
+      card
+        .querySelector('[data-mcp-name="docs"] .mcp-server-row__summary')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("false");
+  } finally {
+    runtimeConfig.dispose();
+  }
 });
 it("retries removal confirmation and removes arrays after queued writes settle", async () => {
   const retained = { command: "node", args: ["retained.mjs"], opaque: null };

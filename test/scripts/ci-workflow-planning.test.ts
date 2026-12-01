@@ -87,11 +87,15 @@ const compilerTempDir = useAutoCleanupTempDirTracker(afterAll).make(
 const runCiManifestFixture = (options: Parameters<typeof runManifestFixture>[0]) =>
   runManifestFixture(options, compilerTempDir);
 
-const volumeFullPlan = (changedPaths: string[], runnerBackend?: "blacksmith") =>
+const volumeFullPlan = (
+  changedPaths: string[],
+  runnerBackend?: "blacksmith",
+  includePrExemptRuntimeTests = false,
+) =>
   createNodeTestShardBundles({
     changedPaths,
     includeReleaseOnlyRuntimeTests: false,
-    includePrExemptRuntimeTests: false,
+    includePrExemptRuntimeTests,
     includeReleaseOnlyPluginShards: false,
     includeReleaseOnlyToolingShards: false,
     includeProofTests: false,
@@ -202,7 +206,7 @@ describe("PostgreSQL conformance selection", () => {
     },
   );
 
-  it("qualifies pg17 daily and pg16/pg18 weekly in four shards each on main", () => {
+  it("qualifies pg17 daily and pg16/pg18/pg19 weekly in four shards each on main", () => {
     const workflow = parse(
       readFileSync(".github/workflows/postgres-conformance-weekly.yml", "utf8"),
     );
@@ -215,15 +219,15 @@ describe("PostgreSQL conformance selection", () => {
     });
     const versions = workflow.on.workflow_dispatch.inputs.versions;
     expect(versions.default).toBe("all");
-    expect(versions.options).toEqual(["all", "pg16", "pg17", "pg18"]);
+    expect(versions.options).toEqual(["all", "pg16", "pg17", "pg18", "pg19"]);
     const job = workflow.jobs["postgres-conformance"];
     expect(job.strategy["max-parallel"]).toBe(4);
     expect(job.strategy["fail-fast"]).toBe(false);
     for (const [eventName, schedule, input, expected] of [
       ["schedule", "17 7 * * *", undefined, ["pg17"]],
-      ["schedule", "43 6 * * 1", undefined, ["pg16", "pg18"]],
-      ["workflow_dispatch", undefined, versions.default, ["pg16", "pg17", "pg18"]],
-      ...["pg16", "pg17", "pg18"].map(
+      ["schedule", "43 6 * * 1", undefined, ["pg16", "pg18", "pg19"]],
+      ["workflow_dispatch", undefined, versions.default, ["pg16", "pg17", "pg18", "pg19"]],
+      ...["pg16", "pg17", "pg18", "pg19"].map(
         (version) => ["workflow_dispatch", undefined, version, [version]] as const,
       ),
     ] as const) {
@@ -267,6 +271,10 @@ describe("PostgreSQL conformance selection", () => {
       [
         "pg18",
         "pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11",
+      ],
+      [
+        "pg19",
+        "pgvector/pgvector:pg19@sha256:89879f41d564f67b0c1462a491d16fcbc6de39ac10db17e7a4bba2138a5e0ba5",
       ],
     ]) {
       expect(
@@ -5921,7 +5929,7 @@ describe("ci workflow guards", () => {
     ).toBe(35);
     const warmer = readWorkflow(".github/workflows/vitest-cache-warm.yml");
     for (const [job, expected] of [
-      ["dependencies", ["linux-hosted", "macos"]],
+      ["dependencies", ["linux", "linux-hosted", "macos"]],
       ["warm", ["linux-hosted"]],
     ] as const) {
       expect(
@@ -10927,6 +10935,84 @@ describe("ci workflow guards", () => {
   });
 
   it.each([
+    {
+      label: "unshared E2E leaf",
+      selector: "true",
+      full: false,
+      eventName: "pull_request",
+      rows: 0,
+    },
+    {
+      label: "shared E2E entry",
+      selector: "false",
+      full: false,
+      eventName: "pull_request",
+      rows: 3,
+    },
+    {
+      label: "selected unit consumer",
+      selector: "true",
+      full: false,
+      eventName: "pull_request",
+      rows: 1,
+      selectedUnit: true,
+    },
+    {
+      label: "missing target capability",
+      selector: undefined,
+      full: false,
+      eventName: "pull_request",
+      rows: 3,
+    },
+    {
+      label: "full PR validation",
+      selector: "true",
+      full: true,
+      eventName: "pull_request",
+      rows: 3,
+    },
+    {
+      label: "manual validation",
+      selector: "true",
+      full: false,
+      eventName: "workflow_dispatch",
+      rows: 3,
+    },
+  ] as const)("retains E2E coverage while selecting UI unit owners: $label", (scenario) => {
+    const target = "ui/src/e2e/fixture-1.e2e.test.ts";
+    const selectedUnit = expectDefined(CI_MANIFEST_FIXTURE_TARGETS.ui[0], "UI fixture");
+    const manifest = runCiManifestFixture({
+      bundledPlanner: true,
+      historicalCompatibility: false,
+      eventName: scenario.eventName,
+      changedPaths: [target],
+      selectedTestTargets: [target, ...("selectedUnit" in scenario ? [selectedUnit] : [])],
+      changedPlannerSource: `export const createChangedNodeTestShards = () => [];
+        ${scenario.selector === undefined ? "" : `export const hasOnlyUnsharedUiE2eTestChanges = () => ${scenario.selector};`}`,
+      scopeEnv: {
+        OPENCLAW_CI_RUN_UI_TESTS: "true",
+        OPENCLAW_CI_FULL: String(scenario.full),
+        OPENCLAW_CI_WORKFLOW_REVISION: "a".repeat(40),
+      },
+    });
+    expect(manifest.status, manifest.output).toBe(0);
+    expect(readJsonOutput(manifest.outputs, "ui_test_matrix").include).toHaveLength(scenario.rows);
+    expect(manifest.outputs.run_ui_tests).toBe(String(scenario.rows > 0));
+    if ("selectedUnit" in scenario) {
+      expect(
+        resolveSelectedUiIncludes(
+          expectDefined(manifest.outputs.ui_test_groups_gzip_base64, "UI selection"),
+        ).flat(),
+      ).toEqual([selectedUnit]);
+    }
+    expect(
+      resolveSelectedUiIncludes(
+        expectDefined(manifest.outputs.ui_e2e_test_groups_gzip_base64, "E2E selection"),
+      ).flat(),
+    ).toContain(target);
+  });
+
+  it.each([
     { files: 4, rows: 2 },
     { files: 6, rows: 2 },
     { files: 10, rows: 3 },
@@ -13171,6 +13257,12 @@ describe("ci workflow guards", () => {
   it("keeps the volume-enabled PR manifest within bounds and aligned through warm runtime admission", async () => {
     const databaseConfig = "test/vitest/vitest.gateway-database-workers.config.ts";
     const targets = listNodeTestConfigFiles(databaseConfig)!;
+    const fullInventory = {
+      count: targets.length,
+      digest: createHash("sha256")
+        .update(JSON.stringify([...new Set(targets)].toSorted()))
+        .digest("hex"),
+    };
     const planner = pathToFileURL(path.resolve("scripts/lib/ci-changed-node-test-plan.mts")).href;
     const sourceRoot = process.cwd();
     const normalEnv = {
@@ -13185,7 +13277,9 @@ describe("ci workflow guards", () => {
     };
     const manifest = runCiManifestFixture({
       bundledPlanner: true,
-      nodeTestShards: volumeFullPlan(targets, "blacksmith"),
+      // Every file in this family is an explicit target. Building its denominator
+      // does not need dependency scans for unrelated PR-exempt families.
+      nodeTestShards: volumeFullPlan(targets, "blacksmith", true),
       historicalCompatibility: false,
       eventName: "pull_request",
       changedPaths: targets,
@@ -13249,7 +13343,7 @@ describe("ci workflow guards", () => {
         }
         for (const entry of plan.plan.volume?.entries ?? []) {
           expect(entry.runtime).toBe("node");
-          expect(entry.full).not.toBeNull();
+          expect(entry.full).toMatchObject(fullInventory);
           if (entry.full) {
             const key = JSON.stringify([entry.config, entry.runtime, entry.profile]);
             denominators.set(key, [...(denominators.get(key) ?? []), entry.full.id]);
