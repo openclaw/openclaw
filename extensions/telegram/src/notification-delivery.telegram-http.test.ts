@@ -1,28 +1,29 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { telegramPlugin } from "../../extensions/telegram/api.js";
-import { getOrCreateAccountThrottler } from "../../extensions/telegram/src/account-throttler.js";
-import { apiThrottler } from "../../extensions/telegram/src/bot.runtime.js";
-import { deliverReplies } from "../../extensions/telegram/src/bot/delivery.js";
-import { resetTelegramAccountThrottlersForTest } from "../../extensions/telegram/src/runtime.test-support.js";
-import { useTelegramHttpFixture } from "../../extensions/telegram/src/send.telegram-http.test-support.js";
-import { sendDurableMessageBatchCore } from "../../src/channels/message/runtime.js";
-import { renderPresentationForDelivery } from "../../src/channels/plugins/outbound/presentation-delivery.js";
-import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
-import { buildNotificationChatPayload } from "../../src/gateway/notification-presentation.js";
+import { sendDurableMessageBatch } from "openclaw/plugin-sdk/channel-outbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import {
   createTestRegistry,
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
-} from "../../src/plugin-sdk/plugin-test-runtime.js";
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { getOrCreateAccountThrottler } from "./account-throttler.js";
+import { apiThrottler } from "./bot.runtime.js";
+import { deliverReplies } from "./bot/delivery.js";
+import { telegramPlugin } from "./channel.js";
+import { resetTelegramAccountThrottlersForTest } from "./runtime.test-support.js";
+import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 
-// Session titles and summaries are untrusted text; the link must survive query strings.
-const payload = buildNotificationChatPayload({
-  copy: {
-    title: "Fix *bold* _x_ `code` [a](b) & \\ end",
-    body: "Compare a<b && c>d. **Shipped** it.",
-  },
-  url: 'https://claw.example/chat/a(1)?x=1&y="2"',
-});
+// The payload OpenClaw builds for a chat app notification: a linked title, the body, and
+// authored fallback text. Session titles and summaries are untrusted text, and the link
+// must survive query strings.
+const title = "Fix *bold* _x_ `code` [a](b) & \\ end";
+const body = "Compare a<b && c>d. **Shipped** it.";
+const url = 'https://claw.example/chat/a(1)?x=1&y="2"';
+const payload = {
+  text: [title, body, url].join("\n"),
+  presentation: { title, titleUrl: url, blocks: [{ type: "text" as const, text: body }] },
+  presentationTextMode: "fallback" as const,
+};
 
 describe("notification delivery through the Telegram adapter", () => {
   const fixture = useTelegramHttpFixture();
@@ -33,7 +34,7 @@ describe("notification delivery through the Telegram adapter", () => {
       channels: { telegram: { ...fixture.cfg.channels.telegram, richMessages } },
     }) as OpenClawConfig;
   const send = (cfg: OpenClawConfig) =>
-    sendDurableMessageBatchCore({
+    sendDurableMessageBatch({
       cfg,
       channel: "telegram",
       to: "123",
@@ -91,23 +92,18 @@ describe("notification delivery through the Telegram adapter", () => {
   });
 
   it("escapes the title as HTML when the send uses HTML text", async () => {
-    const cfg = config();
-    const outbound = telegramPlugin.outbound!;
-    const formatting = { parseMode: "HTML" as const };
-    const rendered = await renderPresentationForDelivery(
-      {
-        presentationCapabilities: outbound.resolvePresentationCapabilities!({ cfg, formatting }),
-        renderPresentation: async (adapted, sourcePresentation) =>
-          await outbound.renderPresentation!({
-            payload: adapted,
-            presentation: adapted.presentation!,
-            sourcePresentation,
-            ctx: { cfg, to: "123", text: adapted.text ?? "", payload: adapted, formatting },
-          }),
+    const rendered = await telegramPlugin.outbound!.renderPresentation!({
+      payload: { presentation: payload.presentation },
+      presentation: payload.presentation,
+      ctx: {
+        cfg: config(),
+        to: "123",
+        text: "",
+        payload: { presentation: payload.presentation },
+        formatting: { parseMode: "HTML" },
       },
-      payload,
-    );
-    expect(rendered.text?.split("\n\n")[0]).toBe(
+    });
+    expect(rendered?.text?.split("\n\n")[0]).toBe(
       '<b><a href="https://claw.example/chat/a(1)?x=1&amp;y=&quot;2&quot;">Fix *bold* _x_ `code` [a](b) &amp; \\ end</a></b>',
     );
   });
