@@ -113,7 +113,9 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
       return;
     }
     if (reconnecting || resuming) {
-      const operation = resuming ? captureTerminalOperation() : null;
+      // This replay must finish under the shared fence, not wait behind it
+      // like an ordinary queued open or attach.
+      const operation = resuming ? captureConnectedOperation() : null;
       ownedIntentQueue.refreshBeforeReconnect(
         ownedIntentHost,
         () => host.isConnected,
@@ -308,9 +310,12 @@ export function createTerminalPanelSessions(host: TerminalPanelSessionHost) {
   }
 
   function captureTerminalOperation(cancelIntent?: () => void): TerminalOperation | null {
+    return ownedIntentQueue.fenced ? null : captureConnectedOperation(cancelIntent);
+  }
+
+  function captureConnectedOperation(cancelIntent?: () => void): TerminalOperation | null {
     const client = host.inputs.client;
     if (
-      ownedIntentQueue.fenced ||
       !client ||
       client !== ownedActiveClient ||
       !host.inputs.available ||

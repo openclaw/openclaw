@@ -53,6 +53,11 @@ export type TerminalIntentHost = {
   clearTimeout: () => void;
 };
 
+type RefreshFence = { generation: number } & (
+  | { kind: "waiting"; timer?: ReturnType<typeof globalThis.setTimeout> }
+  | { kind: "timed-out" }
+);
+
 /**
  * One terminal intent queue per document. Panels come and go — a session route
  * mounts the side-panel terminal beside the shell's bottom-dock instance — but
@@ -62,14 +67,9 @@ export type TerminalIntentHost = {
  */
 export function createTerminalIntentQueue(persistent = true) {
   let ownedActions: QueuedTerminalAction[] = [];
-  let ownedRefreshPending = false;
-  let ownedRefreshTimedOut = false;
-  let ownedRefreshTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  const ownedRefreshFences = new Map<TerminalIntentHost, RefreshFence>();
   let ownedDrainScheduled = false;
   let ownedHosts: TerminalIntentHost[] = [];
-  let ownedFenceHost: TerminalIntentHost | null = null;
-  let ownedFenceGeneration = 0;
-  let ownedTimeoutHost: TerminalIntentHost | null = null;
   /**
    * Mirrors the persisted record whenever no panel is bound, so a document with
    * its terminals unmounted resumes exactly like a freshly loaded one.
@@ -143,7 +143,7 @@ export function createTerminalIntentQueue(persistent = true) {
   }
 
   function canRun(host: TerminalIntentHost): boolean {
-    return !ownedRefreshPending && host.canRun();
+    return !api.fenced && host.canRun();
   }
 
   async function execute(
@@ -199,54 +199,34 @@ export function createTerminalIntentQueue(persistent = true) {
         : host.ensureInitial(action.agentId, cancelIntent);
   }
 
-  function clearRefreshTimer(): void {
-    if (ownedRefreshTimer !== null) {
-      globalThis.clearTimeout(ownedRefreshTimer);
-      ownedRefreshTimer = null;
+  function clearRefreshWatchdog(host: TerminalIntentHost, fence: RefreshFence): void {
+    if (fence.kind === "waiting") {
+      globalThis.clearTimeout(fence.timer);
+    } else {
+      host.clearTimeout();
     }
   }
 
-  function clearRefreshFailure(): void {
-    if (ownedRefreshTimedOut) {
-      // The panel that surfaced the timeout owns the text that clears it.
-      ownedTimeoutHost?.clearTimeout();
-      ownedTimeoutHost = null;
-      ownedRefreshTimedOut = false;
-    }
-  }
-
-  function armRefreshTimer(): void {
-    const fenceHost = ownedFenceHost;
-    if (!ownedRefreshPending || !fenceHost || ownedRefreshTimer !== null) {
-      return;
-    }
+  function armRefreshTimers(): void {
     if (ownedActions.length === 0) {
       return;
     }
-    const generation = ownedFenceGeneration;
-    ownedRefreshTimer = globalThis.setTimeout(() => {
-      ownedRefreshTimer = null;
-      if (
-        ownedFenceHost !== fenceHost ||
-        generation !== fenceHost.currentGeneration() ||
-        !ownedRefreshPending ||
-        ownedActions.length === 0
-      ) {
-        return;
+    for (const [host, fence] of ownedRefreshFences) {
+      if (fence.kind !== "waiting" || fence.timer !== undefined) {
+        continue;
       }
-      ownedRefreshTimedOut = true;
-      ownedTimeoutHost = fenceHost;
-      fenceHost.showTimeout();
-      fenceHost.setBooting(false);
-      publishHosts();
-    }, CATALOG_TERMINAL_READY_TIMEOUT_MS);
-  }
-  function releaseRefreshFence(host: TerminalIntentHost): void {
-    if (ownedFenceHost !== host) {
-      return;
+      fence.timer = globalThis.setTimeout(() => {
+        delete fence.timer;
+        if (fence.generation !== host.currentGeneration() || ownedActions.length === 0) {
+          return;
+        }
+        // The timeout changes the presentation, not whether queued work may run.
+        ownedRefreshFences.set(host, { kind: "timed-out", generation: fence.generation });
+        host.showTimeout();
+        host.setBooting(false);
+        publishHosts();
+      }, CATALOG_TERMINAL_READY_TIMEOUT_MS);
     }
-    api.resetLifecycle(host);
-    void api.drain();
   }
 
   const api = {
@@ -255,29 +235,29 @@ export function createTerminalIntentQueue(persistent = true) {
         rehydrate();
       }
       ownedHosts = [...ownedHosts.filter((bound) => bound !== host), host];
+      armRefreshTimers();
       void api.drain();
     },
     releaseHost(host: TerminalIntentHost): void {
       ownedHosts = ownedHosts.filter((bound) => bound !== host);
       // A fence outlives its opener only as a deadlock: nothing else can release it.
-      if (ownedFenceHost === host) {
-        api.resetLifecycle(host);
-      }
+      api.resetLifecycle(host);
       if (ownedHosts.length === 0) {
-        clearRefreshTimer();
-        ownedRefreshTimedOut = false;
-        ownedTimeoutHost = null;
         rehydrate();
       }
+      void api.drain();
     },
     get hasActions(): boolean {
       return ownedActions.length > 0;
     },
     get fenced(): boolean {
-      return ownedRefreshPending;
+      return ownedRefreshFences.size > 0;
     },
     get waitingForRefresh(): boolean {
-      return ownedRefreshPending && !ownedRefreshTimedOut && ownedActions.length > 0;
+      return (
+        ownedActions.length > 0 &&
+        [...ownedRefreshFences.values()].some((fence) => fence.kind === "waiting")
+      );
     },
     refreshBeforeReconnect(
       host: TerminalIntentHost,
@@ -286,16 +266,25 @@ export function createTerminalIntentQueue(persistent = true) {
       resume?: () => Promise<void>,
     ): void {
       const generation = host.currentGeneration();
-      api.beginRefreshFence(host, generation);
+      const previous = ownedRefreshFences.get(host);
+      if (previous) {
+        clearRefreshWatchdog(host, previous);
+      }
+      // The shell and embedded panel can reconnect together. Neither may drop
+      // the shared queue's fence while the other's retained streams still need replay.
+      ownedRefreshFences.set(host, { kind: "waiting", generation });
+      armRefreshTimers();
+      publishHosts();
       restore?.();
       const release = async () => {
-        if (generation !== host.currentGeneration() || !isConnected()) {
+        if (ownedRefreshFences.get(host)?.generation !== generation || !isConnected()) {
           return;
         }
         // Retained streams recover under the fence before queued work uses their connection.
         await resume?.();
-        if (generation === host.currentGeneration() && isConnected()) {
-          releaseRefreshFence(host);
+        if (ownedRefreshFences.get(host)?.generation === generation && isConnected()) {
+          api.resetLifecycle(host);
+          void api.drain();
         }
       };
       void refreshControlUiServiceWorker().then(
@@ -303,30 +292,11 @@ export function createTerminalIntentQueue(persistent = true) {
         release,
       );
     },
-    beginRefreshFence(host: TerminalIntentHost, generation: number): void {
-      const changed = !ownedRefreshPending || ownedRefreshTimedOut;
-      ownedRefreshPending = true;
-      ownedFenceHost = host;
-      ownedFenceGeneration = generation;
-      clearRefreshFailure();
-      clearRefreshTimer();
-      armRefreshTimer();
-      if (changed) {
-        publishHosts();
-      }
-    },
-    // Only the panel that opened the fence may drop it; another panel disposing
-    // its tabs must not unblock a refresh it knows nothing about.
     resetLifecycle(host: TerminalIntentHost): void {
-      if (ownedFenceHost !== null && ownedFenceHost !== host) {
-        return;
-      }
-      const changed = ownedRefreshPending || ownedRefreshTimedOut;
-      clearRefreshTimer();
-      ownedRefreshPending = false;
-      ownedFenceHost = null;
-      clearRefreshFailure();
-      if (changed) {
+      const fence = ownedRefreshFences.get(host);
+      if (fence) {
+        ownedRefreshFences.delete(host);
+        clearRefreshWatchdog(host, fence);
         publishHosts();
       }
     },
@@ -392,9 +362,9 @@ export function createTerminalIntentQueue(persistent = true) {
       if (options.deferUntilHostChange) {
         return;
       }
-      armRefreshTimer();
+      armRefreshTimers();
       const host = readHost();
-      if (!ownedRefreshPending && host && !host.hasTabs()) {
+      if (!api.fenced && host && !host.hasTabs()) {
         host.setBooting(true);
       }
       await api.drain();
@@ -436,7 +406,7 @@ export function createTerminalIntentQueue(persistent = true) {
       if (readHost() !== host) {
         return;
       }
-      const changed = ownedActions.length > 0 || ownedRefreshTimedOut;
+      let changed = ownedActions.length > 0;
       for (const action of ownedActions.splice(0)) {
         if (action.kind === "handoff" && action.tab.status === "exited") {
           disposeTerminalController(action.tab.controller, action.tab.host);
@@ -444,7 +414,13 @@ export function createTerminalIntentQueue(persistent = true) {
       }
       persist();
       host.setBooting(false);
-      clearRefreshFailure();
+      for (const [fenceHost, fence] of ownedRefreshFences) {
+        if (fence.kind === "timed-out") {
+          clearRefreshWatchdog(fenceHost, fence);
+          ownedRefreshFences.set(fenceHost, { kind: "waiting", generation: fence.generation });
+          changed = true;
+        }
+      }
       if (changed) {
         publishHosts();
       }

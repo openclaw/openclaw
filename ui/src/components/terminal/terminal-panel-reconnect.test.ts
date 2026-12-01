@@ -259,6 +259,47 @@ describe("OpenClawTerminalPanel reconnect", () => {
     expect(panel.querySelector(".tp-upload-card")).toBeNull();
   });
 
+  it("resumes the visible terminal when a retained dock reconnects first, before opening queued tabs", async () => {
+    const terminal = createTerminalController();
+    createGhosttyTerminalMock
+      .mockResolvedValueOnce(terminal)
+      .mockImplementation(async () => createTerminalController());
+    const replay = createDeferred<{ buffer: string; seq: number }>();
+    let opens = 0;
+    const gateway = eventGateway(async (method) => {
+      if (method === "terminal.open") {
+        return terminalOpenResult(opens++ === 0 ? "retained" : "queued");
+      }
+      if (method === "terminal.attach") {
+        return { ...terminalOpenResult("retained"), ...(await replay.promise) };
+      }
+      return method === "terminal.list" ? { sessions: [] } : { ok: true };
+    });
+    const props = { client: gateway.client, available: true };
+    const dock = mount(TERMINAL_PANEL_ELEMENT_NAME, props, false);
+    const panel = mount(TERMINAL_PANEL_ELEMENT_NAME, { ...props, embedded: true }, false);
+    await waitForFast(() => expect(panel.hostedTabs[0]?.className).toBe("is-live"));
+
+    dock.gatewayConnected = false;
+    panel.gatewayConnected = false;
+    await waitForFast(() => expect(terminal.setReadOnly).toHaveBeenLastCalledWith(true));
+
+    dock.gatewayConnected = true;
+    panel.gatewayConnected = true;
+    await waitForFast(() =>
+      expect(gateway.calls("terminal.attach")).toEqual([{ sessionId: "retained" }]),
+    );
+    panel.handleToggleRequest(
+      new CustomEvent("openclaw:terminal-toggle", { detail: { open: true, newSession: true } }),
+    );
+    expect(terminal.setReadOnly).toHaveBeenLastCalledWith(true);
+    expect(gateway.calls("terminal.open")).toHaveLength(1);
+
+    replay.resolve({ buffer: "restored", seq: 8 });
+    await waitForFast(() => expect(terminal.setReadOnly).toHaveBeenLastCalledWith(false));
+    await waitForFast(() => expect(gateway.calls("terminal.open")).toHaveLength(2));
+  });
+
   it("retains the composed command and attachments until failed recovery is retried", async () => {
     vi.useFakeTimers();
     const terminal = createTerminalController();
