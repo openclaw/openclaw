@@ -210,9 +210,11 @@ export function memoizedSidebarSections(
         sectionOrder: host.knownSectionOrder(),
         catalogIds: catalogs.map((catalog) => catalog.id),
         collapsedSections,
-        // A group with no loaded rows may still hold older sessions on the Gateway.
+        // A group with no loaded rows outside Pinned may still hold older sessions on the Gateway.
         emptyGroupsMode:
-          grouping === "category" && host.sessionData.sessionsResult?.hasMore
+          host.sessionData.sessionsResult?.hasMore &&
+          (grouping === "category" ||
+            rows.every((row) => isListedInPinnedSection(row, pinnedKeys, pinTime)))
             ? "never"
             : host.sessionsEmptyGroupsMode,
         showEmptyOther,
@@ -321,7 +323,7 @@ export function sidebarRowsInputs(
   // Resolved selection and source facts matter here; a fresh navigation closure
   // after Gateway selection acknowledgement does not change the row projection.
   return [
-    ...sidebarNavigationInputs(host, data.sessionsResult, navigationState),
+    ...sidebarNavigationInputs(host, data.sidebarPages.result(), navigationState),
     host.gatewayPinTime,
     host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null,
     host.expandedAgentId(),

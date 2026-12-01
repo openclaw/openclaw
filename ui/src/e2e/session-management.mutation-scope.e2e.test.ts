@@ -98,9 +98,8 @@ suite.define(() => {
           const selectResearchAgent = () => ui.switchAgent(sidebar, "Research");
           let researchHistory: { url: string; connections: number } | null = null;
 
-          // Flat view pages the shared roster window under test here.
           await page.addInitScript(() =>
-            localStorage.setItem("openclaw:sidebar:sessions:grouping", "none"),
+            localStorage.setItem("openclaw:sidebar:sessions:grouping", "project"),
           );
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, original.key));
           await ui.visible(rowFor(original.key));

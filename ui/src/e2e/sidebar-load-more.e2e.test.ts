@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
+import { controlUiBundledSettingsStorageKey } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 import {
@@ -8,7 +9,11 @@ import {
   sessionsListResponse,
   controlUiSessionUrl,
 } from "./session-management.test-support.ts";
-import { chooseSidebarMenuOption, closeSidebarMenu } from "./sidebar-session-menu.test-support.ts";
+import {
+  chooseSidebarMenuOption,
+  closeSidebarMenu,
+  openSidebarMenu,
+} from "./sidebar-session-menu.test-support.ts";
 
 const suite = createSessionManagementE2eSuite();
 suite.define(() => {
@@ -69,15 +74,19 @@ suite.define(() => {
     });
   });
 
-  it.each(["none", "category"] as const)(
-    "the last open section loads older sessions when scrolled past its end (%s)",
+  it.each(["none", "project"] as const)(
+    "scrolling past the end loads older sessions only in the flat list (%s)",
     async (grouping) => {
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
         const pageSize = 40;
         // The chat pane follows the mocked cursor too; only sidebar pages count here.
         const sidebarOlderPage = { offset: pageSize, source: "sidebar" };
+        // In a project, the older page's newest-created row would sort above the reader.
         const rows = Array.from({ length: pageSize + 1 }, (_, index) =>
-          sessionRow("agent:main:thread-" + index, "Conversation " + index, 1000 - index),
+          sessionRow("agent:main:thread-" + index, "Conversation " + index, 1000 - index, {
+            createdAt: index === pageSize ? 2000 : 1000 - index,
+            deviceFolder: { deviceId: "runner", path: "/repos/alpha" },
+          }),
         );
         const gateway = await installMockGateway(page, {
           sessions: rows,
@@ -108,12 +117,24 @@ suite.define(() => {
         });
         await page.addInitScript((value) => {
           localStorage.setItem("openclaw:sidebar:sessions:grouping", value);
+          if (value === "project") {
+            localStorage.setItem("openclaw:sidebar:sessions:sort-mode", "created");
+          }
         }, grouping);
         await page.setViewportSize({ width: 1280, height: 400 });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, rows[0]!.key));
         const sidebar = page.locator("openclaw-app-sidebar");
         await sidebar.getByRole("button", { name: "Show more", exact: true }).waitFor();
         const olderPageRequests = () => gateway.getRequests("sessions.list", sidebarOlderPage);
+        const list = sidebar.locator(".sidebar-shell__body");
+        if (grouping === "project") {
+          for (let step = 0; step < 40; step += 1) {
+            await list.evaluate((element) => element.scrollBy(0, 120));
+            await page.waitForTimeout(50);
+          }
+          expect(await olderPageRequests()).toHaveLength(0);
+          return;
+        }
         const last = sidebar.getByText(`Conversation ${pageSize}`, { exact: true });
         await expect
           .poll(async () => {
@@ -388,48 +409,11 @@ suite.define(() => {
       await sidebar.locator(".sidebar-shell__body").evaluate((scroller) => scroller.scrollTo(0, 0));
       await section("beta").getByText("beta 0", { exact: true }).waitFor();
       expect(await keys("alpha")).toEqual(alpha);
-      await section("alpha").getByRole("button", { name: "Show more", exact: true }).click();
-      await section("alpha").locator('[data-session-key="agent:main:alpha-3"]').waitFor();
-    });
-  });
-
-  it("holds rows a cancelled read brings to other groups", async () => {
-    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      const other = Array.from({ length: 16 }, (_, index) =>
-        sessionRow(`agent:main:other-${index}`, `Other ${index + 1}`, 1000 - index * 2),
-      );
-      const coding = Array.from({ length: 4 }, (_, index) =>
-        sessionRow(`agent:main:coding-${index}`, `Coding 0${index + 1}`, 999 - index * 2, {
-          execNode: "workstation",
-        }),
-      );
-      const roster = [...other.slice(0, 5), ...coding.slice(0, 3)];
-      const gateway = await installMockGateway(page, {
-        sessions: roster,
-        sessionKey: coding[0]!.key,
-        methodResponses: {
-          "sessions.list": sessionsListResponse(roster, { hasMore: true, nextOffset: 8 }),
-        },
-      });
-      await page.setViewportSize({ width: 1280, height: 1000 });
-      await page.goto(controlUiSessionUrl(suite.server.baseUrl, coding[0]!.key));
-      const sidebar = page.locator("openclaw-app-sidebar");
-      const work = sidebar.locator('[data-session-section="work"]');
-      const coding1 = sidebar.locator('[data-session-key="agent:main:coding-0"]');
-      await work.locator(".sidebar-session-group-toggle").click();
-      await work.getByRole("button", { name: "Show more", exact: true }).waitFor();
-      const before = (await coding1.boundingBox())!.y;
-
-      await gateway.deferNext("sessions.list", { group: "" });
-      await work.getByRole("button", { name: "Show more", exact: true }).click();
-      await work.getByRole("button", { name: "Cancel", exact: true }).click();
-      await gateway.resolveDeferred(
-        "sessions.list",
-        sessionsListResponse([...other, ...coding], { hasMore: true, nextOffset: 20 }),
-      );
-      await work.locator('[data-session-key="agent:main:coding-3"]').waitFor();
-      expect(await sidebar.locator('[data-session-key="agent:main:other-5"]').count()).toBe(0);
-      expect((await coding1.boundingBox())!.y).toBeCloseTo(before, 0);
+      // Rows held for Alpha stay reachable after the grouping changes.
+      await openSidebarMenu(page);
+      await chooseSidebarMenuOption(page, "Group by", "None");
+      await closeSidebarMenu(page);
+      await sidebar.locator('[data-session-key="agent:main:alpha-3"]').waitFor();
     });
   });
 
@@ -469,6 +453,138 @@ suite.define(() => {
       await research.getByText("Archived notes", { exact: true }).waitFor();
       expect(await failure.count()).toBe(0);
       expect(await research.getByRole("button", { name: "Retry", exact: true }).count()).toBe(0);
+    });
+  });
+
+  it.each([false, true])(
+    "loads past a hidden-only first page in a short flat list (pin=%s)",
+    async (pinned) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const limit = SIDEBAR_SESSION_ROSTER_LIMIT;
+        const hidden = Array.from({ length: limit - Number(pinned) }, (_, index) =>
+          sessionRow("agent:main:cron:hidden-" + index, "Hidden " + index, 1000 - index),
+        );
+        const pin = sessionRow("agent:main:pinned", "Current conversation", 2000);
+        const visible = sessionRow("agent:main:thread-visible", "Visible conversation", 1);
+        await installMockGateway(page, {
+          methodResponses: {
+            "sessions.list": {
+              cases: [
+                {
+                  match: { offset: limit },
+                  response: sessionsListResponse([visible], { offset: limit }),
+                },
+                {
+                  response: sessionsListResponse(pinned ? [pin, ...hidden] : hidden, {
+                    hasMore: true,
+                    nextOffset: limit,
+                  }),
+                },
+              ],
+            },
+          },
+        });
+        await page.addInitScript(
+          ({ key, pins }) => {
+            localStorage.setItem("openclaw:sidebar:sessions:grouping", "none");
+            localStorage.setItem(key, JSON.stringify({ railShortcuts: pins }));
+          },
+          {
+            key: controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+            pins: pinned ? [`session:${pin.key}`] : [],
+          },
+        );
+        await page.goto(`${suite.server.baseUrl}chat`);
+        await page.getByText("Visible conversation", { exact: true }).waitFor();
+      });
+    },
+  );
+
+  it.each(["cancel", "scroll", "join"])("holds a late reply's rows after %s", async (step) => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const row = (name: string, index: number) =>
+        sessionRow(`agent:main:${name}-${index}`, `${name} ${index}`, 900 - index, {
+          deviceFolder: { deviceId: "runner", path: `/repos/${name}` },
+        });
+      const gammaRows = Array.from({ length: 15 }, (_, index) => row("gamma", index));
+      const roster = [row("alpha", 0), ...gammaRows];
+      const gateway = await installMockGateway(page, {
+        sessions: roster,
+        sessionKey: gammaRows[0]!.key,
+        methodResponses: {
+          "sessions.list": sessionsListResponse(roster, { hasMore: true, nextOffset: 16 }),
+        },
+      });
+      await page.addInitScript(() => {
+        localStorage.setItem("openclaw:sidebar:sessions:grouping", "project");
+      });
+      await page.setViewportSize({ width: 1280, height: 300 });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, gammaRows[0]!.key));
+      const sidebar = page.locator("openclaw-app-sidebar");
+      const project = (name: string) =>
+        sidebar.locator(`[data-session-section="project:/repos/${name}"]`);
+      await gateway.deferNext("sessions.list", { offset: 16 });
+      await project("gamma").getByRole("button", { name: "Show more", exact: true }).click();
+      if (step === "cancel") {
+        await project("gamma").getByRole("button", { name: "Cancel", exact: true }).click();
+      }
+      if (step === "join") {
+        await project("alpha").getByRole("button", { name: "Show more", exact: true }).click();
+      }
+      const list = sidebar.locator(".sidebar-shell__body");
+      await list.evaluate((el) => el.scrollBy(0, -1e4));
+      await gateway.resolveDeferred(
+        "sessions.list",
+        sessionsListResponse([row("alpha", 1), row("beta", 0), row("gamma", 15)], {
+          offset: 16,
+        }),
+      );
+      const alpha = sidebar.getByText("alpha 1", { exact: true });
+      if (step === "join") {
+        await alpha.waitFor();
+        return;
+      }
+      await project("beta").waitFor({ state: "attached" });
+      expect(await alpha.count()).toBe(0);
+      await page.waitForTimeout(300);
+      expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
+      if (step === "cancel") {
+        await project("alpha").getByRole("button", { name: "Show more", exact: true }).click();
+        await alpha.waitFor();
+      }
+    });
+  });
+
+  it("keeps a group collapsed when its pending read lands", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const other = Array.from({ length: 21 }, (_, index) =>
+        sessionRow(`agent:main:other-${index}`, `Other ${index}`, 1000 - index),
+      );
+      const roster = other.slice(0, 20);
+      const gateway = await installMockGateway(page, {
+        sessions: roster,
+        sessionKey: roster[0]!.key,
+        methodResponses: {
+          "sessions.list": sessionsListResponse(roster, { hasMore: true, nextOffset: 20 }),
+        },
+      });
+      await page.setViewportSize({ width: 1280, height: 1200 });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, roster[0]!.key));
+      const sidebar = page.locator("openclaw-app-sidebar");
+      const more = sidebar.getByRole("button", { name: "Show more", exact: true });
+      const rows = sidebar.locator('[data-session-section="ungrouped"] .sidebar-recent-session');
+      await more.click();
+      await expect.poll(() => rows.count()).toBe(20);
+      await gateway.deferNext("sessions.list", { group: "" });
+      await more.click();
+      await sidebar.getByRole("button", { name: "Collapse", exact: true }).click();
+      await expect.poll(() => rows.count()).toBe(15);
+      await gateway.resolveDeferred("sessions.list", sessionsListResponse(other));
+      await sidebar
+        .getByRole("button", { name: "Cancel", exact: true })
+        .waitFor({ state: "detached" });
+      await page.waitForTimeout(500);
+      expect(await rows.count()).toBe(15);
     });
   });
 });

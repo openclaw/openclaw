@@ -1,6 +1,7 @@
-import { createMemo, onSettled, useContext } from "solid-js";
+import { createMemo, createSignal, onSettled, useContext } from "solid-js";
 import { registerSidebarPagingEnglish } from "../i18n/locales/en-sidebar-paging.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
+import { createIntersectionObserver } from "../lib/reactive/observers.ts";
 import {
   createSidebarSearch,
   loadMoreSidebarSection,
@@ -32,6 +33,11 @@ export default function SessionPagination(params: {
       host().sessionData.sidebarPages.held.has(section().id),
   );
   const canShowMore = createMemo(() => canReveal() || sidebarSectionHasMore(host(), section().id));
+  // Owner order places older rows inside earlier owners, so it reads them only on Show more.
+  const continues = createMemo(
+    () =>
+      params.continuesOnScroll && (canReveal() || host().effectiveSessionSortMode() !== "people"),
+  );
   const canShowLess = createMemo(
     () => section().visibleRowCount > section().collapsedVisibleRowCount,
   );
@@ -58,9 +64,10 @@ export default function SessionPagination(params: {
       search.stop();
       return;
     }
-    const anchor = end.closest("[data-session-section]");
-    const top = anchor?.getBoundingClientRect().top;
     const scroller = scroll?.element();
+    const start = scroller?.scrollTop;
+    const anchor = end()?.closest("[data-session-section]");
+    const top = anchor?.getBoundingClientRect().top;
     let frames = 30;
     let at: number | undefined;
     const keep = () => {
@@ -75,9 +82,12 @@ export default function SessionPagination(params: {
     };
     search = createSidebarSearch();
     // Sections found during the search appear without moving this one, over the frames
-    // the list takes to lay them out, until the reader scrolls.
-    if (await loadMoreSidebarSection(host(), section().id, search)) {
-      at = scroller?.scrollTop;
+    // the list takes to lay them out, unless the reader scrolled away meanwhile.
+    if (
+      (await loadMoreSidebarSection(host(), section().id, search)) &&
+      scroller?.scrollTop === start
+    ) {
+      at = start;
       requestAnimationFrame(keep);
     }
     search = undefined;
@@ -89,27 +99,21 @@ export default function SessionPagination(params: {
     });
   };
   const scroll = useContext(SidebarScrollContext);
-  let end: HTMLDivElement;
+  const [end, setEnd] = createSignal<HTMLDivElement>();
   let statusElement: HTMLSpanElement | undefined;
   const onScroll = (delta: number) => {
-    if (
-      delta <= 0 ||
-      !params.continuesOnScroll ||
-      !canShowMore() ||
-      search ||
-      status() === "failed"
-    ) {
+    if (delta <= 0 || !continues() || !canShowMore() || search || status() === "failed") {
       return;
     }
     const scroller = scroll?.element();
-    if (!scroller) {
+    const bounds = end()?.getBoundingClientRect();
+    if (!scroller || !bounds) {
       return;
     }
     // The viewport must scroll down across the list's end. A layout change
     // (like Collapse) can move the end into view without crossing it by scroll.
     const viewportTop = scroller.getBoundingClientRect().top;
     const viewportBottom = viewportTop + scroller.clientHeight;
-    const bounds = end.getBoundingClientRect();
     if (
       bounds.bottom > viewportTop &&
       bounds.top < viewportBottom &&
@@ -118,6 +122,25 @@ export default function SessionPagination(params: {
       void showMore();
     }
   };
+  // A short flat list also reads its next page when its end comes into view, as on main.
+  createIntersectionObserver(
+    () => {
+      const target = end();
+      return target && params.continuesOnScroll ? [target] : [];
+    },
+    (entries) => {
+      if (
+        entries.some((entry) => entry.isIntersecting) &&
+        !canReveal() &&
+        continues() &&
+        canShowMore() &&
+        !search &&
+        status() !== "failed"
+      ) {
+        void showMore();
+      }
+    },
+  );
   onSettled(() => {
     const stop = scroll?.subscribeScroll(onScroll);
     // Closing the group or leaving the view ends its search.
@@ -127,7 +150,7 @@ export default function SessionPagination(params: {
     };
   });
   return (
-    <div ref={(element) => (end = element)} class="sidebar-session-pagination">
+    <div ref={setEnd} class="sidebar-session-pagination">
       {status() ? (
         <span
           ref={(element) => (statusElement = element)}

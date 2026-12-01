@@ -126,7 +126,6 @@ suite.define(() => {
         };
         const pageKeys = async () => (await sidebarState()).keys;
         const settledResearchRevision = async () => (await sidebarState()).revision;
-        // Flat view pages the shared roster window under test here.
         await page.addInitScript(() =>
           localStorage.setItem("openclaw:sidebar:sessions:grouping", "none"),
         );
@@ -200,17 +199,22 @@ suite.define(() => {
           throw new Error("Expected the roster pagination button to be visible");
         }
         await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-        expect(
-          await gateway.getRequests("sessions.list", { agentId: "research", offset: pageSize }),
-        ).toHaveLength(0);
+        const olderReads = () =>
+          gateway.getRequests("sessions.list", { agentId: "research", offset: pageSize });
+        expect(await olderReads()).toHaveLength(0);
         await gateway.resolveDeferred("sessions.list");
-        await ui.expectAttribute(loadMore, "aria-label", "Show more");
-        await showNextSidebarPage(loadMore);
+        // The flat list may read the next page by itself before Show more is clicked.
         await expect
-          .poll(() =>
-            gateway.getRequests("sessions.list", { agentId: "research", offset: pageSize }),
-          )
-          .toHaveLength(1);
+          .poll(async () => {
+            const reads = (await olderReads()).length;
+            if (!reads) {
+              await loadMore
+                .evaluate((button: HTMLElement) => button.click(), undefined, { timeout: 1_000 })
+                .catch(() => undefined);
+            }
+            return reads;
+          })
+          .toBe(1);
         await expect.poll(pageKeys).toContain(lastResearch.key);
         await revealLastResearch();
         await ui.expectCount(rowFor(lastResearch.key), 1);

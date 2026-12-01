@@ -55,10 +55,6 @@ function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) 
   const catalogsBySectionId = createMemo(
     () => new Map(params.catalogs.catalogs.map((catalog) => [`catalog:${catalog.id}`, catalog])),
   );
-  // Only the last open group grows on scroll, so groups below never move away.
-  const lastOpenId = createMemo(
-    () => params.sections.findLast((section) => section.visibleRowCount > 0)?.id,
-  );
   return (
     <For each={params.sections} keyed={(section) => section.id}>
       {(section) => (
@@ -70,7 +66,10 @@ function renderSessionListBody(params: Parameters<typeof renderSessionList>[0]) 
               host={host()}
               section={section()}
               personHeaders={personHeaders()}
-              continuesOnScroll={section().id === lastOpenId()}
+              continuesOnScroll={
+                // Grouped rows can sort above the reader, so only the flat list grows on scroll.
+                host().effectiveSessionsGrouping() === "none" && section().id === "ungrouped"
+              }
             />
           }
         >

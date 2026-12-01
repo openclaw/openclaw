@@ -130,9 +130,8 @@ suite.define(() => {
           sessionKey: archived.key,
         });
 
-        // Flat view pages the shared roster window under test here.
         await page.addInitScript(() =>
-          localStorage.setItem("openclaw:sidebar:sessions:grouping", "none"),
+          localStorage.setItem("openclaw:sidebar:sessions:grouping", "project"),
         );
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, archived.key));
         const sidebar = page.locator("openclaw-app-sidebar");

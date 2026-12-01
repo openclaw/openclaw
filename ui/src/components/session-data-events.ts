@@ -52,6 +52,7 @@ export type SidebarPagesState = {
   readonly held: ReadonlyMap<string, unknown>;
   result(): SessionListSnapshot["result"];
   presentation(): unknown[];
+  reset(): void;
   retire(): void;
 };
 
@@ -63,6 +64,7 @@ export function idleSidebarPages(
     held: new Map(),
     result: () => owner.sessionsResult,
     presentation: () => [owner.sessionsResult?.hasMore],
+    reset: () => {},
     retire: () => {},
   };
 }
