@@ -280,6 +280,7 @@ export const ChatSubagentsPanel = defineSolidBridge<Props>(
         key: row.session.key,
         title,
         modelLabel: row.modelLabel,
+        modelProvider: row.modelProvider,
         status,
         statusLabel,
         elapsed: renderElapsed(row),
