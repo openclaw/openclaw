@@ -1,8 +1,58 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { isSilentReplyText } from "openclaw/plugin-sdk/reply-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isCodexDurableCustomMessage } from "./context-engine-projection.js";
+import {
+  CodexContextAttachmentError,
+  isCodexDurableCustomMessage,
+  type projectContextEngineAssemblyForCodex,
+} from "./context-engine-projection.js";
+import type { CodexAttemptContext } from "./run-attempt-context.js";
 import { readMirrorIdentity } from "./upstream-prompt-provenance.js";
+
+/** Restore attachments within the history allowance, using the current Telegram turn to select older images. */
+export async function prepareCodexHistoryMedia(
+  params: CodexAttemptContext["runtime"]["connection"]["params"],
+  currentUserTurnIdempotencyKey: string | undefined,
+  admittedMessage: AgentMessage | undefined,
+  assertCurrent: () => void,
+) {
+  const isTelegram = (params.messageChannel ?? params.messageProvider) === "telegram";
+  const currentMedia =
+    isTelegram && currentUserTurnIdempotencyKey && admittedMessage && !params.images?.length
+      ? await params.hostCapabilities.prepareContextMedia?.({
+          message: (await params.userTurnTranscriptRecorder?.resolveMessage()) ?? admittedMessage,
+          maxChars: 0,
+        })
+      : undefined;
+  assertCurrent();
+  const imageHistory: "none" | "latest-turn" | undefined = isTelegram
+    ? params.images?.length || currentMedia?.hasImageAttachments
+      ? "none"
+      : "latest-turn"
+    : undefined;
+  const prepareFileContext: NonNullable<
+    Parameters<typeof projectContextEngineAssemblyForCodex>[0]["prepareFileContext"]
+  > = async (message, maxChars) => {
+    const prepare = params.hostCapabilities.prepareContextMedia;
+    if (!prepare) {
+      throw new CodexContextAttachmentError(
+        "Saved attachments require a newer OpenClaw host. Update the Gateway and Codex plugin together, then retry.",
+      );
+    }
+    try {
+      const files = await prepare({ message, maxChars });
+      assertCurrent();
+      return files;
+    } catch (error) {
+      assertCurrent();
+      throw new CodexContextAttachmentError(
+        "Saved attachment preparation failed. Retry the request after checking the attachment source.",
+        { cause: error },
+      );
+    }
+  };
+  return { imageHistory, prepareFileContext };
+}
 
 /** Native continuity reported to authorized prompt hooks, decided by the thread binding owner. */
 export function resolveCodexPromptContinuity(params: {

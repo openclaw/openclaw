@@ -1,6 +1,13 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasNonEmptyString, readStringValue } from "@openclaw/normalization-core/string-coerce";
+import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.types.js";
+import { isSilentReplyText } from "../auto-reply/tokens.js";
+import {
+  readTerminalSourceReplyDeliveryMirror,
+  resolveAssistantMessagePhase,
+} from "../shared/chat-message-content.js";
+import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   pluginBroadcastHasDelivery,
   pluginEnvelopeHas,
@@ -52,6 +59,56 @@ export function readMessageToolSourceReplyText(args: unknown): string | undefine
   return ["content", "message", "text", "body"]
     .map((key) => readStringValue(record[key]))
     .find((value) => value !== undefined);
+}
+
+/** The previous input's model-authored answer when a confirmed source send was its only final text. */
+export function readDeliveredMessageToolHistoryAnswer(
+  messages: readonly AgentMessage[],
+  currentUserKey: string | undefined,
+): string | undefined {
+  const index = messages.findLastIndex(
+    (message) =>
+      message.role === "user" &&
+      (!currentUserKey || Reflect.get(message, "idempotencyKey") !== currentUserKey),
+  );
+  if (index < 0) {
+    return undefined;
+  }
+  const source = Reflect.get(messages[index]!, "idempotencyKey");
+  const sent = new Map<string, string>();
+  let receipt: { callId: string; text: string } | undefined;
+  for (const message of messages.slice(index + 1)) {
+    if (message.role !== "assistant") {
+      continue;
+    }
+    if (isTranscriptOnlyOpenClawAssistantMessage(message)) {
+      const delivery = readTerminalSourceReplyDeliveryMirror(message);
+      const [block] = message.content;
+      if (delivery?.toolCallId && delivery.sourceTurnId === source && block?.type === "text") {
+        receipt = { callId: delivery.toolCallId, text: block.text };
+      }
+    } else {
+      for (const part of message.content) {
+        if (part.type === "toolCall" && part.name === "message") {
+          const text = readMessageToolSourceReplyText(part.arguments);
+          if (text) {
+            sent.set(part.id, text);
+          }
+        } else if (
+          part.type === "text" &&
+          part.text.trim() &&
+          !isSilentReplyText(part.text) &&
+          message.stopReason === "stop" &&
+          resolveAssistantMessagePhase(message) !== "commentary"
+        ) {
+          // An ordinary assistant final already owns the replay position.
+          return undefined;
+        }
+      }
+    }
+  }
+  // A mirror is delivery evidence, never an independent source of model-authored text.
+  return receipt && sent.get(receipt.callId) === receipt.text ? receipt.text : undefined;
 }
 
 export function isDeliveredMessagingToolResult(params: {

@@ -2,6 +2,7 @@ import {
   type AgentMessage,
   type assembleHarnessContextEngine,
   estimateRenderedLlmBoundaryTokenPressure,
+  readDeliveredMessageToolHistoryAnswer,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
 import {
@@ -11,6 +12,7 @@ import {
   neutralizeCodexExplicitMentionSigils,
   projectContextEngineAssemblyForCodex,
   renderMessageBody,
+  truncateOlderContext,
 } from "./context-engine-projection.js";
 import type { JsonValue } from "./protocol.js";
 import { buildCodexUserInput } from "./user-input.js";
@@ -49,8 +51,13 @@ export function reserveCodexHistoryBudget(promptBudget: PromptBudget | undefined
   };
 }
 
-function appendHistoryItems(items: JsonValue[], text: string, images?: ImageContent[]) {
-  for (const input of buildCodexUserInput(text, images)) {
+function appendHistoryItems(
+  items: JsonValue[],
+  text: string,
+  images?: ImageContent[],
+  imageGroups?: Parameters<typeof buildCodexUserInput>[2],
+) {
+  for (const input of buildCodexUserInput(text, images, imageGroups)) {
     if (input.type === "text") {
       let start = 0;
       while (start < input.text.length) {
@@ -93,6 +100,43 @@ function appendHistoryItems(items: JsonValue[], text: string, images?: ImageCont
       throw new Error("Unexpected Codex historical input type");
     }
   }
+}
+
+/** A fresh thread receives quoted history and the model's confirmed final send as distinct turns. */
+export function prepareCodexAnsweredHistorySeed(
+  messages: AgentMessage[],
+  currentUserKey: string | undefined,
+  maxChars: number,
+  project: (maxChars: number) => ReturnType<typeof projectContextEngineAssemblyForCodex>,
+) {
+  const text = readDeliveredMessageToolHistoryAnswer(messages, currentUserKey);
+  if (!text) {
+    return undefined;
+  }
+  return async (assertCurrent: () => void) => {
+    const answer = truncateOlderContext(text, maxChars).text;
+    const remaining = maxChars - answer.length;
+    const projection = remaining > 0 ? await project(remaining) : undefined;
+    assertCurrent();
+    const items: JsonValue[] = [];
+    const range = projection?.promptContextRange;
+    if (projection && range) {
+      const quotedHistory = projection.promptText.slice(range.start, range.end);
+      const groups = projection.imageGroups?.map((group) => ({
+        images: group.images,
+        start: group.start - range.start,
+        end: group.end - range.start,
+      }));
+      appendHistoryItems(items, quotedHistory, undefined, groups);
+    }
+    items.push({
+      type: "message",
+      role: "assistant",
+      phase: "final_answer",
+      content: [{ type: "output_text", text: answer }],
+    });
+    return items;
+  };
 }
 
 /** Selected history has one finite allowance and no tail-clipping fallback. */

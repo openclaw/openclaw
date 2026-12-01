@@ -14,7 +14,10 @@ import {
 } from "./attempt-context.js";
 import { isNonEmptyString } from "./attempt-workspace-context.js";
 import type { CodexNativeModelContext } from "./client-workspace-state.js";
-import { reserveCodexHistoryBudget } from "./context-engine-history-items.js";
+import {
+  prepareCodexAnsweredHistorySeed,
+  reserveCodexHistoryBudget,
+} from "./context-engine-history-items.js";
 import { prepareCodexContextEngineHistory } from "./context-engine-history.js";
 import {
   CODEX_TURN_START_TEXT_INPUT_MAX_CHARS,
@@ -29,6 +32,7 @@ import { flattenCodexDynamicToolFunctions } from "./protocol.js";
 import type { CodexAttemptContext } from "./run-attempt-context.js";
 import { estimateCodexAppServerProjectedTurnTokens } from "./run-attempt-lifecycle.js";
 import {
+  prepareCodexHistoryMedia,
   hasCodexContinuity,
   resolveCodexPromptContinuity,
   selectFreshHistory,
@@ -85,7 +89,6 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   } = connection;
   const { toolBridge } = attemptTools;
   const collaboration = buildTurnCollaborationMode(params).settings;
-  const isTelegram = (params.messageChannel ?? params.messageProvider) === "telegram";
   const usesSelectedHistory = Boolean(
     activeContextEngine ||
     (!usesSupervisionConnection && params.hostCapabilities.prepareBoundedSeed),
@@ -151,47 +154,20 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   const currentUserTurnIdempotencyKey = params.pluginRuntimeRefreshMessages
     ? undefined
     : admittedMessage?.idempotencyKey;
-  const currentMedia =
-    isTelegram && currentUserTurnIdempotencyKey && admittedMessage && !params.images?.length
-      ? await params.hostCapabilities.prepareContextMedia?.({
-          message: (await params.userTurnTranscriptRecorder?.resolveMessage()) ?? admittedMessage,
-          maxChars: 0,
-        })
-      : undefined;
-  assertProjectionCurrent();
-  const imageHistory = isTelegram
-    ? params.images?.length || currentMedia?.hasImageAttachments
-      ? "none"
-      : "latest-turn"
-    : undefined;
-  const prepareFileContext: NonNullable<
-    Parameters<typeof projectContextEngineAssemblyForCodex>[0]["prepareFileContext"]
-  > = async (message, maxChars) => {
-    const prepare = params.hostCapabilities.prepareContextMedia;
-    if (!prepare) {
-      throw new CodexContextAttachmentError(
-        "Saved attachments require a newer OpenClaw host. Update the Gateway and Codex plugin together, then retry.",
-      );
-    }
-    try {
-      const files = await prepare({ message, maxChars });
-      assertProjectionCurrent();
-      return files;
-    } catch (error) {
-      assertProjectionCurrent();
-      throw new CodexContextAttachmentError(
-        "Saved attachment preparation failed. Retry the request after checking the attachment source.",
-        { cause: error },
-      );
-    }
-  };
-  const applyContinuityProjection = async (
-    messages = selectFreshHistory(historyState.messages),
-  ) => {
-    const projection = await projectContextEngineAssemblyForCodex({
+  const { prepareFileContext, imageHistory } = await prepareCodexHistoryMedia(
+    params,
+    currentUserTurnIdempotencyKey,
+    admittedMessage,
+    assertProjectionCurrent,
+  );
+  const projectContinuity = (
+    messages: typeof historyState.messages,
+    maxRenderedContextChars = codexContinuityProjectionMaxChars,
+  ) =>
+    projectContextEngineAssemblyForCodex({
       assembledMessages: [...messages, ...(params.continuation?.messages ?? [])],
       prompt: params.prompt,
-      maxRenderedContextChars: codexContinuityProjectionMaxChars,
+      maxRenderedContextChars,
       toolPayloadMode:
         params.continuation || params.pluginRuntimeRefreshMessages || preserveForkedToolResults
           ? "preserve"
@@ -201,12 +177,33 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       currentUserMessage: admittedMessage,
       imageHistory,
     });
+  const applyContinuityProjection = async (
+    messages = selectFreshHistory(historyState.messages),
+  ) => {
+    const projection = await projectContinuity(messages);
     assertProjectionCurrent();
     contextImageGroups = projection.imageGroups ?? [];
     promptState.promptText = projection.promptText;
     promptState.promptContextRange = projection.promptContextRange;
     promptState.noEngineContinuityProjectionApplied = true;
   };
+  const answeredHistorySeed =
+    !usesSelectedHistory &&
+    !usesSupervisionConnection &&
+    !connection.initialStartupBindingHadInactiveThreadBootstrap &&
+    !params.continuation &&
+    !params.pluginRuntimeRefreshMessages &&
+    !preserveForkedToolResults
+      ? prepareCodexAnsweredHistorySeed(
+          historyState.messages,
+          currentUserTurnIdempotencyKey,
+          codexContinuityProjectionMaxChars,
+          (remaining) => projectContinuity(selectFreshHistory(historyState.messages), remaining),
+        )
+      : undefined;
+  if (answeredHistorySeed) {
+    promptState.historyBootstrapItems = answeredHistorySeed;
+  }
   let preparedBootstrapProjection:
     | (() => ReturnType<typeof projectContextEngineAssemblyForCodex>)
     | undefined;
@@ -549,6 +546,10 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     action: "started" | "resumed" | "forked",
     binding?: NonNullable<typeof mutable.startupBinding>,
   ) => {
+    if (action === "started" && answeredHistorySeed) {
+      await applyContinuityProjection([]);
+      return true;
+    }
     if (usesSelectedHistory) {
       if (configuredContextBudget !== undefined) {
         return false;

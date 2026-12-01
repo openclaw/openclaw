@@ -59,6 +59,62 @@ function appendToolPair(manager: SessionManager, index: number) {
 }
 
 describe("Codex bounded assistant continuity", () => {
+  it("restores a confirmed tool-only source answer before a new thread's wake", async () => {
+    const { params, manager } = await createHistory("openai");
+    const question = "Which day follows Monday?";
+    const answer = "Tuesday follows Monday.";
+    const sourceTurnId = "channel-user:question";
+    const callId = "source-send";
+    const user = { ...userMessage(question, 1), idempotencyKey: sourceTurnId };
+    manager.appendMessage(user);
+    manager.appendMessage({
+      ...assistantMessage("", 2),
+      stopReason: "toolUse",
+      content: [
+        {
+          type: "toolCall",
+          id: callId,
+          name: "message",
+          arguments: { action: "send", message: answer },
+        },
+      ],
+    });
+    const receipt = {
+      ...assistantMessage(answer, 3),
+      provider: "openclaw",
+      model: "delivery-mirror",
+      openclawDeliveryMirror: {
+        kind: "message-tool-source-reply",
+        sourceTurnId,
+        toolCallId: callId,
+        final: true,
+      },
+    };
+    manager.appendMessage(receipt);
+    params.prompt = "Internal bookkeeping event.";
+    const harness = createStartedThreadHarness();
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+    expect(requestParams(harness, "thread/inject_items").items).toEqual([
+      {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: expect.stringContaining(question) }],
+      },
+      {
+        type: "message",
+        role: "assistant",
+        phase: "final_answer",
+        content: [{ type: "output_text", text: answer }],
+      },
+    ]);
+    const input = JSON.stringify(requestParams(harness, "turn/start").input);
+    expect(input).toContain(params.prompt);
+    expect(input).not.toContain(question);
+  });
+
   it("keeps pending measurements and represents repeated silent output once on a fresh thread", async () => {
     const { params, manager } = await createHistory();
     const common = "routine output line\n".repeat(12).trimEnd();

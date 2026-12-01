@@ -669,7 +669,7 @@ function truncateCurrentRequest(
   };
 }
 
-function truncateOlderContext(
+export function truncateOlderContext(
   text: string,
   maxChars: number,
   totalChars = text.length,
