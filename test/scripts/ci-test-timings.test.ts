@@ -246,6 +246,10 @@ type SamplerFixture = {
   packedReleaseRuns?: ReturnType<typeof samplerRun>[];
   toolingRuns?: ReturnType<typeof samplerRun>[];
   runPages?: ReturnType<typeof samplerRun>[][];
+  workflowPages?: Record<
+    string,
+    { total_count: number; workflow_runs: ReturnType<typeof samplerRun>[] }[]
+  >;
   jobPages?: Record<string, ReturnType<typeof samplerJob>[][]>;
   jobTotals?: Record<string, number>;
   baseline?: CiTestTimings;
@@ -308,7 +312,8 @@ if (args[1] === "--help") {
   const main = ci && !tooling && !packedRelease;
   const rows = tooling ? fixture.toolingRuns || [] : packedRelease ? fixture.packedReleaseRuns || [] : main ? endpoint.searchParams.get("event") === "push" ? fixture.pushRuns || [] : fixture.runs : endpoint.pathname.includes("/openclaw-release-checks.yml/") ? fixture.releaseRuns || [] : [];
   const selected = main && fixture.runPages ? fixture.runPages[page - 1] || [] : slice(rows);
-  console.log(JSON.stringify(args.at(-1).startsWith("[.workflow_runs") ? selected : {total_count: rows.length, workflow_runs: selected}));
+  const suppliedPage = fixture.workflowPages?.[endpoint.pathname.split("/").at(-2)]?.[page - 1];
+  console.log(JSON.stringify(args.at(-1).startsWith("[.workflow_runs") ? selected : suppliedPage ?? {total_count: rows.length, workflow_runs: selected}));
 } else if (endpoint.pathname.endsWith("/jobs")) {
   const match = endpoint.pathname.match(/\\/runs\\/(\\d+)(?:\\/attempts\\/(\\d+))?\\/jobs$/);
   if (!match) process.exit(2);
@@ -1443,6 +1448,59 @@ describe("CI timing sampler provenance", () => {
         : { jobPages: { "1:1": [[job], []] }, jobTotals: { "1:1": 2 } }),
     });
     reject(fixture, "pagination incomplete", false);
+  });
+
+  it("finishes the original release sample when successful-run totals increase", () => {
+    const releases = samplerRuns([3, 4], { event: "workflow_dispatch" });
+    const fixture = makeFixture({
+      releaseRuns: releases,
+      workflowPages: {
+        "openclaw-release-checks.yml": [
+          { total_count: 2, workflow_runs: [releases[0]!] },
+          { total_count: 3, workflow_runs: releases },
+          { total_count: 3, workflow_runs: [] },
+        ],
+      },
+      jobs: [
+        ...pair().jobs,
+        ...releases.map((run) =>
+          samplerJob(run.id * 10, run.id, { name: "Repo E2E (Gateway 1/1)", log: "" }),
+        ),
+      ],
+    });
+    invoke(fixture, false, 2, [], "capture");
+    expect(fixture.contents()).toBe(fixture.original);
+    expect(JSON.parse(fixture.captureContents()).runs.map((run: { id: number }) => run.id)).toEqual(
+      [1, 2],
+    );
+    const requests = fixture.requestUrls();
+    const pages = requests
+      .filter((url) => url.includes("/openclaw-release-checks.yml/runs?"))
+      .map((url) => new URL(url, "https://api.github.com").searchParams);
+    expect(pages.map((params) => params.get("page"))).toEqual(["1", "2"]);
+    expect(pages.map((params) => params.get("per_page"))).toEqual(["100", "100"]);
+    expect(requests.filter((url) => url.endsWith("/jobs/30/logs"))).toHaveLength(1);
+  });
+
+  it("rejects an empty release page before reaching the original total", () => {
+    const release = samplerRun(3, { event: "workflow_dispatch" });
+    const fixture = makeFixture({
+      workflowPages: {
+        "openclaw-release-checks.yml": [
+          { total_count: 3, workflow_runs: [release] },
+          { total_count: 4, workflow_runs: [] },
+        ],
+      },
+    });
+    reject(fixture, "Run pagination incomplete", false);
+  });
+
+  it.each([
+    { total_count: 1, workflow_runs: samplerRuns([1, 2]) },
+    { total_count: 101, workflow_runs: Array.from({ length: 101 }, () => samplerRun(1)) },
+  ])("rejects an impossible run page envelope", (page) => {
+    const fixture = makeFixture({ workflowPages: { "ci.yml": [page] } });
+    reject(fixture, "Run page exceeds", false);
   });
 
   it("keeps the 25-page job budget across all captured attempts", () => {
