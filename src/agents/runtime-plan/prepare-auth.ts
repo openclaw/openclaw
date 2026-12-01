@@ -25,6 +25,7 @@ import {
 } from "../auth-profiles/usage-state.js";
 import { FailoverError, resolveFailoverStatus } from "../failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../failover/error.js";
+import { renderAuthProfileFailoverCopy } from "../failover/user-copy.js";
 import { resolveProviderDirectAuthPlanningEvidence } from "../model-auth-env.js";
 import { resolveProviderModelAuthPolicy } from "../model-auth-policy.js";
 import {
@@ -75,10 +76,11 @@ export function createAuthProfileCooldownError(params: {
   modelId: string;
   profileIds: string[];
 }): FailoverError {
-  const { store, profileIds } = params;
+  const { store, profileIds, provider } = params;
   const reason = (store && resolveProfilesUnavailableReason({ store, profileIds })) ?? "unknown";
+  const copy = renderAuthProfileFailoverCopy({ reason, provider, allInCooldown: true });
   return new FailoverError(
-    `Auth profile "${profileIds[0] ?? "(none)"}" is temporarily unavailable for ${params.provider}/${params.modelId}.`,
+    `Auth profile "${profileIds[0] ?? "(none)"}" is temporarily unavailable for ${provider}/${params.modelId}.${reason === "unknown" ? "" : ` ${copy}`}`,
     {
       reason,
       status: resolveFailoverStatus(reason),
