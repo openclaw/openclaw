@@ -291,6 +291,7 @@ export async function maybeRepairCronInferenceBindings(params: {
                     cooldownUntil: _until,
                     cooldownReason: _reason,
                     cooldownModel: _model,
+                    modelCooldowns: _modelCooldowns,
                     ...stats
                   },
                 ]) => [profileId, stats],

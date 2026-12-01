@@ -44,6 +44,7 @@ const autoPresence = (intervalMs: number, minUpdateIntervalMs: number) => ({
 function createStore(params?: {
   cooldownUntil?: number;
   cooldownReason?: "rate_limit";
+  modelCooldowns?: Record<string, number>;
   failureCounts?: Record<string, number>;
 }): AuthProfileStore {
   return {
@@ -120,7 +121,7 @@ describe("discord auto presence", () => {
 
     await controller.start();
 
-    store = createStore();
+    store = createStore({ modelCooldowns: { a: Date.now() + 60_000, b: Date.now() + 120_000 } });
     await controller.advance(5_000);
 
     expect(controller.updatePresence.mock.calls).toEqual([

@@ -396,12 +396,13 @@ export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): bo
  *
  * We prefer explicit active `disabledReason` values (for example billing/auth)
  * over generic cooldown buckets, then fall back to failure-count signals.
+ * Pass null to diagnose account-wide holds only.
  */
 export function resolveProfilesUnavailableReason(params: {
   store: AuthProfileStore;
   profileIds: string[];
   now?: number;
-  forModel?: string;
+  forModel?: string | null;
 }): AuthProfileFailureReason | null {
   const now = params.now ?? Date.now();
   const scores = new Map<AuthProfileFailureReason, number>();
@@ -429,7 +430,7 @@ export function resolveProfilesUnavailableReason(params: {
       continue;
     }
 
-    if (isActiveUnusableWindow(stats.blockedUntil, now)) {
+    if (isBlockedWindowActiveForModel(stats, now, params.forModel)) {
       addScore("rate_limit", 1_000);
       continue;
     }

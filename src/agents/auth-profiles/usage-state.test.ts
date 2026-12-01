@@ -75,6 +75,7 @@ it("preserves model-less reason diagnostics without returning a scoped reason fo
   const params = { store, profileIds: [anthropic], now };
   expect(resolveProfilesUnavailableReason(params)).toBe("rate_limit");
   expect(resolveProfilesUnavailableReason({ ...params, forModel: "primary" })).toBe("rate_limit");
+  expect(resolveProfilesUnavailableReason({ ...params, forModel: null })).toBeNull();
   expect(resolveProfilesUnavailableReason({ ...params, forModel: "sibling" })).toBeNull();
 });
 
@@ -107,21 +108,30 @@ it("resets expired account failure counters during an unrelated model hold", () 
   });
 });
 
-it.each(["primary", undefined])(
-  "carries provider timing for %s out of a retired timeout",
-  (model) => {
+it.each([
+  ["primary", "primary"],
+  ["primary", undefined],
+  [undefined, undefined],
+])(
+  "carries provider timing tagged %s out of a retired timeout with scope %s",
+  (model, cooldownModel) => {
     const reset = { at: until, model };
     const stats = coerceProfileUsageStats({
       cooldownUntil: later,
       cooldownReason: "timeout",
+      cooldownModel,
       rateLimitReset: reset,
       errorCount: 1,
       failureCounts: { timeout: 1 },
     });
     expect(stats).toEqual(
-      model
+      model && model === cooldownModel
         ? { modelCooldowns: { [model]: until } }
-        : { cooldownUntil: until, cooldownReason: "rate_limit", rateLimitReset: reset },
+        : {
+            cooldownUntil: model ? later : until,
+            cooldownReason: "rate_limit",
+            rateLimitReset: reset,
+          },
     );
   },
 );
@@ -298,6 +308,11 @@ it("keeps model-scoped subscription blocks while ignoring managed transient cool
   expect(isProfileInCooldown(store, profileId, now, "target")).toBe(true);
   expect(isProfileInCooldown(store, profileId, now, "sibling")).toBe(false);
   expect(isProfileInCooldown(store, profileId, now, null)).toBe(false);
+  const reason = (forModel: string | null) =>
+    resolveProfilesUnavailableReason({ store, profileIds: [profileId], now, forModel });
+  expect(reason("target")).toBe("rate_limit");
+  expect(reason("sibling")).toBeNull();
+  expect(reason(null)).toBeNull();
   expect(getSoonestCooldownExpiry(store, [profileId], { now, forModel: "target" })).toBe(until);
   expect(getSoonestCooldownExpiry(store, [profileId], { now, forModel: "sibling" })).toBeNull();
 });

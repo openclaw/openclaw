@@ -754,7 +754,12 @@ it("records the planner's first account for ambiguous jobs, keeps direct keys un
     await updateAuthProfileStoreWithLock({
       updater(store) {
         // The usual first account is rate-limited while Doctor runs; that must not move the job.
-        store.usageStats = { "openai:a": { cooldownUntil: Date.now() + 60_000 } };
+        store.usageStats = {
+          "openai:a": {
+            cooldownUntil: Date.now() + 60_000,
+            modelCooldowns: { "gpt-5.5": Date.now() + 120_000 },
+          },
+        };
         return true;
       },
     });

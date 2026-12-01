@@ -166,9 +166,9 @@ it("reloads each provider deadline without cooling a third model on the same cre
   });
 });
 
-it("lifts a widened legacy 429 row without releasing an unscoped 429", async () => {
+it("lifts a proven legacy model hold but preserves a scalar with only a tagged reset", async () => {
   await withAgentDir(async (agentDir) => {
-    const scoped = "openai:widened";
+    const scoped = "openai:scoped";
     const account = "openai:account";
     const now = 1_700_000_000_000;
     const deadline = now + 60_000;
@@ -188,8 +188,13 @@ it("lifts a widened legacy 429 row without releasing an unscoped 429", async () 
     const result = db.prepare("UPDATE auth_profile_state SET state_json = ?").run(
       JSON.stringify({
         usageStats: {
-          [scoped]: { ...hold, rateLimitReset: { at: deadline, model: "model-a" } },
-          [account]: { ...hold, rateLimitReset: { at: deadline } },
+          [scoped]: {
+            ...hold,
+            cooldownModel: "model-a",
+            rateLimitReset: { at: deadline, model: "model-a" },
+          },
+          // The old writer produced this shape for both model B → A and account-wide → A.
+          [account]: { ...hold, rateLimitReset: { at: deadline, model: "model-a" } },
         },
       }),
     );
@@ -200,7 +205,11 @@ it("lifts a widened legacy 429 row without releasing an unscoped 429", async () 
     expect(isProfileInCooldown(reloaded, scoped, now, "model-c")).toBe(false);
     expect(reloaded.usageStats?.[scoped]).toEqual({ modelCooldowns: { "model-a": deadline } });
     expect(isProfileInCooldown(reloaded, account, now, "model-c")).toBe(true);
-    expect(reloaded.usageStats?.[account]).toEqual({ ...hold, rateLimitReset: { at: deadline } });
+    expect(reloaded.usageStats?.[account]).toEqual({
+      ...hold,
+      rateLimitReset: { at: deadline, model: "model-a" },
+    });
+    expect(isProfileInCooldown(reloaded, account, deadline, "model-c")).toBe(false);
   });
 });
 

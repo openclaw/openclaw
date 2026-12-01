@@ -89,7 +89,7 @@ export function createDiscordAutoPresenceController(params: {
         clearExpiredCooldowns(authStore, evaluationNow);
 
         const hasUsableProfile = profileIds.some(
-          (profileId) => !isProfileInCooldown(authStore, profileId, evaluationNow),
+          (profileId) => !isProfileInCooldown(authStore, profileId, evaluationNow, null),
         );
         if (hasUsableProfile) {
           return "healthy";
@@ -99,6 +99,7 @@ export function createDiscordAutoPresenceController(params: {
           store: authStore,
           profileIds,
           now: evaluationNow,
+          forModel: null,
         });
 
         return unavailableReason !== null && EXHAUSTED_REASONS.has(unavailableReason)

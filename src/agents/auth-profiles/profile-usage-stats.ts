@@ -121,15 +121,14 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
     }
   }
   const retiredLocalCooldown = isRetiredLocalCooldownReason(cooldownReason);
-  const reset = stats.rateLimitReset;
+  const { cooldownModel: scopedModel, cooldownUntil: scalarUntil, rateLimitReset: reset } = stats;
   let releaseScalar = retiredLocalCooldown;
   if (cooldownReason === "rate_limit") {
-    // The old scalar drops cooldownModel when scopes overlap; only its recorded reset survives.
-    const scopedModel = stats.cooldownModel ?? reset?.model;
+    // The reset can name the winning model even if an earlier 429 was account-wide.
     releaseScalar = localRateLimitCount > 0 || scopedModel !== undefined;
     if (localRateLimitCount === 0 && scopedModel) {
       // Older writes can enforce a longer local backoff than the provider reported.
-      addWindow(scopedModel, reset?.model === scopedModel ? reset.at : stats.cooldownUntil);
+      addWindow(scopedModel, reset?.model === scopedModel ? reset.at : scalarUntil);
     }
   }
   if (releaseScalar) {
@@ -140,10 +139,10 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
     delete stats.rateLimitReset;
     // A later transient failure could relabel the scalar without clearing the provider reset.
     if (retiredLocalCooldown && reset) {
-      if (reset.model) {
+      if (reset.model && reset.model === scopedModel) {
         addWindow(reset.model, reset.at);
       } else {
-        stats.cooldownUntil = reset.at;
+        stats.cooldownUntil = reset.model ? Math.max(scalarUntil ?? 0, reset.at) : reset.at;
         stats.cooldownReason = "rate_limit";
         stats.rateLimitReset = reset;
       }

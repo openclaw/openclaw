@@ -416,6 +416,7 @@ A successful authenticated ChatGPT quota check replaces the saved subscription r
     - With a provider retry deadline and a known model ID, OpenClaw saves the deadline for that model in `modelCooldowns`.
     - A sibling model on the same credential can still run, and its success does not clear the limited model’s deadline.
     - Billing/disabled windows still block the whole profile across models.
+    - On upgrade, a legacy rate-limit cooldown stays profile-wide unless its stored scope identifies a model. A model name on the retry deadline alone does not establish the scope of the cooldown.
 
   </Accordion>
 </AccordionGroup>
