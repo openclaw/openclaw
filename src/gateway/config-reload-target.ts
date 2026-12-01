@@ -36,18 +36,22 @@ function projectIndependentConfigEdit(
   appliedRuntime: OpenClawConfig,
   nextRuntime: OpenClawConfig,
 ) {
-  const keys = new Set([
-    ...Object.keys(deferred),
-    ...Object.keys(next),
-  ] as (keyof OpenClawConfig)[]);
-  const sections = [...keys].filter((key) => !isDeepStrictEqual(deferred[key], next[key]));
+  const live: Readonly<Record<string, unknown>> = applied;
+  const before: Readonly<Record<string, unknown>> = deferred;
+  const after: Readonly<Record<string, unknown>> = next;
+  const sections: (typeof INDEPENDENT_NOOP_SECTIONS)[number][] = [];
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (isDeepStrictEqual(before[key], after[key])) {
+      continue;
+    }
+    const section = INDEPENDENT_NOOP_SECTIONS.find((section) => section === key);
+    if (!section || !isDeepStrictEqual(live[section], before[section])) {
+      return undefined;
+    }
+    sections.push(section);
+  }
   if (
     !sections.length ||
-    sections.some(
-      (key) =>
-        !INDEPENDENT_NOOP_SECTIONS.some((section) => section === key) ||
-        !isDeepStrictEqual(applied[key], deferred[key]),
-    ) ||
     !isDeepStrictEqual(
       serializeConfigResolutionFacts(applied),
       serializeConfigResolutionFacts(next),
@@ -61,10 +65,12 @@ function projectIndependentConfigEdit(
   }
   const project = (base: OpenClawConfig, candidate: OpenClawConfig) => {
     const result = { ...base };
+    const fields: Record<string, unknown> = result;
+    const candidateFields: Readonly<Record<string, unknown>> = candidate;
     for (const key of sections) {
-      delete result[key];
-      if (Object.hasOwn(candidate, key)) {
-        Object.assign(result, { [key]: candidate[key] });
+      delete fields[key];
+      if (Object.hasOwn(candidateFields, key)) {
+        fields[key] = candidateFields[key];
       }
     }
     copyConfigResolutionFacts(candidate, result);
