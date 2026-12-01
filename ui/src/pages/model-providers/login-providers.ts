@@ -112,8 +112,7 @@ export function buildLoginProviders({
     if (choices.has(option.id) || (providers && !providers.includes(id))) {
       continue;
     }
-    const group = ensureGroup(id, id);
-    group.label ||= option.groupLabel?.trim() || option.label;
+    const group = ensureGroup(id, id, option.groupLabel?.trim() || option.label);
     const duplicateLabel = group.choices.some((choice) => choice.label === option.label);
     group.choices.push({
       ...option,
@@ -136,12 +135,12 @@ export function buildLoginProviders({
     group.label = names?.size === 1 ? [...names][0]! : providerDisplayLabel(group.id);
   }
   // Browser sign-in needs no key to paste, so those providers lead.
+  const signsIn = (group: LoginProvider) =>
+    Number(
+      group.choices.some((choice) => choice.kind !== "secret" && choice.kind !== "setup-secret"),
+    );
   return [...groups.values()].toSorted(
-    (a, b) =>
-      Number(b.choices.some((choice) => choice.kind !== "secret")) -
-        Number(a.choices.some((choice) => choice.kind !== "secret")) ||
-      a.label.localeCompare(b.label) ||
-      a.id.localeCompare(b.id),
+    (a, b) => signsIn(b) - signsIn(a) || a.label.localeCompare(b.label) || a.id.localeCompare(b.id),
   );
 }
 
