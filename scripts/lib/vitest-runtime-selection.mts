@@ -10,7 +10,7 @@ import {
   resolveVitestRuntimeConfigScopes,
   type VitestRuntimeTestSelection,
 } from "./vitest-build-prerequisites.mts";
-import { collectVitestFileFilters } from "./vitest-cli-mode.mts";
+import { collectVitestFileFilters, resolveExplicitVitestMode } from "./vitest-cli-mode.mts";
 import type { VitestWorkerPreset } from "./vitest-worker-descriptor.mts";
 
 export const TUI_PTY_BUILT_CLI_CANARY_PATTERN =
@@ -323,8 +323,10 @@ export function resolveVitestRuntimeCliSelections(
   args: string[],
   env: NodeJS.ProcessEnv,
 ): VitestRuntimeTestSelection[] {
+  const sourceMode = resolveExplicitVitestMode(args) === "watch";
   return resolveVitestRuntimeConfigScopes(config).map(({ file: scopedFile, configs, dir }) => ({
     configs,
+    sourceMode,
     matchesFile: (file, included, includePatterns) =>
       file === scopedFile &&
       matchesVitestCliSelection(file, included ? [file] : [], args, dir, env, includePatterns),

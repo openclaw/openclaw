@@ -11,6 +11,7 @@ import {
 } from "../../scripts/lib/vitest-build-prerequisites.mts";
 import { resolveLocalVitestScheduling } from "../../scripts/lib/vitest-local-scheduling.mts";
 import { resolveVitestNodeArgs } from "../../scripts/lib/vitest-node-args.mts";
+import { resolveVitestRuntimeCliSelections } from "../../scripts/lib/vitest-runtime-selection.mts";
 import { execNodeEvalSync } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createGatewayDatabaseWorkersVitestConfig } from "../vitest/vitest.gateway-database-workers.config.ts";
@@ -148,6 +149,17 @@ describe("test-projects args", () => {
     expect(resolveVitestPretestBuildMode([selection])).toBeUndefined();
     selection.includePatterns.push(recovery);
     expect(resolveVitestPretestBuildMode([selection])).toBe("runtime");
+  });
+
+  it.each([
+    "src/cli/update-cli/update-command-migrated.test.ts",
+    "src/cli/update-cli/update-command-migrated-schema.test.ts",
+  ])("retains built workers when watching %s", (file) => {
+    const config = "test/vitest/vitest.cli-process.config.ts";
+    const selection = (args: string[]) =>
+      resolveVitestPretestBuildMode(resolveVitestRuntimeCliSelections(config, args, {}));
+    expect(selection(["run", file])).toBeUndefined();
+    expect(selection(["run", file, "--watch"])).toBe("runtime");
   });
 
   it.each([
