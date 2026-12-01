@@ -37,6 +37,17 @@ openclaw-profile-page [id^="settings-profile-"] {
   }
 }
 
+.profile-channel-code {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.profile-channel-code__value {
+  font-family: var(--mono);
+  user-select: all;
+}
+
 .identity-emails {
   display: flex;
   flex-direction: column;

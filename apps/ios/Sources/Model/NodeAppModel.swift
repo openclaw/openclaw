@@ -20,6 +20,11 @@ private struct WatchChatPreview {
     var statusText: String?
 }
 
+private struct ChatSessionPreview {
+    let gatewayID: String?
+    let entry: OpenClawChatSessionEntry
+}
+
 private struct ExecApprovalGatewayEventPayload: Decodable {
     var id: String
 }
@@ -508,6 +513,7 @@ final class NodeAppModel {
     private var gatewaySessionScope: String?
     var gatewayAccentColorHex: String?
     private var focusedChatSessionKey: String?
+    private var chatSessionPreview: ChatSessionPreview?
     var selectedAgentId: String?
     /// The app's one toast. Views post through the environment; model code posts here.
     let toasts = OpenClawToastPresenter(assistiveTechnologyRunning: {
@@ -871,6 +877,8 @@ final class NodeAppModel {
 
     /// Chat and the persistent sidebar consume the same Gateway-scoped request lifecycle.
     let chatPresentation = IOSChatViewModelOwner()
+    var liveSettingsAccount: SettingsAccount?
+    @ObservationIgnored var settingsAccountDiskMemo: SettingsAccount?
     var agentAvatarImages: [String: UIImage] = [:]
     var loadedAgentAvatarRequest: IOSAgentAvatarRequest?
     var resolvedAgentAvatarIDs: Set<String> = []
@@ -1001,7 +1009,10 @@ final class NodeAppModel {
     }
 
     func clearLocalChatCache() async throws -> OpenClawClientDatabases.GatewayCacheUsage {
-        try await self.requireChatCacheDatabases().clearGatewayCache()
+        let usage = try await self.requireChatCacheDatabases().clearGatewayCache()
+        self.settingsAccountDiskMemo = nil
+        self.liveSettingsAccount = nil
+        return usage
     }
 
     private func requireChatCacheDatabases() throws -> OpenClawClientDatabases {
@@ -3361,9 +3372,24 @@ extension NodeAppModel {
         Self.trimmedOrNil(self.focusedChatSessionKey) ?? self.mainSessionKey
     }
 
-    func openChat(sessionKey: String?) {
+    /// `preview` is the list row that was tapped. The chat header shows its title until the
+    /// opened chat loads its own copy of the row, instead of a placeholder.
+    func openChat(sessionKey: String?, preview: OpenClawChatSessionEntry? = nil) {
+        self.chatSessionPreview = preview.map {
+            ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
+        }
         self.focusChatSession(sessionKey)
         self.openChatRequestID &+= 1
+    }
+
+    /// The tapped row for this chat, when it came from the same Gateway.
+    func chatSessionPreview(for sessionKey: String) -> OpenClawChatSessionEntry? {
+        guard let preview = self.chatSessionPreview,
+              preview.gatewayID == self.chatTranscriptCacheGatewayID ||
+              GatewayStableIdentifier.matches(preview.gatewayID, self.chatTranscriptCacheGatewayID),
+              preview.entry.key.caseInsensitiveCompare(sessionKey) == .orderedSame
+        else { return nil }
+        return preview.entry
     }
 
     func consumeOpenChatRequest(_ requestID: Int) -> Bool {
@@ -3571,12 +3597,13 @@ extension NodeAppModel {
             invalidateExecApprovalSurfacesForGatewayChange()
         }
         let operatorLoopRequired = shouldStartOperatorGatewayLoop(
-            token: nextConfig.token,
+            token: nextConfig.operatorCredentials.token,
             bootstrapToken: nextConfig.bootstrapToken,
-            password: nextConfig.password,
+            password: nextConfig.operatorCredentials.password,
             deviceAuthGatewayID: nextConfig.nodeOptions.deviceAuthGatewayID ?? effectiveStableID,
             allowStoredDeviceAuth: nextConfig.nodeOptions.allowStoredDeviceAuth,
             ingressPrincipal: nextConfig.ingressAuthorization?.principal,
+            personalTailscaleAuthentication: nextConfig.personalTailscaleAuthentication,
             deviceIdentityProfile: nextConfig.nodeOptions.deviceIdentityProfile)
         if let activeConfig = activeGatewayConnectConfig,
            activeConfig.hasSameConnectionInputs(as: nextConfig),
@@ -4038,6 +4065,7 @@ extension NodeAppModel {
         deviceAuthGatewayID: String,
         allowStoredDeviceAuth: Bool = true,
         ingressPrincipal: CloudflareAccessPrincipal? = nil,
+        personalTailscaleAuthentication: Bool,
         deviceIdentityProfile: GatewayDeviceIdentityProfile = .primary) -> Bool
     {
         let bindingStore = GatewayAccessDeviceAuthBindingStore.shared
@@ -4057,7 +4085,8 @@ extension NodeAppModel {
             bootstrapToken: bootstrapToken,
             password: password,
             hasStoredOperatorToken: canUseStoredOperatorAuth && storedOperatorAuth != nil,
-            hasVerifiedIngressPrincipal: ingressPrincipal != nil)
+            // Tailscale sign-in connects without a shared secret: the Gateway admits the person or refuses.
+            hasVerifiedIngressPrincipal: ingressPrincipal != nil || personalTailscaleAuthentication)
     }
 
     nonisolated static func shouldStartOperatorGatewayLoop(
@@ -4172,17 +4201,19 @@ extension NodeAppModel {
                 bootstrapToken: nil,
                 password: config.password,
                 nodeOptions: reconnectOptions,
-                ingressAuthorization: config.ingressAuthorization)
+                ingressAuthorization: config.ingressAuthorization,
+                personalTailscaleAuthentication: config.personalTailscaleAuthentication)
             self.activeGatewayConnectConfig = reconnectConfig
 
             if self.operatorGatewayTask == nil,
                self.shouldStartOperatorGatewayLoop(
-                   token: config.token,
+                   token: config.operatorCredentials.token,
                    bootstrapToken: nil,
-                   password: config.password,
+                   password: config.operatorCredentials.password,
                    deviceAuthGatewayID: deviceAuthGatewayID,
                    allowStoredDeviceAuth: true,
                    ingressPrincipal: config.ingressAuthorization?.principal,
+                   personalTailscaleAuthentication: config.personalTailscaleAuthentication,
                    deviceIdentityProfile: reconnectOptions.deviceIdentityProfile)
             {
                 let sessionBox = config.webSocketSessionBox()
@@ -4565,7 +4596,7 @@ extension NodeAppModel {
                 }
 
                 self.apply(.attemptStarted, to: .operator, route: (routeGeneration, stableID))
-                let reconnectAuth = self.currentGatewayReconnectAuth(fallback: config)
+                let reconnectAuth = (self.activeGatewayConnectConfig ?? config).operatorCredentials
                 // Bootstrap handoff enables stored auth in the active config. Reconnects must
                 // consume that current ownership state instead of the loop's one-shot bootstrap options.
                 let reconnectOptions = self.currentGatewayReconnectOptions(
@@ -5667,6 +5698,13 @@ extension NodeAppModel {
         #else
         guard self.operatorConnected, route != nil else { return }
         #endif
+        // Same rule as Control UI canReviewApprovals: a Gateway that omits granted scopes keeps review.
+        if let route,
+           let scopes = await self.operatorGateway.currentOperatorScopes(ifCurrentRoute: route),
+           scopes.isDisjoint(with: ["operator.approvals", "operator.admin"])
+        {
+            return
+        }
         self.approvalInboxRefreshGeneration &+= 1
         let generation = self.approvalInboxRefreshGeneration
         let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
@@ -9247,12 +9285,13 @@ extension NodeAppModel {
 
         let hadReconnectLoop = self.operatorGatewayTask != nil
         let canStartReconnectLoop = hadReconnectLoop || self.shouldStartOperatorGatewayLoop(
-            token: cfg.token,
+            token: cfg.operatorCredentials.token,
             bootstrapToken: cfg.bootstrapToken,
-            password: cfg.password,
+            password: cfg.operatorCredentials.password,
             deviceAuthGatewayID: cfg.nodeOptions.deviceAuthGatewayID ?? cfg.effectiveStableID,
             allowStoredDeviceAuth: cfg.nodeOptions.allowStoredDeviceAuth,
             ingressPrincipal: cfg.ingressAuthorization?.principal,
+            personalTailscaleAuthentication: cfg.personalTailscaleAuthentication,
             deviceIdentityProfile: cfg.nodeOptions.deviceIdentityProfile)
         guard canStartReconnectLoop else {
             GatewayDiagnostics.log(
@@ -9794,6 +9833,15 @@ extension NodeAppModel {
             approvalID: prompt.id,
             gatewayStableID: prompt.gatewayStableID,
             message: message)
+    }
+
+    /// The rejection a Gateway sends when its operator role policy needs a verified user, as the app maps it.
+    func _debug_presentGatewayProblemForScreenshot() {
+        self.lastGatewayProblem = GatewayConnectionProblemMapper.map(error: GatewayConnectAuthError(
+            message: "operator role policies require a verified user identity for this authentication method; "
+                + "reconnect through the trusted proxy or Tailscale, or use the shared gateway token/password",
+            detailCode: GatewayConnectAuthDetailCode.authVerifiedUserRequired.rawValue,
+            canRetryWithDeviceToken: false))
     }
 
     func _debug_presentNotificationPermissionGuidancePromptForScreenshot() {

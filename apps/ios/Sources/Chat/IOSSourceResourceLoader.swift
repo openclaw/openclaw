@@ -45,6 +45,25 @@ actor IOSSourceResourceLoader {
         return data
     }
 
+    /// Ask only the connected Gateway for this person's portrait; it owns all provider fallbacks.
+    func settingsAvatar(profileID: String, revision: Int, route: GatewayNodeSessionRoute) async -> Data? {
+        guard let connection = await connectionProvider(), profileID != ".", profileID != "..",
+              let id = profileID.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+              let url = AuthenticatedControlUI.pageURL(
+                  config: connection.config,
+                  path: "api/users/\(id)/avatar",
+                  queryItems: [URLQueryItem(name: "v", value: String(revision))]),
+              let (data, response) = try? await self.request(
+                  url: url,
+                  maximumBytes: OpenClawSidebarAgentAvatarSource.maximumBytes,
+                  connection: connection,
+                  route: route),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              response.mimeType?.lowercased().hasPrefix("image/") == true
+        else { return nil }
+        return AgentIdentityPresentation.image(data: data)?.pngData()
+    }
+
     /// A user's upload from the route the Control UI reads it from, with the same accepted socket
     /// bearer and pinned TLS as the avatars above: the thumbnail, or the original for the viewer.
     func loadInboundImage(

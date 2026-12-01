@@ -490,9 +490,14 @@ try {
           !Object.entries(request).every(([key, value]) => key === "purpose" || typeof value === "string" && oid.test(value)) ||
           !current || request.binding !== current.oid || request.from !== current.source ||
           request.to !== source || request.from === source) throw new Error("Workflow successor identity changed");
-      // The common predicate authenticates main and excludes any merge outcome;
-      // it grants none of the separate admin first-admission permissions.
-      requireAdmission(source, anchor);
+      // Fresh main authenticates the selected workflow without replacing the
+      // reviewed destination. This grants no admin first-admission permissions.
+      const checkpoint = currentWorkflowAnchor(anchor);
+      requireAdmission(checkpoint, anchor);
+      requireSource(source, checkpoint);
+      if (!workflowClosure(source).equals(workflowClosure(checkpoint))) {
+        throw new Error("Workflow successor differs from authenticated current main");
+      }
       return request;
     };
     const requireRecovery = (source, outcome, replacementHead, anchor = "refs/remotes/origin/main", action = "merge") => {
@@ -956,8 +961,8 @@ admit_pr_workflow_binding() {
         return 1
       }
       selected="$main"
-      if [ "${PR_WORKFLOW_ADMISSION:-0}" = proof-baseline ]; then
-        # The typed source review names the selected workflow, not a later tip.
+      if [ "${PR_WORKFLOW_ADMISSION:-0}" = proof-baseline ] || [ -n "${PR_WORKFLOW_SUCCESSOR:-}" ]; then
+        # The reviewed request names the selected workflow, not a later tip.
         # Final admission verifies its ancestry and complete closure against main.
         selected="$PR_WORKFLOW_SOURCE_REVISION"
       fi

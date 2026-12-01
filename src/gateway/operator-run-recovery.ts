@@ -158,6 +158,7 @@ async function admitQueuedSource(
       ...retainGatewayOperatorInvocation(admitted, {
         participationCeiling: participation.ceiling,
         assertCurrent: participation.assertCurrent,
+        assertFenceCurrent: participation.assertCurrent,
         release: participation.release,
       }),
     };
