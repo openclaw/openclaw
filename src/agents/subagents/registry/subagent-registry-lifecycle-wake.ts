@@ -23,6 +23,7 @@ import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.j
 import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
+import { hasConsumedRequesterInput, markSubagentDelivered } from "./subagent-delivery-state.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
 import type {
   RequesterSettleWakeEvaluation,
@@ -134,6 +135,16 @@ export async function retireSubagentObligationsInContext(
         return { value: undefined };
       }
       const next = { ...current };
+      // A result already committed to the requester transcript was delivered; a retirement
+      // that races its bookkeeping (a Stop during the resumed turn) must not leave it pending.
+      if (
+        current.delivery &&
+        hasConsumedRequesterInput(current) &&
+        current.delivery.status !== "delivered"
+      ) {
+        next.delivery = { ...current.delivery };
+        markSubagentDelivered(next, Date.now());
+      }
       const keepsCohort =
         !requesterNotified &&
         wake.requesterYieldBatch === true &&
@@ -271,15 +282,14 @@ export function scheduleRequesterSettleWake(
   const pendingWait = context.waitingRequesterSettleWakes.get(scope);
   if (pendingWait) {
     if (
-      !isSameSubagentRunOwner(params.runs.get(pendingWait.entry.runId), pendingWait.entry) ||
-      !resume ||
-      pendingSettlement?.scope === scope ||
-      pendingTransition?.scope === scope
+      resume &&
+      isSameSubagentRunOwner(params.runs.get(pendingWait.entry.runId), pendingWait.entry) &&
+      pendingSettlement?.scope !== scope &&
+      pendingTransition?.scope !== scope
     ) {
-      clearRequesterSettleWait(context, scope);
-    } else {
       return;
     }
+    clearRequesterSettleWait(context, scope);
   }
   const requesterSessionKey = entry.requesterSessionKey?.trim();
   if (
@@ -334,6 +344,11 @@ export function scheduleRequesterSettleWake(
       return false;
     }
   };
+  const resumeCurrentWake = () => {
+    if (isSourceCurrent()) {
+      scheduleRequesterSettleWake(context, entry.runId, entry, stateContext);
+    }
+  };
   const pauseNotice = isSubagentPausedByYield(entry) && admittedWake?.pauseNotice;
   // Failure settlement owns offered results, never a still-working member's future completion.
   const offeredBatch = (pauseNotice ? [runId] : (admittedWake?.batchRunIds ?? [runId])).flatMap(
@@ -379,15 +394,12 @@ export function scheduleRequesterSettleWake(
         entry,
         async (releasePreparation) => {
           // Admission can wait; reread the row before a blocked receipt is executed again.
-          if (!isSourceCurrent() || awaitsStoppedPauseRetirement(entry)) {
+          if (awaitsStoppedPauseRetirement(entry)) {
             return;
           }
           try {
-            if (settleObserved) {
-              await settleObserved();
-              return;
-            }
-            if (!admittedWake) {
+            if (settleObserved || !admittedWake) {
+              await settleObserved?.();
               return;
             }
             if (publishDispatch) {
@@ -407,7 +419,7 @@ export function scheduleRequesterSettleWake(
                     await mutateRequesterSettleWakeBatch(
                       context,
                       batch,
-                      admittedWake?.rearmGeneration,
+                      admittedWake.rearmGeneration,
                       { kind: "requesterDelivery", fact },
                       stateContext,
                       {},
@@ -415,9 +427,7 @@ export function scheduleRequesterSettleWake(
                     );
                   },
                   onDescendantsPending: (deadline) => {
-                    if (isSourceCurrent()) {
-                      descendantWait = { entry, deadline };
-                    }
+                    descendantWait = { entry, deadline };
                   },
                   transitionBatch: async (batch, state, onPublished, requesterDelivery) => {
                     // New transitions need the whole batch; retained receipts may reconcile survivors.
@@ -566,19 +576,16 @@ export function scheduleRequesterSettleWake(
                     ? error.capacityAvailable
                     : undefined;
               if (ready) {
-                const continueWake = () => {
-                  if (isSourceCurrent()) {
-                    scheduleRequesterSettleWake(context, entry.runId, entry, stateContext);
-                  }
-                };
                 // The preparation owner owns this wait; do not keep a Gateway root open.
                 // Failure re-enters too: a final admission refusal records the terminal outcome.
-                void ready.then(continueWake, continueWake).catch((resumeError: unknown) => {
-                  params.warn("requester settle wake readiness continuation failed", {
-                    error: buildSafeLifecycleErrorMeta(resumeError),
-                    runId,
+                void ready
+                  .then(resumeCurrentWake, resumeCurrentWake)
+                  .catch((resumeError: unknown) => {
+                    params.warn("requester settle wake readiness continuation failed", {
+                      error: buildSafeLifecycleErrorMeta(resumeError),
+                      runId,
+                    });
                   });
-                });
               } else {
                 params.warn(
                   "requester settle wake preparation deferred until its next lifecycle event",
@@ -644,9 +651,7 @@ export function scheduleRequesterSettleWake(
                   return;
                 }
                 clearRequesterSettleWait(context, scope);
-                if (isSourceCurrent()) {
-                  scheduleRequesterSettleWake(context, entry.runId, entry, stateContext);
-                }
+                resumeCurrentWake();
               },
               Math.max(0, waiting.deadline - Date.now()),
             );

@@ -5,6 +5,7 @@ import { page } from "vitest/browser";
 import { observeResize } from "../../../lib/reactive/observers.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { stubResizeObserver } from "../../../test-helpers/resize-observer.ts";
+import { createActiveSessionPlacement } from "../../../test-helpers/session-placement.ts";
 import { phase } from "../../../test-helpers/solid-menu.tsx";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { captureChatDetailsSnapshot } from "../chat-details-snapshot.ts";
@@ -140,6 +141,44 @@ afterEach(() => {
 });
 
 describe("chat Details presentation", () => {
+  it("opens a read-only machine row while session content is pending", async () => {
+    const view = await fixture(
+      props({
+        progressCard: undefined,
+        selectedSession: {
+          key: card.sessionKey,
+          kind: "direct",
+          placement: createActiveSessionPlacement({
+            runner: { kind: "device", status: "offline" },
+          }),
+        },
+      }),
+      600,
+      false,
+      "desktop",
+      true,
+    );
+
+    expect(view.trigger.hidden).toBe(false);
+    view.trigger.click();
+    await expect.element(page.getByText("worker:device", { exact: true })).toBeVisible();
+  });
+
+  it("starts discovery without rendering an error in empty desktop Details", async () => {
+    const started = Promise.withResolvers<void>();
+    const observe = vi.fn(() => started.resolve());
+    const { element } = await fixture(
+      props({ progressCard: undefined, environment: { onRequestUncommitted: observe } }),
+      600,
+      false,
+      "desktop",
+    );
+    await started.promise;
+    flush();
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(element.querySelector(".lazy-view-error")).toBeNull();
+  });
+
   it("retains docking after connection admits geometry measured while offline", async () => {
     await page.viewport(1700, 900);
     stubResizeObserver();
@@ -683,6 +722,43 @@ describe("chat Details presentation", () => {
     flush();
     expect(sessionSection.checkVisibility()).toBe(true);
     expect(progressSection.open).toBe(false);
+  });
+
+  it("keeps wrapped progress steps compact when reopening desktop Details", async () => {
+    const { panel, trigger } = await fixture(
+      props({
+        progressCard: {
+          ...card,
+          steps: [
+            { step: "Map the review queue and check the reference layout", status: "completed" },
+            {
+              step: "Build the local dashboard and cross-check the open changes",
+              status: "in_progress",
+            },
+          ],
+        },
+      }),
+      700,
+      false,
+      "desktop",
+    );
+    const togglePanel = () => {
+      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      flush();
+    };
+    togglePanel();
+    const rows = () => [...panel.querySelectorAll(".session-progress-card__step")];
+    await expect.poll(() => rows().length).toBe(2);
+    await document.fonts.ready;
+    const heights = () => rows().map((row) => row.getBoundingClientRect().height);
+    const initial = heights();
+    expect(initial[0]).toBeGreaterThan(30);
+    togglePanel();
+    await expect.poll(() => getComputedStyle(panel).display).toBe("none");
+    togglePanel();
+    // Read the first painted layout, not the synchronous layout inside the click handler.
+    await new Promise(requestAnimationFrame);
+    expect(heights()).toEqual(initial);
   });
 
   it("constrains the popover to its conversation and above the composer after narrowing", async () => {

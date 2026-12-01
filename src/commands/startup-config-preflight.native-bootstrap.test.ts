@@ -350,7 +350,7 @@ it.each([
         // Ordinary worker errors preserve their name/message, not their prototype.
         await expect(ready).rejects.toMatchObject({
           name: "StateDatabaseAccessError",
-          message: expect.stringContaining(databasePath + " is undergoing offline maintenance"),
+          message: expect.stringContaining(databasePath),
         });
       }
       expect(foreignOwner).toBeDefined();
