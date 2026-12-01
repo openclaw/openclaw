@@ -51,20 +51,23 @@ export function createCliRuntimeModelAuthEvaluator(
     configuredRuntimePolicy?: ReturnType<typeof resolveModelRuntimePolicy>,
   ): ModelAuthAvailabilityEvaluation | undefined => {
     const selectedProfileId = ref.pinnedProfileId?.trim() || ref.preferredProfileId?.trim();
-    // An explicit CLI owns native-login readiness; selected accounts keep their provider result.
+    const explicitRuntimeAuthPolicy = ref.runtimeId
+      ? resolveBundledCliBackendAuthPolicy(ref.runtimeId)
+      : undefined;
+    // A strict CLI must check plugin admission and select its own forwarded account.
     if (
       ref.runtimeId === "openclaw" ||
-      // Preserve a usable provider account even without a route artifact. A native-only pin
-      // can still be resolved by the CLI when the provider evaluator found no usable account.
-      (ref.runtimeId &&
-        ref.runtimeId !== "auto" &&
-        evaluation.availability === true &&
-        evaluation.selectedProfileId) ||
-      (evaluation.routeResolution !== null &&
-        (!ref.runtimeId ||
-          ref.runtimeId === "auto" ||
-          selectedProfileId ||
-          evaluation.selectedProfileId))
+      (!explicitRuntimeAuthPolicy?.strictSelectedProfile &&
+        // Preserve a non-strict runtime's usable provider account even without a route artifact.
+        ((ref.runtimeId &&
+          ref.runtimeId !== "auto" &&
+          evaluation.availability === true &&
+          evaluation.selectedProfileId) ||
+          (evaluation.routeResolution !== null &&
+            (!ref.runtimeId ||
+              ref.runtimeId === "auto" ||
+              selectedProfileId ||
+              evaluation.selectedProfileId))))
     ) {
       return undefined;
     }
@@ -121,7 +124,8 @@ export function createCliRuntimeModelAuthEvaluator(
         };
       }
     }
-    const authPolicy = resolveBundledCliBackendAuthPolicy(runtimeProvider);
+    const authPolicy =
+      explicitRuntimeAuthPolicy ?? resolveBundledCliBackendAuthPolicy(runtimeProvider);
     if (
       selectedProfileId &&
       authPolicy?.strictSelectedProfile &&
