@@ -262,7 +262,6 @@ class SessionCatalogRuntimeTest {
           }
         pagination = delayedPagination
         gateway.await { paginationStarted.isCompleted }
-        val mainPageOnWire = gateway.requests.any { it.method == "sessions.catalog.list" && "cursors" in it.params }
 
         val replacement = gateway.captureRefresh { runtime.refreshSessionCatalog("work") }
         gateway.await { replacement.isCompleted }
@@ -273,23 +272,29 @@ class SessionCatalogRuntimeTest {
         gateway.await { delayedPagination.isCompleted }
         delayedPagination.await()
 
+        fun checkedPageAgents(): Set<String> =
+          buildSet {
+            for (request in gateway.requests) {
+              if (request.method != "sessions.catalog.list") continue
+              val cursors = request.params["cursors"]?.jsonObject ?: continue
+              val agent =
+                request.params
+                  .getValue("agentId")
+                  .jsonPrimitive.content
+              assertEquals("Page cursor must belong to the requested agent", "$agent-cursor", cursors.getValue("desktop").jsonPrimitive.content)
+              add(agent)
+            }
+          }
+
         val replaced = runtime.sessionCatalogState.value
-        if (mainPageOnWire) {
-          assertEquals("A late main page must not change the published work catalog", refreshed, replaced)
-        }
         assertEquals("Retired pagination must keep the replacement agent", "work", replaced.agentId)
         assertTrue("Retired pagination must clear its loading marker", replaced.loadingMoreCatalogIds.isEmpty())
+        if ("main" in checkedPageAgents()) {
+          assertEquals("A late main page must not change the published work catalog", refreshed, replaced)
+        }
         val nextPage = gateway.captureRefresh { runtime.loadMoreSessionCatalog("codex") }
         gateway.await { nextPage.isCompleted }
-        for (request in gateway.requests) {
-          if (request.method != "sessions.catalog.list") continue
-          val cursors = request.params["cursors"]?.jsonObject ?: continue
-          val agent =
-            request.params
-              .getValue("agentId")
-              .jsonPrimitive.content
-          assertEquals("Page cursor must belong to the requested agent", "$agent-cursor", cursors.getValue("desktop").jsonPrimitive.content)
-        }
+        assertTrue("Pagination must request the work page", "work" in checkedPageAgents())
         val state = runtime.sessionCatalogState.value
         assertEquals("work", state.agentId)
         assertTrue(state.loadingMoreCatalogIds.isEmpty())
