@@ -448,8 +448,14 @@ generation grow to 64 MiB under load. Workers collect short-lived objects more o
 hold less memory between collections. The main thread and workers that started earlier
 keep V8's default. `standard` doesn't change it.
 
+The setting is process-wide and takes precedence over a worker's own young-generation
+limit, including a smaller one: the Code Mode worker's young generation can reach 12 MiB
+instead of 6 MiB. Old-generation limits are unchanged.
+
 If you start the Gateway with your own `--max-semi-space-size` (on the command line or in
-`NODE_OPTIONS`), lean leaves that value in place for the main thread and all workers.
+`NODE_OPTIONS`), lean leaves that value in place for the main thread and all workers. Lean
+also leaves the setting alone on Bun and when V8 flags are frozen
+(`--freeze-flags-after-init` or the contradictory-flags modes).
 
 ### Lean worker memory admission
 
@@ -486,7 +492,9 @@ restart.
 - **Nested pools** created inside worker threads stay at their floor in lean.
 - **Hosted lanes are not charged.** A lane of a pool that runs in the shared host adds an
   endpoint, not a worker thread, so it reserves no memory of its own. The shared host is
-  charged once. Hosted lanes still stop growing while memory use is at the budget.
+  charged once. Hosted lanes still stop growing while memory use is at the budget. While a
+  failed shared host is being replaced, new lanes get their own workers and are charged
+  like any other worker until they retire.
 - **Measurement.** Inside a cgroup v2 limit, memory use is the limiting cgroup's
   `memory.current` minus `inactive_file`. Active file cache still counts, so this can
   overstate process memory. Without a cgroup limit, it is the Gateway process RSS,

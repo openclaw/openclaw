@@ -375,8 +375,9 @@ it("charges the host once for every hosted endpoint and lane", async () => {
   // A failing host stays physically reserved through join and replacement.
   agent.endpoint.retiring("cancelled");
   const stopped = agent.endpoint.terminate();
+  // New lanes get dedicated workers until the host joins, so pools are charged their floors again.
   const exiting = getWorkerMemoryBudgetSnapshot()!;
-  expect(exiting.floorBytes - exiting.baselineBytes).toBe((90 + 10) * 1024 ** 2);
+  expect(exiting.floorBytes - exiting.baselineBytes).toBeGreaterThan((90 + 10 + 38) * 1024 ** 2);
   await stopped;
   const replacement = carrier(sharedHostSqliteKeys.agent);
   await replacement.started;
