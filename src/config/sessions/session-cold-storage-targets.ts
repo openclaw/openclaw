@@ -38,7 +38,8 @@ export async function withSessionColdStorageInventory<T>(
     .inventory!;
   if (kind === "maintenance") {
     // First use creates an absent agent database; a captured absence would refuse that file, so
-    // maintenance leaves such an agent to the next pass.
+    // maintenance leaves such an agent to the next pass. Only an agent-owned locator is decided
+    // here: shared and custom stores can own a persisted suffixed database instead.
     const absent = new Set(
       prepared.candidates.flatMap((candidate) =>
         candidate.identity && !candidate.identity.key.startsWith("file:")
@@ -46,13 +47,12 @@ export async function withSessionColdStorageInventory<T>(
           : [],
       ),
     );
-    const present = captured.agentIds.filter(
-      (agentId) =>
-        !absent.has(
-          resolveUnsuffixedSqliteTargetFromSessionStorePath(captured.paths.get(agentId)!.configured)
-            .path,
-        ),
-    );
+    const present = captured.agentIds.filter((agentId) => {
+      const target = resolveUnsuffixedSqliteTargetFromSessionStorePath(
+        captured.paths.get(agentId)!.configured,
+      );
+      return !(target.agentId && absent.has(target.path));
+    });
     if (present.length < captured.agentIds.length) {
       captured = capture(present);
       // SAFETY: the inventory request always returns its captured selection with qualified candidates.
