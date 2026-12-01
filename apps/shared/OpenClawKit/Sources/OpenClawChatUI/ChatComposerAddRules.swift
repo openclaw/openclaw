@@ -35,12 +35,14 @@ extension OpenClawChatViewModel {
         var rest = draft.drop(while: \.isWhitespace)
         let token = rest.prefix { !$0.isWhitespace }
         // An @ suffix can address a command, but a later slash belongs to a path.
-        let isKnownCommand = !token.dropFirst().contains("/") && self.isKnownSlashCommandText(
-            String(token),
-            commands: commands)
-        if token == invocation || isKnownCommand {
-            rest = rest[token.endIndex...].drop(while: { $0 == " " || $0 == "\t" })
+        if let prefix = !token.dropFirst().contains("/") ? self
+            .knownSlashCommandPrefix(in: rest, commands: commands) : nil
+        {
+            rest = rest[prefix.endIndex...]
+        } else if token == invocation {
+            rest = rest[token.endIndex...]
         }
+        rest = rest.drop(while: { $0 == " " || $0 == "\t" })
         // The space after the command stays, so the caret lands ready for the request.
         return invocation + " " + rest
     }

@@ -47,6 +47,9 @@ final class ChatComposerAddRulesTests: XCTestCase {
         XCTAssertEqual(
             OpenClawChatViewModel.draft("/github", insertingCommand: "/notion", commands: [self.github]),
             "/notion ")
+        XCTAssertEqual(
+            OpenClawChatViewModel.draft("/skill github notes", insertingCommand: "/notion", commands: [self.github]),
+            "/notion notes")
         // A usable skill can supply its own invocation before the catalog is available.
         XCTAssertEqual(
             OpenClawChatViewModel.draft("/github notes", insertingCommand: "/github", commands: []),
