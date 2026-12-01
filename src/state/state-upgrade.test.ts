@@ -333,7 +333,9 @@ it.skipIf(process.platform !== "linux")(
         } finally {
           await lock?.release();
         }
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining("single-file mount"));
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringMatching(/single-file mount.*openai\/gpt-6-astra.*openclaw doctor --fix/),
+        );
         expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
       },
     );
