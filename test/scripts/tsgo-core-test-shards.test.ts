@@ -273,12 +273,11 @@ it.runIf(process.platform !== "win32")(
             incremental: true,
             tsBuildInfoFile: file(`.artifacts/${name}.tsbuildinfo`),
           },
-          files: files.map(file),
+          files: files.map((entry) => path.relative(path.dirname(config), entry)),
         });
       }
       fs.unlinkSync(file("node_modules/.bin/tsgo"));
-      // Every boundary pass queries each graph config serially. Record and exec so
-      // each query stays one native process, as the production resolver launches it.
+      // Record membership and diagnostic launches while executing the real compiler.
       const compiler = write(
         "node_modules/.bin/tsgo",
         `#!/bin/sh
@@ -396,6 +395,26 @@ if (process.argv[2] === "boundary") {
           expect(result.stderr).toContain(message);
         }
       };
+      const shardConfig = "test/tsconfig/tsconfig.core.test.agents-other.json";
+      const originalShardConfig = read(shardConfig);
+      const shardOptions = JSON.parse(originalShardConfig);
+      try {
+        delete shardOptions.compilerOptions.tsBuildInfoFile;
+        json(shardConfig, shardOptions);
+        expectFailure(
+          await inspectExtension("boundary"),
+          "missing compilerOptions.tsBuildInfoFile",
+        );
+        shardOptions.compilerOptions.tsBuildInfoFile = file(
+          ".artifacts/core-test-agents-tools.tsbuildinfo",
+        );
+        json(shardConfig, shardOptions);
+        expectFailure(await inspectExtension("boundary"), "shared tsBuildInfoFile");
+        write(shardConfig, '{"compilerOptions":');
+        expectFailure(await inspectExtension("boundary"));
+      } finally {
+        write(shardConfig, originalShardConfig);
+      }
       const presentationPaths = [
         "extensions/active-memory/control-ui.presentation.json",
         "extensions/memory-wiki/control-ui.presentation.json",

@@ -7,6 +7,7 @@ import { reportLimitViolations } from "./lib/check-limits.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { resolveRepoToolBinPath, resolveTypeCheckTool } from "./lib/local-check-runtime.mts";
 import { runManagedCommand, signalExitCode } from "./lib/managed-child-process.mts";
+import { createNativeTypeScriptConfigReader } from "./lib/native-typescript-config.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   expandTsgoExecutionGraphs,
@@ -17,7 +18,6 @@ import {
   TSGO_CORE_TEST_SHARDS,
 } from "./lib/tsgo-core-test-shards.mts";
 const repoRoot = resolveRepoRoot(import.meta.url);
-const tsgoPath = resolveRepoToolBinPath("tsgo", { cwd: repoRoot });
 const canonicalCoreTestConfig = "test/tsconfig/tsconfig.core.test.json";
 
 function normalizeFilePath(filePath: string, cwd: string) {
@@ -96,19 +96,16 @@ async function runCompilerQuery(
   return stdout!;
 }
 
-async function readGraphConfig(
-  config: string,
-  cwd: string,
-): Promise<{
-  compilerOptions?: { tsBuildInfoFile?: string };
-  files?: string[];
-}> {
-  return JSON.parse(
-    await runCompilerQuery(tsgoPath, config, "--showConfig", `${config} config expansion`, cwd),
-  ) as {
-    compilerOptions?: { tsBuildInfoFile?: string };
-    files?: string[];
-  };
+function readCoreGraphConfigs(cwd: string) {
+  // Config expansion needs no semantic programs. Release the shared compiler
+  // before membership queries open their independent, bounded processes.
+  using reader = createNativeTypeScriptConfigReader({ cwd });
+  const canonicalRoots = reader.read(canonicalCoreTestConfig).fileNames;
+  const shards = [];
+  for (const shard of TSGO_CORE_TEST_SHARDS) {
+    shards.push({ ...shard, expanded: reader.read(shard.config) });
+  }
+  return { canonicalRoots, shards };
 }
 
 export type CoreTsgoGraph = {
@@ -143,16 +140,11 @@ export async function checkCoreTsgoGraphBoundary(
 async function validateCoreGraphs(cwd: string): Promise<CoreTsgoGraph[]> {
   const normalize = (file: string) => normalizeFilePath(file, cwd);
   const testRootPattern = /\.test\.(?:ts|tsx)$/u;
-  const canonicalRoots = ((await readGraphConfig(canonicalCoreTestConfig, cwd)).files ?? [])
-    .map(normalize)
-    .filter((file) => testRootPattern.test(file));
-  const shardConfigs = [];
-  for (const shard of TSGO_CORE_TEST_SHARDS) {
-    shardConfigs.push({ ...shard, expanded: await readGraphConfig(shard.config, cwd) });
-  }
+  const { canonicalRoots: roots, shards: shardConfigs } = readCoreGraphConfigs(cwd);
+  const canonicalRoots = roots.map(normalize).filter((file) => testRootPattern.test(file));
   const shardRoots = shardConfigs.map((shard) => ({
     name: shard.name,
-    roots: (shard.expanded.files ?? []).map(normalize).filter((file) => testRootPattern.test(file)),
+    roots: shard.expanded.fileNames.map(normalize).filter((file) => testRootPattern.test(file)),
   }));
   // Shard size is a cost signal no single change owns: report it, never fail on it.
   reportLimitViolations(
@@ -169,7 +161,7 @@ async function validateCoreGraphs(cwd: string): Promise<CoreTsgoGraph[]> {
 
   const buildInfoOwners = new Map<string, string[]>();
   for (const shard of shardConfigs) {
-    const buildInfo = shard.expanded.compilerOptions?.tsBuildInfoFile;
+    const buildInfo = shard.expanded.options.tsBuildInfoFile;
     if (!buildInfo) {
       shardViolations.push(`${shard.name}: missing compilerOptions.tsBuildInfoFile`);
       continue;
@@ -198,8 +190,8 @@ async function validateCoreGraphs(cwd: string): Promise<CoreTsgoGraph[]> {
     graphs.push({
       ...graph,
       files,
-      roots: (shardConfigs.find((shard) => shard.config === graph.config)?.expanded.files ?? [])
-        .map((file) => normalize(path.resolve(cwd, path.dirname(graph.config), file)))
+      roots: (shardConfigs.find((shard) => shard.config === graph.config)?.expanded.fileNames ?? [])
+        .map(normalize)
         .filter((file) => testRootPattern.test(file)),
     });
     const extensionFiles = files.filter(
