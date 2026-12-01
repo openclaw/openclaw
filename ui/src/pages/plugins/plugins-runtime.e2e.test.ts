@@ -10,6 +10,58 @@ fixtures.describeControlUiE2e("Control UI plugin runtime actions", () => {
   beforeAll(fixtures.setupPluginsE2e);
   afterAll(fixtures.teardownPluginsE2e);
 
+  it("identifies installed plugins in customization diagnostics without retargeting Retry", async () => {
+    const plugins = [
+      { ...fixtures.calendarPlugin, id: "acme-scheduler", name: "Calendar Studio" },
+      { ...fixtures.calendarPlugin, id: "studio-agenda", name: "Agenda" },
+      { ...fixtures.calendarPlugin, id: "team-agenda", name: "Agenda" },
+      { ...fixtures.remoteIconPlugin, id: "unlisted-panel" },
+    ];
+    const diagnostics = plugins.map(({ id }, i) =>
+      i === 0
+        ? { pluginId: id, code: "custom-plugin-ui-disabled", message: "Custom plugin UI is off" }
+        : {
+            pluginId: id,
+            message: "Control UI assets could not be loaded. Build the plugin and reload its UI.",
+          },
+    );
+    const { page, gateway } = await fixtures.setupPluginPage({
+      "plugins.list": fixtures.inventory(plugins),
+      "plugins.controlUi.list": { revision: "failed", plugins: [], diagnostics },
+    });
+    await page.goto(fixtures.server.baseUrl + "settings/plugins");
+    await page.getByRole("link", { name: /Calendar Studio/ }).waitFor();
+    await page.getByRole("tab", { name: "Advanced" }).click();
+    const manager = page.locator("openclaw-plugin-manager");
+    const rows = manager.locator(".settings-row[role]");
+    await rows.last().waitFor();
+    expect(await rows.locator(".settings-row__title").allTextContents()).toEqual([
+      "Calendar Studio",
+      "Agenda",
+      "Agenda",
+      "unlisted-panel",
+    ]);
+    expect(await rows.locator(".settings-row__desc").allTextContents()).toEqual([
+      "acme-scheduler",
+      "studio-agenda",
+      "team-agenda",
+    ]);
+    const before = (await gateway.getRequests("plugins.controlUi.list")).length;
+    const lists = (await gateway.getRequests("plugins.list")).length;
+    await gateway.setMethodResponse("plugins.controlUi.list", {
+      revision: "recovered",
+      plugins: [],
+      diagnostics: [],
+    });
+    await manager.getByRole("button", { name: "Retry", exact: true }).click();
+    expect(
+      (await gateway.waitForRequest("plugins.controlUi.list", { after: before })).params,
+    ).toEqual({});
+    await rows.first().waitFor({ state: "detached" });
+    expect(await gateway.getRequests("plugins.list")).toHaveLength(lists);
+    expect(await gateway.getRequests("plugins.inspect")).toHaveLength(0);
+  });
+
   it("reviews enablement, applies it without reconnecting, and preserves removal at mobile width", async () => {
     const context = await fixtures.newContext();
     onTestFinished(() => context.close());

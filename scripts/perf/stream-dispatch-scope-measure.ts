@@ -109,7 +109,7 @@ async function inTool(run: () => void) {
       ctx: toolContext,
       entry: tool,
       execute: () =>
-        runWithToolResultDelivery(true, () =>
+        runWithToolResultDelivery("value", () =>
           invocation.run(async () => {
             await Promise.resolve();
             recordDiagnosticToolExecutionDeadline(123);
