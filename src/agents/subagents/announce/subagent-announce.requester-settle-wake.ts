@@ -15,6 +15,7 @@ import {
   getFollowupForCohort,
   withFollowupSuccessor,
 } from "../completion/session-followup-completion.js";
+import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
 import {
   hasConsumedRequesterInput,
   resolveRequesterDeliveryOutcome,
@@ -617,7 +618,10 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
           () => !pauseNotice && isSourceSessionEffectsAllowed(),
           () => {
             if (!isSourceSessionEffectsAllowed()) {
-              throw new Error("Requester completion source changed before continuation admission.");
+              // The lifecycle owner yields on this type instead of settling the batch undelivered.
+              throw new SubagentCompletionSourceChangedError(
+                "Requester completion source changed before continuation admission.",
+              );
             }
             return subagentRuns.runWithCompletionBatchAuthority(settledBatch, (authority) =>
               authority?.requesterOrigin ? authority.runWithRequester(deliver) : deliver(),

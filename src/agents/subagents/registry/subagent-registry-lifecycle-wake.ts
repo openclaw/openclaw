@@ -23,6 +23,7 @@ import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.j
 import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
+import { hasConsumedRequesterInput, markSubagentDelivered } from "./subagent-delivery-state.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
 import type {
   RequesterSettleWakeEvaluation,
@@ -134,6 +135,12 @@ export async function retireSubagentObligationsInContext(
         return { value: undefined };
       }
       const next = { ...current };
+      // A result already committed to the requester transcript was delivered; a retirement
+      // that races its bookkeeping (a Stop during the resumed turn) must not leave it pending.
+      if (hasConsumedRequesterInput(current) && current.delivery?.status !== "delivered") {
+        next.delivery = { ...current.delivery };
+        markSubagentDelivered(next, Date.now());
+      }
       const keepsCohort =
         !requesterNotified &&
         wake.requesterYieldBatch === true &&
