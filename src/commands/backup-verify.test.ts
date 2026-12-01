@@ -256,8 +256,8 @@ describe("backupVerifyCommand", () => {
       expect(report).toContain("Runtime version: café\\nforged\\tend\\rrow");
       expect(report.replaceAll("\n", "")).not.toMatch(/\p{Cc}/u);
       expect(result.archivePath).toBe(archive);
-      vi.mocked(runtime.log).mockClear();
       await backupVerifyCommand(runtime, { archive, json: true });
+      expect(runtime.error).not.toHaveBeenCalled();
       expect(JSON.parse(String(vi.mocked(runtime.log).mock.lastCall?.[0]))).toMatchObject({
         archivePath: archive,
         runtimeVersion: manifest.runtimeVersion,
