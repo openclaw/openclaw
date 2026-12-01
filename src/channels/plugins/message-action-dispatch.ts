@@ -1,5 +1,6 @@
 import type { AgentToolResult } from "../../agents/runtime/index.js";
 import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
+import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
 import { assertOutboundHandoffCurrent } from "../../infra/outbound/deliver-handoff.js";
 import { validateExplicitMessageAccountSelection } from "../../infra/outbound/message-account-selection.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
@@ -507,9 +508,9 @@ async function prepareScheduledMessageWriteContext(
   }
   const channelRequester = access.kind === "account" ? access.channelRequester : undefined;
   if (policy === "operator" && access.kind !== "trusted-operator" && !channelRequester) {
-    throw new Error(
-      `Scheduled ${ctx.channel}:${action} requires a job authorized by an operator. Account jobs cannot inherit operator administration.`,
-    );
+    throw new OperatorRefusalError("automation-channel-settings", {
+      action: `edit the ${prepared.plugin.meta.label} channel`,
+    });
   }
   if (policy === "provider") {
     const providerGates = prepared.plugin.actions?.providerOwnedReadGates;
