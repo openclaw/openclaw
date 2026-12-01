@@ -619,15 +619,13 @@ describe("Ollama non-interactive onboarding", () => {
     );
   });
 
-  it("checks unadvertised capabilities before resetting a signed-out host", async () => {
-    const { runtime } = startNonInteractive({
-      tagModels: [
-        { name: "gemma4:latest", remote_host: "https://ollama.com" },
-        { name: "local-embed" },
-      ],
+  it("checks unadvertised embedding capabilities before automatic setup or reset", async () => {
+    const { configure, runtime, fetchMock } = startNonInteractive({
+      tags: ["gpt-oss:120b-cloud", "local-embed"],
       capabilities: { "local-embed": ["embedding"] },
       meResponse: new Response(null, { status: 401 }),
     });
+    await expect(configure()).rejects.toThrow("No Ollama chat models");
     await expect(
       validateOllamaNonInteractive({
         authChoice: "ollama",
@@ -638,6 +636,9 @@ describe("Ollama non-interactive onboarding", () => {
         resolveApiKey: async () => null,
       }),
     ).rejects.toThrow("No Ollama chat models");
+    expect(fetchMock.mock.calls.map(([input]) => requestUrl(input))).not.toContain(
+      "http://127.0.0.1:11434/api/pull",
+    );
   });
 
   it.each(["gpt-oss:120b-cloud", "team-model"])(

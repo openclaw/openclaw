@@ -26,6 +26,7 @@ import {
   isOllamaEmbeddingOnlyModel,
   isOllamaRemoteModel,
   queryOllamaModelShowInfo,
+  queryOllamaModelShowInfoCached,
   resolveOllamaApiBase,
   type OllamaModelWithContext,
   type OllamaTagModel,
@@ -315,12 +316,18 @@ async function resolveNonInteractiveOllamaModels(
     isOllamaCloudModel(model.name) || isHostedOllamaCloud(model.remote_host);
   if (models.some(needsCloud) && (await checkOllamaCloudAuth(baseUrl)).status === "signed-out") {
     const available = models.filter((model) => !needsCloud(model));
-    if (available.every(isOllamaEmbeddingOnlyModel)) {
-      throw new Error(
-        "No Ollama chat models are available while this host is signed out. Run `ollama signin` or pull a local chat model on the configured Ollama host and retry.",
-      );
+    for (const model of available) {
+      // Older daemons report capabilities only in /api/show. Check before either
+      // pulling a suggested default or allowing a destructive reset.
+      const capabilities =
+        model.capabilities ?? (await queryOllamaModelShowInfoCached(baseUrl, model)).capabilities;
+      if (!isOllamaEmbeddingOnlyModel({ name: model.name, capabilities })) {
+        return { models: available };
+      }
     }
-    return { models: available };
+    throw new Error(
+      "No Ollama chat models are available while this host is signed out. Run `ollama signin` or pull a local chat model on the configured Ollama host and retry.",
+    );
   }
   return { models };
 }
@@ -397,19 +404,7 @@ export async function validateOllamaNonInteractive(
         `Ollama model ${availableName} only supports embeddings. Choose a chat model instead.`,
       );
     }
-  } else {
-    for (const model of models) {
-      // Older daemons can omit capabilities from /api/tags. After excluding Cloud
-      // models, don't reset on the strength of an embedding-only fallback.
-      const capabilities =
-        model.capabilities ??
-        (models.length < discovery.models.length
-          ? (await queryOllamaModelShowInfo(baseUrl, model.name)).capabilities
-          : undefined);
-      if (!isOllamaEmbeddingOnlyModel({ ...model, capabilities })) {
-        return true;
-      }
-    }
+  } else if (models.every(isOllamaEmbeddingOnlyModel)) {
     throw new Error(
       `No Ollama chat models are available at ${baseUrl}.\nPull a chat model first, then re-run setup.`,
     );

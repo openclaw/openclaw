@@ -84,9 +84,10 @@ sidebarTitle: "Setup"
     model with tool support and at least 16K of context, favoring non-reasoning
     models and then smaller models. If none qualifies, it tries the `gemma4`
     suggested model. When the daemon confirms it is signed out, automatic selection
-    skips Cloud tags and aliases hosted on Ollama Cloud. If those are the only
-    chat models installed, setup asks you to sign in or pull a local chat model
-    instead of saving an unusable default.
+    skips Cloud tags and aliases hosted on Ollama Cloud. If the listing omits
+    capabilities, setup inspects the remaining models. If none can chat, both
+    normal setup and reset stop before downloading a suggested model or changing
+    the config. Sign in or pull a local chat model, then retry.
 
     You can select a Cloud tag such as `gemma4:cloud` even when the daemon doesn't
     list it. If the daemon reports that it is signed out, setup fails without saving
