@@ -61,6 +61,9 @@ type ExecuteCliProcessOptions = {
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
   /** Completed visible Claude text records, after the same output replacements as the reply. */
   onNativeReply?: (reply: CliNativeReply) => void;
+  onNativeSteerBoundary?: (
+    mirroredReplies?: CliOutput["messagingToolSourceReplyPayloads"],
+  ) => Promise<void>;
 };
 
 export async function executeCliProcess(params: {
@@ -379,6 +382,9 @@ export async function executeCliProcess(params: {
             throw refuseStream(errorText, streamingParser?.getOutput());
           }
         },
+        onNativeSteerBoundary: () =>
+          params.options?.onNativeSteerBoundary?.(params.toolTracking.getSourceReplyPayloads()) ??
+          Promise.resolve(),
         onOutstandingWorkChange: backendActivity?.setOutstandingWork,
         activeToolCount: params.events.activeParsedToolCount,
         compactionActive: params.events.hasActiveCompaction,

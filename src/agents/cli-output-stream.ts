@@ -24,6 +24,7 @@ import * as cliOutputLifecycle from "./cli-output-lifecycle.js";
 import {
   claudeSnapshotEndsAtTool,
   decodeCliRecords,
+  isClaudeLaunchRejection,
   isClaudeStopHookFeedbackRecord,
   isClaudeStreamJsonDialect,
   isClaudeSyntheticNoResponse,
@@ -44,7 +45,7 @@ import {
 import { appendCliResultText, recordItemText, withCliRawFinalText } from "./cli-output-results.js";
 import {
   chargeClaudeStreamJsonLine,
-  CLI_STREAM_JSON_OUTPUT_LIMITS,
+  CLI_STREAM_JSON_OUTPUT_LIMITS as outputLimits,
   frameBoundedCliJsonlChunk,
   streamJsonOutputLimitErrorText,
 } from "./cli-output-stream-limits.js";
@@ -65,6 +66,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let pendingMessageSeparator = false;
   let currentMessageStart = 0;
   let segmentStart = 0;
+  let liveTextStart = 0;
   // Streamed text from this offset on is still a candidate to outrank the
   // result envelope; every non-tool boundary or interim result restarts it.
   let preserveFrom = 0;
@@ -93,7 +95,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let sawTerminalResult = false;
   let sawClaudeSyntheticNoResponse = false;
   const toolTracker = createToolUseTracker();
-  const outputLimits = CLI_STREAM_JSON_OUTPUT_LIMITS;
   // Classification is keyed on consumer presence so reclassified pre-tool text
   // always has a destination; a separate enable flag let it be dropped (#92092).
   const classifyClaudeCommentary =
@@ -111,7 +112,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   const appendAssistantText = (delta: string) => {
     assistantText += delta;
-    params.onAssistantDelta({ text: assistantText, delta, sessionId, usage });
+    params.onAssistantDelta({ text: assistantText.slice(liveTextStart), delta, sessionId, usage });
   };
 
   const flushPendingClaudeText = (kind: "assistant" | "commentary") => {
@@ -151,8 +152,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     const isToolSplitBoundary = pendingMessageSeparator
       ? previousMessageHadToolUse
       : sawToolUseSinceText;
-    const separator =
-      boundaryPending && assistantText ? missingMessageBoundarySeparator(assistantText, delta) : "";
+    const liveText = assistantText.slice(liveTextStart);
+    const separator = boundaryPending ? missingMessageBoundarySeparator(liveText, delta) : "";
     if (boundaryPending && assistantText) {
       currentMessageStart = assistantText.length + separator.length;
       // Text before a non-tool boundary may be a superseded draft; only text
@@ -224,13 +225,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     const parsedSessionId = pickCliSessionId(parsed, params.backend);
     if (parsedSessionId && parsedSessionId !== sessionId) {
       sessionId = parsedSessionId;
-      // A rejected Claude launch reports an ID for diagnostics without creating a transcript.
-      const rejectedBeforeFirstTurn =
-        claudeStreamJson &&
-        parsed.type === "result" &&
-        parsed.is_error === true &&
-        parsed.num_turns === 0;
-      if (!rejectedBeforeFirstTurn) {
+      if (!claudeStreamJson || !isClaudeLaunchRejection(parsed)) {
         params.onSessionId?.(parsedSessionId);
       }
     }
@@ -516,8 +511,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       ) {
         params.onCompletedReply?.(completedText, textParts.length - 1);
       }
-      // An interim result commits its segment. Rebase boundary state so later
-      // text is judged on its own, while delta snapshots stay cumulative.
+      if (parsed.openclaw_steer_boundary === true) {
+        liveTextStart = assistantText.length;
+        params.onAssistantDelta({ text: "", delta: "", sessionId, usage, replace: true });
+      }
+      // Keep aggregate result text, but never reuse it as the next native answer's preview.
       resetReplySegment();
       return;
     }

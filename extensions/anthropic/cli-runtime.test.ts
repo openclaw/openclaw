@@ -17,6 +17,7 @@ import {
   type FixtureReceiptChannel,
 } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { ClaudeCliExecuteContext } from "./cli-runtime-state.js";
 import { CLAUDE_PROTOCOL_FIXTURE } from "./cli-runtime.protocol.test-support.js";
 import {
   collectClaudeCli,
@@ -26,7 +27,7 @@ import {
   waitForProcessExit,
   withClaudeCliTestDeadline,
 } from "./cli-runtime.test-support.js";
-import { executeClaudeCli, type ClaudeCliExecuteContext } from "./cli.runtime.js";
+import { executeClaudeCli } from "./cli.runtime.js";
 
 const harness = createCliTestHarness("openclaw-claude-protocol-");
 const createLiveSession = harness.liveSession.bind(harness);

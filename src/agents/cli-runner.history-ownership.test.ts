@@ -4,7 +4,10 @@ import {
   setRuntimeConfigSnapshot,
   clearRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
-import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import {
+  appendTranscriptMessages,
+  loadTranscriptEvents,
+} from "../config/sessions/session-accessor.js";
 import { MemoryCliSessionHistoryIndex } from "../gateway/cli-session-history-index-memory.js";
 import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
@@ -64,6 +67,50 @@ it("anchors a silent Claude final without delivering its text", async () => {
       content: [{ type: "text", text: "NO_REPLY" }],
       __openclaw: { importedFrom: "claude-cli", cliSessionId: "native", externalId: "silent-uuid" },
     },
+  ]);
+});
+
+it("commits each completed native answer before the next steer and does not replay it for a silent final", async () => {
+  const { target, context } = await prepareHistoryRun("steered-silence", "steered-silence-run");
+  context.params.messageChannel = "webchat";
+  const addInput = async (message: string) => {
+    await appendTranscriptMessages(target, {
+      messages: [{ message: { role: "user", content: [{ type: "text", text: message }] } }],
+    });
+  };
+  await addInput("First question?");
+  const segments = ["First answer.", "Second answer."];
+  execute.mockImplementation(async (_context, _session, options) => {
+    for (const [index, text] of segments.entries()) {
+      options?.onNativeReply?.({
+        text,
+        cliSessionId: "native",
+        externalId: `answer-${index}`,
+        timestamp: Date.now(),
+      });
+      await options?.onNativeSteerBoundary?.();
+      await addInput(index === 0 ? "Second question?" : "Thanks!");
+    }
+    return {
+      text: segments.join("\n") + "\nNO_REPLY",
+      textParts: [...segments, "NO_REPLY"],
+      rawFinalText: "NO_REPLY",
+      sessionId: "native",
+      resumeCheckpointId: "silent-answer",
+    };
+  });
+  const result = await runPreparedCliAgent(context);
+  expect(result.meta.terminalReply).toEqual({ disposition: "silent" });
+  const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
+  const order = history.map((message) =>
+    (message as { content: { text: string }[] }).content.map((part) => part.text).join(""),
+  );
+  expect(order).toEqual([
+    "First question?",
+    "First answer.",
+    "Second question?",
+    "Second answer.",
+    "Thanks!",
   ]);
 });
 

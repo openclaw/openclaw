@@ -19,6 +19,7 @@ import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted
 import type { CliOutput } from "./cli-output-contracts.js";
 import { runCliBeforeAgentReply } from "./cli-runner/before-agent-reply.js";
 import { acceptsCliLiveSession } from "./cli-runner/cli-live-session-registry.js";
+import { collectCliNativeReplies } from "./cli-runner/cli-native-replies.js";
 import {
   resolveCliSessionId,
   runCliRecovery,
@@ -38,7 +39,6 @@ import {
   buildCliAssistantTranscriptUsage,
   buildCliHookAssistantMessage,
   buildCliHookUserMessage,
-  collectCliNativeReplies,
   finalizeCliContextEngineTurn,
   persistApprovedCliUserTurnTranscript,
   persistCliAssistantTranscript,
@@ -423,7 +423,7 @@ async function runPreparedCliAgentOwned(
       diagnosticLifecycle || promptImages || !turnSideEffectsDisabled
         ? {
             promptImages,
-            ...(turnSideEffectsDisabled ? {} : { onNativeReply: nativeReplies.add }),
+            ...(turnSideEffectsDisabled ? {} : nativeReplies.handlers),
             ...(diagnosticLifecycle
               ? {
                   onPhase: diagnosticLifecycle.setPhase,
@@ -603,7 +603,7 @@ async function runPreparedCliAgentOwned(
             output,
             finalMessageText: preparedReply.nativeFinalText,
             cliSessionId: effectiveCliSessionId,
-            nativeReplies: nativeReplies.replies.values(),
+            nativeReplies,
             sourceReplyWasDelivered,
           }),
           modelId: context.modelId,

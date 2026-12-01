@@ -55,6 +55,44 @@ export function createSteeredCliMessageInjection(params: {
     const recorder = options?.userTurnTranscriptRecorder;
     try {
       const message = await recorder?.resolveMessage();
+      const settleConsumedInput = async (nativeInput?: {
+        cliSessionId: string;
+        externalId: string;
+      }): Promise<void> => {
+        if (accepted) {
+          return;
+        }
+        try {
+          accepted = true;
+          options?.onQueueAccepted?.(true);
+          if (recorder && !recorder.hasPersisted() && !recorder.isBlocked()) {
+            const persisted = await recorder.persistApproved({ cwd });
+            if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {
+              // Native owns the input, but an absent receipt does not prove write rejection.
+              // Suppress outer fallback persistence without canceling independent active work.
+              recorder.markBlocked();
+              result = {
+                transcriptCommit: "unconfirmed",
+                errorMessage: "steered CLI user turn transcript commitment could not be confirmed",
+              };
+            }
+          }
+          if (
+            nativeInput &&
+            recorder?.hasPersisted() &&
+            message &&
+            readPersistedMediaFacts(message)?.some(isMeaningfulMediaFact)
+          ) {
+            options?.onNativeInputCommitted?.({
+              importedFrom: params.context.backendResolved.id,
+              cliSessionId: nativeInput.cliSessionId,
+              externalId: nativeInput.externalId,
+            });
+          }
+        } catch (error) {
+          failure = toErrorObject(error, "CLI steering transcript failed.");
+        }
+      };
       // Same hydration as the turn's first prompt; admission already required acceptsImages.
       const images = hasPromptImageInput(options)
         ? await loadCliPromptImages({
@@ -119,34 +157,10 @@ export function createSteeredCliMessageInjection(params: {
             : {}),
           ...(promptContext ? { promptContext } : {}),
           ...(images.length > 0 ? { images } : {}),
+          onConsumed: settleConsumedInput,
         },
       );
-      accepted = true;
-      options?.onQueueAccepted?.(true);
-      if (recorder && !recorder.hasPersisted() && !recorder.isBlocked()) {
-        const persisted = await recorder.persistApproved({ cwd });
-        if (!persisted && !recorder.hasPersisted() && (await recorder.resolveMessage())) {
-          // Native owns the input, but an absent receipt does not prove write rejection.
-          // Suppress outer fallback persistence without canceling independent active work.
-          recorder.markBlocked();
-          result = {
-            transcriptCommit: "unconfirmed",
-            errorMessage: "steered CLI user turn transcript commitment could not be confirmed",
-          };
-        }
-      }
-      if (
-        nativeInput &&
-        recorder?.hasPersisted() &&
-        message &&
-        readPersistedMediaFacts(message)?.some(isMeaningfulMediaFact)
-      ) {
-        options?.onNativeInputCommitted?.({
-          importedFrom: params.context.backendResolved.id,
-          cliSessionId: nativeInput.cliSessionId,
-          externalId: nativeInput.externalId,
-        });
-      }
+      await settleConsumedInput(nativeInput ?? undefined);
     } catch (error) {
       failure = toErrorObject(error, "CLI steering failed.");
     }

@@ -16,6 +16,13 @@ import { hasClaudeRawToolInvocation } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
 import { prepareClaudeCliTransportArgs } from "./cli-runtime-args.js";
 import * as promptHooks from "./cli-runtime-prompt-context.js";
+import {
+  activeTurn,
+  type ClaudeCliExecuteContext,
+  type ClaudeCliSession,
+  type ClaudeCliTurn,
+  type InjectedInputOptions,
+} from "./cli-runtime-state.js";
 import { createClaudeTurnStatus } from "./cli-runtime-status.js";
 import * as tasks from "./cli-runtime-tasks.js";
 import { createClaudeCliTransport } from "./cli-transport.js";
@@ -23,85 +30,7 @@ import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
 
-/** Host-internal, like the forwarded auth credential and not part of the plugin SDK. */
-export type ClaudeCliExecuteContext = CliBackendExecuteContext & {
-  prepareCredentialUse?: () => Promise<void>;
-};
-type ClaudeCliTurn = {
-  context: ClaudeCliExecuteContext;
-  controller: AbortController;
-  userInput: ReturnType<typeof createClaudeCliUserInputAuthorizer>;
-  events: PassThrough;
-  inputUuid: string;
-  /** Replayed user text is never a task receipt, even after its input lifecycle ends. */
-  submittedInputUuids: Set<string>;
-  inputStarted: boolean;
-  promptSubmitted: boolean;
-  /** Hook reruns carry no input UUID and may rewrite text; retain their native input owner. */
-  promptInputUuid: string;
-  sawTerminalResult: boolean;
-  interrupted: boolean;
-  foregroundTaskIds: Set<string>;
-  foregroundBashToolUseIds: Set<string>;
-  pendingBackgroundTaskIds: Set<string>;
-  taskNotifications: Map<string, "queued" | "replayed">;
-  /** Same-turn inputs written to native, keyed by UUID until their lifecycle completes. */
-  injectedInputs: Map<
-    string,
-    {
-      text: string;
-      promptContext?: CliBackendExecuteContext["promptContext"];
-      started: ReturnType<typeof createDeferred<void>>;
-    }
-  >;
-  /**
-   * A successful result withheld until every injected input has completed. It is
-   * released as terminal on completion, or as interim when native opens another
-   * turn for the input first.
-   */
-  heldResult?: Record<string, unknown>;
-  error?: Error;
-};
-type ClaudeCliSession = {
-  handle: CliBackendLiveSessionHandle;
-  capability?: CliBackendLiveSessionCapability;
-  transport?: Awaited<ReturnType<typeof createClaudeCliTransport>>;
-  transportStartup?: ReturnType<typeof createClaudeCliTransport>;
-  currentTurn?: ClaudeCliTurn;
-  idleTimer?: ReturnType<typeof setTimeout>;
-  hasInputLifecycle: boolean;
-  nativeSessionId?: string;
-  closed: boolean;
-  // Tasks outlive inputs; false marks subagent work with no parent-stream query.
-  taskOwners: Map<string, string | false>;
-  // Native notification results identify task runs rather than task IDs.
-  taskRuns: Map<string, string>;
-  // Running Agent/Workflow tasks and subagent-owned work, with their launching task.
-  runningDescendants: Map<string, string | undefined>;
-};
 const sessions = new WeakMap<CliBackendLiveSessionHandle, ClaudeCliSession>();
-
-function activeTurn(session: ClaudeCliSession): ClaudeCliTurn | undefined {
-  const turn = session.currentTurn;
-  if (
-    !turn ||
-    turn.interrupted ||
-    turn.controller.signal.aborted ||
-    turn.context.abortSignal?.aborted
-  ) {
-    return undefined;
-  }
-  // A warm child can emit prior-input callbacks while the next admitted input is queued.
-  if (session.hasInputLifecycle && !turn.inputStarted) {
-    return undefined;
-  }
-  try {
-    turn.context.assertCurrent?.();
-    return turn;
-  } catch {
-    return undefined;
-  }
-}
 
 async function authorizeTool(
   session: ClaudeCliSession,
@@ -255,7 +184,12 @@ function createUserInput(
 
 function rejectInjectedInputs(turn: ClaudeCliTurn, error: Error) {
   for (const input of turn.injectedInputs.values()) {
-    input.started.reject(error);
+    if (input.consumed) {
+      // Native already accepted this input; the host can settle it via the return receipt.
+      input.started.resolve();
+    } else {
+      input.started.reject(error);
+    }
   }
 }
 
@@ -268,9 +202,7 @@ async function injectInput(
   turn: ClaudeCliTurn,
   text: string,
   withCurrent: (submit: () => void) => Promise<void>,
-  options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
-    images?: readonly CliBackendInputImage[];
-  },
+  options?: InjectedInputOptions,
 ) {
   const uuid = randomUUID();
   const started = createDeferred<void>();
@@ -282,7 +214,12 @@ async function injectInput(
     if (!session.transport || !canInjectInput(session, turn)) {
       throw new Error("The Claude CLI turn cannot accept more input.");
     }
-    turn.injectedInputs.set(uuid, { text, started, promptContext: options?.promptContext });
+    turn.injectedInputs.set(uuid, {
+      text,
+      started,
+      promptContext: options?.promptContext,
+      onConsumed: options?.onConsumed,
+    });
     turn.submittedInputUuids.add(uuid);
     written = session.transport.send(
       createUserInput(turn.context, text, uuid, options?.promptOrigin === "host", options?.images),
@@ -346,13 +283,19 @@ function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn) {
   }
 }
 
-async function emitHeldInterimResult(turn: ClaudeCliTurn) {
+async function emitHeldInterimResult(turn: ClaudeCliTurn, steerBoundary?: true) {
   const heldResult = turn.heldResult;
   if (!heldResult) {
     return;
   }
   turn.heldResult = undefined;
-  if (!turn.events.write({ ...heldResult, openclaw_interim_result: true })) {
+  if (
+    !turn.events.write({
+      ...heldResult,
+      openclaw_interim_result: true,
+      ...(steerBoundary ? { openclaw_steer_boundary: true } : {}),
+    })
+  ) {
     await once(turn.events, "drain", { signal: turn.controller.signal });
   }
 }
@@ -412,10 +355,31 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     const injectedUuid =
       typeof message.command_uuid === "string" ? message.command_uuid : undefined;
     const injected = injectedUuid ? turn.injectedInputs.get(injectedUuid) : undefined;
-    if (injected && injectedUuid && message.state === "started") {
+    if (injected && injectedUuid && message.state === "started" && !injected.consumed) {
       turn.promptInputUuid = injectedUuid;
-      injected.started.resolve();
-      await emitHeldInterimResult(turn);
+      injected.consumed = true;
+      await emitHeldInterimResult(turn, true);
+      const { onConsumed } = injected;
+      if (onConsumed) {
+        const { nativeSessionId: cliSessionId } = session;
+        // The iterator hands the previous result to the host first. Commit this input
+        // before yielding any native output that follows it.
+        if (
+          !turn.events.write(async () => {
+            try {
+              await onConsumed(
+                cliSessionId ? { cliSessionId, externalId: injectedUuid } : undefined,
+              );
+            } finally {
+              injected.started.resolve();
+            }
+          })
+        ) {
+          await once(turn.events, "drain", { signal: turn.controller.signal });
+        }
+      } else {
+        injected.started.resolve();
+      }
     } else if (
       injected &&
       injectedUuid &&
@@ -426,11 +390,15 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     ) {
       // Discarded/refused inputs never run; cancellation can also precede start.
       // Already-started receipts stay accepted, so terminal cleanup never replays them.
-      if (message.state === "completed") {
-        // Native may omit started on a terminal receipt; completion still proves consumption.
-        injected.started.resolve();
+      if (!injected.consumed) {
+        if (message.state === "completed") {
+          // Native may omit started on a terminal receipt; completion still proves consumption.
+          injected.started.resolve();
+        } else {
+          injected.started.reject(new Error(`Claude CLI ${message.state} the injected input.`));
+        }
       } else {
-        injected.started.reject(new Error(`Claude CLI ${message.state} the injected input.`));
+        await injected.started.promise;
       }
       turn.injectedInputs.delete(injectedUuid);
       if (turn.promptInputUuid === injectedUuid) {
@@ -751,7 +719,11 @@ export async function* executeClaudeCli(
       });
     })().catch((error: unknown) => session.handle.close("abort", error));
     for await (const record of turn.events) {
-      yield record;
+      if (typeof record === "function") {
+        await record();
+      } else {
+        yield record;
+      }
     }
     await startup;
     if (turn.error) {

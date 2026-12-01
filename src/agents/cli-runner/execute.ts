@@ -85,6 +85,9 @@ type ExecutePreparedCliRunOptions = {
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
   /** Completed visible Claude text records; the runner persists them on every settlement. */
   onNativeReply?: (reply: CliNativeReply) => void;
+  onNativeSteerBoundary?: (
+    mirroredReplies?: CliOutput["messagingToolSourceReplyPayloads"],
+  ) => Promise<void>;
   /** Receives the exact composed prompt sent to the CLI, once per attempt. */
   onPromptPrepared?: (prompt: string) => void;
 };

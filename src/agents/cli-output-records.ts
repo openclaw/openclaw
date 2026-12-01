@@ -344,6 +344,11 @@ function resolveCliTerminalErrorText(
     : "Reached maximum number of turns.";
 }
 
+// A rejected Claude launch reports an ID without creating a native transcript.
+export function isClaudeLaunchRejection(parsed: Record<string, unknown>): boolean {
+  return parsed.type === "result" && parsed.is_error === true && parsed.num_turns === 0;
+}
+
 export function pickCliSessionId(
   parsed: Record<string, unknown>,
   backend: CliBackendConfig,

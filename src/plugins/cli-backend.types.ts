@@ -226,6 +226,8 @@ export type CliBackendMessageInjection = {
     options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
       /** Prepared base64 images, in order; passed only when `acceptsImages` is true. */
       images?: readonly CliBackendInputImage[];
+      /** Publish consumption in stream order, after any previous answer and before new output. */
+      onConsumed?: (nativeInput?: { cliSessionId: string; externalId: string }) => Promise<void>;
     },
   ): Promise<void | { cliSessionId: string; externalId: string }>;
 };

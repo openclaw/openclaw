@@ -302,6 +302,7 @@ export async function executePluginOwnedProcess(params: {
   sessionId?: string;
   noOutputTimeoutMs: number;
   consumeStdout: (chunk: string) => void;
+  onNativeSteerBoundary?: () => Promise<void>;
   onOutstandingWorkChange?: (active: boolean) => void;
   activeToolCount?: () => number;
   compactionActive?: () => boolean;
@@ -572,6 +573,9 @@ export async function executePluginOwnedProcess(params: {
         reportOutstandingWork();
       }
       params.consumeStdout(`${JSON.stringify(next.value)}\n`);
+      if (next.value.type === "result" && next.value.openclaw_steer_boundary === true) {
+        await params.onNativeSteerBoundary?.();
+      }
       outstanding.observed = true;
       if (
         !(next.value.type === "system" && next.value.subtype === "init") &&

@@ -495,7 +495,7 @@ export function createCliEventHandlers(params: {
       progressText: visibleText,
     }));
   };
-  const emitCliAssistantDelta = ({ text, delta }: CliStreamingDelta) => {
+  const emitCliAssistantDelta = ({ text, delta, replace }: CliStreamingDelta) => {
     if (params.toolTracking.shouldSuppressAssistantOutput()) {
       return;
     }
@@ -507,6 +507,7 @@ export function createCliEventHandlers(params: {
     const candidate = text.trimStart().toUpperCase();
     const stripped = stripMixedSilentReplyTokens(text);
     if (
+      !replace &&
       stripped === null &&
       (SILENT_REPLY_TOKEN.startsWith(candidate) || isSilentReplyText(candidate))
     ) {
@@ -524,6 +525,7 @@ export function createCliEventHandlers(params: {
     emitLiveEvent("assistant", () => ({
       itemId: cliAssistantItemId(runParams.runId),
       text: preparedText,
+      ...(replace ? { replace } : {}),
       delta: applyPluginTextReplacements(
         sourceDelta,
         context.backendResolved.textTransforms?.output,

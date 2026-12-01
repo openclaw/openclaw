@@ -27,7 +27,6 @@ import { appendExactAssistantMessageToSessionTranscript } from "../../config/ses
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { resolveStateDir } from "../../config/state-dir.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
-import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { estimateTranscriptUsageCost } from "../../infra/session-cost-usage-pricing.js";
 import type { StopReason, Usage } from "../../llm/types.js";
@@ -79,7 +78,7 @@ export function resolveCliAssistantRows(params: {
   output: CliOutput;
   finalMessageText?: string;
   cliSessionId?: string;
-  nativeReplies: Iterable<CliNativeReply>;
+  nativeReplies: { replies: ReadonlyMap<string, CliNativeReply>; committed: ReadonlySet<string> };
   sourceReplyWasDelivered: boolean;
 }): {
   text: string;
@@ -91,7 +90,10 @@ export function resolveCliAssistantRows(params: {
   const mirrored = new Set(output.messagingToolSourceReplyPayloads?.map((p) => p.text?.trim()));
   const replies = output.yielded
     ? []
-    : [...params.nativeReplies].filter((reply) => !mirrored.has(reply.text.trim()));
+    : [...params.nativeReplies.replies.values()].filter(
+        (reply) =>
+          !mirrored.has(reply.text.trim()) && !params.nativeReplies.committed.has(reply.externalId),
+      );
   const terminal =
     !output.yielded &&
     !output.terminalInterruption &&
@@ -110,30 +112,14 @@ export function resolveCliAssistantRows(params: {
     // Dispatch owns source-reply transcript mirrors and their idempotency keys.
     text: params.sourceReplyWasDelivered
       ? ""
-      : (terminal?.text ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
+      : (terminal?.text ??
+        (replies.length || params.nativeReplies.committed.size
+          ? (output.pendingNativeText ?? "")
+          : output.text)),
     ...(terminal
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),
     nativeReplies: replies,
-  };
-}
-
-/** One attempt's completed Claude text records; a failed attempt still keeps them. */
-export function collectCliNativeReplies(runParams: RunCliAgentParams, modelId: string) {
-  const replies = new Map<string, CliNativeReply>();
-  return {
-    replies,
-    add: (reply: CliNativeReply) => {
-      replies.set(reply.externalId, reply);
-    },
-    persistFailed: (error: unknown) =>
-      persistCliAssistantTranscript({
-        runParams,
-        text: "",
-        modelId,
-        stopReason: isAbortError(error) ? "aborted" : "error",
-        nativeReplies: replies.values(),
-      }),
   };
 }
 

@@ -6,6 +6,30 @@ function claudePartialSnapshot(id: string, content: unknown[]) {
 }
 
 describe("Claude CLI assistant snapshots", () => {
+  it("does not repeat a completed answer in the live text for a steered input", () => {
+    const snapshots: string[] = [];
+    const parser = createClaudeParser({ onAssistantDelta: ({ text }) => snapshots.push(text) });
+
+    parser.push(
+      joinJsonlFrames(
+        claudePartialSnapshot("first", [{ type: "text", text: "First answer." }]),
+        {
+          type: "result",
+          subtype: "success",
+          result: "First answer.",
+          openclaw_interim_result: true,
+          openclaw_steer_boundary: true,
+        },
+        claudePartialSnapshot("second", [{ type: "text", text: "Second answer." }]),
+        { type: "result", subtype: "success", result: "Second answer." },
+      ),
+    );
+    parser.finish();
+
+    expect(snapshots).toEqual(["First answer.", "", "Second answer."]);
+    expect(parser.getOutput()?.textParts).toEqual(["First answer.", "Second answer."]);
+  });
+
   it("leaves only streamed text after the last native record as an interrupted tail", () => {
     const replies: unknown[] = [];
     const parser = createClaudeParser({ onNativeReply: (reply) => replies.push(reply) });

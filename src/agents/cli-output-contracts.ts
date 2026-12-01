@@ -110,6 +110,7 @@ export type CliOutput = {
 
 export type CliStreamingDelta = Pick<CliOutput, "text" | "sessionId" | "usage"> & {
   delta: string;
+  replace?: true;
 };
 
 /** Incremental thinking text emitted while parsing a streaming CLI response. */
