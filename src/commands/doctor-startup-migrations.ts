@@ -13,7 +13,7 @@ import {
 } from "./doctor/cron/legacy-repair.js";
 import { inspectCronJobsForDoctor } from "./doctor/cron/store-repair.js";
 
-export type DoctorStartupMigrationResult = { changes: string[]; warnings: string[] };
+type DoctorStartupMigrationResult = { changes: string[]; warnings: string[] };
 export type DoctorStartupMigration = {
   id: string;
   pending: "work" | "none" | "undecidable";
