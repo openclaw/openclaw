@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { tempWorkspace } from "@openclaw/fs-safe/temp";
 import { extractErrorCode } from "../infra/errors.js";
-import { runCommandBuffered } from "../process/exec.js";
+import { systemdNeedsIncomingMount } from "./systemd-next-launch-profile.js";
 import { isRootOwnedSystemExecutable } from "./systemd-service-account-command.js";
 
 // Only fixed host executables and manager-owned mountpoints are used before setpriv.
@@ -50,30 +50,8 @@ export async function makeSystemdPrivateTmpPrefix(
       throw unavailable();
     }
   }
-  // v259 exec-invoke.c selects the fd-based mount API using mount_new_api_supported().
-  // On that path systemd neither creates a propagation source nor overlays incoming.
-  // Exercise its null-argument syscall as the service UID; don't infer support from
-  // absent directories or borrow a previous process's namespace.
-  if (profile.version >= 259) {
-    const status = await fs.readFile("/proc/self/status", "utf8");
-    if (
-      ![manager, status].every((text) => /^Seccomp:\s+0$/mu.test(text)) ||
-      (await fs.readFile("/proc/1/attr/current", "utf8")).trim() !== "unconfined"
-    ) {
-      throw unavailable();
-    }
-    const check =
-      "import ctypes, errno, sys; c=ctypes.CDLL(None,use_errno=True); r=c.mount_setattr(-9,None,0,None,0); e=ctypes.get_errno(); sys.exit(0 if r==-1 and e in (errno.EPERM,errno.EBADF,errno.EINVAL,errno.EFAULT) else 2 if r==-1 and e in (errno.ENOSYS,errno.EOPNOTSUPP) else 1)";
-    const result = await runCommandBuffered(
-      [...droppedPrefix, "/usr/bin/python3", "-IBS", "-c", check],
-      { baseEnv: {}, cwd: "/", timeoutMs, discardOutput: { stdout: true, stderr: true } },
-    );
-    if (result.termination !== "exit" || result.error || (result.code !== 0 && result.code !== 2)) {
-      throw unavailable();
-    }
-    if (result.code === 0) {
-      prop = "";
-    }
+  if (!(await systemdNeedsIncomingMount(profile.version, droppedPrefix, timeoutMs))) {
+    prop = "";
   }
   for (const dir of ["/run", "/run/systemd", ...(prop ? ["/run/systemd/incoming"] : [])]) {
     const s = await fs.lstat(dir);
