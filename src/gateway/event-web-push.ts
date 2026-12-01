@@ -39,7 +39,8 @@ const EVENT_PUSH_TTL_SECONDS = 5 * 60;
 const log = createSubsystemLogger("gateway/web-push");
 
 /** The authorized session's explicit label for `labelsSession` intents about exactly one session. */
-function readNotificationSessionLabel(
+/** The authorized session's explicit label for `labelsSession` intents about exactly one session. */
+export function readNotificationSessionLabel(
   intent: NotificationIntent,
   snapshot: NotificationAuthoritySnapshot,
   projection: Pick<SessionRowProjection, "readCapabilityEntry"> | undefined,

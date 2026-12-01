@@ -34,11 +34,11 @@ import { prepareUserProfileCatalog, readUserProfileSnapshot } from "../state/use
 import type { UserChannelIdentity } from "../state/user-profiles.types.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
 import { resolveControlUiAbsoluteUrl } from "./control-ui-shared.js";
+import { readNotificationSessionLabel } from "./event-web-push.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.js";
 import {
   canNotificationRecipientReceive,
   currentNotificationRecipientProfileId,
-  readNotificationSessionLabel,
   resolveNotificationPath,
   withNotificationSessionFacts,
   type NotificationAuthoritySnapshot,
