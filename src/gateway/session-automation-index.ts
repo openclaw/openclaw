@@ -166,11 +166,11 @@ function refreshAutomationKeys(cfg: OpenClawConfig) {
 }
 
 /**
- * Creating conversations of enabled jobs, resolved exactly as occurrence
- * admission resolves the parent it pauses on when that row is archived.
- * A job stores its conversation as the exact source conversation, or — for a job
- * admitted from a session key alone — as the owning/scheduled session key; both
- * are the key admission reads, so both must survive maintenance.
+ * Conversations enabled jobs run in, resolved exactly as occurrence admission
+ * resolves them: the exact source conversation that a job pauses on when that row
+ * is archived, or — for a job admitted from a session key alone — the owning /
+ * scheduled session key its in-session runs act in and `automations bind` can
+ * promote to an exact link. Both are admission's own key, so maintenance keeps them.
  * Disabled or removed jobs release their parent on the next maintenance pass.
  */
 function* enabledAutomationParentSessionKeys(): Generator<string> {
