@@ -262,7 +262,7 @@ const signerSubject = "CN=OpenClaw Foundation, O=OpenClaw Foundation, L=Mill Val
 const archive = Buffer.from("UEsDBBQAAAAAALiRS12hAcWLYAAAAGAAAAAXAAAAYnVuLXdpbmRvd3MteDY0L2J1bi5leGVNWgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAUEUAAGSGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABQSwECFAMUAAAAAAC4kUtdoQHFi2AAAABgAAAAFwAAAAAAAAAAAAAAgAEAAAAAYnVuLXdpbmRvd3MteDY0L2J1bi5leGVQSwUGAAAAAAEAAQBFAAAAlQAAAAAA", "base64");
 const executable = archive.subarray(53, 149);
 
-function releaseFixture(t) {
+function releaseFixture(t, { expiredChecksumRedirect = false } = {}) {
   // openclaw-temp-dir: allow verifies raw runtime resource publication and cleanup
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "windows-runtime-"));
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
@@ -281,8 +281,12 @@ function releaseFixture(t) {
   };
   t.mock.method(globalThis, "fetch", async (url) => {
     const bytes = Buffer.from(JSON.stringify(manifest));
-    const name = new URL(url).pathname.split("/").at(-1);
-    assert.equal(new URL(url).pathname.split("/").at(-2), pin.tag);
+    const { pathname, search } = new URL(url);
+    const name = pathname.split("/").at(-1);
+    assert.equal(pathname.split("/").at(-2), pin.tag);
+    if (expiredChecksumRedirect && name === "SHA256SUMS" && !search) {
+      return { ok: false, status: 618 };
+    }
     return new Response(name === "manifest.json" ? bytes : name === "SHA256SUMS"
       ? `${hash(bytes)}  manifest.json\n${hash(archive)}  bun-windows-x64.zip\n` : archive);
   });
@@ -303,6 +307,12 @@ for (const signingMetadata of [false, true]) {
     assert.deepEqual(embedded.files, { "bin/bun.exe": hash(executable) });
   });
 }
+
+void test("stages the pinned Windows runtime when the cached checksum redirect has expired", async (t) => {
+  const { work, pin } = releaseFixture(t, { expiredChecksumRedirect: true });
+  await stageWindowsRuntime(work, { platform: "windows", arch: "x64" }, pin);
+  assert.deepEqual(fs.readFileSync(path.join(work, "bin/bun.exe")), executable);
+});
 
 void test("missing Windows pin stages no runtime and never falls back to another platform", async (t) => {
   const { work, pin } = releaseFixture(t);

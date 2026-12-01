@@ -526,6 +526,16 @@ service PID. Run `openclaw node stop`, rerun `openclaw update`, then run
 updaters fail in Doctor with `database is locked` and refuse rollback; run
 `openclaw node stop`, then `openclaw update repair`, then `openclaw node start`.
 
+When the target Doctor contains the node-launcher repair, it also replaces a
+legacy direct `dist/index.js node run` service command with the node launcher
+during the update. The node must already be stopped, and the service must belong
+to the same installation and user service manager. Doctor preserves the stopped
+state; the final `openclaw node start` uses the launcher without a separate
+`doctor --fix` run. Running or unverified nodes, external supervisors, and custom
+native definitions remain unchanged with repair guidance. A unit that starts
+through a wrapper such as `/usr/bin/env` is not rewritten; preserve its settings
+before replacing it with `openclaw node install --force`.
+
 Every attempt ends with one update run record. Its `cause` is one of `none`,
 `node-unsupported`, `git-unsupported`, `disk-full`, `permission-denied`,
 `network`, `config-invalid`, `install-failed`, `state-migration-failed`,

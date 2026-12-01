@@ -481,7 +481,6 @@ suite.define(() => {
     if (typeof browserUrl !== "string") {
       throw new Error("Dashboard did not return a browser handoff");
     }
-    const warning = "Couldn’t refresh some models. Open Models to try again.";
     try {
       await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
         await page.goto(browserUrl);
@@ -498,6 +497,7 @@ suite.define(() => {
 
         providerMode = "failed";
         const failed = await refresh();
+        expect(failed.refreshFailed).toBe(true);
         expect(failed.providerOutcomes).toContainEqual({
           provider: "ollama",
           status: "unavailable",
@@ -508,30 +508,39 @@ suite.define(() => {
         expect(JSON.stringify(failed)).not.toContain("private upstream error body");
         // Without an automation, the page's empty state offers New automation.
         const create = automations.locator('[data-test-id="cron-new-task"]');
-        await create.click();
-        await automations.locator(".cron-editor-actions").waitFor({ state: "visible" });
-        expect(await automations.getByText(warning, { exact: true }).count()).toBe(0);
+        const editorError = automations.locator('.callout[role="alert"]');
+        const openEditorAndSelectRetainedModel = async () => {
+          await create.click();
+          const select = automations.locator("[data-chat-model-select]");
+          await select.click();
+          await automations.locator("[data-chat-model-search]").fill("refresh-fixture");
+          const retainedModel = "ollama/refresh-fixture:latest";
+          await automations.locator(`[data-chat-model-option="${retainedModel}"]`).click();
+          await expect
+            .poll(() => select.getAttribute("data-chat-select-value"))
+            .toBe(retainedModel);
+          expect(await editorError.count()).toBe(0);
+        };
+        await openEditorAndSelectRetainedModel();
         await automations
           .locator(".cron-editor-actions")
           .getByRole("button", { name: "Cancel", exact: true })
           .click();
         await automations.locator(".cron-overview-empty").waitFor({ state: "visible" });
-        expect(await automations.getByText(warning, { exact: true }).count()).toBe(0);
-        await create.click();
-        await automations.locator(".cron-editor-actions").waitFor({ state: "visible" });
-        expect(await automations.getByText(warning, { exact: true }).count()).toBe(0);
+        expect(await editorError.count()).toBe(0);
+        await openEditorAndSelectRetainedModel();
         await page.keyboard.press("ControlOrMeta+K");
-        await page.locator(".cmd-palette__input").fill("refresh-fixture");
-        const model = page.getByRole("option", {
+        const palette = page.locator(".cmd-palette");
+        await palette.locator(".cmd-palette__input").fill("refresh-fixture");
+        const model = palette.getByRole("option", {
           name: "refresh-fixture:latest ollama",
           exact: true,
         });
         await model.waitFor({ state: "visible" });
         expect(await model.count()).toBe(1);
-        expect(await automations.getByText(warning, { exact: true }).count()).toBe(0);
-        expect(await page.locator(".cmd-palette").getByText(warning, { exact: true }).count()).toBe(
-          0,
-        );
+        expect(await editorError.count()).toBe(0);
+        const searchError = palette.locator(".cmd-palette__source-error");
+        expect(await searchError.count()).toBe(0);
         if (captureEnabled) {
           await page.screenshot({ path: path.join(suite.artifactDir, "acquisition-failed.png") });
         }
@@ -542,11 +551,9 @@ suite.define(() => {
           status: "ready",
         });
         await model.waitFor({ state: "hidden" });
-        await automations.getByText(warning, { exact: true }).waitFor({ state: "hidden" });
-        await page
-          .locator(".cmd-palette")
-          .getByText(warning, { exact: true })
-          .waitFor({ state: "hidden" });
+        await palette.locator(".cmd-palette__no-results").waitFor({ state: "visible" });
+        expect(await editorError.count()).toBe(0);
+        expect(await searchError.count()).toBe(0);
         if (captureEnabled) {
           await page.screenshot({ path: path.join(suite.artifactDir, "acquisition-empty.png") });
         }

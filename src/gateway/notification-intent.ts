@@ -2,16 +2,24 @@
 // intents once; every destination renders and gates the same intent.
 import { createHash } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core";
+import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   WebPushDetailLevel,
   WebPushNotificationCategory,
 } from "../../packages/gateway-protocol/src/schema/push.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createCronExecutionId } from "../cron/run-id.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
+import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
+import { redactToolPayloadText } from "../logging/redact.js";
+import { isCronSessionKey } from "../sessions/session-key-utils.js";
+import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
+import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import { ADMIN_SCOPE, READ_SCOPE } from "./operator-scopes.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
@@ -52,18 +60,26 @@ type NotificationRecipient = {
  */
 export type NotificationIntent = {
   category: NotificationCategory;
+  /** Generic title for the `private` level. Names no agent, session, person or job. */
   title: string;
+  /**
+   * Title above `private` when no session label titles the notification, such as OpenClaw ID
+   * alerts or an automation without an agent. Otherwise the agent's display name is used.
+   */
+  identifiedTitle?: string;
   /** Copy for the `private` detail level. Names no agent, session, person or job. */
   body: string;
-  /** Copy for the `identified` and `detailed` detail levels. */
+  /** Copy for the `identified` and `detailed` detail levels; the session is the title. */
   identifiedBody: string;
-  /** Identified copy prefixes `body` with the session's explicit label when one is authorized. */
+  /** Above `private`, the session's explicit label is the title when one is authorized. */
   labelsSession?: boolean;
   /** Stable dedupe key; a later intent with the same tag replaces the earlier one. */
   tag: string;
   /** Control UI path without a leading slash. Defaults to the session, then the sessions list. */
   path?: string;
   agentId?: string;
+  /** About the claw rather than any agent, so the recipient's agent filter does not apply. */
+  accountWide?: true;
   sessionKeys: readonly string[];
   /** Scopes every recipient needs. */
   requiredScopes: readonly string[];
@@ -73,11 +89,79 @@ export type NotificationIntent = {
   urgency: "normal" | "high";
   /** The producer's visibility rule. Destinations reach it only through the shared recheck. */
   canReceive: (access: NotificationRecipientAccess) => boolean;
+  /** Sanitized conversation content shown only at the `detailed` level, under the body. */
+  detail?: string;
+  /** What a `detailed` utility-model summary describes; it replaces `detail` when generated. */
+  summarySource?: NotificationSummarySource;
+  /**
+   * The intent's one summary, set by delivery when `summarySource` is present. Destinations
+   * call it only after a `detailed` recipient passes the recheck; it never rejects.
+   */
+  readSummary?: () => Promise<string | undefined>;
 };
 
-function identifiedWithAgent(body: string, agentId: string | undefined): string {
-  const agentLabel = normalizeWebPushDisplayLabel(agentId);
-  return agentLabel ? `${agentLabel}: ${body}` : body;
+/** Conversation content a utility model condenses into a `detailed` notification body. */
+export type NotificationSummarySource =
+  | { kind: "agent-finished"; sessionKey: string; agentId?: string; reply: string }
+  | { kind: "agent-question"; sessionKey: string; agentId?: string; question: string };
+
+const NOTIFICATION_DETAIL_MAX_LENGTH = 240;
+const NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH = 4_000;
+const QUESTION_DETAIL_MAX_LENGTH = 160;
+
+/**
+ * Flattens conversation content, masks secrets as chat egress does, escapes it with the push
+ * label sanitizer, then bounds it.
+ */
+export function sanitizeNotificationDetail(
+  value: string | undefined,
+  maxLength = NOTIFICATION_DETAIL_MAX_LENGTH,
+  /** Literal text such as a command keeps its syntax instead of being read as Markdown. */
+  literal = false,
+): string | undefined {
+  const text = sanitizeExecApprovalDisplayText(
+    redactToolPayloadText(literal ? (value ?? "") : flattenMarkdownToPlainText(value ?? ""))
+      .replace(/\s+/gu, " ")
+      .trim(),
+  );
+  if (text.length <= maxLength) {
+    return text || undefined;
+  }
+  return `${truncateUtf16Safe(text, maxLength - 1).trimEnd()}…`;
+}
+
+/** Visible text of a projected chat message, keeping the end, where replies conclude. */
+function readChatMessageText(message: unknown): string | undefined {
+  const content = isRecord(message) ? message.content : undefined;
+  const text = (
+    typeof content === "string"
+      ? content
+      : Array.isArray(content)
+        ? content
+            .flatMap((part) =>
+              isRecord(part) && part.type === "text" && typeof part.text === "string"
+                ? [part.text]
+                : [],
+            )
+            .join("\n")
+        : ""
+  ).trim();
+  return text.length > NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH
+    ? text.slice(-NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH)
+    : text || undefined;
+}
+
+/**
+ * True when an automation started this turn, in its own session or an existing one, and no
+ * person's message has since taken it over. An automation's own session counts even after the
+ * run has released its automation record.
+ */
+function isAutomationTurn(runId: string | undefined, sessionKeys: readonly string[]): boolean {
+  const run = runId === undefined ? undefined : getAgentRunContext(runId);
+  if (run?.acceptedUserReply) {
+    return false;
+  }
+  return Boolean(run?.cronRunsByJobId?.size) || sessionKeys.some((key) => isCronSessionKey(key));
 }
 
 function sessionEventVisibility(params: {
@@ -128,16 +212,37 @@ export function resolveEventNotificationIntent(
     const id = normalizeWebPushDisplayLabel(value.id) ?? "pending";
     const questionId = normalizeOptionalString(value.id);
     const body = "An agent has a question for you.";
+    const questions = (Array.isArray(value.questions) ? value.questions : []).flatMap((question) =>
+      isRecord(question) && typeof question.question === "string" ? [question.question] : [],
+    );
+    const questionText = questions.join("\n").trim();
+    const sessionKey = normalizeOptionalString(value.sessionKey);
+    const detail = sanitizeNotificationDetail(questions[0], QUESTION_DETAIL_MAX_LENGTH);
     return {
       category: "agent-question",
-      title: "OpenClaw needs an answer",
+      title: "Agent question",
       body,
-      identifiedBody: identifiedWithAgent(body, agentId),
+      identifiedBody: "Has a question for you.",
+      labelsSession: true,
       tag: `openclaw-question-${id}`,
       ...(questionId ? { path: `ask/${encodeURIComponent(questionId)}` } : {}),
       requiredScopes: [READ_SCOPE, QUESTIONS_SCOPE],
       urgency: "normal",
       ...routing,
+      ...(detail ? { detail } : {}),
+      // A short single question is its own gist; longer or several questions get one.
+      ...(sessionKey &&
+      questionText &&
+      (questions.length > 1 || questionText.length > QUESTION_DETAIL_MAX_LENGTH)
+        ? {
+            summarySource: {
+              kind: "agent-question",
+              sessionKey,
+              ...(agentId ? { agentId } : {}),
+              question: questionText.slice(0, NOTIFICATION_SUMMARY_INPUT_MAX_LENGTH),
+            },
+          }
+        : {}),
     };
   }
   if (
@@ -146,18 +251,35 @@ export function resolveEventNotificationIntent(
     value.yielded !== true &&
     !isTranscriptOnlyOpenClawAssistantMessage(value.message)
   ) {
+    const sessionKey = normalizeOptionalString(value.sessionKey);
+    const rawRunId = normalizeOptionalString(value.runId);
+    // Automation runs report through their own result and scheduled-task-failed alerts.
+    if (isAutomationTurn(rawRunId, sessionKey ? [sessionKey, ...sessionKeys] : sessionKeys)) {
+      return null;
+    }
     const runId = normalizeWebPushDisplayLabel(value.runId) ?? "finished";
     const body = "An agent completed its response.";
+    const reply = readChatMessageText(value.message);
     return {
       category: "agent-finished",
-      title: "OpenClaw agent finished",
+      title: "Agent finished",
       body,
-      identifiedBody: identifiedWithAgent(body, agentId),
+      identifiedBody: "Finished its response.",
       labelsSession: true,
       tag: `openclaw-agent-finished-${runId}`,
       requiredScopes: [READ_SCOPE],
       urgency: "normal",
       ...routing,
+      ...(sessionKey && reply
+        ? {
+            summarySource: {
+              kind: "agent-finished",
+              sessionKey,
+              ...(agentId ? { agentId } : {}),
+              reply,
+            },
+          }
+        : {}),
     };
   }
   if (event === "cron" && value.action === "finished" && value.status === "error") {
@@ -182,9 +304,16 @@ export function resolveEventNotificationIntent(
     const body = "A scheduled task needs attention.";
     return {
       category: "scheduled-task-failed",
-      title: "OpenClaw scheduled task failed",
+      title: "Scheduled task failed",
+      // Without an agent, the automation names itself.
+      ...(!agentId && jobName ? { identifiedTitle: jobName } : {}),
       body,
-      identifiedBody: jobName ? `${jobName} needs attention.` : identifiedWithAgent(body, agentId),
+      identifiedBody:
+        agentId && jobName
+          ? `${jobName} failed and needs attention.`
+          : jobName
+            ? "Failed and needs attention."
+            : body,
       tag: `openclaw-cron-failed-${jobTag}`,
       path: `automations${query.size ? `?${query}` : ""}`,
       requiredScopes: [READ_SCOPE],
@@ -202,6 +331,8 @@ export type HumanMentionNotification = {
   agentId: string;
   senderLabel?: string;
   sessionTitle?: string;
+  /** The mentioning message's stored excerpt. */
+  excerpt?: string;
   prepare: () => Promise<void>;
   isCurrent: () => boolean;
 };
@@ -215,11 +346,13 @@ export function humanMentionNotificationIntent(
   const id = createHash("sha256").update(mention.id).digest("base64url");
   const agentId = normalizeOptionalString(mention.agentId);
   const sessionKeys = [mention.sessionKey];
+  const snippet = sanitizeNotificationDetail(mention.excerpt, 200);
   return {
     category: "human-mentioned",
-    title: "OpenClaw mention",
+    title: "Mention",
     body: "Someone mentioned you in a conversation.",
-    identifiedBody: `${senderLabel} mentioned you${sessionTitle ? ` in ${sessionTitle}` : ""}.`,
+    ...(sessionTitle ? { identifiedTitle: sessionTitle } : {}),
+    identifiedBody: `${senderLabel} mentioned you.`,
     tag: `openclaw-mention-${id}`,
     ...(agentId ? { agentId } : {}),
     sessionKeys,
@@ -232,6 +365,7 @@ export function humanMentionNotificationIntent(
     },
     urgency: "normal",
     canReceive: sessionEventVisibility({ event: "human-mentioned", agentId, sessionKeys }),
+    ...(snippet ? { detail: `“${snippet}”` } : {}),
   };
 }
 
@@ -242,19 +376,21 @@ export function approvalNotificationIntent(params: {
   agentId?: string;
   sessionKey?: string;
   canReceive: NotificationIntent["canReceive"];
+  /** The request's own text from `approvalRequestDetail`; terminal copy carries none. */
+  detail?: string;
 }): NotificationIntent & { path: string } {
-  // Terminal copy replaces the request in place and names no agent.
-  const agentLabel = params.terminal ? undefined : normalizeWebPushDisplayLabel(params.agentId);
-  const agent = agentLabel ? ` for ${agentLabel}` : "";
+  const title = `Approval ${params.terminal ? "updated" : "requested"}`;
   return {
     category: "approval-requested",
-    title: `OpenClaw approval ${params.terminal ? "updated" : "requested"}`,
+    title,
+    // Terminal copy replaces the request in place and names no agent or session.
+    ...(params.terminal ? { identifiedTitle: title } : { labelsSession: true }),
     body: params.terminal
       ? "This approval is no longer pending."
       : "Open OpenClaw to review this request.",
     identifiedBody: params.terminal
-      ? `Approval${agent} is no longer pending.`
-      : `Open OpenClaw to review an approval${agent}.`,
+      ? "This approval is no longer pending."
+      : "Needs your approval.",
     tag: `openclaw-approval-${params.approvalId}`,
     path: `approve/${encodeURIComponent(params.approvalId)}`,
     ...(params.agentId ? { agentId: params.agentId } : {}),
@@ -262,23 +398,166 @@ export function approvalNotificationIntent(params: {
     requiredScopes: [APPROVALS_SCOPE, READ_SCOPE],
     urgency: "high",
     canReceive: params.canReceive,
+    ...(params.detail && !params.terminal ? { detail: params.detail } : {}),
   };
 }
 
-/** Renders intent copy at one detail level; `sessionLabel` applies only to `labelsSession` intents. */
+/**
+ * What an approval asks for, from its request: an exec command or a plugin approval's title.
+ * Chat apps read Markdown, so `fenceCommand` puts the command in a code block there.
+ */
+export function approvalRequestDetail(
+  request: unknown,
+  options: { fenceCommand?: boolean } = {},
+): string | undefined {
+  const source = isRecord(request) ? request : undefined;
+  const command = sanitizeNotificationDetail(
+    normalizeOptionalString(source?.command),
+    NOTIFICATION_DETAIL_MAX_LENGTH - "Command: ".length,
+    true,
+  );
+  if (command) {
+    return options.fenceCommand
+      ? `Command:\n${formatFencedCodeBlock(command)}`
+      : `Command: ${command}`;
+  }
+  return sanitizeNotificationDetail(normalizeOptionalString(source?.title));
+}
+
+/** Access → People, where join requests and member devices are decided. */
+const PEOPLE_PAGE_PATH = `plugin?${new URLSearchParams({ plugin: "openclaw-id-access", id: "access" })}`;
+
+function openclawIdAttentionCopy(item: OwnerAttention): {
+  category: NotificationCategory;
+  title: string;
+  identifiedBody: string;
+  path: string;
+} {
+  const label = normalizeWebPushDisplayLabel;
+  if (item.kind === "browser-request") {
+    const name = label(item.name) ?? label(item.email);
+    const email = name && name !== label(item.email) ? label(item.email) : undefined;
+    const who = name ? `${name}${email ? ` (${email})` : ""}` : "A member";
+    return {
+      category: "approval-requested",
+      title: "Browser sign-in waiting for approval",
+      identifiedBody: `${who} is asking to sign in from ${label(item.browser) ?? "a new browser"}.`,
+      path: "?openclawId=approve-browser",
+    };
+  }
+  if (item.kind === "member-join") {
+    const name = label(item.name) ?? "Someone";
+    const email = label(item.email);
+    return {
+      category: "approval-requested",
+      title: "Join request waiting for approval",
+      identifiedBody: `${name}${email && email !== name ? ` (${email})` : ""} is asking to join.`,
+      path: PEOPLE_PAGE_PATH,
+    };
+  }
+  if (item.kind === "node-join") {
+    return {
+      category: "approval-requested",
+      title: "Node join request waiting for approval",
+      identifiedBody: `${label(item.name) ?? "A node"} is asking to join as a node.`,
+      path: PEOPLE_PAGE_PATH,
+    };
+  }
+  if (item.kind === "recovery-use") {
+    return {
+      category: "account-security",
+      title: "Recovery kit used",
+      identifiedBody: `${label(item.memberName) ?? "A member"} used a recovery kit to add ${label(item.deviceLabel) ?? "a browser"}.`,
+      path: `${PEOPLE_PAGE_PATH}&${new URLSearchParams({ "p.member": item.accountId, "p.device": item.peerKey })}`,
+    };
+  }
+  return {
+    category: "account-security",
+    title: "OpenClaw ID remote access needs attention",
+    identifiedBody:
+      item.reason === "binding_superseded"
+        ? "Newer keys are in use for this claw. Move to new keys on this claw's computer."
+        : `Remote access is off: a key file ${item.reason === "key_mismatch" ? "doesn't match" : "is missing"}. Move to new keys on this claw's computer.`,
+    path: "?openclawId=move-keys",
+  };
+}
+
+/**
+ * Alerts the claw's owners to a new owner Inbox row. A browser receives it as one of the
+ * claw's OpenClaw ID owner devices; a person, in their chat apps, as the profile linked to
+ * the claw's owner account. Deciding stays on an owner device, so the alert requires no scope.
+ */
+export function openclawIdAttentionIntent(params: {
+  item: OwnerAttention;
+  /** The profile linked to the claw's owner account when the alert was raised. */
+  ownerProfileId: string | undefined;
+  /** False once the claw's owner account is no longer the one the profile was read for. */
+  isOwnerCurrent: () => boolean;
+  /** False once OpenClaw ID is off or the row is no longer listed. */
+  isCurrent: () => boolean;
+}): NotificationIntent {
+  const { item, ownerProfileId } = params;
+  const copy = openclawIdAttentionCopy(item);
+  const id = createHash("sha256").update(item.id).digest("base64url");
+  return {
+    category: copy.category,
+    title: copy.title,
+    identifiedTitle: "OpenClaw ID",
+    body:
+      copy.category === "approval-requested"
+        ? "OpenClaw ID needs your approval."
+        : "OpenClaw ID needs your attention.",
+    identifiedBody: copy.identifiedBody,
+    tag: `openclaw-id-${item.kind}-${id}`,
+    path: copy.path,
+    accountWide: true,
+    sessionKeys: [],
+    requiredScopes: [],
+    urgency: "high",
+    canReceive: ({ client }) => {
+      if (!params.isCurrent()) {
+        return false;
+      }
+      if (client.connect.device) {
+        return client.internal?.openclawIdPrincipal?.kind === "owner";
+      }
+      return (
+        ownerProfileId !== undefined &&
+        client.preparedSessionProfile?.profileId === ownerProfileId &&
+        params.isOwnerCurrent()
+      );
+    },
+  };
+}
+
+/** Recipient-visible labels a destination reads from its authority snapshot. */
+export type NotificationLabels = {
+  /** The authorized session's explicit label, for `labelsSession` intents. */
+  sessionLabel?: string;
+  /** The intent agent's sanitized display name, or its id when it has none. */
+  agentName?: string;
+};
+
+/**
+ * Renders intent copy at one detail level. `private` keeps the generic title and body. Above
+ * it, the title is the session label, else the intent's `identifiedTitle`, else the agent's
+ * display name. At `detailed`, a generated `summary` replaces the identified body; otherwise
+ * the intent's `detail` follows it on its own line.
+ */
 export function renderNotificationCopy(
   intent: NotificationIntent,
   detailLevel: NotificationDetailLevel,
-  sessionLabel?: string,
+  labels: NotificationLabels = {},
+  summary?: string,
 ): { title: string; body: string } {
   if (detailLevel === "private") {
     return { title: intent.title, body: intent.body };
   }
+  const sessionLabel = intent.labelsSession ? labels.sessionLabel : undefined;
+  const body = detailLevel === "detailed" && summary ? summary : intent.identifiedBody;
   return {
-    title: intent.title,
+    title: sessionLabel ?? intent.identifiedTitle ?? labels.agentName ?? intent.title,
     body:
-      intent.labelsSession && sessionLabel
-        ? `${sessionLabel}: ${intent.body}`
-        : intent.identifiedBody,
+      detailLevel === "detailed" && !summary && intent.detail ? `${body}\n${intent.detail}` : body,
   };
 }

@@ -30,6 +30,7 @@ import { linkSummaryOf } from "./link-summary.js";
 import type { OpenClawIdPeerActivity } from "./member-activity.js";
 import { publishMemberProfileRoleChanges } from "./member-role-change.js";
 import { createMemberRolePresetActivation } from "./member-role-presets.js";
+import { createOwnerAttentionAlerts, type OwnerAttention } from "./owner-attention.js";
 import { createOwnerExpiryTimer } from "./owner-expiry.js";
 import { armLocalExpiry, createPeopleExpiry, ownerLifecycleEvents } from "./owner-lifecycle.js";
 import { createPublicationRetry } from "./publication-retry.js";
@@ -115,6 +116,8 @@ export function createOpenClawIdService(params: {
   memberRolePresets?: ReturnType<typeof createMemberRolePresetActivation>;
   /** Test seam for the persisted authority. */
   createAuthority?: () => Promise<OpenClawIdAuthority>;
+  /** Alerts the claw's owners to a new owner Inbox row; it is still decided on an owner device. */
+  onOwnerAttention?: (item: OwnerAttention, isCurrent: () => boolean) => void;
 }) {
   let status: OpenClawIdStatus = { state: "off" };
   const memberRolePresets =
@@ -138,9 +141,17 @@ export function createOpenClawIdService(params: {
   const enabled = () => !closed && isOpenClawIdEnabled(params.getConfig());
   let stopAuthorityChanges: (() => void) | undefined;
   const peopleListeners = new Set<() => void>();
+  const ownerAttention = createOwnerAttentionAlerts({
+    onAttention: params.onOwnerAttention,
+    enabled,
+    record: () => authority?.current(),
+    memberProfiles: async (ids) => (await createdAuthority()).memberProfiles(ids),
+    warn: params.log.warn,
+  });
   const peopleChanged = () => {
     notifyOpenClawIdTunnelPrincipalsChanged();
     notifyListeners(peopleListeners, undefined);
+    ownerAttention.observe();
   };
   // Reuse the single-deadline scheduler; expiry is derived from the committed record.
   const peopleExpiry = createPeopleExpiry({
@@ -205,6 +216,7 @@ export function createOpenClawIdService(params: {
     // Installing a listener is not hydration: every concurrent consumer joins the same load.
     const observing = stopAuthorityChanges;
     await current.load();
+    ownerAttention.baseline();
     // Reads must not replace a due People timer with the next, still-future deadline.
     if (firstObserver && observing === stopAuthorityChanges) {
       peopleExpiry.arm();
@@ -295,6 +307,7 @@ export function createOpenClawIdService(params: {
       const keyRefusal = await gatewayKey.refusal();
       if (keyRefusal) {
         status = { state: "keys_refused", key: "gateway", reason: keyRefusal };
+        ownerAttention.observeStatus(status);
         params.log.warn(
           `openclaw-id: Gateway key refused (${keyRefusal}); remote access is off, the Gateway keeps running. Restore the original key file, then restart the Gateway`,
         );
@@ -313,10 +326,12 @@ export function createOpenClawIdService(params: {
         log: params.log,
         onStatus: (tunnel) => {
           status = openClawIdTunnelStatus(tunnel);
+          ownerAttention.observeStatus(status);
         },
         handleApi: handleTunnelApi,
       });
       status = openClawIdTunnelStatus(runtime.supervisor.status());
+      ownerAttention.observeStatus(status);
       appliedKey = appliedConfigKey(config);
       await startMailbox();
       await revokeBoundTokens(await (await getAuthority()).orphanedTokens());
@@ -380,6 +395,7 @@ export function createOpenClawIdService(params: {
       }));
     lastPublish = outcome;
     peopleChanged();
+    ownerAttention.observePublication(outcome);
     // Mirror progress for this claw only: one unlinked meanwhile is gone from the record.
     const settled = (update: Partial<StoredClaw["discovery"]>) =>
       owner.recordDiscovery(update, record.claw_id);
@@ -489,30 +505,15 @@ export function createOpenClawIdService(params: {
   const notifyOwners = async (events: AuthorityEvent[]) => {
     // The admitting lifetime is captured before any await, so a stop during import ends the notice.
     const signal = lifecycle.signal;
-    const { sendOwnerNotices } = await import("./owner-notices.js");
+    const { discoveryNoticeTarget, sendOwnerNotices } = await import("./owner-notices.js");
     if (signal.aborted) {
       return;
     }
     await sendOwnerNotices({
       events,
       log: params.log,
-      target: async () => {
-        const config = params.getConfig();
-        const record = (await getAuthority()).current();
-        if (!config?.discoveryUrl || !record?.discovery.owner_account_id) {
-          return undefined;
-        }
-        const { createDiscoveryClient } = await import("./discovery-client.js");
-        const key = await gatewayKey.tryLoad();
-        if (signal.aborted || !key.ok) {
-          return undefined;
-        }
-        const { signer } = key;
-        return {
-          clawId: record.claw_id,
-          client: createDiscoveryClient({ baseUrl: config.discoveryUrl, signer, signal }),
-        };
-      },
+      target: () =>
+        discoveryNoticeTarget({ config: params.getConfig(), getAuthority, gatewayKey, signal }),
     });
   };
 

@@ -21,9 +21,13 @@ import {
 import { getOrCreatePromise } from "../shared/lazy-promise.js";
 import { resolveControlUiWebPushUrl } from "./control-ui-shared.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.js";
-import { canNotificationRecipientReceive } from "./notification-authority.js";
+import {
+  canNotificationRecipientReceive,
+  readNotificationAgentName,
+} from "./notification-authority.js";
 import {
   approvalNotificationIntent,
+  approvalRequestDetail,
   renderNotificationCopy,
   type NotificationIntent,
 } from "./notification-intent.js";
@@ -56,12 +60,15 @@ type ApprovalRequestWebPushDelivery = {
 };
 
 function approvalNotificationCopy(params: {
+  cfg: OpenClawConfig;
   intent: NotificationIntent;
   preferences: CurrentWebPushTarget["preferences"];
   icon?: string;
 }) {
   const label = params.preferences.label ? `${params.preferences.label} · ` : "";
-  const copy = renderNotificationCopy(params.intent, params.preferences.detailLevel);
+  const copy = renderNotificationCopy(params.intent, params.preferences.detailLevel, {
+    agentName: readNotificationAgentName(params.intent, params.cfg),
+  });
   return {
     ...(params.preferences.detailLevel !== "private" && params.icon ? { icon: params.icon } : {}),
     title: `${label}${copy.title}`,
@@ -124,9 +131,11 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
   const source = isRecord(params.record.request) ? params.record.request : undefined;
   const agentId = normalizeOptionalString(source?.agentId);
   const sessionKey = normalizeOptionalString(source?.sessionKey);
+  const detail = approvalRequestDetail(source);
   const intent = approvalNotificationIntent({
     approvalId: params.record.id,
     terminal: false,
+    ...(detail ? { detail } : {}),
     ...(agentId ? { agentId } : {}),
     ...(sessionKey ? { sessionKey } : {}),
     canReceive: ({ cfg, client, sessionAccess }) =>
@@ -201,6 +210,7 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
     const requestGroups = new Map<string, ApprovalNotificationGroup>();
     for (const { subscription, preferences } of currentEligibleTargets) {
       const copy = approvalNotificationCopy({
+        cfg,
         intent,
         preferences,
         icon: currentWebPushAgentIcon(cfg, preparedIcon),
@@ -333,6 +343,7 @@ export function createApprovalWebPushDelivery(params: {
                 continue;
               }
               const copy = approvalNotificationCopy({
+                cfg,
                 intent,
                 preferences: target.preferences,
                 icon: currentWebPushAgentIcon(cfg, preparedIcon),

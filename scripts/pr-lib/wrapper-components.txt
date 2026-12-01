@@ -737,6 +737,7 @@ src/config/model-policy-ref.ts
 src/config/model-provider-config.ts
 src/config/model-provider-overlay-ids.ts
 src/config/model-provider-rows.ts
+src/config/mutate.billing-route.ts
 src/config/mutate.include-io.ts
 src/config/mutate.snapshot.ts
 src/config/mutate.ts
@@ -2641,6 +2642,9 @@ src/config/sessions/session-transcript-hydration-decoder.ts
 src/config/sessions/session-transcript-worker-readers.ts
 src/config/sessions/session-transcript-worker-resources.ts
 src/config/sessions/session-transcript-worker-runtime.ts
+src/config/sessions/session-transcript-worker-scopes.ts
+src/config/sessions/session-transcript.worker.ts
+src/config/sessions/session-history-read-operation-kind.ts
 src/config/sessions/transcript-write-context-store.ts
 src/config/sessions/transcript-write-context.ts
 src/sessions/session-lifecycle-events.ts
@@ -3015,6 +3019,7 @@ src/gateway/chat-display-projection.sanitize.ts
 src/gateway/worker-environments/workspace-conflicts.ts
 src/infra/sibling-temp-file.ts
 src/interactive/payload.ts
+src/interactive/presentation-data-fallback.ts
 src/media/media-reference.ts
 src/media/inbound-media-path.ts
 src/media/store-path.ts

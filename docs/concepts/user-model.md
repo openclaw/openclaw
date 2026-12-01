@@ -379,6 +379,8 @@ For example, the `identity` object for a Discord user is:
 
 Use the exact configured account ID and immutable sender ID. An identical sender ID on another account is a different binding. Repeating the same link is safe. A link already owned by another profile must first be explicitly unlinked from that profile. Unlinking also checks the expected profile, so a stale request cannot remove someone else's binding. The shared **Owner** profile is not a person and cannot receive these links.
 
+A linked person can opt in to receive Control UI notifications as direct messages on that account. Each account stays off until they turn it on under **Settings → Notifications → Chat apps**, and every message rechecks the link, the person's current role, and their session access first. See [chat app notifications](/web/notifications#receive-notifications-in-chat-apps).
+
 Links follow explicit profile merges and the surviving profile's current role. Linking does not rename or merge people, rewrite transcript attribution, assign session ownership, or change session visibility. Permission resolution separately checks the trusted incoming sender and the linked person's current authority.
 
 An authenticated personal requester can use a linked channel identity to steer

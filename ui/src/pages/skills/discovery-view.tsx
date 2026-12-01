@@ -14,6 +14,7 @@ import { SettingsEmpty, SettingsGroup } from "../../components/solid/settings-ui
 import { registerSkillsBrowserEnglish } from "../../i18n/locales/en-skills-browser.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatNumber } from "../../lib/format.ts";
+import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { ClawHubSearchResult } from "../../lib/skills/clawhub-search.ts";
 import { PluginCatalogGrid } from "../plugins/catalog-grid.tsx";
@@ -95,22 +96,34 @@ function DiscoveryRow(props: {
   };
   return (
     <article class="plugin-catalog-card plugin-catalog-row" data-skill-id={props.entry.id}>
-      {(installed() || !props.entry.remote?.installOnly) && (
+      {props.entry.library ? (
         <button
           type="button"
           class="plugin-catalog-card__primary-link skill-discovery-card__open"
           aria-label={t("skillsPage.openDetails", { name: props.entry.name })}
-          onClick={() => {
-            const entry = props.entry;
-            if (entry.library) {
-              props.skills.onLibraryOpen?.(entry.library.skillId);
-            } else if (entry.skill) {
-              props.skills.onDetailOpen(entry.skill.skillKey);
-            } else {
-              props.skills.onClawHubDetailOpen(reference());
-            }
-          }}
+          onClick={() => props.skills.onLibraryOpen?.(props.entry.library!.skillId)}
         />
+      ) : (
+        (props.entry.skill || !props.entry.remote?.installOnly) && (
+          <a
+            class="plugin-catalog-card__primary-link skill-discovery-card__open"
+            aria-label={t("skillsPage.openDetails", { name: props.entry.name })}
+            href={
+              props.entry.skill
+                ? props.skills.installedHref(props.entry.skill.skillKey)
+                : props.skills.clawHubHref(reference())
+            }
+            onClick={(event) =>
+              handleNavigationClick(event, () => {
+                if (props.entry.skill) {
+                  props.skills.onDetailOpen(props.entry.skill.skillKey);
+                } else {
+                  props.skills.onClawHubDetailOpen(reference());
+                }
+              })
+            }
+          />
+        )
       )}
       <div class="plugin-catalog-card__content" ref={(element) => props.contentRef?.(element)}>
         <div class="plugin-catalog-row__main">
