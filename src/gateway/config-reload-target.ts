@@ -44,7 +44,7 @@ function projectIndependentConfigEdit(
     if (isDeepStrictEqual(before[key], after[key])) {
       continue;
     }
-    const section = INDEPENDENT_NOOP_SECTIONS.find((section) => section === key);
+    const section = INDEPENDENT_NOOP_SECTIONS.find((allowed) => allowed === key);
     if (!section || !isDeepStrictEqual(live[section], before[section])) {
       return undefined;
     }
