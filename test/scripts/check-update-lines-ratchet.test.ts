@@ -100,3 +100,16 @@ it("limits the first baseline to the comparison tree's actual size", () => {
   expect(f.check()).toBe(1);
   expect(console.error).toHaveBeenLastCalledWith(expect.stringContaining("may only shrink: 3 > 2"));
 });
+
+it("lets the budget record growth that already landed on the base, and no more", () => {
+  const f = fixture();
+  // Growth merged after the budget was set: the base holds 4 lines under a budget of 2.
+  f.write(source, "one\ntwo\nthree\nfour\n");
+  const grown = f.commit();
+  f.write(baseline, "4\n");
+  expect(f.check([], grown)).toBe(0);
+  f.write(baseline, "5\n");
+  f.write(source, "one\ntwo\nthree\nfour\nfive\n");
+  expect(f.check([], grown)).toBe(1);
+  expect(console.error).toHaveBeenLastCalledWith(expect.stringContaining("may only shrink: 5 > 4"));
+});
