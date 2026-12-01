@@ -3379,6 +3379,12 @@ extension NodeAppModel {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
         self.focusChatSession(sessionKey)
+        // Start loading the selected chat before the drawer redraws. Cold routing still restores first.
+        if let current = self.chatPresentation.viewModel, current.sessionKey != self.chatSessionKey,
+           self.chatSessionRoutingContract != nil
+        {
+            self.chatPresentation.sync(appModel: self)
+        }
         self.openChatRequestID &+= 1
     }
 
