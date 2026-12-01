@@ -7,6 +7,7 @@ import {
 import { captureExecRequestOwners, withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { buildAgentHookContextIdentityFields } from "../../plugins/hook-agent-context.js";
 import { createHookRunner } from "../../plugins/hooks.js";
+import { hasRunInjectedInput } from "../../plugins/hook-requester-device.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import type { ReplyBackendMessageInjectionV2 as Injection } from "../../sessions/session-controller.contracts.js";
 import {
@@ -21,7 +22,11 @@ afterEach(() => {
   testing.resetSessionControllerForTest();
 });
 
-async function steer(runId: string, inputRequesterDeviceId?: string) {
+async function steer(
+  runId: string,
+  inputRequesterDeviceId?: string,
+  onDispatch?: () => void,
+) {
   const sessionId = `session-${runId}`;
   const sessionKey = `agent:main:${runId}`;
   const operation = createOperation({ sessionId, sessionKey });
@@ -35,6 +40,7 @@ async function steer(runId: string, inputRequesterDeviceId?: string) {
     version: 2,
     isAvailable: () => true,
     queueMessage: async (_text, options) => {
+      onDispatch?.();
       options?.onQueueAccepted?.(true);
     },
   };
@@ -108,6 +114,14 @@ it("withholds the run's device from hooks after another device steers into it", 
     { tool: undefined },
     { agent: undefined },
   ]);
+});
+
+it("counts steered input from dispatch, before the runtime acknowledges it", async () => {
+  let steeredAtDispatch: boolean | undefined;
+  await steer("run-steer-unacknowledged", "device-b", () => {
+    steeredAtDispatch = hasRunInjectedInput("run-steer-unacknowledged");
+  });
+  expect(steeredAtDispatch).toBe(true);
 });
 
 // Device A starts a run that launches a background exec; its completion runs later as its own turn.

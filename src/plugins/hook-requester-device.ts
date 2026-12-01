@@ -27,7 +27,7 @@ export function recordRunInjectedInputDevice(
   injectedInputDevices.set(runId, entry);
 }
 
-/** True once any human input was steered into the run after its opening turn. */
+/** True once human input was dispatched into the run after its opening turn. */
 export function hasRunInjectedInput(runId: string | undefined): boolean {
   return runId !== undefined && injectedInputDevices.has(runId);
 }
