@@ -315,6 +315,7 @@ export function createPageState(
       requestChatSend(state, {
         message,
         runId,
+        useTalkSettings: true,
         expectedLeafEntryId: resolveDisplayedLeafEntryId(state),
       }),
     async () => {
@@ -703,6 +704,19 @@ export function createPageState(
             return;
           }
           value = next;
+          const workspace = state.sessionWorkspaceState;
+          if (
+            key === "sessionsResult" &&
+            workspace?.diffContent &&
+            workspace.sessionKey === state.sessionKey &&
+            state.sessionWorktreeRemoved
+          ) {
+            // A closed Review can miss both removal and restore between renders.
+            if (state.sidebarContent === workspace.diffContent) {
+              state.sidebarContent = null;
+            }
+            delete workspace.diffContent;
+          }
           onChange?.();
         },
       });
@@ -710,6 +724,9 @@ export function createPageState(
   }
   Object.defineProperty(state, "sessionWorkspaceReadDisabledReason", {
     get: () => selectedChatSessionRow(state)?.workspaceReadDisabledReason,
+  });
+  Object.defineProperty(state, "sessionWorktreeRemoved", {
+    get: () => (selectedChatSessionRow(state)?.worktreeState ?? "ready") !== "ready",
   });
   // SAFETY: This literal owns every enumerable key passed to the projection.
   return projectChatFields(state, Object.keys(presentedFields) as (keyof typeof presentedFields)[]);

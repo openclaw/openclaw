@@ -4,8 +4,6 @@ import SwiftUI
 
 struct RootSidebar: View {
     @Environment(NodeAppModel.self) private var appModel
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: RootSidebarModel
     @State private var scrollAnchor = RootSidebarScrollAnchor()
@@ -74,7 +72,7 @@ struct RootSidebar: View {
         HStack(spacing: 8) {
             // Until the first roster answer there is no agent to name; a placeholder word would swap.
             if let selectedAgent = self.selectedAgent {
-                self.agentIdentity(selectedAgent)
+                RootSidebarAgentIdentity(selectedAgent: selectedAgent)
                 self.attentionBadges(for: self.model.sessions, targetID: "agent:\(selectedAgent.id)")
             }
             Spacer(minLength: 0)
@@ -89,68 +87,12 @@ struct RootSidebar: View {
         .padding(.vertical, 8)
     }
 
-    @ViewBuilder
-    private func agentIdentity(_ selectedAgent: AgentSummary) -> some View {
-        if self.selectableAgents.count > 1 {
-            Menu {
-                Picker(selection: Binding(
-                    get: { selectedAgent.id },
-                    set: { self.appModel.setSelectedAgentId($0) }))
-                {
-                    ForEach(self.selectableAgents, id: \.id) { agent in
-                        Label {
-                            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
-                                .font(OpenClawType.subheadSemiBold)
-                        } icon: {
-                            self.agentMenuAvatarImage(agent)
-                                .renderingMode(.original)
-                        }
-                        .tag(agent.id)
-                    }
-                } label: {
-                    Text(String(localized: "Agent"))
-                        .font(OpenClawType.subheadSemiBold)
-                }
-                .pickerStyle(.inline)
-            } label: {
-                self.agentSelectorLabel(selectedAgent, showsPicker: true)
-            }
-            .menuIndicator(.hidden)
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("RootTabs.Sidebar.AgentSelector")
-            .accessibilityLabel(String(localized: "Agent"))
-            .accessibilityValue(AgentIdentityPresentation.displayName(for: selectedAgent))
-        } else {
-            self.agentSelectorLabel(selectedAgent, showsPicker: false)
-                .accessibilityElement(children: .combine)
-                .accessibilityIdentifier("RootTabs.Sidebar.AgentIdentity")
-        }
-    }
-
     private var selectableAgents: [AgentSummary] {
         self.appModel.displayAgents
     }
 
     private var selectedAgent: AgentSummary? {
         self.selectableAgents.first(where: { $0.id == self.currentAgentID })
-    }
-
-    private func agentSelectorLabel(_ agent: AgentSummary, showsPicker: Bool) -> some View {
-        HStack(spacing: 9) {
-            self.agentAvatarBadge(agent, size: 36)
-            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
-                .font(OpenClawType.subheadSemiBold)
-                .foregroundStyle(OpenClawSidebarPalette.textStrong)
-                .lineLimit(1)
-            if showsPicker {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(OpenClawSidebarPalette.muted)
-                    .accessibilityHidden(true)
-            }
-        }
-        .frame(minHeight: 44, alignment: .leading)
-        .contentShape(Rectangle())
     }
 
     private var newChatButton: some View {
@@ -203,43 +145,6 @@ struct RootSidebar: View {
         // A cold start draws the sidebar before the routing identity restores the default agent.
         return self.appModel.gatewayDefaultAgentId?.trimmingCharacters(in: .whitespacesAndNewlines)
             ?? self.appModel.cachedAgentIdentities.defaultAgentID ?? ""
-    }
-
-    private func agentAvatarBadge(_ agent: AgentSummary, size: CGFloat) -> some View {
-        ZStack {
-            if let image = self.appModel.agentAvatarImage(for: agent.id) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                Circle()
-                    .fill(OpenClawSidebarPalette.elevated)
-                    .overlay(Circle().strokeBorder(OpenClawSidebarPalette.hairline, lineWidth: 1))
-                // Initials only once the portrait is known to be missing, so they never flash before it.
-                if self.appModel.knowsAgentAvatar(for: agent.id) {
-                    Text(verbatim: AgentIdentityPresentation.badge(
-                        avatarText: agent.identity?["emoji"]?.value as? String,
-                        displayName: AgentIdentityPresentation.displayName(for: agent)))
-                        .font(OpenClawType.caption2Bold)
-                        .foregroundStyle(OpenClawSidebarPalette.textStrong)
-                        .minimumScaleFactor(0.65)
-                        .lineLimit(1)
-                }
-            }
-        }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
-        .accessibilityHidden(true)
-    }
-
-    private func agentMenuAvatarImage(_ agent: AgentSummary) -> Image {
-        let renderer = ImageRenderer(content: agentAvatarBadge(agent, size: 24)
-            .environment(\.colorScheme, self.colorScheme))
-        renderer.scale = self.displayScale
-        guard let image = renderer.uiImage else {
-            return Image(systemName: "person.crop.circle")
-        }
-        return Image(uiImage: image)
     }
 
     private func sessionArea(rowPass: SessionRowPass) -> some View {
@@ -826,6 +731,110 @@ struct RootSidebar: View {
 
     private func selectSidebarDestination(_ destination: RootTabs.SidebarDestination) {
         self.selectDestination(destination)
+    }
+}
+
+/// Session updates redraw the drawer and its attention badges, not the presented native menu.
+private struct RootSidebarAgentIdentity: View {
+    @Environment(NodeAppModel.self) private var appModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let selectedAgent: AgentSummary
+
+    var body: some View {
+        let selectedAgent = self.selectedAgent
+        let agents = self.appModel.displayAgents
+        if agents.count > 1 {
+            Menu {
+                Picker(selection: Binding(
+                    get: { selectedAgent.id },
+                    set: { self.appModel.setSelectedAgentId($0) }))
+                {
+                    ForEach(agents, id: \.id) { agent in
+                        Label {
+                            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
+                                .font(OpenClawType.subheadSemiBold)
+                        } icon: {
+                            self.agentMenuAvatarImage(agent)
+                                .renderingMode(.original)
+                        }
+                        .tag(agent.id)
+                    }
+                } label: {
+                    Text(String(localized: "Agent"))
+                        .font(OpenClawType.subheadSemiBold)
+                }
+                .pickerStyle(.inline)
+            } label: {
+                self.agentSelectorLabel(selectedAgent, showsPicker: true)
+            }
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("RootTabs.Sidebar.AgentSelector")
+            .accessibilityLabel(String(localized: "Agent"))
+            .accessibilityValue(AgentIdentityPresentation.displayName(for: selectedAgent))
+        } else {
+            self.agentSelectorLabel(selectedAgent, showsPicker: false)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("RootTabs.Sidebar.AgentIdentity")
+        }
+    }
+
+    private func agentSelectorLabel(_ agent: AgentSummary, showsPicker: Bool) -> some View {
+        HStack(spacing: 9) {
+            self.agentAvatarBadge(agent, size: 36)
+            Text(verbatim: AgentIdentityPresentation.displayName(for: agent))
+                .font(OpenClawType.subheadSemiBold)
+                .foregroundStyle(OpenClawSidebarPalette.textStrong)
+                .lineLimit(1)
+            if showsPicker {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(OpenClawSidebarPalette.muted)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private func agentAvatarBadge(_ agent: AgentSummary, size: CGFloat) -> some View {
+        ZStack {
+            if let image = self.appModel.agentAvatarImage(for: agent.id) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Circle()
+                    .fill(OpenClawSidebarPalette.elevated)
+                    .overlay(Circle().strokeBorder(OpenClawSidebarPalette.hairline, lineWidth: 1))
+                // Initials only once the portrait is known to be missing, so they never flash before it.
+                if self.appModel.knowsAgentAvatar(for: agent.id) {
+                    Text(verbatim: AgentIdentityPresentation.badge(
+                        avatarText: agent.identity?["emoji"]?.value as? String,
+                        displayName: AgentIdentityPresentation.displayName(for: agent)))
+                        .font(OpenClawType.caption2Bold)
+                        .foregroundStyle(OpenClawSidebarPalette.textStrong)
+                        .minimumScaleFactor(0.65)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .accessibilityHidden(true)
+    }
+
+    private func agentMenuAvatarImage(_ agent: AgentSummary) -> Image {
+        let renderer = ImageRenderer(content: agentAvatarBadge(agent, size: 24)
+            .environment(\.colorScheme, self.colorScheme)
+            .environment(\.dynamicTypeSize, self.dynamicTypeSize))
+        renderer.scale = self.displayScale
+        guard let image = renderer.uiImage else {
+            return Image(systemName: "person.crop.circle")
+        }
+        return Image(uiImage: image)
     }
 }
 

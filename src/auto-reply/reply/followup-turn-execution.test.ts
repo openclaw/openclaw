@@ -19,6 +19,7 @@ import {
   type ReplyOperationRunState,
 } from "./reply-operation-run-state.js";
 import { createMockReplyOperation, createMockTypingController } from "./test-helpers.js";
+import { buildTranscriptFollowupRun } from "./transcript-followup-run.js";
 
 const state = getFollowupTurnTestState();
 function mockExecution(run: (params: AgentTurnParams) => void | Promise<void>) {
@@ -94,6 +95,63 @@ describe("executeFollowupTurn queue overflow notice", () => {
 });
 
 describe("executeFollowupTurn", () => {
+  it.each([
+    { typingMode: "instant", speaking: false },
+    { typingMode: "instant", speaking: true },
+    { typingMode: "message", speaking: false },
+    { typingMode: "never", speaking: true },
+  ] as const)(
+    "keeps automatic Goal typing text-driven (mode=$typingMode speaking=$speaking)",
+    async ({ typingMode, speaking }) => {
+      const turn = sessionTurn(() => ({
+        sessionId: "session",
+        updatedAt: 1,
+        verboseLevel: "off",
+      }));
+      turn.queued = buildTranscriptFollowupRun(turn.queued, {
+        prompt: "Continue the active goal",
+        sourceTool: "session_goal_continue",
+        expiredSkillAuthoringMessage: "Automatic continuation",
+      });
+      let active = false;
+      const typing = createMockTypingController({
+        startTypingOnText: vi.fn(async () => {
+          active = true;
+        }),
+        isActive: vi.fn(() => active),
+      });
+      mockExecution(async (params) => {
+        await params.typingSignals.signalRunStart();
+        await params.typingSignals.signalExecutionActivity?.();
+        await params.typingSignals.signalToolStart();
+        if (speaking) {
+          await params.typingSignals.signalTextDelta("Visible reply");
+          // After visible text, execution activity keeps typing alive.
+          await params.typingSignals.signalExecutionActivity?.();
+        }
+      });
+      const result = await executeTestTurn({ turn, defaults: { typing, typingMode } });
+      await result.progress.drain();
+      expect(typing.startTypingLoop).not.toHaveBeenCalled();
+      const typed = speaking && typingMode !== "never";
+      expect(typing.startTypingOnText).toHaveBeenCalledTimes(typed ? 1 : 0);
+      expect(typing.refreshTypingTtl).toHaveBeenCalledTimes(typed ? 1 : 0);
+    },
+  );
+
+  // A person's queued turn in a group chat without a mention may work with tools for minutes
+  // before any text; message mode keeps showing typing for that activity.
+  it("starts message-mode typing on execution activity for a person's queued turn", async () => {
+    const turn = sessionTurn(() => ({ sessionId: "session", updatedAt: 1, verboseLevel: "off" }));
+    const typing = createMockTypingController();
+    mockExecution(async (params) => {
+      await params.typingSignals.signalExecutionActivity?.();
+    });
+    const result = await executeTestTurn({ turn, defaults: { typing, typingMode: "message" } });
+    await result.progress.drain();
+    expect(typing.startTypingLoop).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps preflight ownership on source receipts without changing newer runner state", async () => {
     const receipts: ReplyOperationRunState[] = [{}, {}];
     const newerReceipt: ReplyOperationRunState = {};

@@ -1,0 +1,2 @@
+# 16 lines: configured inventory excludes agents outside captured scope.
+16

@@ -1130,9 +1130,13 @@ private struct ChatComposerNoResults: View {
 private struct ChatComposerProminentToolbarButton: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.buttonStyle(.glassProminent).tint(OpenClawChatTheme.accent)
+            content.buttonStyle(.glassProminent)
+                .tint(OpenClawChatTheme.prominentFill)
+                .foregroundStyle(OpenClawChatTheme.prominentForeground)
         } else {
-            content.buttonStyle(.borderedProminent).tint(OpenClawChatTheme.accent)
+            content.buttonStyle(.borderedProminent)
+                .tint(OpenClawChatTheme.prominentFill)
+                .foregroundStyle(OpenClawChatTheme.prominentForeground)
         }
     }
 }

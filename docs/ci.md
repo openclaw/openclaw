@@ -417,6 +417,11 @@ Eligible core-source and core-test PRs use targeted type checks when every selec
 Numeric test-budget records retain full guard coverage without widening an
 otherwise scoped source/test compiler and lint selection.
 
+Qualified source and root-test edits lint the changed files and their transitive
+consumers. Configuration inputs, missing files, and ambient declarations retain the
+full lint fallback. The central row keeps the complete test and root-file
+resource-safety scan when it replaces full scripts lint with selected files.
+
 Selected singleton compiler rows share setup in pairs within the existing
 two-compiler limit. Full stripes and rows carrying root partitions stay unchanged.
 
@@ -707,6 +712,10 @@ Auto-reply reply tests run files in parallel with two workers per compact group.
 The Gateway isolated/database-worker cohort keeps its two-worker budget, including
 roomy serial Blacksmith and hybrid jobs, to leave cold startup headroom within
 existing test deadlines. Other packed groups retain their existing caps.
+
+When new timings overflow the hourly hybrid plan, bounded split recovery retains
+the existing row cap and checks both native and hosted retry costs. See
+[capacity and shard weights](/ci/capacity).
 
 Commands tests share the existing worker budget across independent files. The
 Doctor session SQLite cases are split by operation while preserving the complete
