@@ -23,6 +23,12 @@ const catalog = {
         noProjects: "No projects are available yet. An admin can register one from Browse folders.",
         moved: "Continuing in {project}",
         failed: "Couldn’t continue this chat in a project. Try again.",
+        continued: "Continued in {project}",
+        copiedOneFile:
+          "A copy of your edits to 1 file came along. Files from before stay where they were.",
+        copiedFiles:
+          "A copy of your edits to {count} files came along. Files from before stay where they were.",
+        filesStayed: "Files from before stay where they were.",
       },
     },
   },

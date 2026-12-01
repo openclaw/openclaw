@@ -1,6 +1,6 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { readProjectMoveNotice } from "../../../../src/shared/project-move-notice.js";
+import { PROJECT_MOVE_NOTICE_TYPE } from "../../../../src/shared/project-move-notice.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { readSkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
@@ -151,22 +151,14 @@ export function projectChatSystemNotice(
       ];
     }
   }
-  const projectMove = readProjectMoveNotice(item.message);
-  if (projectMove) {
-    const count = projectMove.unsavedFiles;
+  if (raw?.role === "custom" && raw.customType === PROJECT_MOVE_NOTICE_TYPE) {
     return [
       {
-        kind: "divider",
+        kind: "notice",
         key: item.key,
-        icon: "folder",
-        label: t("chat.projectMoveNotice.label", { project: projectMove.projectName }),
-        description:
-          count === undefined
-            ? t("chat.projectMoveNotice.filesStayed")
-            : count === 1
-              ? t("chat.projectMoveNotice.copiedOneFile")
-              : t("chat.projectMoveNotice.copiedFiles", { count: String(count) }),
+        text: "",
         timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
+        projectMove: item.message,
       },
     ];
   }

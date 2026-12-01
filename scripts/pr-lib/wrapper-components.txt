@@ -3135,3 +3135,4 @@ src/infra/sqlite-worker-backend-loader.ts
 packages/worker-runtime/src/worker-task-pool-memory.ts
 src/infra/worker-memory-budget-ledger.ts
 src/infra/worker-memory-budget.ts
+src/shared/project-move-notice.ts

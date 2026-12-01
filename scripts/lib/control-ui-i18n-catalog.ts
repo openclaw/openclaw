@@ -651,7 +651,6 @@ export function loadControlUiSourceCatalog(): TranslationMap {
           ...registerChatSessionEnglish.catalog.chat.pendingInputs,
           ...registerChatSystemNoticeEnglish.catalog.chat.pendingInputs,
         },
-        projectMoveNotice: registerChatSystemNoticeEnglish.catalog.chat.projectMoveNotice,
         sessionHeader: {
           ...registerChatSessionEnglish.catalog.chat.sessionHeader,
           moveToProject: registerChatMoveToProjectEnglish.catalog.chat.sessionHeader.moveToProject,

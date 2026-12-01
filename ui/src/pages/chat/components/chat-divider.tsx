@@ -44,6 +44,9 @@ export type ChatNoticeProps = {
 const ChatSkillLearnedNotice = lazy(() => import("./chat-skill-learned-notice.tsx"), {
   export: "ChatSkillLearnedNotice",
 });
+const ChatProjectMoveNotice = lazy(() => import("./chat-project-move-notice.tsx"), {
+  export: "ChatProjectMoveNotice",
+});
 const ModelProviderIcon = lazy(() => import("../../../lib/reactive/provider-presentation.tsx"), {
   export: "ModelProviderIcon",
 });
@@ -285,6 +288,11 @@ export function ChatNoticeDetails(props: ChatNoticeProps) {
       </Match>
       <Match when={props.item.collapsedBody && props.item.text}>
         <InlineNotice item={props.item} />
+      </Match>
+      <Match when={props.item.projectMove}>
+        <ChatLazyBoundary>
+          <ChatProjectMoveNotice item={props.item} />
+        </ChatLazyBoundary>
       </Match>
       <Match when={props.item.skillChanges}>
         <div data-chat-row-key={props.item.key} data-ts={String(props.item.timestamp)}>
