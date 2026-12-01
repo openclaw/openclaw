@@ -176,6 +176,27 @@ export function resolveProfileUnusableUntil(
   return values.length > 0 ? Math.max(...values) : null;
 }
 
+/** Resolves the latest window governing account failure counters. */
+export function resolveAccountBackoffUntil(
+  stats: Pick<
+    ProfileUsageStats,
+    | "blockedUntil"
+    | "blockedModel"
+    | "blockedScope"
+    | "cooldownUntil"
+    | "cooldownReason"
+    | "cooldownModel"
+    | "disabledUntil"
+  >,
+): number | null {
+  // Legacy scalar cooldowns can own counters, even when scoped to a model.
+  return resolveProfileUnusableUntil({
+    ...stats,
+    blockedUntil: stats.blockedScope === "model" ? undefined : stats.blockedUntil,
+    modelCooldowns: undefined,
+  });
+}
+
 /** Returns true when an unusable timestamp is active at the supplied clock time. */
 export function isActiveUnusableWindow(until: number | undefined, now: number): boolean {
   const timestamp = asDateTimestampMs(until);
@@ -355,8 +376,7 @@ export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): bo
       }
     }
 
-    // Account backoff counters reset independently of timed model cooldowns.
-    if (profileMutated && !resolveProfileUnusableUntil(stats, null)) {
+    if (profileMutated && resolveAccountBackoffUntil(stats) === null) {
       stats.errorCount = 0;
       stats.failureCounts = undefined;
     }

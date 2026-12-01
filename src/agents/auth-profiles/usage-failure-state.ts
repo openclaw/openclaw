@@ -5,7 +5,7 @@ import {
   isActiveUnusableWindow,
   isBlockedWindowActiveForModel,
   isRetiredLocalCooldownReason,
-  resolveProfileUnusableUntil,
+  resolveAccountBackoffUntil,
 } from "./usage-state.js";
 
 export function resolveUsageWindowUntil(now: number, durationMs: number): number {
@@ -131,11 +131,7 @@ export function computeNextProfileUsageStats(params: {
   // the old counters when the lock-based updater reads a fresh store. Without
   // this check, stale error counts from an expired cooldown cause the next
   // failure to escalate to a much longer cooldown (e.g. 1 min → 25 min).
-  // Legacy windows supplied the counters; timed model 429s do not.
-  const unusableUntil = resolveProfileUnusableUntil({
-    ...params.existing,
-    modelCooldowns: undefined,
-  });
+  const unusableUntil = resolveAccountBackoffUntil(params.existing);
   const previousCooldownExpired = typeof unusableUntil === "number" && params.now >= unusableUntil;
 
   const shouldResetCounters = windowExpired || previousCooldownExpired;

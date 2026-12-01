@@ -127,32 +127,6 @@ it("preserves omitted-model SDK checks without making the credential unavailable
   expect(readInlineProviderApiKeyUsage(store, "anthropic").unusableUntil).toBeNull();
 });
 
-it.each(["still stored", "pruned"] as const)(
-  "resets expired account failure counters during an unrelated model hold (%s)",
-  (expiryState) => {
-    const store = makeStore({
-      [anthropic]: {
-        cooldownReason: "auth",
-        cooldownUntil: now - 1,
-        lastFailureAt: now - 60_000,
-        errorCount: 4,
-        failureCounts: { auth: 4 },
-        modelCooldowns: { primary: later },
-      },
-    });
-    if (expiryState === "pruned") {
-      expect(clearExpiredCooldowns(store, now)).toBe(true);
-    }
-    const existing = store.usageStats![anthropic];
-    expect(computeNextProfileUsageStats({ existing, now, reason: "auth" })).toMatchObject({
-      errorCount: 1,
-      failureCounts: { auth: 1 },
-      cooldownUntil: now + 30_000,
-      modelCooldowns: { primary: later },
-    });
-  },
-);
-
 it("starts a fresh auth hold after an expired saved timeout on a sibling", () => {
   const existing: Stats = {
     cooldownReason: "timeout",
@@ -223,6 +197,43 @@ const modelBlock: Stats = {
   blockedModel: gemini,
 };
 const longerBlock = { ...modelBlock, blockedUntil: later };
+
+it.each([
+  ["timed model cooldown", { modelCooldowns: { a: later } }, false],
+  ["model subscription block", modelBlock, false],
+  ["legacy account subscription block", { ...modelBlock, blockedScope: undefined }, true],
+  ["account disable", billingDisable, true],
+] as const)("resets expired auth counters unless a %s governs them", (_window, hold, keep) => {
+  const saved: Stats = {
+    cooldownReason: "auth",
+    cooldownUntil: now - 1,
+    lastFailureAt: now - 60_000,
+    errorCount: 1,
+    failureCounts: { auth: 1 },
+    ...hold,
+  };
+  const store = makeStore({ [anthropic]: { ...saved } });
+  expect(clearExpiredCooldowns(store, now)).toBe(true);
+  const pruned = store.usageStats![anthropic];
+  expect(pruned).toMatchObject({
+    ...hold,
+    cooldownUntil: undefined,
+    errorCount: keep ? 1 : 0,
+    failureCounts: keep ? { auth: 1 } : undefined,
+  });
+  for (const existing of [saved, pruned]) {
+    const backoff = keep ? 60_000 : 30_000;
+    expect(
+      computeNextProfileUsageStats({ existing, now, reason: "auth", modelId: "b" }),
+    ).toMatchObject({
+      ...hold,
+      cooldownUntil: now + backoff,
+      errorCount: keep ? 2 : 1,
+      failureCounts: { auth: keep ? 2 : 1 },
+    });
+  }
+});
+
 const withFailures = (failureCounts: Stats["failureCounts"], reason?: Stats["cooldownReason"]) =>
   cooldown(reason, undefined, { failureCounts });
 type Model = string | null | undefined;
