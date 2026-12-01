@@ -8,6 +8,7 @@ import {
   createNodeTestShardBundles,
   createNodeTestShards,
   createSelectedNodeTestShardBundles,
+  packCompactNodeTestJobsToCapacity,
   packNodeTestGroups,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { isRuntimeTestFileIncluded } from "../../scripts/lib/ci-runtime-test-eligibility.mts";
@@ -322,6 +323,58 @@ describe("scripts/lib/ci-node-test-plan.mts", () => {
   }
 
   const DEFAULT_NODE_TEST_RUNNER = "blacksmith-8vcpu-ubuntu-2404";
+
+  it.each([
+    { label: "hourly", mainValidation: true, seconds: 180, admitted: true },
+    { label: "ordinary", mainValidation: undefined, seconds: 180, admitted: false },
+    { label: "over-budget hourly", mainValidation: true, seconds: 211, admitted: false },
+    { label: "planner-proof", mainValidation: true, seconds: 80, admitted: false },
+  ])("keeps $label tooling within its budget during final packing", (scenario) => {
+    const jobs = [1, 2].map((index): CompactNodeTestShard => ({
+      checkName: `checks-node-tooling-${index}`,
+      shardName: `tooling-${index}`,
+      runner: DEFAULT_NODE_TEST_RUNNER,
+      requiresDist: false,
+      planConcurrency: 1,
+      predictedSeconds: scenario.seconds,
+      timeoutMinutes: 20,
+      env: { OPENCLAW_VITEST_MAX_WORKERS: "2" },
+      groups: [
+        {
+          shard_name: `core-tooling-${index}-hosted-1`,
+          configs: ["test/vitest/vitest.tooling.config.ts"],
+          runner: DEFAULT_NODE_TEST_RUNNER,
+          requiresDist: false,
+          includePatterns: [
+            scenario.label === "planner-proof" && index === 1
+              ? "test/scripts/ci-changed-node-test-plan.test.ts"
+              : `test/scripts/ordinary-${index}.test.ts`,
+          ],
+        },
+      ],
+    }));
+    const packingOptions = {
+      compactJobCap: 1,
+      runnerBackend: "hybrid",
+      mainValidation: scenario.mainValidation,
+      estimateGroupSeconds: () => scenario.seconds,
+    };
+    if (!scenario.admitted) {
+      expect(() => packCompactNodeTestJobsToCapacity(jobs, packingOptions)).toThrow(
+        /no compatible bundles fit the existing limits/,
+      );
+      return;
+    }
+    const packed = packCompactNodeTestJobsToCapacity(jobs, packingOptions);
+    expect(packed).toHaveLength(1);
+    expect(packed[0]).toMatchObject({
+      predictedSeconds: 360,
+      planConcurrency: 1,
+      timeoutMinutes: 20,
+      env: { OPENCLAW_VITEST_MAX_WORKERS: "2" },
+    });
+    expect(packed[0]!.groups).toEqual(jobs.flatMap((job) => job.groups));
+  });
 
   const measuredCompactFixture = JSON.parse(
     readFileSync(new URL("./fixtures/ci-measured-compact-jobs.json", import.meta.url), "utf8"),
