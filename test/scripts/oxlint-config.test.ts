@@ -1,9 +1,6 @@
-import assert from "node:assert/strict";
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import JSON5 from "json5";
-import type { OxlintConfig } from "oxlint";
 import { describe, expect, it } from "vitest";
 import { resolveRepoToolBinPath } from "../../scripts/lib/local-check-runtime.mts";
 import { copyOxlintConfigFixture, createScriptTestHarness } from "./test-helpers.js";
@@ -121,10 +118,6 @@ function writeSourceProjectFixture(root: string) {
   for (const file of sourceAugmentations) {
     writeFixture(root, file, "export {};\n");
   }
-}
-
-function readJson(filePath: string): unknown {
-  return JSON5.parse(fs.readFileSync(filePath, "utf8"));
 }
 
 function writeSessionCompatibilityFixture(root: string) {
