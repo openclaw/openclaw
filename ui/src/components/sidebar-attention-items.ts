@@ -3,6 +3,7 @@ import { cronFailureTimestamp } from "../../../packages/gateway-protocol/src/sch
 import type { CronCompactJob, CronJob, ModelAuthStatusResult } from "../api/types.ts";
 import { t } from "../i18n/index.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
+import { normalizeAgentLabel } from "../lib/agents/display.ts";
 import { isCronJobRunning, resolveCronJobAttention } from "../lib/cron-status.ts";
 import { clampText, formatTimeAgo } from "../lib/format.ts";
 import {
@@ -10,6 +11,7 @@ import {
   isMonitoredAuthProvider,
   listEffectiveModelAuthProviders,
 } from "../lib/model-auth.ts";
+import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import type { SidebarAttentionItem } from "./sidebar-attention-entries.ts";
 
 registerSidebarAttentionEnglish();
@@ -155,6 +157,46 @@ export function cronOverdueAt(job: CronAttentionJob, schedulerEnabled: boolean |
     job.state?.nextRunAtMs != null
     ? job.state.nextRunAtMs + CRON_OVERDUE_GRACE_MS
     : Infinity;
+}
+
+/** Owner names for cron rows when the Inbox shows every agent's jobs. */
+export function cronOwnerByJobId(
+  jobs: readonly CronAttentionJob[],
+  scopeId: string | null,
+  roster:
+    | { agents: readonly Parameters<typeof normalizeAgentLabel>[0][]; defaultId: string }
+    | null
+    | undefined,
+): ReadonlyMap<string, string> | undefined {
+  if (scopeId !== null || !roster) {
+    return undefined;
+  }
+  const namesByAgentId = new Map(
+    roster.agents.map((agent) => [normalizeAgentId(agent.id), normalizeAgentLabel(agent)]),
+  );
+  const defaultId = normalizeAgentId(roster.defaultId);
+  return new Map(
+    jobs.map((job) => {
+      const ownerId = normalizeAgentId(job.agentId ?? defaultId);
+      return [job.id, namesByAgentId.get(ownerId) ?? ownerId];
+    }),
+  );
+}
+
+/** First millisecond after any job turns overdue (overdue uses a strict comparison). */
+export function nextCronOverdueAt(
+  jobs: readonly CronAttentionJob[],
+  schedulerEnabled: boolean | null,
+  now: number,
+): number {
+  let next = Infinity;
+  for (const job of jobs) {
+    const overdueAt = Math.floor(cronOverdueAt(job, schedulerEnabled)) + 1;
+    if (overdueAt > now) {
+      next = Math.min(next, overdueAt);
+    }
+  }
+  return next;
 }
 
 export function buildSidebarAttentionEntries(params: {

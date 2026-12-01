@@ -251,7 +251,6 @@ export function readSidebarHealthAttention(
   current: () => boolean,
   enabled: boolean,
   status: () => ModelAuthStatusResult | null,
-  agentId: () => string | null,
   previous: SidebarHealthAttention | null,
   publish: (attention: SidebarHealthAttention) => void,
 ): void {
@@ -262,7 +261,7 @@ export function readSidebarHealthAttention(
     openClawId: enabled ? (previous?.openClawId ?? null) : null,
     items: (now) => [
       ...(attention.openClawId?.items(now) ?? []),
-      ...planDeadlineItems(status(), agentId(), now),
+      ...planDeadlineItems(status(), now),
     ],
     nextChangeAt: (now) =>
       Math.min(attention.openClawId?.nextChangeAt(now) ?? Infinity, nextChangeAt(status(), now)),

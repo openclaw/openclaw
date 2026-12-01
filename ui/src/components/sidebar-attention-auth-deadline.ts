@@ -11,7 +11,6 @@ const WARNING_WINDOW_MS = 24 * 60 * 60_000;
 /** Fixed Google plan grants are distinct from ordinary access-token renewal. */
 export function planDeadlineItems(
   status: ModelAuthStatusResult | null,
-  _agentId: string | null,
   now: number,
 ): SidebarAttentionItem[] {
   const entries: SidebarAttentionItem[] = [];

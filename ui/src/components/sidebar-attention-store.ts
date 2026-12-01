@@ -7,8 +7,6 @@ import type {
   SidebarAttentionStoreOwner as StoreOwner,
   SidebarAttentionStoreSources,
 } from "../app/sidebar-attention-store.ts";
-import { normalizeAgentLabel } from "../lib/agents/display.ts";
-import type * as OutboxRuntime from "../lib/chat/outbox-attention.ts";
 import { subscribeChatOutboxAttentionChanges } from "../lib/chat/outbox-owner-registry.ts";
 import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
 import {
@@ -19,9 +17,12 @@ import { loadCompactCronJobsPage } from "../lib/cron/jobs.ts";
 import { createCronReadState, readCronStatus } from "../lib/cron/state.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
-import { loadModelAuthStatus, nextModelAuthStatusRefreshAt } from "../lib/model-auth.ts";
+import {
+  hasTimedModelAuth,
+  loadModelAuthStatus,
+  nextModelAuthStatusRefreshAt,
+} from "../lib/model-auth.ts";
 import { listen } from "../lib/reactive/listener.ts";
-import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import {
   dismissSidebarAttention,
   hasDeferredCronFailure,
@@ -42,7 +43,8 @@ import {
   type CronAttentionJob,
   buildSidebarAttentionEntries,
   applyCronAttentionEvent,
-  cronOverdueAt,
+  cronOwnerByJobId,
+  nextCronOverdueAt,
   compactCronAttentionJob,
 } from "./sidebar-attention-items.ts";
 import {
@@ -85,7 +87,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #cronRetryAt?: number;
   #modelAuthRefresh: { generation: number; agentId: string; requested: boolean } | null = null;
   readonly #stopSubscriptions: Array<() => void>;
-  #outboxRuntime: typeof OutboxRuntime | null = null;
+  #outboxRuntime: typeof import("../lib/chat/outbox-attention.ts") | null = null;
   #disposed = false;
   #healthAttention: SidebarHealthAttention | null = null;
   #openClawIdReadGeneration = 0;
@@ -214,15 +216,12 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       this.#load(refreshAuth, retryCron);
       return;
     }
-    let refreshAt = Math.min(this.#modelAuthRefreshAt ?? Infinity, this.#cronRetryAt ?? Infinity);
-    refreshAt = Math.min(refreshAt, this.#healthAttention?.nextChangeAt(now) ?? Infinity);
-    for (const job of this.#cronJobs) {
-      // Overdue uses a strict comparison; notify on the first millisecond after it.
-      const overdueAt = Math.floor(cronOverdueAt(job, this.#cronSchedulerEnabled)) + 1;
-      if (overdueAt > now) {
-        refreshAt = Math.min(refreshAt, overdueAt);
-      }
-    }
+    const refreshAt = Math.min(
+      this.#modelAuthRefreshAt ?? Infinity,
+      this.#cronRetryAt ?? Infinity,
+      this.#healthAttention?.nextChangeAt(now) ?? Infinity,
+      nextCronOverdueAt(this.#cronJobs, this.#cronSchedulerEnabled, now),
+    );
     if (!Number.isFinite(refreshAt)) {
       return;
     }
@@ -232,24 +231,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         this.#scheduleHealthRefresh();
       },
       Math.min(2_147_483_647, refreshAt - now),
-    );
-  }
-
-  #cronOwnerByJobId(): ReadonlyMap<string, string> | undefined {
-    const selection = this.sources.agentSelection.state;
-    const roster = this.sources.agents.state.agentsList;
-    if (selection.scopeId !== null || !roster) {
-      return undefined;
-    }
-    const namesByAgentId = new Map(
-      roster.agents.map((agent) => [normalizeAgentId(agent.id), normalizeAgentLabel(agent)]),
-    );
-    const defaultId = normalizeAgentId(roster.defaultId);
-    return new Map(
-      this.#cronJobs.map((job) => {
-        const ownerId = normalizeAgentId(job.agentId ?? defaultId);
-        return [job.id, namesByAgentId.get(ownerId) ?? ownerId];
-      }),
     );
   }
 
@@ -298,7 +279,11 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const attention = buildSidebarAttentionEntries({
       cronJobs: this.#cronJobs,
       cronSchedulerEnabled: this.#cronSchedulerEnabled,
-      cronOwnerByJobId: this.#cronOwnerByJobId(),
+      cronOwnerByJobId: cronOwnerByJobId(
+        this.#cronJobs,
+        this.sources.agentSelection.state.scopeId,
+        this.sources.agents.state.agentsList,
+      ),
       modelAuthStatus: this.#modelAuthStatus,
       modelAuthAgentId: this.#modelAuthAgentId,
       now,
@@ -521,10 +506,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     const current = () =>
       !this.#disposed &&
       generation === this.#openClawIdReadGeneration &&
-      (enabled ||
-        this.#modelAuthStatus?.providers.some((provider) =>
-          provider.profiles.some((profile) => profile.refreshExpiresAt !== undefined),
-        ) === true) &&
+      (enabled || hasTimedModelAuth(this.#modelAuthStatus)) &&
       this.sources.gateway.snapshot.phase === "connected" &&
       this.sources.gateway.snapshot.client === client &&
       this.sources.gateway.connectionRevision === revision &&
@@ -544,7 +526,6 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         current,
         enabled,
         () => this.#modelAuthStatus,
-        () => this.#modelAuthAgentId,
         this.#healthAttention,
         (attention) => {
           this.#healthAttention = attention;
