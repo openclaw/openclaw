@@ -77,35 +77,48 @@ function hostedKind(url: URL): SharedWorkerHostKind | undefined {
 }
 
 /**
- * Pure and synchronous: whether a new slot for this worker would run inside the shared host.
- * Only the lean Gateway profile and one-shot CLI processes host, only where explicit SQLite
- * close releases native resources, and never while a failed host is still exiting, so at
- * most one host isolate exists at a time. A one-shot command waits for each core worker
- * before its first request, so one shared isolate loads their common code once instead of
- * once per worker. The lean Gateway admits one live endpoint per slot key; a one-shot command
- * hosts every lane of a kind, since each extra lane would otherwise boot its own isolate.
+ * The kind this process would run in the shared host. Only the lean Gateway profile and
+ * one-shot CLI processes host, and only where explicit SQLite close releases native resources.
+ * A one-shot command waits for each core worker before its first request, so one shared
+ * isolate loads their common code once instead of once per worker.
  */
-export function claimsSharedHostSlot(url: URL, key?: string): boolean {
-  const oneShot = getDatabaseProcessRole() === "cli-oneshot";
-  if (getGatewayResourceProfile()?.profile !== "lean" && !oneShot) {
-    return false;
+function hostableKind(url: URL): SharedWorkerHostKind | undefined {
+  if (
+    getGatewayResourceProfile()?.profile !== "lean" &&
+    getDatabaseProcessRole() !== "cli-oneshot"
+  ) {
+    return undefined;
   }
   const kind = hostedKind(url);
-  if (!kind) {
-    return false;
-  }
   // Without qualified native close, owners rotate so worker exit releases handles and locks;
   // a logical endpoint stop has no such exit, so these runtimes keep dedicated workers.
-  if (!getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources) {
-    return false;
+  if (!kind || !getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources) {
+    return undefined;
   }
   // The Postgres bridge binds one pool per isolate; hosted endpoints cannot share it.
   const engines = getDatabaseEngineSelection()?.effectiveEngines;
   if (postgresPoolState.endpoints || (engines && Object.values(engines).includes("postgres"))) {
+    return undefined;
+  }
+  return kind;
+}
+
+/**
+ * Pure and synchronous: whether a new slot for this worker would run inside the shared host.
+ * Never while a failed host is still exiting, so at most one host isolate exists at a time.
+ * Every pool lane of a hosted kind is an endpoint, since each extra lane would otherwise boot
+ * its own isolate. In the lean Gateway a keyed SQLite carrier admits one live endpoint per key.
+ */
+export function claimsSharedHostSlot(url: URL, key?: string): boolean {
+  if (!hostableKind(url)) {
     return false;
   }
   const host = state.host;
-  return !host || (!host.failure && (oneShot || !host.hasEndpoint(key ?? kind)));
+  return (
+    !host ||
+    (!host.failure &&
+      (!key || getDatabaseProcessRole() === "cli-oneshot" || !host.hasEndpoint(key)))
+  );
 }
 
 /** Includes construction and retirement until the native owner joins the physical host. */
@@ -113,19 +126,17 @@ function hasSharedWorkerHost(): boolean {
   return state.host !== undefined;
 }
 
-/** Budget ownership includes occupied endpoints, not only slots available to launch. */
-function claimsSharedHostMemorySlot(url: string, key?: string, pool?: object): boolean {
+/**
+ * Budget ownership. Pool lanes of a hosted kind are endpoints, not isolates. A lane started
+ * while a failed host exits gets a dedicated worker for that interval and is not charged.
+ * A carrier key stays owned while its endpoint is occupied, not only while it could launch.
+ */
+function claimsSharedHostMemorySlot(url: string, key?: string): boolean {
   const workerUrl = new URL(url);
-  const kind = hostedKind(workerUrl);
-  if (!kind) {
-    return false;
+  if (!key) {
+    return hostableKind(workerUrl) !== undefined;
   }
-  for (const endpoint of state.host?.endpoints.values() ?? []) {
-    if (endpoint.key === (key ?? kind)) {
-      return pool ? endpoint.pool === pool : true;
-    }
-  }
-  return claimsSharedHostSlot(workerUrl, key);
+  return state.host?.hasEndpoint(key) === true || claimsSharedHostSlot(workerUrl, key);
 }
 
 /** Callers check claimsSharedHostSlot first; this never falls back to a dedicated Worker. */
@@ -334,7 +345,6 @@ class SharedWorkerHost {
 export class HostedWorkerEndpoint extends EventEmitter implements RetainedNativeWorker {
   readonly id: number;
   started = false;
-  pool?: object;
   executionStopped = false;
   executionExitCode?: number;
   terminalFailure?: Error;
