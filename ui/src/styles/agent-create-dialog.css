@@ -12,6 +12,12 @@
   color: var(--text);
 }
 
+.agent-create-dialog__templates {
+  margin-inline-end: var(--space-1);
+  font-size: var(--control-ui-text-sm);
+  white-space: nowrap;
+}
+
 .agent-create-dialog__preview {
   display: grid;
   min-height: 92px;

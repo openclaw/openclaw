@@ -268,7 +268,6 @@ export function renderSidebarAgentMenu(
     basePath: string;
     rosterMode: boolean;
     creationDisabledReason: string | null;
-    templatesAvailable?: boolean;
     onShowAllAgents: () => void;
     onCreateAgent: () => void;
     onPointerEnter: () => void;
@@ -295,23 +294,6 @@ export function renderSidebarAgentMenu(
     t(params.rosterMode ? "agentChip.workspaceMenuLabel" : "agentChip.menuLabel"),
   );
   const agentsTitle = <MenuHeading label={t("agentChip.agents")} />;
-  const templatesItem: MenuItem = {
-    id: `${COMMAND_VALUE_PREFIX}templates`,
-    get label() {
-      return t("agentChip.prebuiltTemplates");
-    },
-    class: "sidebar-customize-menu__item sidebar-agent-menu__create",
-    content: (
-      <span class="sidebar-agent-menu__agent-row">
-        <span class="sidebar-agent-menu__create-icon" aria-hidden="true">
-          <Icon name="blobster" />
-        </span>
-        <span class="agent-select__option-copy">
-          <span class="agent-select__option-label">{t("agentChip.prebuiltTemplates")}</span>
-        </span>
-      </span>
-    ),
-  };
   const createAgentItem: MenuItem = {
     id: `${COMMAND_VALUE_PREFIX}new-agent`,
     get label() {
@@ -382,7 +364,6 @@ export function renderSidebarAgentMenu(
         ]
       : []),
     createAgentItem,
-    ...(params.templatesAvailable ? [templatesItem] : []),
     {
       kind: "group",
       id: "agents",
@@ -411,10 +392,6 @@ export function renderSidebarAgentMenu(
           return;
         }
         params.onClose(value === "scope:all" && params.rosterMode);
-        if (value === templatesItem.id) {
-          params.onNavigate("templates");
-          return;
-        }
         if (value.startsWith(AGENT_VALUE_PREFIX)) {
           params.onSwitchAgent(decodeURIComponent(value.slice(AGENT_VALUE_PREFIX.length)));
           return;

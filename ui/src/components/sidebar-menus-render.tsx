@@ -220,7 +220,6 @@ function renderSidebarMenus(
                   preferences()?.read().sidebarRecentlyCreatedAgentId,
                 rosterMode: view.sidebarAgentsMode === "roster" && !chipAgent().pending,
                 creationDisabledReason: creationDisabledReason(),
-                templatesAvailable: view.enabledRouteIds?.includes("templates") ?? true,
                 onShowAllAgents: () => {
                   view.navigationView = "sessions";
                   view.sessionDataContext?.navigation.update({ navCollapsed: false });
@@ -276,6 +275,14 @@ function renderSidebarMenus(
         <Loading>
           <AgentCreateDialog
             context={context}
+            onBrowseTemplates={
+              (view.enabledRouteIds?.includes("templates") ?? true)
+                ? () => {
+                    projected.closeAgentCreateDialog();
+                    view.onNavigate?.("templates");
+                  }
+                : undefined
+            }
             onCancel={() => projected.closeAgentCreateDialog()}
             onCreate={(identity) => {
               projected.closeAgentCreateDialog();

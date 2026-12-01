@@ -8,6 +8,7 @@ import {
   Show,
 } from "solid-js";
 import type { AgentsAvatarGenerateResult } from "../../../packages/gateway-protocol/src/index.js";
+import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { LobsterSvg } from "../components/lobster-pet-artwork.tsx";
 import { canonicalLobsterLook } from "../components/lobster-pet-identity.ts";
@@ -16,6 +17,7 @@ import { AgentIdentityAvatar } from "../components/solid/identity-avatar.tsx";
 import { registerAgentCreationEnglish } from "../i18n/locales/en-agent-creation.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
+import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { fileToAvatarDataUrl, type AvatarDataUrlResult } from "../pages/agents/avatar-image.ts";
 import {
@@ -34,6 +36,7 @@ registerAgentCreationEnglish();
 
 export function AgentCreateDialog(props: {
   context: ApplicationContext;
+  onBrowseTemplates?: () => void;
   onCancel: () => void;
   onCreate: (identity: { name: string; avatar: string | null }) => void;
 }) {
@@ -99,6 +102,7 @@ export function AgentCreateDialog(props: {
     setAvatar(requireAvatarImage(result));
   });
 
+  let nameInput: HTMLInputElement | null = null;
   let submitted = false;
   function submit() {
     if (needsGeneration()) {
@@ -119,6 +123,7 @@ export function AgentCreateDialog(props: {
     <ModalDialog
       class="agent-create-modal"
       label={dialogTitle()}
+      initialFocus={() => nameInput}
       onModal-cancel={() => props.onCancel()}
     >
       <form
@@ -128,7 +133,21 @@ export function AgentCreateDialog(props: {
           submit();
         }}
       >
-        <DialogHeader title={dialogTitle()} onClose={() => props.onCancel()} />
+        <DialogHeader
+          title={dialogTitle()}
+          actions={
+            props.onBrowseTemplates && (
+              <a
+                class="agent-create-dialog__templates"
+                href={pathForRoute("templates", props.context.basePath)}
+                onClick={(event) => handleNavigationClick(event, () => props.onBrowseTemplates?.())}
+              >
+                {t("agentChip.browseAgentTemplates")}
+              </a>
+            )
+          }
+          onClose={() => props.onCancel()}
+        />
         <div class="oc-dialog__body agent-create-dialog__body">
           <div class="agent-create-dialog__preview">
             <Show
@@ -148,6 +167,7 @@ export function AgentCreateDialog(props: {
           <label class="agent-create-dialog__name">
             <span class="sr-only">{t("agents.identity.name")}</span>
             <input
+              ref={(element) => (nameInput = element)}
               name="name"
               type="text"
               autocomplete="off"

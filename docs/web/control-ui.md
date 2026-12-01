@@ -812,7 +812,8 @@ with **Refresh** available; previously loaded jobs remain visible while a
 refresh is pending or fails.
 
 To discover official Templates, open the agent switcher from the avatar at the top
-of the left rail and choose **Prebuilt agent templates**. You can also open
+of the left rail, choose **New agent**, then select **Browse Agent Templates**
+next to the dialog’s Close button. You can also open
 **Customize → Templates** (find **Customize** in **Pages** if it is not pinned)
 or visit `/templates`.
 Templates are available by default, without a Labs switch. An explicit

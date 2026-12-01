@@ -158,13 +158,7 @@ describe("AppSidebar agent chip", () => {
       const labels = [...dom.all(".sidebar-agent-menu .agent-select__option-label")].map(
         (element) => element.textContent?.trim(),
       );
-      expect(labels).toEqual([
-        "Create new agent",
-        "Prebuilt agent templates",
-        "Show all",
-        "Workspace Molty",
-        "rust-claw",
-      ]);
+      expect(labels).toEqual(["New agent", "Show all", "Workspace Molty", "rust-claw"]);
     });
     await vi.waitFor(() => {
       const rustRow = menuAgent(sidebar, "rust-claw");
@@ -227,19 +221,10 @@ describe("AppSidebar agent chip", () => {
     expect(menuDom.all('[role="separator"]')).toHaveLength(0);
     expect(
       [...menuDom.all('[role^="menuitem"]')].map((element) => element.getAttribute("data-value")),
-    ).toEqual([
-      "command:new-agent",
-      "command:templates",
-      "scope:all",
-      "agent:main",
-      "agent:research",
-    ]);
+    ).toEqual(["command:new-agent", "scope:all", "agent:main", "agent:research"]);
 
     const commands = [...menuDom.all('[data-value^="command:"]')];
-    expect(commands.map((item) => item.textContent?.trim())).toEqual([
-      "Create new agent",
-      "Prebuilt agent templates",
-    ]);
+    expect(commands.map((item) => item.textContent?.trim())).toEqual(["New agent"]);
     for (const command of commands) {
       expect(command.querySelector(".sidebar-agent-menu__create-icon svg")).not.toBeNull();
     }
@@ -265,25 +250,6 @@ describe("AppSidebar agent chip", () => {
       search: `?${SESSION_FACE_PREFERENCE_PARAM}=1`,
     });
     expect(dom.query(".sidebar-agent-menu")).toBeNull();
-  });
-
-  it("opens the Templates route only when it is available", async () => {
-    const { sidebar, dom } = await mountAgent();
-    const onNavigate = vi.fn();
-    Object.assign(sidebar, { connected: true, onNavigate, enabledRouteIds: ["templates"] });
-    await sidebar.updateComplete;
-    await openAgentMenu(sidebar);
-    const templates = '[data-value="command:templates"]';
-    dom.query<HTMLButtonElement>(templates)!.click();
-    await sidebar.updateComplete;
-    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("templates", undefined);
-    expect(dom.query(".sidebar-agent-menu")).toBeNull();
-
-    sidebar.enabledRouteIds = [];
-    await sidebar.updateComplete;
-    await openAgentMenu(sidebar);
-    expect(dom.query(templates)).toBeNull();
-    expect(dom.query('[data-value="command:new-agent"]')).not.toBeNull();
   });
 
   it.each([
