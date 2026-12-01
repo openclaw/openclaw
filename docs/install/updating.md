@@ -186,6 +186,12 @@ package replacement or state maintenance and prints the stop, install,
 reset-failed, and start commands for that unit. Follow those commands and the
 backup steps below; the updater does not interpret the wrapper or change the unit.
 
+If the wrapper only loads secrets or environment values, keep a direct
+Node/OpenClaw `ExecStart` and put those values in an operator-owned systemd
+`EnvironmentFile=` drop-in instead. `LoadCredential=` works only where your
+secret configuration reads the credential file. Updates can then identify and
+manage the unit without interpreting a wrapper.
+
 Before a significant update, create a verified backup as the service account
 with its existing selectors (see [Before updating](#before-updating-create-a-verified-backup)).
 
