@@ -2,7 +2,10 @@ import type { ApplicationContext } from "../../app/context.ts";
 import type { PluginCatalogItem } from "./index.ts";
 
 export type SelectedPlugin = {
-  plugin: PluginCatalogItem;
+  plugin: Pick<
+    PluginCatalogItem,
+    "id" | "name" | "description" | "packageName" | "version" | "hasIcon" | "enabled" | "removable"
+  >;
   iconUrl?: string;
   agentRevision: number;
   current: () => boolean;

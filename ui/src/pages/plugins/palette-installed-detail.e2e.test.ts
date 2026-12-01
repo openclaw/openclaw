@@ -43,8 +43,10 @@ describeControlUiE2e("Installed plugin from the command palette", () => {
   it.each([400, 820, 1280])(
     "keeps the selected plugin visible and its actions safe during refresh at %i px",
     async (width) => {
+      const cachedPrompt = "Plan this week's meetings";
+      const confirmedPrompt = "Find an opening for the planning meeting";
       const { page, gateway } = await setupPluginPage(
-        { "plugins.list": inventory([calendarPlugin]) },
+        { "plugins.list": inventory([{ ...calendarPlugin, recommendedPrompts: [cachedPrompt] }]) },
         {},
         { width, height: 820 },
       );
@@ -58,6 +60,8 @@ describeControlUiE2e("Installed plugin from the command palette", () => {
       const version = surface.getByText(calendarPlugin.version, { exact: true });
       const remove = surface.getByRole("button", { name: "Uninstall Calendar Plus" });
       const enabled = surface.getByRole("switch", { name: calendarPlugin.name });
+      const settings = surface.getByRole("link", { name: "Settings", exact: true });
+      const recommendations = surface.locator(".plugin-recommended-prompts");
       const stage = process.env.OPENCLAW_CAPTURE_UI_PROOF;
       if ((stage === "before" || stage === "after") && width === 1280) {
         const target =
@@ -97,6 +101,8 @@ describeControlUiE2e("Installed plugin from the command palette", () => {
       await heading.waitFor();
       expect(await remove.isDisabled()).toBe(true);
       expect(await enabled.isDisabled()).toBe(true);
+      expect(await settings.count()).toBe(0);
+      expect(await recommendations.count()).toBe(0);
       expect(await surface.locator(".plugins-settings-breadcrumb__current").textContent()).toBe(
         calendarPlugin.name,
       );
@@ -105,13 +111,19 @@ describeControlUiE2e("Installed plugin from the command palette", () => {
       await waitForControlUiFrameLayout([heading, summary, version, remove]);
       const before = await layout();
       const shifts = await observeLayoutShifts(page);
-      await gateway.resolveDeferred("plugins.list");
+      await gateway.resolveDeferred(
+        "plugins.list",
+        inventory([{ ...calendarPlugin, recommendedPrompts: [confirmedPrompt] }]),
+      );
       await expect.poll(() => remove.isEnabled()).toBe(true);
+      await settings.waitFor();
+      await recommendations.getByText(confirmedPrompt, { exact: true }).waitFor();
+      expect(await surface.getByText(cachedPrompt, { exact: true }).count()).toBe(0);
       await surface.getByText("calendar_create", { exact: true }).waitFor();
       await waitForControlUiFrameLayout([heading, summary, version, remove]);
       expect(await layout()).toEqual(before);
       const delta = await shifts.evaluate((s) => s.read());
-      expect(delta.value).toBe(0);
+      expect(delta.value, JSON.stringify(delta.entries)).toBe(0);
       await shifts.evaluate((s) => s.stop());
     },
   );
@@ -150,6 +162,7 @@ describeControlUiE2e("Installed plugin from the command palette", () => {
     await error.getByText("Plugin inventory unavailable", { exact: true }).waitFor();
     expect(await second.count()).toBe(0);
     expect(await surface.getByRole("switch").count()).toBe(0);
+    expect(await surface.getByRole("link", { name: "Settings", exact: true }).count()).toBe(0);
     await gateway.setMethodResponse("plugins.list", inventory([]));
     await error.getByRole("button", { name: "Try again" }).click();
     await surface.getByText("This installed plugin could not be found.").waitFor();

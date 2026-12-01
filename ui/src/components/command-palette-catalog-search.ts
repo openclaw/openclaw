@@ -290,7 +290,16 @@ export function commandPaletteCatalogSource(
       Boolean(isGatewayMethodAdvertised({ hello }, method)),
     onSelectInstalledPlugin: (plugin: PluginListResult["plugins"][number]) =>
       handOffSelectedPlugin(gateway, {
-        plugin,
+        plugin: {
+          id: plugin.id,
+          name: plugin.name,
+          description: plugin.description,
+          packageName: plugin.packageName,
+          version: plugin.version,
+          hasIcon: plugin.hasIcon,
+          enabled: plugin.enabled,
+          removable: plugin.removable,
+        },
         iconUrl: iconUrl(plugin.id),
         agentRevision,
         current: () =>

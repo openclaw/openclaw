@@ -15,7 +15,7 @@ type PluginLifecycleProps = {
   busy: Readonly<Record<string, PluginMutationAction>>;
   onSetEnabled: (pluginId: string, enabled: boolean, rowKey: string) => void;
   onSettings: () => void;
-  settingsHref: string;
+  settingsHref?: string;
   onUninstall: (pluginId: string, rowKey: string) => void;
   onAskPlugin?: () => void;
   /** First account the operator can still sign in to; it owns the primary action. */
@@ -23,7 +23,12 @@ type PluginLifecycleProps = {
   mcpLoginBusy?: boolean;
   onMcpLogin?: (serverName: string) => void;
 };
-export function PluginLifecycle(props: PluginLifecycleProps & { plugin: PluginCatalogItem }) {
+export function PluginLifecycle(
+  props: PluginLifecycleProps & {
+    plugin: Pick<PluginCatalogItem, "id" | "name" | "enabled" | "removable">;
+    state?: PluginCatalogItem["state"];
+  },
+) {
   const key = () => pluginRowKey(props.plugin.id);
   const pending = () => props.busy[key()];
   const busy = () => Boolean(pending());
@@ -58,8 +63,10 @@ export function PluginLifecycle(props: PluginLifecycleProps & { plugin: PluginCa
   }
   const blockedReason = () =>
     props.mutationBlockedReason ??
-    (props.plugin.state === "needs-setup" ? t("pluginsPage.setupRequiredNotice") : null);
-  const canToggle = () => props.canMutate && props.plugin.state !== "needs-setup";
+    (props.state === "needs-setup" ? t("pluginsPage.setupRequiredNotice") : null);
+  const canToggle = () => props.canMutate && props.state !== "needs-setup";
+  const settingsClass =
+    "btn btn--icon oc-action oc-action-icon oc-action-ghost plugin-catalog-detail__settings";
   const leading = () => Boolean(props.signInServer || props.onAskPlugin || props.plugin.removable);
   return (
     <>
@@ -110,14 +117,21 @@ export function PluginLifecycle(props: PluginLifecycleProps & { plugin: PluginCa
           />
         </label>
       </ReasonedDisabledControl>
-      <a
-        class="btn btn--icon oc-action oc-action-icon oc-action-ghost plugin-catalog-detail__settings"
-        href={props.settingsHref}
-        aria-label={t("pluginsPage.detailSettings")}
-        onClick={(event: MouseEvent) => handleNavigationClick(event, () => props.onSettings())}
+      <Show
+        when={props.settingsHref}
+        fallback={
+          <span class={settingsClass} aria-hidden="true" style={{ visibility: "hidden" }} />
+        }
       >
-        <Icon name="settings" />
-      </a>
+        <a
+          class={settingsClass}
+          href={props.settingsHref}
+          aria-label={t("pluginsPage.detailSettings")}
+          onClick={(event: MouseEvent) => handleNavigationClick(event, () => props.onSettings())}
+        >
+          <Icon name="settings" />
+        </a>
+      </Show>
     </>
   );
 }
