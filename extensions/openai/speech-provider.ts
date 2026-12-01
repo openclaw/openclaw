@@ -223,17 +223,16 @@ async function requestOpenAISpeech(
       "Content-Type": "application/json",
     },
   );
-  const requestBody = JSON.stringify(
-    buildOpenAiSpeechRequestBody({
-      model,
-      text,
-      voice,
-      responseFormat,
-      speed,
-      instructions: effectiveInstructions,
-      extraBody: config.extraBody,
-    }),
-  );
+  const payload = buildOpenAiSpeechRequestBody({
+    model,
+    text,
+    voice,
+    responseFormat,
+    speed,
+    instructions: effectiveInstructions,
+    extraBody: config.extraBody,
+  });
+  const requestBody = JSON.stringify(payload);
   const requestUrl = `${config.baseUrl}/audio/speech`;
   const debugProxyFetchPatchInstalled = proxyCaptureSdk.isDebugProxyGlobalFetchPatchInstalled();
   const { response, release } = await fetchWithSsrFGuard({
@@ -271,7 +270,10 @@ async function requestOpenAISpeech(
 
     await assertOkOrThrowProviderError(response, "OpenAI TTS API error");
 
-    return { response, release, responseFormat, maxBytes };
+    const format = normalizeOptionalLowercaseString(payload.response_format);
+    // Compatible endpoints can use their own format names. Only use a filename-safe suffix.
+    const outputFormat = format && /^[a-z0-9][a-z0-9_-]*$/.test(format) ? format : "audio";
+    return { response, release, responseFormat: outputFormat, maxBytes };
   } catch (error) {
     await release();
     throw error;
