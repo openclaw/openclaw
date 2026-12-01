@@ -19,6 +19,9 @@
  * Authority acceptance: unchanged frames, <=3% added main/worker CPU per append.
  * --sample-all measures the sampled path on every replay operation. Component census
  * always samples all captured frames and reports byte deltas, never payload content.
+ * --fixture-agent-db and --workspace use an existing synthetic fixture. Use a fresh
+ * fixture copy per run. --save-authority saves synthetic frames for interleaved replay
+ * using --compare-authority-file <base-output>/authority.v8 on the candidate.
  */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -31,7 +34,7 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { GCProfiler, serialize } from "node:v8";
+import { deserialize, GCProfiler, serialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
@@ -48,6 +51,10 @@ const { values } = parseArgs({
     "owner-file": { type: "string" },
     "check-compact": { type: "boolean", default: false },
     authority: { type: "boolean", default: false },
+    "fixture-agent-db": { type: "string" },
+    workspace: { type: "string" },
+    "save-authority": { type: "boolean", default: false },
+    "compare-authority-file": { type: "string" },
     "compare-metrics-file": { type: "string" },
     "extra-pair": { type: "boolean", default: false },
     "sample-all": { type: "boolean", default: false },
@@ -55,6 +62,8 @@ const { values } = parseArgs({
 });
 assert(values.output && ["census", "timing", "allocation"].includes(values.mode));
 assert(!values["extra-pair"] || values["compare-metrics-file"]);
+assert(!values["save-authority"] || values.authority);
+assert(!values["compare-authority-file"] || (values.authority && !values["compare-metrics-file"]));
 const iterations = Number(values.iterations),
   rounds = Number(values.rounds),
   sessions = Number(values.sessions),
@@ -161,6 +170,7 @@ const { drainGlobalSingletonLifecycleState, readGlobalSingleton } =
   await import("../../src/shared/global-singleton.js");
 assert(loaded, "Replica owner substitution was not loaded");
 const stateRoot = path.join(output, "state");
+const fixtureDb = values["fixture-agent-db"] && path.resolve(values["fixture-agent-db"]);
 const state = await createOpenClawTestState({
   label: "append-receipt",
   scenario: "minimal",
@@ -190,7 +200,7 @@ try {
     agentId: "main",
     sessionId: `synthetic-${name}`,
     sessionKey: `agent:main:synthetic-${name}`,
-    storePath: path.join(stateRoot, "openclaw-agent.sqlite"),
+    storePath: fixtureDb || path.join(stateRoot, "openclaw-agent.sqlite"),
   }));
   const assistant = {
     role: "assistant" as const,
@@ -297,7 +307,9 @@ try {
       const managers = [];
       for (const [index, target] of targets.entries()) {
         managers.push(
-          await readers[index]!(() => SessionManager.openAsync(target, state.workspaceDir, limits)),
+          await readers[index]!(() =>
+            SessionManager.openAsync(target, values.workspace ?? state.workspaceDir, limits),
+          ),
         );
       }
       for (const [slot, manager] of managers.entries()) {
@@ -445,8 +457,34 @@ for (const [operation, frames] of authorityFrames.entries()) {
   }
 }
 const replays: Record<string, unknown>[] = [];
+if (values["save-authority"]) {
+  // Decisions are shared mutable control cells. This receive-only replay needs their shape.
+  writeFileSync(
+    path.join(output, "authority.v8"),
+    serialize(
+      authorityFrames.map((frames) =>
+        frames.map(({ decision, ...frame }) => ({
+          ...frame,
+          ...(decision instanceof SharedArrayBuffer ? { decisionBytes: decision.byteLength } : {}),
+        })),
+      ),
+    ),
+  );
+}
+const baselineAuthorityFrames = values["compare-authority-file"]
+  ? (
+      deserialize(readFileSync(values["compare-authority-file"])) as Array<
+        Array<Record<string, unknown> & { decisionBytes?: number }>
+      >
+    ).map((frames) =>
+      frames.map(({ decisionBytes, ...frame }) => ({
+        ...frame,
+        ...(decisionBytes ? { decision: new SharedArrayBuffer(decisionBytes) } : {}),
+      })),
+    )
+  : undefined;
 async function measureReplay(arm: string): Promise<Record<string, unknown>> {
-  const replayMetrics = arm === "base" ? baselineMetrics : workerMetrics;
+  const replayMetrics = (arm === "base" && baselineMetrics) || workerMetrics;
   assert(replayMetrics);
   // The separate sender isolates native structured-clone decoding and allocation on main.
   const worker = new Worker(
@@ -472,7 +510,9 @@ async function measureReplay(arm: string): Promise<Record<string, unknown>> {
     {
       eval: true,
       workerData: {
-        receipts: values.authority ? authorityFrames : captured,
+        receipts: values.authority
+          ? (arm === "base" && baselineAuthorityFrames) || authorityFrames
+          : captured,
         iterations,
         authority: values.authority,
       },
@@ -572,11 +612,24 @@ async function measureReplay(arm: string): Promise<Record<string, unknown>> {
   }
 }
 if (values.mode !== "census") {
-  for (const arm of baselineMetrics
-    ? values["extra-pair"]
-      ? ["base", "candidate"]
-      : ["base", "candidate", "candidate", "base", "base", "base"]
-    : ["candidate"]) {
+  for (const arm of baselineAuthorityFrames
+    ? [
+        "base",
+        "candidate",
+        "candidate",
+        "base",
+        "base",
+        "candidate",
+        "candidate",
+        "base",
+        "base",
+        "candidate",
+      ]
+    : baselineMetrics
+      ? values["extra-pair"]
+        ? ["base", "candidate"]
+        : ["base", "candidate", "candidate", "base", "base", "base"]
+      : ["candidate"]) {
     replays.push(await measureReplay(arm));
   }
 }
