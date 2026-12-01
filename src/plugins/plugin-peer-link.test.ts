@@ -671,4 +671,28 @@ describe("plugin peer links", () => {
       expectHostLink(linkPath);
     },
   );
+
+  it.runIf(process.platform !== "win32")(
+    "repairs a registered plugin whose saved install path is spelled through a symlink",
+    async () => {
+      const root = makeTempDir();
+      const { packageDir, linkPath } = peerFixture("stale-link", true, root);
+      // The ledger kept the spelling from install time, e.g. a renamed home kept as a symlink.
+      const aliasRoot = path.join(makeTempDir(), "old-home");
+      fs.symlinkSync(root, aliasRoot, "dir");
+      const result = await reconcileRegisteredOpenClawHostLinks({
+        extensionsDir: path.dirname(packageDir),
+        installRecords: {
+          "peer-plugin": {
+            source: "npm",
+            installPath: path.join(aliasRoot, "extensions", "peer-plugin"),
+          },
+        },
+        mode: "repair",
+      });
+
+      expect(result.repaired).toBe(1);
+      expectHostLink(linkPath);
+    },
+  );
 });
