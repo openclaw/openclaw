@@ -28,6 +28,7 @@ export async function* parseGoogleSseChunks(
   }
   const reader = response.body.getReader();
   let completed = false;
+  let continuationSeen = false;
   const abortHandler = () => {
     void reader.cancel().catch(() => undefined);
   };
@@ -61,19 +62,19 @@ export async function* parseGoogleSseChunks(
         .map((line) => line.slice(5).trim())
         .join("\n");
       let chunk: unknown;
-      if (!terminated) {
+      if (!terminated || (requireEof && !data && frame.trim().startsWith("{"))) {
         const trailingPayload = data || frame.trim();
         if (!trailingPayload || (!data && !trailingPayload.startsWith("{"))) {
           continue;
         }
-        // Provider errors can arrive as bare JSON or data frames without their final delimiter.
+        // Bare error envelopes may include a delimiter; partial data frames must also reject them.
         chunk = safeParseJson(trailingPayload);
         if (!isRecord(chunk) || !isRecord(chunk.error)) {
           throw new Error("Google SSE stream ended with an incomplete frame");
         }
       } else {
         if (data === "[DONE]") {
-          if (requireEof) {
+          if (requireEof && continuationSeen) {
             continue;
           }
           // Compatible proxies use this boundary even when their HTTP body stays open.
@@ -104,7 +105,14 @@ export async function* parseGoogleSseChunks(
         );
       }
       // SAFETY: Successful frames follow Google's GenerateContentResponse contract; error envelopes are handled above.
-      yield chunk as GoogleSseChunk;
+      const parsed = chunk as GoogleSseChunk;
+      if (
+        requireEof &&
+        parsed.candidates?.some((candidate) => candidate.finishReason === "CONTINUATION")
+      ) {
+        continuationSeen = true;
+      }
+      yield parsed;
     }
     completed = true;
   } finally {

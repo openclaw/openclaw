@@ -30,6 +30,8 @@ type ManagedCase = {
   receipt?: boolean;
   checkpointOnly?: boolean;
   preservesCheckpoint?: boolean;
+  keepBodyOpen?: boolean;
+  stopReason?: "length" | "stop";
 };
 
 afterEach(() => vi.unstubAllEnvs());
@@ -42,10 +44,18 @@ describe("Google continuation through managed HTTP", () => {
       tail: "event: error\n\n",
       error: "Google continuation stream returned an error event",
     },
-    {
-      name: "bare JSON error tail",
-      tail: JSON.stringify({ error: { message: "synthetic terminal failure", code: 503 } }),
+    ...["", "\n\n"].map((delimiter) => ({
+      name: `${delimiter ? "delimited" : "unterminated"} bare JSON error tail`,
+      tail:
+        JSON.stringify({ error: { message: "synthetic terminal failure", code: 503 } }) + delimiter,
       error: "synthetic terminal failure",
+    })),
+    {
+      name: "ordinary STOP at DONE with an open body",
+      wire: frame({ candidates: [{ finishReason: "STOP" }] }) + "data: [DONE]\n\n",
+      keepBodyOpen: true,
+      stopReason: "stop",
+      receipt: false,
     },
     ...[undefined, null].flatMap((finishReason) => [
       {
@@ -79,7 +89,7 @@ describe("Google continuation through managed HTTP", () => {
       wire: frame({ candidates: [{ finishReason, continuationToken: "checkpoint" }] }) + continued,
       receipt: false,
     })),
-  ])("preserves $name at HTTP EOF", async (testCase) => {
+  ])("preserves $name through managed HTTP", async (testCase) => {
     const {
       tail = "",
       wire = continued + tail,
@@ -87,9 +97,12 @@ describe("Google continuation through managed HTTP", () => {
       receipt = true,
       checkpointOnly = false,
       preservesCheckpoint = false,
+      keepBodyOpen = false,
+      stopReason = "length",
     } = testCase;
     vi.stubEnv("OPENCLAW_DEBUG_PROXY_ENABLED", "0");
     const requests: Record<"method" | "url" | "key", string | undefined>[] = [];
+    const bodyClosed = Promise.withResolvers<void>();
     await withServer(
       (request, response) => {
         requests.push({
@@ -98,8 +111,13 @@ describe("Google continuation through managed HTTP", () => {
           key: request.headers.authorization,
         });
         request.resume();
+        response.once("close", () => bodyClosed.resolve());
         response.writeHead(200, { "content-type": "text/event-stream" });
-        response.end(wire);
+        if (keepBodyOpen) {
+          response.write(wire);
+        } else {
+          response.end(wire);
+        }
       },
       async (origin) => {
         const model = makeProviderModel("google-generative-ai", "clawrouter", "gemini-3.5-flash", {
@@ -111,12 +129,14 @@ describe("Google continuation through managed HTTP", () => {
           model,
         });
         assert(streamFn, "registered Google transport must be available");
+        const signal = keepBodyOpen ? AbortSignal.timeout(2_000) : undefined;
         const stream = await streamFn(
           model,
           { messages: [{ role: "user", content: "synthetic request", timestamp: 0 }] },
           {
             apiKey: "synthetic-router-key",
             headers: { Authorization: "Bearer synthetic-router-key" },
+            signal,
           },
         );
         const result = await stream.result();
@@ -132,12 +152,16 @@ describe("Google continuation through managed HTTP", () => {
           expect(result.stopReason).toBe("error");
           expect(result.errorMessage).toContain(error);
         } else {
-          expect(result.stopReason).toBe("length");
+          expect(result.stopReason).toBe(stopReason);
           if (receipt) {
             expect(result.providerReplay?.id).toBe(token);
           } else {
             expect(result.providerReplay).toBeUndefined();
           }
+        }
+        if (keepBodyOpen) {
+          await bodyClosed.promise;
+          expect(signal?.aborted).toBe(false);
         }
         if (preservesCheckpoint) {
           expect(result.content).toEqual([
