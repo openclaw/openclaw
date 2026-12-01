@@ -799,6 +799,13 @@ for the entire file; stale keys cannot change the discovered test inventory.
 
 With an authenticated `gh` CLI, run `pnpm ci:timings:refit` to regenerate the file.
 Each invocation freezes one UTC upper bound and a lower bound seven days earlier.
+The scheduled refit first captures complete raw observations in the job's temporary
+directory. It then checks out current `main`, prepares that checkout's dependencies,
+and replays the capture without GitHub requests. Replay uses the fresh timing
+baseline and recomputes changed UI files before the existing planner admission and
+publication checks. The report records both collector and replay revisions. A
+source change after replay can still invalidate publication; capture does not
+relax that guard. The temporary capture is not a published timing artifact.
 Every run-list page uses both bounds. Returned run creation timestamps outside
 that window fail validation. Before downloading logs for a run, the collector
 validates all captured attempts' job metadata. Successful jobs with missing

@@ -41,14 +41,37 @@ jobs:
           cache-mode: restore
           install-bun: "false"
 
-      - name: Refit measured test timings
-        id: refit
+      - name: Collect measured test timings
+        id: collect
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          pnpm --silent ci:timings:refit > "$RUNNER_TEMP/ci-test-timings-report.md"
+          pnpm --silent ci:timings:refit --capture "$RUNNER_TEMP/ci-test-timings-capture.json" > "$RUNNER_TEMP/ci-test-timings-report.md"
+
+      # Collection dominates elapsed time. Replay and admit against fresh source;
+      # the publisher still rejects any relevant changes after this checkout.
+      - name: Checkout replay source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Setup replay Node environment
+        uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+
+      - name: Refit measured test timings
+        id: refit
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --silent ci:timings:refit --replay "$RUNNER_TEMP/ci-test-timings-capture.json" >> "$RUNNER_TEMP/ci-test-timings-report.md"
           cp config/ci-test-timings.json "$RUNNER_TEMP/ci-test-timings.json"
           node --input-type=module <<'NODE'
           import { appendFileSync, readFileSync } from "node:fs";
@@ -92,7 +115,7 @@ jobs:
 
       - name: Upload full timing refit report
         id: report
-        if: ${{ !cancelled() && steps.refit.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.collect.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-test-timings-report-${{ github.run_id }}-${{ github.run_attempt }}
