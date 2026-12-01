@@ -719,6 +719,16 @@ verified user), and emits a matching `security.event`.
 claw: it is a recovery path, including after remote access was misused, and it
 works with remote access off.
 
+### Owner alerts
+
+Browser sign-in requests, join requests, recovery-kit uses and refused keys appear
+in the owner Inbox. They are also sent once each as notifications, through Web Push
+to the claw's owner devices and as chat app direct messages to the person linked
+to the claw's owner account. Join and sign-in requests use **Approval requested**;
+recovery-kit uses and refused keys use **Account security**, which is on by
+default. Deciding stays on an owner device. See
+[OpenClaw ID owner alerts](/web/notifications#openclaw-id-owner-alerts).
+
 ### Membership
 
 The Gateway is the membership authority. It stores the pinned owner root, the allowlist

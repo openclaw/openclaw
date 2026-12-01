@@ -21,6 +21,7 @@ export async function main(argv = process.argv.slice(2)) {
   ];
   const checks = [
     { name: "max-lines", args: ["check:max-lines-ratchet", ...argv] },
+    { name: "update-lines", args: ["check:update-lines-ratchet", ...argv] },
     ...(process.env.RATCHET_PR_HEAD_SHA
       ? [{ name: "line-cap", args: ["check:line-cap-ratchet", ...argv] }]
       : []),

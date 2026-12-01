@@ -191,10 +191,17 @@ export function createSessionsPage(
     },
     {
       getGateway: () => application.gateway,
-      onIdentityChange: () => {
-        const retiredResult = listBinding?.sessions.listSnapshot(listBinding.query).result;
-        resetProviderState();
-        appliedListResult = retiredResult;
+      onIdentityChange: ({ presentationChanged }) => {
+        appliedListResult = listBinding?.sessions.listSnapshot(listBinding.query).result;
+        state.result = null;
+        state.error = null;
+        state.selectedSessions = new Map();
+        // A replacement client retires reads and selections, not the reader's place.
+        if (presentationChanged) {
+          transcriptSearch.reset("");
+          state.expandedSessionKey = null;
+          deepLinkSessionKey = null;
+        }
       },
       invalidateRequests: () => {
         if (active) {
@@ -230,18 +237,6 @@ export function createSessionsPage(
     state.refreshing = false;
   }
 
-  function resetProviderState() {
-    state.result = null;
-    state.error = null;
-    state.loading = false;
-    state.refreshing = false;
-    transcriptSearch.reset("");
-    state.selectedSessions = new Map();
-    state.expandedSessionKey = null;
-    deepLinkSessionKey = null;
-    appliedListResult = undefined;
-  }
-
   const archiveActions = createSessionsArchive({
     captureScope: captureRequestScope,
     clearError: () => {
@@ -265,7 +260,7 @@ export function createSessionsPage(
     isCurrent: isRequestScopeCurrent,
     accessError: (scope) =>
       mutationAccessError(scope, {
-        method: "sessions.groups.put",
+        method: "sessions.groups.create",
         requiredScope: "operator.write",
       }),
     patch: patchSession,
@@ -579,7 +574,11 @@ export function createSessionsPage(
         params: { key: "", thinkingLevel: null },
       }),
       groupWriteDisabledReason: mutationDisabledReason({
-        method: "sessions.groups.put",
+        method: "sessions.patch",
+        requiredScope: "operator.write",
+      }),
+      groupCreateDisabledReason: mutationDisabledReason({
+        method: "sessions.groups.create",
         requiredScope: "operator.write",
       }),
       deleteArchivedDisabledReason: mutationDisabledReason({

@@ -117,6 +117,31 @@ function mockYieldedGatewayTurn(
   });
 }
 
+it("prints only its accepted run's Gateway warnings on stderr without changing the JSON reply", async () => {
+  const main = "agent:main:main";
+  const notice = (runId: string, message: string) => ({
+    event: "agent",
+    payload: {
+      runId,
+      sessionKey: main,
+      stream: "notice",
+      data: { phase: "warning", message },
+    },
+  });
+  const reply = { runId: "turn-1", status: "ok", result: { payloads: [{ text: "Finished." }] } };
+  callGateway.mockImplementationOnce(async (request) => {
+    request.onEvent(notice("turn-1", "Before acceptance."));
+    request.onAccepted({ status: "accepted", runId: "turn-1", sessionKey: main });
+    request.onEvent(notice("other-run", "Another turn's warning."));
+    request.onEvent(notice("turn-1", "Check the sandbox.\u001b[2J"));
+    expect(runtime.error).toHaveBeenCalledExactlyOnceWith("Check the sandbox.");
+    return reply;
+  });
+  await agentCliCommand({ message: "hi", sessionKey: main, json: true }, jsonRuntime);
+  expect(runtime.error).toHaveBeenCalledTimes(1);
+  expect(jsonRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(reply, 2);
+});
+
 it("prints a yielded turn's acknowledgment, then the reply its subagents settle", async () => {
   const main = "agent:main:main";
   mockYieldedGatewayTurn([

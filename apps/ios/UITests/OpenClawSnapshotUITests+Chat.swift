@@ -1536,11 +1536,11 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(sessions.waitForExistence(timeout: 8))
         self.attachScreenshot(named: "sessions-before-chat")
 
-        try self.startNewChatFromSidebar()
+        try self.selectSidebarDestination("RootTabs.Sidebar.Destination.chat")
         XCTAssertTrue(app.otherElements["chat-composer-surface"].waitForExistence(timeout: 8))
         self.attachScreenshot(named: "chat-return-to-sessions")
 
-        try self.selectSidebarDestination("View all")
+        try self.selectSidebarDestination("RootTabs.Sidebar.Destination.sessions")
         XCTAssertTrue(sessions.waitForExistence(timeout: 8))
         let session = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH %@", "SessionDashboard.Session.")).firstMatch
@@ -1548,7 +1548,7 @@ extension OpenClawSnapshotUITests {
         session.tap()
         XCTAssertTrue(app.otherElements["chat-composer-surface"].waitForExistence(timeout: 8))
 
-        try self.selectSidebarDestination("View all")
+        try self.selectSidebarDestination("RootTabs.Sidebar.Destination.sessions")
         XCTAssertTrue(sessions.waitForExistence(timeout: 8))
         self.attachScreenshot(named: "sessions-after-chat")
     }
@@ -1695,7 +1695,7 @@ extension OpenClawSnapshotUITests {
             stage: "relaunch",
             in: relaunchedApp)
         print("IOS_RELEASE_CHECKPOINT relaunch")
-        try self.selectSidebarDestination("View all")
+        try self.selectSidebarDestination("RootTabs.Sidebar.Destination.sessions")
         XCTAssertTrue(relaunchedApp.descendants(matching: .any)["Sessions.StatusScope"]
             .waitForExistence(timeout: 8))
         XCTAssertTrue(relaunchedApp.buttons["RootTabs.Sidebar.Show"].exists)

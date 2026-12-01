@@ -1,3 +1,4 @@
+import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
@@ -7,6 +8,62 @@ import { modelSessionList } from "./chat-runtime-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Control UI model and effort controls" });
+
+async function expectComposerControlsToFit(
+  composers: Locator,
+  { count = 1, minimumEffortWidth = 44, message = "composer controls fit" } = {},
+) {
+  await expect
+    .poll(
+      () =>
+        composers.evaluateAll(
+          (inputs, minimumWidth) =>
+            inputs.map((input) => {
+              const model = input.querySelector('[data-chat-model-select="true"]');
+              const effort = input.querySelector('[data-chat-thinking-select="true"]');
+              const actions = input.querySelector(".agent-chat__composer-actions");
+              if (!model || !effort || !actions) {
+                return null;
+              }
+              const composerBox = input.getBoundingClientRect();
+              const modelBox = model.getBoundingClientRect();
+              const effortBox = effort.getBoundingClientRect();
+              const actionsBox = actions.getBoundingClientRect();
+              const controls = [modelBox, effortBox, actionsBox];
+              return {
+                visible: [model, effort, actions].every((control) =>
+                  control.checkVisibility({ visibilityProperty: true }),
+                ),
+                targetSizes:
+                  controls.every((box) => box.width > 0 && box.height > 0) &&
+                  effortBox.width >= minimumWidth,
+                inside: controls.every(
+                  (box) =>
+                    box.left >= composerBox.left - 1 &&
+                    box.right <= composerBox.right + 1 &&
+                    box.top >= composerBox.top - 1 &&
+                    box.bottom <= composerBox.bottom + 1,
+                ),
+                ordered:
+                  modelBox.right <= effortBox.left + 1 &&
+                  (Math.max(modelBox.right, effortBox.right) <= actionsBox.left + 1 ||
+                    Math.max(modelBox.bottom, effortBox.bottom) <= actionsBox.top + 1),
+                rectangles: [composerBox, ...controls].map((box) => box.toJSON()),
+              };
+            }),
+          minimumEffortWidth,
+        ),
+      { message },
+    )
+    .toMatchObject(
+      Array.from({ length: count }, () => ({
+        visible: true,
+        targetSizes: true,
+        inside: true,
+        ordered: true,
+      })),
+    );
+}
 
 suite.define(() => {
   it.each(["chat", "new"])(
@@ -570,31 +627,9 @@ suite.define(() => {
         for (const width of [320, 375, 393, 430, 560, 768, 1280]) {
           await page.setViewportSize({ width, height: 900 });
           await composer.locator("textarea").click();
-          await expect
-            .poll(
-              async () => {
-                const [modelBox, effortBox, actionsBox, composerBox] = await Promise.all([
-                  model.boundingBox(),
-                  effort.boundingBox(),
-                  composer.locator(".agent-chat__composer-actions").boundingBox(),
-                  composer.boundingBox(),
-                ]);
-                return Boolean(
-                  modelBox &&
-                  effortBox &&
-                  actionsBox &&
-                  composerBox &&
-                  modelBox.width > 0 &&
-                  effortBox.width >= 44 &&
-                  modelBox.x >= composerBox.x &&
-                  modelBox.x + modelBox.width <= effortBox.x + 1 &&
-                  effortBox.x + effortBox.width <= actionsBox.x + 1 &&
-                  actionsBox.x + actionsBox.width <= composerBox.x + composerBox.width + 1,
-                );
-              },
-              { message: `nonoverlapping ${route} controls at ${width}px` },
-            )
-            .toBe(true);
+          await expectComposerControlsToFit(composer, {
+            message: `nonoverlapping ${route} controls at ${width}px`,
+          });
           const label = await model
             .locator(".chat-controls__inline-select-label")
             .evaluate((node) => ({
@@ -694,30 +729,11 @@ suite.define(() => {
           await expect
             .poll(() =>
               panes.evaluateAll((inputs) =>
-                inputs.every((input) => {
-                  const paneModel = input.querySelector<HTMLElement>(
-                    '[data-chat-model-select="true"]',
-                  );
-                  const paneEffort = input.querySelector<HTMLElement>(
-                    '[data-chat-thinking-select="true"]',
-                  );
-                  const actions = input.querySelector<HTMLElement>(".agent-chat__composer-actions");
-                  if (!paneModel || !paneEffort || !actions) {
-                    return false;
-                  }
-                  const modelBox = paneModel.getBoundingClientRect();
-                  const effortBox = paneEffort.getBoundingClientRect();
-                  return (
-                    input.getBoundingClientRect().width <= 480 &&
-                    modelBox.width > 0 &&
-                    effortBox.width > 0 &&
-                    modelBox.right <= effortBox.left + 1 &&
-                    effortBox.right <= actions.getBoundingClientRect().left + 1
-                  );
-                }),
+                inputs.every((input) => input.getBoundingClientRect().width <= 480),
               ),
             )
             .toBe(true);
+          await expectComposerControlsToFit(panes, { count: 2, minimumEffortWidth: 0 });
         }
         await model.click();
         await composer.locator("[data-chat-model-search]").fill("Speed only");
@@ -808,17 +824,7 @@ suite.define(() => {
         }
         await expect.poll(() => effort.getAttribute("aria-label")).toBe("Speed: Standard");
         await composer.locator("textarea").click();
-        const [modelBox, effortBox, actionsBox] = await Promise.all([
-          model.boundingBox(),
-          effort.boundingBox(),
-          composer.locator(".agent-chat__composer-actions").boundingBox(),
-        ]);
-        expect(modelBox).not.toBeNull();
-        expect(effortBox).not.toBeNull();
-        expect(actionsBox).not.toBeNull();
-        expect(modelBox!.x + modelBox!.width).toBeLessThanOrEqual(effortBox!.x + 1);
-        expect(effortBox!.x + effortBox!.width).toBeLessThanOrEqual(actionsBox!.x + 1);
-        expect(effortBox!.width).toBeGreaterThanOrEqual(44);
+        await expectComposerControlsToFit(composer);
         await effort.click();
         expect(await composer.locator("[data-chat-thinking-slider]").count()).toBe(0);
         await composer.getByRole("radio", { name: "Fast", exact: true }).click();

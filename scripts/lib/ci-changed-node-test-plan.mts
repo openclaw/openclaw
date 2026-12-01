@@ -701,12 +701,18 @@ function createChangedTargetShards(
   targets: NonNullable<ReturnType<typeof resolvePreciseChangedTargets>>,
   names: { checkName: string; shardName: string },
   rowBudget?: number,
+  runnerBackend?: string,
 ) {
-  const timings = { ...readRepoE2eFileTimings(), ...readToolingFileTimings("blacksmith") };
+  const fallbackTimings = readToolingFileTimings("blacksmith");
+  const toolingTimings =
+    runnerBackend === "github" ? readToolingFileTimings("github") : fallbackTimings;
+  const timings = { ...readRepoE2eFileTimings(), ...fallbackTimings };
   // Fixed hourly reservations retain their existing weights; these hints own PR packing.
   const costOf = (target: string) =>
     Math.max(
-      timings[target] ?? 20,
+      toolingTimings[target] !== undefined || fallbackTimings[target] !== undefined
+        ? estimateParallelToolingSeconds({}, [target], runnerBackend, toolingTimings)
+        : (timings[target] ?? 20),
       rowBudget === undefined ? (CHANGED_FILE_SECONDS_HINTS.get(target) ?? 0) : 0,
     );
   // Target children use source routing, even when selection remaps their canonical owner.
@@ -1484,7 +1490,7 @@ export function createChangedNodeTestShards(
   const names = { checkName: "checks-node-changed", shardName: "changed" };
   const shards = [
     ...otherShards,
-    ...createChangedTargetShards(changedTargets, names),
+    ...createChangedTargetShards(changedTargets, names, undefined, options.runnerBackend),
     ...boundaryShards,
   ];
   // Covered source targets keep build-artifacts ownership even with no Node rows.
@@ -1559,7 +1565,12 @@ export function createChangedNodeTestShards(
   // keep their compact execution envelopes and the workflow owns final admission.
   return withVolumes([
     ...otherShards,
-    ...createChangedTargetShards(changedTargets, names, cap - otherNonDistRows),
+    ...createChangedTargetShards(
+      changedTargets,
+      names,
+      cap - otherNonDistRows,
+      options.runnerBackend,
+    ),
     ...boundaryShards,
   ]);
 }

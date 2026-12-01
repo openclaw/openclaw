@@ -62,6 +62,7 @@ import { resolveLegacyInheritedAuthAgentDir } from "../agents/legacy-inherited-a
 import { OPENAI_PROVIDER_ID } from "../agents/openai-routing.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { createConfigRuntimeEnv } from "../config/config-env-vars.js";
+import { copyConfigResolutionFactsThroughRewrite } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { loadJsonFileThroughSymlink } from "../infra/json-file.js";
@@ -79,6 +80,7 @@ import { requireOpenClawStateDatabaseIdentity } from "../state/openclaw-state-db
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { renameUserProfileAuthLinks } from "../state/user-model-accounts.js";
 import { shortenHomePath } from "../utils.js";
+import { normalizeSecretInput } from "../utils/normalize-secret-input.js";
 import {
   listAuthProfileRepairCandidates,
   listReferencedLegacyOAuthSidecarPaths,
@@ -124,16 +126,13 @@ import {
   canonicalizeLegacyAuthStore,
 } from "./doctor/auth-alias-transforms.js";
 import {
-  rewriteMappedAuthProfileRefs,
-  finishGeminiAuthConfigRepair,
-} from "./doctor/auth-config-profile-refs.js";
-import {
   coerceLegacyConfigAuthProfileStore,
   coerceLegacyFlatAuthProfileStore,
   extractProviderPrefix,
   isSafeLegacyProviderKey,
 } from "./doctor/auth-legacy-config-coercion.js";
 import { createAuthMigrationWarningRecorder } from "./doctor/auth-migration-findings.js";
+import { listMutableCodexRouteAgentEntries } from "./doctor/shared/codex-route-agent-entries.js";
 import {
   collectUnresolvedLegacyOAuthSidecarProfileIds,
   prepareLegacyOAuthSidecarImport,
@@ -1031,6 +1030,52 @@ function readAwsSdkAuthProfileMarkers(
   return markers.length > 0 ? markers : null;
 }
 
+function rewriteMappedAuthProfileRefs(
+  config: OpenClawConfig,
+  profileIdMap: ReadonlyMap<string, string>,
+): boolean {
+  let changed = false;
+  const rewrite = (owner: unknown, key: string) => {
+    if (!isRecord(owner) || typeof owner[key] !== "string") {
+      return;
+    }
+    let profileId = owner[key];
+    if (key === "apiKey") {
+      profileId = normalizeSecretInput(profileId);
+    } else if (key === "authProfileId") {
+      profileId = profileId.trim();
+    }
+    const replacement = profileIdMap.get(profileId);
+    if (replacement && replacement !== owner[key]) {
+      owner[key] = replacement;
+      changed = true;
+    }
+  };
+  for (const provider of Object.values(config.models?.providers ?? {})) {
+    rewrite(provider, "apiKey");
+  }
+  for (const model of config.tools?.media?.models ?? []) {
+    rewrite(model, "profile");
+    rewrite(model, "preferredProfile");
+  }
+  for (const server of Object.values(config.mcp?.servers ?? {})) {
+    rewrite(server.oauth, "authProfileId");
+  }
+  const agents = [
+    config.agents?.defaults,
+    ...listMutableCodexRouteAgentEntries(config).map(({ agent }) => agent),
+  ];
+  for (const agent of agents) {
+    if (!isRecord(agent) || !isRecord(agent.models)) {
+      continue;
+    }
+    for (const model of Object.values(agent.models)) {
+      rewrite(isRecord(model) ? model.agentRuntime : undefined, "authProfileId");
+    }
+  }
+  return changed;
+}
+
 /**
  * Canonicalizes config references for retired provider and profile identifiers.
  *
@@ -1049,12 +1094,10 @@ export function maybeRepairOpenAICodexAuthConfig(
   const auth = isRecord(config.auth) ? config.auth : undefined;
   const profileIdMap = new Map<string, string>(options?.profileIdMap);
   let changed = false;
-  const warnings: string[] = [];
   if (isRecord(auth?.profiles)) {
     const rewrite = canonicalizeLegacyAuthProfileEntries(auth.profiles, {
       profileIdMap,
       preserveUnmappedLegacyIds: options?.profileIdMap !== undefined,
-      warnings,
     });
     rewrite.profileIdMap.forEach((to, from) => profileIdMap.set(from, to));
     changed ||= rewrite.changed;
@@ -1076,7 +1119,14 @@ export function maybeRepairOpenAICodexAuthConfig(
     changed ||= models.changes.length > 0;
     changed = rewritePluginAuthProfileRefs(config, profileIdMap) || changed;
   }
-  return finishGeminiAuthConfigRepair({ source: cfg, config, changed, warnings, profileIdMap });
+  if (changed) {
+    copyConfigResolutionFactsThroughRewrite(cfg, config);
+  }
+  return {
+    config: changed ? config : cfg,
+    changes: changed ? ["Migrated legacy auth profile config to current providers."] : [],
+    warnings: [],
+  };
 }
 
 /** Normalize already-SQLite stores under their current owners after legacy import. */
@@ -1311,7 +1361,7 @@ export async function maybeRepairLegacyAuthProfileStores(params: {
     const migratedStore = structuredClone(target.store);
     const migratedState = structuredClone(target.state);
     if (target.canRenameAliases) {
-      canonicalizeLegacyAuthStore(migratedStore, migratedState, migrationMap, warnings);
+      canonicalizeLegacyAuthStore(migratedStore, migratedState, migrationMap);
     }
     const canonicalizedSecretRefs = normalizeLegacyAuthProfileFields(migratedStore);
     return Object.assign(target, { migratedStore, migratedState, canonicalizedSecretRefs });

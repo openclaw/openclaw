@@ -27,8 +27,7 @@ import {
   createPluginSourceCapture,
   type PluginModuleCapture,
   type createPluginPackageMetadataCapture,
-  findPluginCapturedPackage,
-  type PluginPackageCapture,
+  type PluginCapturedPackages,
 } from "./plugin-package-metadata-capture.js";
 import { copyPluginRecoveryFiles } from "./plugin-recovery-source-copy.js";
 import {
@@ -589,11 +588,10 @@ export function createPluginGenerationModuleLookup({
   captureAdmitted: ReturnType<typeof createPluginSourceCapture>["capture"];
   captureExecutableFile: (filename: string) => string | undefined;
   executable: boolean;
-  packages: ReadonlyMap<string, PluginPackageCapture>;
+  packages: Pick<PluginCapturedPackages, "find">;
   directory: string;
 }) {
-  const packageForFile = (filename: string) =>
-    findPluginCapturedPackage(packages, filename, directory)?.owner;
+  const packageForFile = (filename: string) => packages.find(filename)?.owner;
   return {
     boundaryRoot: directory,
     sourceForCaptured: (file: string) => originalSources.get(path.resolve(file)),
@@ -651,7 +649,7 @@ export function createPluginGenerationModuleLookup({
         return known;
       }
       return captureAdmitted(() => {
-        const captured = findPluginCapturedPackage(packages, filename, directory);
+        const captured = packages.find(filename);
         // import.meta.url can name a deferred peer through a private dependency link.
         const original = captured
           ? path.join(captured.owner.sourceRoot, path.relative(captured.root, filename))

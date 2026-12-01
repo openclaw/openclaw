@@ -1,3 +1,4 @@
+import { isStringArray, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import type {
   PreservedSessionWorktree,
@@ -286,26 +287,32 @@ export async function sessionsLifecycleCommand(
     }
   }
 
+  const mutationTarget = (index: number, sessionId: string | null | undefined) => ({
+    key: keys[index]!,
+    ...(agent ? { agentId: agent } : {}),
+    expectedSessionId: sessionId,
+  });
   if (operation === "delete" && !opts.dryRun && (opts.yes || (!opts.json && process.stdin.isTTY))) {
     // Ordinary deletions can drain the store's pending exports. Resolve explicit retries first.
     for (const index of requested.missing) {
       const key = keys[index]!;
       try {
-        const response = (await callGatewayFromCliWithTransport(
+        const response = await callGatewayFromCliWithTransport(
           "sessions.delete",
           rpcOptions,
-          { key, ...(agent ? { agentId: agent } : {}), expectedSessionId: null },
+          mutationTarget(index, null),
           { defaultTimeoutMs: SESSION_ARCHIVE_REQUEST_TIMEOUT_MS },
-        )) as SessionsDeleteResult;
-        if (!response?.ok || response.deleted) {
+        );
+        const archived = response?.archived ?? [];
+        if (response?.ok !== true || response.deleted !== false || !isStringArray(archived)) {
           throw new Error("Gateway did not confirm an archive-only recovery.");
         }
-        if (response.archived?.length) {
+        if (archived.length) {
           results[index] = {
-            key: response.key ?? key,
+            key: readStringField(response, "key") ?? key,
             ok: true,
             status: "archive_recovered",
-            archived: response.archived,
+            archived,
           };
         }
       } catch (error) {
@@ -340,9 +347,7 @@ export async function sessionsLifecycleCommand(
         operation === "archive" ? "sessions.patch" : "sessions.delete",
         rpcOptions,
         {
-          key: keys[index],
-          ...(agent ? { agentId: agent } : {}),
-          ...(session.sessionId ? { expectedSessionId: session.sessionId } : {}),
+          ...mutationTarget(index, session.sessionId),
           ...(operation === "archive"
             ? { archived: true }
             : {

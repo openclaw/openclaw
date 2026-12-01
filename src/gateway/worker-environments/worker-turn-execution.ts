@@ -521,7 +521,7 @@ export async function executeWorkerTurn(
           isAuthorized,
           userMessageAlreadyPersisted,
           baseLeafId,
-          modelPromptProjection: promptContext.modelPromptProjection,
+          promptContext,
         });
         return baseLeafId;
       };

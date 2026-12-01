@@ -114,6 +114,7 @@ export async function handleAgentExecutionError(params: {
     await params.modelPatch.fail(err);
     const replyExpectation = resolveReplyExpectation({
       ...turn.followupRun.run,
+      replyOperation: turn.replyOperation,
       scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
     });
     payload.text = resolveAgentRunFailureText({
@@ -181,6 +182,7 @@ export async function handleAgentExecutionError(params: {
       runState.replyCompletion = resolveReplyCompletion(
         resolveReplyExpectation({
           ...turn.followupRun.run,
+          replyOperation: turn.replyOperation,
           scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
         }),
         "pending",

@@ -940,6 +940,8 @@ async function prepareCliRunContextWithinReadFence(
                   token: activeToken,
                   runtimeOwnerToken: mcpLoopbackRuntime.ownerToken,
                   captureKey,
+                  userTurnEntryId:
+                    params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
                   assertCurrent,
                 });
                 if (!activated) {
@@ -1396,6 +1398,7 @@ async function prepareCliRunContextWithinReadFence(
             allowRawTranscriptReseed,
             rawTranscriptReseedReason,
             nativeSessionId: reusableCliSessionId,
+            forkRequesterUserEntryId: cliHistoryAdmission?.forkRequesterUserEntryId,
             tools: promptTools,
           });
     // Fresh native sessions receive only account-owned history via stdin.

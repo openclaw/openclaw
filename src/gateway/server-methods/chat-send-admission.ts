@@ -3,6 +3,7 @@ import { isFutureDateTimestampMs } from "@openclaw/normalization-core/number-coe
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import {
+  createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
   isAgentRunDirectAbortReason,
 } from "../../agents/run-termination.js";
@@ -36,14 +37,14 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
-import { registerChatAbortController } from "../chat-abort.js";
+import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
   createAdmittedChatSendCleanup,
   finishAbortedChatSend as publishAbortedChatSend,
   prepareAdmittedChatSendDispatch,
-  releaseChatSendCallerAuthority,
+  releaseChatSendCaller,
 } from "./chat-send-admission-cleanup.js";
 import {
   prepareChatSendAdmissionContext,
@@ -276,7 +277,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
       return false;
     }
     if (!isFutureDateTimestampMs(currentReservation?.payload.expiresAtMs, { nowMs: Date.now() })) {
-      admittedRunAbort.controller.abort("timeout");
+      admittedRunAbort.controller.abort(createChatAbortSignalReason("timeout", "timeout"));
       reservation.abort("timeout");
       return false;
     }
@@ -565,7 +566,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     if (admittedRunAbort.entry) {
       admittedRunAbort.entry.adapter.abortStopReason = "restart";
     }
-    admittedRunAbort.controller.abort();
+    admittedRunAbort.controller.abort(createAgentRunDirectAbortError("restart"));
     admittedRunAbort.cleanup();
     releaseAdmissionOwners();
     if (!readChatSendDedupeResponse(context.dedupe, clientRunId)) {
@@ -592,13 +593,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
     assertSessionTargetCurrent,
     runAbort: admittedRunAbort,
     admission: gatewayWorkAdmission,
-    releaseCaller: () => {
-      try {
-        releaseChatSendCallerAuthority({ operator: capturedOperator, request });
-      } finally {
-        session.releaseSessionStorage?.();
-      }
-    },
+    releaseCaller: () => releaseChatSendCaller({ operator: capturedOperator, request, session }),
   });
   if (!dispatchCustody) {
     return { ok: false as const };

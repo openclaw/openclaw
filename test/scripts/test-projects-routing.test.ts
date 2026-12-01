@@ -3,14 +3,17 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { globSync } from "tinyglobby";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseCLI } from "vitest/node";
 import { resolveCanonicalNodeTestConfig } from "../../scripts/lib/ci-node-test-plan.mts";
 import {
   listVitestRuntimeConsumerFiles,
   resolveVitestCliEntry,
   resolveVitestPretestBuildMode,
 } from "../../scripts/lib/vitest-build-prerequisites.mts";
+import { parseVitestExecutionArgs } from "../../scripts/lib/vitest-cli.mts";
 import { resolveLocalVitestScheduling } from "../../scripts/lib/vitest-local-scheduling.mts";
 import { resolveVitestNodeArgs } from "../../scripts/lib/vitest-node-args.mts";
+import { resolveVitestRuntimeCliSelections } from "../../scripts/lib/vitest-runtime-selection.mts";
 import { execNodeEvalSync } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createGatewayDatabaseWorkersVitestConfig } from "../vitest/vitest.gateway-database-workers.config.ts";
@@ -137,13 +140,38 @@ describe("test-projects args", () => {
     );
   });
 
-  it("uses compiled workers for repair tests while retaining packaged-runtime prerequisites", () => {
-    const repair = "src/cli/update-cli/update-command-post-update-repair.test.ts";
+  it.each([
+    "src/cli/update-cli/update-command-post-update-repair.test.ts",
+    "src/cli/update-cli/update-command-rollback.test.ts",
+    "src/cli/update-cli/update-command-migrated.test.ts",
+    "src/cli/update-cli/update-command-migrated-schema.test.ts",
+    "src/infra/update-managed-service-handoff-lifecycle.test.ts",
+  ])("uses compiled workers for %s while retaining packaged-runtime prerequisites", (repair) => {
     const recovery = "src/cli/update-cli/update-command-post-update-recovery.test.ts";
     const selection = { includePatterns: [repair] };
     expect(resolveVitestPretestBuildMode([selection])).toBeUndefined();
     selection.includePatterns.push(recovery);
     expect(resolveVitestPretestBuildMode([selection])).toBe("runtime");
+  });
+
+  it.each([
+    "src/cli/update-cli/update-command-rollback.test.ts",
+    "src/cli/update-cli/update-command-migrated.test.ts",
+    "src/cli/update-cli/update-command-migrated-schema.test.ts",
+  ])("retains built workers when watching %s", (file) => {
+    const config = "test/vitest/vitest.cli-process.config.ts";
+    const selection = (args: string[]) =>
+      resolveVitestPretestBuildMode(
+        resolveVitestRuntimeCliSelections(
+          config,
+          args,
+          {},
+          Boolean(parseVitestExecutionArgs(args, parseCLI)?.options.watch),
+        ),
+      );
+    expect(selection(["run", file])).toBeUndefined();
+    expect(selection(["run", file, "--watch"])).toBe("runtime");
+    expect(selection(["--config", config, file, "--watch"])).toBe("runtime");
   });
 
   it.each([

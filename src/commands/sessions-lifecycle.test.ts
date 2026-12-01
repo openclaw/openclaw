@@ -195,6 +195,15 @@ describe("sessions lifecycle commands", () => {
     expect(runtime.exit).not.toHaveBeenCalled();
   });
 
+  it("rejects an archive recovery reply that omits the deletion outcome", async () => {
+    const key = "agent:main:recover";
+    respond({ session: null }, { ok: true, key, archived: ["/state/recovered.jsonl"] });
+
+    await run("delete", { keys: [key], yes: true, json: true });
+
+    expectJson(failedDelete([failure(key, expect.stringContaining("archive-only recovery"))]));
+  });
+
   it("deletes archived sessions once with the Control UI gates", async () => {
     const key = "agent:main:archived";
     const worktreePreserved = {
