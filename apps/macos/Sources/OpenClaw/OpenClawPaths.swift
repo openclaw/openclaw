@@ -42,7 +42,7 @@ struct OpenClawPaths {
         self.matches(Self(profile: profile, environment: [:], homeDirectory: LaunchAgentPlist.homeDirectoryURL))
     }
 
-    func matches(_ other: Self) -> Bool {
+    private func matches(_ other: Self) -> Bool {
         func resolvedPath(_ url: URL) -> String {
             url.resolvingSymlinksInPath().standardizedFileURL.path
         }

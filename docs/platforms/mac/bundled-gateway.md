@@ -400,6 +400,8 @@ client cannot authenticate with a password supplied only by the Gateway's
 `.env` file. For background hosting, select
 PostgreSQL in the profile's standard `openclaw.json`. A named profile can keep
 its PostgreSQL Gateway separate from another profile's SQLite Gateway.
+To connect to an independently managed Gateway using custom paths, choose
+[Remote mode](/platforms/mac/remote) and provide its URL and credentials.
 
 Set `OPENCLAW_STATE_DIR` to a local path only when you need an override.
 `openclaw doctor` warns about common cloud-synced state paths and recommends

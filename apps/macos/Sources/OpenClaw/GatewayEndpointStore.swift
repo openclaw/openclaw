@@ -363,7 +363,6 @@ actor GatewayEndpointStore {
         }
 
         let port = deps.localPort()
-        self.localUnavailableReason = deps.localUnavailableReason()
         let token = deps.token()
         let password = deps.password()
         let deviceAuthGatewayID = GatewayDiscoveryPreferences.deviceAuthGatewayID(
@@ -373,7 +372,7 @@ actor GatewayEndpointStore {
             remoteTarget: "")
         switch initialMode {
         case .local:
-            if let reason = self.localUnavailableReason {
+            if let reason = deps.localUnavailableReason() {
                 self.state = .unavailable(mode: .local, reason: reason, routeRevision: self.endpointRevision.value)
                 return
             }

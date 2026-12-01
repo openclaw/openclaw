@@ -772,7 +772,7 @@ final class GatewayProcessManager {
             self.launchAgentReadinessCandidate == context.readinessCandidate
     }
 
-    func attachExistingGatewayAfterPendingDisable(
+    private func attachExistingGatewayAfterPendingDisable(
         port requestedPort: Int? = nil,
         startGeneration: UInt64) async -> Bool
     {

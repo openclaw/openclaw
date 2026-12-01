@@ -182,7 +182,7 @@ struct GatewayEndpointStoreTests {
             "OPENCLAW_STATE_DIR": state.path, "OPENCLAW_CONFIG_PATH": config.path, "OPENCLAW_GATEWAY_PASSWORD": nil,
         ]) {
             #expect(GatewayEndpointStore.Deps.live
-                .password() == (standard != alternateService ? "fixture-service-password" : nil))
+                .password() == (standard && !alternateService ? "fixture-service-password" : nil))
         }
     }
 
@@ -332,13 +332,16 @@ struct GatewayEndpointStoreTests {
 
     @Test func `native requests refuse a local service conflict discovered after startup`() async throws {
         let source = self.source(mode: .local)
-        let blocked = LockIsolated(false)
+        let blocked = LockIsolated(true)
         let store = self.makeStore(
             sourceSnapshot: { source },
             localUnavailableReason: { blocked.value ? GatewayHosting.servicePathsRequired : nil })
+        await #expect(throws: Error.self) { _ = try await store.requireEndpoint() }
+        blocked.setValue(false)
+        await store.refresh()
         _ = try await store.requireEndpoint()
         blocked.setValue(true)
-        await store.setLocalUnavailableReason(nil)
+        await store.refresh()
         await #expect(throws: Error.self) { _ = try await store.requireEndpoint() }
     }
 

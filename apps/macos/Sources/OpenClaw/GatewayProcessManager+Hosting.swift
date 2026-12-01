@@ -326,13 +326,7 @@ extension GatewayProcessManager {
             await self.attemptManagedNodeMigration(generation: generation)
             return true
         }
-        guard self.installation == .managed else { return true }
         guard self.gatewayHosting == .app else {
-            if GatewayLaunchAgentManager.selectedLaunchAgentSnapshot() != nil {
-                // A matching external service may be attached, but this launch cannot install it.
-                if await self.attachExistingGatewayAfterPendingDisable(startGeneration: generation) { return false }
-                guard self.isCurrentGatewayStart(generation) else { return false }
-            }
             self.fail(GatewayHosting.servicePathsRequired)
             return false
         }
@@ -595,7 +589,6 @@ extension GatewayProcessManager {
             .init(activation: activation, generation: ownedGeneration, source: source)
         }
         if self.gatewayHosting == .service, !OpenClawPaths.current.usesServicePaths(for: .current) {
-            if source == .recovery { return completion(.deferred) }
             throw GatewayHostingError(message: GatewayHosting.servicePathsRequired)
         }
         try self.loadRetainedServiceForResume()

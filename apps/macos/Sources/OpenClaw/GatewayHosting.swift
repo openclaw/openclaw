@@ -8,7 +8,8 @@ enum GatewayHosting: String, Sendable {
 
     static let servicePathsRequired =
         "Background hosting requires the profile’s standard config and state directory. " +
-        "Relaunch without OPENCLAW_CONFIG_PATH and OPENCLAW_STATE_DIR to manage the service."
+        "Relaunch without OPENCLAW_CONFIG_PATH and OPENCLAW_STATE_DIR to manage the service. " +
+        "Use Remote mode to connect to an independently managed Gateway."
 
     static func usesSeededGateway(
         hasService: Bool,
