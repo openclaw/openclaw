@@ -1086,6 +1086,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/agents/harness/acp-native-execution.process.test.ts",
   "src/agents/tools/message-tool.internal-source-reply.integration.test.ts",
   "src/agents/command/delivery.custody.integration.test.ts",
+  "test/discord-queued-batched-reply.integration.test.ts",
   "src/auto-reply/reply/route-reply.prepared.test.ts",
   "src/auto-reply/reply/route-reply.recovery-owner.test.ts",
   "src/auto-reply/reply/route-reply.ambiguous-final.test.ts",
