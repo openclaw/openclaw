@@ -102,9 +102,17 @@ export function createTunnelPrincipalPublisher(params: {
       setOpenClawIdClawOriginResolver(() =>
         params.enabled() ? clawOriginOfRecord(params.current()?.current()) : undefined,
       );
-      setOpenClawIdLinkOriginResolver(() =>
-        params.enabled() && serving() ? clawOriginOfRecord(params.current()?.current()) : undefined,
-      );
+      // Links need Discovery to hold the current binding: until then the loader still resolves
+      // the claw's name to its previous endpoint, or to nothing.
+      setOpenClawIdLinkOriginResolver(() => {
+        const record = params.current()?.current();
+        return params.enabled() &&
+          serving() &&
+          record?.binding &&
+          record.discovery.published_binding_seq >= record.binding.body.binding_seq
+          ? clawOriginOfRecord(record)
+          : undefined;
+      });
       setOpenClawIdOwnerAccountResolver(() =>
         params.enabled()
           ? (params.current()?.current()?.discovery.owner_account_id ?? undefined)

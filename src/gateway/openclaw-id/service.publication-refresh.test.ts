@@ -279,6 +279,31 @@ describe("service publication refresh scheduling", () => {
     expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
   });
 
+  it("withholds notification links until Discovery holds the current binding", async () => {
+    await commitLink();
+    // A binding committed locally whose registration has not reached Discovery yet.
+    await authority.recordDiscovery({
+      owner_account_id: null,
+      published_binding_seq: 0,
+      published_snapshot_seq: 0,
+    });
+    expect(resolveOpenClawIdClawOrigin()).toBe("https://studio-k7x2q.claws.test");
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      new Request(input, init).url.endsWith("/v1/claws")
+        ? Response.json({ error: { code: "unavailable", message: "x" } }, { status: 503 })
+        : answer(input, init),
+    );
+    await expect(service.publish("FRESH-CODE")).resolves.toMatchObject({ state: "failed" });
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
+
+    vi.mocked(fetch).mockImplementation(answer);
+    await expect(service.publish("FRESH-CODE")).resolves.toMatchObject({ state: "published" });
+    expect(resolveOpenClawIdLinkOrigin()).toBe("https://studio-k7x2q.claws.test");
+  });
+
   it("keeps a code given to publish for its retries after a transient failure", async () => {
     await commitLink();
     await authority.recordDiscovery({
