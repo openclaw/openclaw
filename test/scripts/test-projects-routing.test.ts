@@ -3,12 +3,14 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { globSync } from "tinyglobby";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { parseCLI } from "vitest/node";
 import { resolveCanonicalNodeTestConfig } from "../../scripts/lib/ci-node-test-plan.mts";
 import {
   listVitestRuntimeConsumerFiles,
   resolveVitestCliEntry,
   resolveVitestPretestBuildMode,
 } from "../../scripts/lib/vitest-build-prerequisites.mts";
+import { parseVitestExecutionArgs } from "../../scripts/lib/vitest-cli.mts";
 import { resolveLocalVitestScheduling } from "../../scripts/lib/vitest-local-scheduling.mts";
 import { resolveVitestNodeArgs } from "../../scripts/lib/vitest-node-args.mts";
 import { resolveVitestRuntimeCliSelections } from "../../scripts/lib/vitest-runtime-selection.mts";
@@ -157,9 +159,17 @@ describe("test-projects args", () => {
   ])("retains built workers when watching %s", (file) => {
     const config = "test/vitest/vitest.cli-process.config.ts";
     const selection = (args: string[]) =>
-      resolveVitestPretestBuildMode(resolveVitestRuntimeCliSelections(config, args, {}));
+      resolveVitestPretestBuildMode(
+        resolveVitestRuntimeCliSelections(
+          config,
+          args,
+          {},
+          Boolean(parseVitestExecutionArgs(args, parseCLI)?.options.watch),
+        ),
+      );
     expect(selection(["run", file])).toBeUndefined();
     expect(selection(["run", file, "--watch"])).toBe("runtime");
+    expect(selection(["--config", config, file, "--watch"])).toBe("runtime");
   });
 
   it.each([
