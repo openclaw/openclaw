@@ -439,14 +439,17 @@ it.each([true, false])(
 
 it("passes integer milliseconds to the installation inspection when the overall budget bounds it", async () => {
   const check = vi.spyOn(updateCheck, "checkUpdateStatus");
+  const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+  vi.spyOn(shared, "resolveUpdateRoot").mockImplementation(async () => {
+    clock.mockReturnValue(101.5);
+    return "/fixture/openclaw";
+  });
 
-  // With a 40 s budget the elapsed setup time bounds the installation check.
+  // Advance setup far enough that the fractional overall budget bounds the check.
   await updateStatus({ json: true, timeout: "40" });
 
   expect(check).toHaveBeenCalledOnce();
-  const timeoutMs = check.mock.calls[0]?.[0]?.timeoutMs;
-  expect(Number.isInteger(timeoutMs)).toBe(true);
-  expect(timeoutMs).toBeLessThan(40_000);
+  expect(check.mock.calls[0]?.[0]?.timeoutMs).toBe(39_999);
 });
 
 it.each([true, false])(
