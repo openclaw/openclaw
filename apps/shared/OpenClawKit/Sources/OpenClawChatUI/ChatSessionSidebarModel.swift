@@ -315,10 +315,12 @@ public enum ChatSessionSidebarModel {
             lhs.position == rhs.position ? lhs.name < rhs.name : lhs.position < rhs.position
         }
         let groupNames = Set(orderedGroups.map(\.name))
-        let recent = unpinned.filter { session in
-            guard let category = session.category else { return true }
-            return !groupNames.contains(category)
-        }
+        let byCategory: [String?: [OpenClawChatSessionEntry]] = orderedGroups
+            .isEmpty ? [:] : Dictionary(grouping: unpinned) { session in
+                guard let category = session.category, groupNames.contains(category) else { return nil }
+                return category
+            }
+        let recent = orderedGroups.isEmpty ? unpinned : (byCategory[nil] ?? [])
 
         var result: [Section] = []
         if !pinned.isEmpty {
@@ -326,7 +328,7 @@ public enum ChatSessionSidebarModel {
         }
         for group in orderedGroups {
             let nodes = self.tree(
-                from: unpinned.filter { $0.category == group.name }, identity: identity)
+                from: byCategory[group.name] ?? [], identity: identity)
             if !nodes.isEmpty || includeEmptyGroups {
                 result.append(Section(id: "group:\(group.name)", title: group.name, nodes: nodes))
             }
