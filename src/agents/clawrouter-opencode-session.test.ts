@@ -617,7 +617,6 @@ describe("actual OpenCode proxy SDK session bridge", () => {
               modelId: model.id,
               model: projected,
               streamFn: streamSimple,
-              thinkingLevel: "high",
             },
           });
           if (!stream) {
@@ -637,6 +636,7 @@ describe("actual OpenCode proxy SDK session bridge", () => {
               apiKey: "synthetic-router-key",
               headers: state?.headers,
               cacheRetention: "none",
+              reasoning: "high",
             })
           ).result();
           expect(result.stopReason, result.errorMessage).toBe("stop");
