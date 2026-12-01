@@ -138,7 +138,11 @@ async function executeChannelUserStop(params: Parameters<CommandHandler>[0]) {
       }),
   });
   return await completeAbortRetirements(async () => {
-    return commandReply(formatAbortReplyText(resolveAbortReplyOutcome(await stop.completed)));
+    return commandReply(
+      formatAbortReplyText(
+        resolveAbortReplyOutcome(await stop.completed, params.ctx.CommandCancelledQueuedCount),
+      ),
+    );
   }, retirements);
 }
 

@@ -555,7 +555,6 @@ export function cacheChatSessionSnapshot(
     existing.snapshot.composer === snapshot.composer &&
     (previousState === sessionState ||
       (previousState?.chrome === sessionState?.chrome &&
-        previousState?.talkButtonVisible === sessionState?.talkButtonVisible &&
         JSON.stringify(previousState?.contextUsage) ===
           JSON.stringify(sessionState?.contextUsage) &&
         previousState?.archived === sessionState?.archived &&

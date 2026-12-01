@@ -11,6 +11,10 @@ import { readPositiveIntEnv } from "./lib/env-limits.mjs";
 
 const execFileAsync = promisify(execFile);
 const PROBE_PID_WAIT_MS = readCronMcpCleanupProbePidWaitMs();
+// A session starts its stdio MCP server only on its first call, so each run asks the mock model
+// (scripts/e2e/mock-openai-server.mjs) to call the probe once; that call starts the process.
+const PROBE_CALL_MESSAGE =
+  "Cron MCP cleanup probe check: call cronCleanupProbe__cleanup_probe once, then stop.";
 type McpChannelsHarness = typeof import("../../test/e2e/qa-lab/runtime/mcp-channels.fixture.ts");
 let mcpChannelsHarness: McpChannelsHarness | undefined;
 
@@ -163,7 +167,7 @@ async function runCronCleanupScenario(params: {
     wakeMode: "next-heartbeat",
     payload: {
       kind: "agentTurn",
-      message: "Use available context and then stop.",
+      message: PROBE_CALL_MESSAGE,
       timeoutSeconds: 90,
       lightContext: true,
       toolsAllow: ["bundle-mcp", "cronCleanupProbe__cleanup_probe"],
@@ -246,7 +250,7 @@ async function runSubagentCleanupScenario(params: {
   const run = await gateway.request<AgentRunResult>(
     "agent",
     {
-      message: "Use available context and then stop.",
+      message: PROBE_CALL_MESSAGE,
       sessionKey: `agent:main:subagent:docker-${randomUUID()}`,
       agentId: "main",
       lane: "subagent",

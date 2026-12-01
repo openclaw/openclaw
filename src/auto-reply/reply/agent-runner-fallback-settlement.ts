@@ -159,6 +159,7 @@ export async function settleAgentFallbackCycle(params: {
     isStrandedPrivateMessageToolFinal({
       replyExpectation: resolveReplyExpectation({
         ...turn.followupRun.run,
+        replyOperation: turn.replyOperation,
         scheduledAutomation: turn.followupRun.run.scheduledAutomation !== undefined,
       }),
       sourceReplyDeliveryMode: sourceReplyPolicy?.sourceReplyDeliveryMode,

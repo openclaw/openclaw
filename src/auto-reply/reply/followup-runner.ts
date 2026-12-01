@@ -47,7 +47,7 @@ import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./foll
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
 import { executeFollowupTurn } from "./followup-turn-execution.js";
 import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
-import { enqueueGoalContinuation, createGoalContinuationReturn } from "./goal-continuation.js";
+import { enqueueTurnSuccessor, createGoalContinuationReturn } from "./goal-continuation.js";
 import { completeFollowupRunLifecycle, type FollowupRun } from "./queue.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { isFollowupRunAborted, type QueuedFollowupReplyBatch } from "./queue/types.js";
@@ -415,13 +415,14 @@ export function createFollowupRunner(
       // source owner settles in finally. Allocate its successor before that boundary.
       if (
         completion.kind === "completed" &&
-        completedAccounting?.activeSessionEntry?.goal?.status === "active" &&
+        completedAccounting &&
         turn.session.kind === "session" &&
         turn.session.storePath
       ) {
         const { key: sessionKey, storePath } = turn.session;
         await withSessionControllerOwner(turn.operation, () =>
-          enqueueGoalContinuation({
+          enqueueTurnSuccessor({
+            goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
             base: turn.queued,
             result: completedAccounting.runResult,
             initialGoalId:

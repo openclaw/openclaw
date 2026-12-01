@@ -1,5 +1,9 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { normalizeChatSendShortcut, type ChatFollowUpMode } from "../../../app/settings.ts";
+import {
+  normalizeChatSendShortcut,
+  patchSettings,
+  type ChatFollowUpMode,
+} from "../../../app/settings.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../../i18n/locales/en-chat-goals.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
@@ -499,12 +503,24 @@ export function createChatComposerContext(
       props.onToggleRealtimeTalk?.();
     }
   };
-  const talkButtonLayout = props.onToggleRealtimeTalk ? props.talkButtonLayout : undefined;
+  const selectedMicrophoneId = props.realtimeTalkInputDeviceId?.trim() ?? "";
   const microphonePicker: MicrophonePickerProps | undefined = props.onToggleRealtimeTalk
     ? {
-        ...devicePicker.menuProps(props.realtimeTalkInputDeviceId),
+        devices: devicePicker.devices,
+        loading: devicePicker.loading,
+        open: devicePicker.open,
+        selectedDeviceId: selectedMicrophoneId,
         voiceActive: Boolean(props.realtimeTalkActive),
+        issue: devicePicker.issue,
+        realtimeStatus: devicePicker.realtimeStatus,
         splitTalkMissing: devicePicker.splitTalkMissing,
+        dictationStatus: devicePicker.dictationStatus,
+        onOpen: devicePicker.handleOpen,
+        onClose: devicePicker.handleClose,
+        onSelect: (deviceId: string) => {
+          patchSettings({ realtimeTalkInputDeviceId: deviceId.trim() || undefined });
+          devicePicker.handleClose();
+        },
         onOpenTalkSettings: devicePicker.canConfigure ? props.onOpenTalkSettings : undefined,
         onOpenDictationSettings: devicePicker.canConfigure
           ? props.onOpenDictationSettings
@@ -565,9 +581,7 @@ export function createChatComposerContext(
     onToggleCamera: props.onToggleRealtimeCamera,
     microphonePicker,
     readDictation: dictation ? () => dictation : undefined,
-    talkReady: devicePicker.talkButtonVisible,
-    // Keep the last Talk footprint while its live catalog is unresolved.
-    reserveTalkButton: talkButtonLayout?.visible && devicePicker.talkButtonVisible === undefined,
+    talkReady: devicePicker.realtimeStatus === "ready",
     onDirectDictationStart: handleDictationStart,
     onPrimaryActionPointerDown: (event: PointerEvent) => {
       if (composerInput.composerInputHasFocus(state.composerTextarea)) {
@@ -627,7 +641,6 @@ export function createChatComposerContext(
     handleBlur,
     dictation,
     dictationOptions,
-    talkButtonLayout,
     runControlsProps,
     menus,
     mentionMenuHost,

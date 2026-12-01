@@ -138,6 +138,89 @@ async function openTalk(page: Page, width = 1366, height = 900) {
 }
 
 suite.define(() => {
+  it("shares the filled composer primary action between idle Talk and Send", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      const gateway = await installTalkGateway(page, relaySession("voice-slot"));
+      await openTalk(page);
+      const composer = page.locator(".agent-chat__composer-shell");
+      const draft = composer.locator("textarea");
+      const talk = composer.getByRole("button", { name: "Tap to talk", exact: true });
+      const send = composer.locator(".chat-send-btn--send");
+      const dictation = composer.locator(".chat-talk-control > openclaw-tooltip > button");
+      const primaryStyle = (button: typeof talk) =>
+        button.evaluate((element) => {
+          const style = getComputedStyle(element);
+          const icon = getComputedStyle(element.querySelector("svg")!);
+          return {
+            background: style.backgroundColor,
+            clip: style.backgroundClip,
+            radius: style.borderRadius,
+            padding: style.padding,
+            glyphColor: icon.color,
+            glyphWidth: icon.width,
+          };
+        });
+      await talk.waitFor();
+      const idleBox = await talk.boundingBox();
+      const idleStyle = await primaryStyle(talk);
+      await captureComposerProof(suite, page, "primary-slot-idle.png");
+      const idleSendCount = await send.count();
+
+      await draft.fill("Can you summarize the launch checklist?");
+      await expect.poll(() => send.isEnabled()).toBe(true);
+      await captureComposerProof(suite, page, "primary-slot-draft.png");
+      expect(await talk.count()).toBe(0);
+      expect(idleSendCount).toBe(0);
+      expect(idleBox).not.toBeNull();
+      expect(await send.boundingBox()).toEqual(idleBox);
+      expect(await dictation.isEnabled()).toBe(true);
+      expect(idleStyle.background).not.toBe("rgba(0, 0, 0, 0)");
+      expect(idleStyle).toEqual(await primaryStyle(send));
+
+      await send.hover();
+      await expect
+        .poll(async () => (await primaryStyle(send)).background)
+        .not.toBe(idleStyle.background);
+      await send.evaluate(finishElementAnimations);
+      const hoverStyle = await primaryStyle(send);
+      await page.keyboard.press("Tab");
+      await send.focus();
+      const focusOutline = await send.evaluate((button) => getComputedStyle(button).outline);
+      expect(focusOutline).toContain("solid");
+      await page.mouse.move(0, 0);
+
+      await draft.clear();
+      await talk.waitFor();
+      expect(await send.count()).toBe(0);
+      await talk.hover();
+      await expect.poll(() => primaryStyle(talk)).toEqual(hoverStyle);
+      await page.keyboard.press("Tab");
+      await talk.focus();
+      expect(await talk.evaluate((button) => getComputedStyle(button).outline)).toBe(focusOutline);
+      await page.mouse.move(0, 0);
+      await draft.focus();
+      await page.setViewportSize({ width: 320, height: 844 });
+      await expect
+        .poll(async () => (await primaryStyle(talk)).background)
+        .toBe(idleStyle.background);
+      const narrowStyle = await primaryStyle(talk);
+      const narrowBox = await talk.boundingBox();
+      await captureComposerProof(suite, page, "primary-slot-idle-narrow.png");
+      await composer.locator(".agent-chat__file-input").setInputFiles({
+        name: "checklist.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("Synthetic checklist for the attachment-only draft"),
+      });
+      await expect.poll(() => send.isEnabled()).toBe(true);
+      expect(await draft.inputValue()).toBe("");
+      expect(await talk.count()).toBe(0);
+      expect(narrowBox).not.toBeNull();
+      expect(await send.boundingBox()).toEqual(narrowBox);
+      expect(await primaryStyle(send)).toEqual(narrowStyle);
+      expect(await gateway.getRequests("talk.client.create")).toHaveLength(0);
+    });
+  });
+
   it("keeps reduced-motion voice activity readable in a narrow viewport", async () => {
     await suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const gateway = await installTalkGateway(page, googleSession("voice-browser-talk-e2e"), {
@@ -228,7 +311,9 @@ suite.define(() => {
       await installTalkBrowserFixtures(page);
 
       await openTalk(page);
-      await page.getByRole("button", { name: "Tap to talk" }).click();
+      await page.getByRole("button", { name: "Dictation", exact: true }).hover();
+      await page.getByRole("button", { name: "Microphone input", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Tap to talk", exact: true }).click();
       await gateway.waitForRequest("talk.client.create");
       await completeGoogleSetup(page, gateway);
       const stopVoice = page.getByRole("button", { name: "Stop voice input" });

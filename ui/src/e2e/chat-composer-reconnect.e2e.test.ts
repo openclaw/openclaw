@@ -55,23 +55,26 @@ suite.define(() => {
         const left = (control: Locator) => control.evaluate((el) => el.getBoundingClientRect().x);
         const positions = () => Promise.all([left(model), left(effort)]);
         const actions = pane.locator(".agent-chat__composer-actions");
-        const width = (control: Locator) =>
-          control.evaluate((el) => el.getBoundingClientRect().width);
-        const reload = async () => {
-          await pane.evaluate((el) => Reflect.get(el, "sessionSnapshotStore").flush());
-          await page.reload();
+        const actionsWidth = () => actions.evaluate((el) => el.getBoundingClientRect().width);
+        const waitForControls = async () => {
           await gateway.waitForRequest("talk.catalog");
           await expect.poll(() => model.getAttribute("aria-disabled")).toBe("false");
           await effort.waitFor();
         };
 
-        await gateway.waitForRequest("talk.catalog");
+        const reload = async () => {
+          await pane.evaluate((el) => Reflect.get(el, "sessionSnapshotStore").flush());
+          await page.reload();
+          await waitForControls();
+        };
+
+        await waitForControls();
+        const compactWidth = await actionsWidth();
         await gateway.resolveDeferred("talk.catalog");
         await talk.waitFor();
         await page.getByText("The conversation is ready for Talk.", { exact: true }).waitFor();
         await effort.waitFor();
-        const readyWidth = await width(actions);
-        const compactWidth = readyWidth - (await width(talk));
+        const readyWidth = await actionsWidth();
         if (outcome === "unavailable") {
           await gateway.setMethodResponse("talk.catalog", {
             realtime: { ready: false, providers: [] },
@@ -89,7 +92,7 @@ suite.define(() => {
           expect(Math.abs(readyModel - modelLeft)).toBeLessThanOrEqual(1);
           expect(Math.abs(readyEffort - effortLeft)).toBeLessThanOrEqual(1);
         } else {
-          expect(await width(actions)).toBe(readyWidth);
+          expect(await actionsWidth()).toBe(readyWidth);
           if (outcome === "failed") {
             await gateway.rejectDeferred("talk.catalog", {
               code: "UNAVAILABLE",
@@ -98,9 +101,11 @@ suite.define(() => {
           } else {
             await gateway.resolveDeferred("talk.catalog");
           }
-          await expect.poll(() => width(actions)).toBeLessThanOrEqual(compactWidth);
+          await expect.poll(actionsWidth).toBe(compactWidth);
+          expect(await talk.isVisible()).toBe(false);
           await reload();
-          expect(await width(actions)).toBeLessThanOrEqual(compactWidth);
+          expect(await actionsWidth()).toBe(compactWidth);
+          expect(await talk.isVisible()).toBe(false);
         }
       });
     },

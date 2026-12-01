@@ -210,7 +210,6 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   chatMessageMaxWidth?: string | null;
   onComposerWidthChange?: (value: string | undefined) => void;
   realtimeTalkInputDeviceId?: string;
-  talkButtonLayout?: { visible: boolean; record: (visible: boolean) => void };
   onOpenTalkSettings?: () => void;
   onOpenDictationSettings?: () => void;
   onTypingChange?: (typing: boolean, preview?: string, cursor?: number) => void;

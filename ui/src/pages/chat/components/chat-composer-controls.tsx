@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Show, createSignal, createUniqueId, lazy } from "solid-js";
+import { Show, createSignal, createUniqueId, lazy, onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Kbd, KeyboardShortcut, ShortcutHint } from "../../../components/solid/kbd.tsx";
 import { Menu, type MenuEntry, type MenuHandle } from "../../../components/solid/menu.tsx";
@@ -17,7 +17,6 @@ import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import { ComposerContent } from "./chat-composer-content.tsx";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
-import type { MicrophoneMenuModel } from "./chat-composer-microphone-menu.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { MicrophoneActivity, voiceStatusLabel } from "./chat-voice-activity.tsx";
 
@@ -39,8 +38,9 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
   const menuId = createUniqueId();
   let handle: MenuHandle | undefined;
   let host!: HTMLDivElement;
+  let pointerDeviceSelection = false;
   const label = () => t("chat.composer.microphoneInput");
-  const [content, setContent] = createSignal<MicrophoneMenuModel>();
+  const [readItems, setReadItems] = createSignal<() => MenuEntry[]>();
   let focusOnReady = false;
   let focusLastOnReady = false;
   const items: MenuEntry[] = [
@@ -48,7 +48,7 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
       kind: "group",
       id: "microphone-menu-content",
       get items() {
-        return content()?.items() ?? [];
+        return readItems()?.() ?? [];
       },
       render: (renderItems) => (
         <ChatLazyBoundary
@@ -59,11 +59,27 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
           <MicrophoneMenu
             picker={props}
             renderItems={renderItems}
-            blurTrigger={() => queueMicrotask(() => handle?.overlay.trigger?.blur())}
-            onReady={setContent}
-            focusRequest={() =>
-              focusOnReady && handle ? { host, handle, last: focusLastOnReady } : undefined
-            }
+            onDevicePointer={(pointer) => {
+              pointerDeviceSelection = pointer;
+            }}
+            onReady={(next) => {
+              setReadItems(() => next);
+              if (next && focusOnReady) {
+                onSettled(() => {
+                  const active = host.ownerDocument.activeElement;
+                  if (
+                    handle?.overlay.open &&
+                    (active === handle.overlay.surface || host.contains(active))
+                  ) {
+                    if (focusLastOnReady) {
+                      handle.itemElements().at(-1)?.focus({ preventScroll: true });
+                    } else {
+                      handle.focusFirst();
+                    }
+                  }
+                });
+              }
+            }}
           />
         </ChatLazyBoundary>
       ),
@@ -106,7 +122,27 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
             props.onClose();
           }
         }}
-        onSelect={(item) => content()?.select(item.id)}
+        onSelect={(item) => {
+          if (item.id === "start-talk") {
+            props.onStartTalk?.();
+          } else if (item.id.startsWith("device:")) {
+            const pointer = pointerDeviceSelection;
+            pointerDeviceSelection = false;
+            props.onSelect(item.id.slice("device:".length));
+            // Pointer selection should not leave the hover-revealed microphone expanded.
+            if (pointer) {
+              queueMicrotask(() => handle?.overlay.trigger?.blur());
+            }
+          } else if (item.id === "capability:realtime") {
+            props.onOpenTalkSettings?.();
+          } else if (item.id === "capability:dictation") {
+            props.onOpenDictationSettings?.();
+          } else if (item.id === "speech-api-key") {
+            props.onConfigureApiKey?.(undefined);
+          } else if (item.id.startsWith("api-key:")) {
+            props.onConfigureApiKey?.(item.id.slice("api-key:".length));
+          }
+        }}
       />
     </div>
   );
@@ -246,9 +282,6 @@ export function renderChatAbortActionSolid(
 
 export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
   const MicrophonePicker = renderMicrophonePickerSolid;
-  const microphonePicker = (
-    <Show when={props.microphonePicker}>{(picker) => <MicrophonePicker {...picker()} />}</Show>
-  );
   const hasComposedContent = () => Boolean(props.draft.trim() || props.hasAttachments);
   const labels = () =>
     props.suggestionComposer
@@ -335,14 +368,63 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
   );
   const talkLabel = () =>
     t(props.voiceActive ? "chat.composer.stopVoiceInput" : "chat.composer.realtimeTalkCapability");
-  const talkDisabled = () =>
-    !props.voiceActive &&
-    (!props.connected ||
-      props.sending ||
-      Boolean(props.submitDisabledReason) ||
-      Boolean(props.readDictation?.()?.locksComposer));
+  const canStartTalk = () =>
+    props.talkReady &&
+    props.connected &&
+    !props.sending &&
+    !props.submitDisabledReason &&
+    !props.readDictation?.()?.locksComposer;
+  const showIdleTalk = () =>
+    props.onToggleVoice &&
+    canStartTalk() &&
+    !props.isBusy &&
+    !props.canAbort &&
+    !props.submissionLabel &&
+    !props.preparingAttachments &&
+    !props.draft &&
+    !props.hasAttachments;
+  const microphonePicker = (
+    <Show when={props.microphonePicker}>
+      {(picker) => (
+        <MicrophonePicker
+          {...picker()}
+          onStartTalk={
+            props.canAbort && !props.voiceActive && canStartTalk() ? props.onToggleVoice : undefined
+          }
+        />
+      )}
+    </Show>
+  );
   const AbortAction = renderChatAbortActionSolid;
   const VoiceButton = renderComposerVoiceButtonSolid;
+  const TalkAction = () => (
+    <openclaw-tooltip prop:content={talkLabel()}>
+      <button
+        class={[
+          "chat-send-btn",
+          props.voiceActive ? "chat-send-btn--voice-live" : "chat-send-btn--talk-idle",
+          { "chat-send-btn--voice-error": voiceErrored() },
+        ]}
+        type="button"
+        onClick={() => props.onToggleVoice?.()}
+        aria-label={talkLabel()}
+        aria-pressed={props.voiceActive ? "true" : "false"}
+      >
+        {props.voiceActive ? (
+          <>
+            <Show when={!voiceErrored()}>
+              <MicrophoneActivity status={props.voiceStatus} inputLevel={props.voiceInputLevel} />
+            </Show>
+            <span class="chat-send-btn__voice-stop-glyph">
+              <Icon name="stop" />
+            </span>
+          </>
+        ) : (
+          <Icon name="audioLines" />
+        )}
+      </button>
+    </openclaw-tooltip>
+  );
   const PrimaryAction = () => (
     <>
       {props.readDictation?.()?.active ? (
@@ -357,6 +439,8 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
         )
       ) : props.canAbort && !hasSendableContent() ? (
         <AbortAction {...props} />
+      ) : showIdleTalk() ? (
+        <TalkAction />
       ) : (
         <SendAction />
       )}
@@ -373,50 +457,8 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
           disabled={props.voiceActive || !props.readDictation}
         />
       </Show>
-      <Show when={props.onToggleVoice && props.reserveTalkButton && !props.voiceActive}>
-        <span
-          class="chat-send-btn chat-send-btn--voice chat-send-btn--talk-idle"
-          aria-hidden="true"
-          style={{ visibility: "hidden" }}
-        />
-      </Show>
-      <Show when={props.onToggleVoice && (props.voiceActive || props.talkReady)}>
-        <openclaw-tooltip
-          prop:content={
-            props.voiceActive ? talkLabel() : (props.submitDisabledReason ?? talkLabel())
-          }
-        >
-          <button
-            class={[
-              "chat-send-btn",
-              props.voiceActive
-                ? "chat-send-btn--voice-live"
-                : "chat-send-btn--voice chat-send-btn--talk-idle",
-              { "chat-send-btn--voice-error": voiceErrored() },
-            ]}
-            type="button"
-            onClick={() => props.onToggleVoice?.()}
-            disabled={talkDisabled()}
-            aria-label={talkLabel()}
-            aria-pressed={props.voiceActive ? "true" : "false"}
-          >
-            {props.voiceActive ? (
-              <>
-                <Show when={!voiceErrored()}>
-                  <MicrophoneActivity
-                    status={props.voiceStatus}
-                    inputLevel={props.voiceInputLevel}
-                  />
-                </Show>
-                <span class="chat-send-btn__voice-stop-glyph">
-                  <Icon name="stop" />
-                </span>
-              </>
-            ) : (
-              <Icon name="audioLines" />
-            )}
-          </button>
-        </openclaw-tooltip>
+      <Show when={props.onToggleVoice && props.voiceActive}>
+        <TalkAction />
       </Show>
       <Show when={props.voiceActive && !voiceErrored() && props.voiceStatus !== "connecting"}>
         <span

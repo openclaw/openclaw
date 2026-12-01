@@ -183,12 +183,6 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       });
     }
   }
-
-  protected readonly recordTalkButtonVisibility = (visible: boolean) => {
-    if ((this.cachedSessionState()?.talkButtonVisible === true) !== visible) {
-      this.cacheSessionState({ talkButtonVisible: visible });
-    }
-  };
   // Capability identity matters because a replacement restarts its canonical revision at zero.
   private canonicalSessionList?: {
     sessions: SessionCapability;

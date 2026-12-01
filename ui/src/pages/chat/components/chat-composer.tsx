@@ -180,17 +180,6 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       state.tasks()?.syncDraft(current.visibleDraft);
       const options = current.dictationOptions;
       voice.picker.syncCatalog(options.client, options.connected, options.sessionKey);
-      const layout = current.talkButtonLayout;
-      const visible = voice.picker.talkButtonVisible;
-      if (
-        layout &&
-        options.connected &&
-        visible !== undefined &&
-        (layout !== previous?.context.talkButtonLayout ||
-          visible !== previous?.context.runControlsProps.talkReady)
-      ) {
-        layout.record(visible);
-      }
       voice.dictation.update(options);
       prediction.sync(predictions);
       if (current.queuedSubmitDue) {
