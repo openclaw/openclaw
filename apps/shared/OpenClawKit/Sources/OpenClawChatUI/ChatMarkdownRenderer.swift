@@ -330,7 +330,14 @@ struct ChatMarkdownRenderer: View {
     }
 
     func tableView(_ table: ChatMarkdownTable) -> ChatMarkdownTableView {
-        ChatMarkdownTableView(table: table, typography: self.typography)
+        #if os(iOS)
+        // Only the transcript guarantees the reading column's width ceiling.
+        let alwaysScrolls = self.readingPosition != nil && ChatMarkdownTableView.overflowsReplyWidth(
+            cardWidth: ChatColumnLayout.maxColumnWidth, columns: table.header.count)
+        #else
+        let alwaysScrolls = false
+        #endif
+        return ChatMarkdownTableView(table: table, typography: self.typography, alwaysScrolls: alwaysScrolls)
     }
 
     func listView(_ list: ChatMarkdownList) -> ChatMarkdownListView {
