@@ -157,6 +157,9 @@ it("binds the current CLI's complete reference including reviewed and source-loc
   expect(report.sha256).toBe(hash(Buffer.from(encoded)));
   const reference = readInstalledTerminalReference("current", encoded);
   expect(reference.policy.dependencies.croner).toBe("10.0.1");
+  expect(reference.requiredPackages).toMatchObject({
+    "@openclaw/fs-safe-linux-x64-gnu": "0.28.2",
+  });
   expect(reference.packages).toMatchObject({
     "croner@10.0.1": {
       resolution: {

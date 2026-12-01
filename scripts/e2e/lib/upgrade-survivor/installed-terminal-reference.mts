@@ -129,7 +129,7 @@ function prepareInstalledTerminalDependencyReference(role: "current" | "historic
   const overrides = readNpmLockOverrides(selected, source);
   const normalized = packageJsonForNpmLock(selected, overrides);
   const requiredPackages = {
-    "@openclaw/fs-safe-linux-x64-gnu": role === "current" ? "0.27.1" : "0.26.0",
+    "@openclaw/fs-safe-linux-x64-gnu": role === "current" ? "0.28.2" : "0.26.0",
   };
   // Bind the reviewed allowed resolved closure, not unrelated workspace rules
   // or pnpm placement. Actual npm edges and content qualify each installation.
