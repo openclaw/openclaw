@@ -3,7 +3,10 @@ import { prepareSessionForkFromParent } from "../auto-reply/reply/session-fork.j
 import type { SessionEntry } from "../config/sessions.js";
 import { runWithSessionEntryCreationPublication } from "../config/sessions/session-accessor.sqlite-entry-cache.js";
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
-import { isExplicitChatFork } from "../config/sessions/session-entry-lineage.js";
+import {
+  isExplicitChatFork,
+  type SessionEntryWithForkRequesterInput,
+} from "../config/sessions/session-entry-lineage.js";
 import { buildForkedGatewaySessionEntry } from "./session-create-fork-entry.js";
 import { resolveSessionForkAdmission } from "./session-create-model-selection.js";
 import type {
@@ -78,7 +81,7 @@ export async function prepareGatewaySessionFork(params: {
   if (fork.status !== "prepared") {
     return unavailableSessionRequest("failed to fork parent chat history");
   }
-  const entry = buildForkedGatewaySessionEntry(
+  const entry: SessionEntryWithForkRequesterInput = buildForkedGatewaySessionEntry(
     params.entry,
     fork.transcript,
     { sessionKey: parent.target.canonicalKey, entry: parent.entry },

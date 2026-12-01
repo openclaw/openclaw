@@ -1,4 +1,5 @@
 import { clearAllCliSessions } from "./cli-session-binding.js";
+import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { resolveSessionCreatorActor } from "./session-entry-provenance.js";
 import type { AgentPatchedSessionModelFallback } from "./session-model-fallback.js";
 import {
@@ -31,7 +32,7 @@ export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
   skillLibraryAuthoringPresentation: undefined,
   sessionDiffBaselineCapture: undefined,
   transcriptByteCompactionLatch: undefined,
-} satisfies Partial<InternalSessionEntry>;
+} satisfies Partial<SessionEntryWithForkRequesterInput>;
 
 const PRIVATE_SESSION_ENTRY_KEYS = [
   "forkRequesterUserEntryId",
@@ -56,7 +57,7 @@ const PRIVATE_SESSION_ENTRY_KEYS = [
   "skillLibraryAuthoringPresentation",
   "sessionDiffBaselineCapture",
   "transcriptByteCompactionLatch",
-] as const satisfies readonly (keyof InternalSessionEntry)[];
+] as const satisfies readonly (keyof SessionEntryWithForkRequesterInput)[];
 
 function stripPrivateSessionEntryFields(
   entry: InternalSessionEntry,
@@ -67,7 +68,7 @@ function stripPrivateSessionEntryFields(
   identity: "public" | "execution",
 ): Partial<SessionEntry>;
 function stripPrivateSessionEntryFields(
-  entry: Partial<InternalSessionEntry> & RetiredSessionMetadata,
+  entry: Partial<SessionEntryWithForkRequesterInput> & RetiredSessionMetadata,
   identity: "public" | "execution",
 ): Partial<SessionEntry> {
   const projected = { ...entry };

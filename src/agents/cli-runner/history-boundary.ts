@@ -8,6 +8,7 @@ import {
   resolveSessionTranscriptDatabasePath,
 } from "../../config/sessions/session-accessor.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
+import type { SessionEntryWithForkRequesterInput } from "../../config/sessions/session-entry-lineage.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
 import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
@@ -130,7 +131,7 @@ export async function admitCliHistoryAccount(
   const target = { ...source, storePath: resolveSessionTranscriptDatabasePath(source) };
   await patchSessionEntryCore(
     target,
-    (current) => {
+    (current: SessionEntryWithForkRequesterInput) => {
       if (current.sessionId !== target.sessionId) {
         return {};
       }
