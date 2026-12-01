@@ -27,17 +27,16 @@ export function ChatAppNotifications() {
     (publish) => new ChatAppNotificationsState(publish),
     (owner) => owner,
   );
-  onSettled(() => {
-    if (!context) {
-      return;
-    }
-    const stop = context.gateway.subscribe((snapshot) => state.sync(snapshot));
-    state.sync(context.gateway.snapshot);
-    return () => {
-      stop();
-      state.dispose();
-    };
-  });
+  if (context) {
+    onSettled(() => {
+      const stop = context.gateway.subscribe((snapshot) => state.sync(snapshot));
+      state.sync(context.gateway.snapshot);
+      return () => {
+        stop();
+        state.dispose();
+      };
+    });
+  }
   const disabled = () => view.read().busy || view.read().loading;
   const AccountRows = (props: { account: ChatAppAccount }) => {
     const settings = () => view.read().settingsFor(props.account);
