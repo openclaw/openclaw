@@ -84,6 +84,19 @@ function PluginSettingsRow(props: FieldProps) {
     value: props.field.value === undefined ? props.field.effectiveValue : props.field.value,
     descriptionId: props.field.help ? descriptionId() : undefined,
   }));
+  const canReset = () =>
+    !props.field.disabled &&
+    props.field.value !== undefined &&
+    (!props.field.isRequired || props.field.schema.default !== undefined);
+  const resetField = () => {
+    if (!canReset()) {
+      return;
+    }
+    props.field.onPatch(
+      props.field.path,
+      props.field.isRequired ? structuredClone(props.field.schema.default) : undefined,
+    );
+  };
   const credential = createMemo(() => props.resolveCredential?.(controlParams()));
   return (
     <div
@@ -97,7 +110,7 @@ function PluginSettingsRow(props: FieldProps) {
         if (
           !(target instanceof Element) ||
           target.closest(
-            "button,a,input,select,textarea,label,summary,[contenteditable],.plugin-editor__menu",
+            "button,a,input,select,textarea,label,summary,[contenteditable],.plugin-editor__menu,.config-field-help,.settings-row__desc-action,.config-field__override,openclaw-tooltip,[role='dialog']",
           )
         ) {
           return;
@@ -116,19 +129,13 @@ function PluginSettingsRow(props: FieldProps) {
             {
               id: "reset",
               label: t("pluginsPage.editor.reset"),
-              disabled:
-                props.field.disabled ||
-                props.field.value === undefined ||
-                (props.field.isRequired && props.field.schema.default === undefined),
+              disabled: !canReset(),
             },
             ...(props.onAskSetting ? [{ id: "ask", label: t("pluginsPage.editor.ask") }] : []),
           ]}
           onSelect={(item) => {
-            if (item.id === "reset" && !props.field.disabled) {
-              props.field.onPatch(
-                props.field.path,
-                props.field.isRequired ? structuredClone(props.field.schema.default) : undefined,
-              );
+            if (item.id === "reset") {
+              resetField();
             } else if (item.id === "ask") {
               props.onAskSetting?.({ ...props.field, value: effective() });
             }
@@ -138,6 +145,21 @@ function PluginSettingsRow(props: FieldProps) {
       <div class="plugin-editor__copy">
         <span class="plugin-editor__title">{props.field.label}</span>
         {props.field.help ? <p id={descriptionId()}>{props.field.help}</p> : null}
+        <Show when={canReset() && !credential()}>
+          <div class="settings-row__desc config-field__override">
+            <button
+              type="button"
+              class="settings-row__desc-action"
+              aria-label={t("configForm.resetField", { field: props.field.label })}
+              onClick={(event) => {
+                event.stopPropagation();
+                resetField();
+              }}
+            >
+              {t("pluginsPage.editor.reset")}
+            </button>
+          </div>
+        </Show>
       </div>
       <div class="plugin-editor__control">
         {credential() ? (

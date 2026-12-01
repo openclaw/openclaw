@@ -796,4 +796,151 @@ describe("config form renderer", () => {
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(button);
   });
+
+  it("never emits broken aria-describedby ids across rendered controls", () => {
+    renderForm(
+      analyze({
+        lab: object({
+          restated: {
+            type: "string",
+            title: "Primary model",
+            description: "Primary model.",
+          },
+          described: {
+            type: "string",
+            title: "Endpoint",
+            description: "Endpoint: Controls the remote URL.",
+          },
+          toggleRestated: {
+            type: "boolean",
+            title: "Enabled",
+            description: "Enabled.",
+          },
+          toggleDescribed: {
+            type: "boolean",
+            title: "Auto sync",
+            description: "Sync changes automatically.",
+          },
+          mode: {
+            type: "string",
+            title: "Mode",
+            enum: ["fast", "safe"],
+            description: "Execution speed preference.",
+          },
+          nullableChoice: {
+            type: ["string", "null"],
+            title: "Nullable choice",
+            enum: ["a", "b", "c", "d", null],
+            description: "Nullable choice.",
+          },
+        }),
+      }),
+      { value: { lab: {} }, activeSection: "lab", showAdvanced: true },
+    );
+
+    const described = [...container.querySelectorAll<HTMLElement>("[aria-describedby]")];
+    expect(described.length).toBeGreaterThan(0);
+    for (const element of described) {
+      const ids = (element.getAttribute("aria-describedby") ?? "")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      expect(ids.length).toBeGreaterThan(0);
+      for (const id of ids) {
+        expect(container.querySelector(`#${CSS.escape(id)}`), `broken id ${id}`).not.toBeNull();
+      }
+    }
+    const nullableSelect = query('select[aria-label="Nullable choice"]', HTMLSelectElement);
+    expect([...nullableSelect.options].map((option) => option.textContent?.trim())).toContain(
+      "Unset",
+    );
+    expect([...nullableSelect.options].map((option) => option.textContent?.trim())).not.toContain(
+      "null",
+    );
+  });
+
+  it("shows one-click Reset on customized rows while keeping default-control styling and switch safety", () => {
+    const onRemove = vi.fn();
+    renderForm(
+      analyze({
+        lab: object({
+          enabled: {
+            type: "boolean",
+            title: "Enabled",
+            default: true,
+            description: "Enable lab mode.",
+          },
+          mode: {
+            type: "string",
+            title: "Mode",
+            enum: ["fast", "safe"],
+            default: "safe",
+          },
+          tags: {
+            type: "array",
+            title: "Tags",
+            items: { type: "string" },
+            default: ["stable"],
+          },
+          untouched: {
+            type: "string",
+            title: "Untouched",
+            default: "default-value",
+          },
+        }),
+      }),
+      {
+        value: { lab: { enabled: false, mode: "fast", tags: ["custom"] } },
+        activeSection: "lab",
+        showAdvanced: true,
+        onRemove,
+      },
+    );
+
+    // Untouched inherited controls retain .cfg-default-control and do not show Reset.
+    const untouchedInput = query('input[aria-label="Untouched"]', HTMLInputElement);
+    expect(
+      untouchedInput.closest(".settings-row__control")?.classList.contains("cfg-default-control"),
+    ).toBe(true);
+    expect(
+      untouchedInput
+        .closest(".settings-row")
+        ?.querySelector('button[aria-label="Reset Untouched"]'),
+    ).toBeNull();
+
+    // Clicking Reset on a boolean row resets without toggling the switch.
+    const resetEnabled = query('button[aria-label="Reset Enabled"]', HTMLButtonElement);
+    resetEnabled.click();
+    expect(onRemove).toHaveBeenCalledWith(["lab", "enabled"]);
+    expect(onPatch).not.toHaveBeenCalled();
+
+    // Clicking Reset on a segmented enum removes the key without touching siblings.
+    onRemove.mockClear();
+    query('button[aria-label="Reset Mode"]', HTMLButtonElement).click();
+    expect(onRemove).toHaveBeenCalledWith(["lab", "mode"]);
+
+    // Removing the last array item writes explicit [] (distinct from undefined).
+    onPatch.mockClear();
+    query('button[aria-label="Remove item"]', HTMLButtonElement).click();
+    expect(onPatch).toHaveBeenCalledWith(["lab", "tags"], []);
+
+    // Explicit empty [] shows Empty list + Reset to revert to inherited default (undefined).
+    renderForm(
+      analyze({
+        lab: object({
+          tags: {
+            type: "array",
+            title: "Tags",
+            items: { type: "string" },
+            default: ["stable"],
+          },
+        }),
+      }),
+      { value: { lab: { tags: [] } }, activeSection: "lab", showAdvanced: true, onRemove },
+    );
+    expect(container.textContent).toContain("Empty list");
+    onRemove.mockClear();
+    query('button[aria-label="Reset Tags"]', HTMLButtonElement).click();
+    expect(onRemove).toHaveBeenCalledWith(["lab", "tags"]);
+  });
 });

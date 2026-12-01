@@ -20,6 +20,7 @@ import {
 } from "./config-form.node.shared.ts";
 import {
   ConfigFieldHelp,
+  configFieldOverride,
   configRowCopy,
   FieldRow,
   JsonTextareaControl,
@@ -154,8 +155,10 @@ function resolveNode(
 
 export function ConfigNode(props: { params: ConfigNodeRenderParams }): JSX.Element {
   const node = createMemo(() => resolveNode(props.params.schema, props.params));
+  const hint = createMemo(() => hintForPath(props.params.path, props.params.hints));
   const params = createMemo(() => ({
     ...props.params,
+    disabled: props.params.disabled || hint()?.readOnly === true,
     schema: node().schema,
     shorthandObject: node().shorthandObject,
   }));
@@ -214,7 +217,7 @@ export function ConfigNode(props: { params: ConfigNodeRenderParams }): JSX.Eleme
           onOpenRaw={params().onOpenRaw}
         />
       </Match>
-      <Match when={matches()}>
+      <Match when={matches() && !(hint()?.deprecated && params().value === undefined)}>
         <Show
           when={initialDraft() !== undefined}
           fallback={<ResolvedNode params={params()} node={node()} />}
@@ -273,6 +276,9 @@ function ResolvedNode(props: {
             <FieldRow
               {...field()}
               defaultValue={schemaDefaultValueText(props.params.schema)}
+              override={configFieldOverride(props.params, field().label, {
+                showLabel: field().showLabel,
+              })}
               control={
                 <SegmentedControl
                   options={props.node.options ?? []}
@@ -287,7 +293,7 @@ function ResolvedNode(props: {
                   disabled={props.params.disabled}
                   required={field().required}
                   ariaLabel={field().label}
-                  descriptionId={props.params.descriptionId}
+                  descriptionId={field().helpId}
                   onSelect={(option) => props.params.onPatch(props.params.path, option)}
                 />
               }
@@ -331,6 +337,10 @@ function JsonTextarea(props: { params: ConfigNodeRenderParams }): JSX.Element {
       defaultValue={
         sensitiveState().isRedacted ? undefined : schemaDefaultValueText(props.params.schema)
       }
+      override={configFieldOverride(props.params, field().label, {
+        showLabel: field().showLabel,
+        hideDefault: Boolean(sensitiveState().isSensitive || sensitiveState().isSensitiveField),
+      })}
       stacked
       control={
         <JsonTextareaControl
@@ -393,6 +403,7 @@ function BooleanNode(props: { params: ConfigNodeRenderParams }): JSX.Element {
               checked={checked()}
               disabled={props.params.disabled}
               ariaLabel={meta().label}
+              ariaDescribedBy={field().helpId}
               onChange={onChange}
             />
           }
@@ -413,13 +424,17 @@ function BooleanNode(props: { params: ConfigNodeRenderParams }): JSX.Element {
           title={configLabelInContext(meta().label, props.params.contextLabel)}
           path={props.params.path}
           help={meta().help}
+          helpId={field().helpId}
           helpContext={props.params.helpContext}
           showLabel={props.params.showLabel ?? true}
           usingDefault={field().usingDefault}
+          override={configFieldOverride(props.params, meta().label, {
+            showLabel: field().showLabel,
+          })}
           control={
             <Checkbox
               aria-label={meta().label}
-              aria-describedby={props.params.descriptionId}
+              aria-describedby={field().helpId}
               checked={checked()}
               disabled={props.params.disabled}
               onChange={(event) => {
@@ -450,9 +465,13 @@ function BooleanNode(props: { params: ConfigNodeRenderParams }): JSX.Element {
           }
           controlClass={field().usingDefault ? "cfg-default-control" : undefined}
           ariaLabel={meta().label}
+          descriptionId={field().helpId}
           description={
             copy().summary ? <span class="config-field__summary">{copy().summary}</span> : undefined
           }
+          override={configFieldOverride(props.params, meta().label, {
+            showLabel: field().showLabel,
+          })}
           checked={checked()}
           disabled={props.params.disabled}
           onChange={onChange}

@@ -11,8 +11,12 @@ import "../components/tooltip.ts";
 import { configValuesEqual, isSupportedConfigValueValid } from "./config-form.constraints.ts";
 import { summarizeConfigHelp } from "./config-form.help.ts";
 import {
+  canResetConfigField,
   configEnumOptionLabel,
   configFieldRequiresInput,
+  inlineDefaultValueText,
+  resetConfigField,
+  type ConfigNodeRenderParams,
   formatConfigValueText,
   isSecretRefObject,
   type SensitiveRenderState,
@@ -88,7 +92,7 @@ export function ConfigFieldHelp(props: {
         ref={(node) => (button = node)}
         type="button"
         class="settings-section__help-button"
-        aria-label={t("configForm.sectionHelp", { section: props.label })}
+        aria-label={t("configForm.fieldHelp", { field: props.label })}
         aria-haspopup="dialog"
         aria-expanded={open() ? "true" : "false"}
         aria-controls={mounted() ? configFieldId(props.path, "help") : undefined}
@@ -104,7 +108,7 @@ export function ConfigFieldHelp(props: {
       <Show when={mounted()}>
         <Popover
           id={configFieldId(props.path, "help")}
-          label={t("configForm.sectionHelp", { section: props.label })}
+          label={t("configForm.fieldHelp", { field: props.label })}
           class="settings-section__help-popover config-field-help__popover"
           anchor={button}
           placement="top-start"
@@ -161,6 +165,62 @@ function ConfigUnsupportedNote(props: { message: string; onOpenRaw?: () => void 
   );
 }
 
+export function ConfigFieldOverride(props: {
+  label: string;
+  defaultValue?: string;
+  emptyList?: boolean;
+  onReset: () => void;
+}): JSX.Element {
+  const provenance = () => {
+    if (props.emptyList) {
+      return props.defaultValue
+        ? t("configForm.explicitEmptyListDefault", { value: props.defaultValue })
+        : t("configForm.explicitEmptyList");
+    }
+    return props.defaultValue
+      ? t("configForm.customizedDefault", { value: props.defaultValue })
+      : t("configForm.customized");
+  };
+  return (
+    <>
+      <span>{provenance()}</span>
+      <span aria-hidden="true">·</span>
+      <button
+        type="button"
+        class="settings-row__desc-action"
+        aria-label={t("configForm.resetField", { field: props.label })}
+        onClick={(event) => {
+          event.stopPropagation();
+          props.onReset();
+        }}
+      >
+        {t("configForm.reset")}
+      </button>
+    </>
+  );
+}
+
+/** Provenance + 1-click Reset for a customized field, or nothing when the field is inherited. */
+export function configFieldOverride(
+  params: ConfigNodeRenderParams,
+  label: string,
+  options: { showLabel?: boolean; hideDefault?: boolean; onReset?: () => void } = {},
+): JSX.Element | undefined {
+  if (!(options.showLabel ?? params.showLabel ?? true) || !canResetConfigField(params)) {
+    return undefined;
+  }
+  return (
+    <ConfigFieldOverride
+      label={label}
+      defaultValue={options.hideDefault ? undefined : inlineDefaultValueText(params.schema)}
+      onReset={() => {
+        options.onReset?.();
+        resetConfigField(params);
+      }}
+    />
+  );
+}
+
 export function FieldRow(props: {
   label: string;
   path?: Array<string | number>;
@@ -170,6 +230,7 @@ export function FieldRow(props: {
   helpId?: string;
   helpContext?: readonly string[];
   defaultValue?: string;
+  override?: JSX.Element;
   showLabel: boolean;
   required?: boolean;
   control: JSX.Element;
@@ -197,7 +258,11 @@ export function FieldRow(props: {
       : { summary: "", hasHelp: false },
   );
   const hasText = createMemo(
-    () => props.showLabel || Boolean(props.error) || Boolean(props.unsupported),
+    () =>
+      props.showLabel ||
+      Boolean(props.override) ||
+      Boolean(props.error) ||
+      Boolean(props.unsupported),
   );
   // Only a labeled row is a setting a link can name.
   const targetId = createMemo(() =>
@@ -242,6 +307,9 @@ export function FieldRow(props: {
             <span class="settings-row__desc config-field__summary" id={props.helpId}>
               {copy().summary}
             </span>
+          )}
+          {props.override && (
+            <span class="settings-row__desc config-field__override">{props.override}</span>
           )}
           {props.error && (
             <span class="cfg-field__error" role="alert">

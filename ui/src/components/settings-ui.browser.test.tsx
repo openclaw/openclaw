@@ -302,3 +302,38 @@ it.each([
     }
   }
 });
+
+it("ignores clicks on help and reset actions inside SettingsToggleRow", () => {
+  const onChange = vi.fn();
+  const onReset = vi.fn();
+  const view = mountSolid(() => (
+    <SettingsToggleRow
+      title={
+        <>
+          Feature
+          <span class="config-field-help">
+            <button type="button" aria-label="Help for Feature">
+              ?
+            </button>
+          </span>
+        </>
+      }
+      description="Controls a feature."
+      descriptionId="feature-desc"
+      override={
+        <button type="button" class="settings-row__desc-action" onClick={onReset}>
+          Reset
+        </button>
+      }
+      checked={true}
+      onChange={onChange}
+    />
+  ));
+  const toggle = view.container.querySelector<HTMLInputElement>('input[role="switch"]')!;
+  expect(toggle.getAttribute("aria-describedby")).toBe("feature-desc");
+  view.container.querySelector<HTMLButtonElement>('button[aria-label="Help for Feature"]')!.click();
+  expect(onChange).not.toHaveBeenCalled();
+  view.container.querySelector<HTMLButtonElement>(".settings-row__desc-action")!.click();
+  expect(onReset).toHaveBeenCalledOnce();
+  expect(onChange).not.toHaveBeenCalled();
+});

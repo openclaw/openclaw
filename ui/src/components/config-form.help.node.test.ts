@@ -21,6 +21,46 @@ describe("summarizeConfigHelp", () => {
     ).toBe("Controls provider catalog behavior");
   });
 
+  it("extracts the sentence after a colon when the prefix only repeats the field label", () => {
+    expect(
+      summarizeConfigHelp(
+        "Resource profile: Controls how much CPU and memory this workspace uses. Extra detail.",
+        "beside",
+        "Resource profile",
+      ),
+    ).toEqual({
+      summary: "Controls how much CPU and memory this workspace uses.",
+      clipped: true,
+    });
+    expect(
+      summarizeConfigHelp(
+        "Bind mode: Controls which interface the gateway binds to.",
+        "full",
+        "Bind mode",
+      ),
+    ).toEqual({
+      summary: "Controls which interface the gateway binds to.",
+      clipped: false,
+    });
+  });
+
+  it("does not force an options list after a repeated colon prefix", () => {
+    expect(
+      summarizeConfigHelp(
+        'Provider catalog mode: "merge" keeps built-ins, "replace" overrides them.',
+        "beside",
+        "Provider catalog mode",
+      ),
+    ).toEqual({ summary: "", clipped: true });
+    expect(
+      summarizeConfigHelp(
+        "Gateway bind mode: Options: loopback, lan, auto.",
+        "beside",
+        "Gateway bind mode",
+      ),
+    ).toEqual({ summary: "", clipped: true });
+  });
+
   it("does not stop at abbreviations, quoted text or parentheses", () => {
     expect(
       summarizeConfigHelp('Targeted logs by flag (e.g. "a.b. c") and more. Second sentence.')

@@ -1,7 +1,7 @@
 import { formatInternationalPhoneNumberForDisplay } from "@openclaw/normalization-core/phone-presentation";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-import { createMemo } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 import { i18n } from "../i18n/index.ts";
 import { isEnvPlaceholder, REDACTED_SENTINEL } from "../lib/config-form-utils.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
@@ -14,6 +14,7 @@ import {
 } from "./config-form.constraints.ts";
 import {
   configEnumOptionLabel,
+  configFieldOverride,
   formatConfigValueText,
   getSensitiveRenderState,
   isSecretRefObject,
@@ -25,16 +26,17 @@ import {
   type ConfigNodeRenderParams,
 } from "./config-form.node.shared.tsx";
 import {
-  coerceConfigFormNumberString,
-  isConfigFormDecimalNumberString,
-  isConfigFormUnsafeIntegerString,
-} from "./config-form.numeric.ts";
-import {
   beginScalarEdit,
+  coerceTextInputValue,
   finishScalarEdit,
+  resolveNumericInputState,
+  resolveStepperBase,
+  resolveStepperCandidate,
+  resolveStepperChars,
   scalarEditHintForInput,
   scalarValueBranch,
   syncScalarEditIdentity,
+  type NumericDraftState,
   type ScalarEditHint,
 } from "./config-form.scalar-edit.ts";
 import {
@@ -44,89 +46,9 @@ import {
   secretInputProps,
   storedSecretState,
 } from "./config-form.secret-field.tsx";
-import { configFieldId, hintForPath, schemaType } from "./config-form.shared.ts";
+import { configFieldId, hintForPath } from "./config-form.shared.ts";
+import { ConfigStepperField } from "./config-form.stepper.tsx";
 import { SettingsSelect } from "./solid/settings-select.tsx";
-
-function coerceTextInputValue(
-  value: string,
-  schema: ConfigNodeRenderParams["schema"],
-  editHint: ScalarEditHint,
-): string | number | boolean | undefined {
-  const trimmed = value.trim();
-  const variants = schema.anyOf ?? schema.oneOf ?? [];
-  const stringCandidateValid = isSupportedConfigValueValid(schema, value);
-  const currentBranch = editHint.branch;
-  const booleanCandidate = trimmed === "true" ? true : trimmed === "false" ? false : undefined;
-  if (booleanCandidate !== undefined && isSupportedConfigValueValid(schema, booleanCandidate)) {
-    let booleanBranchValid = false;
-    let explicitBooleanBranchValid = false;
-    for (const variant of variants) {
-      const booleanBranch =
-        schemaType(variant) === "boolean" ||
-        typeof variant.const === "boolean" ||
-        variant.enum?.some((entry) => typeof entry === "boolean");
-      if (!booleanBranch || !isSupportedConfigValueValid(variant, booleanCandidate)) {
-        continue;
-      }
-      booleanBranchValid = true;
-      explicitBooleanBranchValid ||=
-        Object.is(variant.const, booleanCandidate) ||
-        Boolean(variant.enum?.some((entry) => Object.is(entry, booleanCandidate)));
-    }
-    if (
-      booleanBranchValid &&
-      (currentBranch !== "string" || explicitBooleanBranchValid || !stringCandidateValid)
-    ) {
-      return booleanCandidate;
-    }
-  }
-  let numberCandidate: number | undefined;
-  for (const variant of variants) {
-    const type = schemaType(variant);
-    if (type !== "number" && type !== "integer") {
-      continue;
-    }
-    const candidate = coerceConfigFormNumberString(value, type === "integer");
-    if (typeof candidate === "number" && isSupportedConfigValueValid(schema, candidate)) {
-      numberCandidate = candidate;
-      break;
-    }
-  }
-  if (currentBranch === "number") {
-    if (numberCandidate !== undefined) {
-      return numberCandidate;
-    }
-    if (isConfigFormDecimalNumberString(value)) {
-      return stringCandidateValid && isConfigFormUnsafeIntegerString(trimmed) ? value : undefined;
-    }
-  }
-  if (currentBranch === "string" && stringCandidateValid) {
-    return value;
-  }
-  return numberCandidate ?? value;
-}
-
-type NumericInputState = { parsed?: number; message: string };
-
-// Partial numeric text ("3.", "-", "1e") reports value === "" with
-// validity.badInput set. Treating it as an intentional clear committed
-// undefined mid-keystroke, wiping the stored value and the user's input.
-function resolveNumericInputState(
-  target: HTMLInputElement,
-  { schema, isRequired }: Pick<ConfigNodeRenderParams, "schema" | "isRequired">,
-  invalidMessage = t("configForm.invalidNumber"),
-): NumericInputState {
-  const raw = target.value;
-  if (raw.trim() === "") {
-    return {
-      message: target.validity.badInput || isRequired === true ? invalidMessage : "",
-    };
-  }
-  const parsed = coerceConfigFormNumberString(raw, schemaType(schema) === "integer");
-  return typeof parsed === "number"
-    ? { parsed, message: isSupportedConfigValueValid(schema, parsed) ? "" : invalidMessage }
-    : { message: invalidMessage };
-}
 
 export function TextInput(props: {
   params: ConfigNodeRenderParams & { inputType: "text" | "number" };
@@ -152,6 +74,11 @@ function ScalarInput(props: {
     label: () => resolveConfigFieldPresentation(props.params).label,
   }));
   let input: HTMLInputElement | HTMLTextAreaElement | undefined;
+  const [numericDraft, setNumericDraft] = createSignal<NumericDraftState | null>(() => {
+    void props.params.value;
+    void props.params.sourceIdentity;
+    return null;
+  });
   const state = createMemo(() => {
     const params = props.params;
     const { schema, value, path, hints, isRequired } = params;
@@ -275,6 +202,7 @@ function ScalarInput(props: {
       initialBranch,
       effectiveInputType,
       multiline,
+      unit: props.stepped ? hint?.unit : undefined,
       isPhonePresentation,
       phonePresentation,
       controlIdentity,
@@ -359,7 +287,7 @@ function ScalarInput(props: {
     }
     const commit = (candidate: unknown) => commitScalarValue(target, candidate, true);
     if (props.inputType === "number" && target instanceof HTMLInputElement) {
-      const next = resolveNumericInputState(target, props.params);
+      const next = resolveNumericInputState(target, props.params, t("configForm.invalidNumber"));
       if (props.stepped && next.parsed !== undefined) {
         next.parsed = normalizeNumericValue(next.parsed, props.params.schema);
         next.message = isSupportedConfigValueValid(props.params.schema, next.parsed)
@@ -368,6 +296,13 @@ function ScalarInput(props: {
         target.value = formatConfigValueText(next.parsed);
       }
       if (draft.setValidity(target, next.message) && (allowClear || next.parsed !== undefined)) {
+        if (props.stepped) {
+          setNumericDraft(
+            props.params.commitOnBlur
+              ? { raw: target.value, badInput: target.validity.badInput }
+              : null,
+          );
+        }
         commit(next.parsed);
       }
       return;
@@ -389,35 +324,44 @@ function ScalarInput(props: {
     }
     finishScalarEdit(target);
   };
+  const stepperBase = createMemo(() =>
+    props.stepped
+      ? resolveStepperBase({
+          activeDraft: numericDraft(),
+          effectiveValue: state().effectiveValue,
+          schema: props.params.schema,
+        })
+      : undefined,
+  );
+  const stepCandidate = (direction: -1 | 1): number | undefined =>
+    resolveStepperCandidate({
+      base: stepperBase(),
+      direction,
+      numericStep: state().numericStep,
+      constraints: state().constraints,
+      schema: props.params.schema,
+    });
+  const stepperChars = createMemo(() =>
+    props.stepped
+      ? resolveStepperChars(numericDraft(), state().renderedValue, state().placeholder)
+      : 5,
+  );
   const step = (direction: -1 | 1) => {
     if (props.params.disabled) {
       return;
     }
-    const current = Number(state().effectiveValue);
-    const base = Number.isFinite(current) ? current : 0;
-    const candidate = normalizeNumericValue(
-      base + direction * state().numericStep,
-      props.params.schema,
-    );
-    if (isSupportedConfigValueValid(props.params.schema, candidate)) {
-      props.params.onPatch(props.params.path, candidate);
+    const candidate = stepCandidate(direction);
+    if (candidate === undefined) {
+      return;
     }
+    if (props.params.commitOnBlur && input instanceof HTMLInputElement) {
+      const formatted = formatConfigValueText(candidate);
+      input.value = formatted;
+      setNumericDraft({ raw: formatted, badInput: false });
+      draft.setValidity(input, "");
+    }
+    props.params.onPatch(props.params.path, candidate);
   };
-  const stepButton = (direction: -1 | 1) => (
-    <>
-      {!props.params.compact && (
-        <button
-          type="button"
-          class="cfg-stepper__button"
-          aria-label={`${state().field.label}: ${direction < 0 ? "-" : "+"}${state().numericStep}`}
-          disabled={props.params.disabled}
-          onClick={() => step(direction)}
-        >
-          {direction < 0 ? "−" : "+"}
-        </button>
-      )}
-    </>
-  );
   const controlProps = {
     ref: (element: HTMLInputElement | HTMLTextAreaElement) => {
       input = element;
@@ -484,6 +428,9 @@ function ScalarInput(props: {
         return;
       }
       const target = event.currentTarget;
+      if (props.stepped && target instanceof HTMLInputElement) {
+        setNumericDraft({ raw: target.value, badInput: target.validity.badInput });
+      }
       if (hold.active()) {
         hold.edit(target.value, state().storedText);
         state().revalidate(target);
@@ -497,7 +444,7 @@ function ScalarInput(props: {
         return;
       }
       if (props.inputType === "number" && target instanceof HTMLInputElement) {
-        const next = resolveNumericInputState(target, props.params);
+        const next = resolveNumericInputState(target, props.params, t("configForm.invalidNumber"));
         if (draft.setValidity(target, next.message)) {
           commitScalarValue(target, next.parsed);
         }
@@ -519,6 +466,13 @@ function ScalarInput(props: {
       if (props.params.commitOnBlur && target.value !== state().renderedValue) {
         commitChange(target);
       }
+      if (props.stepped && target instanceof HTMLInputElement) {
+        setNumericDraft(
+          target.value === state().renderedValue && !target.validity.badInput
+            ? null
+            : { raw: target.value, badInput: target.validity.badInput },
+        );
+      }
       if (!props.stepped) {
         finishScalarEdit(target);
       }
@@ -534,16 +488,12 @@ function ScalarInput(props: {
   const control = (
     <>
       {state().multiline ? (
-        <textarea
-          {...controlProps}
-          {...secretProps}
-          rows={6}
-          style={{ "min-height": "8rem", resize: "vertical" }}
-        />
+        <textarea {...controlProps} {...secretProps} rows={6} data-prose="" />
       ) : (
         <input
           {...controlProps}
           {...secretProps}
+          style={props.stepped ? { "--cfg-stepper-chars": String(stepperChars()) } : undefined}
           type={state().effectiveInputType}
           min={state().constraints?.min}
           max={state().constraints?.max}
@@ -607,13 +557,33 @@ function ScalarInput(props: {
           ? undefined
           : schemaDefaultValueText(props.params.schema)
       }
+      override={
+        hold.active()
+          ? undefined
+          : configFieldOverride(props.params, state().field.label, {
+              showLabel: state().field.showLabel,
+              hideDefault: Boolean(
+                state().effectiveRedacted ||
+                state().masked ||
+                state().sensitiveState?.isSensitive ||
+                state().sensitiveState?.isSensitiveField,
+              ),
+              onReset: () => setNumericDraft(null),
+            })
+      }
       control={
         props.stepped ? (
-          <span class="cfg-stepper">
-            {stepButton(-1)}
-            {control}
-            {stepButton(1)}
-          </span>
+          <ConfigStepperField
+            control={control}
+            label={state().field.label}
+            step={state().numericStep}
+            compact={props.params.compact}
+            disabled={props.params.disabled}
+            canStep={(direction) => stepCandidate(direction) !== undefined}
+            onStep={step}
+            unit={state().unit}
+            value={stepperBase()}
+          />
         ) : (
           presentedInput
         )
@@ -675,6 +645,7 @@ export function SelectInput(props: {
     <FieldRow
       {...field()}
       defaultValue={schemaDefaultValueText(props.params.schema)}
+      override={configFieldOverride(props.params, field().label, { showLabel: field().showLabel })}
       control={
         <SettingsSelect
           aria-label={field().label}

@@ -10,6 +10,7 @@ export type SwitchProps = SettingsToggleControl & {
   size?: SwitchSize;
   ariaLabel?: string;
   ariaDescription?: string;
+  ariaDescribedBy?: string;
   /** Id of visible text that names the switch. */
   ariaLabelledBy?: string;
   /** Screen-reader-only name, rendered beside the input when neither label prop is set. */
@@ -44,6 +45,7 @@ export function Switch(props: SwitchProps) {
         aria-disabled={props.saving ? "true" : undefined}
         aria-label={props.ariaLabel}
         aria-description={props.ariaDescription}
+        aria-describedby={props.ariaDescribedBy}
         aria-labelledby={
           props.ariaLabel === undefined ? (props.ariaLabelledBy ?? labelId) : undefined
         }
