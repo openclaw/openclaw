@@ -9,7 +9,7 @@ import {
   resolveStandaloneSidecarRoot,
 } from "../../cli-invocation.mjs";
 import { nodeRuntimeFailure, type SqliteCapabilities } from "../../node-sqlite.mjs";
-import { SUPPORTED_NODE_VERSIONS } from "../../node-version.mjs";
+import { isSupportedOpenClawNodeVersion, SUPPORTED_NODE_VERSIONS } from "../../node-version.mjs";
 import type { GatewayDaemonRuntime } from "../commands/daemon-runtime.js";
 import { isMissingPathError } from "../infra/errno.js";
 import { bunRuntimeFailure, isSupportedBunVersion, parseSemver } from "../infra/runtime-guard.js";
@@ -181,58 +181,7 @@ async function resolveRuntimeInfo(
     } finally {
       script.dispose();
     }
-    const parsed: unknown = JSON.parse(stdout);
-    if (!isRecord(parsed)) {
-      throw new Error("Runtime check returned invalid output");
-    }
-    const version = parsed[`${probeRuntime}Version`];
-    const sqliteVersion = parsed.sqliteVersion;
-    const sqliteSelectionError = parsed.sqliteSelectionError;
-    const sqliteLibraryPath = parsed.sqliteLibraryPath;
-    const probe = parsed.sqliteProbe;
-    if (
-      !(typeof version === "string" || (probeRuntime === "bun" && version === null)) ||
-      (runtime === "node" && typeof version === "string" && !parseSemver(version)) ||
-      !(typeof sqliteVersion === "string" || sqliteVersion === null) ||
-      !(typeof sqliteSelectionError === "string" || sqliteSelectionError == null) ||
-      !(
-        sqliteLibraryPath == null ||
-        (typeof sqliteLibraryPath === "string" && path.isAbsolute(sqliteLibraryPath))
-      ) ||
-      !isRecord(probe) ||
-      typeof probe.available !== "boolean" ||
-      probe.version !== sqliteVersion ||
-      typeof probe.text !== "boolean" ||
-      typeof probe.blob !== "boolean" ||
-      typeof probe.json !== "boolean" ||
-      !(probe.error === undefined || typeof probe.error === "string")
-    ) {
-      throw new Error("Runtime check returned invalid version metadata");
-    }
-    const sqliteProbe: SqliteCapabilities = {
-      available: probe.available,
-      version: sqliteVersion,
-      text: probe.text,
-      blob: probe.blob,
-      json: probe.json,
-      ...(probe.error ? { error: probe.error } : {}),
-    };
-    const capabilityError =
-      runtime === "node"
-        ? typeof parsed.bunVersion === "string"
-          ? "The executable is Bun, not Node."
-          : nodeRuntimeFailure(version, sqliteProbe)
-        : bunRuntimeFailure(version, sqliteProbe.available, sqliteVersion);
-    return {
-      status: sqliteSelectionError || capabilityError ? "unsupported" : "supported",
-      version,
-      sqliteVersion,
-      sqliteProbe,
-      ...(capabilityError ? { capabilityError } : {}),
-      nodeSharedSqlite: parsed.nodeSharedSqlite === true || parsed.nodeSharedSqlite === "true",
-      ...(sqliteSelectionError ? { sqliteSelectionError } : {}),
-      ...(typeof sqliteLibraryPath === "string" ? { sqliteLibraryPath } : {}),
-    };
+    return parseDaemonRuntimeProbeOutput(stdout, probeRuntime);
   } catch (cause) {
     // A failed exec says nothing about runtime support. Preserve its cause and launch context.
     const error = new Error(
@@ -241,6 +190,65 @@ async function resolveRuntimeInfo(
     );
     return { status: "probe-failed", error };
   }
+}
+
+/** Interpret the same capability report for direct and service-account probes. */
+export function parseDaemonRuntimeProbeOutput(
+  stdout: string,
+  probeRuntime: "node" | "bun",
+): Exclude<RuntimeInfo, { status: "probe-failed" }> {
+  const parsed: unknown = JSON.parse(stdout);
+  if (!isRecord(parsed)) {
+    throw new Error("Runtime check returned invalid output");
+  }
+  const version = parsed[`${probeRuntime}Version`];
+  const sqliteVersion = parsed.sqliteVersion;
+  const sqliteSelectionError = parsed.sqliteSelectionError;
+  const sqliteLibraryPath = parsed.sqliteLibraryPath;
+  const probe = parsed.sqliteProbe;
+  if (
+    !(typeof version === "string" || (probeRuntime === "bun" && version === null)) ||
+    (probeRuntime === "node" && typeof version === "string" && !parseSemver(version)) ||
+    !(typeof sqliteVersion === "string" || sqliteVersion === null) ||
+    !(typeof sqliteSelectionError === "string" || sqliteSelectionError == null) ||
+    !(
+      sqliteLibraryPath == null ||
+      (typeof sqliteLibraryPath === "string" && path.isAbsolute(sqliteLibraryPath))
+    ) ||
+    !isRecord(probe) ||
+    typeof probe.available !== "boolean" ||
+    probe.version !== sqliteVersion ||
+    typeof probe.text !== "boolean" ||
+    typeof probe.blob !== "boolean" ||
+    typeof probe.json !== "boolean" ||
+    !(probe.error === undefined || typeof probe.error === "string")
+  ) {
+    throw new Error("Runtime check returned invalid version metadata");
+  }
+  const sqliteProbe: SqliteCapabilities = {
+    available: probe.available,
+    version: sqliteVersion,
+    text: probe.text,
+    blob: probe.blob,
+    json: probe.json,
+    ...(probe.error ? { error: probe.error } : {}),
+  };
+  const capabilityError =
+    probeRuntime === "node"
+      ? typeof parsed.bunVersion === "string"
+        ? "The executable is Bun, not Node."
+        : nodeRuntimeFailure(version, sqliteProbe)
+      : bunRuntimeFailure(version, sqliteProbe.available, sqliteVersion);
+  return {
+    status: sqliteSelectionError || capabilityError ? "unsupported" : "supported",
+    version,
+    sqliteVersion,
+    sqliteProbe,
+    ...(capabilityError ? { capabilityError } : {}),
+    nodeSharedSqlite: parsed.nodeSharedSqlite === true || parsed.nodeSharedSqlite === "true",
+    ...(sqliteSelectionError ? { sqliteSelectionError } : {}),
+    ...(typeof sqliteLibraryPath === "string" ? { sqliteLibraryPath } : {}),
+  };
 }
 
 export function resolveBunRuntimeInfo(
@@ -379,8 +387,9 @@ export function renderSystemNodeWarning(
   const label = `System Node ${systemNode.version} at ${systemNode.path}`;
   if (systemNode.capabilityError) {
     const probe = systemNode.sqliteProbe;
-    const hint =
-      systemNode.nodeSharedSqlite && probe.text && probe.blob && probe.json && !probe.error
+    const hint = !isSupportedOpenClawNodeVersion(systemNode.version)
+      ? ` Install Node ${SUPPORTED_NODE_VERSIONS} with a supported SQLite library.`
+      : systemNode.nodeSharedSqlite && probe.text && probe.blob && probe.json && !probe.error
         ? " Upgrade the system SQLite library or install a Node build with a supported embedded library."
         : "";
     return `${label} failed its runtime check: ${systemNode.capabilityError}${hint}${selectedLabel}`;

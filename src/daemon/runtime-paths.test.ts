@@ -365,6 +365,24 @@ describe("resolveSystemNodeInfo", () => {
     expect(warning).not.toContain("Install Node");
   });
 
+  it.each(["24.22.1", "24.22.3"])(
+    "reports the repair for Node %s with shared SQLite 3.53.4",
+    async (version) => {
+      mockNodePathPresent(darwinNode);
+      vi.spyOn(processExec, "runExec").mockResolvedValue(nodeRuntime(version, "3.53.4", true));
+      const info = await resolveSystemNodeInfo({ env: {}, platform: "darwin" });
+      const warning = renderSystemNodeWarning(info);
+      expect(warning).toContain("cannot recover a mapped WAL index");
+      if (version === "24.22.1") {
+        expect(warning).toContain("Install Node >=24.22.3 <25, or >=26.12.0");
+        expect(warning).not.toContain("Upgrade the system SQLite library or");
+      } else {
+        expect(warning).toContain("Upgrade the system SQLite library or");
+        expect(warning).not.toContain("Install Node >=24.22.3");
+      }
+    },
+  );
+
   it("skips system-node candidates that resolve into version-manager paths", async () => {
     const homebrewOptNode = "/opt/homebrew/opt/node@24/bin/node";
     mockNodePathPresent(darwinNode, homebrewOptNode);

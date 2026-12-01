@@ -34,7 +34,11 @@ const probe = (options: Parameters<typeof probePackageCliNodeRuntime>[0]) =>
 const enforce = (
   options: Parameters<typeof enforceSupportedNodeRuntime>[0],
   reportError = vi.fn(),
-) => enforceSupportedNodeRuntime({ engine: EXPECTED_NODE_ENGINE_RANGE, ...options }, reportError);
+) =>
+  enforceSupportedNodeRuntime(
+    { engine: EXPECTED_NODE_ENGINE_RANGE, sqliteVersion: "3.54.1", ...options },
+    reportError,
+  );
 function expectRejectedProbe(options: Parameters<typeof probe>[0]) {
   const run = vi.fn();
   expect(probe({ ...options, run })).toBeNull();
@@ -44,9 +48,19 @@ function runtimeReply(
   execPath: string,
   version: string,
   bunVersion: string | null = null,
-  sqliteVersion: string | null = null,
+  sqliteVersion: string | null = "3.54.1",
+  sqliteSelectionPending = false,
 ) {
-  return { status: 0, stdout: JSON.stringify({ version, bunVersion, execPath, sqliteVersion }) };
+  return {
+    status: 0,
+    stdout: JSON.stringify({
+      version,
+      bunVersion,
+      execPath,
+      sqliteVersion,
+      sqliteSelectionPending,
+    }),
+  };
 }
 function expectPathRuntime(options: Parameters<typeof probe>[0], execPath: string) {
   const version = (command: string) => (command === "/opt/node/bin/node" ? "24.22.3" : "24.14.1");
@@ -54,7 +68,7 @@ function expectPathRuntime(options: Parameters<typeof probe>[0], execPath: strin
     execPath,
     version: version(execPath),
     bunVersion: null,
-    sqliteVersion: null,
+    sqliteVersion: "3.54.1",
   });
 }
 
@@ -109,11 +123,36 @@ describe("install runtime enforcement", () => {
       env: { ...process.env, npm_command: "exec" },
     });
     expect(npxResult.status).toBe(0);
+
+    writeFileSync(join(root, "package.json"), JSON.stringify({ engines: { node: ">=1.0.0" } }));
+    const disabled = spawnSync(testNodeExecPath, [scriptPath], {
+      encoding: "utf8",
+      env: { ...process.env, npm_command: "install", NODE_OPTIONS: "--no-experimental-sqlite" },
+    });
+    expect(disabled.status).toBe(1);
+    expect(disabled.stderr).toContain("could not read the SQLite version from node:sqlite");
   });
 
   it.each([
     { name: "no marker", launcher: "" },
     { name: "matching shim", accepted: true },
+    {
+      name: "macOS Bun before dylib selection",
+      pending: true,
+      sqliteVersion: null,
+      accepted: true,
+    },
+    {
+      name: "static Bun without SQLite",
+      sqliteVersion: null,
+      error: "could not read the SQLite version from node:sqlite",
+    },
+    {
+      name: "persistent Node without SQLite",
+      persistent: "supported-node",
+      sqliteVersion: null,
+      error: "could not read the SQLite version from node:sqlite",
+    },
     {
       name: "explicit Bun launcher with affected SQLite",
       sqliteVersion: "3.53.4",
@@ -145,7 +184,8 @@ describe("install runtime enforcement", () => {
     ({
       launcher = "/opt/bun/bin/bun",
       bun = "1.4.4",
-      sqliteVersion = null,
+      sqliteVersion = "3.54.1",
+      pending = false,
       persistent,
       shimMatchesBun = true,
       accepted = false,
@@ -168,6 +208,7 @@ describe("install runtime enforcement", () => {
             isNode ? (persistent === "old-node" ? "24.14.1" : "24.22.3") : "24.3.0",
             isNode ? null : bun,
             sqliteVersion,
+            pending,
           );
         },
       );

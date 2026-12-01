@@ -254,11 +254,28 @@ enum GatewayEnvironment {
                 self.logger.warning("gateway env check slow (\(elapsedMs, privacy: .public)ms)")
             }
         }
-        let expectedString = self.expectedGatewayVersionString()
-        let expected = Semver.parse(expectedString)
-
-        let projectRoot = CommandResolver.projectRoot()
-        let projectEntrypoint = CommandResolver.gatewayEntrypoint(in: projectRoot)
+        let expected = self.expectedGatewayVersionString()
+        if let gateway = CommandResolver.openclawExecutable(searchPaths: searchPaths) {
+            let status = await CLIInstaller.status(
+                location: gateway, expectedVersion: expected, preferredPaths: searchPaths)
+            let kind: GatewayEnvironmentKind
+            let version: String?
+            let message: String
+            switch status {
+            case let .ready(_, found):
+                kind = .ok
+                version = found
+                message = status.message
+            case let .incompatible(_, found, required):
+                return self.incompatibleStatus(found: found, required: required, nodeVersion: nil)
+            case .missing, .unusable:
+                message = "OpenClaw Gateway at \(gateway) could not be verified; reinstall or repair it."
+                kind = .error(message)
+                version = nil
+            }
+            return GatewayEnvironmentStatus(
+                kind: kind, nodeVersion: nil, gatewayVersion: version, requiredGateway: expected, message: message)
+        }
 
         switch await RuntimeLocator.resolve(searchPaths: searchPaths) {
         case let .failure(err):
@@ -266,62 +283,51 @@ enum GatewayEnvironment {
                 kind: .missingNode,
                 nodeVersion: nil,
                 gatewayVersion: nil,
-                requiredGateway: expectedString,
+                requiredGateway: expected,
                 message: RuntimeLocator.describeFailure(err))
         case let .success(runtime):
-            let gatewayBin = CommandResolver.openclawExecutable(searchPaths: searchPaths)
-
-            if gatewayBin == nil, projectEntrypoint == nil {
+            let projectRoot = CommandResolver.projectRoot()
+            guard let entry = CommandResolver.gatewayEntrypoint(in: projectRoot) else {
                 return GatewayEnvironmentStatus(
                     kind: .missingGateway,
                     nodeVersion: runtime.version.description,
                     gatewayVersion: nil,
-                    requiredGateway: expectedString,
+                    requiredGateway: expected,
                     message: "openclaw CLI not found in PATH; install the CLI.")
             }
-
-            let installedRaw = await self.installedGatewayVersion(
-                gatewayBin: gatewayBin,
-                projectRoot: projectRoot,
-                searchPaths: searchPaths)
-            if let gatewayBin, installedRaw == nil {
-                let message = "OpenClaw Gateway at \(gatewayBin) could not be verified; reinstall or repair it."
-                return GatewayEnvironmentStatus(
-                    kind: .error(message),
-                    nodeVersion: runtime.version.description,
-                    gatewayVersion: nil,
-                    requiredGateway: expectedString,
-                    message: message)
-            }
-            let installed = Semver.parse(installedRaw)
-
-            if let expected, let installedRaw, installed != nil,
-               !Semver.satisfiesExpectedGatewayVersion(installed: installedRaw, expected: expectedString)
+            let version = self.readLocalGatewayVersion(projectRoot: projectRoot)
+            if let version, let expected,
+               !Semver.satisfiesExpectedGatewayVersion(installed: version, expected: expected)
             {
-                let expectedText = expectedString ?? expected.description
-                return GatewayEnvironmentStatus(
-                    kind: .incompatible(found: installedRaw, required: expectedText),
-                    nodeVersion: runtime.version.description,
-                    gatewayVersion: installedRaw,
-                    requiredGateway: expectedText,
-                    message: """
-                    Gateway version \(installedRaw) is incompatible with app \(expectedText);
-                    open Connection settings to update or set up the Gateway.
-                    """)
+                return self.incompatibleStatus(
+                    found: version,
+                    required: expected,
+                    nodeVersion: runtime.version.description)
             }
-
-            let gatewayLabel = gatewayBin != nil ? "global" : "local"
-            let gatewayVersionText = installedRaw ?? "unknown"
-            let gatewayLabelText = gatewayBin != nil
-                ? "(\(gatewayLabel))"
-                : " (local: \(projectEntrypoint ?? "unknown"))"
+            let gatewayVersion = version ?? "unknown"
             return GatewayEnvironmentStatus(
                 kind: .ok,
                 nodeVersion: runtime.version.description,
-                gatewayVersion: gatewayVersionText,
-                requiredGateway: expectedString,
-                message: "Node \(runtime.version.description); gateway \(gatewayVersionText) \(gatewayLabelText)")
+                gatewayVersion: gatewayVersion,
+                requiredGateway: expected,
+                message: "Node \(runtime.version.description); gateway \(gatewayVersion) (local: \(entry))")
         }
+    }
+
+    private static func incompatibleStatus(
+        found: String,
+        required: String,
+        nodeVersion: String?) -> GatewayEnvironmentStatus
+    {
+        GatewayEnvironmentStatus(
+            kind: .incompatible(found: found, required: required),
+            nodeVersion: nodeVersion,
+            gatewayVersion: found,
+            requiredGateway: required,
+            message: """
+            Gateway version \(found) is incompatible with app \(required);
+            open Connection settings to update or set up the Gateway.
+            """)
     }
 
     // MARK: - Internals
@@ -338,30 +344,7 @@ enum GatewayEnvironment {
         return normalized
     }
 
-    static func installedGatewayVersion(
-        gatewayBin: String?,
-        projectRoot: URL,
-        searchPaths: [String]) async -> String?
-    {
-        if let gatewayBin {
-            return await self.readGatewayVersion(binary: gatewayBin, searchPaths: searchPaths)
-        }
-        return self.readLocalGatewayVersion(projectRoot: projectRoot)
-    }
-
-    private static func readGatewayVersion(binary: String, searchPaths: [String]) async -> String? {
-        let raw = await ExecutableVersionProbe.read(
-            binary: binary,
-            pathEnv: searchPaths.joined(separator: ":"),
-            logger: self.logger,
-            label: "gateway")
-        guard let normalized = self.normalizeGatewayVersionOutput(raw),
-              Semver.parse(normalized) != nil
-        else { return nil }
-        return normalized
-    }
-
-    private static func readLocalGatewayVersion(projectRoot: URL) -> String? {
+    static func readLocalGatewayVersion(projectRoot: URL) -> String? {
         let pkg = projectRoot.appendingPathComponent("package.json")
         guard let data = try? Data(contentsOf: pkg) else { return nil }
         guard

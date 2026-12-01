@@ -56,6 +56,11 @@ struct BundledGatewayPreparationTests {
               exit 0
             fi
             for argument in "$@"; do
+              if [ "$argument" = --runtime-intent-only ]; then
+                read -r version < "$OPENCLAW_PREPARATION_FIXTURE_ROOT/version"
+                printf '{"cli":{"version":"%s","runtime":{"supported":true,"sqliteVersion":"3.54.0"}}}\n' "$version"
+                exit 0
+              fi
               if [ "$argument" = --version ]; then
                 read -r version < "$OPENCLAW_PREPARATION_FIXTURE_ROOT/version"
                 printf 'OpenClaw %s\n' "$version"

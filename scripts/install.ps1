@@ -425,9 +425,10 @@ process.stdout.write(JSON.stringify(result));
         }
         $sqliteFailure = Get-NodeSqliteVersionFailure -Version $sqlite.version
         if ($nodeVersion) {
+            $packageSupported = Test-NodePackageEngine -Version $nodeVersion
             if (
                 (Test-NodeVersionSupported -Version $nodeVersion) -and
-                (Test-NodePackageEngine -Version $nodeVersion) -and
+                $packageSupported -and
                 -not $sqliteFailure -and
                 $sqlite.text -and $sqlite.blob -and $sqlite.json -and -not $sqlite.error
             ) {
@@ -441,8 +442,8 @@ process.stdout.write(JSON.stringify(result));
                     $script:NodeSecurityWarningPrinted = $true
                 }
                 return $true
-            } elseif (-not (Test-NodePackageEngine -Version $nodeVersion)) {
-                Write-Host "[!] Node.js $nodeVersion does not satisfy the target package; upgrading Node.js" -ForegroundColor Yellow
+            } elseif (-not $packageSupported -and $script:NodePackageEngine) {
+                Write-Host "[!] Node.js $nodeVersion does not satisfy the target package ($script:NodePackageEngine); upgrading Node.js" -ForegroundColor Yellow
                 return $false
             } elseif ($sqlite.available -and -not $sqlite.text -and -not $sqlite.error) {
                 Write-Host "[!] Node $nodeVersion`: node:sqlite truncates TEXT at embedded NUL (nodejs/node#61954); use 24.22.3+/26.12.0+ or a build with the fix" -ForegroundColor Yellow

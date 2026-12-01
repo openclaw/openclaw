@@ -158,10 +158,11 @@ state directory's `.env` before this branch runs.
 The service's own boot, running as `User=`, migrates its state and converges plugins.
 The unit's environment, profile, state selectors, and file ownership stay unchanged.
 
-Before replacing the package, the CLI runs only the unit's recorded runtime's
-`--version` through `runuser` as the service account, without its loader environment.
-An incompatible runtime or failed probe refuses before replacement, with the
-cause and the runtime change needed. `runuser` from util-linux must be installed.
+Before replacing the package, the CLI checks the runtime in the unit's `ExecStart`
+as the service account, with its runtime flags, working directory, and loader settings.
+It opens an in-memory database to check the SQLite binding the service actually loads.
+If that check fails or Node does not satisfy the target package's engine range,
+the CLI leaves the package and running unit alone. This check requires util-linux's `runuser`.
 
 The CLI checks that systemd reports the unit active and prints the commands to
 inspect the service. It does not assume HTTP when TLS is configured only in the

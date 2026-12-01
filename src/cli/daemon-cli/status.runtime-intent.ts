@@ -13,15 +13,18 @@ export type CliRuntimeStatus = {
   kind: "node" | "bun" | "unknown";
   execPath: string;
   supported: boolean;
+  sqliteVersion: string | null;
 };
 
 /** Diagnostics may run on unsupported Node or recover elsewhere; report the actual interpreter. */
 export async function inspectCliRuntime(): Promise<CliRuntimeStatus> {
-  const { isCurrentRuntimeSupported } = await import("../../infra/runtime-guard.js");
+  const { detectRuntime, runtimeFailure } = await import("../../infra/runtime-guard.js");
+  const details = await detectRuntime();
   return {
-    kind: process.versions.bun ? "bun" : process.versions.node ? "node" : "unknown",
+    kind: details.kind,
     execPath: process.execPath,
-    supported: await isCurrentRuntimeSupported(),
+    supported: runtimeFailure(details) === null,
+    sqliteVersion: details.sqliteVersion,
   };
 }
 

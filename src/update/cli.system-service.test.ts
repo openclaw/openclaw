@@ -104,12 +104,31 @@ const unit = {
   unitPath: "/etc/systemd/system/openclaw-gateway.service",
 };
 
+function runtimeReport(version = "24.22.3", sqliteVersion = "3.54.1") {
+  return JSON.stringify({
+    nodeVersion: version,
+    bunVersion: null,
+    sqliteVersion,
+    sqliteProbe: { available: true, version: sqliteVersion, text: true, blob: true, json: true },
+  });
+}
+
 function serviceAccountMismatch(account = "openclaw") {
   return new SystemdServiceAccountRefusalError({
     ...unit,
     serviceUser: account,
-    programArguments: [serviceNode, path.join(native.root, "dist", "index.js"), "gateway"],
-    workingDirectory: "/",
+    programArguments: [
+      serviceNode,
+      "--max-old-space-size=256",
+      path.join(native.root, "dist", "index.js"),
+      "gateway",
+    ],
+    workingDirectory: "/srv/openclaw",
+    readEnvironment: async () => ({
+      NODE_OPTIONS: "--require=./loader.cjs",
+      LD_LIBRARY_PATH: "/srv/lib",
+      SERVICE_TOKEN: "not-for-probe",
+    }),
   });
 }
 
@@ -151,7 +170,7 @@ beforeEach(async () => {
     engines: { node: native.engine },
   }));
   native.metadata.mockResolvedValue({ version: "2026.11.29", nodeEngine: ">=24.0.0" });
-  native.probe.mockResolvedValue({ code: 0, stdout: "v24.22.3\n", stderr: "" });
+  native.probe.mockResolvedValue({ code: 0, stdout: runtimeReport(), stderr: "" });
   native.install.mockImplementation(async () => {
     await fs.writeFile(
       path.join(native.root, "package.json"),
@@ -192,13 +211,29 @@ it.each([
     ).toBe("2026.11.29");
     expect(native.restart).toHaveBeenCalledOnce();
     expect(native.probe).toHaveBeenCalledWith(
-      ["/usr/sbin/runuser", "-u", "openclaw", "--", serviceNode, "--version"],
+      [
+        "/usr/sbin/runuser",
+        "-u",
+        "openclaw",
+        "--",
+        "/bin/sh",
+        "-s",
+        "--",
+        serviceNode,
+        "--max-old-space-size=256",
+        path.join(native.root, "dist/infra/daemon-runtime-probe.entry.js"),
+        "node",
+      ],
       expect.objectContaining({
         baseEnv: {},
         env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
         cwd: "/",
+        input: expect.stringContaining(
+          "cd /srv/openclaw || exit 1\nexport LD_LIBRARY_PATH=/srv/lib\nexport NODE_OPTIONS=--require=./loader.cjs\n",
+        ),
       }),
     );
+    expect(JSON.stringify(native.probe.mock.calls)).not.toContain("not-for-probe");
     expect(defaultRuntime.writeJson).toHaveBeenCalledWith(
       expect.objectContaining({ message: expect.stringContaining("readiness not verified") }),
     );
@@ -260,21 +295,37 @@ it("does not inspect activity until the blocking systemctl restart completes", a
   expect(native.active).toHaveBeenCalledOnce();
 });
 
-it.each(["exit", "spawn"])(
-  "refuses before replacement with the exact %s probe failure",
+it("refuses a future-major service runtime with affected SQLite before replacement or restart", async () => {
+  const nightly = "27.0.0-nightly2026091922ab7d77f1";
+  native.probe.mockImplementation(async (argv: string[]) => ({
+    code: 0,
+    stderr: "",
+    stdout: argv.includes("--version") ? nightly : runtimeReport(nightly, "3.53.4"),
+  }));
+  await expect(updateCommand({ yes: true })).rejects.toThrow("SQLite 3.53.4");
+  expect(native.install).not.toHaveBeenCalled();
+  expect(native.restart).not.toHaveBeenCalled();
+});
+
+it.each(["exit", "spawn", "output"])(
+  "refuses before replacement without echoing private %s diagnostics",
   async (failure) => {
-    if (failure === "exit") {
-      native.probe.mockResolvedValue({
-        code: 126,
-        stdout: "",
-        stderr: "recorded runtime permission denied",
-      });
+    const privateDetail = "synthetic-private-loader-diagnostic";
+    if (failure === "spawn") {
+      native.probe.mockRejectedValue(Object.assign(new Error(privateDetail), { code: "EACCES" }));
     } else {
-      native.probe.mockRejectedValue(new Error("recorded runtime permission denied"));
+      native.probe.mockResolvedValue({
+        code: failure === "exit" ? 126 : 0,
+        stdout: privateDetail,
+        stderr: privateDetail,
+      });
     }
     const updating = updateCommand({ yes: true });
-    await expect(updating).rejects.toThrow("recorded runtime permission denied");
     await expect(updating).rejects.toThrow("Select a compatible runtime");
+    await expect(updating).rejects.not.toThrow(privateDetail);
+    await expect(updating).rejects.toThrow(
+      failure === "spawn" ? "EACCES" : failure === "exit" ? "not executable" : "invalid output",
+    );
     expect(native.install).not.toHaveBeenCalled();
     expect(native.restart).not.toHaveBeenCalled();
   },
@@ -335,7 +386,7 @@ it("does not replace the package after the shared update deadline expires", asyn
   vi.spyOn(Date, "now").mockImplementation(() => now);
   native.probe.mockImplementationOnce(async () => {
     now += 1_100;
-    return { code: 0, stdout: "v24.22.3\n", stderr: "" };
+    return { code: 0, stdout: runtimeReport(), stderr: "" };
   });
   await expect(updateCommand({ yes: true, timeout: "1" })).rejects.toThrow("timed out");
   expect(native.install).not.toHaveBeenCalled();

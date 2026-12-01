@@ -270,6 +270,15 @@ async function readSystemdManagerCommand(
     if (expectedServiceAccount !== undefined && user !== expectedServiceAccount) {
       throw new ServiceOwnershipRefusalError("systemd-account-refused");
     }
+    const readSnapshot = () =>
+      buildSystemdCommandSnapshot({
+        programArguments,
+        workingDirectory: workingDirectory.replace(/^!/, ""),
+        inlineEnvironment,
+        environmentFileSpecs: fileSpecs,
+        unsetEnvironment: unset,
+        failOnUnavailable: opts?.requireEffective,
+      });
     const account =
       systemScope &&
       !locationOnly &&
@@ -280,7 +289,8 @@ async function readSystemdManagerCommand(
               unitName,
               unitPath: sourcePath,
               serviceUser: user,
-              programArguments,
+              programArguments: [execution[0], ...programArguments.slice(1)],
+              readEnvironment: async () => (await readSnapshot()).environment ?? {},
               workingDirectory: workingDirectory.replace(/^!/, ""),
             }))
           : os.userInfo()
@@ -312,14 +322,7 @@ async function readSystemdManagerCommand(
             fileSpecs,
           ).catch(() => UNKNOWN_SYSTEMD_OVERRIDES)
         : UNKNOWN_SYSTEMD_OVERRIDES;
-    const snapshot = await buildSystemdCommandSnapshot({
-      programArguments,
-      workingDirectory: workingDirectory.replace(/^!/, ""),
-      inlineEnvironment,
-      environmentFileSpecs: fileSpecs,
-      unsetEnvironment: unset,
-      failOnUnavailable: opts?.requireEffective,
-    });
+    const snapshot = await readSnapshot();
     if (
       systemScope &&
       typeof user === "string" &&

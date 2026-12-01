@@ -25,6 +25,7 @@ const PACKAGE_CLI_NODE_PROBE_TIMEOUT_MS = 10_000;
  *   bunVersion: string | null;
  *   execPath: string | null;
  *   sqliteVersion?: string | null;
+ *   sqliteSelectionPending?: boolean;
  * }} PackageCliNodeRuntime
  */
 
@@ -113,6 +114,7 @@ function parseNodeRuntimeProbeOutput(value) {
       bunVersion: normalizeEnvValue(parsed.bunVersion) || null,
       execPath: normalizeEnvValue(parsed.execPath) || null,
       sqliteVersion: normalizeEnvValue(parsed.sqliteVersion) || null,
+      ...(parsed.sqliteSelectionPending === true ? { sqliteSelectionPending: true } : {}),
     };
   } catch {
     return null;
@@ -364,7 +366,10 @@ export function enforceSupportedNodeRuntime(
       );
       return false;
     }
-  } else if (!nodeVersionSatisfiesPackageEngine(detectedRuntime?.version ?? null, engine)) {
+  } else if (
+    !detectedRuntime ||
+    !nodeVersionSatisfiesPackageEngine(detectedRuntime.version, engine)
+  ) {
     const requirement = engine
       ? `this OpenClaw release requires Node ${engine}.`
       : "could not read this OpenClaw release's Node requirement.";
@@ -378,8 +383,12 @@ export function enforceSupportedNodeRuntime(
     );
     return false;
   }
-  const failure =
-    detectedRuntime?.sqliteVersion && sqliteRuntimeVersionFailure(detectedRuntime.sqliteVersion);
+  if (detectedRuntime.bunVersion && detectedRuntime.sqliteSelectionPending) {
+    return true;
+  }
+  const failure = detectedRuntime.sqliteVersion
+    ? sqliteRuntimeVersionFailure(detectedRuntime.sqliteVersion)
+    : "could not read the SQLite version from node:sqlite; enable the binding, then retry installation.";
   if (failure) {
     const label = detectedRuntime.bunVersion
       ? `Bun ${detectedRuntime.bunVersion}`

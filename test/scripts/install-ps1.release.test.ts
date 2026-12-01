@@ -517,9 +517,10 @@ function Invoke-NpmCommand {
   return $script:fixtureEngine
 }
 function Fail-Install { throw 'incompatible beta runtime refused' }
-try { Main; throw 'admission missing' } catch {
+try { Main 6>&1 | Out-String -Stream -OutVariable notes; throw 'admission missing' } catch {
   if ($_.Exception.Message -ne 'incompatible beta runtime refused') { throw }
 }
+if (($notes -join ' ') -notlike '*Node.js v26.12.1*target package*>=26.13.0*') { throw 'Missing target package requirement' }
 `,
     ),
     "git-target-node-engine": installerFixture(

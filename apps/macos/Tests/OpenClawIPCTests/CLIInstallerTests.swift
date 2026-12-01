@@ -369,6 +369,10 @@ struct CLIInstallerTests {
           echo 'OpenClaw 2026.10.2'
           exit 0
         fi
+        if [ "$*" = 'gateway status --runtime-intent-only --json' ]; then
+          echo '{"cli":{"version":"2026.10.2","runtime":{"supported":true,"sqliteVersion":"3.54.0"}}}'
+          exit 0
+        fi
         echo '\(payload)'
         exit \(exitCode)
         """.write(to: executable, atomically: false, encoding: .utf8)
@@ -574,54 +578,46 @@ struct CLIInstallerTests {
             appVersion: "2026.7.2"))
     }
 
-    @Test func `compatible external CLI satisfies setup`() async throws {
-        let root = FileManager().temporaryDirectory.appendingPathComponent(
-            "openclaw-compatible-cli-\(UUID().uuidString)")
-        defer { try? FileManager().removeItem(at: root) }
-        try FileManager().createDirectory(at: root, withIntermediateDirectories: true)
+    @Test(arguments: ["supported", "unsupported", "legacy", "old-policy"])
+    func `setup uses runtime admission from the selected CLI, not a nearby Node`(runtime: String) async throws {
+        let root = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: root) }
         let executable = root.appendingPathComponent("openclaw")
         let node = root.appendingPathComponent("node")
-        try "#!/bin/sh\necho 'OpenClaw 2026.7.3'\n".write(
-            to: executable,
-            atomically: true,
-            encoding: .utf8)
-        try "#!/bin/sh\necho 'v24.22.3'\n".write(
-            to: node,
-            atomically: true,
-            encoding: .utf8)
-        try FileManager().setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
-        try FileManager().setAttributes([.posixPermissions: 0o755], ofItemAtPath: node.path)
+        let supported = runtime == "supported"
+        let admission = switch runtime {
+        case "old-policy": #"{"supported":true}"#
+        case "supported": #"{"supported":true,"sqliteVersion":"3.54.0"}"#
+        default: #"{"supported":false,"sqliteVersion":"3.53.4"}"#
+        }
+        try """
+        #!/bin/sh
+        case "$*" in
+          --version) echo 'OpenClaw 2026.7.3 (abc123)' ;;
+          'gateway status --runtime-intent-only --json')
+            [ '\(runtime)' != legacy ] || exit 1
+            echo '{"cli":{"version":"2026.7.3","runtime":\(admission)}}' ;;
+          *) exit 2 ;;
+        esac
+        """.write(to: executable, atomically: true, encoding: .utf8)
+        let pathNode = supported ? "v20.18.0" : "v24.22.3"
+        try "#!/bin/sh\necho '\(pathNode)'\n".write(to: node, atomically: true, encoding: .utf8)
+        for file in [executable, node] {
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
 
-        let status = await CLIInstaller.status(location: executable.path)
-
-        #expect(status == .ready(location: executable.path, version: "2026.7.3"))
-    }
-
-    @Test(arguments: [("v20.18.0", 0), ("v24.15.0", 1)])
-    func `matching external CLI with an unusable Node runtime needs repair`(
-        version: String,
-        exitCode: Int) async throws
-    {
-        let root = FileManager().temporaryDirectory.appendingPathComponent(
-            "openclaw-old-node-cli-\(UUID().uuidString)")
-        defer { try? FileManager().removeItem(at: root) }
-        try FileManager().createDirectory(at: root, withIntermediateDirectories: true)
-        let executable = root.appendingPathComponent("openclaw")
-        let node = root.appendingPathComponent("node")
-        try "#!/bin/sh\necho 'OpenClaw 2026.7.3'\n".write(
-            to: executable,
-            atomically: true,
-            encoding: .utf8)
-        try "#!/bin/sh\necho '\(version)'\nexit \(exitCode)\n".write(
-            to: node,
-            atomically: true,
-            encoding: .utf8)
-        try FileManager().setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
-        try FileManager().setAttributes([.posixPermissions: 0o755], ofItemAtPath: node.path)
-
-        let status = await CLIInstaller.status(location: executable.path)
-
-        #expect(status == .unusable(location: executable.path))
+        let status = await CLIInstaller.status(
+            location: executable.path,
+            expectedVersion: nil,
+            preferredPaths: [root.path])
+        let expected: CLIInstaller.Status = supported
+            ? .ready(location: executable.path, version: "2026.7.3") : .unusable(location: executable.path)
+        #expect(status == expected)
+        if runtime == "legacy" {
+            let outdated = await CLIInstaller.status(
+                location: executable.path, expectedVersion: "2026.8.1", preferredPaths: [root.path])
+            #expect(outdated == .incompatible(location: executable.path, found: "2026.7.3", required: "2026.8.1"))
+        }
     }
 
     @Test func `CLI probe preserves environment and resolves shebang tools beside executable`() {

@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveNodeService } from "../../daemon/node-service.js";
 import {
@@ -6,7 +7,7 @@ import {
 } from "../../daemon/runtime-pin-state.js";
 import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import * as systemdDefinition from "../../daemon/systemd-definition-mutation.js";
-import { inspectServiceRuntimeIntent } from "./status.runtime-intent.js";
+import { inspectCliRuntime, inspectServiceRuntimeIntent } from "./status.runtime-intent.js";
 
 vi.mock("../../daemon/runtime-pin-state.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../daemon/runtime-pin-state.js")>()),
@@ -30,6 +31,17 @@ beforeEach(() => {
   service.readDefinitionMutationCapability = vi.fn().mockResolvedValue({ kind: "writable" });
 });
 afterEach(() => vi.restoreAllMocks());
+
+it("reports the library the selected CLI actually opened for readiness", async () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    expect((await inspectCliRuntime()).sqliteVersion).toBe(
+      db.prepare("SELECT sqlite_version() AS version").get()?.version,
+    );
+  } finally {
+    db.close();
+  }
+});
 
 it.each(["gateway", "node"] as const)(
   "keeps private values out of %s revisions while observing public service identity",

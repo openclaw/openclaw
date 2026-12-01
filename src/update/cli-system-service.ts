@@ -1,4 +1,5 @@
 import path from "node:path";
+import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import {
   assertGlobalUpdateOwner,
   normalizeTag,
@@ -8,7 +9,12 @@ import {
   runUpdateStep,
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
-import { isBunRuntime, isNodeRuntime } from "../daemon/runtime-binary.js";
+import {
+  isBunRuntime,
+  isNodeRuntime,
+  resolveRuntimeScriptPosition,
+} from "../daemon/runtime-binary.js";
+import { parseDaemonRuntimeProbeOutput } from "../daemon/runtime-paths.js";
 import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
 import { execSystemctl } from "../daemon/systemd-exec.js";
 import {
@@ -16,10 +22,10 @@ import {
   resolveServiceAccountName,
   serviceAccountArgv,
 } from "../daemon/systemd-service-account-command.js";
-import { formatErrorMessage } from "../infra/errors.js";
+import { extractErrorCode, formatErrorMessage } from "../infra/errors.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { runGlobalPackageUpdateSteps } from "../infra/package-update-steps.js";
-import { isSupportedBunVersion } from "../infra/runtime-guard.js";
+import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveEffectiveUpdateChannel } from "../infra/update-channels.js";
 import { fetchNpmPackageTargetStatus } from "../infra/update-check-package-target.js";
 import {
@@ -106,7 +112,7 @@ export async function updateSystemServicePackage(
   }
   const executable = unit.programArguments[0] ?? "";
   const bun = isBunRuntime(executable);
-  const nextStep = `Select a compatible runtime in ${unit.unitName}'s ExecStart and ensure it can run as ${unit.serviceUser}, then retry. The package was not changed.`;
+  const nextStep = `Select a compatible runtime in ${unit.unitName}'s ExecStart, check its runtime flags and loader settings as ${unit.serviceUser}, then retry. The package was not changed.`;
   const runuser = await findRootOwnedRunuser();
   if (!runuser) {
     throw new Error(
@@ -123,33 +129,84 @@ export async function updateSystemServicePackage(
       cause,
     });
   });
-  // Never execute a service-account-owned runtime or its loader environment as root.
+  const script = resolveRuntimeScriptPosition(unit.programArguments).position;
+  if (typeof script !== "number") {
+    throw new Error(`The recorded runtime flags could not be identified. ${nextStep}`);
+  }
+  const environment = await unit.readEnvironment().catch(() => {
+    throw new Error(`Could not read the unit's runtime environment. ${nextStep}`);
+  });
+  // Keep loader assignments off the command line and out of the privileged runuser environment.
+  // Keep the unit's flags, but replace the application, so the probe opens only an in-memory DB.
+  const input = [
+    '[ "$(/usr/bin/id -u)" -gt 0 ] || exit 126',
+    `cd ${quoteCliArg(unit.workingDirectory || "/")} || exit 1`,
+    ...[
+      "HOME",
+      "PATH",
+      "LD_LIBRARY_PATH",
+      "LD_PRELOAD",
+      "NODE_OPTIONS",
+      "NODE_PATH",
+      "BUN_OPTIONS",
+      "OPENCLAW_SQLITE_LIBRARY",
+    ].flatMap((key) => {
+      const value = environment[key];
+      return value === undefined ? [] : [`export ${key}=${quoteCliArg(value)}`];
+    }),
+    'exec "$@"',
+    "",
+  ].join("\n");
+  const runtime = bun ? "bun" : "node";
   const probe = await runCommandWithTimeout(
-    serviceAccountArgv({ runuser, account, argv: [executable, "--version"] }),
+    serviceAccountArgv({
+      runuser,
+      account,
+      argv: [
+        "/bin/sh",
+        "-s",
+        "--",
+        ...unit.programArguments.slice(0, script),
+        path.join(root, "dist", runtimeProcessEntrypoints.daemonRuntimeProbe.distWorkerPath),
+        runtime,
+      ],
+    }),
     {
       baseEnv: {},
       env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
       cwd: "/",
+      input,
       timeoutMs: Math.min(remaining(), 10_000),
       killProcessTree: true,
     },
   ).catch((cause: unknown) => {
-    throw new Error(`Service runtime check failed: ${formatErrorMessage(cause)}. ${nextStep}`, {
-      cause,
-    });
-  });
-  if (probe.code !== 0) {
+    const code = extractErrorCode(cause);
     throw new Error(
-      `Service runtime check failed: ${probe.stderr.trim() || probe.stdout.trim() || `exit ${probe.code}`}. ${nextStep}`,
+      `Service runtime check could not start${code ? ` (${code})` : ""}. ${nextStep}`,
+    );
+  });
+  // Loader output can include unit credentials. Report only probe facts, not child output.
+  if (probe.code !== 0) {
+    const reason =
+      probe.code === 126
+        ? "permission denied or not executable"
+        : `exit ${probe.code ?? "unknown"}`;
+    throw new Error(`Service runtime check failed (${reason}). ${nextStep}`);
+  }
+  let info: ReturnType<typeof parseDaemonRuntimeProbeOutput>;
+  try {
+    info = parseDaemonRuntimeProbeOutput(probe.stdout, runtime);
+  } catch {
+    throw new Error(`Service runtime check returned invalid output. ${nextStep}`);
+  }
+  if (info.status !== "supported") {
+    throw new Error(
+      `${info.capabilityError ?? "Service SQLite library selection failed."} ${nextStep}`,
     );
   }
-  const version = probe.stdout.trim();
-  if (
-    (bun && !isSupportedBunVersion(version)) ||
-    (!bun && !satisfiesTargetNodeEngine(version, nodeEngine))
-  ) {
+  if (!bun && (!info.version || !satisfiesTargetNodeEngine(info.version, nodeEngine))) {
     throw new Error(
-      `Service runtime ${version} cannot run this package (${bun ? "supported Bun required" : `Node ${nodeEngine} required`}). ${nextStep}`,
+      `Service runtime ${info.version} cannot run this package (Node ${nodeEngine} required). ${nextStep}`,
     );
   }
   const env = await createGlobalInstallEnv(

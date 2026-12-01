@@ -626,8 +626,12 @@ guest_node_supported() {
   version="$(guest_user_cmd 'node.exe --version' | tr -d '\r' | tail -n 1)" || return 1
   node --input-type=module - "$SCRIPT_DIR/../preinstall-package-manager-warning.mjs" "$version" <<'JS'
 import { pathToFileURL } from "node:url";
-const { enforceSupportedNodeRuntime } = await import(pathToFileURL(process.argv[2]).href);
-process.exitCode = enforceSupportedNodeRuntime({ version: process.argv[3], execPath: "Windows guest PATH" }) ? 0 : 1;
+const { nodeVersionSatisfiesPackageEngine, readPackageNodeEngine } = await import(pathToFileURL(process.argv[2]).href);
+const engine = readPackageNodeEngine();
+if (!nodeVersionSatisfiesPackageEngine(process.argv[3], engine)) {
+  console.error(`[openclaw] Windows guest Node ${process.argv[3]} does not meet ${engine ?? "the package engine requirement"}; upgrade Node and retry.`);
+  process.exitCode = 1;
+}
 JS
 }
 
