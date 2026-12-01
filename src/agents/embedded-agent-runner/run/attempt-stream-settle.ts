@@ -498,6 +498,9 @@ export async function prepareEmbeddedAttemptTransport(input: {
     assertCurrent: assertRunCurrent,
   });
   const { nativeAudio, providerInput } = resolveAttemptProviderInput(attempt);
+  const audioTurnRecorder = providerInput?.includes("audio")
+    ? attempt.userTurnTranscriptRecorder
+    : undefined;
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
     (messages) => messages,
@@ -508,6 +511,9 @@ export async function prepareEmbeddedAttemptTransport(input: {
         ...provider,
         context,
         nativeAudio,
+        requiredAudioUserKey: (
+          audioTurnRecorder?.getPersistedMessage?.() ?? audioTurnRecorder?.message
+        )?.idempotencyKey,
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
         agentWorkspaceDir: attempt.workspaceDir,

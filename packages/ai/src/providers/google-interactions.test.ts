@@ -78,7 +78,7 @@ describe("google-interactions provider", () => {
     messages: [{ role: "user", content: "Hello", timestamp: 0 }],
   };
 
-  it("sends original composer audio only at the official Interactions wire boundary", async () => {
+  it("sends original composer audio only at the wire boundary even after text steering", async () => {
     mockSse(completedSse());
     const model = { ...makeInteractionsModel(), id: "gemini-3.1-flash-lite" };
     const audio = { type: "audio" as const, mimeType: "audio/webm", data: "YWJj" };
@@ -90,8 +90,10 @@ describe("google-interactions provider", () => {
         observedPayloads.push(JSON.stringify(body));
       },
       [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        requiredAudioMessageIndex: 0,
         messages: [
           { role: "user", content: [{ type: "text", text: "Hello" }, audio], timestamp: 0 },
+          { role: "user", content: "Focus on the ending", timestamp: 1 },
         ],
       }),
     }).result();
@@ -109,16 +111,28 @@ describe("google-interactions provider", () => {
             { type: "audio", mime_type: "audio/webm", data: "YWJj" },
           ],
         },
+        { type: "user_input", content: [{ type: "text", text: "Focus on the ending" }] },
       ],
     });
   });
 
-  it("never makes a text-only request when a required native voice clip has no audio", async () => {
+  it("does not let an earlier voice clip satisfy missing required audio", async () => {
     mockSse(completedSse());
     const model = { ...makeInteractionsModel(), id: "gemini-3.1-flash-lite" };
     const output = await streamGoogleInteractions(model, basicContext, {
       apiKey: "test-key",
       [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        requiredAudioMessageIndex: 1,
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "audio", mimeType: "audio/webm", data: "ZGVm" }],
+            timestamp: -1,
+          },
+          ...basicContext.messages,
+        ],
+      }),
     }).result();
     expect(output).toMatchObject({
       stopReason: "error",

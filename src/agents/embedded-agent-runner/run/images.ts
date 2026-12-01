@@ -43,6 +43,7 @@ import {
   type MediaFileRef,
   type MediaImageRef,
 } from "./images.media-refs.js";
+import { findCurrentUserTurnContextIndex } from "./pre-persisted-user-turn.js";
 import { resolvePromptImageDecisions } from "./prompt-image-decisions.js";
 import {
   type ImageFactIndex,
@@ -529,22 +530,19 @@ async function materializeVideoFact(
 async function materializePromptMediaMessages(
   messages: AgentMessage[],
   options: PromptMediaOptions,
+  requiredAudioMessageIndex = -1,
 ): Promise<AgentMessage[]> {
   let hydrated: AgentMessage[] | undefined;
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const activeUserIndex = messages.findLastIndex((message) => message.role === "user");
-  const activeAudioUserIndex = options.nativeAudio
-    ? messages.findLastIndex((message) => message.role === "user" && !message.runtimeContextCarrier)
-    : -1;
-  const activeUser = messages[activeAudioUserIndex];
-  const activeAudioBytes =
-    activeUser && options.nativeAudio
-      ? (
-          readRuntimePromptMediaFacts(activeUser) ??
-          readPersistedMediaFacts(activeUser) ??
-          []
-        ).reduce((sum, fact) => sum + (fact.nativeAudio ? (fact.sizeBytes ?? 0) : 0), 0)
-      : 0;
+  const activeAudioUser = messages[requiredAudioMessageIndex];
+  const activeAudioBytes = activeAudioUser
+    ? (
+        readRuntimePromptMediaFacts(activeAudioUser) ??
+        readPersistedMediaFacts(activeAudioUser) ??
+        []
+      ).reduce((sum, fact) => sum + (fact.nativeAudio ? (fact.sizeBytes ?? 0) : 0), 0)
+    : 0;
   const historicalAudio = { remaining: Math.max(0, MAX_NATIVE_AUDIO_BYTES - activeAudioBytes) };
   const activeAudio = { remaining: MAX_NATIVE_AUDIO_BYTES };
   for (const [index, message] of messages.entries()) {
@@ -612,7 +610,7 @@ async function materializePromptMediaMessages(
         if (isImageMediaFact(fact)) {
           projected.push(...(imagesByFact.get(factIndex) ?? []));
         } else if (options.nativeAudio && fact.nativeAudio) {
-          const isActive = index === activeAudioUserIndex;
+          const isActive = index === requiredAudioMessageIndex;
           const budget = isActive ? activeAudio : historicalAudio;
           const ref = resolveMediaFactLocalRef(fact);
           const mimeType = fact.contentType;
@@ -717,15 +715,24 @@ export async function hydratePromptMediaMessages(
 export async function materializeProviderContext(
   params: Omit<PromptMediaOptions, "provider" | "model" | "maxBytes"> & {
     context: Context;
+    requiredAudioUserKey?: string;
   },
 ): Promise<ProviderContext> {
-  const messages = await materializePromptMediaMessages(params.context.messages as AgentMessage[], {
-    ...params,
-    model: { input: ["text", "image"] },
-    provider: true,
-  });
+  const source = params.context.messages;
+  const requiredAudioMessageIndex = params.nativeAudio
+    ? findCurrentUserTurnContextIndex(source, params.requiredAudioUserKey)
+    : -1;
+  const messages = await materializePromptMediaMessages(
+    source as AgentMessage[],
+    { ...params, model: { input: ["text", "image"] }, provider: true },
+    requiredAudioMessageIndex,
+  );
   params.signal?.throwIfAborted();
-  return messages === params.context.messages
+  return messages === source && requiredAudioMessageIndex < 0
     ? (params.context as ProviderContext)
-    : ({ ...params.context, messages } as ProviderContext);
+    : ({
+        ...params.context,
+        messages,
+        ...(requiredAudioMessageIndex >= 0 ? { requiredAudioMessageIndex } : {}),
+      } as ProviderContext);
 }

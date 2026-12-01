@@ -592,22 +592,30 @@ export async function persistCompactedCurrentUserTurnReplay(params: {
   );
 }
 
-/** The key under which the current turn sits in live context: its own row or its replay copy. */
-export function resolveCurrentUserTurnContextKey(
+/** The current turn in live context: its own row or its replay copy. */
+export function findCurrentUserTurnContextIndex(
   messages: readonly AgentMessage[],
   turnKey: string | undefined,
-): string | undefined {
+): number {
   if (!turnKey) {
-    return undefined;
+    return -1;
   }
   const prefix = compactedTurnReplayKeyPrefix(turnKey);
-  const match = messages.findLast(
+  return messages.findLastIndex(
     (message) =>
       message.role === "user" &&
       "idempotencyKey" in message &&
       typeof message.idempotencyKey === "string" &&
       (message.idempotencyKey === turnKey || message.idempotencyKey.startsWith(prefix)),
   );
+}
+
+/** The key under which the current turn sits in live context. */
+export function resolveCurrentUserTurnContextKey(
+  messages: readonly AgentMessage[],
+  turnKey: string | undefined,
+): string | undefined {
+  const match = messages[findCurrentUserTurnContextIndex(messages, turnKey)];
   return match && "idempotencyKey" in match && typeof match.idempotencyKey === "string"
     ? match.idempotencyKey
     : turnKey;

@@ -20,6 +20,7 @@ import {
   resolveProviderContext,
   PROVIDER_MODEL_INPUT,
   type AudioContent,
+  type ProviderContext,
   type VideoContent,
 } from "../provider-types.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
@@ -141,17 +142,20 @@ export const streamGoogleInteractions: StreamFunction<
       const providerInput = (options?.[PROVIDER_MODEL_INPUT] ?? model.input).filter(
         (type) => type !== "audio",
       );
-      const providerContext =
+      const providerContext: ProviderContext =
         supportsAudio || providerInput.includes("video")
           ? await resolveProviderContext(context, options)
           : context;
       if (requiresAudio) {
-        const activeContent = providerContext.messages.findLast(
-          (message) => message.role === "user" && !message.runtimeContextCarrier,
-        )?.content;
+        const { requiredAudioMessageIndex } = providerContext;
+        const requiredMessage =
+          requiredAudioMessageIndex === undefined
+            ? undefined
+            : providerContext.messages[requiredAudioMessageIndex];
         if (
-          !Array.isArray(activeContent) ||
-          !activeContent.some((block) => block.type === "audio")
+          requiredMessage?.role !== "user" ||
+          !Array.isArray(requiredMessage.content) ||
+          !requiredMessage.content.some((block) => block.type === "audio")
         ) {
           throw new Error("Could not load the native voice clip. Attach it again and retry.");
         }

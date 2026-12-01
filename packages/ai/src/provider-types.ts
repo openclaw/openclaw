@@ -21,7 +21,11 @@ export type ProviderMessage =
   | ProviderUserMessage
   | Llm.AssistantHistoryMessage
   | Llm.ToolResultMessage;
-export type ProviderContext = Omit<Llm.Context, "messages"> & { messages: ProviderMessage[] };
+export type ProviderContext = Omit<Llm.Context, "messages"> & {
+  messages: ProviderMessage[];
+  /** The admitted voice turn in this provider projection, not a later steering input. */
+  requiredAudioMessageIndex?: number;
+};
 export type ProviderModel<TApi extends Llm.Api = Llm.Api> = Omit<Llm.Model<TApi>, "input"> & {
   input: ModelInputContent["type"][];
 };
