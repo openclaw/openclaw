@@ -59,60 +59,87 @@ function appendToolPair(manager: SessionManager, index: number) {
 }
 
 describe("Codex bounded assistant continuity", () => {
-  it("restores a confirmed tool-only source answer before a new thread's wake", async () => {
+  it("keeps confirmed source replies with their questions across background results and silent wakes", async () => {
     const { params, manager } = await createHistory("openai");
-    const question = "Which day follows Monday?";
-    const answer = "Tuesday follows Monday.";
-    const sourceTurnId = "channel-user:question";
-    const callId = "source-send";
-    const user = { ...userMessage(question, 1), idempotencyKey: sourceTurnId };
-    manager.appendMessage(user);
-    manager.appendMessage({
-      ...assistantMessage("", 2),
-      stopReason: "toolUse",
-      content: [
-        {
-          type: "toolCall",
-          id: callId,
-          name: "message",
-          arguments: { action: "send", message: answer },
+    const exchanges = [
+      ["Which month follows January?", "February."],
+      ["Which day follows Monday?", "Tuesday."],
+    ] as const;
+    for (const [index, [question, answer]] of exchanges.entries()) {
+      const sourceTurnId = `source-${index}`;
+      const timestamp = 3 * index;
+      const user = { ...userMessage(question, timestamp), idempotencyKey: sourceTurnId };
+      manager.appendMessage(user);
+      manager.appendMessage({
+        ...assistantMessage("", timestamp + 1),
+        stopReason: "toolUse",
+        content: [
+          {
+            type: "toolCall",
+            name: "message",
+            id: "progress",
+            arguments: { action: "send", message: "Working on it.", final: false },
+          },
+          {
+            type: "toolCall",
+            name: "message",
+            id: "send",
+            arguments: { action: "send", message: answer },
+          },
+        ],
+      });
+      const receipt = {
+        ...assistantMessage(answer, timestamp + 2),
+        provider: "openclaw",
+        model: "delivery-mirror",
+        openclawDeliveryMirror: {
+          kind: "message-tool-source-reply",
+          sourceTurnId,
+          toolCallId: "send",
+          final: true,
         },
-      ],
-    });
-    const receipt = {
-      ...assistantMessage(answer, 3),
+      };
+      const progress = {
+        ...receipt,
+        content: [{ type: "text" as const, text: "Working on it." }],
+        openclawDeliveryMirror: {
+          ...receipt.openclawDeliveryMirror,
+          toolCallId: "progress",
+          final: false,
+        },
+      };
+      manager.appendMessage(progress);
+      manager.appendMessage(receipt);
+    }
+    manager.appendMessage({
+      ...assistantMessage("Background job finished.", 6),
       provider: "openclaw",
-      model: "delivery-mirror",
-      openclawDeliveryMirror: {
-        kind: "message-tool-source-reply",
-        sourceTurnId,
-        toolCallId: callId,
-        final: true,
-      },
-    };
-    manager.appendMessage(receipt);
-    params.prompt = "Internal bookkeeping event.";
+      model: "automation-result",
+    });
+    manager.appendMessage(userMessage("Previous wake.", 7));
+    manager.appendMessage(assistantMessage("NO_REPLY", 8));
+    params.prompt = "Current wake.";
     const harness = createStartedThreadHarness();
     const run = runCodexAppServerAttempt(params);
     await run.waitForTurnAccepted();
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     await run;
-    expect(requestParams(harness, "thread/inject_items").items).toEqual([
+    const input = requestParams(harness, "turn/start").input;
+    const history = [
+      ...exchanges.map(([question, answer]) => `[user]\n${question}\n\n[assistant]\n${answer}`),
+      "[assistant]\nBackground job finished.",
+      "[user]\nPrevious wake.",
+      "[assistant]\nNO_REPLY",
+    ].join("\n\n");
+    expect(input).toEqual([
       {
-        type: "message",
-        role: "user",
-        content: [{ type: "input_text", text: expect.stringContaining(question) }],
-      },
-      {
-        type: "message",
-        role: "assistant",
-        phase: "final_answer",
-        content: [{ type: "output_text", text: answer }],
+        type: "text",
+        text: expect.stringContaining(
+          `<conversation_context>\n${history}\n</conversation_context>\n\nCurrent user request:\n${params.prompt}`,
+        ),
+        text_elements: [],
       },
     ]);
-    const input = JSON.stringify(requestParams(harness, "turn/start").input);
-    expect(input).toContain(params.prompt);
-    expect(input).not.toContain(question);
   });
 
   it("keeps pending measurements and represents repeated silent output once on a fresh thread", async () => {

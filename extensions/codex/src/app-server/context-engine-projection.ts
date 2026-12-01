@@ -7,6 +7,7 @@ import {
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
 import { asFiniteNumber, asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { confirmedSourceReplyTexts } from "./confirmed-source-reply-history.js";
 
 type CodexContextProjection = {
   developerInstructionAddition?: string;
@@ -132,6 +133,7 @@ export async function projectContextEngineAssemblyForCodex(params: {
       Math.max(DEFAULT_TEXT_PART_CHARS, Math.floor(maxRenderedContextChars / 4)),
     ),
     toolPayloadMode: params.toolPayloadMode ?? "elide",
+    confirmedSends: confirmedSourceReplyTexts(messages),
   };
   const tail: Array<{ text: string; separatorLength: number; images?: ImageContent[] }> = [];
   let retainedImageChars = 0;
@@ -474,6 +476,7 @@ export function resolveProjectionPromptBudgetTokens(params: {
 }
 
 type MessageRenderOptions = {
+  confirmedSends?: ReadonlyMap<object, string>;
   maxTextPartChars: number;
   toolPayloadMode: "elide" | "preserve";
   mediaPrepared?: boolean;
@@ -536,12 +539,17 @@ function renderMessagePart(
       : typeof record.toolUseId === "string"
         ? `tool result: ${record.toolUseId}`
         : "tool result";
+    const deliveredText = toolCall ? options.confirmedSends?.get(part) : undefined;
     if (options.toolPayloadMode !== "preserve") {
-      return "";
+      return deliveredText ?? "";
     }
     const renderPayload = toolCall ? renderToolCallPayload : renderToolResultPayload;
     const prefix = !toolCall && toolResultBody ? "" : `${label}\n`;
-    return truncateText(`${prefix}${stableJson(renderPayload(record))}`, options.maxTextPartChars);
+    const payload = truncateText(
+      `${prefix}${stableJson(renderPayload(record))}`,
+      options.maxTextPartChars,
+    );
+    return deliveredText ? `${payload}\n${deliveredText}` : payload;
   }
   return `[${type ?? "non-text"} content omitted]`;
 }
@@ -669,7 +677,7 @@ function truncateCurrentRequest(
   };
 }
 
-export function truncateOlderContext(
+function truncateOlderContext(
   text: string,
   maxChars: number,
   totalChars = text.length,
