@@ -1330,6 +1330,36 @@ const runPostgresConformance =
                     isTestFileTarget(pattern)),
               )),
         ))));
+// Reader floors: catalogs, versions, PostgreSQL steps, classifier allowlists, the classifier, the check.
+const schemaReaderFloorPaths = [
+  "src/state/openclaw-agent-schema.sql",
+  "src/state/openclaw-state-schema.sql",
+  "src/state/openclaw-schema-versions.ts",
+  "src/state/openclaw-agent-db-engine.ts",
+  "src/state/openclaw-state-db-engine.ts",
+  "src/state/postgres-schema.generated/**",
+  "src/state/openclaw-agent-db-schema-compatibility.ts",
+  "src/state/openclaw-agent-db-additive-columns.ts",
+  "src/state/openclaw-state-schema-compatibility.ts",
+  "src/state/openclaw-state-db-additive-columns.ts",
+  "src/state/openclaw-state-db-contract.ts",
+  "src/infra/sqlite-additive-column.ts",
+  "src/infra/sqlite-schema-catalog*.ts",
+  "src/infra/sqlite-schema-contract*.ts",
+  "src/infra/sqlite-schema-fingerprint.ts",
+  "src/infra/sqlite-schema-issues.ts",
+  "src/infra/sqlite-schema-sql.ts",
+  "scripts/check-schema-reader-floor.mts",
+  "scripts/lib/schema-reader-floor.mts",
+];
+const runSchemaReaderFloor =
+  existsSync("scripts/check-schema-reader-floor.mts") &&
+  eventName === "pull_request" &&
+  !docsOnly &&
+  (changedPaths === null ||
+    changedPaths.some((file) =>
+      schemaReaderFloorPaths.some((pattern) => matchesGlob(file, pattern)),
+    ));
 const runBuildArtifacts =
   runBuiltSourceVerifiers ||
   publishedDriverUpdate ||
@@ -2032,6 +2062,7 @@ const manifest = {
   run_prompt_snapshots: runNodeFull && !releaseFastLane && changedScopeHasPromptSnapshotImpact,
   run_sqlite_session_lifecycle: runSqliteSessionLifecycle,
   run_postgres_conformance: runPostgresConformance,
+  run_schema_reader_floor: runSchemaReaderFloor,
   checks_fast_core_matrix: createMatrix(checksFastCoreTasks),
   run_plugin_contracts_shards: pluginContractShards.length > 0,
   plugin_contracts_matrix: createContractMatrix(pluginContractShards, "contracts-plugins"),
@@ -2315,6 +2346,7 @@ if (hybridHostedEligible) {
       manifest.run_postgres_conformance,
       workflowEventName === "pull_request" ? 7 : 6,
     ),
+    "schema-reader-floor": count(manifest.run_schema_reader_floor),
     "skills-python": count(manifest.run_skills_python_job),
     "checks-windows": count(
       manifest.run_checks_windows,

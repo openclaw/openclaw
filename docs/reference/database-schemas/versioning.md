@@ -43,6 +43,14 @@ newer DDL. A higher floor causes an actionable schema refusal. Never lower a flo
 manually. A tolerable step must remain safe for every reader at or above its floor,
 including after an interrupted boot.
 
+Schema changes are additive by default. The `schema-reader-floor` CI check
+(`scripts/check-schema-reader-floor.mts`) fails a PR that raises a store's floor
+or changes existing tables without a version bump: a per-agent step the classifier
+rejects, every shared-state version bump, a PostgreSQL step without a supported
+lower `minReader`, a new allowlist entry for an existing table, column or index,
+and any edit to the classifier itself. The check has no in-repo bypass;
+maintainers land an intended floor raise by hand.
+
 Catalog checks permit unknown tables and nullable columns while validating known
 objects. A column-local `CHECK` is additive only if it accepts both explicit NULL
 and the NULL value omitted by an older writer; non-nullable columns, non-NULL

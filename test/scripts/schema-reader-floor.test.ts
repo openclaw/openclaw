@@ -1,0 +1,153 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import { readHeadFloorSides } from "../../scripts/check-schema-reader-floor.mts";
+import {
+  evaluateSchemaReaderFloor,
+  type FloorInput,
+  type PostgresStep,
+  type SchemaFamily,
+} from "../../scripts/lib/schema-reader-floor.mts";
+
+type Sides = Awaited<ReturnType<typeof readHeadFloorSides>>;
+let current: Sides;
+
+beforeAll(async () => {
+  current = await readHeadFloorSides();
+});
+
+// One existing table and an unreferenced nullable column per store.
+const FIXTURE = {
+  agent: { table: "session_windows", column: "  previous_session_id TEXT,\n" },
+  state: { table: "cron_jobs", column: "  declaration_key TEXT,\n" },
+} as const;
+
+function addColumn(sql: string, table: string, definition: string): string {
+  const opener = `CREATE TABLE IF NOT EXISTS ${table} (\n`;
+  return sql.replace(opener, `${opener}  ${definition},\n`);
+}
+
+function dropColumn(sql: string, table: string, line: string): string {
+  const start = sql.indexOf(`CREATE TABLE IF NOT EXISTS ${table} (\n`);
+  return sql.slice(0, start) + sql.slice(start).replace(line, "");
+}
+
+function evaluate(
+  family: SchemaFamily,
+  change: {
+    sql?: (sql: string) => string;
+    bump?: boolean;
+    postgresSteps?: PostgresStep[];
+    compatibility?: Sides[SchemaFamily]["compatibility"];
+  } = {},
+  changedGuardFiles: string[] = [],
+) {
+  const base = { agent: current.agent, state: current.state };
+  const before = current[family];
+  const head: FloorInput["head"] = {
+    agent: { ...current.agent, postgresSteps: [] },
+    state: { ...current.state, postgresSteps: [] },
+  };
+  head[family] = {
+    version: before.version + (change.bump ? 1 : 0),
+    sql: change.sql ? change.sql(before.sql) : before.sql,
+    compatibility: change.compatibility ?? before.compatibility,
+    postgresSteps: change.postgresSteps ?? [],
+  };
+  return evaluateSchemaReaderFloor({ base, head, changedGuardFiles });
+}
+
+it("passes current main", () => {
+  expect(evaluate("agent")).toEqual([]);
+});
+
+describe.each(["agent", "state"] as const)("%s store", (family) => {
+  const { table, column } = FIXTURE[family];
+
+  it("passes a nullable column without a version bump", () => {
+    expect(evaluate(family, { sql: (sql) => addColumn(sql, table, "floor_probe TEXT") })).toEqual(
+      [],
+    );
+  });
+
+  it("fails a non-null column without a version bump", () => {
+    const [message, ...rest] = evaluate(family, {
+      sql: (sql) => addColumn(sql, table, "floor_probe TEXT NOT NULL DEFAULT ''"),
+    });
+    expect(rest).toEqual([]);
+    expect(message).toContain("without a version bump");
+    expect(message).toContain(`floor_probe TEXT NOT NULL DEFAULT ''\` on table \`${table}\``);
+    expect(message).toContain("`floor_probe TEXT`");
+  });
+
+  it("fails a dropped column", () => {
+    const [message] = evaluate(family, { sql: (sql) => dropColumn(sql, table, column) });
+    expect(message).toContain(`table \`${table}\` loses column`);
+  });
+
+  it("fails a non-null column with a version bump and names the floors", () => {
+    const version = current[family].version;
+    const [message] = evaluate(family, {
+      bump: true,
+      sql: (sql) => addColumn(sql, table, "floor_probe INTEGER NOT NULL DEFAULT 0"),
+    });
+    expect(message).toContain(`floor rises from ${version} to ${version + 1}`);
+  });
+
+  it("fails an allowlist entry for an existing column", () => {
+    const name =
+      family === "agent" ? "AGENT_SCHEMA_COMPATIBILITY" : "STATE_RUNTIME_SCHEMA_COMPATIBILITY";
+    const compatibility = current[family].compatibility;
+    const target = family === "agent" ? "session_windows.session_key" : "cron_jobs.job_id";
+    const [message, ...rest] = evaluate(family, {
+      compatibility: {
+        ...compatibility,
+        [name]: {
+          ...compatibility[name],
+          allowedMissingColumns: [...(compatibility[name]?.allowedMissingColumns ?? []), target],
+        },
+      },
+    });
+    expect(rest).toEqual([]);
+    expect(message).toContain(`\`${name}.allowedMissingColumns\` gains \`${target}\``);
+  });
+});
+
+it("keeps the per-agent floor for a nullable column step and fails the shared-state step", () => {
+  expect(
+    evaluate("agent", {
+      bump: true,
+      sql: (sql) => addColumn(sql, "session_windows", "floor_probe TEXT"),
+    }),
+  ).toEqual([]);
+  const [message] = evaluate("state", {
+    bump: true,
+    sql: (sql) => addColumn(sql, "cron_jobs", "floor_probe TEXT"),
+  });
+  expect(message).toContain("raises its floor on every version bump");
+  expect(message).toContain("CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS");
+});
+
+it("requires a declared PostgreSQL floor that the SQLite step supports", () => {
+  const agent = current.agent.version;
+  const sql = addColumn(current.agent.sql, "session_windows", "floor_probe TEXT");
+  expect(
+    evaluate("agent", { bump: true, sql: () => sql, postgresSteps: [{ version: agent + 1 }] })[0],
+  ).toContain("declares no lower floor");
+  expect(
+    evaluate("agent", {
+      bump: true,
+      sql: () => sql,
+      postgresSteps: [{ version: agent + 1, minReader: agent }],
+    }),
+  ).toEqual([]);
+  const state = current.state.version;
+  const messages = evaluate("state", {
+    bump: true,
+    postgresSteps: [{ version: state + 1, minReader: state }],
+  });
+  expect(messages[1]).toContain("has no check that a step is additive");
+});
+
+it("fails any classifier edit", () => {
+  const [message] = evaluate("agent", {}, ["src/infra/sqlite-schema-contract.ts"]);
+  expect(message).toContain("cannot be decided cheaply");
+});

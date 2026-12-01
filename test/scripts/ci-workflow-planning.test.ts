@@ -398,6 +398,25 @@ describe("PostgreSQL conformance selection", () => {
     expect(result.outputs.run_postgres_conformance).toBe(String(selected));
   });
 
+  it.each<[string[] | null, boolean, Partial<Parameters<typeof runCiManifestFixture>[0]>?]>([
+    [["src/state/openclaw-agent-schema.sql"], true],
+    [["src/state/openclaw-state-db-additive-columns.ts"], true],
+    [["src/infra/sqlite-schema-contract.ts"], true],
+    [["src/infra/unrelated.ts"], false],
+    [["src/state/openclaw-agent-schema.sql"], false, { eventName: "push" }],
+    [["src/state/openclaw-agent-schema.sql"], false, { targetFiles: [] }],
+  ])("selects the reader-floor check for %j: %s (%j)", (changedPaths, selected, options) => {
+    const result = runCiManifestFixture({
+      bundledPlanner: true,
+      eventName: "pull_request",
+      changedPaths,
+      targetFiles: ["scripts/check-schema-reader-floor.mts"],
+      ...options,
+    });
+    expect(result.status, result.output).toBe(0);
+    expect(result.outputs.run_schema_reader_floor).toBe(String(selected));
+  });
+
   it.each([
     { label: "missing module", source: null, error: "" },
     { label: "missing export", source: "export {};", error: "" },
@@ -13756,6 +13775,7 @@ describe("ci workflow guards", () => {
       "docker-seed-e2e",
       "published-driver-update",
       "postgres-conformance",
+      "schema-reader-floor",
       "pr-failure-report",
     ];
 
