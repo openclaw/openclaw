@@ -102,6 +102,10 @@ export const validateUsersGitHubDisconnectParams = createProtocolValidator(
   S.UsersGitHubDisconnectParamsSchema,
   Checks.isUsersGitHubDisconnectParams,
 );
+export const validateUsersGitHubPublishingPreferenceParams = createProtocolValidator(
+  S.UsersGitHubPublishingPreferenceParamsSchema,
+  Checks.isUsersGitHubPublishingPreferenceParams,
+);
 export const validateUsersSelfResult = createProtocolValidator(
   S.UsersSelfResultSchema,
   Checks.isUsersSelfResult,

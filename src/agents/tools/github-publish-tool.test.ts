@@ -12,7 +12,8 @@ import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "./gateway-caller-context.js";
-import { createGitHubPublishTool, githubPublishToolDefinition } from "./github-publish-tool.js";
+import { githubPublishToolDefinition } from "./github-publish-parameters.js";
+import { createGitHubPublishTool } from "./github-publish-tool.js";
 import { callInProcessGatewayTool } from "./in-process-gateway.js";
 
 vi.mock("./in-process-gateway.js", async (importOriginal) => ({
@@ -452,6 +453,31 @@ it.each([undefined, false, true])(
       idempotencyKey: "tool-call-1",
       ...args,
     });
+  },
+);
+
+it("explicitly selects shared publication without changing the default", async () => {
+  const { callGateway, execute, tool } = setup();
+  expect(Value.Check(tool.parameters, { publisher: "shared" })).toBe(true);
+  expect(Value.Check(tool.parameters, { publisher: "personal" })).toBe(true);
+  await execute({ publisher: "shared", title: "Publish the fix", body: "What changed" });
+  expect(callGateway).toHaveBeenCalledWith("sessions.github.publish", {
+    sessionKey: caller.sessionKey,
+    idempotencyKey: "choice",
+    selection: { source: "shared" },
+    title: "Publish the fix",
+    body: "What changed",
+  });
+});
+
+it.each(["readiness", "edit", "create_issue"])(
+  "rejects publisher on %s rather than ignoring the requested identity",
+  async (action) => {
+    const { callGateway, execute } = setup();
+    await expect(execute({ action, publisher: "personal" })).rejects.toThrow(
+      "publisher is accepted only with action publish",
+    );
+    expect(callGateway).not.toHaveBeenCalled();
   },
 );
 

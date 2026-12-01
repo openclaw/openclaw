@@ -523,6 +523,20 @@ Account discovery through `sessions.github.options` is unchanged.
 
 ### Publish with your account
 
+Connect **My GitHub** once in **Settings → Profile → GitHub accounts**, then ask
+the agent to publish a PR as you. The agent supplies the title and description
+and calls `github_publish` with `publisher: "personal"`. By default, this prepares
+the PR without pushing or publishing: use **Publish as me** to publish the saved
+title and description. On **My GitHub**, enable **Allow conversational publishing**
+to let an explicit chat request publish without the button. This per-person setting
+is off by default. The Gateway uses
+the authenticated requesting person's connection, not the session creator's.
+The tool waits for the current turn's workspace handoff before publishing.
+Existing profiles, conversations, sign-in and co-author settings are unchanged.
+A missing personal connection asks you to connect it; it never substitutes the
+shared account. Omitting `publisher`, or choosing `"shared"`, retains shared
+publication behavior.
+
 New publications create an open PR by default. Ask the agent to publish a draft to use `draft: true` on `github_publish`; omitting `draft` or setting it to `false` creates an open PR. This choice applies only when creating a PR. Publishing more changes to an existing PR preserves its current draft or open state.
 
 The account arrow beside **Publish PR** appears only when both shared and personal accounts are available. Its compact menu shows account names and the selected account; the effective shared account remains the default. With only a shared account, use **Publish PR** directly. With only **My GitHub**, the **Publish as @account** button explicitly selects that account and requests publication in one click; discovery alone never selects personal credentials. If the same account is connected through both routes, the menu labels them separately. On mobile, account rows show each account's GitHub avatar, or its initials when the image cannot load. Personal publication requires an idle session with a reconciled worktree or accepted repository checkpoint.
@@ -561,7 +575,7 @@ An invited **Participate** turn can publish through the shared publisher when it
 
 Participants cannot select another publishing session, inspect through the full-write action, merge, or close PRs. PR reads and edits use the participant's own verified authorship or original shared publication, not the creator's or publisher's authority. A participant's `workspacePath` must be the current conversation's exact permitted root; it cannot select another host folder.
 
-Personal GitHub is a Gateway-brokered publication connection, not a session-wide shell identity. Ordinary agent `git`/`gh` commands and repository previews and discovery keep their existing credential behavior. Model-initiated publication also keeps its shared credential behavior including invited-participant turns. OpenClaw cloud workers use the shared execution identity, never your personal connection. For a repository-only session, finish the current turn and wait for its accepted Git-normalized checkpoint. Personal publication is available while the worker is idle or after Stop, without a Gateway checkout. Remote sessions sourced from a Gateway worktree still require **Stop cloud device…** before personal publication. See [`tools.github`](/gateway/config-tools#tools-github) for shared agent execution.
+Personal GitHub is a Gateway-brokered publication connection, not a session-wide shell identity. Ordinary agent `git`/`gh` commands and repository previews and discovery keep their existing credential behavior. Model-initiated publication uses the shared account unless you ask to publish as you; invited-participant turns remain shared-only. OpenClaw cloud workers use the shared execution identity, never your personal connection. For a repository-only session, personal publication waits for the accepted Git-normalized checkpoint and is available while the worker is idle or after Stop, without a Gateway checkout. Remote sessions sourced from a Gateway worktree still require **Stop cloud device…** before personal publication. See [`tools.github`](/gateway/config-tools#tools-github) for shared agent execution.
 
 For repository-only publication, the normal worker GitHub execution identity must be available and able to read the session repository and the PR base repository. These are the same repository unless the session publishes from a fork to its upstream parent; this does not require two identities or tokens. The worker integrates the accepted checkpoint with the current base using that execution identity. Your selected personal account still owns the final Gateway API, branch and PR writes. If the execution identity is missing or cannot read either repository, publication stops and keeps the failed request and checkpoint; it never forwards your personal token or silently uses anonymous access. Verify the execution account and its repository access, then use **Choose a new publication** to explicitly publish again. This requirement does not change ordinary worker Git or GitHub CLI capabilities.
 

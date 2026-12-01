@@ -343,9 +343,13 @@ it("binds inherited participant callers and task handoffs to their exact target"
   expect(() => recovered.assertCurrent()).toThrow();
 });
 
-it.each([false, true])(
-  "publishes participants through shared RPC with linked personal credentials=%s",
-  async (linked) => {
+it.each([
+  { linked: false, explicitShared: false },
+  { linked: true, explicitShared: false },
+  { linked: true, explicitShared: true },
+])(
+  "publishes participants through shared RPC: $linked personal, $explicitShared explicit shared",
+  async ({ linked, explicitShared }) => {
     const f = await participantFixture();
     const personal = vi.spyOn(f.coordinator, "requestPersonalForSessionV2");
     const source = (await prepareGatewayOperatorRunAuthority({
@@ -419,7 +423,10 @@ it.each([false, true])(
         f.captured.requester.assertCurrent,
       );
     }
-    const first = await rpc("publish", { idempotencyKey: "accountless-shared" });
+    const first = await rpc("publish", {
+      idempotencyKey: "accountless-shared",
+      ...(explicitShared ? { selection: { source: "shared" } } : {}),
+    });
     expect(first).toMatchObject({ status: "published", publisher: { accountId: 42 } });
     expect(f.readRequester(first.requestId)?.actor).toEqual({
       kind: "operator",

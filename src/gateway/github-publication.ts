@@ -55,6 +55,7 @@ import {
   type GitHubPublicationRequesterPolicyV2,
   type GitHubPublicationRequesterV2,
 } from "./github-publication-requester.js";
+import { requestGitHubSessionPublication } from "./github-publication-session-request.js";
 import { bindGitHubPublicationSourceLifetime } from "./github-publication-source.js";
 import {
   claimGitHubPublicationExecutionAsync,
@@ -70,7 +71,6 @@ import {
   sameWorktree,
 } from "./github-publication-workspace.js";
 import { createRepositoryGitHubPublicationCoordinator } from "./github-repository-publication.js";
-import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 import type {
   WorkerSessionPlacementStore,
   WorkerSessionTurnClaim,
@@ -584,22 +584,13 @@ export function createGitHubPublicationCoordinator(params: {
       );
     },
     async requestForSessionV2(input: Parameters<typeof methods.requestForSessionV2>[0]) {
-      if (!isGitHubPublicationRequesterV2(input.requester)) {
-        throw new Error("GitHub publication requires a host-prepared V2 requester.");
-      }
-      assertCurrent();
-      if (!input.sessionKey) {
-        throw new Error("GitHub publication requires an authoritative session.");
-      }
-      const loaded = await loadGatewaySessionEntryReadOnlyInWorker({
-        cfg: params.getCommittedRuntimeConfig(),
-        key: input.sessionKey,
-        agentId: input.agentId,
-        assertActive: assertCurrent,
+      return requestGitHubSessionPublication(input, {
+        config: params.getCommittedRuntimeConfig(),
+        assertCurrent,
+        shared: methods,
+        personal,
+        repository,
       });
-      return loaded.entry?.repositoryWorkspaceId
-        ? repository.requestForSessionV2(input)
-        : methods.requestForSessionV2(input);
     },
     /** @deprecated Use requestPersonalForSessionV2; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
     async requestPersonalForSession(
