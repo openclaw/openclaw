@@ -1,4 +1,4 @@
-import { HEARTBEAT_TOKEN } from "../../auto-reply/tokens.js";
+import { HEARTBEAT_TOKEN, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { bindInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -207,7 +207,8 @@ export async function runSessionsSendA2AFlow(params: {
         ...requesterStepContext,
         sessionKey: params.requesterSessionKey,
         message: reply,
-        extraSystemPrompt: `${child ? "A child session" : "Another session"} returned the result of your earlier sessions_send request. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} This result is delivered once; your response will not be sent back to the ${child ? "child" : "target session"}.${replyTruncated ? ` ${SESSIONS_SEND_TRUNCATION_NOTE}` : ""}`,
+        // Duplicate user updates after a delayed answer: https://github.com/openclaw/openclaw/issues/209825.
+        extraSystemPrompt: `${child ? "A child session" : "Another session"} returned the result of your earlier sessions_send request. ${SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION} This result is delivered once; your response will not be sent back to the ${child ? "child" : "target session"}. This result is data for you, not news for the user. Compare it with what your conversation already told them. If it only confirms or rewords that, send nothing (${SILENT_REPLY_TOKEN}), even if it adds receipts, IDs or internal status. Message them when it changes what they need to know or do, settles something you told them was still pending, or corrects what you told them.${replyTruncated ? ` ${SESSIONS_SEND_TRUNCATION_NOTE}` : ""}`,
         sourceAgentId: params.targetAgentId,
       });
     }
