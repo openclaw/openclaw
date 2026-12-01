@@ -395,12 +395,18 @@ internal class WearGatewayRepository(
 
   suspend fun sessions(
     expectedNodeId: String? = null,
-    selectedSessionKey: String? = null,
+    selectedSession: WearSession? = null,
+    expectedGatewayRoute: String? = null,
     capabilities: Set<WearProxyCapability> = emptySet(),
     limit: Int = 30,
     offset: Int? = null,
     search: String? = null,
   ): WearSessionList {
+    val lookup =
+      selectedSession?.takeIf {
+        WearProxyCapability.ScopedSessionSelectionLookup in capabilities &&
+          expectedGatewayRoute != null && it.gatewayRoute == expectedGatewayRoute && it.phoneNodeId == expectedNodeId
+      }
     val response =
       request(WearRpcMethod.SessionsList, expectedNodeId, requirePreferredNode = false) {
         put("limit", limit)
@@ -408,8 +414,9 @@ internal class WearGatewayRepository(
           offset?.let { put("offset", it) }
           search?.takeIf(String::isNotBlank)?.let { put("search", it) }
         }
-        if (WearProxyCapability.SessionSelectionLookup in capabilities) {
-          selectedSessionKey?.takeIf(String::isNotBlank)?.let { put("selectedSessionKey", it) }
+        if (lookup != null) {
+          put("selectedSessionKey", lookup.key)
+          put("gatewayRoute", lookup.gatewayRoute)
         }
       }
     val result = response.payload.asObject("sessions.list")
@@ -424,7 +431,7 @@ internal class WearGatewayRepository(
       eventSequence = response.eventSequence,
       phoneNodeId = response.sourceNodeId,
       activeAgentId = result.string("activeAgentId"),
-      selectedSessionValid = result.boolean("selectedSessionValid") ?: false,
+      selectedSessionValid = lookup != null && lookup.gatewayRoute == gatewayRoute && result.boolean("selectedSessionValid") == true,
       hasMore = result.boolean("hasMore") ?: false,
       nextOffset = result.long("nextOffset")?.toInt(),
     )
