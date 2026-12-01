@@ -10,6 +10,8 @@ const enProfile = {
       description:
         "Connect your Discord identity to this profile. Your existing permissions and channel access rules still apply.",
       unavailable: "Discord account linking isn’t configured. Ask an admin to enable it.",
+      noGatewayAccount:
+        "An admin needs to set up a Discord account on this Gateway before you can link yours.",
       gatewayAccount: "Discord account",
       connect: "Connect Discord",
       connectShort: "Connect",
@@ -22,6 +24,22 @@ const enProfile = {
       startFailed: "Couldn’t start Discord sign-in. Try again.",
       incomplete: "Couldn’t complete Discord sign-in. Try again.",
     },
+    channelAccounts: {
+      title: "Channel accounts",
+      description:
+        "Link a chat account you use with this Gateway's bot. Messages from a linked account act with your permissions; if your role includes admin access, the account gets channel-owner authority.",
+      none: "No channel accounts are set up",
+      linked: "Linked",
+      notConnected: "Not connected",
+      connect: "Connect",
+      connectLabel: "Connect {channel}",
+      remove: "Remove",
+      removeLabel: "Remove {channel} link",
+      sendCode:
+        "Send this to the bot in a direct message before {expires}. Don’t share it; anyone who sends it links their account to your profile.",
+      codeFailed: "Couldn’t create a link code. Try again.",
+      reconnect: "Reconnect to manage your channel accounts.",
+    },
     openclawId: {
       title: "OpenClaw ID",
       notLinked: "Not linked",
@@ -32,7 +50,7 @@ const enProfile = {
       unlink: "Unlink",
       ownerOf: "{email} · Owner of {claw}",
       linkedElsewhere:
-        "This OpenClaw ID is already linked to another profile. Merge that profile into this one in Users, or unlink it there first.",
+        "This OpenClaw ID is already linked to another profile. Unlink it from that profile first. If both profiles belong to you, an admin can merge them instead.",
       profileLinked:
         "This profile is already linked to an OpenClaw ID. Unlink it first to link another.",
       failed: "Couldn’t update the OpenClaw ID link. Try again.",
@@ -86,6 +104,7 @@ const enProfile = {
         "Verified sign-in identity, not permission to publish. Manage publishing access separately.",
       githubVerified: "Verified",
       githubUnavailable: "Unavailable",
+      githubSetup: "Sign in with GitHub through Cloudflare Access or Tailscale Serve to verify it.",
       githubUnavailableDescription:
         "No single verified GitHub sign-in account is available to display.",
       ownerGithubDescription:
@@ -123,6 +142,7 @@ export const registerProfileEnglish = Object.assign(
     // Shared menu/search labels stay eager; editor copy loads with its consumers.
     Object.assign(en.profilePage, {
       discord: enProfile.profilePage.discord,
+      channelAccounts: enProfile.profilePage.channelAccounts,
       openclawId: enProfile.profilePage.openclawId,
     });
     en.profilePage.access = enProfile.profilePage.access;

@@ -120,10 +120,45 @@ describe("extractFileContentFromSource", () => {
     ).rejects.toThrow(/Unsupported image MIME type: video\//);
   });
 
-  const legacyText = "Café notes: résumé et météo pour demain.";
   const legacyBytes = Buffer.from("Café notes", "latin1");
   const windows1252Bytes = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x20, 0x80]);
   const utf8Bytes = Buffer.from("café €");
+  const inferredDecodingCases = (
+    [
+      [0x80, "€"],
+      [0x82, "‚"],
+      [0x85, "…"],
+      [0x91, "‘"],
+      [0x94, "”"],
+      [0x97, "—"],
+      [0xa3, "£"],
+      [0xe9, "é"],
+    ] as const
+  ).flatMap(([byte, character]) =>
+    (["windows-1252", "utf8"] as const).flatMap((encoding) =>
+      [32, 4095, 16_383].map((offset): [string, Buffer, undefined, string] => {
+        const prefix = "Café notes: ";
+        // Keep a legacy byte inside the 4 KiB sniff window even when the probe is past it.
+        const prefixBytes =
+          encoding === "windows-1252"
+            ? Buffer.concat([Buffer.from("Caf"), Buffer.from([0xe9]), Buffer.from(" notes: ")])
+            : Buffer.from(prefix, "utf8");
+        const paddingLength = offset - prefixBytes.length;
+        const bytes = Buffer.concat([
+          prefixBytes,
+          Buffer.alloc(paddingLength, 0x61),
+          encoding === "windows-1252" ? Buffer.from([byte]) : Buffer.from(character, "utf8"),
+          Buffer.from("\nfin"),
+        ]);
+        return [
+          `inferred ${encoding} ${character} at byte ${offset}`,
+          bytes,
+          undefined,
+          `${prefix}${"a".repeat(paddingLength)}${character}\nfin`,
+        ];
+      }),
+    ),
+  );
   const decodingCases: [
     name: string,
     buffer: Buffer,
@@ -131,7 +166,7 @@ describe("extractFileContentFromSource", () => {
     text: string,
     limits?: Parameters<typeof resolveInputFileLimits>[0],
   ][] = [
-    ["inferred legacy text", Buffer.from(legacyText, "latin1"), undefined, legacyText],
+    ...inferredDecodingCases,
     ...[
       'text/plain; charset="windows-1252"',
       'Text/Plain; Charset="WINDOWS-1252"',

@@ -200,10 +200,15 @@ function createVariantDeclarations(params: {
   if (!append("};")) {
     return undefined;
   }
-  const fallback = names.join(" | ");
+  // Both overloads share the complete union; constrain the inferred key so the
+  // conditional also needs only one fallback.
+  const fallback = `${prefix}Output`;
+  if (!append(`type ${fallback} = ${names.join(" | ")};`)) {
+    return undefined;
+  }
   if (
     !append(
-      `declare function ${callableName}<const Input extends ${inputName}>(input: Input): Promise<Input extends { ${JSON.stringify(variants.inputProperty)}: infer Value } ? Value extends keyof ${mappingName} ? ${mappingName}[Value] : ${fallback} : ${fallback}>;`,
+      `declare function ${callableName}<const Input extends ${inputName}>(input: Input): Promise<Input extends { ${JSON.stringify(variants.inputProperty)}: infer Value extends keyof ${mappingName} } ? ${mappingName}[Value] : ${fallback}>;`,
     ) ||
     !append(
       `declare function ${callableName}(input${optional ? "?" : ""}: ${inputName}): Promise<${fallback}>;`,

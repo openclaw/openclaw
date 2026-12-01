@@ -132,8 +132,9 @@ enum AuthenticatedControlUI {
     {
         guard let config, let pageURL else { return nil }
         var payload: [String: Any] = ["gatewayUrl": config.url.absoluteString]
-        let token = config.token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let password = config.password?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let credentials = config.operatorCredentials
+        let token = credentials.token?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let password = credentials.password?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let storedToken = storedOperatorToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let usesNativeConnectAuth = Self.storedOperatorAuthorization(
             config: config,

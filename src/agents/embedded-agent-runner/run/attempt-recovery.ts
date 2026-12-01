@@ -2,12 +2,12 @@ import { isResponsesOutputLimitToolCallError } from "@openclaw/ai/diagnostics";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import { isCompactionReplayCheckpoint } from "@openclaw/ai/transports";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
+import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { emitDiagnosticsTimelineEvent } from "../../../infra/diagnostics-timeline.js";
 import { formatErrorMessage, toErrorObject } from "../../../infra/errors.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../../defaults.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   findCliTerminalStopError,
@@ -24,6 +24,7 @@ import { observeReplyDelivery } from "../../reply-completion.js";
 import type { normalizeUsage } from "../../usage.js";
 import { resolveSourceReplyDelivery } from "../delivery-evidence.js";
 import { log } from "../logger.js";
+import { isEmbeddedRunReplaySafe } from "../transcript-conflict.js";
 import type { EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
 import type { createUsageAccumulator } from "../usage-accumulator.js";
 import type { NormalizedEmbeddedRunAttempt } from "./attempt-normalization.js";
@@ -70,7 +71,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     typeof recoverEmbeddedRunTimeout
   >[0]["resolveContextEnginePluginId"];
   buildRuntimeSettings: Parameters<typeof recoverEmbeddedRunTimeout>[0]["buildRuntimeSettings"];
-  armPostCompactionGuard: () => void;
   usageAccumulator: ReturnType<typeof createUsageAccumulator>;
   lastRunPromptUsage: ReturnType<typeof normalizeUsage> | undefined;
   runtimeAuthRetry: boolean;
@@ -88,7 +88,11 @@ export async function recoverEmbeddedRunAttempt(input: {
       lastRetryFailoverReason: FailoverReason | null;
       thinkLevel: ReturnType<PreparedRuntime["snapshot"]>["thinkLevel"];
     }
-  | { action: "proceed" }
+  | {
+      action: "proceed";
+      /** Hand the settled turn to the next model fallback, which continues its transcript. */
+      transcriptContinuationFallback?: { unsettledTail: boolean };
+    }
 > {
   const {
     runInput,
@@ -131,6 +135,10 @@ export async function recoverEmbeddedRunAttempt(input: {
   const midTurnPrecheck =
     promptErrorSource === "precheck" && attempt.preflightRecovery?.source === "mid-turn";
   const settledEvidence = resolveSettledToolBatchEvidence(attempt, { midTurn: midTurnPrecheck });
+  // The context-pressure owner stops for maintenance only at a boundary it proved
+  // continuable, and maintenance always continues the turn.
+  const boundaryMaintenance =
+    promptErrorSource === "precheck" && attempt.preflightRecovery?.pressure === "maintenance";
   // Project decisions at their existing return points; diagnostics never decide
   // replay safety or imply that recorded tool results prove settled side effects.
   const recordRecoveryDecision = (
@@ -140,13 +148,16 @@ export async function recoverEmbeddedRunAttempt(input: {
       | "live_model_switch"
       | "timeout_recovery"
       | "transient_retry"
+      | "item_conflict"
       | "replay_unsafe"
+      | "settled_tools_fallback"
       | "overflow_recovery"
       | "overflow_unrecoverable"
       | "harness_retry"
       | "harness_retry_unavailable"
       | "prompt_failure"
       | "prompt_recovery"
+      | "boundary_maintenance"
       | "no_recovery",
   ) => {
     emitDiagnosticsTimelineEvent(
@@ -303,8 +314,8 @@ export async function recoverEmbeddedRunAttempt(input: {
     sessionPersistence: params.sessionPersistence,
     sessionKey: runInput.resolvedSessionKey,
     agentId: params.agentId,
-    defaultProvider: DEFAULT_PROVIDER,
-    defaultModel: DEFAULT_MODEL,
+    defaultProvider: preparedRuntime.provider,
+    defaultModel: preparedRuntime.modelId,
     currentProvider: preparedRuntime.provider,
     currentModel: preparedRuntime.modelId,
     currentAgentRuntimeOverride: params.agentHarnessRuntimeOverride,
@@ -321,8 +332,8 @@ export async function recoverEmbeddedRunAttempt(input: {
       cfg: params.config,
       sessionKey: runInput.resolvedSessionKey,
       agentId: params.agentId,
-      defaultProvider: DEFAULT_PROVIDER,
-      defaultModel: DEFAULT_MODEL,
+      defaultProvider: preparedRuntime.provider,
+      defaultModel: preparedRuntime.modelId,
       expectedSelection: requestedSelection,
     });
     log.info(
@@ -331,6 +342,23 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
     recordRecoveryDecision("accepted", "live_model_switch");
     throw new LiveSessionModelSwitchError(requestedSelection);
+  }
+  if (
+    attemptAssistant?.itemConflictRecovery === "deferred" &&
+    !input.contextRecoveryState.itemConflictRecoveryAttempted &&
+    !terminalInterrupted &&
+    !promptError &&
+    isEmbeddedRunReplaySafe(normalizedAttempt.replayState, attempt) &&
+    (await observeReplyDelivery(params.resolveReplyDelivery, 0, (error) =>
+      log.warn(
+        `reply delivery observation failed; retaining custody: ${formatErrorMessage(error)}`,
+      ),
+    )) === "missing"
+  ) {
+    // The transport saved the repair; execution and delivery owners must both allow replay.
+    input.contextRecoveryState.itemConflictRecoveryAttempted = true;
+    recordRecoveryDecision("accepted", "item_conflict");
+    return retry();
   }
   const assistantSignal =
     attemptAssistant?.stopReason === "error"
@@ -404,7 +432,6 @@ export async function recoverEmbeddedRunAttempt(input: {
       target: sessionPromptState.sessionTarget,
     }),
     prepareCompactedTranscriptRetry: sessionPromptState.prepareCompactedTranscriptRetry,
-    armPostCompactionGuard: input.armPostCompactionGuard,
     usageAccumulator: input.usageAccumulator,
   };
   if (
@@ -458,9 +485,22 @@ export async function recoverEmbeddedRunAttempt(input: {
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
   const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
+  // A provider rejection that streamed nothing changed no transcript state after
+  // settled tools, so the same user turn can be resent instead of continued.
+  // Native harness threads take every prompt as a new turn and keep continuing.
+  const rejectedWithoutOutput =
+    !runtime.pluginHarnessOwnsTransport &&
+    !promptError &&
+    !outputLimitFailure &&
+    attemptAssistant?.stopReason === "error" &&
+    attemptAssistant.content.length === 0 &&
+    (currentAttemptReplaySafe || settledEvidence.allToolsProvenSettled) &&
+    attempt.itemLifecycle.activeCount === 0 &&
+    toolsAllowContinuation;
   // The finished attempt has released its tools. Continue its transcript, including
   // partial output and uncertain effects; never resubmit the original user request.
   if (
+    !boundaryMaintenance &&
     !externalAbort &&
     !terminalState.signalOwnedInterruption &&
     !timedOutByRunBudget &&
@@ -486,8 +526,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         ? resolveRetryAfterMs(formatErrorMessage(promptError), Date.now(), promptError)
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
-      // Fallback and rotation both require a replay-safe attempt; unsafe attempts
-      // may only continue the transcript when the retry controller admits the wait.
+      // This attempt cannot be replayed unless its tools are replay-safe.
       failoverEligible: currentAttemptReplaySafe,
       onRetry: emitTransientRetryStatus,
     }))
@@ -518,25 +557,13 @@ export async function recoverEmbeddedRunAttempt(input: {
       );
       runInput.laneController.throwIfAborted();
     }
-    // A provider rejection that streamed nothing changed no transcript state after
-    // settled tools, so the same user turn can be resent instead of continued.
-    // Native harness threads take every prompt as a new turn and keep continuing.
-    const rejectedWithoutOutput =
-      !runtime.pluginHarnessOwnsTransport &&
-      !promptError &&
-      !outputLimitFailure &&
-      attemptAssistant?.stopReason === "error" &&
-      attemptAssistant.content.length === 0 &&
-      (currentAttemptReplaySafe || settledEvidence.allToolsProvenSettled) &&
-      attempt.itemLifecycle.activeCount === 0 &&
-      toolsAllowContinuation;
     sessionPromptState.markOwnedTranscriptRetry();
     sessionPromptState.continueFromCurrentTranscript({
       includeToolFailureInstruction: Boolean(attempt.lastToolError),
       // Native snapshots contain only this attempt; embedded retries reload their full transcript.
       // Accumulating embedded snapshots retains another history on every provider rejection.
       messages: runtime.pluginHarnessOwnsTransport ? attempt.messagesSnapshot : undefined,
-      ...(rejectedWithoutOutput ? { replayCurrentUserTurn: true } : {}),
+      unsettledTail: !rejectedWithoutOutput,
     });
     recordRecoveryDecision("accepted", "transient_retry");
     return retry({
@@ -544,6 +571,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     });
   }
   if (
+    !boundaryMaintenance &&
     !currentAttemptReplaySafe &&
     !canContinueSettledMidTurnOverflow &&
     !canRecoverSettledToolResults
@@ -578,7 +606,10 @@ export async function recoverEmbeddedRunAttempt(input: {
       }),
   });
   if (overflowRecovery.action === "retry") {
-    recordRecoveryDecision("accepted", "overflow_recovery");
+    recordRecoveryDecision(
+      "accepted",
+      boundaryMaintenance ? "boundary_maintenance" : "overflow_recovery",
+    );
     return retry();
   }
   if (overflowRecovery.action === "surface") {
@@ -592,6 +623,32 @@ export async function recoverEmbeddedRunAttempt(input: {
   }
   // Profile rotation and original-prompt replay still require replay-safe evidence.
   if (!currentAttemptReplaySafe) {
+    // A rate limit the same model cannot wait out may still move a settled turn to
+    // the next configured model. That candidate continues this transcript with the
+    // recorded tool results; it never resends the request or reruns the tools.
+    if (
+      failureReason === "rate_limit" &&
+      !promptError &&
+      !outputLimitFailure &&
+      canRecoverSettledToolResults &&
+      !signalOwnedInterruption &&
+      !externalAbort &&
+      attempt.itemLifecycle.activeCount === 0 &&
+      !isTerminalAssistantError(attemptAssistant) &&
+      // These modes omit history; their continuation would replay the same request.
+      params.modelRun !== true &&
+      params.promptMode !== "none" &&
+      runInput.fallbackConfigured &&
+      params.isFinalFallbackAttempt === false &&
+      // Later candidates read the continuation from this run's registered context.
+      getAgentRunContext(params.runId) !== undefined
+    ) {
+      recordRecoveryDecision("accepted", "settled_tools_fallback");
+      return {
+        action: "proceed",
+        transcriptContinuationFallback: { unsettledTail: !rejectedWithoutOutput },
+      };
+    }
     recordRecoveryDecision("rejected", "replay_unsafe");
     return { action: "proceed" };
   }

@@ -13,12 +13,11 @@ import {
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { captureGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import { createOperatorRecoveryFixture } from "../../gateway/operator-run-recovery.test-support.js";
 import type { GatewayCronCreatorAuthorityAdmission } from "../../gateway/server-methods/cron-creator-authority-admission.js";
 import {
   admission,
-  CREATOR,
   cron as creatorCron,
   createCronFixture,
   inRun,
@@ -35,6 +34,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
 import { admitScheduledOccurrence } from "../execution-context-admission.js";
@@ -58,7 +58,15 @@ const session = await vi.importActual<typeof import("./session.js")>("./session.
 const accessor = await vi.importActual<typeof import("../../config/sessions/session-accessor.js")>(
   "../../config/sessions/session-accessor.js",
 );
-installRequesterCronAuthorityTestHooks();
+function requesterActor() {
+  return {
+    type: "human",
+    source: "profile",
+    id: ensureProfileForEmail("bind-requester@example.test").id,
+  } as const;
+}
+
+installRequesterCronAuthorityTestHooks(requesterActor);
 
 const DEVICE: PairedDevice = {
   deviceId: "control-ui-device",
@@ -80,7 +88,7 @@ const DEVICE: PairedDevice = {
 const channelOwnerTurn = (runId: string): GatewayCronCreatorAuthorityAdmission => ({
   runId,
   callerOrigin: { kind: "unknown" },
-  managementEntitlement: { source: "channel-owner", isCurrent: () => true },
+  managementEntitlement: { source: "channel-owner" },
 });
 
 const groupMemberTurn = (runId: string): GatewayCronCreatorAuthorityAdmission => ({
@@ -121,7 +129,7 @@ async function seedKeyOnlyJob(
       delivery: { mode: "none" },
     },
     {
-      createdActor: CREATOR,
+      createdActor: requesterActor(),
       scheduledToolPolicy: createAccountCronScheduledToolPolicy({
         ownerSessionKey: parentSessionKey,
         ownerAccountId: "default",
@@ -260,6 +268,7 @@ it.each([
   const { context } = fixture;
   context.resolveGatewayContext = () => context;
   const profile = ensureProfileForEmail("bind-operator@example.test");
+  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const recovery = await createOperatorRecoveryFixture({
     stateDir,
     context,
@@ -284,7 +293,7 @@ it.each([
   try {
     if (scenario.startsWith("control ui owner binds")) {
       const original = expectDefined(
-        await captureGatewayOperatorRunAuthority({
+        await prepareGatewayOperatorRunAuthority({
           client: recovery.client,
           context,
           sourceAuthority: null,
@@ -325,7 +334,7 @@ it.each([
     "stored automation",
   );
   // Binding never rewrites the job's requester attribution, agent, or tool policy.
-  expect(job.createdActor).toEqual(CREATOR);
+  expect(job.createdActor).toEqual(requesterActor());
   expect(job.agentId).toBe(seeded.agentId);
   expect(job.scheduledToolPolicy).toEqual(seeded.scheduledToolPolicy);
   if (scenario === "unbound") {
@@ -341,9 +350,10 @@ it.each([
     expect(job.operatorSource?.source).toMatchObject({
       agentId: "main",
       sessionKey: SESSION,
-      sessionId: SESSION_ID,
       snapshot: { profileId: profile.id, device: { deviceId: DEVICE.deviceId } },
     });
+    // The source links the conversation by key; edits and resets keep it valid.
+    expect(job.operatorSource?.source).not.toHaveProperty("sessionId");
   } else {
     expect(job.operatorSource).toBeUndefined();
   }
@@ -364,18 +374,32 @@ it.each([
     expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
     return;
   }
+  if (scenario === "unbound" || scenario === "channel owner binds") {
+    config.gateway = {
+      ...config.gateway,
+      roles: {
+        default: "member",
+        definitions: {
+          member: { scopes: ["operator.write"], agents: "*", sessions: { others: "write" } },
+        },
+      },
+    };
+  }
   const occurrence = await runOccurrence(config, job, context as never);
-  expect(occurrence.runRowParent).toEqual(occurrence.memoryParent);
   if (scenario === "unbound") {
-    // Unbound jobs keep the run-session decisions: no parent memory, no operator source.
-    expect(occurrence.memoryParent).toBeUndefined();
+    // A key-only job reads its conversation's memory as the requesting member.
+    // A detached run row records no receipt.
+    expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: false });
+    expect(occurrence.runRowParent).toBeUndefined();
     expect(occurrence.operatorAdmitted).toBe(false);
-  } else if (scenario.startsWith("control ui owner binds")) {
+    return;
+  }
+  expect(occurrence.runRowParent).toEqual(occurrence.memoryParent);
+  if (scenario.startsWith("control ui owner binds")) {
     expect(occurrence.operatorAdmitted).toBe(true);
     expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: true });
   } else {
-    // The stored profile requester still decides owner status; the fixture's
-    // attributed profile is not resident, so the bound child is not the owner.
+    // Binding does not promote the automation's member requester to an owner.
     expect(occurrence.operatorAdmitted).toBe(false);
     expect(occurrence.memoryParent).toMatchObject({ sessionKey: SESSION, senderIsOwner: false });
   }
@@ -463,42 +487,4 @@ it.each([
     await creatorCron.waitForIdle();
   }
   expect((await fixture.read()).find((entry) => entry.id === jobId)).toEqual(before);
-});
-
-it("refuses the stored write when the owner loses authority while bind waits for the store", async () => {
-  const config = await prepareAuthorityConfig({ tools: { allow: [AUTOMATIONS_TOOL_NAME] } });
-  const fixture = createCronFixture(undefined, config);
-  const { context } = fixture;
-  context.resolveGatewayContext = () => context;
-  const seeded = await seedKeyOnlyJob(context.cron);
-  const before = (await fixture.read()).find((entry) => entry.id === seeded.id);
-  let ownerCurrent = true;
-  const update = context.cron.updateWithPrecondition.bind(context.cron);
-  // Revoke between the handler's checks and the commit under the cron lock.
-  const commit = vi
-    .spyOn(context.cron, "updateWithPrecondition")
-    .mockImplementation(async (...args) => {
-      ownerCurrent = false;
-      return await update(...args);
-    });
-  try {
-    await expect(
-      bindFromParent({
-        config,
-        context,
-        runId: "revoked-bind",
-        jobId: seeded.id,
-        admitted: {
-          runId: "revoked-bind",
-          callerOrigin: { kind: "unknown" },
-          managementEntitlement: { source: "channel-owner", isCurrent: () => ownerCurrent },
-        },
-      }),
-    ).rejects.toThrow(/admin grant is missing, expired, or already used/);
-  } finally {
-    context.cron.stop();
-    await creatorCron.waitForIdle();
-  }
-  expect(commit).toHaveBeenCalledTimes(1);
-  expect((await fixture.read()).find((entry) => entry.id === seeded.id)).toEqual(before);
 });
