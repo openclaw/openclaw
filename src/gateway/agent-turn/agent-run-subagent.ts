@@ -11,7 +11,10 @@ import type {
   FollowupCompletionOwner,
   FollowupSuccessor,
 } from "../../agents/subagents/completion/session-followup-completion.types.js";
-import { resolveSubagentChildAuthority } from "../../agents/subagents/registry/subagent-child-owner-match.js";
+import {
+  matchesSubagentChildSessionOwner,
+  resolveSubagentChildAuthority,
+} from "../../agents/subagents/registry/subagent-child-owner-match.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../../agents/subagents/registry/subagent-registry-read.js";
 import type {
@@ -67,6 +70,7 @@ export async function prepareGatewaySubagentRun(params: {
   agentDir: string;
   workspaceDir: string;
   inputProvenance?: InputProvenance;
+  settleWakeReplay?: PrepareAgentRunDispatchParams["settleWakeReplay"];
   request: Pick<AgentRunRequest, "message">;
   isOneShotModelRun: boolean;
   runId: string;
@@ -153,6 +157,21 @@ export async function prepareGatewaySubagentRun(params: {
       ? async () => {
           // Persist the actual execution owner before acknowledging a plugin dispatch.
           try {
+            const registered = params.settleWakeReplay ? subagentRuns.get(params.runId) : undefined;
+            if (
+              registered &&
+              matchesSubagentChildSessionOwner(
+                registered,
+                sessionKey,
+                params.activeSessionAgentId,
+              ) &&
+              registered.childSessionIdentity?.sessionId === params.getAdmittedSessionId() &&
+              registered.task === params.request.message.trim()
+            ) {
+              // The input recorder owns replay. An already registered wake must
+              // not adopt a different paused task now occupying the same chat.
+              return;
+            }
             await registerPluginSubagentRunFromGateway({
               cfg: params.cfg,
               runId: params.runId,

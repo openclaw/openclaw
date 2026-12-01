@@ -10,7 +10,9 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
 import {
+  addSubagentRunForTests,
   getSubagentRunByRunId,
+  releaseSubagentRun,
   resetSubagentRegistryForTests,
 } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
@@ -34,7 +36,12 @@ const RUNNER_FOLLOWUP = "RUNNER-FOLLOWUP-WHILE-YIELDED";
 const LEAF = "LEAF-TASK: answer with the leaf marker.";
 const LEAF_ANSWERS = Array.from({ length: 4 }, (_, index) => `LEAF-ANSWER-${index}-5e8`);
 
-type Revocation = "none" | "requester reset" | "explicit stop" | "model error";
+type Revocation =
+  | "none"
+  | "older paused task"
+  | "requester reset"
+  | "explicit stop"
+  | "model error";
 
 type Item = { type?: unknown; role?: unknown; name?: unknown; call_id?: unknown; output?: unknown };
 
@@ -207,7 +214,13 @@ function untilRun(find: () => SubagentRunRecord | undefined): Promise<SubagentRu
 
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
 
-it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
+it.for<Revocation>([
+  "none",
+  "older paused task",
+  "requester reset",
+  "explicit stop",
+  "model error",
+])(
   "a runner's settle wake survives a queued follow-up turnover; revocation after acceptance: %s",
   { timeout: 120_000 },
   async (revocation, { signal }) => {
@@ -245,17 +258,31 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
       });
     const wait = (runId: string) =>
       gateway.client.request<{ status: string }>("agent.wait", { runId, timeoutMs: 30_000 });
+    const olderPausedRunId = "older-paused-" + randomUUID();
     try {
       await gateway.server.startupSettled;
       await wait((await send(ROOT)).runId);
       const runner = await within(model.runnerSpawned);
       const leaves = await within(model.leafSpawned);
-      await within(
+      const paused = await within(
         untilRun(() => {
           const row = getSubagentRunByRunId(runner.runId);
           return row?.pauseReason === "sessions_yield" ? row : undefined;
         }),
       );
+      if (revocation === "older paused task") {
+        // The same chat can hold a different paused task. It becomes the latest
+        // paused row when this wake adopts the actual requester task.
+        await addSubagentRunForTests({
+          ...paused,
+          runId: olderPausedRunId,
+          taskRunId: olderPausedRunId,
+          task: "An unrelated paused task in the same chat",
+          generation: 0,
+          createdAt: paused.createdAt - 1,
+          requesterSettleWake: undefined,
+        });
+      }
       model.control.beforeEffect = async () => {
         if (revocation === "requester reset") {
           await gateway.client.request("sessions.reset", {
@@ -302,7 +329,8 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
 
       await within(model.settleAccepted);
       await wait(settleRun.runId);
-      const requiresDelivery = revocation === "none" || revocation === "model error";
+      const succeeds = revocation === "none" || revocation === "older paused task";
+      const requiresDelivery = succeeds || revocation === "model error";
       for (const leaf of leaves) {
         const row = await within(
           untilRun(() => {
@@ -329,10 +357,13 @@ it.for<Revocation>(["none", "requester reset", "explicit stop", "model error"])(
         ).length,
       }).toEqual({
         settleWakes: 1,
-        effectWritten: revocation === "none",
+        effectWritten: succeeds,
         failedReplies: revocation === "model error" ? 1 : 0,
       });
     } finally {
+      if (revocation === "older paused task") {
+        await releaseSubagentRun(olderPausedRunId);
+      }
       model.allowFollowupReply();
       model.releaseLeaf();
       await disconnectGatewayClient(gateway.client);
