@@ -370,7 +370,6 @@ jobs:
     timeout-minutes: 45
     environment: qa-live-shared
     env:
-      QA_PARITY_CONCURRENCY: "1"
       OPENCLAW_QA_TRANSPORT_READY_TIMEOUT_MS: "180000"
       OPENCLAW_QA_REDACT_PUBLIC_METADATA: "1"
     steps:
@@ -435,7 +434,7 @@ jobs:
             --repo-root . \
             --provider-mode live-frontier \
             --runtime-pair-lane core \
-            --concurrency "${QA_PARITY_CONCURRENCY}" \
+            --concurrency 3 \
             --model "${OPENCLAW_CI_OPENAI_MODEL}" \
             --alt-model "${OPENCLAW_CI_OPENAI_FALLBACK_MODEL}" \
             --runtime-pair openclaw,codex \
@@ -463,6 +462,7 @@ jobs:
             --output-dir "${{ steps.run_lane.outputs.output_dir }}/gateway-restart-gpt-5.4-runtime-pair"
 
       - name: Run full-access gateway restart recovery
+        if: ${{ !cancelled() && steps.run_lane.outcome == 'success' }}
         shell: bash
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -481,7 +481,7 @@ jobs:
             --output-dir "${{ steps.run_lane.outputs.output_dir }}/gateway-restart-full-access"
 
       - name: Generate live runtime token-efficiency report
-        if: steps.run_lane.outcome == 'success'
+        if: ${{ !cancelled() && steps.run_lane.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail

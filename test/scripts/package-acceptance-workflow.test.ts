@@ -13167,16 +13167,18 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     }
   });
 
-  it("preserves the primary runtime token-efficiency failure", () => {
+  it("retains the core failure and runs independent follow-ups after a restart failure", () => {
     const job = workflowJob(QA_LIVE_TRANSPORTS_WORKFLOW, "run_live_runtime_token_efficiency");
     const runStep = workflowStep(job, "Run live core runtime-pair lane");
+    const fullAccessStep = workflowStep(job, "Run full-access gateway restart recovery");
     const reportStep = workflowStep(job, "Generate live runtime token-efficiency report");
 
     expect(runStep.run).toContain('mkdir -p "${output_dir}"');
     expect(runStep.run).toContain(
       "printf 'Runtime token-efficiency lane started.\\n' > \"${output_dir}/runtime-lane-started.txt\"",
     );
-    expect(reportStep.if).toBe("steps.run_lane.outcome == 'success'");
+    expect(fullAccessStep.if).toBe("${{ !cancelled() && steps.run_lane.outcome == 'success' }}");
+    expect(reportStep.if).toBe(fullAccessStep.if);
   });
 
   it("overlays only trusted Anthropic mock tooling for frozen-target QA parity", () => {
