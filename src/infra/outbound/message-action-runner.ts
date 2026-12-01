@@ -667,6 +667,7 @@ export async function runMessageAction(input: MessageActionInput): Promise<Messa
             toolContext: input.toolContext,
             agentId: resolvedAgentId,
             deferExternalTargetResolution: defersExternalTargetResolution,
+            telegramPostingRestrictions: route.telegramPostingRestrictions,
             plugin: channelPlugin,
           });
 

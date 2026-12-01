@@ -4,6 +4,10 @@ import {
   ensureSubagentControllerOwnsRun,
   resolveSubagentController,
 } from "../agents/subagents/registry/subagent-control-scope.js";
+import {
+  getCurrentSubagentRunOwner,
+  subagentRuns,
+} from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getLatestLiveSubagentRunByChildSessionKey } from "../agents/subagents/registry/subagent-registry-read.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -148,11 +152,13 @@ export function assertParentSubagentResumeCurrent(params: {
 export function assertParentSubagentResumeSuccessorCurrent(
   resume: TrustedSubagentResume,
   runId: string,
+  adopted: SubagentRunRecord,
 ): void {
-  const current = getLatestLiveSubagentRunByChildSessionKey(resume.childSessionKey);
+  const current = getCurrentSubagentRunOwner(subagentRuns, adopted);
   if (
     !current ||
     current.runId !== runId ||
+    current.childSessionKey !== resume.childSessionKey ||
     current.taskRunId !== resume.taskRunId ||
     current.pauseReason ||
     current.killIntent ||
@@ -174,7 +180,7 @@ export async function prepareParentSubagentResume(params: {
   assertAdmissionCurrent: () => SessionEntry | undefined;
   onAdopted?: (entry: SubagentRunRecord) => void;
   gatewayContextResolver?: GatewayContextResolver;
-}): Promise<() => Promise<string>> {
+}): Promise<() => Promise<SubagentRunRecord>> {
   const runtime = await import("../agents/subagents/registry/subagent-registry.js");
   return async () => {
     const sessionEntry = params.assertAdmissionCurrent();
@@ -183,12 +189,17 @@ export async function prepareParentSubagentResume(params: {
       sessionId: params.getSessionId(),
       sessionLifecycleRevision: sessionEntry?.lifecycleRevision,
     });
+    let published: SubagentRunRecord | undefined;
     const adopted = await runtime.adoptPausedSubagentRunForFollowUp({
       childSessionKey: params.resume.childSessionKey,
+      sessionEntry,
       runId: params.runId,
       task: params.task,
       expected,
-      onPublished: params.onAdopted,
+      onPublished: (entry) => {
+        published = entry;
+        params.onAdopted?.(entry);
+      },
       gatewayContextResolver: params.gatewayContextResolver,
       assertCurrent: () => {
         const currentSessionEntry = params.assertAdmissionCurrent();
@@ -199,10 +210,10 @@ export async function prepareParentSubagentResume(params: {
         });
       },
     });
-    if (!adopted) {
+    if (!adopted || !published) {
       throw new Error("Paused task replacement was rejected; no continuation was started.");
     }
-    assertParentSubagentResumeSuccessorCurrent(params.resume, params.runId);
-    return params.resume.taskRunId;
+    assertParentSubagentResumeSuccessorCurrent(params.resume, params.runId, published);
+    return published;
   };
 }

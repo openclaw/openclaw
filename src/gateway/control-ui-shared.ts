@@ -12,6 +12,18 @@ export function normalizeControlUiBasePath(basePath?: string | null): string {
   return withSlash.endsWith("/") ? withSlash.slice(0, -1) : withSlash;
 }
 
+/** Absolute Control UI link for messages outside the browser; undefined without a public origin. */
+export function resolveControlUiAbsoluteUrl(
+  cfg: OpenClawConfig,
+  relativePath: string,
+): string | undefined {
+  const publicOrigin = resolveGatewayPublicOrigin(cfg);
+  if (!publicOrigin) {
+    return undefined;
+  }
+  return `${publicOrigin}${normalizeControlUiBasePath(cfg.gateway?.controlUi?.basePath)}/${relativePath}`;
+}
+
 /** Keeps push navigation in the receiving PWA while selecting its originating Gateway. */
 export function resolveControlUiWebPushUrl(cfg: OpenClawConfig, relativePath: string): string {
   const publicOrigin = resolveGatewayPublicOrigin(cfg);

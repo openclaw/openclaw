@@ -38,10 +38,18 @@ vi.mock("./doctor-maintenance-pending.js", async (importOriginal) => {
       storeFiles.removeEmptySqliteSidecars(root);
       const sidecarsBefore = storeFiles.listSqliteSidecars(root);
       const before = storeFiles.snapshotStoreFiles(root);
-      const work = await actual.traceDoctorMaintenancePending(step, check);
-      const changed = storeFiles.changedStoreFiles(before, storeFiles.snapshotStoreFiles(root));
-      pending.decisions.push({ step, sidecarsBefore, changed });
-      return work;
+      // Record only checks that actually ran (an untraced run skips them). The after-snapshot
+      // stays outside the tracer, which turns check errors into `undecidable`.
+      let ran = false;
+      const result = await actual.traceDoctorMaintenancePending(step, () => {
+        ran = true;
+        return check();
+      });
+      if (ran) {
+        const changed = storeFiles.changedStoreFiles(before, storeFiles.snapshotStoreFiles(root));
+        pending.decisions.push({ step, sidecarsBefore, changed });
+      }
+      return result;
     },
   };
 });
@@ -234,6 +242,9 @@ it("decides every step's pending check without creating or changing a file", asy
     // A legacy state database no connection holds, so its schema and backup steps have work.
     await prepareInactiveSystemdGateway(state, "current-policy");
     pending.root = state.stateDir;
+    // Pending decisions are evaluated only for the startup trace.
+    vi.stubEnv("OPENCLAW_GATEWAY_STARTUP_TRACE", "1");
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
     try {
       await runDoctorHealthFlow(runtime, { repair: true, nonInteractive: true });
@@ -244,6 +255,8 @@ it("decides every step's pending check without creating or changing a file", asy
           "database-migrations",
           "state-schema",
           "runtime-checks",
+          "config-flow.state-schema",
+          "config-flow",
           "external-config",
           "maintenance-ready",
           "boot-lifecycle",

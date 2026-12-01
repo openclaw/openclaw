@@ -13,6 +13,7 @@ import type { DesktopObserveRequester } from "../desktop/observe-requester.js";
 import { StaleWorkerBuildError, type ExpectedWorkerBuild } from "./admission.js";
 import { workerEnvironmentServiceError as serviceError } from "./environment-errors.js";
 import { workerInferenceMetadata } from "./inference-placement.js";
+import { getNodeBundleTunnelDeviceId } from "./node-carrier-binding.js";
 import type { WorkerNodeDesktopCarrier } from "./node-desktop-carrier.js";
 import type { NodeWorkerTunnelManager } from "./node-worker-tunnel.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
@@ -396,12 +397,8 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
         throw new StaleWorkerBuildError();
       }
       request.authorize?.();
-      const nodeDeviceId = record.nodeDeviceId;
-      const nodeBundle =
-        typeof nodeDeviceId === "string" &&
-        !record.sshEndpoint &&
-        record.bootstrapReceipt.installKind === "bundle";
-      if (nodeBundle) {
+      const nodeDeviceId = getNodeBundleTunnelDeviceId(record);
+      if (nodeDeviceId !== undefined) {
         const sessionId = record.attachedSessionIds[0];
         if (
           !nodeTunnels ||
