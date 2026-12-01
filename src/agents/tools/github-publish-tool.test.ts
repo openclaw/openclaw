@@ -400,7 +400,7 @@ it("keeps the definition short and delivers each procedure in the result that ne
     mergeable: true,
     mergeState: "clean",
   };
-  const published = {
+  const publishedReceipt = {
     ...pullRequest,
     status: "published",
     requestId: publication.requestId,
@@ -409,7 +409,7 @@ it("keeps the definition short and delivers each procedure in the result that ne
   for (const [selector, target, expected] of [
     [{ pullRequestUrl: pullRequest.url }, { pullRequest }, "same pullRequestUrl without requestId"],
     [{}, { pullRequest }, "workspace PR without requestId"],
-    [{}, { publication: published }, "publication.requestId as requestId"],
+    [{}, { publication: publishedReceipt }, "publication.requestId as requestId"],
   ] as const) {
     callGateway.mockResolvedValue({ ...state, ...target });
     for (const action of ["inspect", "edit"]) {
