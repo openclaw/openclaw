@@ -14,9 +14,13 @@ import { logVerbose } from "../../globals.js";
 import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
-import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import type {
+  UserTurnMediaNotice,
+  UserTurnTranscriptRecorder,
+} from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 import { hasInboundAudio, hasInboundMediaForUnderstanding } from "./inbound-media.js";
@@ -46,7 +50,7 @@ export async function applyMediaUnderstandingIfNeeded(params: {
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
   restrictToConfiguredAudio?: boolean;
-  recordAudioApiKeyFailures?: UserTurnTranscriptRecorder["recordAudioApiKeyFailures"];
+  recordMediaNotices?: UserTurnTranscriptRecorder["recordMediaNotices"];
 }): Promise<ApplyMediaUnderstandingResult | undefined> {
   if (!hasInboundMediaForUnderstanding(params.ctx)) {
     return undefined;
@@ -60,21 +64,34 @@ export async function applyMediaUnderstandingIfNeeded(params: {
         : "files-only"
       : params.processingMode;
     const result = await applyMediaUnderstanding({ ...params, processingMode });
-    if (params.recordAudioApiKeyFailures) {
-      const audioDecision = params.ctx.MediaUnderstandingDecisions?.findLast(
-        (decision) => decision.capability === "audio",
-      );
-      const failures = (params.ctx.media ?? []).flatMap((fact, index) => {
-        const disposition = audioDecision?.attachmentDispositions?.[index];
+    if (params.recordMediaNotices) {
+      const decisions = params.ctx.MediaUnderstandingDecisions;
+      const audioDecision = decisions?.findLast((decision) => decision.capability === "audio");
+      const image =
+        params.ctx.Surface === INTERNAL_MESSAGE_CHANNEL
+          ? decisions?.findLast((decision) => decision.capability === "image")
+          : undefined;
+      const notices = (params.ctx.media ?? []).flatMap<UserTurnMediaNotice>((fact, index) => {
         const reference = fact.url ?? fact.path;
-        return fact.source !== "quote" &&
-          reference &&
-          disposition?.kind === "failed" &&
-          disposition.apiKeyRequired
-          ? [{ reference, provider: disposition.apiKeyRequired }]
+        if (!reference || fact.source === "quote") {
+          return [];
+        }
+        const audioDisposition = audioDecision?.attachmentDispositions?.[index];
+        if (audioDisposition?.kind === "failed" && audioDisposition.apiKeyRequired) {
+          return [
+            {
+              kind: "audio-api-key-required",
+              reference,
+              provider: audioDisposition.apiKeyRequired,
+            },
+          ];
+        }
+        return image?.nativeVisionActive === false &&
+          image.attachmentDispositions?.[index]?.kind === "no-model"
+          ? [{ kind: "image-no-model", reference }]
           : [];
       });
-      await params.recordAudioApiKeyFailures(failures);
+      await params.recordMediaNotices(notices);
     }
     return result;
   } catch (err) {

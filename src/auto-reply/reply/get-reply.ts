@@ -413,8 +413,7 @@ async function resolveReplyFromConfig(
       const mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
         applyMediaUnderstandingIfNeeded({
           ctx: finalized,
-          recordAudioApiKeyFailures:
-            optsWithSkillFilter?.userTurnTranscriptRecorder?.recordAudioApiKeyFailures,
+          recordMediaNotices: optsWithSkillFilter?.userTurnTranscriptRecorder?.recordMediaNotices,
           ...workspaceContext,
           activeModel: resolveActiveMediaModel(provider, model, preparedModelCatalog?.entries),
           // Cache and classify now; the final provider and owner policy are

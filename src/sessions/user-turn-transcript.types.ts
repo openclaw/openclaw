@@ -162,12 +162,15 @@ export type PreparedModelPromptProjection = {
   onCommitted: (result: SessionMessageRewriteResult | null) => Promise<PersistedUserTurnMessage>;
 };
 
+export type UserTurnMediaNotice = { reference: string } & (
+  | { kind: "audio-api-key-required"; provider: string }
+  | { kind: "image-no-model" }
+);
+
 export type UserTurnTranscriptRecorder = {
   readonly message: PersistedUserTurnMessage | undefined;
-  /** Records observed audio authorization failures against their original attachment references. */
-  recordAudioApiKeyFailures?: (
-    failures: readonly { reference: string; provider: string }[],
-  ) => Promise<void>;
+  /** Projects observed preparation outcomes onto the user turn that owns those attachments. */
+  recordMediaNotices?: (notices: readonly UserTurnMediaNotice[]) => Promise<void>;
   resolveMessage: () => Promise<PersistedUserTurnMessage | undefined>;
   /** Committed or delivered input, accepted pending custody, and blocked notices are exempt. */
   assertOriginalInputCommit?: SessionSourceAssertion;

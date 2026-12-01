@@ -1250,6 +1250,7 @@ underlying file links are unchanged.
 Document cards show a labeled **Download** action without hovering, both in the
 transcript and in the **Files** panel when no preview is available.
 Uploaded images also retain their names in accessible transcript image and image-viewer labels after sending and reloading; descriptive alt text takes precedence when provided.
+If the active Chat model only accepts text and no image-understanding model is available, Chat saves the original and shows that the attachment was not analyzed automatically. To ask about the image, switch to a model that accepts images and send it again.
 Select **Open** on an uploaded text attachment to read it directly in the **Files** side
 panel. Plain-text attachments, CSV, and JSON preserve line breaks and indentation.
 CSV attachments open as tables with the first record as column headers. If the

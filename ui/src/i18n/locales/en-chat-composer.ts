@@ -330,6 +330,8 @@ const catalog = {
       emptyFile: "OpenClaw can’t attach empty files.",
       readFailed: "Could not attach file. Try again.",
       imagesOnly: "Side chat accepts image attachments only.",
+      imageNotAnalyzed:
+        "Saved in Chat, but not analyzed automatically. Switch to a model that can read images and resend it.",
       tooLarge: "Too large to send: {names}{more}",
       tooLargeToast: "File too large. Try a smaller file.",
       openOriginal: "Open original",

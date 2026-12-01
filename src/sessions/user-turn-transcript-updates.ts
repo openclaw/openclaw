@@ -14,6 +14,7 @@ import { normalizePersistedSteerTargetRunId } from "./user-turn-transcript.metad
 import type {
   NativeSteerInputIdentity,
   PreparedModelPromptProjection,
+  UserTurnMediaNotice,
   UserTurnTranscriptAdmissionReceipt,
 } from "./user-turn-transcript.types.js";
 
@@ -64,28 +65,37 @@ export async function confirmPersistedSteerTargetRunId(
   return { admission, message: rewritten.message };
 }
 
-type AudioApiKeyFailure = { reference: string; provider: string };
-
-async function annotateAudioApiKeyFailures(
+async function annotateMediaNotices(
   admission: UserTurnTranscriptAdmissionReceipt,
-  failures: readonly AudioApiKeyFailure[],
+  notices: readonly UserTurnMediaNotice[],
 ) {
   const rewritten = await rewritePreparedTranscriptMessageAtAnchor(admission, (message) => {
-    if (!isUserMessage(message) || message["__openclaw"]?.audioApiKeyRequired) {
+    if (!isUserMessage(message)) {
       return undefined;
     }
     const media = readPersistedMediaFacts(message);
-    const failure = failures.find(({ reference }) =>
-      media?.some(
-        (fact) => !fact.transcribed && (fact.url === reference || fact.path === reference),
-      ),
-    );
-    return failure
-      ? {
-          ...message,
-          __openclaw: { ...message["__openclaw"], audioApiKeyRequired: failure.provider },
+    const metadata = { ...message["__openclaw"] };
+    let changed = false;
+    for (const notice of notices) {
+      const matchesAttachment = media?.some(
+        (fact) =>
+          (fact.url === notice.reference || fact.path === notice.reference) &&
+          (notice.kind !== "audio-api-key-required" || !fact.transcribed),
+      );
+      if (!matchesAttachment) {
+        continue;
+      }
+      if (notice.kind === "audio-api-key-required") {
+        if (!metadata.audioApiKeyRequired) {
+          metadata.audioApiKeyRequired = notice.provider;
+          changed = true;
         }
-      : undefined;
+      } else if (!metadata.imageAutoAnalysisUnavailable) {
+        metadata.imageAutoAnalysisUnavailable = true;
+        changed = true;
+      }
+    }
+    return changed ? { ...message, __openclaw: metadata } : undefined;
   });
   if (!rewritten) {
     return undefined;
@@ -99,7 +109,7 @@ async function annotateAudioApiKeyFailures(
   return { admission: next, message: rewritten.message };
 }
 
-export function createAudioApiKeyFailureCapture(params: {
+export function createUserTurnMediaNoticeCapture(params: {
   admission: () => UserTurnTranscriptAdmissionReceipt | undefined;
   admitting: () => Promise<void> | undefined;
   onCommitted: (
@@ -108,15 +118,15 @@ export function createAudioApiKeyFailureCapture(params: {
   ) => void;
   onError: (error: unknown) => void;
 }) {
-  let pending: readonly AudioApiKeyFailure[] | undefined;
+  let pending: readonly UserTurnMediaNotice[] | undefined;
   const stamp = async () => {
     const admission = params.admission();
     if (!admission || !pending) {
       return;
     }
-    const failures = pending;
+    const notices = pending;
     pending = undefined;
-    await annotateAudioApiKeyFailures(admission, failures).then(
+    await annotateMediaNotices(admission, notices).then(
       (annotated) => annotated && params.onCommitted(annotated.admission, annotated.message),
       params.onError,
     );
@@ -126,9 +136,9 @@ export function createAudioApiKeyFailureCapture(params: {
       await published;
       await stamp();
     },
-    record: async (failures: readonly AudioApiKeyFailure[]) => {
-      if (failures.length > 0) {
-        pending = failures;
+    record: async (notices: readonly UserTurnMediaNotice[]) => {
+      if (notices.length > 0) {
+        pending = notices;
         await params.admitting();
         await stamp();
       }

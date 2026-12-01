@@ -17,6 +17,7 @@ import {
 import { readMessageWorkContext } from "../../../../../src/chat/work-context.js";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
@@ -382,12 +383,13 @@ function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messa
 }
 
 function BubbleContents(props: ContentProps) {
+  const userMetadata = () =>
+    props.state().normalizedRole === "user"
+      ? asNullableRecord(asNullableRecord(props.state().message)?.["__openclaw"])
+      : null;
   const audioKeyRequired = () => {
-    const message = asNullableRecord(props.state().message);
-    const provider = asNullableRecord(message?.["__openclaw"])?.audioApiKeyRequired;
-    return props.state().normalizedRole === "user" && typeof provider === "string"
-      ? provider
-      : undefined;
+    const provider = userMetadata()?.audioApiKeyRequired;
+    return typeof provider === "string" ? provider : undefined;
   };
   const images = () =>
     props.state().renderInOrder ? props.state().supplementalImages : props.state().images;
@@ -417,6 +419,11 @@ function BubbleContents(props: ContentProps) {
           options={props.state().imageRenderOptions}
           previews={previews()}
         />
+      </Show>
+      <Show when={userMetadata()?.imageAutoAnalysisUnavailable === true}>
+        <InlineAlert tone="warning" compact>
+          {t("chat.attachments.imageNotAnalyzed")}
+        </InlineAlert>
       </Show>
       <OmittedMedia items={props.state().omittedMedia} />
       <AssistantAttachments

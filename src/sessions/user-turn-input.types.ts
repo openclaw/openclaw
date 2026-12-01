@@ -36,6 +36,8 @@ export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> &
   idempotencyKey?: string;
   provenance?: InputProvenance;
   __openclaw?: Record<string, unknown> & {
+    audioApiKeyRequired?: string;
+    imageAutoAnalysisUnavailable?: true;
     humanMentions?: readonly HumanMention[];
     /** Addressed to the selected people: no agent turn, and transparent to an active turn. */
     humanAddressed?: true;
