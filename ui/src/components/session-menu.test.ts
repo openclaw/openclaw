@@ -5,13 +5,8 @@ import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import { createShellOwner } from "../app/app-host-solid.test-support.ts";
 import { i18n } from "../i18n/index.ts";
 import { profileDirectory } from "../lib/profile-directory.ts";
-import {
-  createContext,
-  createGatewayHarness,
-  createSessionsHarness,
-} from "../test-helpers/app-sidebar.ts";
 import type { ApplicationContextProvider } from "../test-helpers/application-context.ts";
-import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import { createMediaQueryList } from "../test-helpers/media-query.ts";
 import {
   containers,
   mountMenu,
@@ -269,77 +264,19 @@ describe("session menu", () => {
   });
 
   it.each([false, true])(
-    "adds sessions to sections through the unchanged native menu (compact=%s)",
+    "keeps pinning and shared grouping on the session menu (compact=%s)",
     async (compact) => {
-      const key = compact ? "agent:main:research" : "main";
-      const agentId = compact ? "main" : "research";
-      const gateway = createGatewayHarness(
-        createTestGatewayClient(
-          vi.fn(async (method, params) =>
-            method === "sessions.describe"
-              ? {
-                  session:
-                    params &&
-                    typeof params === "object" &&
-                    "agentId" in params &&
-                    params.agentId === agentId
-                      ? {
-                          key,
-                          agentId,
-                          sessionId: "session-123",
-                          kind: "direct",
-                          label: "Research",
-                          updatedAt: 1,
-                        }
-                      : null,
-                }
-              : sessionOwnerProfiles(),
-          ),
-        ),
-      );
-      const sessions = createSessionsHarness("main", [key]);
-      const context = createContext(gateway.gateway, sessions.sessions);
-      context.navigation.update({
-        personalSessionGroups: [{ id: "focus", label: "Focus", sessionKeys: [] }],
-      });
-      const { menu, onAction } = await actionMenu({
+      const { menu } = await actionMenu({
         compact,
-        context,
-        session: { target: { key, agentId }, pinnable: true, category: "Engineering" },
-        actionDisabledReasons: { "move-to-group": "This action requires operator.write access." },
+        session: {
+          target: { key: "agent:main:research" },
+          pinnable: true,
+          category: "Engineering",
+        },
       });
-      expect(menuItemLabels(menu)).toEqual([
-        "Pin session",
-        "Rename…",
-        "Mark as unread",
-        "Copy link",
-        "Open in",
-        "Move to group",
-        "Add to section",
-        "Archive session",
-        "Advanced",
-      ]);
-      expect(menuItem(menu, "Move to group").disabled).toBe(true);
-      if (compact) {
-        await selectMenuValue(menu, "compact:open-collections");
-        expect(menuItemLabels(menu)).toEqual(["Back", "Focus", "New section"]);
-        expect(menuPanel(menu).querySelector('[role="menu"]')).toBeNull();
-        await selectMenuValue(menu, "compact:back");
-        expect(menuItemLabels(menu)).toContain("Move to group");
-        await selectMenuValue(menu, "compact:open-collections");
-      } else {
-        await openSubmenu(menu, "Add to section");
-      }
-      await selectMenuValue(menu, "personal-collection:focus");
-      await waitForFast(() =>
-        expect(context.navigation.snapshot.personalSessionGroups).toEqual([
-          { id: "focus", label: "Focus", sessionKeys: [key] },
-        ]),
-      );
-      expect(menu.session.category).toBe("Engineering");
-      expect(onAction).not.toHaveBeenCalled();
-      expect(sessions.patch).not.toHaveBeenCalled();
-      expect(sessions.groupsPut).not.toHaveBeenCalled();
+      expect(menuItemLabels(menu)).toContain("Pin session");
+      expect(menuItemLabels(menu)).toContain("Move to group");
+      expect(menuItemLabels(menu)).not.toContain("Add to section");
     },
   );
 
@@ -630,27 +567,11 @@ describe("session menu", () => {
 
   it.each([
     ["absent", null],
-    [
-      "PR",
-      {
-        pullRequestUrl: "https://github.com/openclaw/openclaw/pull/12345",
-        worktreePath: null,
-      },
-    ],
-    ["editor", { pullRequestUrl: null, worktreePath: "/work/trees/demo" }],
+    ["editor", { worktreePath: "/work/trees/demo" }],
   ] as const)("opens resolved workspace destinations: %s", async (_name, work) => {
     const { menu, onAction } = await actionMenu({ work });
     const openIn = menuItem(menu, "Open in");
     expect(menuItemLabels(openIn)).toContain(work?.worktreePath ? "VS Code" : "New tab");
-    if (work?.pullRequestUrl) {
-      const openPr = menuItem(menu, "Open PR");
-      openPr.focus();
-      press(openPr, "g");
-      await settleSessionMenu(menu);
-      expect(onAction.mock.calls).toEqual([[{ kind: "open-pr", url: work.pullRequestUrl }]]);
-    } else {
-      expect(menuItemLabels(menu)).not.toContain("Open PR");
-    }
     if (work?.worktreePath) {
       await openSubmenu(menu, "Open in");
       await selectMenuValue(menu, "open-in:vscode");
@@ -673,7 +594,7 @@ describe("session menu", () => {
   });
 
   it("closes the session menu before its mobile navigation drawer on Escape", async () => {
-    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    vi.stubGlobal("matchMedia", (media: string) => createMediaQueryList(media, true));
     const shell = createShellOwner();
     document.body.append(shell.element);
     shell.connect();
@@ -722,7 +643,11 @@ describe("sidebar snooze menu", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const now = new Date(2026, 8, 29, 9);
     vi.setSystemTime(now);
-    const { menu, onAction } = await actionMenu({ snoozeAllowed: true, compact });
+    const { menu, onAction } = await actionMenu({
+      snoozeAllowed: true,
+      compact,
+      session: { isChild: true, pinnable: false },
+    });
     if (compact) {
       await selectMenuValue(menu, "compact:open-snooze");
       await settleSessionMenu(menu);
@@ -750,7 +675,7 @@ describe("sidebar snooze menu", () => {
     vi.setSystemTime(now);
     const { menu, onAction } = await actionMenu({
       snoozeAllowed: true,
-      session: { snoozedUntil: now + 3_600_000 },
+      session: { isChild: true, pinnable: false, snoozedUntil: now + 3_600_000 },
     });
     expect(menuItemLabels(menu)).toContain("Wake session · 10:00 AM");
     expect(menuItemLabels(menu)).not.toContain("Snooze");
@@ -762,7 +687,7 @@ describe("sidebar snooze menu", () => {
     expect(menuItemLabels(menu).some((label) => label.startsWith("Wake session"))).toBe(false);
   });
 
-  it.each([{ archived: true }, { isChild: true }, { pinnable: false }])(
+  it.each([{ archived: true }, { archived: true, isChild: true }])(
     "omits ineligible snoozes: %j",
     async (session) => {
       const { menu, onAction } = await actionMenu({ snoozeAllowed: true, session });

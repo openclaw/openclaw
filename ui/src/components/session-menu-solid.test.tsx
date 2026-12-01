@@ -112,16 +112,14 @@ it("preserves focus and owner search with the Solid application provider", async
   await waitForSolid(() => expect(menuItemLabels(owner)).toEqual(["Research"]));
   search.focus();
   host.session = { ...host.session, unread: true };
-  host.work = { pullRequestUrl: "https://example.test/pull/1", worktreePath: null };
   await settleSessionMenu(host);
-  await waitForSolid(() => expect(menuItemLabels(host)).toContain("Open PR"));
+  await waitForSolid(() => expect(menuItemLabels(host)).toContain("Mark as read"));
   expect(menuItem(host, "Assign to…")).toBe(owner);
   expect(owner.getAttribute("aria-expanded")).toBe("true");
   expect(menuPanel(owner)).toBe(ownerPanel);
   expect(ownerPanel.querySelector('input[type="search"]')).toBe(search);
   expect(document.activeElement).toBe(search);
   expect(search).toMatchObject({ value: "Research" });
-  expect(menuItemLabels(host)).toContain("Mark as read");
 });
 
 it("ignores a stale native toggle after reopening the same session", async () => {

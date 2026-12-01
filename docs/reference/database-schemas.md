@@ -82,10 +82,13 @@ the exact SQLite database has a verified live owner. This bounded read does not
 copy the database. Ordinary artifact-preserving shared-state inspection also
 reads directly and read-only when that database has a verified live owner;
 offline inspection retains private copies to avoid creating or changing sidecars.
+After Doctor's backup boundary admits native maintenance reads, its checks reuse
+that held custody and read shared state directly, including legacy-state discovery
+and transcript inspection. Pre-admission inspection and recovery retain private copies.
 Admitted in-process readers reuse the owner's published path custody without
 filesystem identity polling. Owner loss, release, and maintenance clear that fact;
 CLI and worker readers without local custody still verify the persisted owner.
-Explicit frozen inspection scopes, including `openclaw update status`, and Doctor's
+Outside admitted maintenance, explicit frozen inspection scopes, including `openclaw update status`, and Doctor's
 schema repair admission still use private snapshots.
 
 Borrowed worker transactions obtain their initial host grant before `BEGIN
@@ -521,6 +524,7 @@ reader job. Open the page that matches your task and stay there.
 | [Per-person and companion storage](/reference/database-schemas/personal-data)                  | Personal GitHub connections, personal model accounts, and Apple companion delivery journals.             |
 | [Storage changes and release preflight](/reference/database-schemas/storage-changes)           | Preparing for another backend, the material-change review checkpoint, and `openclaw database preflight`. |
 | [Database access in workers](/reference/database-schemas/worker-access)                        | Moving runtime reads and writes off the Gateway main thread while preserving their owners.               |
+| [Database code change rules](/reference/database-schemas/code-change-rules)                    | Changing SQL, database workers, transactions, integrity checks, or DB-backed caches.                     |
 | [Worker migration inventory](/reference/database-schemas/worker-access-inventory)              | Reproducing the synchronous-access inventory and choosing the next migration.                            |
 | [Agent schema history](/reference/database-schemas/agent-schema-history)                       | Per-agent database schema versions, their changes, and their first releases.                             |
 | [State schema history](/reference/database-schemas/state-schema-history)                       | Shared state database schema versions, their changes, and their first releases.                          |

@@ -22,8 +22,10 @@ Output and exit codes match the offline command. With `gateway.reload.mode: "off
 a routed write is saved without a Gateway restart and prints
 `Restart the gateway to apply.`, as an offline write does. Older Gateways, such as
 2026.10.7, still restart to apply such a write. If the config changed in between,
-the Gateway rejects the write; rerun the command. A failure after the request was
-sent is reported as an uncertain outcome and is never retried locally; check the
+the Gateway rejects the write; rerun the command. If the Gateway saved the edit
+but failed to apply it, the CLI briefly checks whether that exact revision
+became active. The CLI reports success if the Gateway confirms it. If the
+outcome is still uncertain, the CLI reports the original error. Check the
 path with `openclaw config get` before retrying.
 
 Some changes still need the Gateway stopped: `database.*` settings, which
@@ -661,7 +663,7 @@ instance automatically. A plugin's narrower restart policy or
 describes expected application; it is not a receipt from a running Gateway.
 See [Config hot reload](/gateway/configuration/hot-reload).
 
-When a running Gateway commits the write and it moves a configured model consumer to another billing route (metered API key, subscription/OAuth or token profile, or a CLI runtime's own credentials), the CLI prints the Gateway's warning on stderr. Each warning names the consumer path, the model, and the old and new route. The `config.set`, `config.patch`, and `config.apply` Gateway methods return the same lines as `billingRouteWarnings` on success and write them to the Gateway log. Offline writes (no running Gateway) do not compare billing routes.
+When a running Gateway commits the write and it moves a configured model consumer to another billing route (metered API key, subscription/OAuth or token profile, or a CLI runtime's own credentials), the CLI prints the Gateway's warning on stderr. Each warning names the consumer path, the model, and the old and new route. The `config.set`, `config.patch`, and `config.apply` Gateway methods return the same lines as `billingRouteWarnings` on success and write them to the Gateway log. Offline writes (no running Gateway) write the same lines to the OpenClaw log.
 
 Successful `config set` or `config unset` operations that produce no effective config diff print `No change` and leave the JSON5 file byte-for-byte untouched. A `config unset` target that is absent from the authored config exits with status 1 and also leaves the file untouched. Setting an absent key to a value equal to its runtime default is still an authored change and persists the explicit value.
 

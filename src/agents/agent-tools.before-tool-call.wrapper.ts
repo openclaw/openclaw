@@ -1,4 +1,7 @@
-import { attachInternalToolExecutionPreparer } from "../../packages/agent-core/src/internal-hooks.js";
+import {
+  attachInternalToolExecutionPreparer,
+  getInternalToolResultContentSource,
+} from "../../packages/agent-core/src/internal-hooks.js";
 /**
  * Owns tool preparation/finalization, adjusted-param replay state, terminal
  * results, diagnostics around execution, and wrapper metadata.
@@ -446,7 +449,18 @@ export function wrapToolWithBeforeToolCallHook(
       try {
         let result: Awaited<ReturnType<ForwardedToolExecution>>;
         try {
-          const args = [toolCallId, executeParams, signal, onUpdate, ...executionArgs];
+          const reportUpdate: typeof onUpdate =
+            onUpdate && watchdogAttempt
+              ? (update) => {
+                  if (liveness && !signal?.aborted) {
+                    watchdogAttempt.progressTool(eventBase.toolCallId ?? eventBase.toolName, [
+                      eventBase.toolName,
+                    ]);
+                  }
+                  onUpdate(update);
+                }
+              : onUpdate;
+          const args = [toolCallId, executeParams, signal, reportUpdate, ...executionArgs];
           const invoke = () =>
             runWithBoundAgentToolSourceExecutionScope(tool, () => {
               // Charge the invocation after the source read, at the effect boundary.
@@ -504,7 +518,8 @@ export function wrapToolWithBeforeToolCallHook(
         observeToolOutcome({
           ctx,
           toolName: normalizedToolName,
-          resultContentSource: tool.resultContentSource,
+          resultContentSource:
+            getInternalToolResultContentSource(result) ?? tool.resultContentSource,
           toolCallOrdinal,
           terminalPresentation: preparedTerminalPresentation?.project?.(result),
         });
@@ -573,6 +588,7 @@ export function wrapToolWithBeforeToolCallHook(
       } finally {
         skillUse?.close();
         liveness?.close(completed);
+        liveness = undefined;
       }
     },
   };

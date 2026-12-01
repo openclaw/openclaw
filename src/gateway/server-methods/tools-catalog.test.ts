@@ -1,7 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import * as protocol from "../../../packages/gateway-protocol/src/index.js";
-import { listCoreToolFactoryDescriptors } from "../../agents/tool-catalog.js";
+import {
+  listCoreToolFactoryDescriptors,
+  resolveCoreToolProfiles,
+} from "../../agents/tool-catalog.js";
 import { filterToolsByPolicy } from "../../agents/tool-policy-match.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { setGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-snapshot.js";
@@ -65,6 +68,11 @@ it.each(["success", "retired", "failed", "load", "resolve", "cleanup"] as const)
     if (${mode === "failed"} && "${id}" === "catalog-beta") throw new Error("synthetic registration failure");
     if ("${id}" === "catalog-alpha") api.registerToolMetadata({ toolName: "${id}", displayName: "Alpha", description: "Owned description", risk: "high", tags: ["fixture"] });
     else api.registerToolMetadata({ toolName: "catalog-alpha", displayName: "Wrong owner" });
+    api.registerTool({
+      name: "memory_search", label: "Fixture search", description: "Catalog-owned memory tool",
+      parameters: { type: "object" }, async execute() { throw new Error("Catalog must not execute tools"); }
+    }, { name: "memory_search" });
+    if ("${id}" === "catalog-beta") api.registerTool(() => null, { name: "x_search", optional: true });
     api.registerTool(() => null, { name: "aaa_${id}", optional: true });
     api.registerTool(() => null, { names: ["tts", "catalog-alpha"], optional: true });
     api.registerTool((ctx) => { probe.workspaces.push(ctx.workspaceDir); return Object.freeze({
@@ -78,11 +86,14 @@ it.each(["success", "retired", "failed", "load", "resolve", "cleanup"] as const)
           );
           await state.writeJson(`plugins/${id}/openclaw.plugin.json`, {
             id,
-            contracts: { tools: [id, `aaa_${id}`, "tts", "catalog-alpha"] },
+            contracts: {
+              tools: [id, `aaa_${id}`, "tts", "catalog-alpha", "memory_search", "x_search"],
+            },
             configSchema: { type: "object", properties: {}, additionalProperties: false },
           });
         }
         const config: OpenClawConfig = {
+          tools: { profile: "full", deny: ["catalog-alpha"] },
           agents: {
             defaults: { workspace: state.workspaceDir },
             entries: { main: {}, other: { workspace: state.path("other-workspace") } },
@@ -161,6 +172,16 @@ it.each(["success", "retired", "failed", "load", "resolve", "cleanup"] as const)
                 ? []
                 : [["plugin:catalog-beta", ["aaa_catalog-beta", "catalog-beta"]]]),
             ]);
+            const memory = result.groups.find((group) => group.id === "memory");
+            expect(memory?.tools.find((tool) => tool.id === "memory_search")).toMatchObject({
+              source: "plugin",
+              pluginId: mode === "failed" ? "catalog-alpha" : "catalog-beta",
+              defaultProfiles: resolveCoreToolProfiles("memory_search"),
+            });
+            const web = result.groups.find((group) => group.id === "web");
+            expect(web?.tools.find((tool) => tool.id === "x_search")?.pluginId).toBe(
+              mode === "failed" ? undefined : "catalog-beta",
+            );
             const alpha = groups[0]?.tools.find((tool) => tool.id === "catalog-alpha");
             expect(alpha).toMatchObject({
               label: "Alpha",

@@ -54,7 +54,6 @@ import { resolveGoogleVertexBaseUrlLocation } from "./src/google-api-base-url.js
 import {
   isGoogleGemini3FlashModel,
   isGoogleGemini3ProModel,
-  isGoogleGemini3ThinkingLevelModel,
   resolveGoogleGemini3ThinkingLevel,
 } from "./thinking-api.js";
 import { collectGoogleTransportApiKeys } from "./transport-api-keys.js";
@@ -267,11 +266,14 @@ export function buildGoogleGenerativeAiParams(
       normalizeGoogleTransportMessageRoutes(context.messages as Context["messages"]),
       canonicalGoogleModel(routeModel),
       (id) => (requiresGoogleToolCallId(model.id) ? normalizeToolCallId(id) : id),
-      { preserveCrossModelToolCallThoughtSignature: isGoogleGemini3ThinkingLevelModel(model.id) },
+      // Projection replays only same-route signatures; keep them through route aliases.
+      { preserveCrossModelToolCallThoughtSignature: true },
     ) as ProviderContext["messages"],
     tools: context.tools,
     replay: "managed",
-    requiresToolCallSignature: isGoogleGemini3ThinkingLevelModel(model.id),
+    // Every Gemini API model accepts the skip sentinel; Gemini 3+ requires it. Gating
+    // on the model id breaks when Google serves an id with a newer model.
+    requiresToolCallSignature: true,
     videoPart: (video) =>
       createGoogleVideoPlaceholder(video, videoSlots, { text: GOOGLE_VIDEO_SLOT_OMISSION }),
   });
@@ -696,19 +698,24 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
         }
         const apiKey = options?.apiKey ?? getEnvApiKey(model.provider);
         const openStream = async (requestApiKey: string | undefined) => {
-          // OAuth JSON credentials authenticate with a bearer token, never as an API
-          // key; same translation as GenerateContent (parseGeminiAuth). Caller headers win.
+          // Google plan tokens use the per-user-quota endpoint; other providers retain
+          // their existing bearer-header translation.
           const bearer = requestApiKey
             ? parseGeminiAuth(requestApiKey).headers.Authorization
             : undefined;
           const source = provider.streamSimple(model, context, {
             ...options,
-            apiKey: requestApiKey,
-            ...(bearer
-              ? {
-                  headers: { Authorization: bearer, "x-goog-api-key": null, ...options?.headers },
-                }
-              : {}),
+            apiKey:
+              model.provider === "google" && bearer
+                ? bearer.slice("Bearer ".length)
+                : requestApiKey,
+            ...(model.provider === "google" && bearer
+              ? { perUserQuota: true }
+              : bearer
+                ? {
+                    headers: { Authorization: bearer, "x-goog-api-key": null, ...options?.headers },
+                  }
+                : {}),
           });
           const iterator = source[Symbol.asyncIterator]();
           // The adapter emits start only after the guarded HTTP request succeeds.

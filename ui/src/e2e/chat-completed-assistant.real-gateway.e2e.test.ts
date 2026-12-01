@@ -3,7 +3,10 @@ import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished } from "vitest";
 import { persistColdLoadWarmState } from "../../../scripts/lib/control-ui-bench-warm-state.ts";
-import { appendTranscriptMessages } from "../../../src/config/sessions/session-accessor.ts";
+import {
+  appendTranscriptMessages,
+  patchSessionEntryCore,
+} from "../../../src/config/sessions/session-accessor.ts";
 import { ensureGatewayOwnerProfile } from "../../../src/state/user-profiles.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
@@ -68,6 +71,204 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
+  it("recovers a newly completed turn when returning to the retained conversation", async () => {
+    const key = "agent:main:retained-completion";
+    const other = "agent:main:retained-neighbor";
+    const runId = "workspace-check";
+    const question = "Inspect the workspace.";
+    const reply = "The workspace is clean.";
+    const scope = { agentId: "main", sessionKey: key, env: instance.env };
+    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+      key,
+      agentId: "main",
+      label: "Workspace check",
+    });
+    const neighbor = await client.request<{ sessionId: string }>("sessions.create", {
+      key: other,
+      agentId: "main",
+      label: "Other conversation",
+    });
+    await appendTranscriptMessages(
+      { ...scope, sessionId },
+      {
+        messages: [
+          { eventId: "prompt", message: { role: "user", content: [text(question)] } },
+          {
+            eventId: "call",
+            message: {
+              role: "assistant",
+              stopReason: "toolUse",
+              content: [
+                { type: "toolCall", name: "read", id: "check", arguments: { path: "README.md" } },
+              ],
+            },
+          },
+          {
+            eventId: "result",
+            message: {
+              role: "toolResult",
+              toolName: "read",
+              toolCallId: "check",
+              content: [text("Inspection complete.")],
+            },
+          },
+        ],
+      },
+    );
+    await appendTranscriptMessages(
+      { ...scope, sessionKey: other, sessionId: neighbor.sessionId },
+      {
+        messages: [
+          { eventId: "neighbor", message: { role: "user", content: [text("Another chat.")] } },
+        ],
+      },
+    );
+    await suite.withPage({ viewport, permissions: ["local-network-access"] }, async ({ page }) => {
+      await pairFixture(page, instance);
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+      await waitForControlUiGatewayReady(page);
+      await assertServedUi(page, suite.server.baseUrl);
+      const visible = chatControls(page).pane;
+      const select = (target: string) =>
+        page.locator(`.sidebar-recent-session[data-session-key="${target}"] a`).click();
+      await visible.getByText(question, { exact: true }).waitFor();
+      await select(other);
+      await visible.getByText("Another chat.", { exact: true }).waitFor();
+      // A separate writer persists the turn. The Gateway publishes its roster row, not the message body.
+      await appendTranscriptMessages(
+        { ...scope, sessionId },
+        {
+          messages: [
+            {
+              eventId: "completed-answer",
+              message: {
+                role: "assistant",
+                stopReason: "stop",
+                content: [text(reply)],
+                __openclaw: { runId },
+              },
+            },
+          ],
+        },
+      );
+      await patchSessionEntryCore(scope, () => ({
+        status: "done",
+        lastRunId: runId,
+        endedAt: Date.now(),
+      }));
+      await client.request("sessions.patch", { key, label: "Completed check" });
+      await page
+        .locator(`.sidebar-recent-session[data-session-key="${key}"]`)
+        .getByText("Completed check", { exact: true })
+        .waitFor();
+      await select(key);
+      await visible
+        .locator(".chat-bubble")
+        .getByText(reply, { exact: true })
+        .waitFor({ timeout: 5_000 });
+    });
+  });
+
+  it.each([
+    ["separate", "amber survey marker"],
+    ["shared", "amber survey marker"],
+    ["shared", "beta.toml"],
+    ["shared", "parser marker"],
+    ["shared", "parser 東京"],
+  ] as const)("opens %s entries for %s", async (layout, query) => {
+    const key = `agent:main:bridge-inspection-${layout}-${query.replace(/[^a-z]/g, "-")}`;
+    const label = `East pier inspection (${layout}: ${query})`;
+    const { sessionId } = await client.request<{ sessionId: string }>("sessions.create", {
+      key,
+      agentId: "main",
+      label,
+    });
+    const selected = "I found the amber survey marker beside beta.toml in 西東京市.";
+    const other = "The TOML parser accepted the beta settings.";
+    const unrelated = "I checked the access road.";
+    const final = "The east pier is ready for inspection.";
+    const scope = { agentId: "main", sessionKey: key, sessionId, env: instance.env };
+    const blocks = [other, selected, unrelated, final].map((value, index) => ({
+      type: "text",
+      text: value,
+      textSignature: JSON.stringify({
+        v: 1,
+        id: "item-" + index,
+        phase: value === final ? "final_answer" : "commentary",
+      }),
+    }));
+    const entries = layout === "shared" ? [blocks] : blocks.map((block) => [block]);
+    await appendTranscriptMessages(scope, {
+      messages: [
+        {
+          message: {
+            role: "user",
+            content: [text("Check the inspection notes for the east pier.")],
+          },
+        },
+        ...entries.map((content, index) => ({
+          eventId: `part-${index}`,
+          message: { role: "assistant", content, stopReason: "stop" },
+        })),
+      ],
+    });
+    if (query === "parser 東京") {
+      // The paired browser opts in at connect; this ordinary RPC client did not.
+      const { results } = await client.request<{
+        results: { sessionKey: string; matchLines?: number[] }[];
+      }>("sessions.search", { query, scope: { agentId: "main" } });
+      const legacyHit = results.find((hit) => hit.sessionKey === key);
+      expect(legacyHit).toBeDefined();
+      expect(legacyHit).not.toHaveProperty("matchLines");
+    }
+    await suite.withPage(
+      { viewport, colorScheme: "light", permissions: ["local-network-access"] },
+      async ({ page }) => {
+        await pairFixture(page, instance);
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        await waitForControlUiGatewayReady(page);
+        const { pane } = chatControls(page);
+        await pane.getByText(selected, { exact: true }).waitFor();
+        const toggleCommentary = async () => {
+          await pane.locator(".chat-header-session-menu__trigger").click();
+          await pane.getByRole("menuitem", { name: "View", exact: true }).hover();
+          await pane.getByRole("menuitemcheckbox", { name: /Keep commentary/ }).click();
+        };
+        await toggleCommentary();
+        await pane.getByText(selected, { exact: true }).waitFor({ state: "hidden" });
+        await page.goto(new URL("sessions", suite.server.baseUrl).href);
+        const search = page.getByRole("search", { name: "Search chats" });
+        await search.getByRole("button", { name: "Search chats" }).click();
+        const input = search.getByRole("searchbox");
+        await input.fill(query);
+        await input.press("Enter");
+        await page
+          .locator(".sessions-transcript-search__result")
+          .filter({ hasText: label })
+          .filter({ hasText: selected })
+          .click();
+        const split = query === "parser marker" || query === "parser 東京";
+        const highlight = pane.locator(".chat-bubble--reply-target");
+        await highlight.getByText(split ? other : selected, { exact: true }).waitFor();
+        expect((await highlight.allTextContents()).map((value) => value.trim())).toEqual(
+          split ? [other, selected] : [selected],
+        );
+        expect(await pane.getByText(selected, { exact: true }).isVisible()).toBe(true);
+        expect(await pane.getByText(other, { exact: true }).isVisible()).toBe(split);
+        expect(await pane.getByText(unrelated, { exact: true }).isVisible()).toBe(false);
+        expect(await highlight.getByText(final, { exact: true }).isVisible()).toBe(false);
+        expect(
+          await page.getByText("The original message is unavailable.", { exact: true }).isVisible(),
+        ).toBe(false);
+        await page.reload();
+        await pane.getByText(final, { exact: true }).waitFor();
+        expect(await pane.getByText(selected, { exact: true }).isVisible()).toBe(false);
+        await toggleCommentary();
+        await pane.getByText(other, { exact: true }).waitFor();
+      },
+    );
+  });
+
   it("restores completed history on reload without empty replies or lost drafts", async () => {
     const created = await client.request<{ sessionId: string }>("sessions.create", {
       key: sessionKey,

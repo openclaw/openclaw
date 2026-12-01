@@ -300,6 +300,26 @@ describe("CronService restart catch-up", () => {
     expect(deps.requestHeartbeat).not.toHaveBeenCalled();
   });
 
+  it("keeps a rate-limit retry preserved by a manual run until its scheduled time", async () => {
+    const retryAt = time("2025-12-13T04:30:00Z");
+    vi.setSystemTime(time("2025-12-13T04:05:01Z"));
+    await using h = await restartFixture({
+      sessionTarget: "isolated",
+      payload: { kind: "agentTurn", message: "retry" },
+      state: {
+        lastRunAtMs: time("2025-12-13T04:01:00Z"),
+        lastRunStatus: "error",
+        lastErrorReason: "rate_limit",
+        nextRunAtMs: retryAt,
+        forcePreservedNextRunAtMs: retryAt,
+      },
+    });
+    expect(h.cron.getJob("restart-job")?.state.nextRunAtMs).toBe(retryAt);
+    vi.setSystemTime(retryAt);
+    await onTimer(h.state);
+    expect(h.deps.runIsolatedAgentJob).toHaveBeenCalledOnce();
+  });
+
   it("marks interrupted recurring jobs failed instead of replaying them on startup", async () => {
     const runningAtMs = time("2025-12-13T16:30:00Z");
     await using h = await restartFixture({
@@ -317,6 +337,44 @@ describe("CronService restart catch-up", () => {
       lastError: "cron: job interrupted by gateway restart",
     });
     expect(stored?.state.nextRunAtMs).toBeGreaterThan(Date.now());
+  });
+
+  it("catches up a distinct interval slot edited during an interrupted run", async () => {
+    const anchorMs = Date.now() - 310_000;
+    await using h = await restartFixture({
+      schedule: { kind: "every", everyMs: 300_000, anchorMs },
+      sessionTarget: "isolated",
+      payload: { kind: "command", argv: ["echo", "replacement"] },
+      state: {
+        runningAtMs: anchorMs - 1_000,
+        runningScheduleChangeId: "interval-edit",
+        scheduleActivatedAtMs: anchorMs,
+        nextRunAtMs: anchorMs + 300_000,
+      },
+    });
+    expectInterrupted(h.deps, anchorMs - 1_000);
+    expect(h.deps.runCommandJob).toHaveBeenCalledOnce();
+  });
+
+  it("launches the advertised slot after a second interval edit before the next run", async () => {
+    const now = Date.now();
+    await using h = await restartFixture({
+      schedule: { kind: "every", everyMs: 300_000, anchorMs: now - 1_000 },
+      sessionTarget: "isolated",
+      payload: { kind: "command", argv: ["echo", "edited twice"] },
+      state: {
+        runningAtMs: now - 2_000,
+        runningScheduleChangeId: "first-edit",
+        nextRunAtMs: now + 299_000,
+      },
+    });
+    const edited = await h.cron.update("restart-job", {
+      schedule: { kind: "every", everyMs: 15_000 },
+    });
+    expect(edited.state.nextRunAtMs).toBe(now + 15_000);
+    vi.setSystemTime(now + 15_000);
+    await onTimer(h.state);
+    expect(h.deps.runCommandJob).toHaveBeenCalledOnce();
   });
 
   it("releases queued reservations and runs due jobs after restart", async () => {

@@ -254,11 +254,17 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     groupSystemPrompt,
     execOverridePromptHint,
   ].filter(Boolean);
-  const extraSystemPromptParts = [inboundMetaPrompt, ...staticSystemPromptParts].filter(Boolean);
-  // Metadata and conversation guidance vary per turn; configured policy and exec hints do not.
-  const turnContextText = [inboundMetaPrompt, sessionStableConversationContext, groupIntro]
+  // Metadata, conversation guidance and exec state vary per turn; configured policy does not.
+  // CLI binding facts keep the exec hint, so CLI session reuse is unchanged.
+  const turnContextText = [
+    inboundMetaPrompt,
+    sessionStableConversationContext,
+    groupIntro,
+    execOverridePromptHint,
+  ]
     .filter(Boolean)
     .join("\n\n");
+  const extraSystemPromptParts = [turnContextText, groupSystemPrompt].filter(Boolean);
   const extraSystemPromptTurnContext = turnContextText
     ? { start: 0, text: turnContextText }
     : undefined;
@@ -351,7 +357,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     cwd: sessionEntry?.spawnedCwd,
   });
   if (opts?.scheduledAutomation) {
-    opts.operatorAuthority?.assertCurrent();
     opts.abortSignal?.throwIfAborted();
     opts.queuedFollowupAbortSignal?.throwIfAborted();
     opts.replyOperation?.abortSignal.throwIfAborted();

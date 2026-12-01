@@ -1,14 +1,17 @@
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import type { NativeDeviceSettingsSnapshot } from "../app/native-device-settings.ts";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
   createIosNativeDeviceSettingsSnapshot,
   createNativeDeviceSettingsSnapshot,
   createTauriDeviceSettingsSnapshot,
 } from "../test-helpers/native-device-settings.ts";
+import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { installNativeEmbed, installNativeWebChrome } from "./native-nav.test-support.ts";
 
@@ -77,6 +80,120 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
+  it.each([true, false])(
+    "saves native Talk chimes without changing the reply preference in Live (reply available: %s)",
+    async (canReply) => {
+      await suite.withPage(
+        { locale: "en-US", colorScheme: "light", viewport: { width: 1440, height: 1400 } },
+        async ({ page }) => {
+          const snapshot = createNativeDeviceSettingsSnapshot();
+          Object.assign(snapshot.voice, {
+            talkStartChimeEnabled: true,
+            talkEndChimeEnabled: true,
+            talkReplyChimeEnabled: true,
+            talkReplyChimeAvailable: canReply,
+          });
+          await installDeviceSettingsBridge(page, snapshot);
+          await installMockGateway(page, {
+            operatorScopes: ["operator.read"],
+            methodResponses: { "voicewake.get": { triggers: ["openclaw"] } },
+          });
+          await page.goto(`${suite.server.baseUrl}settings/talk`);
+          const surface = page.locator(".talk-page");
+          const deviceHeading = page.getByRole("heading", { name: "This Mac", exact: true });
+          const device = surface.locator("section.settings-section", {
+            has: deviceHeading,
+          });
+          await deviceHeading.waitFor();
+          if (captureUiProof) {
+            const dir = createControlUiE2eArtifactDir(`native-talk-chimes-${canReply}`);
+            const frame = await takeControlUiScreenshotFrame(page, device, [deviceHeading], {
+              elements: [device],
+              animations: "disabled",
+              scrollTo: device,
+            });
+            await writeFile(path.join(dir, "clean.png"), frame.png);
+            const hasChimes = await device.getByRole("heading", { name: "Status chimes" }).count();
+            const annotated = await rasterizeProofAnnotations(suite.browser, {
+              viewport: page.viewportSize()!,
+              scale: await page.evaluate(() => window.devicePixelRatio),
+              image: frame.png,
+              annotations: [
+                {
+                  kind: "outline",
+                  rect: frame.elements[0]!.bounds,
+                  text: hasChimes ? "Independent call-status cues" : "No call-status cue controls",
+                  labelAt: { x: 930, y: 100 },
+                  color: "#2459A6",
+                },
+              ],
+            });
+            await writeFile(path.join(dir, "annotated.png"), annotated);
+          }
+          const reply = device.getByRole("switch", { name: "Ready for reply", exact: true });
+          expect(await reply.count()).toBe(1);
+          await expect.poll(() => reply.isChecked()).toBe(canReply);
+          expect(await reply.isDisabled()).toBe(!canReply);
+          if (!canReply) {
+            await device.getByText("Live is always listening", { exact: true }).waitFor();
+          }
+          const end = device.getByRole("switch", { name: "Call end", exact: true });
+          expect(await end.isChecked()).toBe(true);
+          await device.getByText("Call end", { exact: true }).click();
+          await expect
+            .poll(() =>
+              page.evaluate(
+                () => (window as DeviceSettingsTestWindow).nativeDeviceSettingsMessages,
+              ),
+            )
+            .toContainEqual({ type: "set", key: "voice.talkEndChimeEnabled", value: false });
+          snapshot.voice.talkEndChimeEnabled = false;
+          await replyToDeviceSetting(page, snapshot);
+          await expect.poll(() => end.isChecked()).toBe(false);
+          expect(snapshot.voice.talkReplyChimeEnabled).toBe(true);
+          expect(
+            await page.evaluate(
+              () => (window as DeviceSettingsTestWindow).nativeDeviceSettingsMessages,
+            ),
+          ).not.toContainEqual(
+            expect.objectContaining({ type: "set", key: "voice.talkReplyChimeEnabled" }),
+          );
+        },
+      );
+    },
+  );
+
+  it("keeps the wrapped browser Permissions help link's focus outline visible", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, locale: "en-US" },
+      async ({ page }) => {
+        await installMockGateway(page);
+        await page.goto(suite.server.baseUrl + "settings/device/permissions");
+        const surface = page.locator("openclaw-device-permissions-page");
+        await surface.getByText(/only available inside the OpenClaw app/).waitFor();
+        const link = surface.getByRole("link", { name: "Learn more", exact: true });
+        await link.focus();
+        await page.keyboard.press("Shift+Tab");
+        await page.keyboard.press("Tab");
+        expect(
+          await link.evaluate((anchor) => {
+            const header = anchor.closest(".content-header")!;
+            const style = getComputedStyle(anchor);
+            const ringStart =
+              anchor.getBoundingClientRect().left -
+              Number.parseFloat(style.outlineWidth) -
+              Number.parseFloat(style.outlineOffset);
+            return (
+              anchor.matches(":focus-visible") &&
+              (getComputedStyle(header).overflowX === "visible" ||
+                ringStart >= header.getBoundingClientRect().left)
+            );
+          }),
+        ).toBe(true);
+      },
+    );
+  });
+
   it("shows the desktop companion setting and reconciles native sharing changes", async () => {
     const artifactDir = captureUiProof
       ? createControlUiE2eArtifactDir("tauri-desktop-sharing")

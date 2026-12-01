@@ -52,6 +52,7 @@ import {
   isStartupEntryInstalled,
   launchFallbackTaskScript,
   removeStartupEntries,
+  resolveControllableFallbackRuntime,
   resolveFallbackRuntime,
   waitForFallbackTakeoverRuntime,
   waitForScheduledTaskRunningEvidence,
@@ -320,6 +321,7 @@ export async function installScheduledTask(
         activationAttempted = true;
         const passwordTaskActivation = await runScheduledTaskOrThrow({
           taskName,
+          beforeMutation: args.beforeMutation,
           env: activationEnv,
           scriptPath,
           allowFallback: false,
@@ -425,8 +427,25 @@ export async function installScheduledTask(
             }),
             mode: 0o600,
           });
+          // Reinstalling a login item replaces its supervisor, not just its serving child.
+          // Match the old command: the launcher on disk already names the new port.
+          const previous =
+            startupEntryInstalled && registration && !registration.registered
+              ? await resolveControllableFallbackRuntime(fallbackEnv, installedCommand)
+              : null;
+          if (previous?.pid) {
+            await registration?.assertCurrent();
+            await terminateGatewayProcessTree(previous.pid, args.assertCurrent);
+          }
           registration?.retainRecovery();
-          await launchFallbackTaskScript(activationEnv);
+          try {
+            await launchFallbackTaskScript(activationEnv);
+          } catch (error) {
+            if (previous?.pid && installedCommand) {
+              await launchFallbackTaskScript(fallbackEnv, installedCommand);
+            }
+            throw error;
+          }
           writeFormattedLines(stdout, [
             { label: "Installed Windows login item", value: startupEntryPath },
             { label: "Startup mode", value: "Per-user desktop (requires interactive logon)" },
@@ -443,6 +462,7 @@ export async function installScheduledTask(
       activationAttempted = true;
       const taskActivation = await runScheduledTaskOrThrow({
         taskName,
+        beforeMutation: args.beforeMutation,
         env: activationEnv,
         scriptPath,
         assertCurrent: definitionTransaction?.assertCurrent,
@@ -486,6 +506,7 @@ export async function installScheduledTask(
         // Re-reading ownership now would inspect the replacement command, not the captured fallback.
         await restartRegisteredScheduledTask({
           env: activationEnv,
+          beforeMutation: args.beforeMutation,
           stdout: args.stdout,
           mode: { kind: "fallback-takeover" },
           onRunMutation: () => {

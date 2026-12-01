@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolveTimestampMsToIsoString } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { AssistantMessage } from "../../llm/types.js";
+import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { canonicalizePersistedUserMessageMedia } from "../../media/media-facts.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type {
@@ -45,6 +45,10 @@ import type { SessionTranscriptTurnMessageAppend } from "./session-accessor.type
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { applySessionMentionInvitationsInTransaction } from "./session-mention-invitation.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
+import {
+  pendingInputWithStoredProjection,
+  resolvePendingInputRelocation,
+} from "./session-pending-input-value.js";
 import type {
   SessionMentionInvitationCommit,
   PreparedSessionMentionInvitation,
@@ -142,7 +146,7 @@ function createTranscriptMessageEvent<TMessage>(params: {
 export function prepareInitialAssistantTranscript(params: {
   sessionId: string;
   cwd?: string;
-  message: AssistantMessage;
+  message: AssistantHistoryMessage;
   idempotencyKey?: string;
 }) {
   const prepared = prepareTranscriptMessageAppendForWorker({
@@ -371,7 +375,10 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     if (pending) {
       if (
         found.messageId !== pending.inputId ||
-        !messagesMatchForIdempotentReplay(found.message, pending.message)
+        !messagesMatchForIdempotentReplay(
+          found.message,
+          pendingInputWithStoredProjection(pending.message, found.message),
+        )
       ) {
         throw new TranscriptTurnAdmissionConflictError(pending.inputId);
       }
@@ -409,11 +416,9 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     );
     if (existing) {
       if (
+        !pending &&
         !options.prepareMessageAfterIdempotencyCheck &&
-        !messagesMatchForIdempotentReplay(
-          existing.message,
-          pending?.message ?? serializeForStorage(options.message),
-        )
+        !messagesMatchForIdempotentReplay(existing.message, serializeForStorage(options.message))
       ) {
         throw new TranscriptTurnAdmissionConflictError(idempotencyKey);
       }
@@ -427,6 +432,14 @@ export function appendTranscriptMessageInTransaction<TMessage>(
       throw new Error("Pending input custody ended before transcript promotion");
     }
     return existingAppendResult(committed);
+  }
+  if (pending?.stageRelocation) {
+    const source = readTranscriptMessageByEventId(database, resolved, pending.inputId);
+    pending.message = resolvePendingInputRelocation(
+      pending.message,
+      source?.message,
+      options.message,
+    );
   }
   // Pending input already passed the hook and normalization before acknowledgment.
   const prepared = pending
