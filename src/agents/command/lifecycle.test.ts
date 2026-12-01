@@ -11,6 +11,7 @@ import { FailoverError } from "../failover-error.js";
 import { renderFailoverCodeUserCopy } from "../failover/user-copy.js";
 import {
   createAgentAttemptLifecycleCallbacks,
+  emitAgentAttemptRuntimeStart,
   type AgentAttemptLifecycleState,
 } from "./attempt-callbacks.js";
 import { createAgentCommandLifecycle } from "./lifecycle.js";
@@ -92,6 +93,10 @@ describe("createAgentCommandLifecycle", () => {
       const lifecycle = createLifecycle({ state });
       await callbacks.onAgentEvent({
         stream: "lifecycle",
+        data: { phase: "start", startedAt: 150 },
+      });
+      await callbacks.onAgentEvent({
+        stream: "lifecycle",
         data: {
           phase: "finishing",
           error: "old capacity error",
@@ -129,6 +134,7 @@ describe("createAgentCommandLifecycle", () => {
       const { data } = emittedEvent();
       expect(data).toMatchObject({
         phase: error ? "error" : "end",
+        startedAt: 150,
         terminalReceipt: receipt,
         executionSettled: true,
       });
@@ -141,6 +147,21 @@ describe("createAgentCommandLifecycle", () => {
       }
     },
   );
+
+  it("publishes the deferred end with the start of the attempt that finished", async () => {
+    const state = { lifecycleFinishing: false, lifecycleEnded: false };
+    const callbacks = createAgentAttemptLifecycleCallbacks(state);
+    const lifecycle = createLifecycle({ state });
+    await callbacks.onAgentEvent({ stream: "lifecycle", data: { phase: "start", startedAt: 150 } });
+    await callbacks.onAgentEvent({ stream: "lifecycle", data: { phase: "start", startedAt: 200 } });
+    emitAgentAttemptRuntimeStart({ phase: "assistant_output_started" }, callbacks.onAgentEvent);
+    await callbacks.onAgentEvent({
+      stream: "lifecycle",
+      data: { phase: "finishing", startedAt: 200 },
+    });
+    lifecycle.emitEnd(terminal({ status: "ok" }));
+    expectEvent({ phase: "end", startedAt: 200 }, true);
+  });
 
   it("publishes an outer timeout that arrives after a yielded result", () => {
     const controller = new AbortController();
@@ -234,6 +255,7 @@ describe("createAgentCommandLifecycle", () => {
 
       expectEvent({
         phase,
+        startedAt: 100,
         aborted: true,
         stopReason: "timeout",
         timeoutPhase: "provider",
