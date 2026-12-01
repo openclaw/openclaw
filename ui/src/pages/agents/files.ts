@@ -299,8 +299,11 @@ export function createAgentFilePanel(
     }
     const status = agents.files(agentId);
     if (status.list) {
+      // A fresh inventory (including reconnect) can outdate the cached editor.
+      // File-level updates clear the list receipt, so they do not trigger another read.
+      const reread = status.list !== state.agentFilesList && status.read !== null;
       state.agentFilesList = status.list;
-      void selectDefault(agentId);
+      void selectDefault(agentId, reread);
     }
   }
 

@@ -806,6 +806,9 @@ Local onboarding generates a Gateway secret in token mode by default, without a 
 Use the agent selector to open an agent's chat or its settings gear to configure
 that agent. Per-agent settings remain at `/settings/agents/<id>`.
 
+If the Gateway reconnects while **Files** is open, the selected workspace file
+is read again. Unsaved edits stay in the editor.
+
 The agent's **Automations** panel shows loading placeholders for its initial
 scheduler and jobs reads independently, and an empty state only after its jobs
 read succeeds. Failed summary reads show **Failed** instead of an unexplained
