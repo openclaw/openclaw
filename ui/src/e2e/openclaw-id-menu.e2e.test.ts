@@ -343,9 +343,7 @@ suite.define(() => {
                   .toBe(0);
                 if (await button.count()) {
                   // The menu owns arrow navigation; Enter activates the native button once.
-                  await menu
-                    .getByRole("menuitem", { name: "Connect a device", exact: true })
-                    .focus();
+                  await menu.getByRole("menuitem", { name: "Get the apps", exact: true }).focus();
                   await page.keyboard.press("ArrowUp");
                   const unlink = menu.getByRole("menuitem", {
                     name: "Unlink from OpenClaw ID",
