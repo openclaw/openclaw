@@ -85,6 +85,23 @@ describe("persisted auth profile boundary", () => {
     }
   });
 
+  it.each(["timeout", "model_not_found", "overloaded"] as const)(
+    "round-trips a saved %s without rewriting the deadline or failure counts",
+    (reason) => {
+      const profileId = "openai:default";
+      const legacy = {
+        cooldownUntil: 1_900_000_000_000,
+        cooldownReason: reason,
+        ...(reason !== "overloaded" ? { cooldownModel: "primary" } : {}),
+        errorCount: 3,
+        failureCounts: { auth: 1, [reason]: 2 },
+      };
+      const state = coerceAuthProfileState({ usageStats: { [profileId]: legacy } });
+      expect(state.usageStats?.[profileId]).toEqual(legacy);
+      expect(buildPersistedAuthProfileState(state)?.usageStats?.[profileId]).toEqual(legacy);
+    },
+  );
+
   it("normalizes malformed canonical credentials and state before runtime use", () => {
     const expected = {
       version: AUTH_STORE_VERSION,

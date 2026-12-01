@@ -67,7 +67,7 @@ it("settles accepted auth bookkeeping across the close prelude and refuses new u
     }),
   );
   await race.waitForEntry();
-  queuedFailure = inGateway(() => markAuthProfileFailure({ store, profileId, reason: "timeout" }));
+  queuedFailure = inGateway(() => markAuthProfileFailure({ store, profileId, reason: "format" }));
   void queuedFailure.catch(() => undefined);
   await race.close(kernel.scheduler.signal, undefined, { reason: "auth usage close" });
   await expect(
@@ -89,7 +89,7 @@ it("settles accepted auth bookkeeping across the close prelude and refuses new u
       [profileId]: {
         lastUsed: expect.any(Number),
         errorCount: 1,
-        failureCounts: { timeout: 1 },
+        failureCounts: { format: 1 },
       },
     },
   });

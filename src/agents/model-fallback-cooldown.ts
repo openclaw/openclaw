@@ -52,6 +52,7 @@ export function resolveCooldownDecision(params: {
       store: params.authStore,
       profileIds: params.profileIds,
       now: params.now,
+      forModel: params.candidate.model,
     }) ?? "unknown";
   let shouldProbe = params.isPrimary && isProbeThrottleOpen(params.now, params.probeThrottleKey);
   // Without fallbacks, probe on every open throttle slot: rolling caps can

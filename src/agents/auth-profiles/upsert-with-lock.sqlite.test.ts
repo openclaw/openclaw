@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -18,11 +18,13 @@ import { clearAuthProfileMigrationDiagnostics } from "./legacy-source-diagnostic
 import { withOAuthProfileLock } from "./oauth-profile-lock.js";
 import { createOAuthRefreshFence } from "./oauth-refresh-marker.js";
 import { loadPersistedAuthProfileStore as readPersistedStore } from "./persisted.js";
+import { markAuthProfileSuccess } from "./profiles.js";
 import {
   closeAuthProfileReadPool,
   inspectPersistedAuthProfileStateRaw,
   inspectPersistedAuthProfileStoreRaw,
   resolveAuthProfileDatabasePath,
+  writePersistedAuthProfileStateRaw,
 } from "./sqlite.js";
 import { saveAuthProfileStore, updateAuthProfileStoreWithLock } from "./store-runtime.js";
 import * as storeRuntime from "./store-runtime.js";
@@ -38,6 +40,12 @@ import {
   upsertAuthProfileWithLock,
   upsertAuthProfileWithLockOrThrow,
 } from "./upsert-with-lock.js";
+import {
+  getStoredRateLimitResetAt,
+  isProfileInCooldown,
+  resolveProfilesUnavailableReason,
+} from "./usage-state.js";
+import { markAuthProfileFailure } from "./usage.js";
 
 const authStateFault = useSqliteWorkerFault([
   {
@@ -118,6 +126,263 @@ async function withAgentDir(run: (agentDir: string) => Promise<void>): Promise<v
   fs.mkdirSync(agentDir, { recursive: true });
   await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => await run(agentDir));
 }
+
+it("reloads each provider deadline without cooling a third model on the same credential", async () => {
+  await withAgentDir(async (agentDir) => {
+    const profileId = "openai:shared";
+    const store = keyStore({ [profileId]: "synthetic-key" });
+    save(store.profiles, agentDir);
+    const started = Date.now();
+    for (const [modelId, retryAfterMs] of [
+      ["model-a", 120_000],
+      ["model-b", 60_000],
+    ] as const) {
+      await markAuthProfileFailure({
+        store,
+        agentDir,
+        profileId,
+        modelId,
+        retryAfterMs,
+        reason: "rate_limit",
+      });
+    }
+    const reloaded = readPersistedStore(agentDir);
+    assert(reloaded);
+    expect(isProfileInCooldown(reloaded, profileId, started, "model-c")).toBe(false);
+    const a = getStoredRateLimitResetAt(reloaded, [profileId], "model-a");
+    const b = getStoredRateLimitResetAt(reloaded, [profileId], "model-b");
+    assert(a !== undefined && b !== undefined);
+    expect(a).toBeGreaterThanOrEqual(started + 120_000);
+    expect(b).toBeGreaterThanOrEqual(started + 60_000);
+    expect(b).toBeLessThan(a);
+    expect(isProfileInCooldown(reloaded, profileId, b, "model-a")).toBe(true);
+    expect(isProfileInCooldown(reloaded, profileId, b, "model-b")).toBe(false);
+    await markAuthProfileSuccess({
+      store: reloaded,
+      agentDir,
+      profileId,
+      provider: "openai",
+      modelId: "model-c",
+    });
+    expect(readPersistedStore(agentDir)?.usageStats?.[profileId]?.modelCooldowns).toEqual({
+      "model-a": a,
+      "model-b": b,
+    });
+  });
+});
+
+it("lifts only a legacy model hold with attributable provider timing", async () => {
+  await withAgentDir(async (agentDir) => {
+    const scoped = "openai:scoped";
+    const account = "openai:account";
+    const preReset = "openai:pre-reset";
+    const longer = "openai:longer";
+    const now = Date.now();
+    const deadline = now + 60_000;
+    saveAuthProfileStore(
+      keyStore(
+        {
+          [scoped]: "synthetic-a",
+          [account]: "synthetic-b",
+          [preReset]: "synthetic-c",
+          [longer]: "synthetic-d",
+        },
+        { lastGood: { openai: scoped } },
+      ),
+      agentDir,
+    );
+    const { db } = openOpenClawAgentDatabase({
+      agentId: "work",
+      path: resolveAuthProfileDatabasePath(agentDir),
+    });
+    // Seed the legacy on-disk shape, not the current writer's normalized shape.
+    const hold = { cooldownUntil: deadline, cooldownReason: "rate_limit" };
+    const result = db.prepare("UPDATE auth_profile_state SET state_json = ?").run(
+      JSON.stringify({
+        usageStats: {
+          [scoped]: {
+            ...hold,
+            cooldownModel: "model-a",
+            rateLimitReset: { at: deadline, model: "model-a" },
+          },
+          // The old writer produced this shape for both model B → A and account-wide → A.
+          [account]: { ...hold, rateLimitReset: { at: deadline, model: "model-a" } },
+          // The pre-reset writer could relabel a longer local timeout with a shorter timed 429.
+          [preReset]: { ...hold, cooldownModel: "model-a", failureCounts: { timeout: 1 } },
+          // A shorter tagged probe could not replace the deadline saved by the earlier writer.
+          [longer]: {
+            ...hold,
+            cooldownModel: "model-a",
+            rateLimitReset: { at: deadline - 15_000, model: "model-a" },
+          },
+        },
+      }),
+    );
+    assert(result.changes === 1);
+
+    const reloaded = readPersistedStore(agentDir);
+    assert(reloaded);
+    expect(isProfileInCooldown(reloaded, scoped, now, "model-c")).toBe(false);
+    expect(reloaded.usageStats?.[scoped]).toEqual({ modelCooldowns: { "model-a": deadline } });
+    expect(isProfileInCooldown(reloaded, account, now, "model-c")).toBe(true);
+    expect(reloaded.usageStats?.[account]).toEqual({
+      ...hold,
+      rateLimitReset: { at: deadline, model: "model-a" },
+    });
+    expect(isProfileInCooldown(reloaded, account, deadline, "model-c")).toBe(false);
+    expect(isProfileInCooldown(reloaded, preReset, now, "model-a")).toBe(true);
+    expect(isProfileInCooldown(reloaded, preReset, now, "model-c")).toBe(false);
+    expect(getStoredRateLimitResetAt(reloaded, [preReset], "model-a")).toBeUndefined();
+    expect(isProfileInCooldown(reloaded, longer, deadline - 15_000, "model-a")).toBe(true);
+    expect(isProfileInCooldown(reloaded, longer, now, "model-c")).toBe(false);
+    expect(getStoredRateLimitResetAt(reloaded, [longer], "model-a")).toBeUndefined();
+  });
+});
+
+it.each(["without a disable", "with a billing disable"] as const)(
+  "recomputes legacy failure counts when lifting a scoped provider reset %s",
+  async (scenario) => {
+    await withAgentDir(async (agentDir) => {
+      const profileId = "openai:shared";
+      const model = "model-a";
+      const now = Date.now();
+      const deadline = now + 120_000;
+      const disabled = scenario === "with a billing disable";
+      const billing = { disabledReason: "billing", disabledUntil: now + 60_000 };
+      saveAuthProfileStore(
+        keyStore({ [profileId]: "synthetic-key" }, { lastGood: { openai: profileId } }),
+        agentDir,
+      );
+      const { db } = openOpenClawAgentDatabase({
+        agentId: "work",
+        path: resolveAuthProfileDatabasePath(agentDir),
+      });
+      const result = db.prepare("UPDATE auth_profile_state SET state_json = ?").run(
+        JSON.stringify({
+          usageStats: {
+            [profileId]: {
+              cooldownUntil: deadline,
+              cooldownReason: "rate_limit",
+              cooldownModel: model,
+              rateLimitReset: { at: deadline, model },
+              lastFailureAt: now - 60_000,
+              ...(disabled
+                ? { ...billing, failureCounts: { billing: 2, auth: 3 }, errorCount: 5 }
+                : { failureCounts: { auth: 4 }, errorCount: 4 }),
+            },
+          },
+        }),
+      );
+      assert(result.changes === 1);
+
+      const reloaded = readPersistedStore(agentDir);
+      assert(reloaded);
+      expect(reloaded.usageStats?.[profileId]).toEqual({
+        lastFailureAt: now - 60_000,
+        modelCooldowns: { [model]: deadline },
+        ...(disabled ? { ...billing, failureCounts: { billing: 2 }, errorCount: 2 } : {}),
+      });
+      if (disabled) {
+        expect(isProfileInCooldown(reloaded, profileId, now, "model-c")).toBe(true);
+      } else {
+        await markAuthProfileFailure({
+          store: reloaded,
+          agentDir,
+          profileId,
+          reason: "auth",
+          modelId: "model-c",
+        });
+        const updated = readPersistedStore(agentDir)?.usageStats?.[profileId];
+        assert(updated?.lastFailureAt !== undefined);
+        expect(updated.cooldownUntil).toBe(updated.lastFailureAt + 30_000);
+        expect(updated.failureCounts).toEqual({ auth: 1 });
+        expect(updated.modelCooldowns).toEqual({ [model]: deadline });
+      }
+    });
+  },
+);
+
+it.each(["account-wide", "model-scoped"] as const)(
+  "honors a longer %s legacy rate-limit hold after a timeout relabels it",
+  async (scope) => {
+    await withAgentDir(async (agentDir) => {
+      const profileId = "openai:shared";
+      const model = "model-a";
+      const scoped = scope === "model-scoped";
+      const now = Date.now();
+      const cooldownUntil = now + 20 * 60_000;
+      saveAuthProfileStore(
+        keyStore({ [profileId]: "synthetic-key" }, { lastGood: { openai: profileId } }),
+        agentDir,
+      );
+      const { db } = openOpenClawAgentDatabase({
+        agentId: "work",
+        path: resolveAuthProfileDatabasePath(agentDir),
+      });
+      // Seed the row left by a shorter timed 429 followed by a timeout.
+      const result = db.prepare("UPDATE auth_profile_state SET state_json = ?").run(
+        JSON.stringify({
+          usageStats: {
+            [profileId]: {
+              cooldownUntil,
+              cooldownReason: "timeout",
+              ...(scoped ? { cooldownModel: model } : {}),
+              failureCounts: { timeout: 1 },
+              rateLimitReset: { at: now + 60_000, ...(scoped ? { model } : {}) },
+            },
+          },
+        }),
+      );
+      assert(result.changes === 1);
+
+      const reloaded = readPersistedStore(agentDir);
+      assert(reloaded);
+      expect(isProfileInCooldown(reloaded, profileId, cooldownUntil - 1, model)).toBe(true);
+      expect(isProfileInCooldown(reloaded, profileId, cooldownUntil, model)).toBe(false);
+      expect(isProfileInCooldown(reloaded, profileId, cooldownUntil - 1, "model-c")).toBe(!scoped);
+      expect(getStoredRateLimitResetAt(reloaded, [profileId], model)).toBeUndefined();
+    });
+  },
+);
+
+it.each([true, false])("preserves a legacy timeout and its scope (scoped: %s)", async (scoped) => {
+  await withAgentDir(async (agentDir) => {
+    const profileId = "openai:shared";
+    const now = 1_700_000_000_000;
+    // Auth at +0s expires first; billing at +1s keeps the old count alive when A
+    // times out at +590s. A second timeout on B at +620s widened the old scalar.
+    const cooldownUntil = now + 890_000;
+    const legacy = {
+      cooldownReason: "timeout",
+      cooldownUntil,
+      ...(scoped ? { cooldownModel: "model-a" } : {}),
+      disabledReason: "billing",
+      disabledUntil: now + 601_000,
+      lastFailureAt: now + (scoped ? 590_000 : 620_000),
+      errorCount: scoped ? 3 : 4,
+      failureCounts: { auth: 1, billing: 1, timeout: scoped ? 1 : 2 },
+    };
+    saveAuthProfileStore(keyStore({ [profileId]: "fixture-key" }), agentDir);
+    writePersistedAuthProfileStateRaw(
+      { version: 1, usageStats: { [profileId]: legacy } },
+      agentDir,
+    );
+
+    const reloaded = readPersistedStore(agentDir);
+    assert(reloaded);
+    expect(reloaded.usageStats?.[profileId]).toEqual(legacy);
+    expect(
+      resolveProfilesUnavailableReason({
+        store: reloaded,
+        profileIds: [profileId],
+        now: now + 621_000,
+        forModel: "model-c",
+      }),
+    ).toBe(scoped ? null : "timeout");
+    expect(isProfileInCooldown(reloaded, profileId, now + 621_000, "model-a")).toBe(true);
+    expect(isProfileInCooldown(reloaded, profileId, cooldownUntil, "model-a")).toBe(false);
+  });
+});
 
 it("persists OAuth login credentials without querying SQLite on the host", async () => {
   await withAgentDir(async (agentDir) => {

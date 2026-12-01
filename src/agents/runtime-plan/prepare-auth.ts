@@ -73,6 +73,7 @@ function createAuthProfileCooldownError(
       resolveProfilesUnavailableReason({
         store: params.authProfileStore,
         profileIds: [profileId],
+        forModel: params.modelId,
       })) ??
     "unknown";
   return new FailoverError(

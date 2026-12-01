@@ -1,7 +1,8 @@
-import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
+import { asDateTimestampMs, asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isStringOption } from "../../utils/string-readers.js";
+import { boundModelCooldowns } from "./model-cooldowns.js";
 import type {
   AuthProfileBlockedReason,
   AuthProfileBlockedSource,
@@ -88,7 +89,52 @@ export function coerceProfileUsageStats(raw: unknown): ProfileUsageStats | undef
   setStat("lastFailureAt", asFiniteNumber(raw.lastFailureAt));
   setStat("lastRateLimitAt", asFiniteNumber(raw.lastRateLimitAt));
   setStat("lastProbeAt", asFiniteNumber(raw.lastProbeAt));
+  const windows = new Map<string, number>();
+  function addWindow(model: string, value: unknown) {
+    const key = model.trim();
+    const until = asDateTimestampMs(value);
+    if (key && until !== undefined && until > 0) {
+      windows.set(key, Math.max(windows.get(key) ?? 0, until));
+    }
+  }
+  if (isRecord(raw.modelCooldowns)) {
+    for (const [model, until] of Object.entries(raw.modelCooldowns)) {
+      addWindow(model, until);
+    }
+  }
   releaseRetiredRateLimitBackoff(stats, raw.failureCounts);
+  const { cooldownModel, cooldownUntil, rateLimitReset } = stats;
+  // Other legacy reasons keep their recorded scope and deadline until normal expiry.
+  if (
+    stats.cooldownReason === "rate_limit" &&
+    cooldownModel !== undefined &&
+    rateLimitReset?.model === cooldownModel &&
+    (cooldownUntil ?? 0) <= rateLimitReset.at
+  ) {
+    addWindow(cooldownModel, rateLimitReset.at);
+    delete stats.cooldownUntil;
+    delete stats.cooldownReason;
+    delete stats.cooldownClassification;
+    delete stats.cooldownModel;
+    delete stats.rateLimitReset;
+    // A timed 429 could replace an expired account hold without resetting its counts.
+    const { billing, auth_permanent: authPermanent } =
+      asDateTimestampMs(stats.disabledUntil) !== undefined && (stats.disabledUntil ?? 0) > 0
+        ? (stats.failureCounts ?? {})
+        : {};
+    const remaining = (billing ?? 0) + (authPermanent ?? 0);
+    if (remaining > 0) {
+      stats.failureCounts = {
+        ...(billing ? { billing } : {}),
+        ...(authPermanent ? { auth_permanent: authPermanent } : {}),
+      };
+      stats.errorCount = remaining;
+    } else {
+      delete stats.failureCounts;
+      delete stats.errorCount;
+    }
+  }
+  setStat("modelCooldowns", boundModelCooldowns([...windows]));
   return Object.keys(stats).length > 0 ? stats : undefined;
 }
 

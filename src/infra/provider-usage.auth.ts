@@ -112,7 +112,12 @@ function resolveUsageProfileIds(
 ): string[] {
   const profileId = state.requiredAuthProfileId;
   if (!profileId) {
-    return resolveAuthProfileOrder({ cfg: state.cfg, store, provider });
+    return resolveAuthProfileOrder({
+      cfg: state.cfg,
+      store,
+      provider,
+      cooldownScope: "all-models",
+    });
   }
   const credential = store.profiles[profileId];
   return credential &&

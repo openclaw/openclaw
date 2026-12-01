@@ -62,7 +62,12 @@ function fingerprintProviderUsageCredentials(params: {
     ]);
   const selectedProfiles = params.providerIds.map((provider) => [
     provider,
-    resolveAuthProfileOrder({ cfg: params.cfg, store: params.store, provider }),
+    resolveAuthProfileOrder({
+      cfg: params.cfg,
+      store: params.store,
+      provider,
+      cooldownScope: "all-models",
+    }),
   ]);
   // Profile selection can switch accounts without changing the profile set.
   // Record its resolved order so routine bookkeeping writes do not invalidate

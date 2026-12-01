@@ -1,10 +1,11 @@
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
+import { boundModelCooldowns, readModelCooldown } from "./model-cooldowns.js";
 import type { AuthProfileFailureReason, ProfileUsageStats } from "./types.js";
 import {
   isActiveUnusableWindow,
   isBlockedWindowActiveForModel,
-  isModelScopedCooldownReason,
-  resolveProfileUnusableUntil,
+  isRetiredLocalCooldownReason,
+  resolveAccountBackoffUntil,
 } from "./usage-state.js";
 
 export function resolveUsageWindowUntil(now: number, durationMs: number): number {
@@ -59,37 +60,9 @@ function calculateCappedExponentialBackoffMs(params: {
   return Math.min(maxMs, raw);
 }
 
-function resolveNextCooldownModel(
-  existing: ProfileUsageStats,
-  now: number,
-  reason: AuthProfileFailureReason,
-  modelId: string | undefined,
-): string | undefined {
-  if (!isModelScopedCooldownReason(reason)) {
-    return undefined;
-  }
-  if (!isActiveUnusableWindow(existing.cooldownUntil, now)) {
-    return modelId;
-  }
-  const previousModel = existing.cooldownModel;
-  // Missing models do not establish shared profile failure. This single-model
-  // window retains the latest miss rather than blocking unrelated fallbacks.
-  if (
-    reason === "model_not_found" &&
-    existing.cooldownReason === "model_not_found" &&
-    previousModel &&
-    modelId
-  ) {
-    return modelId;
-  }
-  // Other active scopes stay narrow only while every failure names the same model.
-  // An already profile-wide window cannot narrow until it expires.
-  return !previousModel || previousModel === modelId ? previousModel : undefined;
-}
-
 /**
  * Provider timing alone bounds a rate limit: there is no local counter, backoff or
- * cap. A later provider deadline extends the shared window; an earlier one cannot
+ * cap. A later provider deadline extends the same scope’s window; an earlier one cannot
  * shorten it. Without usable timing the profile stays available, and
  * lastRateLimitAt lets session recovery return to it after a fallback.
  */
@@ -104,6 +77,14 @@ function computeRateLimitUsageStats(params: {
   if (providerUntil <= now) {
     return { ...existing, lastRateLimitAt: now };
   }
+  const model = params.modelId?.trim();
+  if (model) {
+    const entries = Object.entries(existing.modelCooldowns ?? {}).filter(
+      ([id, until]) => id !== model && until > now,
+    );
+    entries.push([model, Math.max(readModelCooldown(existing, model) ?? 0, providerUntil)]);
+    return { ...existing, lastRateLimitAt: now, modelCooldowns: boundModelCooldowns(entries) };
+  }
   const activeUntil = isActiveUnusableWindow(existing.cooldownUntil, now)
     ? (existing.cooldownUntil ?? 0)
     : 0;
@@ -112,13 +93,13 @@ function computeRateLimitUsageStats(params: {
     lastRateLimitAt: now,
     cooldownUntil: Math.max(activeUntil, providerUntil),
     cooldownReason: "rate_limit",
-    // An existing backoff can outlast this response, and the enforced scope can span models.
+    // An existing account backoff can outlast this response.
     rateLimitReset:
       activeUntil > providerUntil && existing.rateLimitReset?.at === activeUntil
         ? existing.rateLimitReset
-        : { at: providerUntil, model: params.modelId },
+        : { at: providerUntil },
     cooldownClassification: undefined,
-    cooldownModel: resolveNextCooldownModel(existing, now, "rate_limit", params.modelId),
+    cooldownModel: undefined,
   };
 }
 
@@ -129,6 +110,9 @@ export function computeNextProfileUsageStats(params: {
   modelId?: string;
   retryAfterMs?: number;
 }): ProfileUsageStats {
+  if (isRetiredLocalCooldownReason(params.reason)) {
+    return params.existing;
+  }
   if (params.reason === "rate_limit") {
     // The provider quota writer already recorded this failure and its retry deadline.
     return params.existing.blockedReason === "subscription_limit" &&
@@ -147,7 +131,7 @@ export function computeNextProfileUsageStats(params: {
   // the old counters when the lock-based updater reads a fresh store. Without
   // this check, stale error counts from an expired cooldown cause the next
   // failure to escalate to a much longer cooldown (e.g. 1 min → 25 min).
-  const unusableUntil = resolveProfileUnusableUntil(params.existing);
+  const unusableUntil = resolveAccountBackoffUntil(params.existing);
   const previousCooldownExpired = typeof unusableUntil === "number" && params.now >= unusableUntil;
 
   const shouldResetCounters = windowExpired || previousCooldownExpired;
@@ -189,12 +173,7 @@ export function computeNextProfileUsageStats(params: {
       updatedStats.rateLimitReset = undefined;
     }
     updatedStats.cooldownReason = params.reason;
-    updatedStats.cooldownModel = resolveNextCooldownModel(
-      params.existing,
-      params.now,
-      params.reason,
-      params.modelId,
-    );
+    updatedStats.cooldownModel = undefined;
   }
 
   return updatedStats;

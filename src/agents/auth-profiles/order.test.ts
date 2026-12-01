@@ -303,6 +303,27 @@ describe("resolveAuthProfileOrder", () => {
     },
   );
 
+  it("orders model-cooled profiles by their last expiry when no model is specified", () => {
+    const now = Date.now();
+    const store = storeWith(
+      {
+        "fixture-provider:later": createApiKeyCredential("fixture-provider", "sk-later"),
+        "fixture-provider:sooner": createApiKeyCredential("fixture-provider", "sk-sooner"),
+      },
+      {
+        order: { "fixture-provider": ["fixture-provider:later", "fixture-provider:sooner"] },
+        usageStats: {
+          "fixture-provider:later": { modelCooldowns: { a: now + 60_000, b: now + 180_000 } },
+          "fixture-provider:sooner": { modelCooldowns: { b: now + 120_000 } },
+        },
+      },
+    );
+    expect(resolveAuthProfileOrder({ store, provider: "fixture-provider" })).toEqual([
+      "fixture-provider:sooner",
+      "fixture-provider:later",
+    ]);
+  });
+
   it("keeps unresolved OAuth refs only in read-only profile ordering", () => {
     const store = storeWith({
       "openai:legacy-ref": createUnresolvedOAuthCredential(),

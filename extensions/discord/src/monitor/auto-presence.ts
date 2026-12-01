@@ -1,7 +1,7 @@
 import {
   clearExpiredCooldowns,
   ensureAuthProfileStoreAsync,
-  isProfileInCooldown,
+  resolveProfileUnusableUntilForDisplay,
   resolveProfilesUnavailableReason,
   type AuthProfileFailureReason,
   type AuthProfileStore,
@@ -88,9 +88,10 @@ export function createDiscordAutoPresenceController(params: {
 
         clearExpiredCooldowns(authStore, evaluationNow);
 
-        const hasUsableProfile = profileIds.some(
-          (profileId) => !isProfileInCooldown(authStore, profileId, evaluationNow),
-        );
+        const hasUsableProfile = profileIds.some((profileId) => {
+          const until = resolveProfileUnusableUntilForDisplay(authStore, profileId);
+          return until === null || evaluationNow >= until;
+        });
         if (hasUsableProfile) {
           return "healthy";
         }
@@ -99,6 +100,7 @@ export function createDiscordAutoPresenceController(params: {
           store: authStore,
           profileIds,
           now: evaluationNow,
+          includeModelCooldowns: false,
         });
 
         return unavailableReason !== null && EXHAUSTED_REASONS.has(unavailableReason)

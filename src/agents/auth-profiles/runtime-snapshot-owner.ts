@@ -384,6 +384,7 @@ export function runtimeAuthMetadataState(
               cooldownUntil: stats.cooldownUntil,
               cooldownReason: stats.cooldownReason,
               cooldownModel: stats.cooldownModel,
+              modelCooldowns: stats.modelCooldowns,
               disabledUntil: stats.disabledUntil,
               disabledReason: stats.disabledReason,
             };

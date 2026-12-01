@@ -9,6 +9,7 @@ import {
 import { buildAuthProfileUnusableHint } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import {
   isActiveUnusableWindow,
+  isCooldownScopedToDifferentModel,
   readAuthProfileUsageStats,
 } from "../../agents/auth-profiles/usage-state.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
@@ -44,28 +45,56 @@ export async function modelsAuthListCommand(
     const blockedActive = isActiveUnusableWindow(usage?.blockedUntil, now);
     const blockedUntil = blockedActive ? timestampMsToIsoString(usage?.blockedUntil) : undefined;
     const blockedModel = usage?.blockedScope === "model" ? usage.blockedModel : undefined;
-    const cooldownUntil = isActiveUnusableWindow(usage?.cooldownUntil, now)
+    const scalarCooldownUntil = isActiveUnusableWindow(usage?.cooldownUntil, now)
       ? timestampMsToIsoString(usage?.cooldownUntil)
       : undefined;
+    const scalarCooldownModel =
+      usage && scalarCooldownUntil && isCooldownScopedToDifferentModel(usage, null)
+        ? usage.cooldownModel
+        : undefined;
+    const modelWindows = Object.entries(usage?.modelCooldowns ?? {}).flatMap(([model, until]) => {
+      const iso = isActiveUnusableWindow(until, now) ? timestampMsToIsoString(until) : undefined;
+      return iso ? [[model, iso, until] as const] : [];
+    });
+    let latestModelWindow = modelWindows[0];
+    for (const window of modelWindows) {
+      if (!latestModelWindow || window[2] > latestModelWindow[2]) {
+        latestModelWindow = window;
+      }
+    }
+    // Preserve the original JSON fields for scripts that do not read the model map.
+    const cooldownUntil = scalarCooldownUntil ?? latestModelWindow?.[1];
+    const cooldownReason = scalarCooldownUntil
+      ? usage?.cooldownReason
+      : latestModelWindow
+        ? "rate_limit"
+        : undefined;
+    const cooldownScope = scalarCooldownUntil
+      ? scalarCooldownModel
+        ? "model"
+        : "profile"
+      : latestModelWindow
+        ? "model"
+        : undefined;
+    const cooldownModel = scalarCooldownUntil
+      ? scalarCooldownModel
+      : modelWindows.length === 1
+        ? modelWindows[0]?.[0]
+        : undefined;
+    const cooldownClassification = scalarCooldownUntil ? usage?.cooldownClassification : undefined;
     const disabledUntil = isActiveUnusableWindow(usage?.disabledUntil, now)
       ? timestampMsToIsoString(usage?.disabledUntil)
       : undefined;
-    const disabledActive = Boolean(disabledUntil);
-    const reason = disabledActive
-      ? usage?.disabledReason
-      : cooldownUntil
-        ? usage?.cooldownReason
-        : undefined;
     const recoveryHint =
       disabledUntil || cooldownUntil
         ? buildAuthProfileUnusableHint({
-            kind: disabledActive ? "disabled" : "cooldown",
-            reason,
+            kind: disabledUntil ? "disabled" : "cooldown",
+            reason: disabledUntil ? usage?.disabledReason : cooldownReason,
             provider: profile.provider,
             profileId,
           })
         : undefined;
-    summaries.push({
+    const summary = {
       id: profileId,
       provider: resolveProviderIdForAuth(profile.provider),
       type: profile.type,
@@ -83,18 +112,29 @@ export async function modelsAuthListCommand(
           }
         : {}),
       ...(cooldownUntil ? { cooldownUntil } : {}),
-      ...(disabledUntil ? { disabledUntil } : {}),
-      ...(cooldownUntil && usage?.cooldownReason ? { cooldownReason: usage.cooldownReason } : {}),
-      ...(cooldownUntil && usage?.cooldownClassification
-        ? { cooldownClassification: usage.cooldownClassification }
+      ...(cooldownReason ? { cooldownReason } : {}),
+      ...(cooldownScope ? { cooldownScope } : {}),
+      ...(cooldownModel ? { cooldownModel } : {}),
+      ...(cooldownClassification ? { cooldownClassification } : {}),
+      ...(modelWindows.length
+        ? {
+            modelCooldowns: Object.fromEntries(
+              modelWindows.map(([model, iso]) => [model, iso] as const),
+            ),
+          }
         : {}),
+      ...(disabledUntil ? { disabledUntil } : {}),
       ...(disabledUntil && usage?.disabledReason ? { disabledReason: usage.disabledReason } : {}),
       ...(recoveryHint ? { recoveryHint } : {}),
-    });
+    };
+    summaries.push({ summary, scalarCooldownUntil });
   }
   const profiles = summaries
-    .filter((profile) => !provider || profile.provider === provider)
-    .toSorted((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
+    .filter(({ summary }) => !provider || summary.provider === provider)
+    .toSorted(
+      ({ summary: a }, { summary: b }) =>
+        a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id),
+    );
 
   if (opts.json) {
     writeRuntimeJson(runtime, {
@@ -102,7 +142,7 @@ export async function modelsAuthListCommand(
       agentDir: shortenHomePath(agentDir),
       authStatePath: shortenHomePath(resolveAuthStatePathForDisplay(agentDir)),
       provider: provider || null,
-      profiles,
+      profiles: profiles.map(({ summary }) => summary),
     });
     return;
   }
@@ -119,7 +159,7 @@ export async function modelsAuthListCommand(
     return;
   }
   runtime.log("Profiles:");
-  for (const profile of profiles) {
+  for (const { summary: profile, scalarCooldownUntil } of profiles) {
     const details = [`${profile.provider}/${profile.type}`];
     if (profile.expiresAt) {
       details.push(`expires ${profile.expiresAt}`);
@@ -133,9 +173,15 @@ export async function modelsAuthListCommand(
           : " for profile";
       details.push(`blocked${reason}${source}${scope} until ${profile.blockedUntil}`);
     }
-    if (profile.cooldownUntil) {
+    if (scalarCooldownUntil) {
       const diagnostic = profile.cooldownClassification ?? profile.cooldownReason;
-      details.push(`cooldown${diagnostic ? `:${diagnostic}` : ""} until ${profile.cooldownUntil}`);
+      const model = profile.cooldownModel ? ` for model ${profile.cooldownModel}` : "";
+      details.push(
+        `cooldown${diagnostic ? `:${diagnostic}` : ""}${model} until ${scalarCooldownUntil}`,
+      );
+    }
+    for (const [model, until] of Object.entries(profile.modelCooldowns ?? {})) {
+      details.push(`cooldown:rate_limit for model ${model} until ${until}`);
     }
     if (profile.disabledUntil) {
       details.push(

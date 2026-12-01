@@ -114,12 +114,8 @@ describe("inherited auth-profile usage persistence", () => {
     }).authProfileId;
   }
 
-  const fail = (
-    store: AuthProfileStore,
-    profileId: string,
-    reason: "rate_limit" | "timeout",
-    agentDir = childAgentDir,
-  ) => markAuthProfileFailure({ store, profileId, reason, agentDir });
+  const fail = (store: AuthProfileStore, profileId: string, agentDir = childAgentDir) =>
+    markAuthProfileFailure({ store, profileId, reason: "rate_limit", agentDir });
   const succeed = (
     store: AuthProfileStore,
     profileId: string,
@@ -161,7 +157,7 @@ describe("inherited auth-profile usage persistence", () => {
       });
       const observedAt = Date.now() - 60_000;
       const clock = vi.spyOn(Date, "now").mockReturnValue(observedAt);
-      const olderFailure = fail(store, profileId, "rate_limit", agentDir);
+      const olderFailure = fail(store, profileId, agentDir);
       void olderFailure.catch(() => {});
       try {
         await awaitGateBeforeSettlement(arrived.promise, olderFailure, "WHAM probe did not start");
@@ -175,7 +171,7 @@ describe("inherited auth-profile usage persistence", () => {
         expect(store.usageStats?.[profileId]).toEqual(success);
 
         fetch.mockResolvedValueOnce(exhausted());
-        await fail(store, profileId, "rate_limit", agentDir);
+        await fail(store, profileId, agentDir);
         expect(readStats()).toMatchObject({
           blockedReason: "subscription_limit",
           blockedSource: "wham",
@@ -197,7 +193,13 @@ describe("inherited auth-profile usage persistence", () => {
     expect(turnStore.profiles[aliceId]?.provider).toBe("anthropic");
     expect(turnStore.profiles[bobId]).toBeUndefined();
 
-    await fail(turnStore, aliceId, "timeout");
+    await markAuthProfileFailure({
+      store: turnStore,
+      profileId: aliceId,
+      reason: "rate_limit",
+      retryAfterMs: 30_000,
+      agentDir: childAgentDir,
+    });
     expect(readUserModelAuthProfile(aliceId)?.usageStats?.cooldownUntil).toBeTypeOf("number");
     await succeed(turnStore, aliceId, "anthropic");
     expect(readUserModelAuthProfile(aliceId)?.usageStats).toMatchObject({
@@ -383,7 +385,7 @@ describe("inherited auth-profile usage persistence", () => {
       }),
     );
 
-    await fail(store, PRIMARY_ID, "rate_limit");
+    await fail(store, PRIMARY_ID);
 
     clearRuntimeAuthProfileStoreSnapshots();
     const next = ensureAuthProfileStore(childAgentDir);

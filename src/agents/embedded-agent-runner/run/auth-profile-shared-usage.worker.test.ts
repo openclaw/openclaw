@@ -164,7 +164,7 @@ async function fixture(
     agentDir,
     sharedBefore,
     localBefore,
-    fail: (reason: AuthProfileFailureReason = "timeout") =>
+    fail: (reason: AuthProfileFailureReason = "format") =>
       controller.maybeMarkAuthProfileFailure({ profileId: selectedId, reason }),
     succeed: () =>
       markEmbeddedRunAuthProfileSuccess({
@@ -197,11 +197,11 @@ it("publishes a same-model Retry-After cooldown before waiting so another run se
     const readDuringWait = vi.spyOn(backoff, "sleepWithAbort").mockImplementation(async () => {
       const concurrentStore = ensureAuthProfileStore(f.agentDir);
       const stats = concurrentStore.usageStats?.[f.profileId];
-      expect(stats).toMatchObject({
-        cooldownReason: "rate_limit",
-        cooldownModel: "synthetic-model",
-      });
-      expect(stats?.cooldownUntil).toBe((stats?.lastRateLimitAt ?? 0) + retryAfterMs);
+      expect(stats?.lastRateLimitAt).toEqual(expect.any(Number));
+      expect(stats?.modelCooldowns?.["synthetic-model"]).toBe(
+        (stats?.lastRateLimitAt ?? 0) + retryAfterMs,
+      );
+      expect(stats?.cooldownUntil).toBeUndefined();
       expect(isProfileInCooldown(concurrentStore, f.profileId, Date.now(), "synthetic-model")).toBe(
         true,
       );
@@ -292,8 +292,8 @@ it.each<Owner>(["personal", "shared", "inherited", "agent"])(
       expect(usage).toMatchObject({
         lastUsed: owner === "inherited" ? 17 : expect.any(Number),
         errorCount: 1,
-        failureCounts: { timeout: 1 },
-        cooldownReason: "timeout",
+        failureCounts: { format: 1 },
+        cooldownReason: "format",
       });
       expect(f.store.usageStats?.[f.profileId]).toEqual(usage);
       if (owner === "personal") {
@@ -487,8 +487,8 @@ it.each(["sibling rotation", "sibling addition", "selected rotation"] as const)(
           const persisted = loadPersistedAuthProfileStore();
           expect(persisted?.usageStats?.[sharedId]).toMatchObject({
             errorCount: 3,
-            failureCounts: { auth: 2, timeout: 1 },
-            cooldownReason: "timeout",
+            failureCounts: { auth: 2, format: 1 },
+            cooldownReason: "format",
           });
           expect(f.store.usageStats?.[sharedId]).toEqual(persisted?.usageStats?.[sharedId]);
         }
@@ -554,7 +554,7 @@ it("does not replay or publish when transport loses a committed usage reply", ()
     expect(writes).toBe(1);
     expect(loadPersistedAuthProfileStore()?.usageStats?.[sharedId]).toMatchObject({
       errorCount: 3,
-      failureCounts: { auth: 2, timeout: 1 },
+      failureCounts: { auth: 2, format: 1 },
     });
     expect(f.store).toEqual(before);
   }));
