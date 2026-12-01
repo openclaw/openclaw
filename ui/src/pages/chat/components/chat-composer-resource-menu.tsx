@@ -1,19 +1,18 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { createMemo, createSignal, onSettled } from "solid-js";
+import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import type { McpAppMentionResult } from "../../../../../src/shared/mcp-app-extensions.js";
 import { gatewayPresentationScope } from "../../../app/gateway-presentation-scope.ts";
-import {
-  MCP_APP_RESOURCE_MENTION_EVENT,
-  type McpAppResourceMentionDetail,
-} from "../../../components/mcp-app-resource-mention.ts";
+import { PickerPhoneSheetChrome } from "../../../components/select-picker-phone-sheet.tsx";
 import { HeaderSearch } from "../../../components/solid/header-search.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import type { MenuEntry, MenuItem } from "../../../components/solid/menu.tsx";
+import { createPhoneSheetLayout } from "../../../components/solid/phone-sheet-layout.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
 import { useApplication } from "../../../lib/reactive/context.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createTimeout } from "../../../lib/reactive/timers.ts";
 import type { ChatComposerPlusMenuView } from "../composer-capability-types.ts";
+import { appendChatAttachmentFiles } from "./chat-attachments.ts";
 import {
   menuChevron,
   menuSection,
@@ -21,6 +20,7 @@ import {
   renderCapabilityMenuState,
 } from "./chat-composer-menu-rows.tsx";
 import type { ChatComposerPlusMenuResolvedProps } from "./chat-composer-plus-menu.types.ts";
+import "./chat-composer-resource-menu.css";
 
 type SearchAnswer = McpAppMentionResult & {
   error?: "mcpApp.errors.unsupportedResources" | "mcpApp.resourceSearchFailed";
@@ -32,7 +32,8 @@ export function createComposerResourceMenu(
 ) {
   const app = useApplication();
   const gateway = projectGateway(app.gateway);
-  const open = () => props.open && props.view === "resources";
+  const open = createMemo(() => props.open && props.view === "resources");
+  const phone = createPhoneSheetLayout();
   const catalog = () => props.menu.resourceCatalog;
   const servers = createMemo(
     () =>
@@ -98,17 +99,14 @@ export function createComposerResourceMenu(
         serverName: server,
         query: text,
       })
-      .then(
-        (answer) => answer,
-        (error: unknown): SearchAnswer => ({
-          resources: [],
-          error:
-            asOptionalRecord(asOptionalRecord(error)?.details)?.code ===
-            "MCP_APP_UNSUPPORTED_MENTION_RESULT"
-              ? "mcpApp.errors.unsupportedResources"
-              : "mcpApp.resourceSearchFailed",
-        }),
-      );
+      .catch((error: unknown): SearchAnswer => ({
+        resources: [],
+        error:
+          asOptionalRecord(asOptionalRecord(error)?.details)?.code ===
+          "MCP_APP_UNSUPPORTED_MENTION_RESULT"
+            ? "mcpApp.errors.unsupportedResources"
+            : "mcpApp.resourceSearchFailed",
+      }));
     return { id, scope: currentScope, server, revision: version, promise };
   });
   // Each request starts with its own loading value so a slow app cannot hold
@@ -131,14 +129,26 @@ export function createComposerResourceMenu(
     return false;
   });
   let input: HTMLInputElement | undefined;
+  const sheetChrome: MenuEntry = {
+    kind: "content",
+    id: "resource-sheet",
+    content: (
+      <Show when={open() && phone()}>
+        <PickerPhoneSheetChrome
+          surface={() => props.readMenu().overlay.surface}
+          dismiss={() => props.readMenu().close()}
+          closeRef={props.controls.ref()}
+        />
+      </Show>
+    ),
+  };
   const searchField: MenuEntry = {
     kind: "content",
     id: "resource-search",
     content: (
       <HeaderSearch
-        autofocus="menu"
-        label={t("mcpApp.resourceSearch")}
-        placeholder={t("mcpApp.resourceQuery")}
+        autofocus={phone() ? undefined : "menu"}
+        label={t("common.search")}
         query={query()}
         inputProps={{ "data-search": "" }}
         controlRef={() => props.controls.ref()}
@@ -154,25 +164,38 @@ export function createComposerResourceMenu(
     ),
   };
   function focusSearch() {
-    onSettled(() => input?.focus({ preventScroll: true }));
+    onSettled(() => {
+      if (phone()) {
+        props.readMenu().focusFirst();
+      } else {
+        input?.focus({ preventScroll: true });
+      }
+    });
   }
   const items = createMemo((): MenuEntry[] => {
     const source = servers().find((server) => server.serverName === serverName());
     if (choosingApp() && servers().length > 1) {
       return [
+        sheetChrome,
         renderBackRow(t("mcpApp.chooseApp")),
-        ...servers().map((server): MenuItem => ({
-          id: `app:${server.serverName}`,
-          label: server.label,
-          icon: <Icon name="plug" />,
-          class: "agent-chat__capability-menu-item",
-          details: server === source ? <Icon name="check" /> : undefined,
-          closeOnSelect: false,
-        })),
+        {
+          kind: "group",
+          id: "resource-apps",
+          class: "chat-plugin-menu-scroll",
+          items: servers().map((server): MenuItem => ({
+            id: `app:${server.serverName}`,
+            label: server.label,
+            icon: <Icon name="plug" />,
+            class: "agent-chat__capability-menu-item",
+            details: server === source ? <Icon name="check" /> : undefined,
+            closeOnSelect: false,
+          })),
+        },
       ];
     }
     const result = current();
     const rows: MenuEntry[] = [
+      sheetChrome,
       renderBackRow(t("mcpApp.resources")),
       searchField,
       ...(source
@@ -249,38 +272,22 @@ export function createComposerResourceMenu(
       focusSearch();
     } else {
       const result = current();
-      const target = catalog()?.target();
       const prefix = `resource:${result?.search.id}:`;
       const resource =
         item.id.startsWith(prefix) &&
         result?.answer.resources[Number(item.id.slice(prefix.length))];
       const trigger = props.readMenu().overlay.trigger;
-      if (
-        !resource ||
-        !result ||
-        !target?.agentId ||
-        !trigger?.isConnected ||
-        !open() ||
-        !catalog()?.available()
-      ) {
+      if (!resource || !result || !trigger?.isConnected || !open() || !catalog()?.available()) {
         event.preventDefault();
         return;
       }
-      if (
-        trigger.dispatchEvent(
-          new CustomEvent<McpAppResourceMentionDetail>(MCP_APP_RESOURCE_MENTION_EVENT, {
-            bubbles: true,
-            composed: true,
-            cancelable: true,
-            detail: {
-              sessionKey: target.sessionKey,
-              agentId: target.agentId,
-              serverName: result.search.server,
-              resource,
-            },
-          }),
-        )
-      ) {
+      const title = resource.title || resource.name;
+      const file = new File(
+        [JSON.stringify({ serverName: result.search.server, resource }, null, 2)],
+        `${title.replace(/[\\/]/gu, "-")}.txt`,
+        { type: "text/plain" },
+      );
+      if (!appendChatAttachmentFiles([file], props.menu.attachments)) {
         event.preventDefault();
         setAttachmentError(true);
       }

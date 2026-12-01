@@ -218,7 +218,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   };
   footerContent?: JSX.Element;
   /** False while the pane is retained but hidden; plugin composer actions retire then. */
-  pluginActionsPresented?: boolean;
+  composerPresented?: boolean;
   composerRecovery?:
     | (Parameters<typeof PaneOutboxRecovery>[0] & {
         component: typeof PaneOutboxRecovery;

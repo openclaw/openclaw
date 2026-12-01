@@ -13,7 +13,6 @@ import "../../../styles/chat/composer-mobile.css";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
-import { uploadsEnabled } from "../../../lib/uploads.ts";
 import type {
   BindComposerActionMenu,
   ComposerMenuAction,
@@ -101,14 +100,6 @@ export function renderChatComposerView(
     return () => setReadPluginActions(undefined);
   };
   const [threadCatalog, setThreadCatalog] = createSignal<ReturnType<typeof createMcpAppCatalog>>();
-  const resourceCatalog = createMemo(() => {
-    const catalog = threadCatalog();
-    return uploadsEnabled(props.uploadConfig) &&
-      catalog?.available() &&
-      catalog.snapshot().servers.some((server) => server.mentionTool)
-      ? catalog
-      : undefined;
-  });
   const [capabilityOpen, setCapabilityOpen] = createSignal(false);
   const capabilityAvailable = createMemo(() => Boolean(props.capabilityMenu));
   const [capabilityView, setCapabilityView] = createSignal<ChatComposerPlusMenuView>(
@@ -601,7 +592,8 @@ export function renderChatComposerView(
                     attachments: props,
                     pluginActions: readPluginActions()?.(),
                     inputHandle,
-                    resourceCatalog: resourceCatalog(),
+                    resourceCatalog:
+                      props.composerPresented === false ? undefined : threadCatalog(),
                     capabilityMenu: props.capabilityMenu,
                     disabled: !context().canCompose || props.suggestionComposer === true,
                     open: capabilityOpen(),
@@ -620,7 +612,7 @@ export function renderChatComposerView(
                   kind="composer-toolbar"
                   bindActionMenu={props.mobileComposer ? bindActionMenu : undefined}
                   composer={props}
-                  presented={props.pluginActionsPresented ?? true}
+                  presented={props.composerPresented ?? true}
                 />
                 {composerLeadControl}
               </div>

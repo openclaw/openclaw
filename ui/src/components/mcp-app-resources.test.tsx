@@ -9,7 +9,9 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { GatewayBrowserClient } from "../api/gateway.ts";
 import { createAgentSelectionCapability } from "../app/agent-selection.ts";
 import { registerMcpAppEnglish } from "../i18n/locales/en-mcp-app.ts";
+import type { ChatAttachment } from "../lib/chat/chat-types.ts";
 import { createMcpAppCatalog } from "../lib/mcp-app-catalog.ts";
+import { getChatAttachmentDataUrl } from "../pages/chat/attachment-payload-store.ts";
 import { createInitializationContext } from "../pages/chat/chat-application-context.test-support.ts";
 import { makeMenu } from "../pages/chat/components/chat-composer-menu.test-support.ts";
 import { ChatComposerPlusMenu } from "../pages/chat/components/chat-composer-plus-menu.tsx";
@@ -19,10 +21,6 @@ import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
-import {
-  MCP_APP_RESOURCE_MENTION_EVENT,
-  type McpAppResourceMentionDetail,
-} from "./mcp-app-resource-mention.ts";
 
 registerMcpAppEnglish();
 const parts: McpAppDiscoveredServer = {
@@ -43,6 +41,8 @@ function mountResources(
   search = vi.fn<() => Promise<McpAppMentionResult>>().mockResolvedValue({ resources: [gear] }),
 ) {
   let servers = [parts];
+  const [canAttach, setCanAttach] = createSignal(true);
+  const writeAttachments = vi.fn<(attachments: ChatAttachment[]) => void>();
   const currentSession = "agent:main:main";
   const [session, setSession] = createSignal(currentSession);
   const client = new GatewayBrowserClient({ url: "ws://gateway.example.test" });
@@ -88,6 +88,7 @@ function mountResources(
         <ChatComposerPlusMenu
           menu={{
             ...menu,
+            attachments: { onAttachmentsChange: canAttach() ? writeAttachments : undefined },
             open: open(),
             view: page(),
             resourceCatalog: catalog.snapshot().servers.length ? catalog : undefined,
@@ -112,7 +113,7 @@ function mountResources(
       expect(container.querySelector('[role="menu"]')?.matches(":popover-open")).toBe(true),
     );
     await vi.dynamicImportSettled();
-    await click("App resources");
+    await click("Add from an app");
   };
   const edit = (value: string) => {
     const input = container.querySelector<HTMLInputElement>('input[type="search"]')!;
@@ -124,27 +125,47 @@ function mountResources(
     control.publishEvent({ type: "event", event: "config.changed" });
     flush();
   };
-  return { ...view, search, request, open, click, item, edit, toggle, discover, setSession };
+  return {
+    ...view,
+    search,
+    request,
+    open,
+    click,
+    item,
+    edit,
+    toggle,
+    discover,
+    setSession,
+    setCanAttach,
+    writeAttachments,
+  };
 }
 
-it("only closes after the composer claims the full reference from the app that supplied it", async () => {
-  const view = mountResources();
+it("attaches the full reference from its supplying app only when the draft accepts files", async () => {
+  const resource = { ...gear, title: "Gear/spec" };
+  const view = mountResources(
+    vi.fn<() => Promise<McpAppMentionResult>>().mockResolvedValue({ resources: [resource] }),
+  );
+  view.setCanAttach(false);
   await view.open();
-  await view.click("Gear");
+  await view.click("Gear/spec");
   expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
     "Couldn’t add this resource",
   );
   view.discover([manuals, parts]);
   await waitForSolid(() => expect(view.item("Parts")).toBeTruthy());
-  const claim = vi.fn((event: Event) => event.preventDefault());
-  view.container.addEventListener(MCP_APP_RESOURCE_MENTION_EVENT, claim);
-  await view.click("Gear");
-  const event = claim.mock.calls[0]?.[0] as CustomEvent<McpAppResourceMentionDetail>;
-  expect(event.detail).toEqual({
-    sessionKey: "agent:main:main",
-    agentId: "main",
+  view.setCanAttach(true);
+  flush();
+  await view.click("Gear/spec");
+  const attachment = await waitForSolid(() => {
+    const last = view.writeAttachments.mock.calls.at(-1)?.[0]?.[0];
+    expect(last?.fileName).toBe("Gear-spec.txt");
+    expect(last && getChatAttachmentDataUrl(last)).toBeTruthy();
+    return last!;
+  });
+  expect(JSON.parse(atob(getChatAttachmentDataUrl(attachment)!.split(",")[1]!))).toEqual({
     serverName: "parts",
-    resource: gear,
+    resource,
   });
   expect(view.search).toHaveBeenCalledTimes(1);
   await waitForSolid(() =>
@@ -208,20 +229,19 @@ it("rejects a retained row immediately on edit and ignores an answer from an ear
   const view = mountResources(search);
   await view.open();
   const retained = await waitForSolid(() => view.item("Gear"));
-  const claim = vi.fn();
-  view.container.addEventListener(MCP_APP_RESOURCE_MENTION_EVENT, claim);
   view.edit("second");
   retained.click();
-  expect(claim).not.toHaveBeenCalled();
+  expect(view.container.querySelector('[role="menu"]')?.matches(":popover-open")).toBe(true);
   await waitForSolid(() => expect(search).toHaveBeenCalledTimes(2));
   view.discover([]);
   view.setSession("agent:main:other");
   await waitForSolid(() =>
-    expect(view.queryByRole("menuitem", { name: "App resources", hidden: true })).toBeNull(),
+    expect(view.queryByRole("menuitem", { name: "Add from an app", hidden: true })).toBeNull(),
   );
   view.setSession("agent:main:main");
   view.discover([parts]);
   pending.resolve({ resources: [gear] });
   await waitForSolid(() => expect(view.container.textContent).toContain("No resources match"));
   expect(view.queryByRole("menuitem", { name: "Gear", hidden: true })).toBeNull();
+  expect(view.writeAttachments).not.toHaveBeenCalled();
 });

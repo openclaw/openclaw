@@ -420,7 +420,6 @@ export function PickerContent<Option extends PickerOption>(props: {
     { region: () => list, revealTiming: "animation-frame" },
   );
   function onOpenChange(next: boolean) {
-    phone.onOpenChange(next);
     if (next) {
       pointerHighlight = false;
       props.params.onOpen?.();

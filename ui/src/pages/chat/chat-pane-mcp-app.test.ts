@@ -6,7 +6,6 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { MCP_APP_OPEN_EVENT, type McpAppOpenDetail } from "../../components/mcp-app-launch.ts";
-import { MCP_APP_RESOURCE_MENTION_EVENT } from "../../components/mcp-app-resource-mention.ts";
 import {
   MCP_APP_CONTEXT_EVENT,
   MCP_APP_FILE_OPEN_EVENT,
@@ -69,8 +68,6 @@ function fixture() {
     sessions: createTestSessionCapability(gateway.gateway),
     sessionKey: "agent:main:one",
     assistantAgentId: "main",
-    chatAttachments: [],
-    hello: null,
     handleSendChat: vi.fn(async () => {}),
     handleOpenSidebar: vi.fn(),
     handleCloseSidebar: vi.fn(),
@@ -80,9 +77,6 @@ function fixture() {
     state,
     presented: true,
     agentId: "fallback",
-    replaceAttachments: (attachments) => {
-      state.chatAttachments = attachments;
-    },
     openFile: vi.fn(),
   };
   let current: ChatPaneMcpAppOwner | null = owner;
@@ -96,7 +90,6 @@ function fixture() {
     return dispose;
   }
   const cleanup = mount();
-  cleanups.push(() => releaseChatAttachmentPayloads(state.chatAttachments));
   const launch: McpAppOpenDetail = {
     sessionKey: state.sessionKey,
     owner: client,
@@ -402,23 +395,8 @@ describe("MCP app pane actions", () => {
     expect(create).toHaveBeenCalledOnce();
   });
 
-  it("retains resource attachment, file viewer, and hidden-pane context contracts", () => {
+  it("retains file viewer and hidden-pane context contracts", () => {
     const f = fixture();
-    const resource = {
-      type: "resource_link" as const,
-      uri: "cad://part/1",
-      name: "Bolt",
-      title: "Hex/bolt",
-    };
-    expect(
-      f.claim(MCP_APP_RESOURCE_MENTION_EVENT, {
-        sessionKey: f.state.sessionKey,
-        serverName: "parts",
-        agentId: "main",
-        resource,
-      }),
-    ).toBe(true);
-    expect(f.state.chatAttachments[0]).toMatchObject({ fileName: "Hex-bolt.txt", origin: "file" });
     const respond = vi.fn();
     expect(
       f.claim(MCP_APP_FILE_OPEN_EVENT, {
