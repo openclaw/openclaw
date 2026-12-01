@@ -321,6 +321,29 @@ describe("Slack platform-authoritative automatic room history", () => {
     expect(scopedHistory).toHaveBeenCalledWith(expect.objectContaining({ channel: "C1" }));
   });
 
+  it.each([
+    [0, 5],
+    [5, 0],
+  ])(
+    "keeps the bot's opener with room limit %i and initial thread limit %i",
+    async (roomLimit, initialHistoryLimit) => {
+      const f = fixture(roomLimit);
+      f.account.config.thread = { initialHistoryLimit };
+      const root = {
+        ts: "15.002",
+        user: "B1",
+        text: `${"Opening message ".repeat(8)}handover at noon`,
+      };
+      f.setThread(root, []);
+      const prepared = await f.prepare({ thread_ts: root.ts, parent_user_id: root.user });
+
+      expect(prepared?.ThreadHistoryBody ?? "").toContain(root.text);
+      expect(prepared?.ThreadHistoryBody).toContain("Bot (this assistant) (assistant)");
+      expect(prepared?.ThreadStarterBody).toBeUndefined();
+      expect(f.replies.mock.calls).toEqual([[expect.objectContaining({ limit: 1 })]]);
+    },
+  );
+
   it("uses the edited thread root on the next mention with room history disabled", async () => {
     const f = fixture(0);
     f.ctx.cfg.messages = { ackReactionScope: "off" };
