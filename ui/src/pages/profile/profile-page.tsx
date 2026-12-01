@@ -17,6 +17,7 @@ import {
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/index.ts";
 import { userProfileDisplayName } from "../../../../src/shared/user-profile-display-name.js";
 import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
+import { pathForRoute } from "../../app-route-paths.ts";
 import { ScopeUpgradeOwner } from "../../app/device-scope-upgrade-owner.runtime.ts";
 import { ScopeUpgradeActions, scopeUpgradeText } from "../../components/scope-upgrade-actions.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -686,6 +687,7 @@ export function ProfilePage(route: { routeData?: string | null }) {
             <SettingsGroup>
               <SettingsNavRow
                 setting="profile.usageStatistics"
+                href={pathForRoute("usage", context.basePath)}
                 title={t("profilePage.usageStatistics")}
                 description={t("profilePage.usageStatisticsDescription")}
                 onClick={() => context.navigate("usage")}

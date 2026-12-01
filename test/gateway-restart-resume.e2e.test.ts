@@ -832,7 +832,7 @@ it.skipIf(process.platform === "win32")(
       name: "restart-automation-owner",
       signal,
       config: { ...restartResumeConfig(model), cron: { enabled: true } },
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1", OPENCLAW_SKIP_CRON: "0" },
+      env: { ...restartResumeEnv, OPENCLAW_SKIP_CRON: "0" },
     });
     let client: Awaited<ReturnType<typeof connectRestartClient>> | undefined;
     onTestFailed(() => {
@@ -881,6 +881,10 @@ it.skipIf(process.platform === "win32")(
         await closeOpenClawAgentDatabasesAsync();
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
+        expect(await readActiveGatewayLockIdentity({ env: instance.env })).toMatchObject({
+          pid: instance.child?.pid,
+          port: instance.port,
+        });
         await provider.wait("resume:1:stream");
         provider.release(1);
         await vi.waitFor(

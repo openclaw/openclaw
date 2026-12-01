@@ -647,7 +647,6 @@ export function createModelProviders(
       error: rosterError ?? (noSelectableAgents ? t("agents.noAgents") : data.error),
       providerUsageFailed: data.providerUsageFailed,
       updatedAt: data.updatedAt,
-      onOpenUsage: () => context.navigate("usage"),
       onOpenAgent: (agentId: string) => navigateToAgent(context, agentId, null, "overview"),
       basePath: context.basePath,
       credentialAgentLabel: agentLabel,

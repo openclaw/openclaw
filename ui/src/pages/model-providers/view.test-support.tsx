@@ -36,7 +36,6 @@ export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelPr
     error: null,
     providerUsageFailed: false,
     updatedAt: 1,
-    onOpenUsage: () => undefined,
     onOpenAgent: () => undefined,
     basePath: "",
     credentialAgentLabel: "Writer",

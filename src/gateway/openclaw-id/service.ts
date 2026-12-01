@@ -115,6 +115,8 @@ export function createOpenClawIdService(params: {
   memberRolePresets?: ReturnType<typeof createMemberRolePresetActivation>;
   /** Test seam for the persisted authority. */
   createAuthority?: () => Promise<OpenClawIdAuthority>;
+  /** Alerts the owner's person in chat apps; the request is still approved on an owner device. */
+  onOwnerApprovalPending?: (params: { inviteId: string; isCurrent: () => boolean }) => void;
 }) {
   let status: OpenClawIdStatus = { state: "off" };
   const memberRolePresets =
@@ -489,30 +491,22 @@ export function createOpenClawIdService(params: {
   const notifyOwners = async (events: AuthorityEvent[]) => {
     // The admitting lifetime is captured before any await, so a stop during import ends the notice.
     const signal = lifecycle.signal;
-    const { sendOwnerNotices } = await import("./owner-notices.js");
+    const { discoveryNoticeTarget, sendOwnerNotices } = await import("./owner-notices.js");
     if (signal.aborted) {
       return;
     }
+    const onApprovalPending = params.onOwnerApprovalPending;
     await sendOwnerNotices({
       events,
       log: params.log,
-      target: async () => {
-        const config = params.getConfig();
-        const record = (await getAuthority()).current();
-        if (!config?.discoveryUrl || !record?.discovery.owner_account_id) {
-          return undefined;
-        }
-        const { createDiscoveryClient } = await import("./discovery-client.js");
-        const key = await gatewayKey.tryLoad();
-        if (signal.aborted || !key.ok) {
-          return undefined;
-        }
-        const { signer } = key;
-        return {
-          clawId: record.claw_id,
-          client: createDiscoveryClient({ baseUrl: config.discoveryUrl, signer, signal }),
-        };
-      },
+      target: () =>
+        discoveryNoticeTarget({ config: params.getConfig(), getAuthority, gatewayKey, signal }),
+      ...(onApprovalPending
+        ? {
+            onApprovalPending: (inviteId: string) =>
+              onApprovalPending({ inviteId, isCurrent: () => !signal.aborted }),
+          }
+        : {}),
     });
   };
 

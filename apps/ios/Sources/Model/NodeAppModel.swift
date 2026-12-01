@@ -9822,6 +9822,15 @@ extension NodeAppModel {
             message: message)
     }
 
+    /// The rejection a Gateway sends when its operator role policy needs a verified user, as the app maps it.
+    func _debug_presentGatewayProblemForScreenshot() {
+        self.lastGatewayProblem = GatewayConnectionProblemMapper.map(error: GatewayConnectAuthError(
+            message: "operator role policies require a verified user identity for this authentication method; "
+                + "reconnect through the trusted proxy or Tailscale, or use the shared gateway token/password",
+            detailCode: GatewayConnectAuthDetailCode.authVerifiedUserRequired.rawValue,
+            canRetryWithDeviceToken: false))
+    }
+
     func _debug_presentNotificationPermissionGuidancePromptForScreenshot() {
         self.resetExecApprovalNotificationGuidanceSuppression()
         self.pendingNotificationPermissionGuidancePrompt =

@@ -92,7 +92,7 @@ it.each([
       "cron.get": (params) => {
         const id = (params as { id: string }).id;
         const job = id === linked.id ? linked : other;
-        return refreshed ? { ...job, name: `Fresh ${job.name}` } : job;
+        return refreshed ? { ...job, name: `Fresh ${job.name}`, configRevision: "refreshed" } : job;
       },
       "cron.runs": (params) => {
         runRequests.push(params);
@@ -167,7 +167,7 @@ it.each([
     expect(page.cron.cronJobsSnapshotRevision).not.toBeNull();
     expect(page.cron.cronEditingJob?.id ?? null).toBe(expected?.id ?? null);
     expect(page.querySelector(".cron-detail-title")?.textContent ?? null).toBe(
-      expected ? expected.name : null,
+      expected ? `Fresh ${expected.name}` : null,
     );
   });
   if (expected) {

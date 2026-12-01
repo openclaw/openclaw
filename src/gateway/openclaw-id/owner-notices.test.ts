@@ -67,6 +67,20 @@ describe("OpenClaw ID owner notices", () => {
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("down"));
   });
 
+  it("alerts the owner's person for each redemption awaiting approval, even before registration", async () => {
+    const onApprovalPending = vi.fn();
+    await sendOwnerNotices({
+      events: [
+        { type: "notify_owners", event: "redemption_pending", ref: "invite-1" },
+        { type: "notify_owners", event: "redemption_resolved", ref: "invite-0" },
+      ],
+      target: async () => undefined,
+      log: { info: vi.fn(), warn: vi.fn() },
+      onApprovalPending,
+    });
+    expect(onApprovalPending.mock.calls).toEqual([["invite-1"]]);
+  });
+
   it("does nothing when there is no notice to send", async () => {
     const target = vi.fn(async () => undefined);
     await sendOwnerNotices({

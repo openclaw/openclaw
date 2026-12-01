@@ -97,6 +97,37 @@ The browser Push API permits only one application-server key per service-worker 
 
 Sharing a private VAPID key and browser endpoint makes those Gateways one push-signing trust domain. Use that layout only for Gateways you trust equally. Configure VAPID values through each Gateway process's secure environment or secret manager. Do not place private keys in URLs or command arguments.
 
+## Receive notifications in chat apps
+
+The same attention notifications can also arrive as direct messages in the chat apps linked to your profile, such as Slack, Telegram, Discord, Microsoft Teams, Google Chat, or Matrix. This needs a signed-in profile with at least one [linked channel account](/concepts/user-model#channel-identity-links). It does not need browser notification permission.
+
+Open **Settings → Notifications → Chat apps**. Each linked account is listed with its own switch:
+
+- Every account is **off** until you turn it on, including approval requests. A link establishes who you are; it is not consent to receive messages there.
+- Categories use your **Account defaults** unless the account overrides them. Quiet hours and the agent filter always come from the account defaults.
+- **Message detail** defaults to **Private** for chat apps, whatever the browser default is. Private messages say only what happened, such as "An agent has a question for you."
+- When the Gateway has a `gateway.publicOrigin`, each message ends with a link to the conversation, question, approval, or automation in the Control UI.
+
+Messages go only to direct messages with you. OpenClaw never posts a notification to a group, channel, or shared thread, and never falls back to one. A channel that cannot address you directly is skipped. Some channels can only message people who already have a conversation with the bot: a Telegram user must have started the bot, and Matrix or Google Chat need an existing direct message. Those sends fail and are logged once; OpenClaw does not retry them.
+
+Before every message, the Gateway rechecks that the link still exists, that your profile still exists, and that your current named operator role grants the notification's scopes and your current access to the session. Chat app delivery starts from a person, not a paired device, so it uses the profile's role only. Without named operator roles (`gateway.roles`), only alerts that need no access, such as the OpenClaw ID owner alert, are sent.
+
+Some notifications are skipped because you already see them:
+
+- The chat account the conversation is happening in. A mention inside a Slack thread does not also arrive as a Slack DM on that workspace account.
+- Any session you are currently viewing in the Control UI.
+- Approvals that [approval forwarding](/tools/exec-approvals-advanced) already sends to that direct message, or that a channel account's native approval handler delivers.
+
+An approval alert reaches the person who requested it, or anyone whose role includes `operator.admin`. A request restricted to specific reviewer devices reaches administrators only. An account whose native approval handler is running is skipped for every approval, even ones that handler filters out.
+
+Approval messages announce the request only. When it is resolved or expires, OpenClaw sends nothing more; the link opens the approval page, which shows the current state.
+
+When an OpenClaw ID invitation waits for owner approval, the person linked to the claw's OpenClaw ID owner account gets an **Approval requested** alert with a link to the Control UI. The approval itself still happens on an owner device.
+
+If you are an administrator, have no linked chat accounts, and a configured channel has concrete direct-message allowlist entries, the section offers to link the first entry to you, for example **Link 123456789 on Telegram to you?** Nothing is linked until you select **Link**. **Dismiss** hides the offer for your profile.
+
+Settings are saved to your profile in the `notifications.channels.v1` preference, one entry per linked account.
+
 ## Enable notifications in the macOS app
 
 The macOS app also asks automatically on your first chat send, but only while permission is **Not requested**. It never opens System Settings automatically after a denial. Use **Settings → Notifications** to manage permission manually.

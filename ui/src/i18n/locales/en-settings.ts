@@ -319,6 +319,15 @@ const enSettings = {
       commandOwnerHelp:
         "Command owners can run privileged commands and approve dangerous actions. This option is only available while no owner is configured.",
       commandOwnerNeedsAdmin: "No command owner is set. Ask an admin to set one.",
+      linkPerson: "Link to person",
+      linkNone: "Don’t link",
+      linkSelf: "This is me ({name})",
+      linkHelp:
+        "Linking records that this chat account belongs to that person, so messages from it act with their current role. Only link someone you know: the sender proved control of the account by messaging the bot, not who they are.",
+      linkedNotice: "Linked to {name}.",
+      linkedElsewhereNotice:
+        "This sender is already linked to another person. Unlink it from that person first.",
+      linkFailedNotice: "Couldn’t link the sender to a person.",
       approvedNotice: "DM access approved.",
       approvedOwnerNotice: "DM access approved. Command owner set.",
       approvedNotificationFailedNotice: "DM access approved. Couldn’t notify the requester.",
@@ -1989,6 +1998,18 @@ const enSettings = {
       agentsSelected: "{count} selected",
       selectAgentRequired: "Choose at least one agent, or switch to All agents.",
       inherit: "Use account default",
+      chatApps: "Chat apps",
+      chatAppsHint:
+        "Send notifications as direct messages to your linked chat accounts. Each account is off until you turn it on, and uses the account defaults above unless you override them.",
+      chatAppsAccountHint: "Direct messages from the {account} account",
+      chatAppsDetail: "Message detail",
+      chatAppsNone: "No linked chat accounts",
+      chatAppsNoneHint: "Link a chat account to your profile to receive notifications there.",
+      chatAppsLinkPrompt: "Link {entry} on {channel} to you?",
+      chatAppsLinkPromptHint:
+        "This account is on the channel's direct-message allowlist. Linking lets OpenClaw recognize it as you.",
+      chatAppsLink: "Link",
+      chatAppsDismiss: "Dismiss",
       inheritDetail: "Use account detail level",
       inheritQuietHours: "Use account quiet hours",
     },
