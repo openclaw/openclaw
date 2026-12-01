@@ -1110,10 +1110,19 @@ AFTER_CD
   it("publishes changed timing refits only after planner admission and retains failed reports", () => {
     const steps = readWorkflow(".github/workflows/ci-test-timings-refit.yml").jobs.refit
       .steps as WorkflowStep[];
+    const collect = requiredWorkflowStep(steps, "Collect measured test timings");
+    const checkout = requiredWorkflowStep(steps, "Checkout replay source");
+    const setup = requiredWorkflowStep(steps, "Setup replay Node environment");
     const refit = requiredWorkflowStep(steps, "Refit measured test timings");
     const admission = requiredWorkflowStep(steps, "Validate refit planner admission");
     const report = requiredWorkflowStep(steps, "Upload full timing refit report");
     const publish = requiredWorkflowStep(steps, "Update standing refit pull request");
+    expect(steps.indexOf(collect)).toBeLessThan(steps.indexOf(checkout));
+    expect(steps.indexOf(checkout)).toBeLessThan(steps.indexOf(setup));
+    expect(steps.indexOf(setup)).toBeLessThan(steps.indexOf(refit));
+    expect(checkout.with?.ref).toBe("main");
+    expect(collect.run).toContain('--capture "$RUNNER_TEMP/ci-test-timings-capture.json"');
+    expect(refit.run).toContain('--replay "$RUNNER_TEMP/ci-test-timings-capture.json"');
     expect(steps.indexOf(refit)).toBeLessThan(steps.indexOf(admission));
     expect(steps.indexOf(admission)).toBeLessThan(steps.indexOf(report));
     expect(steps.indexOf(report)).toBeLessThan(steps.indexOf(publish));
@@ -1145,6 +1154,7 @@ AFTER_CD
       const context = {
         cancelled: () => false,
         steps: {
+          [collect.id!]: { outcome: "success" },
           [refit.id!]: { outputs: { changed }, outcome: "success" },
           [admission.id!]: { outcome },
         },
@@ -1163,7 +1173,7 @@ AFTER_CD
       expect(
         runInNewContext(report.if!.replace(/^\$\{\{|\}\}$/gu, ""), {
           cancelled: () => cancelled,
-          steps: { [refit.id!]: { outcome } },
+          steps: { [collect.id!]: { outcome } },
         }),
       ).toBe(shouldReport);
     }
