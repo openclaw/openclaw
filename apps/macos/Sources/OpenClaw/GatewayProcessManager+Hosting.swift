@@ -321,21 +321,6 @@ extension GatewayProcessManager {
         return try await BundledRuntime.seed()
     }
 
-    func prepareGatewayStartup(_ generation: UInt64, appRuntime: BundledRuntime?) async -> Bool {
-        guard GatewayHosting.usesAlternateAppPaths else {
-            await self.attemptManagedNodeMigration(generation: generation)
-            return true
-        }
-        guard self.gatewayHosting == .app else {
-            self.fail(GatewayHosting.servicePathsRequired)
-            return false
-        }
-        // An isolated app Gateway cannot adopt the profile's running service or its runtime pin.
-        await self.waitForPendingLaunchAgentDisable()
-        await self.startAppHostedGateway(startGeneration: generation, runtime: appRuntime)
-        return false
-    }
-
     func startAppHostedGateway(startGeneration: UInt64, runtime selectedRuntime: BundledRuntime? = nil) async {
         guard self.isCurrentGatewayStart(startGeneration) else { return }
         guard self.installation == .managed else {
@@ -346,9 +331,8 @@ extension GatewayProcessManager {
             return
         }
         do {
-            let usesServicePaths = OpenClawPaths.current.usesServicePaths(for: .current)
-            let pin = usesServicePaths ? try await GatewayLaunchAgentManager.runtimePinRecord(
-                stateDirectory: AppProfile.current.stateDirectoryURL(), profile: .current) : nil
+            let pin = try await GatewayLaunchAgentManager.runtimePinRecord(
+                stateDirectory: AppProfile.current.stateDirectoryURL(), profile: .current)
             let runtime: BundledRuntime = if let selectedRuntime {
                 selectedRuntime
             } else if pin?.status == .migrationPending {
@@ -358,11 +342,7 @@ extension GatewayProcessManager {
             }
             guard self.isCurrentGatewayStart(startGeneration) else { return }
             let port = GatewayEnvironment.gatewayPort()
-            if let listener = await PortGuardian.shared.describe(port: port) {
-                if !usesServicePaths, listener.pid != self.childSupervisor.processIdentifier {
-                    await self.failProfilePortOwnership(port: port, startGeneration: startGeneration)
-                    return
-                }
+            if await PortGuardian.shared.describe(port: port) != nil {
                 _ = await self.attachExistingGatewayIfAvailable(port: port, startGeneration: startGeneration)
                 return
             }
@@ -587,10 +567,6 @@ extension GatewayProcessManager {
         let ownedGeneration = updateGeneration
         func completion(_ activation: CLIInstaller.LocalGatewayActivation) -> BundledRuntimeUpdateResult {
             .init(activation: activation, generation: ownedGeneration, source: source)
-        }
-        if self.gatewayHosting == .service, !OpenClawPaths.current.usesServicePaths(for: .current) {
-            if AppStateStore.shared.isPaused { return completion(.deferred) }
-            throw GatewayHostingError(message: GatewayHosting.servicePathsRequired)
         }
         try self.loadRetainedServiceForResume()
         guard self.usesSeededGateway else {

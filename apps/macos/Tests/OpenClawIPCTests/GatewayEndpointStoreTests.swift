@@ -154,43 +154,6 @@ private actor GatewayEndpointRemoteEnsureGate {
 
 @Suite(.gatewayTLSStoreIsolated, .testWaitLimit)
 struct GatewayEndpointStoreTests {
-    @Test(arguments: [true, false], [true, false])
-    func `local endpoint only inherits credentials from its own service`(
-        standard: Bool,
-        alternateService: Bool) async throws
-    {
-        let home = try makeTempDirForTests()
-        defer { try? FileManager.default.removeItem(at: home) }
-        let state = AppProfile.current.stateDirectoryURL(homeDirectory: home)
-        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
-        let config = standard ? state.appendingPathComponent("openclaw.json") : home
-            .appendingPathComponent("alternate.json")
-        try Data(#"{"gateway":{"mode":"local","auth":{"mode":"password"}}}"#.utf8).write(to: config)
-        let plist = GatewayLaunchAgentManager.plistURL(homeDirectory: home, profile: .current)
-        try FileManager.default.createDirectory(
-            at: plist.deletingLastPathComponent(),
-            withIntermediateDirectories: true)
-        var serviceEnvironment = ["OPENCLAW_GATEWAY_PASSWORD": "fixture-service-password"]
-        if alternateService {
-            serviceEnvironment["OPENCLAW_STATE_DIR"] = state.path
-            serviceEnvironment["OPENCLAW_CONFIG_PATH"] = home.appendingPathComponent("alternate.json").path
-        }
-        try PropertyListSerialization.data(fromPropertyList: [
-            "EnvironmentVariables": serviceEnvironment,
-        ], format: .xml, options: 0).write(to: plist)
-        await TestIsolation.withIsolatedState(launchAgentHomeDirectory: home, env: [
-            "OPENCLAW_STATE_DIR": state.path, "OPENCLAW_CONFIG_PATH": config.path, "OPENCLAW_GATEWAY_PASSWORD": nil,
-        ]) {
-            #expect(GatewayEndpointStore.Deps.live
-                .password() == (standard && !alternateService ? "fixture-service-password" : nil))
-            if standard, alternateService {
-                #expect(throws: GatewayHostingError.self) {
-                    _ = try GatewayEndpointStore.localEndpoint(hostingBesideRemotePrimary: false)
-                }
-            }
-        }
-    }
-
     @MainActor
     @Test func `live local source uses canonical default and named profile ports`() async throws {
         let configPath = TestIsolation.tempConfigPath()
@@ -294,7 +257,6 @@ struct GatewayEndpointStoreTests {
     func makeStore(
         sourceSnapshot: @escaping @Sendable () async throws -> GatewayEndpointStore.SourceSnapshot,
         token: @escaping @Sendable () -> String? = { nil },
-        localUnavailableReason: @escaping @Sendable () -> String? = { nil },
         remoteRouteIfRunning: @escaping @Sendable () async -> RemoteTunnelManager.Route? = { nil },
         remoteRouteIsCurrent: @escaping @Sendable (RemoteTunnelManager.Route) async -> Bool = { _ in true },
         canStartRemoteTunnel: @escaping @Sendable () -> Bool = { true },
@@ -308,7 +270,7 @@ struct GatewayEndpointStoreTests {
             token: token,
             password: { nil },
             localPort: { 18789 },
-            localUnavailableReason: localUnavailableReason,
+            localUnavailableReason: { nil },
             remoteRouteIfRunning: remoteRouteIfRunning,
             remoteRouteIsCurrent: remoteRouteIsCurrent,
             canStartRemoteTunnel: canStartRemoteTunnel,
@@ -333,21 +295,6 @@ struct GatewayEndpointStoreTests {
         }
         let root: [String: Any] = gateway.isEmpty ? [:] : ["gateway": gateway]
         return ConnectionModeResolver.resolve(root: root, defaults: defaults)
-    }
-
-    @Test func `native requests refuse a local service conflict discovered after startup`() async throws {
-        let source = self.source(mode: .local)
-        let blocked = LockIsolated(true)
-        let store = self.makeStore(
-            sourceSnapshot: { source },
-            localUnavailableReason: { blocked.value ? GatewayHosting.servicePathsRequired : nil })
-        await #expect(throws: Error.self) { _ = try await store.requireEndpoint() }
-        blocked.setValue(false)
-        await store.refresh()
-        _ = try await store.requireEndpoint()
-        blocked.setValue(true)
-        await store.refresh()
-        await #expect(throws: Error.self) { _ = try await store.requireEndpoint() }
     }
 
     @Test func `local conflict remains unavailable across refresh until cleared`() async throws {

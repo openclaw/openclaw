@@ -98,7 +98,7 @@ actor GatewayEndpointStore {
             token: { GatewayEndpointStore.resolveGatewayCredential(.token) },
             password: { GatewayEndpointStore.resolveGatewayCredential(.password) },
             localPort: { GatewayEnvironment.gatewayPort() },
-            localUnavailableReason: { GatewayEnvironment.localGatewayConflict()?.errorDescription },
+            localUnavailableReason: { GatewayEnvironment.profileGatewayPortConflict() },
             remoteRouteIfRunning: { await RemoteTunnelManager.shared.controlTunnelRouteIfRunning() },
             remoteRouteIsCurrent: { await RemoteTunnelManager.shared.isCurrentRoute($0) },
             canStartRemoteTunnel: { GatewayEndpointStore.primaryAppLaunchAdmitted.withValue { $0 } },
@@ -134,7 +134,7 @@ actor GatewayEndpointStore {
             isRemote: ConnectionModeResolver.resolve(root: root).mode == .remote,
             root: root,
             env: ProcessInfo.processInfo.environment,
-            launchdSnapshot: GatewayLaunchAgentManager.selectedLaunchAgentSnapshot())
+            launchdSnapshot: GatewayLaunchAgentManager.launchdConfigSnapshot())
     }
 
     static func resolveGatewayCredential(
@@ -363,6 +363,7 @@ actor GatewayEndpointStore {
         }
 
         let port = deps.localPort()
+        self.localUnavailableReason = deps.localUnavailableReason()
         let token = deps.token()
         let password = deps.password()
         let deviceAuthGatewayID = GatewayDiscoveryPreferences.deviceAuthGatewayID(
@@ -372,7 +373,7 @@ actor GatewayEndpointStore {
             remoteTarget: "")
         switch initialMode {
         case .local:
-            if let reason = deps.localUnavailableReason() {
+            if let reason = self.localUnavailableReason {
                 self.state = .unavailable(mode: .local, reason: reason, routeRevision: self.endpointRevision.value)
                 return
             }
@@ -486,7 +487,7 @@ actor GatewayEndpointStore {
         case .local:
             self.cancelRemoteEnsure()
             guard await self.sourceIsCurrent(source, generation: generation) else { return }
-            if let reason = self.localUnavailableReason ?? self.deps.localUnavailableReason() {
+            if let reason = self.localUnavailableReason {
                 self.setState(.unavailable(mode: .local, reason: reason))
                 return
             }
@@ -964,7 +965,7 @@ extension GatewayEndpointStore {
             configMode: configMode,
             configIsCurrent: app.configIsCurrent)
         let isRemote = mode == .remote
-        let launchdSnapshot = mode == .local ? GatewayLaunchAgentManager.selectedLaunchAgentSnapshot() : nil
+        let launchdSnapshot = mode == .local ? GatewayLaunchAgentManager.launchdConfigSnapshot() : nil
         let bindMode = self.resolveGatewayBindMode(root: root, env: env)
         let customBindHost = self.resolveGatewayCustomBindHost(root: root)
         let tailscaleIP = bindMode == "tailnet"
@@ -1103,22 +1104,24 @@ extension GatewayEndpointStore {
         root: [String: Any] = OpenClawConfigFile.loadDict()) throws -> GatewayConnection.EndpointSnapshot
     {
         let port = GatewayEnvironment.gatewayPort(root: root)
-        if let conflict = GatewayEnvironment.localGatewayConflict() { throw conflict }
+        var conflict = GatewayEnvironment.profileGatewayPortConflict()
         let remoteURL = GatewayRemoteConfig.resolveGatewayUrl(root: root)
         let primaryUsesLoopback = GatewayRemoteConfig.resolveTransport(root: root) == .ssh ||
             remoteURL?.host.map(LoopbackHost.isLoopbackHost) == true
-        if hostingBesideRemotePrimary,
+        if conflict == nil, hostingBesideRemotePrimary,
            primaryUsesLoopback, port == RemotePortTunnel.localPort(root: root)
         {
-            throw LocalPortConflict(
-                message: "Local Gateway port \(port) is also used by the remote primary connection. " +
-                    "Use distinct ports for gateway.port and gateway.remote.url, then retry.")
+            conflict = "Local Gateway port \(port) is also used by the remote primary connection. " +
+                "Use distinct ports for gateway.port and gateway.remote.url, then retry."
+        }
+        if let conflict {
+            throw LocalPortConflict(message: conflict)
         }
         return try self.localEndpoint(
             config: self.localConfig(
                 root: root,
                 env: ProcessInfo.processInfo.environment,
-                launchdSnapshot: GatewayLaunchAgentManager.selectedLaunchAgentSnapshot(),
+                launchdSnapshot: GatewayLaunchAgentManager.launchdConfigSnapshot(),
                 tailscaleIP: TailscaleNetwork.detectTailnetIPv4(),
                 port: port),
             deviceAuthGatewayID: GatewayDiscoveryPreferences.deviceAuthGatewayID(root: root, connectionMode: .local))

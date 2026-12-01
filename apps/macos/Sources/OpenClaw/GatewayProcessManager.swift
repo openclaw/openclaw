@@ -86,7 +86,15 @@ final class GatewayProcessManager {
 
     var gatewayHosting: GatewayHosting {
         _ = self.hostingRevision
-        return GatewayHosting.configured(hasRetainedService: self.retainedServiceCLI != nil)
+        if self.retainedServiceCLI != nil ||
+            AppDefaults.standard.object(forKey: GatewayLaunchAgentManager.resumeCommandKey) != nil
+        {
+            return .service
+        }
+        return GatewayHosting.resolve(
+            stored: AppDefaults.standard.string(forKey: GatewayHosting.defaultsKey),
+            bundled: BundledRuntime.isBundledApp,
+            serviceExists: GatewayLaunchAgentManager.launchdProgramArguments()?.isEmpty != true)
     }
 
     var hasAppHostedGateway: Bool {
@@ -569,7 +577,7 @@ final class GatewayProcessManager {
         // First try to attach to an already-running Gateway before enabling launchd.
         self.beginGatewayStartTask(generation: startGeneration) { [weak self] in
             guard let self else { return }
-            guard await self.prepareGatewayStartup(startGeneration, appRuntime: appRuntime) else { return }
+            await self.attemptManagedNodeMigration(generation: startGeneration)
             if await self.attachExistingGatewayAfterPendingDisable(startGeneration: startGeneration) {
                 return
             }
@@ -663,7 +671,7 @@ final class GatewayProcessManager {
                     // A service can be installed while our child still runs. Pause owns both teardowns.
                     await self.childSupervisor.stop()
                     guard self.launchAgentDisableGeneration == stopGeneration else { return }
-                    if hosting == .service, !GatewayHosting.usesAlternateAppPaths {
+                    if hosting == .service {
                         try await mutationCheck?()
                         guard self.launchAgentDisableGeneration == stopGeneration else { return }
                         // A published paused installation has no plist or resume record. Keep
@@ -847,10 +855,10 @@ final class GatewayProcessManager {
         return true
     }
 
-    func failProfilePortOwnership(port: Int, startGeneration: UInt64) async {
+    private func failProfilePortOwnership(port: Int, startGeneration: UInt64) async {
         guard self.isCurrentGatewayStart(startGeneration) else { return }
         let message = "Gateway port \(port) is already owned by another process or OpenClaw profile. " +
-            "Add it in the Gateways tab, or connect in Remote mode from a separate client profile. " +
+            "To use a separately started Gateway, configure this app to connect in Remote mode. " +
             "To start a local Gateway, set gateway.port to a free port for profile " +
             "\(AppProfile.current.name ?? "named")."
         self.recordProfilePortConflict(message)

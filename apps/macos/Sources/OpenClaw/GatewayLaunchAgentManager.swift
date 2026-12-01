@@ -230,8 +230,6 @@ enum GatewayLaunchAgentManager {
             return error.localizedDescription
         }
         if enabled {
-            guard OpenClawPaths.current.usesServicePaths(for: .current)
-            else { return GatewayHosting.servicePathsRequired }
             let label = AppProfile.current.gatewayLaunchAgentLabel
             self.logger.info("launchd enable requested via CLI for \(label) port=\(port)")
             let existing = self.launchdConfigSnapshot()
@@ -536,24 +534,6 @@ enum GatewayLaunchAgentManager {
             return nil
         }
         return await self.runDaemonCommand(["restart"])
-    }
-
-    static func selectedLaunchAgentSnapshot() -> LaunchAgentPlistSnapshot? {
-        let profile = AppProfile.current
-        guard OpenClawPaths.current.usesServicePaths(for: profile),
-              let snapshot = self.launchdConfigSnapshot()
-        else { return nil }
-        return self.usesStandardServicePaths(snapshot, profile: profile) ? snapshot : nil
-    }
-
-    static func usesStandardServicePaths(_ snapshot: LaunchAgentPlistSnapshot, profile: AppProfile) -> Bool {
-        var serviceEnv = snapshot.environment
-        if serviceEnv["OPENCLAW_PROFILE"]?
-            .nonEmpty == nil { serviceEnv["OPENCLAW_PROFILE"] = profile.name ?? "default" }
-        guard AppProfile(environment: serviceEnv) == profile else { return false }
-        let servicePaths = OpenClawPaths(
-            profile: profile, environment: serviceEnv, homeDirectory: LaunchAgentPlist.homeDirectoryURL)
-        return servicePaths.usesServicePaths(for: profile)
     }
 
     static func launchdConfigSnapshot() -> LaunchAgentPlistSnapshot? {

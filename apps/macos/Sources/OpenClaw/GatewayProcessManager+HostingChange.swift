@@ -93,9 +93,6 @@ extension GatewayProcessManager {
             throw GatewayHostingError(message: "This Gateway is not hosted by OpenClaw.app.")
         }
         guard self.gatewayHosting != hosting else { return }
-        guard OpenClawPaths.current.usesServicePaths(for: .current) else {
-            throw GatewayHostingError(message: GatewayHosting.servicePathsRequired)
-        }
         self.hostingChangeInProgress = true
         defer { self.hostingChangeInProgress = false }
         let service = try await Self.hostingServiceCustody()

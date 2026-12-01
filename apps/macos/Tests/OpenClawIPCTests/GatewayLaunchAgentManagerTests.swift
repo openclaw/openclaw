@@ -612,39 +612,6 @@ struct GatewayLaunchAgentManagerTests {
         #expect(snapshot.bind == nil)
     }
 
-    @Test func `background install refuses a config linked from another directory`() async throws {
-        let home = try makeTempDirForTests()
-        defer { try? FileManager.default.removeItem(at: home) }
-        let state = AppProfile.current.stateDirectoryURL(homeDirectory: home)
-        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true)
-        let standard = state.appendingPathComponent("openclaw.json")
-        try Data("{}".utf8).write(to: standard)
-        let alias = state.appendingPathComponent("alias.json")
-        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: standard)
-        let alternate = home.appendingPathComponent("openclaw.json")
-        try FileManager.default.createSymbolicLink(at: alternate, withDestinationURL: standard)
-        await TestIsolation.withIsolatedState(launchAgentHomeDirectory: home, env: [
-            "OPENCLAW_STATE_DIR": state.path, "OPENCLAW_CONFIG_PATH": alternate.path,
-        ]) {
-            let aliasPaths = OpenClawPaths(profile: .current, environment: [
-                "OPENCLAW_PROFILE": AppProfile.current.name ?? "default",
-                "OPENCLAW_STATE_DIR": state.path, "OPENCLAW_CONFIG_PATH": alias.path,
-            ])
-            #expect(aliasPaths.usesServicePaths(for: .current))
-            let child = await GatewayProcessManager.appHostedEnvironment(
-                runtime: BundledRuntime(root: home), profile: .current,
-                processEnvironment: [
-                    "OPENCLAW_PROFILE": AppProfile.current.name ?? "default",
-                    "OPENCLAW_STATE_DIR": state.path,
-                    "OPENCLAW_CONFIG_PATH": alias.path,
-                ],
-                retainedEnvironment: [:], searchPaths: [])
-            #expect(child["OPENCLAW_CONFIG_PATH"] == standard.path)
-            let error = await GatewayLaunchAgentManager.set(enabled: true, port: 51845, allowUnconfigured: true)
-            #expect(error == GatewayHosting.servicePathsRequired)
-        }
-    }
-
     @Test(arguments: [
         ["/fixture/managed/openclaw"],
         ["/fixture/node", "/fixture/openclaw.mjs"],
@@ -654,13 +621,7 @@ struct GatewayLaunchAgentManagerTests {
     func `all daemon actions resolve locally before the execution intercept`(
         cliPrefix: [String]) async
     {
-        let home = temporaryDirectoryForTests().appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: home) }
-        let state = AppProfile.current.stateDirectoryURL(homeDirectory: home)
-        await TestIsolation.withIsolatedState(launchAgentHomeDirectory: home, env: [
-            "OPENCLAW_STATE_DIR": state.path,
-            "OPENCLAW_CONFIG_PATH": state.appendingPathComponent("openclaw.json").path,
-        ]) {
+        await TestIsolation.withIsolatedState(env: ["OPENCLAW_CONFIG_PATH": TestIsolation.tempConfigPath()]) {
             let marker = FileManager.default.temporaryDirectory
                 .appendingPathComponent("openclaw-no-disable-marker-\(UUID().uuidString)")
             GatewayLaunchAgentManager.setTestingDisableLaunchAgentMarkerURL(marker)

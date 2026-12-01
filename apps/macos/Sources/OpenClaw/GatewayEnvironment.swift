@@ -103,21 +103,9 @@ enum GatewayEnvironment {
         return self.profilePortReservation.port
     }
 
-    static func localGatewayConflict() -> (any LocalizedError)? {
-        if AppProfile.current.isActive, let conflict = self.profilePortReservation.conflict {
-            return GatewayEndpointStore.LocalPortConflict(message: conflict)
-        }
-        if GatewayHosting.usesAlternateAppPaths {
-            if GatewayHosting.configured() == .service {
-                return GatewayHostingError(message: GatewayHosting.servicePathsRequired)
-            }
-        } else if let service = GatewayLaunchAgentManager.launchdConfigSnapshot(),
-                  !GatewayLaunchAgentManager.usesStandardServicePaths(service, profile: .current)
-        {
-            return GatewayHostingError(message: "The installed Gateway uses a different profile or config. " +
-                "Add its connection in the Gateways tab.")
-        }
-        return nil
+    static func profileGatewayPortConflict() -> String? {
+        guard AppProfile.current.isActive else { return nil }
+        return self.profilePortReservation.conflict
     }
 
     static var gatewayPortRequiresRestart: Bool {

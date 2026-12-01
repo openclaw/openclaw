@@ -6,11 +6,6 @@ enum GatewayHosting: String, Sendable {
 
     static let defaultsKey = "gatewayHosting"
 
-    static let servicePathsRequired =
-        "Background hosting requires the profile’s standard config and state directory. " +
-        "Relaunch without OPENCLAW_CONFIG_PATH and OPENCLAW_STATE_DIR to manage the service. " +
-        "To connect to an independently managed Gateway, add it in the Gateways tab."
-
     static func usesSeededGateway(
         hasService: Bool,
         installedCLI: GatewayLaunchAgentManager.InstalledServiceCLI?,
@@ -43,22 +38,6 @@ enum GatewayHosting: String, Sendable {
         else { return false }
         return GatewayLaunchAgentManager.bundledRuntimeReplacementError(
             appManaged: true, installedRuntimePath: executable, stateDirectory: stateDirectory) == nil
-    }
-
-    static var usesAlternateAppPaths: Bool {
-        BundledRuntime.isBundledApp && !OpenClawPaths.current.usesServicePaths(for: .current)
-    }
-
-    static func configured(hasRetainedService: Bool = false) -> Self {
-        if hasRetainedService || AppDefaults.standard
-            .object(forKey: GatewayLaunchAgentManager.resumeCommandKey) != nil
-        {
-            return .service
-        }
-        return self.resolve(
-            stored: AppDefaults.standard.string(forKey: self.defaultsKey),
-            bundled: BundledRuntime.isBundledApp,
-            serviceExists: GatewayLaunchAgentManager.launchdProgramArguments()?.isEmpty != true)
     }
 
     static func resolve(stored: String?, bundled: Bool, serviceExists: Bool) -> Self {
