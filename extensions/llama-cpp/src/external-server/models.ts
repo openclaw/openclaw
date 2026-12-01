@@ -130,9 +130,11 @@ export function mapLlamaServerModel(
     runtimeContextWindow ?? (nativeContextWindow === undefined ? contextWindow : undefined);
   const compat = buildCompat(props, useRuntimeDefaults);
   // The off level sends chat_template_kwargs.enable_thinking, so a template that reads it can
-  // switch reasoning without supporting reasoning_effort.
+  // switch reasoning without supporting reasoning_effort. Template-local fields with the same name
+  // (ns.enable_thinking, namespace(enable_thinking=true)) ignore that argument.
   const templateTogglesThinking =
-    typeof props?.chat_template === "string" && /\benable_thinking\b/.test(props.chat_template);
+    typeof props?.chat_template === "string" &&
+    /(?<![\w.])enable_thinking\b(?!\s*=(?!=))/u.test(props.chat_template);
   return {
     config: {
       id,

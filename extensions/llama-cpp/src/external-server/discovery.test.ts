@@ -76,29 +76,43 @@ it.each([
   );
 });
 
-it("advertises reasoning for a template that toggles thinking without reasoning effort", async () => {
-  await withDiscovery(
-    ({ url }) =>
-      url === "/models"
-        ? { data: [{ id: "nemotron" }] }
-        : url?.startsWith("/props")
-          ? {
-              chat_template:
-                "{%- if enable_thinking is defined and enable_thinking is false %}<think></think>{%- endif %}",
-              chat_template_caps: { supports_reasoning_effort: false },
-            }
-          : {},
-    async (baseUrl) => {
-      await expect(discoverLlamaServer({ baseUrl })).resolves.toMatchObject({
-        models: [
-          {
-            config: { id: "nemotron", reasoning: true, compat: { supportsReasoningEffort: false } },
-          },
-        ],
-      });
-    },
-  );
-});
+it.each([
+  {
+    name: "a template that reads the enable_thinking argument",
+    chatTemplate:
+      "{%- if enable_thinking is defined and enable_thinking is false %}<think></think>{%- endif %}",
+    reasoning: true,
+  },
+  {
+    // Nemotron Nano v2 (llama.cpp models/templates) switches thinking from /think message text only.
+    name: "a template-local enable_thinking field",
+    chatTemplate:
+      "{%- set ns = namespace(enable_thinking=true) -%}{%- if ns.enable_thinking is false %}<think></think>{%- endif %}",
+    reasoning: false,
+  },
+])(
+  "sets reasoning=$reasoning without effort support for $name",
+  async ({ chatTemplate, reasoning }) => {
+    await withDiscovery(
+      ({ url }) =>
+        url === "/models"
+          ? { data: [{ id: "nemotron" }] }
+          : url?.startsWith("/props")
+            ? {
+                chat_template: chatTemplate,
+                chat_template_caps: { supports_reasoning_effort: false },
+              }
+            : {},
+      async (baseUrl) => {
+        await expect(discoverLlamaServer({ baseUrl })).resolves.toMatchObject({
+          models: [
+            { config: { id: "nemotron", reasoning, compat: { supportsReasoningEffort: false } } },
+          ],
+        });
+      },
+    );
+  },
+);
 
 it("keeps an ordinary listener generic while allowing explicit Llama setup on the same server", async () => {
   await withDiscovery(
