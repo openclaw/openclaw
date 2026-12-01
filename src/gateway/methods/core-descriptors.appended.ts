@@ -31,7 +31,7 @@ export const CORE_GATEWAY_METHOD_SPECS_APPENDED = [
     "models.authProfileRename",
     "models-auth-order",
     "operator.admin",
-    "2026.11",
+    "2026.12",
     CONTROL_PLANE_WRITE,
   ],
 ] as const satisfies readonly CoreGatewayMethodSpecRow[];
