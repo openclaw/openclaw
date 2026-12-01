@@ -1,17 +1,19 @@
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   createChangedNodeTestShards,
   createNodeWorkerE2eTestShards,
   resolveChangedNodeTestTargets,
 } from "../../scripts/lib/ci-changed-node-test-plan.mts";
+import * as nodeTestPlan from "../../scripts/lib/ci-node-test-plan.mts";
 import { NODE_WORKER_E2E_TEST_FILES } from "../../scripts/lib/ci-node-worker-e2e-inventory.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { selectedFiles } from "./ci-changed-node-test-plan.test-support.js";
 import { runCiManifestFixture } from "./ci-workflow-manifest.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.restoreAllMocks());
 const runtimeRoot = "test/e2e/qa-lab/runtime";
 const expectedFiles = readdirSync(runtimeRoot)
   .filter((file) =>
@@ -59,6 +61,7 @@ it("selects node-worker process proofs for their owners without static test impo
 });
 
 it("balances hourly node-worker E2Es inside the existing matrix capacity", () => {
+  const canonicalResolution = vi.spyOn(nodeTestPlan, "resolveCanonicalNodeTestConfig");
   const rows = createNodeWorkerE2eTestShards();
   expect(rows).toHaveLength(2);
   expect(rows.every((row) => row.planConcurrency === 1)).toBe(true);
@@ -68,6 +71,7 @@ it("balances hourly node-worker E2Es inside the existing matrix capacity", () =>
   );
   expect(rows.flatMap((row) => row.targets ?? []).toSorted()).toEqual(expectedFiles);
   expect(rows.every((row) => row.pretestBuildMode === "private-qa")).toBe(true);
+  expect(canonicalResolution).toHaveBeenCalledTimes(0);
   const result = runCiManifestFixture({
     bundledPlanner: true,
     eventName: "schedule",
