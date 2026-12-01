@@ -130,6 +130,10 @@ const runtimeOnlyUnitFiles = new Set([
 
 // These selections need only source tooling and compiled harness entries.
 const toolingOnlyUnitFiles = new Set([
+  "test/scripts/changed-lanes.test.ts",
+  "test/scripts/check-runtime-process-lifecycle.test.ts",
+  "test/scripts/ci-git-owner.test.ts",
+  "test/scripts/ci-linux-git.test.ts",
   "src/infra/boundary-path.test.ts",
   "src/infra/git-root.test.ts",
   "src/infra/home-dir.test.ts",
@@ -295,6 +299,7 @@ export function shouldUseRuntimeOnlyVitestWorkers(
       config === "test/vitest/vitest.tooling.config.ts" ||
       config === "test/vitest/vitest.tooling-isolated.config.ts" ||
       config === "test/vitest/vitest.unit.config.ts" ||
+      config === "test/vitest/vitest.unit-src.config.ts" ||
       config === "test/vitest/vitest.unit-fast.config.ts" ||
       config === "test/vitest/vitest.unit-fast-isolated.config.ts" ||
       config === "test/vitest/vitest.gateway-client.config.ts" ||
@@ -321,9 +326,11 @@ export function resolveVitestRuntimeCliSelections(
   config: string,
   args: string[],
   env: NodeJS.ProcessEnv,
+  sourceMode = false,
 ): VitestRuntimeTestSelection[] {
   return resolveVitestRuntimeConfigScopes(config).map(({ file: scopedFile, configs, dir }) => ({
     configs,
+    sourceMode,
     matchesFile: (file, included, includePatterns) =>
       file === scopedFile &&
       matchesVitestCliSelection(file, included ? [file] : [], args, dir, env, includePatterns),

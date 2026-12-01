@@ -145,7 +145,10 @@ export async function commitConfirmedVisibleMessage(
       sessionKey: destinationKey,
       payloads: [params.payload],
       idempotencyKey: `outbound-delivery:${params.deliveryId}:${params.payloadIndex}`,
-      provenance: params.provenance,
+      // A send without a background producer names the conversation whose turn made it.
+      provenance:
+        params.provenance ??
+        (producerKey ? { kind: "session", sessionKey: producerKey } : undefined),
       config: params.config,
       signal: params.signal,
       assertCurrent: params.assertCurrent,

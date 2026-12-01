@@ -484,10 +484,11 @@ describe("abort handling", () => {
     expect(hook).toHaveBeenCalledOnce();
     expect(markSessionAbortTarget).not.toHaveBeenCalled();
     expect(getAbortMemory(sessionKey)).toBeUndefined();
-    expect(formatAbortReplyText(undefined, result.rejectionReason)).toBe(
-      "Agent reply is already finalizing and can no longer be aborted.",
+    // The frozen reply survives, but its queued follow-up was withdrawn.
+    expect(formatAbortReplyText(result)).toBe(
+      "Agent reply is already finalizing and can no longer be aborted. Cancelled 1 queued message.",
     );
-    expect(formatAbortReplyText(0, undefined, 1)).toBe(
+    expect(formatAbortReplyText({ aborted: true, stoppedSubagents: 0, failedSubagents: 1 })).toBe(
       "⚙️ Agent was aborted. Cancellation was incomplete for 1 sub-agent. Retry /stop.",
     );
   });

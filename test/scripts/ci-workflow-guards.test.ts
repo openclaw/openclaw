@@ -4021,6 +4021,37 @@ server.listen(0, "127.0.0.1", () => {
     }
   });
 
+  it("retains and publishes source workers from hosted cache warming", () => {
+    const steps = readWorkflow(".github/workflows/vitest-cache-warm.yml").jobs.warm
+      .steps as WorkflowStep[];
+    const setup = requiredWorkflowStep(steps, "Setup Node environment");
+    const warm = requiredWorkflowStep(steps, "Warm transform and compile caches");
+    const save = requiredWorkflowStep(steps, "Save hosted compiled Vitest workers");
+    expect(setup.with?.["vitest-worker-cache"]).toBe("true");
+    expect(warm.env?.OPENCLAW_VITEST_WORKER_CACHE).toBe("1");
+    expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(warm));
+    expect(save.uses).toBe(CACHE_SAVE_V5);
+    expect(save.with).toEqual(requiredWorkflowStep(steps, "Save compiled Vitest workers").with);
+    for (const [platform, mode, outcome, expected] of [
+      ["linux-hosted", "read-write", "success", true],
+      ["linux", "read-write", "success", false],
+      ["linux-hosted", "read-only", "success", false],
+      ["linux-hosted", "read-write", "failure", false],
+    ] as const) {
+      expect(
+        evaluateWorkflowExpression(expectDefined(save.if, "hosted worker publication"), {
+          matrix: { platform },
+          steps: {
+            "setup-node-env": {
+              outputs: { "cache-mode": mode, "vitest-worker-cache-key": "source-worker-key" },
+            },
+            "warm-caches": { outputs: {}, outcome },
+          },
+        }),
+      ).toBe(expected);
+    }
+  });
+
   it("restores protected built-source worker caches before verifiers", () => {
     const warmer = readWorkflow(".github/workflows/vitest-cache-warm.yml");
     const steps = warmer.jobs.warm.steps as WorkflowStep[];
