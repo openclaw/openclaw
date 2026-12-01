@@ -209,8 +209,12 @@ export async function executeSystemAgentOperation(
       }
       // Downstream result limits may keep a prefix. Make room by dropping the oldest lines here.
       let first = 0;
-      while (remaining < 0 && first < tail.lines.length) {
-        remaining += tail.lines[first++].length + 1;
+      for (const line of tail.lines) {
+        if (remaining >= 0) {
+          break;
+        }
+        remaining += line.length + 1;
+        first++;
       }
       runtime.log(
         first === tail.lines.length
