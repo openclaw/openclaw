@@ -211,7 +211,6 @@ export function readModelContextNavigationPages(params: {
     | {
         rows: Map<number, ModelContextNavigationRow>;
         entries: ContextEntry[];
-        observedSeqs: number[];
       }
     | undefined;
   readRows: (after: number, through: number) => Iterable<ModelContextNavigationRow>;
@@ -346,8 +345,15 @@ export function readModelContextNavigationPages(params: {
   }
   if (cacheable && anchorFound) {
     const pages = new Map<number, NavigationPage>();
-    for (const seq of compacted?.observedSeqs ?? rows.keys()) {
-      rememberPage(pages, seq);
+    if (compacted) {
+      // The certified prefix was not read row by row; any rewrite through `through` reseeds.
+      for (let seq = 0; seq <= through; seq += MODEL_CONTEXT_PAGE_SIZE) {
+        rememberPage(pages, seq);
+      }
+    } else {
+      for (const seq of rows.keys()) {
+        rememberPage(pages, seq);
+      }
     }
     // Reuse the existing snapshot only with receipts for the entire certified prefix.
     // Unhosted readers without receipts keep the bounded cold path on later calls.
