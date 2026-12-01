@@ -477,7 +477,7 @@ async function main() {
     `Independent PR compact contributors: ${new Set([...blacksmith, ...github, ...boat].filter((id) => prRunIds.has(id))).size}; merge-ref samples never prune absent timings.\n`,
   );
   console.log(
-    `Independent packed release contributors: ${github.filter((id) => packedReleaseRunIds.has(id)).length}; partial inventories never prune absent timings.\n`,
+    `Independent packed release contributors: ${new Set([...blacksmith, ...github, ...boat].filter((id) => packedReleaseRunIds.has(id))).size}; partial inventories never prune absent timings.\n`,
   );
   console.log(
     `Independent tooling contributors: ${new Set([...toolingBlacksmith, ...toolingGithub, ...toolingBoat]).size} (Blacksmith: ${toolingBlacksmith.length}; GitHub: ${toolingGithub.length}; Boat: ${toolingBoat.length}).${seedTooling ? " Explicit tooling seed; single-run measurements allowed." : ""}\n`,

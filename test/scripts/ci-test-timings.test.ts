@@ -608,6 +608,28 @@ describe("CI timing sampler provenance", () => {
     expect(requests.some((url) => url.endsWith("/jobs/111/logs"))).toBe(false);
   });
 
+  it("counts packed release contributors across profiles only once per run", () => {
+    const fixture = makeFixture({
+      packedReleaseRuns: samplerRuns([11, 12], { event: "workflow_dispatch" }),
+      jobs: [
+        ...pair().jobs,
+        ...[11, 12].map((id) => samplerJob(id * 10, id, { log: compactLog(id === 11 ? 40 : 60) })),
+        samplerJob(121, 12, { labels: ["ubuntu-24.04"], log: compactLog(80) }),
+        samplerJob(122, 12, { labels: ["boat-xlarge"], log: boatLog(compactLog(100)) }),
+      ],
+    });
+    const result = invoke(fixture);
+    expect(result.stdout).toContain("Independent packed release contributors: 2;");
+    expect(result.stdout).toContain(
+      "Independent main compact contributors: 2 (Blacksmith: 2; GitHub: 0; Boat: 0).",
+    );
+    expect(readTimings(fixture).compactGroupSeconds).toEqual({
+      blacksmith: { "core-unit-src-security-2": 30 },
+      github: {},
+      boat: {},
+    });
+  });
+
   it("collects full-dispatch compact runtime spans without repricing single-run or failed siblings", () => {
     const log = (runtime: "node" | "bun") =>
       [
