@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import type { AgentHarness } from "../agents/harness/types.js";
 import {
   createSubagentRunRecord,
   taskCompletionEvents,
@@ -16,6 +17,14 @@ import {
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as queue from "../infra/session-delivery-queue-storage.js";
 import { SessionDeliveryDeadLetteredError } from "../infra/session-delivery-queue.records.js";
+import { PluginInstance } from "../plugins/plugin-instance.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import {
+  markPluginRecordBorrowed,
+  markPluginRegistryActive,
+} from "../plugins/registry-lifecycle.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import * as lifecycle from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -141,6 +150,48 @@ it("removes an eligible alias after its own settled delivery, preserving the bas
     await removeIdle(exact.sessionKey, undefined, context);
     expect(loadSessionEntry(exact)?.sessionId).toBe("run-123");
     await removeIdle(exact.sessionKey, id, context);
+    expect(loadSessionEntry(exact)).toBeUndefined();
+    expect(loadSessionEntry(base)?.sessionId).toBe("run-123");
+  });
+});
+
+it("removes an idle exact-run alias through a borrowed wrapped harness", async () => {
+  await withContinuation(async (context) => {
+    const owner = createEmptyPluginRegistry();
+    const record = createPluginRecord({ id: "codex" });
+    owner.plugins.push(record);
+    const instance = new PluginInstance(record.id, { record, registry: owner });
+    const harness: AgentHarness = {
+      id: "codex",
+      label: "Codex test owner",
+      supports: () => ({ supported: true }),
+      runAttempt: async () => {
+        throw new Error("not used");
+      },
+      withSessionDeletion: async (params, run) => {
+        params.assertCurrent();
+        return await run({
+          commit: () => params.assertCurrent(),
+          rollback: () => params.assertCurrent(),
+        });
+      },
+    };
+    const registration = {
+      pluginId: record.id,
+      source: "runtime" as const,
+      harness: instance.wrap(harness),
+    };
+    owner.agentHarnesses.push(registration);
+    markPluginRegistryActive(owner);
+    const borrower = createEmptyPluginRegistry();
+    borrower.plugins.push(record);
+    borrower.agentHarnesses.push(registration);
+    markPluginRecordBorrowed(borrower, record);
+    markPluginRegistryActive(borrower);
+
+    await withPluginRuntimeRegistryScope(borrower, () =>
+      removeIdle(exact.sessionKey, undefined, context),
+    );
     expect(loadSessionEntry(exact)).toBeUndefined();
     expect(loadSessionEntry(base)?.sessionId).toBe("run-123");
   });
