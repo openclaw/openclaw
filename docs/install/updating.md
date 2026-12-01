@@ -131,8 +131,10 @@ entrypoint starts the Gateway directly; boot migrates supported state in place.
 
 For distro packages and image-based systems (bootc, rpm-ostree), see
 [System-package and image-based installs](/install/updating/update-methods#system-package-and-image-based-installs).
-Nothing OpenClaw-managed runs Doctor for these, and an image-based host starts the
-Gateway on the new release before anyone can.
+These installs do not run full Doctor. On the first start of a new build, the
+Gateway applies supported deterministic config and automation migrations before
+serving, including when you replaced the package manually. It reports repairs
+that need `openclaw doctor` without blocking a valid config.
 
 Before upgrading, follow the [preflight checklist](/install/updating/rollback-and-recovery#before-you-upgrade).
 Before a significant update, [create a verified backup](#before-updating-create-a-verified-backup).

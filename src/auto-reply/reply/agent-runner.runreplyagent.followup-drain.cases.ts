@@ -128,7 +128,7 @@ export function registerFollowupDrainCases({
       expect(onTypingCleanup).not.toHaveBeenCalled();
 
       if (end === "the queued input is cleared") {
-        clearSessionQueues(["main"]);
+        clearSessionQueues(["main"], "reset");
         await setImmediate();
         expect(onTypingCleanup).toHaveBeenCalledTimes(1);
       }

@@ -577,7 +577,7 @@ describe("ordinary chat input admission", () => {
         expect(isRpcSourceActive(active)).toBe(false);
         expect(isRpcSourceQueued(active)).toBe(true);
         active.adapter.abortStopReason = "rpc";
-        requestRpcSourceCancellation(active);
+        requestRpcSourceCancellation(active, undefined);
       });
       const respond = await fixture.send();
       expect(fixture.beforeApprove).toHaveBeenCalledOnce();

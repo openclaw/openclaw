@@ -291,7 +291,8 @@ export type ReplyOperation = {
     code: Exclude<Extract<ReplyOperationResult, { kind: "failed" }>["code"], "aborted_by_user">,
     cause?: unknown,
   ): void;
-  abort(reason?: unknown): boolean;
+  /** The reason names its cause (`createAgentRunDirectAbortError` or a typed abort). */
+  abort(reason: unknown): boolean;
   abortByUser(): boolean;
   abortForRestart(): boolean;
   /** Watchdog-only terminal attribution; committed outcomes require cleanup, not Stop. */

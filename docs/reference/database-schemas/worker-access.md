@@ -1196,6 +1196,12 @@ transcript indexes, per-event byte tables, and retry history. The Gateway retain
 selected positive anchors from hydration and append receipts. A missing anchor
 is unknown, so requests for it use the canonical reader.
 
+For fresh SessionManager messages, the committed receipt carries the stored
+event envelope and references the immutable message body retained by that append
+on the host. The writer supplies the full body when it uses different bytes,
+including accepted-input custody and replay. Final admission and commit ordering
+still belong to the same writer and host closures.
+
 The actor retains exact context event and byte totals separately from its bounded
 transcript window. Cold admission counts once; ordinary appends and metadata-only
 rewrites update those totals in the writer transaction and publish them with its

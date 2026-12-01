@@ -238,7 +238,7 @@ function samplerDirectLog(seconds: number) {
 type SamplerFixture = {
   gitDirectory?: string;
   observedAt?: string;
-  failedEndpoint?: string;
+  failedRequest?: { endpoint: string; message: string; attempts?: number };
   runs: ReturnType<typeof samplerRun>[];
   jobs: ReturnType<typeof samplerJob>[];
   pushRuns?: ReturnType<typeof samplerRun>[];
@@ -281,15 +281,20 @@ global.Date = class extends OriginalDate {
     `#!/usr/bin/env node
 import fs from "node:fs";
 const args = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(requests)}, JSON.stringify(args) + "\\n");
+const requests = ${JSON.stringify(requests)};
+fs.appendFileSync(requests, JSON.stringify(args) + "\\n");
 const fixture = ${JSON.stringify(fixture)};
 const endpoint = new URL(args[1], "https://api.github.com/");
 const page = Number(endpoint.searchParams.get("page") || 1);
 const size = Number(endpoint.searchParams.get("per_page") || 100);
 const slice = rows => rows.slice((page - 1) * size, page * size);
-if (args[1] === fixture.failedEndpoint) {
-  console.error("upstream read failed");
-  process.exit(1);
+if (args[1] === fixture.failedRequest?.endpoint) {
+  const attempts = fs.readFileSync(requests, "utf8").trim().split("\\n")
+    .filter(line => JSON.parse(line)[1] === args[1]).length;
+  if (fixture.failedRequest.attempts === undefined || attempts <= fixture.failedRequest.attempts) {
+    console.error(fixture.failedRequest.message);
+    process.exit(1);
+  }
 }
 if (args[1] === "--help") {
   console.log("--allow-escape-sequences");
@@ -487,13 +492,31 @@ describe("CI timing sampler provenance", () => {
     expect(new URL(url, "https://api.github.com").searchParams.get("created")).toBe(
       `2026-08-21T12:00:00.000Z..${sampleNow}`,
     );
-  it("identifies failed GitHub reads without replacing saved timings", () => {
+  it("retries an upstream 502 and retains the complete timing inventory", () => {
+    const endpoint = "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=1";
+    const fixture = makeFixture({
+      failedRequest: { endpoint, message: "error: github returned status 502", attempts: 1 },
+    });
+    invoke(fixture);
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(2);
+    expect(fixture.requestUrls().filter((url) => url.endsWith("/logs"))).toEqual([
+      "repos/fixture/repo/actions/jobs/11/logs",
+      "repos/fixture/repo/actions/jobs/21/logs",
+    ]);
+    expect(readTimings(fixture).compactGroupSeconds.blacksmith).toEqual({
+      "core-unit-src-security-2": 20,
+    });
+  });
+  it("identifies upstream permission failures without retrying or replacing saved timings", () => {
     const endpoint = "repos/fixture/repo/actions/jobs/11/logs";
-    const fixture = makeFixture({ failedEndpoint: endpoint });
+    const fixture = makeFixture({
+      failedRequest: { endpoint, message: "error: github returned status 403" },
+    });
     const result = fixture.invoke();
     expect(result.status, result.stderr).toBe(1);
     expect(result.stderr).toContain(`GitHub read failed (api ${endpoint}`);
-    expect(result.stderr).toContain("upstream read failed");
+    expect(result.stderr).toContain("github returned status 403");
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(1);
     expect(fixture.contents()).toBe(fixture.original);
   });
   it("reports complete and incomplete parent generations without changing their contribution", () => {
@@ -1216,6 +1239,32 @@ describe("CI timing sampler provenance", () => {
     expect(fixture.requestUrls().filter((url) => /\/jobs\/(?:12|22)\/logs$/u.test(url))).toEqual(
       [],
     );
+  });
+
+  it("samples a 193-job attempt with two metadata reads and keeps its last timing job", () => {
+    const fixture = makeFixture({
+      jobs: [1, 2].flatMap((runId) =>
+        Array.from({ length: 193 }, (_, index) =>
+          samplerJob(runId * 1000 + index, runId, index === 192 ? {} : { name: "check-lint" }),
+        ),
+      ),
+    });
+    invoke(fixture);
+    expect(readTimings(fixture).compactGroupSeconds.blacksmith["core-unit-src-security-2"]).toBe(
+      20,
+    );
+    const requests = fixture.requestUrls();
+    for (const runId of [1, 2]) {
+      const pages = requests
+        .filter((url) => url.includes(`/runs/${runId}/attempts/1/jobs?`))
+        .map((url) => new URL(url, "https://api.github.com").searchParams);
+      expect(pages.map((params) => params.get("per_page"))).toEqual(["100", "100"]);
+      expect(pages.map((params) => params.get("page"))).toEqual(["1", "2"]);
+    }
+    expect(requests.filter((url) => url.endsWith("/logs"))).toEqual([
+      "repos/fixture/repo/actions/jobs/1192/logs",
+      "repos/fixture/repo/actions/jobs/2192/logs",
+    ]);
   });
 
   it("deduplicates overlapping run and job pages without treating retries as extra runs", () => {

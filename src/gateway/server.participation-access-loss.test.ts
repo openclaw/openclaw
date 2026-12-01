@@ -686,7 +686,9 @@ it("keeps a streamed partial when a Stop route cancels the run directly, as a pa
       // Child cascade and reset cancel the controller source directly, with no Stop-side capture.
       const source = getRpcSource("hold-direct");
       assert.isDefined(source);
-      expect(requestRpcSourceCancellation(source, createAgentRunDirectAbortError())).toBe(true);
+      expect(requestRpcSourceCancellation(source, createAgentRunDirectAbortError("rpc"))).toBe(
+        true,
+      );
 
       await vi.waitFor(
         async () =>
