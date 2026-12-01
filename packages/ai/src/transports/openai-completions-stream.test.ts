@@ -541,6 +541,20 @@ describe("OpenAI-compatible provider processing timing", () => {
   });
 
   it.each([false, true])(
+    "keeps the reply when the terminal timing is null (direct=%s)",
+    async (direct) => {
+      const { output, run } = streamFixture();
+      await run(
+        [makeCompletionsChunk({ content: "ok" }, "stop", { timings: null }), usageChunk(2)],
+        direct ? { mode: "direct", beforeContentBlock() {} } : undefined,
+      );
+      expect(output.content).toEqual([{ type: "text", text: "ok" }]);
+      expect(output.diagnostics).toBeUndefined();
+      expect(output.usage.generationTokensPerSecond).toBeUndefined();
+    },
+  );
+
+  it.each([false, true])(
     "does not publish timing after cancellation (direct=%s)",
     async (direct) => {
       const { output, runStream } = streamFixture();

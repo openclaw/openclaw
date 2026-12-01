@@ -1,4 +1,3 @@
-import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show, useContext } from "solid-js";
@@ -187,17 +186,17 @@ export function extractGroupMeta(
       model = m.model;
     }
     const usageRecord = asNullableRecord(m.usage);
+    // SAFETY: Gateway display projection validates numeric usage, including the generation rate.
+    const usage = usageRecord as Record<string, number> | null;
     // The metric belongs to the last call; don't carry a previous step's rate forward.
     generationTokensPerSecond =
       group.isStreaming || m.stopReason === "error" || m.stopReason === "aborted"
         ? undefined
-        : asPositiveFiniteNumber(usageRecord?.generationTokensPerSecond);
+        : usage?.generationTokensPerSecond;
     if (asNullableRecord(usageRecord?.usageReport)?.state === "unavailable") {
       usageUnavailable = true;
       continue;
     }
-    // SAFETY: The message producer supplies numeric token counts under these usage field names.
-    const usage = m.usage as Record<string, number> | undefined;
     if (usage) {
       hasUsage = true;
       const callInput = usage.input ?? usage.inputTokens ?? 0;
@@ -209,7 +208,7 @@ export function extractGroupMeta(
       cacheRead += callCacheRead;
       cacheWrite += callCacheWrite;
       // A context marker holds the latest call; the counters may cover a whole multi-call turn.
-      const context = asOptionalRecord(asOptionalRecord(m.usage)?.contextUsage);
+      const context = asOptionalRecord(usageRecord?.contextUsage);
       if (context?.state === "available" && typeof context.promptTokens === "number") {
         hasContextUsage = true;
         maxPromptTokens = Math.max(maxPromptTokens, context.promptTokens);
@@ -274,6 +273,7 @@ export function extractGroupMeta(
 const TOKEN_FIELDS = [
   ["input", "↑", "msg-meta__tokens"],
   ["output", "↓", "msg-meta__tokens"],
+  ["generationTokensPerSecond", "", "msg-meta__rate"],
   ["cacheRead", "R", "msg-meta__cache"],
   ["cacheWrite", "W", "msg-meta__cache"],
 ] as const;
@@ -292,22 +292,18 @@ function MessageMetadata(props: { meta: GroupMeta | null; duration: string | und
       <For each={TOKEN_FIELDS} keyed={(entry) => entry[0]}>
         {(entry) => (
           <Show when={props.meta?.[entry()[0]]}>
-            <span class={entry()[2]}>
-              {entry()[1]}
-              {formatCompactTokenCount(props.meta?.[entry()[0]] ?? 0)}
-            </span>
+            {(value) => (
+              <span class={entry()[2]}>
+                {entry()[0] === "generationTokensPerSecond"
+                  ? t("chat.messages.generationRate", {
+                      rate: formatNumber(value(), { maximumSignificantDigits: 3 }),
+                    })
+                  : entry()[1] + formatCompactTokenCount(value())}
+              </span>
+            )}
           </Show>
         )}
       </For>
-      <Show when={props.meta?.generationTokensPerSecond}>
-        {(rate) => (
-          <span class="msg-meta__rate" title={t("chat.messages.generationRateHint")}>
-            {t("chat.messages.generationRate", {
-              rate: formatNumber(rate(), { maximumSignificantDigits: 3 }),
-            })}
-          </span>
-        )}
-      </Show>
       <Show when={props.meta && props.meta.cost > 0}>
         <span class="msg-meta__cost">{formatCost(props.meta?.cost ?? 0)}</span>
       </Show>

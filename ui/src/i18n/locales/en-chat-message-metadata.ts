@@ -69,8 +69,6 @@ const enChatMessageMetadata = {
       usageUnavailable: "Token usage and cost unavailable",
       turnDuration: "Worked for {duration}",
       generationRate: "{rate} tok/s",
-      generationRateHint:
-        "Generation speed for the last model call (excludes prompt processing and tool time)",
       unattributedSender: en.chat.messages.unattributedSender,
       toolSender: en.chat.messages.toolSender,
       errorSender: en.chat.messages.errorSender,

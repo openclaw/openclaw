@@ -64,7 +64,7 @@ type OpenAICompatibleChatCompletionChunk = Omit<ChatCompletionChunk, "choices"> 
     // Some compatible providers stream a complete message in place of delta.
     message?: ChatCompletionChunk["choices"][number]["delta"];
   })[];
-  timings?: { prompt_ms?: number; predicted_ms?: number; predicted_per_second?: number };
+  timings?: { prompt_ms?: number; predicted_ms?: number; predicted_per_second?: number } | null;
 };
 
 function extractToolCallThoughtSignature(toolCall: unknown): string | undefined {
@@ -449,7 +449,7 @@ export async function processCompletionsStream(
     ) {
       const promptMs = asNonNegativeFiniteNumber(chunk.timings?.prompt_ms);
       const predictedMs = asNonNegativeFiniteNumber(chunk.timings?.predicted_ms);
-      generationTokensPerSecond = asPositiveFiniteNumber(chunk.timings.predicted_per_second);
+      generationTokensPerSecond = asPositiveFiniteNumber(chunk.timings?.predicted_per_second);
       providerProcessingMs =
         promptMs !== undefined && predictedMs !== undefined
           ? asNonNegativeFiniteNumber(promptMs + predictedMs)
