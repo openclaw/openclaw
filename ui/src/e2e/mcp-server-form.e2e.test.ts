@@ -20,7 +20,7 @@ suite.define(() => {
           true,
         );
       const gateway = await installMockGateway(page, {
-        featureMethods: [...defaultControlUiFeatureMethods, "mcp.authLogin"],
+        featureMethods: [...defaultControlUiFeatureMethods, "mcp.authLogin", "mcp.authStatus"],
         methodResponses: {
           "config.get": saved(false),
           "mcp.authStatus": { servers: [{ serverName: "docs", state: "unauthenticated" }] },

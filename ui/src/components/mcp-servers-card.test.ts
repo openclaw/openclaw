@@ -185,7 +185,7 @@ async function mountLoginCard(
   const mounted = await mountCard({
     client,
     admin: options.admin,
-    methods: options.methods ?? ["mcp.authLogin"],
+    methods: options.methods ?? ["mcp.authLogin", "mcp.authStatus"],
     servers: { docs: options.server ?? oauthServer },
   });
   return { ...mounted, request, open };
@@ -256,12 +256,10 @@ it.each(["initial", "load", "patch refusal"])(
     expect(harness.patch.mock.calls[1]?.[0].raw).toEqual(configWith({ other: { enabled: null } }));
   },
 );
-it("starts the selected connector and keeps a usable link when the popup is blocked", async () => {
-  const { card, request, open, connection } = await mountLoginCard();
+it("starts sign-in without a status method and keeps a usable popup link", async () => {
+  const { card, request, open, connection } = await mountLoginCard({ methods: ["mcp.authLogin"] });
   request.mockImplementation(async (method) => {
     switch (method) {
-      case "mcp.authStatus":
-        return { servers: [{ serverName: "docs", state: "unauthenticated" }] };
       case "mcp.authLogin":
         return { done: false, status: "running" };
       case "wizard.next":
@@ -273,7 +271,7 @@ it("starts the selected connector and keeps a usable link when the popup is bloc
         throw new Error(`Unexpected request: ${method}`);
     }
   });
-  expect(request.mock.calls.map(([method]) => method)).toEqual(["mcp.authStatus"]);
+  expect(request).not.toHaveBeenCalled();
   expect(open).not.toHaveBeenCalled();
   expect(card.querySelector('[aria-label="Sign in to docs"]')).toBeNull();
   openRow(card, "docs");
@@ -377,7 +375,9 @@ it.each(unavailableLoginCases)(
       expect(harness.patch).not.toHaveBeenCalled();
     }
     expect(card.querySelector("openclaw-modal-dialog")).toBeNull();
-    expect(request.mock.calls.map(([method]) => method)).toEqual(["mcp.authStatus"]);
+    expect(request.mock.calls.map(([method]) => method)).toEqual(
+      options.methods ? [] : ["mcp.authStatus"],
+    );
     expect(open).not.toHaveBeenCalled();
   },
 );
@@ -414,7 +414,9 @@ it.each(["target replacement", "agent selection", "disconnect", "capability drop
         client: change === "target replacement" ? replacement : snapshot.client,
         hello: {
           ...hello,
-          features: { methods: change === "capability drop" ? [] : ["mcp.authLogin"] },
+          features: {
+            methods: change === "capability drop" ? [] : ["mcp.authLogin", "mcp.authStatus"],
+          },
         },
       });
     }
@@ -643,7 +645,7 @@ async function mountStatusCard(result: unknown, servers: Record<string, unknown>
   });
   const mounted = await mountCard({
     client,
-    methods: ["tools.effective", "mcp.authLogin"],
+    methods: ["tools.effective", "mcp.authLogin", "mcp.authStatus"],
     servers,
   });
   await waitForFast(() =>
