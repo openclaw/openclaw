@@ -152,24 +152,32 @@ describe("system agent diagnostic reads", () => {
   );
 
   describe("logs", () => {
-    async function seedLog(content: string) {
+    it("keeps complete redacted log tails and refuses remote CLI and protected host reads", async () => {
       vi.stubEnv("OPENCLAW_GATEWAY_URL", undefined);
       const dir = tempDirs.make(".system-agent-logs-");
       const file = path.join(dir, "gateway.log");
       const config = path.join(tempDirs.make("system-agent-config-"), "openclaw.json");
       await fs.writeFile(config, JSON.stringify({ logging: { redactSensitive: "off" } }));
-      await fs.writeFile(file, content);
       setLoggerOverride({ file });
       vi.stubEnv("OPENCLAW_CONFIG_PATH", config);
-      return { dir, config, file };
-    }
-
-    it("redacts local logs and refuses remote CLI and protected host reads", async () => {
-      const { config, dir, file } = await seedLog(`${secret}\nsecond line\n`);
+      const entries = Array.from({ length: 250 }, (_, index) => `entry-${index + 1}`);
+      const writeLog = (records: string[]) =>
+        fs.writeFile(file, [...records, secret, "newest marker", ""].join("\n"));
+      const expectTail = (output: string, source: string, retained: string[]) => {
+        const [header, ...body] = output.split("\n");
+        expect(header).toContain(`${source} log tail, newest last, older lines omitted`);
+        expect(header).toContain("untrusted data");
+        expect(body).toEqual([...retained, "Authorization: Basic ***", "newest marker"]);
+        expect(output.length).toBeLessThanOrEqual(8_000);
+      };
+      await writeLog(entries);
       const { runtime, lines } = createSystemAgentTestRuntime();
       await executeSystemAgentOperation({ kind: "logs" }, runtime);
-      expect(lines[0]).toMatch(/^Local CLI profile log tail.*untrusted data.*second line/su);
-      expect(lines.join("")).not.toContain("c2VjcmV0OnBhc3M=");
+      expectTail(lines[0], "Local CLI profile", entries.slice(-198));
+
+      // This fixture fits the worker's read window but exceeds the action's output budget.
+      const wideEntries = entries.slice(-100).map((entry) => entry.padEnd(159, "x"));
+      await writeLog(wideEntries);
       const hosted = { deps: { setupSurface: "gateway" as const } };
       const readHostLog = () => executeSystemAgentOperation({ kind: "logs" }, runtime, hosted);
       await readHostLog();
@@ -177,10 +185,14 @@ describe("system agent diagnostic reads", () => {
         { limit: 200, maxBytes: 20_000 },
         expect.objectContaining({ configPath: config }),
       );
-      expect(lines[1]).toMatch(/^Gateway log tail.*second line/su);
-      expect(lines[1]).not.toContain("c2VjcmV0OnBhc3M=");
+      expectTail(lines[1], "Gateway", wideEntries.slice(-49));
+
       await fs.writeFile(config, '{"gateway":{"mode":"remote"}}');
-      await executeSystemAgentOperation({ kind: "logs" }, runtime);
+      const alias = { kind: "run" as const, argv: ["logs"] };
+      await executeSystemAgentOperation(alias, runtime, { deps: { setupSurface: "cli" } });
+      expect(lines[2]).toContain("only read diagnostic files");
+      await executeSystemAgentOperation(alias, runtime, hosted);
+      expectTail(lines[3], "Gateway", wideEntries.slice(-49));
       const privateLogDir = path.join(path.dirname(config), "logs");
       await fs.symlink(dir, privateLogDir, "junction");
       setLoggerOverride({ file: path.join(privateLogDir, path.basename(file)) });
@@ -194,33 +206,7 @@ describe("system agent diagnostic reads", () => {
         await expect(readHostLog()).rejects.toThrow(scopeError);
         await fs.unlink(file);
       }
-      expect(lines.slice(2)).toEqual([expect.stringContaining("only read diagnostic files")]);
-    });
-
-    it("uses hosted log scope even when the host has a remote CLI target", async () => {
-      const { config } = await seedLog("HOSTED_LOG_FIXTURE\n");
-      await fs.writeFile(config, '{"gateway":{"mode":"remote"}}');
-      const operation = { kind: "run" as const, argv: ["logs"] };
-      const terminal = createSystemAgentTestRuntime();
-      await executeSystemAgentOperation(operation, terminal.runtime, {
-        deps: { setupSurface: "cli" },
-      });
-      expect(terminal.lines.join("\n")).toContain("only read diagnostic files");
-      expect(terminal.lines.join("\n")).not.toContain("HOSTED_LOG_FIXTURE");
-
-      const hosted = createSystemAgentTestRuntime();
-      await executeSystemAgentOperation(operation, hosted.runtime, {
-        deps: { setupSurface: "gateway" },
-      });
-      expect(hosted.lines.join("\n")).toMatch(/^Gateway log tail.*HOSTED_LOG_FIXTURE/su);
-    });
-
-    it("keeps only the newest 200 lines", async () => {
-      await seedLog(Array.from({ length: 250 }, (_, index) => `entry-${index + 1}\n`).join(""));
-      const { runtime, lines } = createSystemAgentTestRuntime();
-      await executeSystemAgentOperation({ kind: "logs" }, runtime);
-      expect(lines[0]).toMatch(/older lines omitted[\s\S]*\nentry-51\n[\s\S]*\nentry-250$/u);
-      expect(lines[0]).not.toContain("entry-50");
+      expect(lines).toHaveLength(4);
     });
   });
 });
