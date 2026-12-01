@@ -368,18 +368,16 @@ export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): bo
       }
     }
 
+    // Account backoff counters reset independently of timed model cooldowns.
+    if (profileMutated && !resolveProfileUnusableUntil(stats, null)) {
+      stats.errorCount = 0;
+      stats.failureCounts = undefined;
+    }
+
     const activeModelCooldowns = keepActiveModelCooldowns(stats.modelCooldowns, ts);
     if (activeModelCooldowns !== stats.modelCooldowns) {
       stats.modelCooldowns = activeModelCooldowns;
       profileMutated = true;
-    }
-
-    // Reset error counters when ALL cooldowns have expired so the profile gets
-    // a fair retry window. Preserves lastFailureAt for the failure-window decay
-    // check and lastRateLimitAt until a request succeeds.
-    if (profileMutated && !resolveProfileUnusableUntil(stats)) {
-      stats.errorCount = 0;
-      stats.failureCounts = undefined;
     }
 
     if (profileMutated) {

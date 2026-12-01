@@ -96,22 +96,31 @@ it("preserves omitted-model SDK checks without making the credential unavailable
   expect(readInlineProviderApiKeyUsage(store, "anthropic").unusableUntil).toBeNull();
 });
 
-it("resets expired account failure counters during an unrelated model hold", () => {
-  const existing: Stats = {
-    cooldownReason: "auth",
-    cooldownUntil: now - 1,
-    lastFailureAt: now - 60_000,
-    errorCount: 4,
-    failureCounts: { auth: 4 },
-    modelCooldowns: { primary: later },
-  };
-  expect(computeNextProfileUsageStats({ existing, now, reason: "auth" })).toMatchObject({
-    errorCount: 1,
-    failureCounts: { auth: 1 },
-    cooldownUntil: now + 30_000,
-    modelCooldowns: { primary: later },
-  });
-});
+it.each(["still stored", "pruned"] as const)(
+  "resets expired account failure counters during an unrelated model hold (%s)",
+  (expiryState) => {
+    const store = makeStore({
+      [anthropic]: {
+        cooldownReason: "auth",
+        cooldownUntil: now - 1,
+        lastFailureAt: now - 60_000,
+        errorCount: 4,
+        failureCounts: { auth: 4 },
+        modelCooldowns: { primary: later },
+      },
+    });
+    if (expiryState === "pruned") {
+      expect(clearExpiredCooldowns(store, now)).toBe(true);
+    }
+    const existing = store.usageStats![anthropic];
+    expect(computeNextProfileUsageStats({ existing, now, reason: "auth" })).toMatchObject({
+      errorCount: 1,
+      failureCounts: { auth: 1 },
+      cooldownUntil: now + 30_000,
+      modelCooldowns: { primary: later },
+    });
+  },
+);
 
 it.each([
   ["primary", "primary", later],
