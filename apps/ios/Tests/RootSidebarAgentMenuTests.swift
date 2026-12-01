@@ -18,7 +18,20 @@ final class RootSidebarAgentMenuTests: XCTestCase {
                 context.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
             }
         }
-        app.agentAvatarImages = ["main": portrait(.red), "research": portrait(.green)]
+        func cacheMainPortrait(_ image: UIImage) {
+            app.cachedAgentIdentitiesMemo = IOSCachedAgentIdentities(ownerID: app.chatViewModelOwnerID, agents: [
+                .init(
+                    agentID: "main",
+                    rosterName: "Main",
+                    identityName: nil,
+                    emoji: nil,
+                    isDefault: true,
+                    avatar: image.pngData()),
+            ])
+        }
+        let replacement = portrait(.blue)
+        cacheMainPortrait(portrait(.red))
+        app.agentAvatarImages = ["research": replacement]
         let roster = RootSidebarModel()
         let sidebar = RootSidebar(
             model: roster,
@@ -41,12 +54,8 @@ final class RootSidebarAgentMenuTests: XCTestCase {
             window.rootViewController = nil
             previousWindow?.makeKey()
         }
-        func settle() async throws {
-            host.view.layoutIfNeeded()
-            CATransaction.flush()
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        try await settle()
+        host.view.layoutIfNeeded()
+        CATransaction.flush()
         func controls(in view: UIView) -> [UIControl] {
             (view as? UIControl).map { [$0] } ?? view.subviews.flatMap { controls(in: $0) }
         }
@@ -72,32 +81,51 @@ final class RootSidebarAgentMenuTests: XCTestCase {
             }
             return visible
         }
-        let deadline = ContinuousClock.now + .seconds(3)
-        while rows().isEmpty, ContinuousClock.now < deadline {
-            try await settle()
+        func row(_ name: String) -> UIAction? {
+            rows().first { $0.title == name }
         }
-        func row(_ name: String) throws -> UIAction {
-            let visible = rows()
-            return try XCTUnwrap(visible.first { $0.title == name }, "Visible menu rows: \(visible.map(\.title))")
+        func waitUntil(_ description: String, _ ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !ready(), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(ready(), description)
         }
-        let first = try row("Main")
-        XCTAssertEqual(first.state, .on)
-        let initial = try XCTUnwrap(first.image)
+        try await waitUntil("Both native menu portraits are visible") {
+            row("Main")?.image != nil && row("Research")?.image != nil
+        }
+        XCTAssertEqual(row("Main")?.state, .on)
+        let initial = try XCTUnwrap(row("Main")?.image?.pngData())
+        let blue = try XCTUnwrap(row("Research")?.image?.pngData())
+        XCTAssertNotEqual(initial, blue)
+
+        // A real update first: the open menu must be consuming model changes, not just presenting its initial state.
+        app.agentAvatarImages["research"] = portrait(.green)
+        try await waitUntil("The presented research portrait changed") {
+            guard let rendered = row("Research")?.image?.pngData() else { return false }
+            return rendered != blue
+        }
+        // The fallback memo is not observable. Blue will be visible only if the menu asks for a new raster.
+        // UIKit can copy the menu actions, so the address of a returned UIImage is not a rendering receipt.
+        cacheMainPortrait(replacement)
+        XCTAssertEqual(row("Main")?.image?.pngData(), initial)
         let session = OpenClawChatSessionEntry(
-            key: "agent:main:draft",
-            kind: "direct",
-            sessionId: "draft",
-            label: "Draft")
-        roster.applyRoster(.init(sessions: [session], isCached: false))
-        try await settle()
-        XCTAssertTrue(try row("Main").image === initial, "Session changes must not replace the open menu's portrait")
-        app.agentAvatarImages["main"] = portrait(.blue)
-        try await settle()
-        let updated = try XCTUnwrap(try row("Main").image)
-        XCTAssertNotEqual(updated.pngData(), initial.pngData(), "A genuine avatar change must reach the presented row")
+            key: "agent:main:draft", kind: "direct", sessionId: "draft", label: "Draft")
+        await withCheckedContinuation { continuation in
+            withAnimation(nil, completionCriteria: .removed) {
+                roster.applyRoster(.init(sessions: [session], isCached: false))
+            } completion: {
+                continuation.resume()
+            }
+        }
+        _ = window.snapshotView(afterScreenUpdates: true)
+        XCTAssertEqual(roster.sessions.map(\.key), [session.key])
+        XCTAssertEqual(row("Main")?.image?.pngData(), initial, "A session update must not rerender the agent menu")
+
+        // Publishing the same blue portrait through the live source must update that very row.
+        app.agentAvatarImages["main"] = replacement
+        try await waitUntil("The presented main portrait turned blue") { row("Main")?.image?.pngData() == blue }
         app.setSelectedAgentId("research")
-        try await settle()
-        XCTAssertEqual(try row("Research").state, .on)
-        XCTAssertEqual(try row("Main").state, .off)
+        try await waitUntil("The selected mark moved") { row("Research")?.state == .on && row("Main")?.state == .off }
     }
 }
