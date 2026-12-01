@@ -13,6 +13,7 @@ import {
   shouldResolveConfiguredLocalOriginManagedProxyBypass,
   type ConfiguredLocalOriginManagedProxyBypass,
 } from "./configured-local-origin-bypass.js";
+import { createPolicyDispatcherWithoutPinnedDns } from "./fetch-policy-dispatcher.js";
 import { captureGuardedFetchRequestAuthority } from "./fetch-request-authority.js";
 import { responseWithAbortSignal } from "./guarded-body-stream.js";
 import { PinnedDispatcherPool, type PinnedDispatcherLease } from "./pinned-dispatcher-pool.js";
@@ -42,10 +43,7 @@ import {
 } from "./ssrf.js";
 import { globalUndiciStreamTimeoutMs } from "./undici-dispatcher-options.js";
 import { resolveUndiciAutoSelectFamilyConnectOptions } from "./undici-family-policy.js";
-import {
-  createHttp1EnvHttpProxyAgent,
-  createPolicyDispatcherWithoutPinnedDns,
-} from "./undici-runtime.js";
+import { createHttp1EnvHttpProxyAgent } from "./undici-runtime.js";
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
