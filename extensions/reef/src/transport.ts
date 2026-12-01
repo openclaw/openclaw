@@ -1,7 +1,8 @@
-import { toStringifiedError as asError } from "openclaw/plugin-sdk/error-runtime";
+import { extractErrorCode, toStringifiedError as asError } from "openclaw/plugin-sdk/error-runtime";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
+import { classifyTransientNetworkErrorCode } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
@@ -67,6 +68,24 @@ class ReefRelayUnavailableError extends Error {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
     this.name = "ReefRelayUnavailableError";
   }
+}
+
+export function formatReefReconcileError(error: unknown): string {
+  const message = String(error);
+  if (error instanceof ReefRelayUnavailableError) {
+    try {
+      const fetchError = error.cause;
+      if (fetchError instanceof TypeError) {
+        const code = extractErrorCode(fetchError.cause)?.trim().toUpperCase();
+        if (classifyTransientNetworkErrorCode(code)) {
+          return `${message} (${code})`;
+        }
+      }
+    } catch {
+      // An unreadable fetch cause must not interrupt reconciliation.
+    }
+  }
+  return message;
 }
 
 export function isDefinitiveReefRegistrationFailure(error: unknown): boolean {
