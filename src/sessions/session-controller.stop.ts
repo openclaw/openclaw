@@ -61,6 +61,7 @@ export type SessionStopSource =
   | "channel-user"
   | "client-session"
   | "client-run"
+  | "access-loss"
   | "talk"
   | "mutation"
   | "interrupt"
@@ -74,6 +75,7 @@ const STOP_SOURCE_CAUSE = {
   "channel-user": "user-stop",
   "client-session": "rpc",
   "client-run": "rpc",
+  "access-loss": "authority-revoked",
   talk: "talk",
   interrupt: "interrupt",
   restart: "restart",
@@ -105,6 +107,7 @@ const SESSION_STOP_POLICY = {
   "channel-user": { ...commandStop, recordMessageCutoff: true },
   "client-session": commandStop,
   "client-run": commandStop,
+  "access-loss": commandStop,
   talk: { ...commandStop, cancelQueued: false },
   mutation: ownerStop,
   interrupt: { ...ownerStop, cancelQueued: true },
@@ -329,6 +332,7 @@ function applySessionControllerStop(
               ? createAgentRunDirectAbortError(sourceCause)
               : createCausedAbortError(sourceCause)),
           assertCurrent,
+          params.source === "access-loss",
         ),
       () =>
         (!hadResult && operation?.result?.kind === "aborted") ||
