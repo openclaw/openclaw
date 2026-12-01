@@ -12,14 +12,11 @@ const DEFAULT_MAX_SKILLS_PROMPT_CHARS = 18_000;
 
 type SkillsPromptFormat = { kind: "full" } | { kind: "compact"; descriptionMaxChars: number };
 
-export type SkillPromptLimits = {
+type SkillsPromptParams = {
+  skills: Skill[];
   maxSkillsInPrompt?: number;
   maxSkillsPromptChars?: number;
   remoteNote?: string;
-};
-
-type SkillsPromptParams = SkillPromptLimits & {
-  skills: Skill[];
   preserveOrder?: boolean;
 };
 

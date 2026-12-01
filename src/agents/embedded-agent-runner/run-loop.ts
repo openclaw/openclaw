@@ -632,17 +632,20 @@ export async function runPreparedEmbeddedLoop(
         // Diagnostics-only final-message fact from terminal preparation; terminal
         // resolution builds the rest of the completed result.
         const { result } = terminalResolution;
-        return providerReview.finish(
-          terminalPrepared.finalAssistantMessageRawText === undefined
-            ? result
+        return providerReview.finish({
+          ...result,
+          ...(terminalRetryState.completionCheck?.unfinishedPlan
+            ? { unfinishedPlanSaved: true as const }
+            : {}),
+          ...(terminalPrepared.finalAssistantMessageRawText === undefined
+            ? {}
             : {
-                ...result,
                 meta: {
                   ...result.meta,
                   finalAssistantMessageRawText: terminalPrepared.finalAssistantMessageRawText,
                 },
-              },
-        );
+              }),
+        });
       }
     }
   } finally {

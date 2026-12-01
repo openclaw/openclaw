@@ -1,6 +1,5 @@
 import type { SkillLibraryFile } from "../../packages/gateway-protocol/src/schema/skill-library.js";
 import type { Skill } from "./loading/skill-contract.js";
-import type { SkillPromptLimits } from "./loading/skill-prompt-limits.js";
 
 export const SKILLS_DISCOVERY_KEY = Symbol.for("openclaw.skillsDiscovery");
 
@@ -158,8 +157,6 @@ export type SkillSnapshot = {
   resolvedSkills?: Skill[];
   /** Runtime-only model-discoverable skills before prompt budgeting; excludes hidden skills. */
   discoverySkills?: Skill[];
-  /** Captured when the catalog is selected, reused when its file paths change. */
-  promptLimits?: SkillPromptLimits;
   /** Present only when a session merges skills from distinct agent and execution roots. */
   skillRoots?: {
     agentWorkspaceDir: string;

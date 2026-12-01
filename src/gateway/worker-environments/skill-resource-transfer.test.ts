@@ -211,7 +211,8 @@ async function createStaleSource(sameNamedNode = false) {
       baseDir: "node://worker/skills/stale",
     });
   } else {
-    snapshot.prompt += "\nstale";
+    // The producer advertised the stale skill; the worker catalog must drop its whole entry.
+    snapshot.prompt = formatSkillsCompactForPrompt(snapshot.resolvedSkills!);
   }
   await fs.rm(staleBaseDir, { recursive: true });
   await fs.symlink(path.join(source.workspace, "missing-stale-target"), staleBaseDir, "dir");
@@ -364,27 +365,6 @@ it("keeps node-hosted discovery instructions when they are omitted from the prom
       expect(resources.snapshot.prompt).not.toContain("node-guide");
     });
   });
-});
-
-it("rebuilds the worker catalog within the snapshot's prompt limits", async () => {
-  const description = "T".repeat(600);
-  const workspace = await fs.realpath(temps.make("remote-skill-limits-"));
-  for (let index = 0; index < 40; index++) {
-    const baseDir = path.join(workspace, "skills", `guide-${String(index).padStart(2, "0")}`);
-    await writeFile(baseDir, "SKILL.md", `---\ndescription: ${description}\n---\n# Guide\n`);
-  }
-  const snapshot = await buildSkillSnapshot(workspace, {
-    entries: loadWorkspaceSkills(workspace, { workspaceOnly: true }),
-    config: { skills: { limits: { maxSkillsPromptChars: 80_000 } } },
-  });
-  const carrier = await createCarrier("node");
-  const resources = (await transfer(carrier, snapshot, { workspaceDir: workspace }))!;
-  try {
-    const fullDescription = `<description>${description}</description>`;
-    expect(resources.snapshot.prompt.split(fullDescription).length - 1).toBe(40);
-  } finally {
-    await resources.cleanup();
-  }
 });
 
 it("transfers host bytes rather than stale Gateway bytes", async () => {

@@ -181,7 +181,6 @@ export async function resolveReusableWorkspaceSkillSnapshot(
       const discoverySkills = snapshot.discoverySkills ?? snapshot.resolvedSkills ?? [];
       const hydrated = {
         ...retainedSnapshot,
-        promptLimits: retainedSnapshot.promptLimits ?? snapshot.promptLimits,
         resolvedSkills: catalog.flatMap(({ name }) =>
           discoverySkills.filter((skill) => skill.name === name),
         ),

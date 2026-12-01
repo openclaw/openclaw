@@ -1,5 +1,4 @@
 import type { Skill } from "../../skills/loading/skill-contract.js";
-import type { SkillPromptLimits } from "../../skills/loading/skill-prompt-limits.js";
 
 export type SessionSkillPromptRef = {
   version: 1;
@@ -28,6 +27,5 @@ export type SessionSkillSnapshot = {
   resolvedSkills?: Skill[];
   /** Runtime-only model-discoverable catalog before prompt budgeting; never persisted. */
   discoverySkills?: Skill[];
-  promptLimits?: SkillPromptLimits;
   version?: number;
 };

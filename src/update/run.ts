@@ -144,6 +144,7 @@ export async function prepareUpdate(params: {
     return { status: "failed", reason, message };
   };
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
+  let releaseRoot: string | undefined;
   let gitCheckout: string | undefined;
   try {
     const lock = await acquireUpdateLock({ runId: params.runId, deadlineMs: timeoutMs }, prefix);
@@ -433,7 +434,7 @@ export async function prepareUpdate(params: {
         );
       }
       await verifyServingRelease(serving);
-      const releaseRoot = await publishStaging(staging);
+      releaseRoot = await publishStaging(staging);
       staging = undefined;
       if (target.kind === "git") {
         // The worktree was registered at its staging path; record where it now lives.
@@ -549,16 +550,22 @@ export async function prepareUpdate(params: {
       );
       return { status: "pending", target: { version: prepared.version }, releaseRoot };
     } finally {
-      if (staging) {
+      const abandonedRoot = staging?.releaseRoot ?? releaseRoot;
+      // Trial publication can succeed before its directory sync reports an error.
+      if (
+        abandonedRoot &&
+        (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
+      ) {
         if (gitCheckout) {
-          // Candidate checks can fail after a successful build. Retire Git's registration
-          // before deleting the unpublished tree; published releases have left this owner.
+          // Retire Git's registration before deleting a candidate without a pending trial.
           await runCommandWithTimeout(
-            gitCommandArgv(gitCheckout, ["worktree", "remove", "--force", staging.releaseRoot]),
+            gitCommandArgv(gitCheckout, ["worktree", "remove", "--force", abandonedRoot]),
             { timeoutMs: 30_000, killProcessTree: true },
           ).catch(() => undefined);
         }
-        await fs.rm(staging.path, { recursive: true, force: true }).catch(() => undefined);
+        await fs
+          .rm(staging?.path ?? path.dirname(abandonedRoot), { recursive: true, force: true })
+          .catch(() => undefined);
       }
       await lock.release().catch(() => undefined);
     }

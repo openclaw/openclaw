@@ -31,14 +31,11 @@ export function buildSkillSnapshotProjection(input: SkillSnapshotProjectionInput
   const resolvedSkills = promptEntries.map((entry) => entry.skill);
   const limits = input.config?.skills?.limits;
   const agentLimits = resolveEffectiveAgentSkillsLimits(input.config, input.agentId);
-  const promptLimits = {
+  const prepared = prepareSkillsForPrompt({
+    skills: compactPromptSkills(resolvedSkills),
     maxSkillsInPrompt: limits?.maxSkillsInPrompt,
     maxSkillsPromptChars: agentLimits?.maxSkillsPromptChars ?? limits?.maxSkillsPromptChars,
     remoteNote,
-  };
-  const prepared = prepareSkillsForPrompt({
-    ...promptLimits,
-    skills: compactPromptSkills(resolvedSkills),
     preserveOrder: input.preserveEntryOrder,
   });
   const byName = new Map(resolvedSkills.map((skill) => [skill.name, skill]));
@@ -60,7 +57,6 @@ export function buildSkillSnapshotProjection(input: SkillSnapshotProjectionInput
       : {}),
     resolvedSkills: prepared.skills.map((skill) => byName.get(skill.name)!),
     discoverySkills: resolvedSkills,
-    promptLimits,
     version: input.snapshotVersion,
     promptFormatVersion: WORKSPACE_SKILLS_PROMPT_FORMAT_VERSION,
   };

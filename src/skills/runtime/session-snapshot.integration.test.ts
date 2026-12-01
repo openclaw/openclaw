@@ -177,15 +177,12 @@ it.each([
       );
     const original = retained ? (await params.resolve()).snapshot : await params.build();
     selection.mockRestore();
-    const saved = structuredClone(expectDefined(persist(original), "saved provider"));
-    // Older persisted snapshots contain the selected identities but no rendering settings.
-    delete saved.promptLimits;
+    const saved = structuredClone(persist(original));
     params.install();
     const { snapshot: fresh } = await params.resolve();
     const { snapshot: hydrated } = await params.resolve({ existingSnapshot: saved });
     expect(resolution(hydrated)).toEqual(resolution(original));
     expect(hydrated.skills).toEqual(original.skills);
-    expect(hydrated.promptLimits?.maxSkillsInPrompt).toBe(maxSkillsInPrompt);
     expect(params.catalog(hydrated)).toHaveLength(2);
     const file = expectDefined(params.source(hydrated, "probe"), "saved provider");
     expect(file).toBe(path.join(alternateRoot, "probe", "SKILL.md"));

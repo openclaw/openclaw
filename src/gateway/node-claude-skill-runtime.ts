@@ -32,7 +32,7 @@ import {
 import { createNodeDuplexEndpoint } from "../infra/node-duplex-framing.js";
 import { createPluginToolsMcpHandlers } from "../mcp/plugin-tools-handlers.js";
 import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
-import { formatSkillsForPromptBounded } from "../skills/loading/skill-prompt-limits.js";
+import { projectSkillsPromptCatalog } from "../skills/loading/skill-prompt-catalog.js";
 import { prepareSkillResourceDelivery } from "../skills/runtime/resources.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../state/openclaw-agent-db-resources.js";
 import { buildMcpToolSchema } from "./mcp-http.schema.js";
@@ -243,11 +243,10 @@ export async function prepareNodeClaudeSkillRuntime(
           skill.modelVisible = false;
         }
       }
-      skillsPrompt = formatSkillsForPromptBounded({
-        ...skillsSnapshot.promptLimits,
-        skills: (skillsSnapshot.resolvedSkills ?? []).filter((skill) => listed.has(skill.name)),
-        preserveOrder: true,
-      });
+      skillsPrompt = projectSkillsPromptCatalog(
+        skillsSnapshot.prompt,
+        (skillsSnapshot.resolvedSkills ?? []).filter((skill) => listed.has(skill.name)),
+      );
     }
     const workshop = context.nodeSkillWorkshop;
     const descriptor = workshop ? buildMcpToolSchema([workshop])[0] : undefined;
