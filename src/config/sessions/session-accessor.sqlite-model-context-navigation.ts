@@ -20,7 +20,10 @@ import {
 } from "./session-accessor.sqlite-projection-read.js";
 import type { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
 import { readLatestActiveBoundaryMetadata } from "./session-accessor.sqlite-reset-window.js";
-import type { ModelContextNavigationRow } from "./session-model-context-pages.js";
+import {
+  MODEL_CONTEXT_PAGE_SIZE,
+  type ModelContextNavigationRow,
+} from "./session-model-context-pages.js";
 import type { ContextEntry } from "./session-model-context-window.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 
@@ -229,7 +232,25 @@ export function readCompactedModelContextNavigation(
         entry.parentId = entries.at(-1)?.id ?? null;
         entries.push(entry);
       }
-      return { rows, entries };
+      // Page receipts must cover the certified prefix; one row per occupied page keeps sparse
+      // imported sequences from enumerating empty pages.
+      const prefixPages = iterateSqliteQuerySync(
+        database.db,
+        db
+          .selectFrom("session_transcript_active_events as active")
+          .select((eb) => eb.fn.min("active.event_seq").as("seq"))
+          .where("active.session_id", "=", sessionId)
+          .where("active.active_position", "<", start)
+          .groupBy((eb) => eb("active.event_seq", "/", sql.lit(MODEL_CONTEXT_PAGE_SIZE))),
+      );
+      return {
+        rows,
+        entries,
+        observedSeqs: [
+          ...Array.from(prefixPages, (page) => page.seq),
+          ...window.map((row) => row.event_seq),
+        ],
+      };
     });
     // Stale projections keep the original read path; readers never reconcile the writer.
     return result.kind === "value" ? result.value : undefined;
