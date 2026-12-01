@@ -44,6 +44,7 @@ import {
   type CreateReplyOperationParams,
 } from "./session-controller.operation-admission.js";
 import { createReplyOperationRecovery } from "./session-controller.operation-recovery.js";
+import { noteSteeredReplyInput } from "./session-controller.original-reply.js";
 import {
   clearReplyRunState,
   evictReplyOperationByOperation,
@@ -463,6 +464,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
       terminalRecovery = true;
     },
     markSteeredInputAccepted({ inboundAudio }) {
+      noteSteeredReplyInput(operation);
       acceptedSteeredInboundAudio ||= inboundAudio;
       sourceReplyDelivered = false;
     },
