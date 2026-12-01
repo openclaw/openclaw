@@ -172,13 +172,12 @@ it.each(["valid", "invalid", "restore-fails"] as const)(
           .mockImplementation(async (params) =>
             (await plan(params)).map((owner) =>
               owner.id === "cron-inference-bindings"
-                ? {
-                    ...owner,
+                ? Object.assign(owner, {
                     pending: "work" as const,
                     apply: async () => {
                       throw new Error("forced cron migration failure");
                     },
-                  }
+                  })
                 : owner,
             ),
           );
