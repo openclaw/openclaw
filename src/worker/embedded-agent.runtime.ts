@@ -1,5 +1,4 @@
 import os from "node:os";
-import path from "node:path";
 import { getSupportedThinkingLevels } from "@openclaw/ai/internal/runtime";
 import { projectSessionEntryMessage } from "../../packages/agent-core/src/harness/session/session.js";
 import type { WorkerToolSurface } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
@@ -33,7 +32,7 @@ import { DefaultResourceLoader } from "../agents/sessions/resource-loader.js";
 import { createAgentSession } from "../agents/sessions/sdk.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { SettingsManager } from "../agents/sessions/settings-manager.js";
-import { detectRuntimeShell, getShellConfig } from "../agents/shell-utils.js";
+import { resolveRuntimeShell } from "../agents/shell-utils.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../agents/stream-message-shared.js";
 import { resolveSystemPromptRepoRoot } from "../agents/system-prompt-params.js";
 import { completeSystemPromptRuntime } from "../agents/system-prompt-runtime.js";
@@ -55,6 +54,7 @@ import type { createWorkerInferenceStreamAdapter } from "./inference-stream.runt
 import type { WorkerLaunchPlan } from "./launch-descriptor.js";
 import { createNativeInferenceStreamGuard } from "./native-inference-stream.js";
 import type { NativeRuntimeResolved } from "./native-runtime.js";
+import type { NodeExecutionContext } from "./node-execution-context.js";
 import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "./transcript-message.js";
 import { createWorkerGatewayToolProxies } from "./worker-gateway-tools.js";
 import { createWorkerLocalMcpTool, type WorkerLocalMcpCall } from "./worker-local-mcp.js";
@@ -78,6 +78,7 @@ type RunWorkerEmbeddedTurnParams = Omit<
   workerContainmentRoot: string;
   stateDir: string;
   github?: PreparedGitHubToolEnvironment;
+  nodeExecution?: NodeExecutionContext;
   sessionId: string;
   sessionKey: string;
   inference: { stream: ReturnType<typeof createWorkerInferenceStreamAdapter> };
@@ -376,7 +377,7 @@ export async function runWorkerEmbeddedTurn(params: RunWorkerEmbeddedTurnParams)
           os: resolveRuntimeOsLabel(),
           arch: os.arch(),
           node: process.version,
-          shell: detectRuntimeShell() ?? path.basename((await getShellConfig()).shell),
+          shell: await resolveRuntimeShell(),
           repoRoot: await resolveSystemPromptRepoRoot({
             workspaceDir: params.cwd,
             cwd: params.cwd,

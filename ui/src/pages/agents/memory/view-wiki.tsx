@@ -242,6 +242,7 @@ function WikiInsightRow(props: { owner: DreamingProps; card: WikiInsightCard }) 
     >
       <button
         type="button"
+        data-settings-info
         class="settings-row settings-row--nav dreams-review__row"
         aria-expanded={opensDirectly() ? undefined : expanded() ? "true" : "false"}
         onClick={() => {
@@ -401,8 +402,8 @@ export function WikiOverviewContent(props: { owner: DreamingProps; data: WikiOve
       when={clusters().length > 0}
       fallback={
         <DiaryEmpty
-          message={t("dreaming.wiki.emptyWiki")}
-          hint={t("dreaming.wiki.emptyWikiHint")}
+          message={t(props.data?.totalPages ? "dreaming.wiki.noCards" : "dreaming.wiki.emptyWiki")}
+          hint={props.data?.totalPages ? vault() : undefined}
         />
       }
     >

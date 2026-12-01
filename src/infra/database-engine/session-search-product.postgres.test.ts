@@ -335,6 +335,39 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(hits[0]!.snippet).not.toContain("Opening");
   });
 
+  it("locates complete native clauses across the source lines of a selected hit", async () => {
+    const target = scope("inspection");
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    await appendTranscriptMessage(target, {
+      eventId: "inspection-hit",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "context ".repeat(80) },
+          { type: "text", text: "The TOML párser accepted the beta settings." },
+          { type: "text", text: "I found the marker beside beta.toml in 西東京市." },
+          { type: "text", text: "Unrelated commentary." },
+        ],
+      },
+    });
+    for (const [query, expected] of [
+      ["beta.toml", [2]],
+      ["beta.tom", [2]],
+      ["parser marker", [1, 2]],
+      ["parser 東京", [1, 2]],
+      // The document matches this dotted phrase, but neither line does by itself.
+      ["settings.I", undefined],
+    ] as const) {
+      const { hits } = await search(query, {
+        sessionId: target.sessionId,
+        includeMatchLines: true,
+        match: "prefix",
+      });
+      expect(hits.map((hit) => hit.messageId)).toEqual(["inspection-hit"]);
+      expect(hits[0]!.matchLines, query).toEqual(expected);
+    }
+  });
+
   it("indexes a small replacement before committing the transcript rewrite", async () => {
     const target = scope("replacement");
     await append(target.sessionId, "old-message", `outdated polaris ${"original ".repeat(6_000)}`);

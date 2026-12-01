@@ -250,11 +250,23 @@ describe("detectImageReferences", () => {
       pathRef("/tmp/image.png"),
     ]);
   });
+
+  it("keeps one reference for an image named by its path and its file URL", () => {
+    const first = path.join(os.tmpdir(), "shot.png");
+    const second = path.join(os.tmpdir(), "other.jpg");
+    const firstUrl = pathToFileURL(first).href;
+    const secondUrl = pathToFileURL(second).href;
+    const prompt = `Describe these.\n${first}\n${firstUrl}\n${second}\n${secondUrl}`;
+    expect(detectImageReferences(prompt)).toStrictEqual([
+      pathRef(firstUrl, first),
+      pathRef(secondUrl, second),
+    ]);
+  });
 });
 
 describe("detectAndLoadPromptImages", () => {
   it.each([
-    ["non-vision input", ["text"], "abc"],
+    ["non-vision input", ["text"], TINY_PNG_BASE64],
     ["invalid inline image", ["text", "image"], "not-valid-base64"],
   ] satisfies Array<[string, string[], string]>)("rejects %s", async (_name, input, data) => {
     const result = await loadImages({

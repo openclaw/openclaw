@@ -48,32 +48,73 @@ describe("iMessage recovery cursor", () => {
     installIMessageStateRuntimeForTest();
   });
 
-  it("scopes the cursor per account", async () => {
-    await advanceCursor("work", DB, 10);
-    await advanceCursor("home", DB, 20);
-    expect(await loadCursor("work", DB)).toBe(10);
-    expect(await loadCursor("home", DB)).toBe(20);
-  });
+  it.each(
+    [
+      { name: "ASCII", dbPath: "/fixtures/messages/chat.db", long: false },
+      { name: "Unicode", dbPath: "/fixtures/消息 archive/chat.db", long: false },
+      {
+        name: "long",
+        dbPath: `/${Array.from({ length: 12 }, () => "segment".repeat(7)).join("/")}/chat.db`,
+        long: true,
+      },
+    ].flatMap(({ name, dbPath, long }) =>
+      [false, true].flatMap((remote) =>
+        (long ? [false] : [false, true]).map((legacy) => ({
+          name: `${name} ${remote ? "remote" : "local"} ${legacy ? "legacy" : "fresh"}`,
+          dbPath,
+          long,
+          legacy,
+          remoteHost: remote ? "bridge.example.test" : undefined,
+        })),
+      ),
+    ),
+  )(
+    "isolates portable cursor histories for $name",
+    async ({ dbPath, long, legacy, remoteHost }) => {
+      const dbA = resolveIMessageRecoveryCursorDbIdentity({ dbPath, remoteHost });
+      const dbB = resolveIMessageRecoveryCursorDbIdentity({
+        dbPath: `${dbPath}.other`,
+        remoteHost,
+      });
+      expect(Buffer.byteLength(dbA) > 512).toBe(long);
+      if (legacy) {
+        writeNulKeyedRecoveryCursor("work", dbA, 37);
+      }
+      expect(await loadCursor("work", dbB)).toBeNull();
+      expect(await loadCursor("home", dbA)).toBeNull();
+      expect(await loadCursor("work", dbA)).toBe(legacy ? 37 : null);
+      if (legacy) {
+        expect(await loadCursor("work", dbA)).toBe(37);
+      }
 
-  it("re-scopes the cursor to the new database on advance", async () => {
-    await advanceCursor("default", DB, 12396);
-    await advanceCursor("default", DB_B, 15);
-    expect(await loadCursor("default", DB_B)).toBe(15);
-    expect(await loadCursor("default", DB)).toBe(12396);
-  });
+      await advanceCursor("work", dbA, 60);
+      await advanceCursor("work", dbB, 11);
+      await advanceCursor("home", dbA, 23);
+      expect(await loadCursor("work", dbA)).toBe(60);
+      expect(await loadCursor("work", dbB)).toBe(11);
+      expect(await loadCursor("home", dbA)).toBe(23);
+      expect(await loadCursor("home", dbB)).toBeNull();
+
+      const entries = recoveryCursorStore().entries();
+      expect(entries).toHaveLength(3);
+      expect(entries.map((entry) => entry.value.lastRowid).toSorted((a, b) => a - b)).toEqual([
+        11, 23, 60,
+      ]);
+      for (const { key } of entries) {
+        expect(key.length).toBeGreaterThan(0);
+        expect(key).not.toContain("\0");
+        expect(Buffer.byteLength(key)).toBeLessThanOrEqual(512);
+      }
+      if (legacy) {
+        expect(recoveryCursorStore().lookup(`work\0${dbA}`)).toBeUndefined();
+      }
+    },
+  );
 
   it("adopts a pre-database-scoping cursor once for the active database (#99638)", async () => {
     writeLegacyRecoveryCursor("default", 12396);
     expect(await loadCursor("default", DB)).toBe(12396);
     expect(await loadCursor("default", DB_B)).toBeNull();
-    expect(await loadCursor("default", DB)).toBe(12396);
-  });
-
-  it("adopts a NUL-separated composite cursor once on SQLite (#184862)", async () => {
-    writeNulKeyedRecoveryCursor("default", DB, 12396);
-    expect(await loadCursor("default", DB_B)).toBeNull();
-    expect(await loadCursor("default", DB)).toBe(12396);
-    expect(recoveryCursorStore().lookup(`default\u0000${DB}`)).toBeUndefined();
     expect(await loadCursor("default", DB)).toBe(12396);
   });
 

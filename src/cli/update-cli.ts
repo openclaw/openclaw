@@ -5,6 +5,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { POST_CORE_UPDATE_ENV } from "../infra/update-post-core-context.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { inheritOptionFromParent } from "./command-options.js";
+import { ExpectedCliError } from "./expected-cli-error.js";
 import { formatHelpExamples } from "./help-format.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
 import { requestOneShotSettledExitWatchdog } from "./one-shot-exit.js";
@@ -25,7 +26,11 @@ function inheritedUpdateJson(command?: Command): boolean {
 }
 
 function handleUpdateCommandError(error: unknown): void {
-  if (error instanceof ExitError || isJsonOutputModeActive(process.argv)) {
+  if (
+    error instanceof ExitError ||
+    (error instanceof ExpectedCliError && error.humanOutputWritten) ||
+    isJsonOutputModeActive(process.argv)
+  ) {
     throw error;
   }
   defaultRuntime.error(formatErrorMessage(error));

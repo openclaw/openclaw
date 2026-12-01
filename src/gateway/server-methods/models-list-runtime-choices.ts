@@ -387,7 +387,6 @@ export function createModelsListPublicProjector(params: {
     apiKeyProviders,
     manualSelectionAllowed,
   } = params;
-  const projectionSnapshot = decisions.snapshot;
   const preserveUnknownAvailability = view === "provider-config" || includeDetails;
   const projectionIsCurrent =
     view === "provider-config" ? isCurrent : () => isCurrent() && decisions.isCurrent();
@@ -551,7 +550,7 @@ export function createModelsListPublicProjector(params: {
       config: cfg,
       agentId,
       pluginRegistry: preparedPluginRegistry,
-      snapshot: projectionSnapshot,
+      snapshot: decisions.snapshot,
       entry,
       evaluation,
       runtimeId,
@@ -587,7 +586,7 @@ export function createModelsListPublicProjector(params: {
         : projectModelCatalogAccessPrograms({
             config: cfg,
             agentId,
-            snapshot: projectionSnapshot,
+            snapshot: decisions.snapshot,
             entry,
             evaluation,
             runtimeId,

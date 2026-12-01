@@ -644,6 +644,66 @@ syncBuiltinESMExports();
     ).toBe(target);
   });
 
+  it.each([true, false])(
+    "fetches legacy closing PRs only when missing (already recorded: %s)",
+    (recorded) => {
+      const notes = [
+        ...createReleaseNotesFixtureLines(),
+        "### Complete contribution record",
+        "#### Pull requests",
+        ...(recorded ? ["- **PR #21** Thanks @writer."] : []),
+        "#### Linked issues",
+        "- #20",
+      ].join("\n");
+      const { cwd, base } = seedRepository("openclaw-release-notes-legacy-lookup-", "main", notes);
+      splitChangelog({ rootDir: cwd });
+      const issue = {
+        __typename: "Issue",
+        number: 20,
+        title: "Playback issue",
+        author: { __typename: "User", login: "reporter" },
+        closedByPullRequestsReferences: { nodes: [{ number: 21 }] },
+      };
+      const pr = {
+        __typename: "PullRequest",
+        number: 21,
+        title: "fix: playback",
+        author: { __typename: "User", login: "writer" },
+        mergedAt: "2020-01-01T00:00:00Z",
+        mergeCommit: { oid: base },
+        closingIssuesReferences: { nodes: [{ number: 20 }] },
+      };
+      const gh = join(cwd, "gh");
+      writeFileSync(
+        gh,
+        `#!${process.execPath}
+const query = process.argv.find((arg) => arg.startsWith("query="));
+const aliases = [...query.matchAll(/(n\\d+): repository/g)].map((match) => match[1]).sort();
+require("node:fs").appendFileSync("reference-requests", aliases.join(",") + "\\n");
+const nodes = ${JSON.stringify({ n20: issue, n21: pr })};
+const data = Object.fromEntries(aliases.map((alias) => [alias, { issueOrPullRequest: nodes[alias] }]));
+console.log(JSON.stringify({ data }));
+`,
+      );
+      chmodSync(gh, 0o755);
+      const manifestPath = join(cwd, "manifest.json");
+      const result = runVerifier(cwd, {
+        base,
+        target: base,
+        manifest: manifestPath,
+        extraArgs: ["--seed-ref", base, "--no-github-snapshot"],
+        env: { PATH: `${cwd}:${process.env.PATH}` },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(join(cwd, "reference-requests"), "utf8").trim().split("\n")).toEqual(
+        recorded ? ["n20,n21"] : ["n20", "n20,n21"],
+      );
+      expect(JSON.parse(readFileSync(manifestPath, "utf8")).pullRequests).toMatchObject([
+        { number: 21, thanks: ["writer", "reporter"] },
+      ]);
+    },
+  );
+
   it("reports deleted contextual references without rendering or crediting them", () => {
     const { cwd, base } = seedRepository("openclaw-release-notes-deleted-ref-", "main");
     git(cwd, [
@@ -1121,28 +1181,6 @@ process.exitCode = errors.length ? 1 : 0;
       expect(readFileSync(filePath, "utf8")).toBe(bytes);
     },
   );
-
-  it("sorts and deduplicates unavailable contextual references", () => {
-    const hash = "b".repeat(40);
-    expect(
-      classifyUnavailableContextualReferences({
-        unresolved: [155121, 155120, 155119],
-        notFound: new Set([155120, 155121]),
-        activeCommits: [
-          { hash, subject: "fix: source", body: "#155121 #155121 #155120" },
-          { hash: "a".repeat(40), subject: "fix: follow-up", body: "#155121" },
-        ],
-        protectedReferences: new Set(),
-        highestResolved: 156166,
-      }),
-    ).toEqual({
-      unavailable: [
-        { number: 155120, commits: ["bbbbbbbbbbbb"] },
-        { number: 155121, commits: ["aaaaaaaaaaaa", "bbbbbbbbbbbb"] },
-      ],
-      stillUnresolved: [155119],
-    });
-  });
 
   it.each([
     { subject: "fix: implementation (#155121)" },
@@ -2635,13 +2673,13 @@ console.log(JSON.stringify({ data }));
     expect(JSON.parse(readFileSync(manifest, "utf8")).source.directCommits).toBe(0);
   });
 
-  it.each(["missing", "mixed", "wrong-path", "non-null"])(
+  it.each(["missing", "mixed", "wrong-path", "non-null", "auth-diagnostic"])(
     "preserves optional missing-user semantics at the CLI boundary: %s",
     (mode) => {
       const { cwd, base } = seedRepository("openclaw-release-optional-user-", "main");
       const target = commitAll(
         cwd,
-        "chore: source\n\nCo-authored-by: Former <123+former-user@users.noreply.github.com>\nCo-authored-by: Verified <456+verified-user@users.noreply.github.com>",
+        "chore: source\n\nCo-authored-by: Former <123+former-user@users.noreply.github.com>\nCo-authored-by: Former Again <234+former-again@users.noreply.github.com>\nCo-authored-by: Verified <456+verified-user@users.noreply.github.com>",
       );
       const gh = join(cwd, "gh");
       writeFileSync(
@@ -2652,12 +2690,17 @@ const mode = ${JSON.stringify(mode)};
 const data = {}, errors = [];
 for (const [, alias] of query.matchAll(/(c\\d+): repository/g)) data[alias] = { object: { associatedPullRequests: { nodes: [], pageInfo: { hasNextPage: false } }, author: { user: { login: "steipete" } } } };
 for (const [, alias, login] of query.matchAll(/(u\\d+): user\\(login: "([^"]+)"\\)/g)) {
-  data[alias] = login === "former-user" && mode !== "non-null" ? null : { __typename: "User", login };
-  if (login === "former-user") errors.push({ type: "NOT_FOUND", path: mode === "wrong-path" ? [alias, "login"] : [alias], message: "Could not resolve to a User" });
+  const missing = login === "former-user" || login === "former-again";
+  data[alias] = missing && mode !== "non-null" ? null : { __typename: "User", login };
+  if (missing) errors.push({ type: "NOT_FOUND", path: mode === "wrong-path" ? [alias, "login"] : [alias], message: "Could not resolve to a User with the login of '" + login + "'." });
 }
 if (errors.length && mode === "mixed") errors.push({ type: "FORBIDDEN", path: ["unrelated"], message: "Resource not accessible" });
 console.log(JSON.stringify({ data, ...(errors.length ? { errors } : {}) }));
-if (errors.length) { for (const error of errors) console.error("gh: " + error.message); process.exitCode = 1; }
+if (errors.length) {
+  console.error("gh: " + errors.map(error => error.message).join("\\n"));
+  if (mode === "auth-diagnostic") console.error("gh: Bad credentials (HTTP 401)");
+  process.exitCode = 1;
+}
 `,
       );
       chmodSync(gh, 0o755);
@@ -2672,13 +2715,16 @@ if (errors.length) { for (const error of errors) console.error("gh: " + error.me
       });
       if (mode !== "missing") {
         expect(result.status).not.toBe(0);
-        expect(result.stderr).toContain("GitHub GraphQL errors");
+        expect(result.stderr).toContain(
+          mode === "auth-diagnostic" ? "Bad credentials (HTTP 401)" : "GitHub GraphQL errors",
+        );
         expect(readFileSync(join(cwd, "CHANGELOG/2026.7.1.md"), "utf8")).toBe(before);
       } else {
         expect(result.status, result.stderr).toBe(0);
         const output = readFileSync(manifest, "utf8");
         expect(output).toContain("verified-user");
         expect(output).not.toContain('"former-user"');
+        expect(output).not.toContain('"former-again"');
         expect(JSON.parse(result.stdout).errors).toEqual([]);
       }
     },

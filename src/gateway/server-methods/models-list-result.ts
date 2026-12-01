@@ -290,6 +290,9 @@ async function prepareModelsListResultForOwner(
         get refreshFailed() {
           return snapshot.refreshFailed;
         },
+        get refreshFailures() {
+          return snapshot.refreshFailures;
+        },
       },
       // A complete catalog and its synthetic-auth probes cross the worker boundary together.
       preparedSyntheticAuthComplete: publishedOwner

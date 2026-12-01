@@ -18,8 +18,14 @@ export function ChatComposerPlusMenuFrame(props: ChatComposerPlusMenuFrameProps)
       if (!body) {
         return undefined;
       }
-      const panel = props.readMenu().overlay.surface;
+      const { surface: panel, trigger } = props.readMenu().overlay;
       const style = getComputedStyle(panel);
+      // The native popover can flip below the trigger. Keep root rows at the
+      // trigger-facing edge while its height eases back from a longer submenu.
+      const alignEnd =
+        props.view === "root" &&
+        trigger &&
+        panel.getBoundingClientRect().bottom <= trigger.getBoundingClientRect().top;
       // Measure content without the opening scale or the scroll viewport's current clamp.
       const contentHeight = [...body.children].reduce((total, child) => {
         if (!(child instanceof HTMLElement)) {
@@ -41,6 +47,7 @@ export function ChatComposerPlusMenuFrame(props: ChatComposerPlusMenuFrameProps)
           Number.parseFloat(style.borderBottomWidth),
       );
       return () => {
+        body.style.justifyContent = alignEnd ? "safe end" : "";
         panel.style.height = `${staticHeight}px`;
       };
     },

@@ -69,7 +69,7 @@ function nativeModel(base: ModelCatalogEntry, nativeRuntime: string, windowId: s
 function projectorFor(
   cfg: OpenClawConfig,
   snapshot: ModelCatalogSnapshot,
-  extra: Partial<Parameters<typeof createModelCatalogDecisions>[0]> = {},
+  extra: Partial<Parameters<typeof createModelCatalogDecisions>[0]>,
   provider?: string,
 ) {
   return createModelCatalogDecisions({
