@@ -65,7 +65,8 @@ function MarkdownAttachment(props: { text: string; label: string; onBrowseFiles?
   };
   const markdown = createMarkdownRef(() => ({
     incremental: true,
-    content: toSanitizedMarkdownHtml(props.text, {
+    // Strip the UTF-8 signature for Markdown parsing, not for raw text or downloads.
+    content: toSanitizedMarkdownHtml(props.text.replace(/^\uFEFF/u, ""), {
       mode: "document",
       remoteImages: false,
       codeBlockInteraction: "interactive",
