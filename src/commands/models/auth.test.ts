@@ -55,7 +55,8 @@ vi.mock("../../state/user-profile-list.js", async (importOriginal) => ({
   prepareUserProfileCatalog: mocks.prepareUserProfileCatalog,
 }));
 
-vi.mock("../../agents/auth-profiles/profiles.js", () => ({
+vi.mock("../../agents/auth-profiles/profiles.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/auth-profiles/profiles.js")>()),
   removeProviderAuthProfilesWithLock: mocks.removeProviderAuthProfilesWithLock,
   upsertAuthProfile: mocks.upsertAuthProfile,
   upsertAuthProfileWithLock: mocks.upsertAuthProfileWithLock,
