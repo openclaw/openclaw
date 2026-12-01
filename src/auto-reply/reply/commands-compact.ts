@@ -12,7 +12,6 @@ import {
   isBenignCompactionSkipResult,
 } from "../../agents/embedded-agent-runner/compact-reasons.js";
 import { resolveOwnerPromptNumbers } from "../../agents/owner-display.js";
-import { resolveManualCompactionCliTarget } from "../../agents/session-runtime-compat.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -283,10 +282,12 @@ export async function handleCompactCommand(
         if (params.sessionStore) {
           params.sessionStore[params.sessionKey] = prepared.entry;
         }
-        const compactionCliTarget = resolveManualCompactionCliTarget({
+        const runTarget = runtime.resolveManualCompactionRunTarget({
           provider: params.provider,
           entry: prepared.entry,
           cfg: params.cfg,
+          agentId: sessionAgentId,
+          sessionKey: params.sessionKey,
         });
         const assertActive = () => {
           assertOwnerBeforeAcceptance();
@@ -348,15 +349,11 @@ export async function handleCompactCommand(
             toolOverrides: expectedSession.toolOverrides,
             provider: params.provider,
             model: params.model,
-            authProfileId:
-              compactionCliTarget.cliSessionBinding?.authProfileId ??
-              expectedSession.authProfileOverride,
+            authProfileId: expectedSession.authProfileOverride,
             authProfileIdSource: resolveCollapsedSessionAuthPinSource(expectedSession),
             contextTokenBudget,
             currentTokenCount: runtime.resolveFreshSessionTotalTokens(prepared.entry),
-            agentHarnessId: compactionCliTarget.agentHarnessId,
-            cliSessionId: compactionCliTarget.cliSessionId,
-            cliSessionBinding: compactionCliTarget.cliSessionBinding,
+            ...runTarget,
             sessionEntry: expectedSession,
             modelSelectionLocked: expectedSession.modelSelectionLocked === true,
             thinkLevel,

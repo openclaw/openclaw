@@ -624,6 +624,10 @@ span.new-session-page__select {
 }
 
 .new-session-page__project-error {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  overflow-wrap: anywhere;
   color: var(--danger);
   padding: 5px 8px;
   font-size: 11px;
@@ -999,6 +1003,10 @@ span.new-session-page__select {
   border-top: 1px solid var(--border);
 }
 
+.new-session-page__project-popover .new-session-page__browser > .new-session-page__error {
+  overflow-wrap: anywhere;
+}
+
 .new-session-page__browser > .new-session-page__error {
   padding: 8px 10px 0;
   font-size: 12px;
@@ -1229,6 +1237,19 @@ span.new-session-page__select {
 }
 
 @media (max-width: 560px) {
+  /* The recording row has only the waveform and action discs. Keep matching
+     corner insets when the editor is not using the iPad keyboard accessory. */
+  :root:not([data-shell-keyboard]):not([data-ipad-browser])
+    .new-session-page__composer
+    > .agent-chat__input--dictating
+    .agent-chat__composer-footer,
+  :root:not([data-shell-keyboard])[data-ipad-browser]
+    .new-session-page__composer
+    > .agent-chat__input--dictating:not(:has(.new-session-page__message:focus))
+    .agent-chat__composer-footer {
+    padding: 4px 8px 8px;
+  }
+
   .new-session-page .agent-chat__welcome-clawd {
     margin-bottom: 0;
   }

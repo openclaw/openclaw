@@ -169,10 +169,10 @@ describe("memory actor history", () => {
     });
   });
 
-  it("preserves reset-relative history, historical anchors, and detached reads", async () => {
+  it("preserves reset-relative history and oversized historical anchors", async () => {
     const { append, read } = await fixture([
       message("old-user", null, "user", "Before reset"),
-      message("old-answer", "old-user", "assistant", "Old answer"),
+      message("old-answer", "old-user", "assistant", "x".repeat(8 * 1024 * 1024)),
       {
         type: "reset",
         id: "reset",
@@ -194,6 +194,16 @@ describe("memory actor history", () => {
       },
     });
     expect(messageIds(historical.messages)).toEqual(["old-user", "old-answer"]);
+    expect(historical.messages[1]).toMatchObject({
+      __openclaw: { truncated: true, reason: "oversized" },
+    });
+    const anchored = await read("around-id", {
+      options: { messageId: "old-answer", direction: "older", maxMessages: 10 },
+    });
+    expect(messageIds(anchored.messages)).toEqual(["old-user", "old-answer"]);
+    expect(anchored.messages[1]).toMatchObject({
+      __openclaw: { truncated: true, reason: "oversized" },
+    });
     expect(
       await read("by-id", {
         messageId: "old-answer",
@@ -270,25 +280,124 @@ describe("memory actor history", () => {
     await expect(read("hydrate", { maxEventBytes: 1024 })).rejects.toThrow("too large to export");
   });
 
-  it("refuses oversized default history reads while retaining full-message and media budgets", async () => {
-    const content = "x".repeat(8 * 1024 * 1024);
-    const { storage, read } = await fixture([message("large", null, "user", content)]);
-    const reads: SessionActorMemoryHistoryQuery[] = [
-      {
-        type: "session.history.recent",
-        input: { options: { maxMessages: 1, maxBytes: 16 * 1024 * 1024 } },
-      },
-      { type: "session.history.page", input: { options: { offset: 0, maxMessages: 1 } } },
-      {
-        type: "session.history.around-id",
-        input: { options: { messageId: "large", maxMessages: 1 } },
-      },
-    ];
-    for (const query of reads) {
-      expect(() => storage.readCurrent(query, authority)).toThrow(
-        "Chat history message exceeds the 8388608-byte page limit",
+  it.each(
+    Array.from({ length: 8 }, (_, mask) =>
+      [false, true].map((closed) => ({ mask, closed })),
+    ).flat(),
+  )(
+    "preserves history across oversized mask $mask with closed=$closed",
+    async ({ mask, closed }) => {
+      const identities = ["before", "middle", "after"];
+      const roles = ["user", "assistant", "user"];
+      const contents = identities.map((id, index) =>
+        mask & (1 << index) ? id[0]!.repeat(8 * 1024 * 1024 + index + 1) : `Small ${id}`,
       );
-    }
+      const { read } = await fixture([
+        ...identities.map((id, index) =>
+          message(id, identities[index - 1] ?? null, roles[index]!, contents[index]!),
+        ),
+        ...(closed
+          ? [
+              {
+                type: "reset",
+                id: "reset",
+                parentId: "after",
+                reason: "new",
+                timestamp: "2026-10-11T00:00:01.000Z",
+              },
+              message("current", "reset", "user", "Current"),
+            ]
+          : []),
+      ]);
+      const expectPage = (messages: readonly unknown[], count = 3) => {
+        expect(messageIds(messages)).toEqual(identities.slice(0, count));
+        messages.forEach((value, index) => {
+          assert(isRecord(value) && isRecord(value["__openclaw"]));
+          expect(value.role).toBe(roles[index]);
+          if (mask & (1 << index)) {
+            expect(value.content).toEqual([
+              { type: "text", text: "[chat.history omitted: message too large]" },
+            ]);
+            expect(value["__openclaw"]).toMatchObject({ truncated: true, reason: "oversized" });
+          } else {
+            expect(value.content).toBe(contents[index]);
+            expect(value["__openclaw"].truncated).toBeUndefined();
+            expect(value["__openclaw"].reason).toBeUndefined();
+          }
+        });
+        expect(Buffer.byteLength(JSON.stringify(messages))).toBeLessThan(8 * 1024 * 1024);
+      };
+      if (closed) {
+        expectPage(
+          (
+            await read("around-id", {
+              options: {
+                messageId: "reset",
+                closedResetInterval: true,
+                direction: "older",
+                maxMessages: 3,
+              },
+            })
+          ).messages,
+        );
+      } else {
+        expectPage(
+          (await read("recent", { options: { maxMessages: 3, maxBytes: 16 * 1024 * 1024 } }))
+            .messages,
+        );
+        expectPage((await read("page", { options: { offset: 0, maxMessages: 3 } })).messages);
+      }
+      for (const [index, messageId] of identities.entries()) {
+        expectPage(
+          (
+            await read("around-id", {
+              options: { messageId, maxMessages: 3, ...(closed ? { direction: "older" } : {}) },
+            })
+          ).messages,
+          closed ? index + 1 : 3,
+        );
+        const exact = await read("by-id", { messageId });
+        assert(exact.found && !exact.oversized && isRecord(exact.message));
+        expect(exact.message.role).toBe(roles[index]);
+        expect(exact.message.content).toBe(contents[index]);
+        expect(isRecord(exact.message["__openclaw"]) && exact.message["__openclaw"].truncated).toBe(
+          undefined,
+        );
+      }
+      if (!closed && mask !== 0) {
+        await expect(read("source", { options: { mode: "page" } })).rejects.toThrow(
+          "Chat history message exceeds the 8388608-byte page limit",
+        );
+      } else {
+        expect(messageIds((await read("source", { options: { mode: "page" } })).messages)).toEqual(
+          closed ? ["reset", "current"] : identities,
+        );
+      }
+    },
+  );
+
+  it("retains artifact, media and stale-window recovery across an oversized row", async () => {
+    const content = "x".repeat(8 * 1024 * 1024);
+    const { read } = await fixture([
+      message("before", null, "user", "Before"),
+      message("large", "before", "assistant", content),
+      message("after", "large", "user", "After"),
+    ]);
+    expect(await read("visitor-source", { purpose: "artifacts" })).toMatchObject({
+      messages: [
+        { seq: 1, message: { content: "Before" } },
+        {
+          seq: 2,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "[chat.history omitted: message too large]" }],
+          },
+        },
+        { seq: 3, message: { content: "After" } },
+      ],
+    });
+    const older = await read("page", { options: { offset: 1, maxMessages: 2 } });
+    expect(messageIds(older.messages)).toEqual(["before", "large"]);
     expect(
       await read("around-id", {
         options: {
@@ -299,20 +408,31 @@ describe("memory actor history", () => {
         },
       }),
     ).toMatchObject({
-      messages: [],
+      messages: [expect.objectContaining({ content: "After" })],
       found: true,
       windowReset: true,
-      omittedOversized: true,
       hasOverreadContext: false,
     });
-    const exact = await read("by-id", { messageId: "large" });
-    expect(
-      exact.found && !exact.oversized && isRecord(exact.message) && exact.message.content,
-    ).toBe(content);
     const media = await read("page", {
-      options: { offset: 0, maxMessages: 1, maxBytes: 16 * 1024 * 1024 },
+      options: { offset: 1, maxMessages: 1, maxBytes: 16 * 1024 * 1024 },
     });
     expect(messageIds(media.messages)).toEqual(["large"]);
+    expect(media.messages[0]).toMatchObject({ content });
+  });
+
+  it("honors explicit anchor-page byte bounds near the display ceiling", async () => {
+    const maxBytes = 8 * 1024 * 1024;
+    const empty = message("large", null, "assistant", "");
+    const content = "x".repeat(maxBytes - bytes(empty) - 16);
+    const { read } = await fixture([
+      message("large", null, "assistant", content),
+      message("after", "large", "user", "After"),
+    ]);
+    const page = await read("around-id", {
+      options: { messageId: "large", maxMessages: 2, maxBytes },
+    });
+    expect(page.found).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThanOrEqual(maxBytes);
   });
 
   it.each([3, 5])(

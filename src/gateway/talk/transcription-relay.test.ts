@@ -273,8 +273,8 @@ describe("talk transcription gateway relay", () => {
     },
   );
 
-  it.each(["synchronous", "asynchronous", "prior-final"] as const)(
-    "delivers a %s provider final before gracefully closing an active transcription turn",
+  it.each(["synchronous", "asynchronous", "prior-final", "provider-close"] as const)(
+    "delivers all final transcripts before closing: %s",
     async (delivery) => {
       vi.useFakeTimers();
       const sttSession = createSttSessionMock();
@@ -288,7 +288,12 @@ describe("talk transcription gateway relay", () => {
           deliverSecond();
         } else {
           queueMicrotask(deliverFirst);
-          setTimeout(deliverSecond, 1_000);
+          setTimeout(() => {
+            deliverSecond();
+            if (delivery === "provider-close") {
+              request.onClose?.();
+            }
+          }, 1_000);
         }
       });
       const { events, session, request } = await createStartedRelaySession(sttSession);
@@ -309,7 +314,7 @@ describe("talk transcription gateway relay", () => {
         "first provider transcript",
         "second provider transcript",
       ]);
-      expect(hasType(events, "close")).toBe(false);
+      expect(hasType(events, "close")).toBe(delivery === "provider-close");
       await vi.advanceTimersByTimeAsync(4_000);
       const terminalEvents = events
         .map((event) => {

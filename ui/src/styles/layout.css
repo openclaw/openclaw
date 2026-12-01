@@ -738,7 +738,7 @@ div.shell.shell--onboarding {
   align-items: center;
   padding: 0 12px;
   min-height: var(--shell-topbar-height);
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 74%, transparent);
+  border-bottom: 1px solid var(--shell-divider-color);
   background: color-mix(in srgb, var(--bg) 82%, transparent);
   backdrop-filter: blur(12px) saturate(1.6);
 }
@@ -1454,6 +1454,11 @@ div.shell.shell--onboarding {
   border-radius: 50%;
   background: var(--warn);
   box-shadow: 0 0 6px color-mix(in srgb, var(--warn) 48%, transparent);
+}
+
+.sidebar-session-group-attention--danger {
+  background: var(--danger);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--danger) 48%, transparent);
 }
 
 /* The wrapper keeps the shared presence dot outside the avatar's clipping.
@@ -2311,10 +2316,6 @@ div.shell.shell--onboarding {
   font-weight: 600;
   line-height: 1;
   color: var(--muted-strong);
-}
-
-.sidebar-customize__plugin-icon--fallback {
-  box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
 .sidebar-customize__plugin-icon img {
@@ -4072,6 +4073,7 @@ html.openclaw-native-web-chrome
 }
 
 .sidebar-recent-session__title-row {
+  position: relative;
   display: flex;
   align-items: center;
   min-width: 0;
@@ -4209,14 +4211,25 @@ html.openclaw-native-web-chrome
   border-radius: 0;
 }
 
-/* A new session's row arrives once the Gateway lists it, without a placeholder.
-   Its title stays transparent while naming runs, then fades in with the name. */
+/* Only listed sessions get a title skeleton; it does not affect row geometry. */
 .sidebar-recent-session--naming {
   animation: sidebar-session-arrive var(--duration-normal) ease-out;
 }
 
 .sidebar-recent-session--naming .sidebar-recent-session__name {
   opacity: 0;
+}
+
+.sidebar-recent-session__title-skeleton {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 0;
+  translate: 0 -50%;
+  inline-size: min(5.5em, 65%);
+  block-size: 5px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  pointer-events: none;
 }
 
 @keyframes sidebar-session-arrive {

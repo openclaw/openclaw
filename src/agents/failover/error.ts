@@ -67,6 +67,8 @@ export class FailoverError extends Error {
   readonly code?: string;
   readonly rawError?: string;
   readonly userMessage?: string;
+  /** A provider-formatted notice can accompany its sanitized response diagnostics. */
+  readonly providerAuthoredUserMessage?: true;
   /** Controller-owned count exhaustion; zero means retries were disabled. Not a provider fact. */
   readonly rateLimitRetriesExhausted?: number;
   // Preserve the provider fact before the message becomes user-facing copy.
@@ -99,6 +101,7 @@ export class FailoverError extends Error {
     this.code = params.code;
     this.rawError = params.rawError;
     this.userMessage = params.userMessage;
+    this.providerAuthoredUserMessage = params.providerAuthoredUserMessage;
     this.rateLimitRetriesExhausted = params.rateLimitRetriesExhausted;
     this.requestSizeCeiling = isProviderRequestSizeCeilingError(params.rawError ?? message);
     this.authProfileFailure = params.authProfileFailure;

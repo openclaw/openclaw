@@ -20,6 +20,7 @@ export type CodeModeFailureContext = {
   codeModeRunId?: string;
   workerId?: string;
   failurePhase: string;
+  stoppedByOwner?: boolean;
   failureCode?: string;
   bridgeDispatchStarted?: boolean;
   bridgeRequestId?: string;
@@ -27,7 +28,14 @@ export type CodeModeFailureContext = {
 };
 
 /** Record failure categories and correlation without message or tool content. */
-export function logCodeModeFailure(error: unknown, context: CodeModeFailureContext): void {
+export function logCodeModeFailure(
+  error: unknown,
+  { stoppedByOwner, ...context }: CodeModeFailureContext,
+): void {
+  if (stoppedByOwner) {
+    failureLog.debug("Code Mode interrupted by Stop", context);
+    return;
+  }
   const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
   const level =
     context.failurePhase === "guest" ||
