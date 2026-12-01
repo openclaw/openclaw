@@ -15,7 +15,7 @@ struct ClientCredentialStartupTests {
         environment["TEST_STDERR"] = "[openclaw] Reason: \(refusal)\nother diagnostic"
         do {
             try await ClientCredentialStartup.prepare(
-                executionRoot: fixture.executionRoot,
+                root: fixture.executionRoot,
                 configURL: fixture.configURL,
                 bundle: fixture.bundle,
                 profile: AppProfile(environment: [:]),
