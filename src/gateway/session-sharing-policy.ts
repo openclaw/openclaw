@@ -15,6 +15,7 @@ import type { SessionEntry } from "../config/sessions.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
 import type { CapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
+import { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
 import { isSessionParticipationSourceTarget } from "../config/sessions/session-participation-source.js";
 import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -83,7 +84,7 @@ export function wasSessionSendAdmitted(
   return (
     (admitted?.agentId === target.agentId &&
       admitted.sessionKey === target.canonicalKey &&
-      admitted.sessionId === target.entry.sessionId) ||
+      captureSessionEntryView(admitted, ["sessionId"]).matches(target.entry)) ||
     (ceiling?.profileId === initiator.profileId &&
       isSessionParticipationSourceTarget(ceiling, target))
   );
