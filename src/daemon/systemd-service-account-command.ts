@@ -126,7 +126,7 @@ export async function readSystemdManagerRuntimeEnvironment(params: {
         }
       }
       if (needsHome || needsPath) {
-        version = typeof release === "string" ? Number.parseInt(release, 10) : NaN;
+        version = typeof release === "string" ? Number.parseInt(release, 10) : Number.NaN;
         if (!Number.isFinite(version)) {
           throw unavailable();
         }
