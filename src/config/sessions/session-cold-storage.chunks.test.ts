@@ -188,8 +188,8 @@ it("fails preparation without committing when a later chunk verification fails a
 it("publishes large compressed windows in order during preparation and restores every event", async () => {
   await replaceTranscriptEvents(
     fixture.scope,
-    Array.from({ length: 32 }, (_, index) => {
-      const text = Array.from({ length: 8 }, (_, part) =>
+    Array.from({ length: 32 }, (_event, index) => {
+      const text = Array.from({ length: 8 }, (_block, part) =>
         createHash("sha256").update(`event-${index}-${part}`).digest("base64"),
       ).join("");
       return {
@@ -231,9 +231,10 @@ it("publishes large compressed windows in order during preparation and restores 
     expect(descriptor.archive_bytes).toBeGreaterThan(coldCodec.MAX_COLD_ARCHIVE_BYTES);
     expect(verification.mock.invocationCallOrder[0]).toBeLessThan(lastCompressionInSnapshot!);
     expect(publishedBeforeClose).toBe(chunks.length);
-    expect(verification.mock.calls.map(([, chunk]) => chunk.archive_name)).toEqual(
-      chunks.map((chunk) => chunk.archive_name),
-    );
+    const names = chunks.map((chunk) => chunk.archive_name);
+    const verified = verification.mock.calls.map(([, chunk]) => chunk.archive_name);
+    expect(verified.slice(0, publishedBeforeClose)).toEqual(names);
+    expect(verified.slice(publishedBeforeClose)).toEqual(names);
     await expect(
       restoreSessionColdTranscriptInWorker(
         restorationPlan(descriptor),
