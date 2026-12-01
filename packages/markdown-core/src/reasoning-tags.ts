@@ -468,6 +468,15 @@ export function createReasoningTagTextPartitioner(): ReasoningTagTextPartitioner
               processEnd = source.length;
             } else if (stableCode && heldCodeSpan) {
               processEnd = heldCodeSpan[1];
+              // A block ends at its closing line. Only cross its line ending for an
+              // adjacent close; the next Markdown line may still become a table header.
+              if (
+                mayResolveHeldReasoning &&
+                ownership?.regions.some((region) => region.block && region.end === processEnd)
+              ) {
+                processEnd +=
+                  /^(?:\r\n?|\n)(?=<\/)/u.exec(source.slice(processEnd))?.[0].length ?? 0;
+              }
               while (processEnd < source.length) {
                 const char = source.charAt(processEnd);
                 if (char === "\r" || char === "\n" || char === "<" || char === "`") {

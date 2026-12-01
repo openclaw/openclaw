@@ -1,6 +1,7 @@
 import MarkdownIt, { type MarkdownIt as MarkdownItParser, type Token } from "markdown-it";
 import markdownItCjkFriendly from "markdown-it-cjk-friendly";
 import { escapeHtml } from "../../../src/shared/html-escape.js";
+import { SKILL_REFERENCE_TOKEN } from "../lib/chat/skill-reference-token.ts";
 import { fileKindForPath, shortestFileLabels } from "./file-kind.ts";
 import { isGitHubHost } from "./github-link-eligibility.ts";
 import {
@@ -625,6 +626,54 @@ export function createMarkdownParser(): MarkdownItParser {
       : code;
   };
   installMarkdownHumanMentions(markdownParser);
+  // Run after link classification but before Markdown merges escaped dollars into prose.
+  markdownParser.core.ruler.before("text_join", "skill-references", (state) => {
+    // SAFETY: Markdown render options are supplied by markdown.ts.
+    const references = (state.env as Partial<MarkdownRenderEnv> | undefined)?.skillReferences;
+    if (!references?.length) {
+      return;
+    }
+    const labels = new Map(references);
+    for (const children of markdownInlineChildren(state.tokens)) {
+      let linkDepth = 0;
+      for (let index = 0; index < children.length; index++) {
+        const token = children[index]!;
+        if (token.type === "link_open" || token.type === "link_close") {
+          linkDepth += token.nesting;
+        }
+        if (token.type !== "text" || linkDepth || !token.content.includes("$")) {
+          continue;
+        }
+        index = replaceMarkdownTextMatches(
+          state,
+          children,
+          index,
+          SKILL_REFERENCE_TOKEN,
+          (match) => {
+            const literal = match[0].replace(/:+$/u, "");
+            const label = labels.get(literal);
+            if (!label) {
+              return null;
+            }
+            const chip = new state.Token("skill_reference", "", 0);
+            chip.content = label;
+            chip.markup = literal;
+            const punctuation = match[0].slice(literal.length);
+            if (!punctuation) {
+              return [chip];
+            }
+            const suffix = new state.Token("text", "", 0);
+            suffix.content = punctuation;
+            return [chip, suffix];
+          },
+        );
+      }
+    }
+  });
+  markdownParser.renderer.rules.skill_reference = (tokens, index) => {
+    const token = tokens[index]!;
+    return `<span class="chat-skill-reference" title="${escapeHtml(token.markup)}">${escapeHtml(token.content)}</span>`;
+  };
   // Link owners run first; preserve reference metadata before text tokens are joined.
   markdownParser.core.ruler.before("text_join", "hex-colors", (state) => {
     if (state.env.mode !== "message") {

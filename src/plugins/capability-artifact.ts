@@ -20,6 +20,7 @@ import { createPluginCache, withPluginCache } from "./plugin-cache.js";
 type PluginArtifactInspectionContext = {
   config?: OpenClawConfig;
   currentArtifactDir?: string;
+  inspectingPreviousArtifact?: boolean;
 };
 
 function resolvePluginArtifactManifests(
@@ -90,10 +91,16 @@ function resolvePluginArtifactManifests(
   }
   // Explicit paths keep runtime precedence; ordinary package entries all use their root manifest.
   loadPaths.push(artifactRoot);
-  const packageDiscovery = discoverConfiguredPluginLoadPaths({
-    loadPaths: [artifactRoot],
+  // Reading the prior declaration does not activate that package. Its plugin API
+  // may belong to the host we just replaced; the staged replacement must still run here.
+  const discoveryOptions = {
     env,
     deduplicate: true,
+    inspectingPreviousArtifact: context.inspectingPreviousArtifact,
+  };
+  const packageDiscovery = discoverConfiguredPluginLoadPaths({
+    ...discoveryOptions,
+    loadPaths: [artifactRoot],
   });
   const packageSources = new Set(
     packageDiscovery.candidates.map(
@@ -103,11 +110,12 @@ function resolvePluginArtifactManifests(
   const discovery =
     loadPaths.length === 1
       ? packageDiscovery
-      : discoverConfiguredPluginLoadPaths({ loadPaths, env, deduplicate: true });
+      : discoverConfiguredPluginLoadPaths({ ...discoveryOptions, loadPaths });
   const registry = loadPluginManifestRegistryCore({
     config: { plugins: { load: { paths: loadPaths } } },
     env,
     installRecords: {},
+    inspectingPreviousArtifact: context.inspectingPreviousArtifact,
     discovery: {
       // Only physical package entries inherit managed ownership, including configured overrides.
       candidates: discovery.candidates.filter((candidate) =>

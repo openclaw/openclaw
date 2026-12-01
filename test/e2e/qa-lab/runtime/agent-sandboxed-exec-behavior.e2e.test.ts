@@ -28,6 +28,8 @@ test("host:auto executes inside the resolved Docker sandbox", async () => {
   await fs.mkdir(path.join(workspaceDir, ".openclaw", "sandbox-skills", "skills"), {
     recursive: true,
   });
+  await fs.chmod(workspaceDir, 0o777);
+  await fs.chmod(path.join(workspaceDir, ".openclaw"), 0o555);
   await fs.mkdir(outsideDir, { recursive: true });
   await fs.writeFile(
     outsideScript,
@@ -49,6 +51,7 @@ test("host:auto executes inside the resolved Docker sandbox", async () => {
       docker: {
         image: process.env.OPENCLAW_SANDBOX_TEST_IMAGE ?? "openclaw-sandbox:trixie-slim",
         containerPrefix: `oc-qa-exec-${process.pid}-`,
+        user: "1000:1000",
       },
       browser: { enabled: false },
       prune: { idleHours: 0, maxAgeDays: 0 },
@@ -85,6 +88,8 @@ test("host:auto executes inside the resolved Docker sandbox", async () => {
         'if [ -x "$OUTSIDE_SCRIPT" ]; then "$OUTSIDE_SCRIPT"; exit 41; fi',
         'test ! -e "$OUTSIDE_SCRIPT"',
         "test -f /.dockerenv",
+        'test "$(id -u)" = 1000 && test "$TMPDIR:$TMP:$TEMP" = /tmp:/tmp:/tmp',
+        'temporary=$(mktemp) && rm "$temporary"',
         "grep -Eq ' /workspace ' /proc/self/mountinfo",
         "printf 'sandbox-ok\\n' > /workspace/container-marker.txt",
         "printf 'sandbox-ok\\n'",
@@ -114,6 +119,7 @@ test("host:auto executes inside the resolved Docker sandbox", async () => {
       await execDocker(["rm", "-f", runtimeId], { allowFailure: true });
     }
     env.restore();
+    await fs.chmod(path.join(workspaceDir, ".openclaw"), 0o755);
     await fs.rm(root, { recursive: true, force: true });
   }
 }, 120_000);

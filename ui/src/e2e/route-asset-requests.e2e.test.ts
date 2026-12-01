@@ -6,6 +6,10 @@ import { startControlUiBenchGatewayServer } from "../../../scripts/lib/control-u
 import "../../../src/test-utils/prepare-compiled-subprocesses.ts";
 // Scenario probes use the action-timing owner's optional Window hook.
 import "../../../scripts/lib/control-ui-engine-action-timing.ts";
+import {
+  filterInstalledDiscoverySkills,
+  openInstalledDiscoverySkills,
+} from "../../../scripts/lib/control-ui-engine-page-interactions.ts";
 import { createEnginePageScenarios } from "../../../scripts/lib/control-ui-engine-page-scenarios.ts";
 import { frames } from "../../../scripts/lib/control-ui-interaction-navigation.ts";
 import {
@@ -44,7 +48,8 @@ const suite = createControlUiE2eSuite({
 });
 // First visits must not regain the removed request wave or eager Markdown reader.
 const readyWindowRequestLimits = {
-  skills: 28,
+  // The two Customize sidebar assets can settle before page readiness on Linux.
+  skills: 30,
   // The three Settings sidebar assets can settle before page readiness on Linux.
   "skill-settings": 31,
   plugins: 56,
@@ -148,27 +153,12 @@ suite.define(() => {
           expect(readerRequests).toBe(0);
         }
         if (route === "skills") {
-          // The measured first visit ends at the shelf. Opening the full inventory is later work.
-          await page.locator(".skill-installed-shelf").click();
-          await page.waitForFunction(() => {
-            const discovery = document.querySelector(".skill-discovery");
-            return (
-              discovery !== null &&
-              discovery.querySelector('[data-skill-id="local:data-skill-0000"]') !== null &&
-              discovery.querySelector('[data-skill-id="local:data-skill-0999"]') !== null &&
-              discovery.querySelector("[aria-setsize]")?.getAttribute("aria-setsize") === "1000"
-            );
-          });
-          const search = page.locator(".skill-discovery input[type=search]");
-          await search.fill("Data skill 0999");
-          await page.waitForFunction(() => {
-            const rows = document.querySelectorAll(".skill-discovery [data-skill-id]");
-            return (
-              rows.length === 1 &&
-              rows[0]?.getAttribute("data-skill-id") === "local:data-skill-0999"
-            );
-          });
-          await search.fill("");
+          await openInstalledDiscoverySkills(page);
+          await filterInstalledDiscoverySkills(page);
+          expect(readerRequests, "Opening the installed list still does not load its reader").toBe(
+            0,
+          );
+          await page.locator(".skill-discovery input[type=search]").fill("");
           await page.waitForFunction(() =>
             document.querySelector('.skill-discovery [aria-setsize="1000"]'),
           );
@@ -176,20 +166,24 @@ suite.define(() => {
           const held = await holdModuleResponse(page, reader);
           try {
             await page
-              .getByRole("button", { name: "Open Data skill 0000 details", exact: true })
+              .getByRole("link", { name: "Open Data skill 0999 details", exact: true })
               .click();
             await held.request;
             expect(held.requests()).toBeGreaterThan(0);
             const title = page.getByRole("heading", {
               level: 1,
-              name: "Data skill 0000",
+              name: "Data skill 0999",
               exact: true,
             });
             await page.locator('.skill-page[aria-busy="true"]').waitFor({ state: "visible" });
             expect(await title.count()).toBe(0);
             held.release();
             await title.waitFor({ state: "visible" });
-            expect(new URL(page.url()).pathname).toContain("/skills/installed/");
+            expect(new URL(page.url()).pathname).toBe("/skills/installed/data-skill-0999");
+            await page
+              .locator(".skill-page")
+              .getByRole("heading", { name: "Data skill 0999 instructions", exact: true })
+              .waitFor();
           } finally {
             held.release();
           }

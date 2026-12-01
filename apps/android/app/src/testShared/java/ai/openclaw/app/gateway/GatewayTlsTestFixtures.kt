@@ -18,6 +18,7 @@ package ai.openclaw.app.gateway
 import kotlinx.coroutines.CompletableDeferred
 import okhttp3.Call
 import okhttp3.EventListener
+import okhttp3.Handshake
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.WebSocket
@@ -146,6 +147,7 @@ internal fun gatewayTlsTestFixture(
 internal class GatewayTlsTestObservation {
   val failure = CompletableDeferred<Throwable>()
   val peerCertificates = AtomicReference<List<X509Certificate>>(emptyList())
+  val handshake = AtomicReference<Handshake?>()
   val hostnameAccepted = AtomicBoolean(false)
 
   fun observe(client: OkHttpClient): OkHttpClient {
@@ -173,7 +175,10 @@ internal class GatewayTlsTestObservation {
       override fun onOpen(
         webSocket: WebSocket,
         response: Response,
-      ) = listener.onOpen(webSocket, response)
+      ) {
+        handshake.set(response.handshake)
+        listener.onOpen(webSocket, response)
+      }
 
       override fun onMessage(
         webSocket: WebSocket,

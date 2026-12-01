@@ -20,10 +20,11 @@ import {
   ERROR_DETAILS_HINT,
   ERROR_PREFIX_RE,
 } from "./assistant-request-failure-copy.js";
+import { formatBillingErrorMessage, renderBillingErrorDetail } from "./billing-error-detail.js";
 import { classifyFailoverReasonCore } from "./classify-core.js";
 import {
   AUTH_PROFILE_COOLDOWN_ERROR_CODE,
-  CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
+  CLI_LIVE_SESSION_REFUSAL_TEXT,
   MODEL_CHAT_REJECTED_CODE,
   MODEL_CHAT_REJECTED_TEXT,
   MODEL_CHAT_UNSUPPORTED_TEXT,
@@ -40,6 +41,8 @@ import {
   type ProviderRequestFacet,
 } from "./request-error-facets.js";
 import type { FailoverClassification, FailoverReason } from "./signal.js";
+
+export { formatBillingErrorMessage } from "./billing-error-detail.js";
 
 const RATE_LIMIT_ERROR_USER_MESSAGE =
   "⚠️ The AI service needs a short break. Please try again in a few minutes.";
@@ -62,9 +65,7 @@ export const renderFailoverCodeUserCopy = (code: unknown): string | undefined =>
           ? RATE_LIMIT_ERROR_USER_MESSAGE
           : code === "refresh_contention"
             ? OAUTH_REFRESH_CONTENTION_USER_TEXT
-            : code === CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE
-              ? "⚠️ This host is low on memory, so it could not start another session. Try again after active conversations finish."
-              : undefined;
+            : CLI_LIVE_SESSION_REFUSAL_TEXT.get(code);
 const MODEL_CAPACITY_ERROR_USER_MESSAGE =
   "⚠️ Selected model is at capacity. Try a different model, or wait and retry.";
 const OVERLOADED_ERROR_USER_MESSAGE =
@@ -81,27 +82,6 @@ const PROVIDER_PROMPT_SIZE_LIMIT_USER_MESSAGE =
 const PROVIDER_PROMPT_SIZE_ERROR_PARSE_MAX_LENGTH = 16_384;
 const NON_ERROR_PROVIDER_PAYLOAD_MAX_LENGTH = 16_384;
 const NON_ERROR_PROVIDER_PAYLOAD_PREFIX_RE = /^codex\s*error(?:\s+\d{3})?[:\s-]+/i;
-
-/** Format billing copy with optional provider/model and credential context. */
-export function formatBillingErrorMessage(
-  provider?: string,
-  model?: string,
-  authMode?: string,
-): string {
-  const providerName = provider?.trim();
-  const modelName = model?.trim();
-  const providerLabel =
-    providerName && modelName ? `${providerName} (${modelName})` : providerName || undefined;
-  const isSubscriptionAuth = authMode === "oauth" || authMode === "token";
-  if (isSubscriptionAuth) {
-    return `⚠️ ${providerLabel ?? "API provider"} returned a billing error — check your account for subscription or usage limits, then try again.`;
-  }
-  return providerLabel
-    ? `⚠️ ${providerLabel} returned a billing error — check your account's balance and usage limits before trying again.`
-    : "⚠️ The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.";
-}
-
-const BILLING_ERROR_USER_MESSAGE = formatBillingErrorMessage();
 
 function extractProviderRateLimitMessage(raw: string): string | undefined {
   const withoutPrefix = raw.replace(ERROR_PREFIX_RE, "").trim();
@@ -323,7 +303,11 @@ export function renderSanitizedUserFacingText(
       ? formatRawAssistantErrorForUi(trimmed)
       : sanitized;
   }
+  if (renderBillingErrorDetail(trimmed) === trimmed) {
+    return trimmed;
+  }
   for (const format of [
+    renderCodexCredentialPlaceholderCopy,
     formatCommandErrorForUser,
     formatExecDeniedUserMessage,
     formatDiskSpaceErrorCopy,
@@ -350,7 +334,7 @@ export function renderSanitizedUserFacingText(
   }
   if (reason === "billing" || reason === "rate_limit" || reason === "overloaded") {
     return reason === "billing"
-      ? BILLING_ERROR_USER_MESSAGE
+      ? formatBillingErrorMessage(undefined, undefined, undefined, trimmed)
       : renderRateLimitOrOverloadedCopy({ reason, raw: trimmed });
   }
   // Labeled HTTP statuses require the full grammar; keep provider retry detail above.
@@ -535,7 +519,7 @@ export function renderRateLimitReplyCopy(
   }
 
   if (attempts.some((attempt) => attempt.reason === "billing") || params.reason === "billing") {
-    return BILLING_ERROR_USER_MESSAGE;
+    return renderBillingReplyCopy({ ...params, rawError: params.message });
   }
   if (attempts.length === 0) {
     if (params.reason === "rate_limit" && isPeriodicUsageLimitErrorMessage(providerMessage)) {
@@ -581,9 +565,13 @@ export function renderBillingReplyCopy(params: {
   provider?: string;
   model?: string;
   authMode?: string;
+  rawError?: string;
   attempts?: readonly ReplyFallbackAttempt[];
 }): string {
   const attempts = params.attempts ?? [];
+  const detail = attempts.length
+    ? attempts.find((attempt) => attempt.reason === "billing")?.error
+    : params.rawError;
   const billingFailure =
     attempts.length > 0
       ? attempts.find(
@@ -599,8 +587,9 @@ export function renderBillingReplyCopy(params: {
         billingFailure.provider,
         billingFailure.model,
         billingFailure.authMode,
+        detail,
       )
-    : BILLING_ERROR_USER_MESSAGE;
+    : formatBillingErrorMessage(undefined, undefined, undefined, detail);
 }
 
 export function renderMissingApiKeyReplyCopy(params?: {
@@ -628,6 +617,16 @@ const CODEX_SESSION_GENERATION_NOT_CURRENT_RE =
 const CODEX_EXECUTION_NODE_DISCONNECTED_RE =
   /^Codex execution node disconnected; start a fresh attempt\. \((?:execution node (?:failed|disconnected)|execution socket (?:closed|failed))(?:: [^\r\n]{1,240})?\)(?:\r?\n|$)/u;
 
+// Codex forwards the provider's message without its structured refusal code.
+const CODEX_CREDENTIAL_PLACEHOLDER_REFUSAL_RE =
+  /^unexpected status 403 Forbidden: A credential placeholder in the request body cannot be forwarded\. Remove the reference from conversation history or restore provider access; body credential rewriting is disabled\.(?:, (?:url|cf-ray|request id|auth error|auth error code): [^\r\n]+)?$/u;
+
+function renderCodexCredentialPlaceholderCopy(message: string): string | null {
+  return CODEX_CREDENTIAL_PLACEHOLDER_REFUSAL_RE.test(message)
+    ? "A credential placeholder blocked the request. Check what ran. If the placeholder is in history, start a new chat without that output."
+    : null;
+}
+
 export function renderCodexAppServerFailureCopy(message: string): string | null {
   const normalizedMessage = message.trim();
   if (CODEX_SESSION_GENERATION_NOT_CURRENT_RE.test(normalizedMessage)) {
@@ -642,7 +641,7 @@ export function renderCodexAppServerFailureCopy(message: string): string | null 
   if (CODEX_APP_SERVER_TURN_COMPLETION_IDLE_TIMEOUT_RE.test(normalizedMessage)) {
     return "⚠️ Codex hasn't confirmed whether the task finished. It may still be running. Check the conversation in the OpenClaw app before trying again.";
   }
-  return null;
+  return renderCodexCredentialPlaceholderCopy(normalizedMessage);
 }
 
 const CLI_BACKEND_NO_OUTPUT_STALL_RE =

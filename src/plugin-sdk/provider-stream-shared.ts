@@ -42,6 +42,7 @@ export {
 } from "@openclaw/ai/internal/google-model-family";
 export {
   applyAnthropicRefusal,
+  applyAnthropicThinkingBindingControls,
   isAnthropicOAuthApiKey,
   resolveAnthropicServerCompactionPlan,
   resolveAnthropicThinkingEffort,

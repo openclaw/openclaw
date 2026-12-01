@@ -7,6 +7,7 @@ import { stampAgentControls } from "../../interactive/agent-control.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { normalizeMessageChannel } from "../../utils/message-channel-normalize.js";
+import { scheduledDiscordReadAccount } from "../scheduled-discord-read.js";
 import { normalizeConversationReadInvocationOrigin } from "./conversation-read-origin.js";
 import { resolveChannelDefaultAccountId } from "./helpers.js";
 import {
@@ -133,6 +134,7 @@ function resolveScheduledMessageActionAccess(params: {
   authorization?: MessageActionAuthorization;
   action: ChannelMessageActionName;
   channel: string;
+  actionParams: Record<string, unknown>;
   accountId?: string | null;
 }): ScheduledMessageActionAccess | undefined {
   const authority = params.authorization?.scheduled;
@@ -145,10 +147,22 @@ function resolveScheduledMessageActionAccess(params: {
   if (policy.mode === "trusted") {
     return { kind: "trusted-operator", assertCurrent };
   }
-  if (!params.accountId || normalizeAccountId(params.accountId) !== policy.ownerAccountId) {
+  const readAccount = scheduledDiscordReadAccount(
+    authority,
+    params.action,
+    params.channel,
+    params.actionParams,
+  );
+  if (
+    !params.accountId ||
+    normalizeAccountId(params.accountId) !== (readAccount ?? policy.ownerAccountId)
+  ) {
     throw new Error(
       `Scheduled ${params.channel}:${params.action} cannot use another creator account.`,
     );
+  }
+  if (readAccount) {
+    return { kind: "account", assertCurrent };
   }
   if (params.action === "channel-edit" && normalizeMessageChannel(params.channel) === "discord") {
     const requester = authority.channelRequester;
@@ -169,6 +183,7 @@ function resolveScheduledMessageActionAccess(params: {
   if (
     !origin ||
     origin.kind === "unknown" ||
+    origin.kind === "control-ui" ||
     (origin.kind === "external" && normalizeMessageChannel(params.channel) !== origin.channel)
   ) {
     throw new Error(
@@ -303,6 +318,7 @@ function prepareMessageActionReadContext(
           authorization: ctx.messageActionAuthorization,
           action,
           channel: ctx.channel,
+          actionParams: ctx.params,
           accountId: ctx.accountId,
         })
       : undefined;
@@ -338,7 +354,9 @@ function prepareMessageActionReadContext(
           assertDashboardReadCurrent?.();
           scheduledAccess?.assertCurrent();
           if (!authority?.()) {
-            throw new Error(`Plugin ${ctx.channel} read authority is no longer active.`);
+            throw new Error(
+              `Plugin ${ctx.channel} was reloaded during the read. Retry the action.`,
+            );
           }
         }
       : undefined;
@@ -361,7 +379,9 @@ function prepareMessageActionReadContext(
           ? undefined
           : resolveChannelPluginRegistration(ctx.channel, { loadedOnly: true });
       if (current?.plugin !== registration.plugin || current.origin !== registration.origin) {
-        throw new Error(`Plugin ${ctx.channel} alias authority is no longer active.`);
+        throw new Error(
+          `Plugin ${ctx.channel} was reloaded during alias resolution. Retry the action.`,
+        );
       }
     },
   };
@@ -479,6 +499,7 @@ async function prepareScheduledMessageWriteContext(
     authorization: ctx.messageActionAuthorization,
     action,
     channel: ctx.channel,
+    actionParams: ctx.params,
     accountId,
   });
   if (!access) {
@@ -674,7 +695,7 @@ export async function dispatchChannelMessageAction(
   const assertCurrent = () => {
     if (!open) {
       throw new Error(
-        `Scheduled ${context.channel}:${context.action} invocation is no longer active.`,
+        `Scheduled ${context.channel}:${context.action} invocation ended. Retry the action.`,
       );
     }
     context.assertDirectAdapterHandoff?.();

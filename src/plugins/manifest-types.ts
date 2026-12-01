@@ -329,12 +329,28 @@ export type PluginManifestControlUi = {
   styles?: string[];
   /** SVG used for this plugin's side-panel picker entries and tabs, relative to its root. */
   panelIcon?: string;
+  /** SVG used for this plugin's sidebar navigation entries, relative to its root. */
+  navigationIcon?: string;
   /** Omission retains ordinary runtime activation. */
   activation?: "settings-only";
-  settingsViews?: import("../../packages/gateway-protocol/src/plugin-control-ui-settings.js").ControlUiSettingsPlacement[];
+  settingsViews?: PluginManifestControlUiSettingsView[];
 };
 
-export type PluginManifestMcpServer = Record<string, unknown>;
+/** A host-owned Settings placement and the settings its packaged view draws. */
+export type PluginManifestControlUiSettingsView =
+  import("../../packages/gateway-protocol/src/plugin-control-ui-settings.js").ControlUiSettingsPlacement & {
+    /**
+     * Every setting ID the view draws, with the row's English title. IDs continue
+     * `channels.<owned channel>.`, `plugins.entries.<plugin id>.` or the UI-only
+     * `plugin.<plugin id>.`; a key ending in `.*` names one row per item.
+     */
+    settings: Readonly<Record<string, { readonly label: string }>>;
+  };
+
+export type PluginManifestMcpServer = Record<string, unknown> & {
+  /** Path inside this plugin's config that must be exactly true to activate this server. */
+  enabledByConfig?: string[];
+};
 
 export type PluginManifestConfigLiteral = string | number | boolean | null;
 
@@ -462,6 +478,12 @@ export type PluginManifest = {
   /** Provider ids that should auto-enable this plugin when referenced in auth/config/models. */
   autoEnableWhenConfiguredProviders?: string[];
   kind?: PluginKind | PluginKind[];
+  /**
+   * Memory slot owner opt-in: while this plugin owns `plugins.slots.memory`, every other
+   * enabled memory plugin loads as a passive backend it can open. Per-plugin
+   * `plugins.entries.<id>.memoryBackend: false` keeps one out.
+   */
+  memoryBackends?: boolean;
   /** Context engine registration IDs owned by this plugin before runtime loading. */
   contextEngineIds?: string[];
   /** How a reload of this plugin treats agent turns that are running when it starts. */

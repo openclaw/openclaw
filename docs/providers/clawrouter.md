@@ -478,7 +478,7 @@ different key or silently replacing the configured search provider.
 ## Image generation
 
 The bundled plugin also registers ClawRouter with the native image runtime,
-`image_generate` tool, and `openclaw infer image generate` CLI. Text-only requests
+`image_generate` tool, and `openclaw infer image generate` CLI. OpenAI text-only requests
 use `/v1/images/generations`; requests with reference images use the JSON
 `/v1/images/edits` route without changing the selected model. The ClawRouter
 deployment must support the requested route. Masks, variations, and streaming
@@ -521,6 +521,36 @@ downloads and private-network checks. Cancellation and the request deadline
 cover catalog lookup, generation, and result downloads. Prompt, image-count, and
 explicit size bounds come from that model’s current catalog generation limits;
 unknown limits do not authorize generation.
+
+### Native Google images
+
+The exact `google/gemini-3.1-flash-image` and `google/gemini-3-pro-image`
+identities require a fresh, same-key catalog offer from `google-gemini` with
+`image.generate`, request `google.image_generate` and response `google.image`.
+Native offers call `/v1/native/google-gemini/v1beta/models/{upstream}:generateContent`.
+Manifest offers call the advertised `image_generate` endpoint with
+`{ body, pathParams: { model: selectedUpstream } }`. No generic Chat route or
+unqualified Interactions operation substitutes for this contract.
+
+The actual image runtime shares Google's native request and image decoder with
+the direct provider. It accepts a prompt and at most five inline PNG/JPEG/WebP
+references, the frozen aspect ratios, and `1K`/`2K`/`4K` geometry.
+One call performs one generation; a four-image output bound is not a request for
+four images. Count overrides above one, HEIC/HEIF, provider-specific options,
+file references and remote assets are not supported by this qualified wrapper.
+
+Request and response JSON are each bounded to 8 MiB. Complete STOP output,
+explicit supported MIME types and valid image siblings are required; up to four
+outputs share a 4 MiB decoded limit. Cancellation remains active through EOF.
+The client neither follows generation redirects nor repeats a paid POST.
+Only the selected ClawRouter key is sent; native Google credentials and
+credential-header overrides are rejected.
+
+Catalog eligibility is required for every request; stale, foreign, revoked or
+unsupported offers fail before generation. Missing pricing stays unknown.
+ClawRouter's upstream-dollar hard-budget guard and explicit policy-fixed billing
+remain distinct. Client support does not activate the source-owned declaration
+or certify Worker integration; those require the matching runtime and snapshot.
 
 ## Native Gradium speech
 
@@ -572,6 +602,22 @@ Synthesis redirects are rejected, and complete binary reads retain the caller's
 deadline and the smaller of its configured audio cap and 16 MiB. No streaming, WebSocket, or live billing
 qualification is implied.
 
+## Explicit Google continuation
+
+For a qualified native Google stream, a completed `CONTINUATION` response can
+return an opaque `providerReplay` receipt. Typed transport callers can pass it as
+`GoogleContinuationOptions.googleContinuation` on a separate call with the
+original input and generation settings. The client checks the model, endpoint,
+session, profile and dispatched credential before sending the token. It does not
+start a continuation automatically or retry with an upstream key.
+
+The receipt is available only after the complete HTTP body, including when an
+SSE `DONE` marker arrives earlier. Interrupted, malformed or canceled responses
+do not supply replay evidence. The router must independently verify the original
+principal and grant and admit and settle each hop. This client support does not
+activate an unavailable model or supply a tariff. Direct Google behavior is
+unchanged.
+
 ## Quotas and usage
 
 ClawRouter's `/v1/usage` response feeds the normal OpenClaw provider-usage
@@ -619,10 +665,10 @@ shows the pool of the policy your agents route through. The key stays on the
 Gateway and is never included in the page response.
 
 Pool visibility is opt-in on the ClawRouter policy. If it is hidden, ask your
-ClawRouter admin to enable pool status for that policy. An older deployment
-without `/v1/pool` reports that an update is needed; rejected keys and temporary
-connection failures have separate next-step messages. These states do not
-prevent model calls or the existing `/v1/usage` snapshot.
+ClawRouter admin to enable pool status for that policy. A deployment without
+`/v1/pool` reports that it does not provide pool status. The pool page distinguishes a
+rejected key from other load failures. These states do not prevent model calls
+or the existing `/v1/usage` snapshot.
 
 ## Troubleshooting
 
@@ -634,6 +680,14 @@ with another available model. An explicit chat model pin still prevents silent
 model switching; a cron job's own model and fallback list remain independent of
 that pin. Router-key authentication failures and router budget denials retain
 their normal credential cooldown behavior.
+
+ClawRouter owns account rotation and per-model capacity, so a ClawRouter failure
+classified as a rate limit or overload never puts the ClawRouter key into a local
+cooldown, even with a day-long `Retry-After`. Other ClawRouter models stay
+selectable, and the limited model stays eligible: a later request for it asks
+ClawRouter again. A `429` that reports a billing or budget denial still cools
+down the key. A rate-limit cooldown that an earlier release stored for the key
+stops blocking requests after the update.
 
 `invalid_request_error` alone does not identify the cause: Anthropic also uses it
 for exhausted upstream credits. Check the bounded, credential-redacted
