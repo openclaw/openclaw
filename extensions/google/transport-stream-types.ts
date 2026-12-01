@@ -5,7 +5,11 @@ import type {
   ProviderModel,
   SimpleStreamOptions,
 } from "openclaw/plugin-sdk/llm";
-import type { GoogleStreamChunk } from "openclaw/plugin-sdk/provider-transport-runtime";
+import type {
+  buildGuardedModelFetch,
+  GoogleStreamChunk,
+  prepareFinalModelRequestJson,
+} from "openclaw/plugin-sdk/provider-transport-runtime";
 import type { GoogleThinkingLevel } from "./thinking-api.js";
 
 /** Explicit replay of a completed ClawRouter Google response; never starts a hop itself. */
@@ -63,3 +67,18 @@ export type GoogleSseAttempt =
       chunks: AsyncGenerator<GoogleStreamChunk>;
     }
   | { type: "timeout" };
+
+export type GoogleSseAttemptParams = {
+  guardedFetch: ReturnType<typeof buildGuardedModelFetch>;
+  url: string;
+  headers: Record<string, string>;
+  request: GoogleGenerateContentRequest;
+  videoSlots: Record<string, unknown>[];
+  finalJson?: ReturnType<typeof prepareFinalModelRequestJson>;
+  parentSignal?: AbortSignal;
+  firstResponseTimeoutMs: number;
+  errorPrefix: string;
+  model: GoogleTransportModel;
+  options: GoogleTransportOptions | undefined;
+  requireEof?: boolean;
+};

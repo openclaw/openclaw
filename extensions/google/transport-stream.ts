@@ -71,6 +71,7 @@ import type {
   CanonicalGoogleTransportApi,
   GoogleGenerateContentRequest,
   GoogleSseAttempt,
+  GoogleSseAttemptParams,
   GoogleTransportApi,
   GoogleTransportModel,
   GoogleTransportOptions,
@@ -365,20 +366,7 @@ function createChildSignal(parent: AbortSignal | undefined, timeoutMs: number) {
   };
 }
 
-async function openGoogleSseAttempt(params: {
-  guardedFetch: ReturnType<typeof buildGuardedModelFetch>;
-  url: string;
-  headers: Record<string, string>;
-  request: GoogleGenerateContentRequest;
-  videoSlots: Record<string, unknown>[];
-  finalJson?: ReturnType<typeof prepareFinalModelRequestJson>;
-  parentSignal?: AbortSignal;
-  firstResponseTimeoutMs: number;
-  errorPrefix: string;
-  model: GoogleTransportModel;
-  options: GoogleTransportOptions | undefined;
-  requireEof?: boolean;
-}): Promise<GoogleSseAttempt> {
+async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<GoogleSseAttempt> {
   const attemptSignal =
     params.firstResponseTimeoutMs > 0
       ? createChildSignal(params.parentSignal, params.firstResponseTimeoutMs)
