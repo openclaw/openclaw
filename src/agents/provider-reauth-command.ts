@@ -1,9 +1,6 @@
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { formatCliCommand } from "../cli/command-format.js";
-
-function quotePosixShellArg(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
+import { shellEscapeBackslash } from "../shared/shell-quote.js";
 
 export function buildProviderReauthCommand(
   provider: string,
@@ -14,7 +11,7 @@ export function buildProviderReauthCommand(
     return undefined;
   }
   return formatCliCommand(
-    `openclaw models auth login --provider ${quotePosixShellArg(trimmed)} --force`,
+    `openclaw models auth login --provider ${shellEscapeBackslash(trimmed)} --force`,
     env,
   );
 }
