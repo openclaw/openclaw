@@ -1278,20 +1278,18 @@ select.settings-select:not([multiple]) {
       & option:disabled {
         opacity: 0.5;
       }
-    }
 
-    @starting-style {
-      .field select:not([multiple], [size]):open::picker(select),
-      select.settings-select:not([multiple], [size]):open::picker(select) {
-        opacity: 0;
-        scale: 0.95;
+      @starting-style {
+        &:open::picker(select) {
+          opacity: 0;
+          scale: 0.95;
+        }
       }
-    }
 
-    @media (prefers-reduced-motion: reduce) {
-      .field select:not([multiple], [size])::picker(select),
-      select.settings-select:not([multiple], [size])::picker(select) {
-        transition: none;
+      @media (prefers-reduced-motion: reduce) {
+        &::picker(select) {
+          transition: none;
+        }
       }
     }
   }
