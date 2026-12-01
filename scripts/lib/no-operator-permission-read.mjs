@@ -51,7 +51,7 @@ export const ADMISSION_FILES = new Map([
   ["src/gateway/remote-control-ui-ingress.ts", 4],
   ["src/gateway/repository-integration-identity.ts", 2],
   ["src/gateway/server-chat-metadata-lifecycle.ts", 2],
-  ["src/gateway/server-methods/agents.ts", 6],
+  ["src/gateway/server-methods/agents-list.ts", 6],
   ["src/gateway/server-methods/chat-history-handler.ts", 2],
   ["src/gateway/server-methods/cron-wake.ts", 2],
   ["src/gateway/server-methods/device-scope-upgrade.ts", 3],

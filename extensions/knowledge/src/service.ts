@@ -56,6 +56,7 @@ type StoreHandlers = Omit<
 >;
 const WRITE_TOOLS = new Set([
   "knowledge_remember",
+  "knowledge_finish_conversation",
   "knowledge_memory_import_progress",
   "knowledge_relink",
   "knowledge_edit_body",
@@ -373,6 +374,37 @@ export function createKnowledgeService(
           },
           context,
         );
+      },
+      plan_conversations: (input, context) => {
+        if (context.source !== "tool") {
+          return Promise.reject(chatOnly());
+        }
+        const listed = context.tool.toolBindings?.knowledge_plan_conversations;
+        const sources =
+          typeof listed === "function"
+            ? input.sources.filter((row) => listed(row.sessionKey, row.updatedAt) === true)
+            : input.sources;
+        return call("planConversations")({ sources }, context);
+      },
+      finish_conversation: async (input, context) => {
+        if (context.source !== "tool") {
+          throw chatOnly();
+        }
+        const window = context.tool.toolBindings?.knowledge_finish_conversation;
+        const observed: unknown =
+          typeof window === "function" ? window(input.sessionKey, input.through) : undefined;
+        return {
+          ...(await agentChange("finishConversation")(
+            {
+              input,
+              ...(typeof observed === "number" ? { listedAt: observed } : {}),
+              recoverOnly: observed === "covered",
+            },
+            context,
+          )),
+          sessionKey: input.sessionKey,
+          through: input.through,
+        };
       },
       memory_import_progress: async (input, context) => {
         if (context.source !== "tool") {

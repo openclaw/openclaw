@@ -11,7 +11,10 @@ import {
 import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
 import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
-import { shouldInstallWithoutScriptsOnWindows } from "../infra/update-runner-git-commands.js";
+import {
+  prepareCandidateCommandEnv,
+  shouldInstallWithoutScriptsOnWindows,
+} from "../infra/update-runner-git-commands.js";
 import { fetchGitUpdateTarget } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
@@ -94,6 +97,7 @@ export async function prepareGit(params: {
   const steps: UpdateStepResult[] = [];
   let reason = "fetch-failed";
   let cleanupManager: (() => Promise<void>) | undefined;
+  let restoreWorkspace: (() => Promise<void>) | undefined;
   const remaining = () => {
     const ms = deadline - Date.now();
     if (ms <= 0) {
@@ -174,7 +178,15 @@ export async function prepareGit(params: {
       );
     }
     cleanupManager = manager.cleanup;
-    const pnpmEnv = manager.env ?? env;
+    const candidate = await prepareCandidateCommandEnv(
+      "pnpm",
+      manager.env ?? env,
+      releaseRoot,
+      runCommand,
+      remaining(),
+    );
+    restoreWorkspace = candidate.restoreWorkspace;
+    const pnpmEnv = candidate.env;
     await run(
       "install",
       [
@@ -228,6 +240,30 @@ export async function prepareGit(params: {
         }
       }
     }
+    if (restoreWorkspace) {
+      reason = "workspace-restore-failed";
+      const restore = restoreWorkspace;
+      restoreWorkspace = undefined;
+      await restore();
+      // The restorer preserves build edits. Publish only after checking those edits.
+      const args = [
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+        "--",
+        "pnpm-workspace.yaml",
+      ];
+      const status = await runCommand(gitCommandArgv(releaseRoot, args), {
+        cwd: releaseRoot,
+        env: gitReadOnlyEnvironment(args, { ...env, GIT_OPTIONAL_LOCKS: "0" }),
+        timeoutMs: remaining(),
+      });
+      if (status.code !== 0 || status.killed || status.signal || status.stdout.trim()) {
+        throw new Error(
+          status.stderr || "The prepared release's pnpm-workspace.yaml is not clean.",
+        );
+      }
+    }
     reason = "metadata-failed";
     const version = await readPackageVersion(releaseRoot);
     if (!version) {
@@ -236,17 +272,12 @@ export async function prepareGit(params: {
     const buildId = await readBuiltGatewayBuildId(releaseRoot);
     return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
   } catch (error) {
-    // Git owns its worktree registration; remove it before removing the staging prefix.
-    await runCommandWithTimeout(
-      gitCommandArgv(params.checkout, ["worktree", "remove", "--force", releaseRoot]),
-      {
-        timeoutMs: 30_000,
-        killProcessTree: true,
-      },
-    ).catch(() => undefined);
-    await fs.rm(params.staging, { recursive: true, force: true });
     return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
   } finally {
-    await cleanupManager?.();
+    try {
+      await restoreWorkspace?.();
+    } finally {
+      await cleanupManager?.();
+    }
   }
 }

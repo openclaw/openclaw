@@ -24,6 +24,8 @@ export type AgentRunContext = {
   completionSource?: "reply-dispatch";
   /** Retained background work cannot add automatic delivery to a private run. */
   sessionEventDelivery?: false;
+  /** Scheduling provenance retained by a completion, not a cron execution grant. */
+  sessionEventScheduledOrigin?: true;
   sessionKey?: string;
   /** Resolved agent owner, including for unscoped session keys. */
   agentId?: string;
@@ -37,6 +39,11 @@ export type AgentRunContext = {
   eventState?: AgentRunEventState;
   /** Model request numbering survives provider fallback within this registered run. */
   modelCallSequence?: { value: number };
+  /**
+   * Set when a candidate handed its settled, replay-unsafe turn to model fallback.
+   * Later candidates of this run continue the transcript instead of resubmitting input.
+   */
+  transcriptContinuation?: { unsettledTail: boolean };
   /** Accepted human input owns a reply even when the run began as an optional wake. */
   acceptedUserReply?: {
     operationalRunInstance: AgentRunDelegatedAuthority["operationalRunInstance"];
@@ -56,6 +63,8 @@ export type AgentRunContext = {
   projectSessionMessages?: boolean;
   /** Whether lifecycle events may update the shared session row. */
   projectSessionLifecycle?: boolean;
+  /** Publish the run lifecycle without counting it as new conversation activity. */
+  preserveSessionActivity?: true;
   /** Sticky diagnostic provenance only; never authorization for recovery work. */
   mainSessionRestartRecovery?: true;
   /** Active invocation state by job; admission permits one invocation per job. */

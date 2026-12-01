@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   normalizeConfig,
   resolveFastModeSupport,
+  resolveModelRoutes,
   resolveThinkingProfile,
 } from "./provider-policy-api.js";
 
@@ -181,5 +182,58 @@ describe("google provider policy public artifact", () => {
     expect(resolveFastModeSupport({ provider: "google", requestCapabilities, ...ctx })).toBe(
       expected,
     );
+  });
+});
+
+describe("Google AI Ultra plan routes", () => {
+  const authRequirements = (modelId: string) => {
+    const resolution = resolveModelRoutes({ provider: "google", modelId });
+    return resolution?.kind === "routes"
+      ? { ...resolution, routes: resolution.routes.map((route) => route.authRequirement) }
+      : resolution;
+  };
+
+  it("keeps plan turns on the plan and serves plan-only models only there", () => {
+    expect(authRequirements("gemini-4-hydrogen")).toEqual({
+      kind: "routes",
+      routes: ["subscription", "api-key"],
+      preferredAuthRequirement: "subscription",
+      keepAuthRequirement: true,
+    });
+    expect(authRequirements("gemini-4-neon")).toEqual({ kind: "routes", routes: ["subscription"] });
+  });
+
+  it.each([
+    ["gemini-4-argon", "google-interactions"],
+    ["gemini-2.5-pro", "google-interactions"],
+    ["gemma-4-26b-a4b-it", "google-generative-ai"],
+  ])("serves non-plan model %s only with a Gemini API key", (modelId, api) => {
+    const resolution = resolveModelRoutes({ provider: "google", modelId });
+    expect(resolution).toEqual({
+      kind: "routes",
+      routes: [expect.objectContaining({ authRequirement: "api-key", api })],
+    });
+  });
+
+  it("leaves authored endpoints on their single configured route", () => {
+    expect(
+      resolveModelRoutes({
+        provider: "google",
+        modelId: "gemini-4-hydrogen",
+        configuredProvider: { baseUrl: "https://proxy.example.com/v1beta" },
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps an authored API on the Gemini API key route", () => {
+    const resolution = resolveModelRoutes({
+      provider: "google",
+      modelId: "gemini-3.5-flash-lite",
+      configuredProvider: { api: "google-generative-ai" },
+    });
+    expect(resolution?.kind === "routes" && resolution.routes.map((route) => route.api)).toEqual([
+      "google-interactions",
+      "google-generative-ai",
+    ]);
   });
 });

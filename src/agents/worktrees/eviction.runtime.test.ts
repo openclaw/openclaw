@@ -166,6 +166,7 @@ it("recognizes a multi-commit squash, invalidates changed heads, and purges only
   }
   await git(repoRoot, ["merge", "--squash", squashed.id]);
   await git(repoRoot, ["commit", "-m", "landed squash"]);
+  const landed = await git(repoRoot, ["rev-parse", "HEAD"]);
   expect(
     (await git(repoRoot, ["cherry", "main", squashed.id]))
       .split("\n")
@@ -185,10 +186,37 @@ it("recognizes a multi-commit squash, invalidates changed heads, and purges only
     current.mockRestore();
     vi.unstubAllEnvs();
   }
+  await write(repoRoot, "upstream", "unrelated upstream work\n");
+  await git(repoRoot, ["add", "."]);
+  await commitFixture(repoRoot, "advance default");
+  await commitFixture(repoRoot, "empty default commit", true);
+  const advanced = (await git(repoRoot, ["rev-list", "HEAD~2..HEAD"])).split("\n");
+  const patches = vi.spyOn(gitExec, "executeGitCommandBuffered");
+  expect(await classify([squashed])).toEqual([{ id: "squashed", reason: "squashed" }]);
+  const history = patches.mock.calls.filter(([, args]) => args[0] === "log" && args.includes("-p"));
+  expect(history).toHaveLength(1);
+  const [, logArgs, options] = history[0]!;
+  const revisions = options?.input?.toString().trim() ?? logArgs.at(-1)!;
+  const rendered = revisions.includes("..")
+    ? (await git(repoRoot, ["rev-list", revisions])).split("\n")
+    : revisions.split("\n");
+  expect(rendered.toSorted()).toEqual(advanced.toSorted());
+  patches.mockClear();
+
   await write(squashed.path, "new-work", "unlanded\n");
   await git(squashed.path, ["add", "."]);
   await git(squashed.path, ["commit", "-m", "new work"]);
   expect(await classify([squashed])).toEqual([{ id: "squashed", reason: "idle-age" }]);
+  expect(patches.mock.calls.some(([, args]) => args[0] === "log" && args.includes("-p"))).toBe(
+    false,
+  );
+  patches.mockRestore();
+
+  await git(repoRoot, ["revert", "--no-edit", landed]);
+  const replay = { id: "replay", path: path.join(root, "replay"), repoRoot };
+  await git(repoRoot, ["worktree", "add", "-b", replay.id, replay.path]);
+  await git(replay.path, ["cherry-pick", landed]);
+  expect(await classify([replay])).toEqual([{ id: "replay", reason: "idle-age" }]);
 
   await git(repoRoot, ["remote", "add", "origin", "https://example.invalid/repo.git"]);
   expect(await classify([merged])).toEqual([{ id: "merged", reason: "idle-age" }]);
@@ -215,6 +243,45 @@ it("recognizes a multi-commit squash, invalidates changed heads, and purges only
   await expect(purgeCheckout({ id: "source", repoRoot, path: repoRoot }, [merged])).rejects.toThrow(
     "source repository",
   );
+});
+
+it("shares a history render when a range exceeds the commit cache", async () => {
+  const root = tempDirs.make("openclaw-eviction-wide-history-");
+  const repoRoot = await initializeGitFixture(root, "repo", "base", "base\n");
+  const base = await git(repoRoot, ["rev-parse", "HEAD"]);
+  const branches = ["first", "second"];
+  for (const branch of branches) {
+    const checkout = path.join(root, branch);
+    await git(repoRoot, ["worktree", "add", "-b", branch, checkout]);
+    await write(checkout, branch, branch);
+    await git(checkout, ["add", "."]);
+    await commitFixture(checkout, branch);
+  }
+  const commits = Array.from(
+    { length: 8_193 },
+    (_, i) =>
+      `commit refs/heads/main\ncommitter Fixture <fixture@example.invalid> ${i + 1} +0000\ndata 1\nx\n` +
+      (i === 0 ? `from ${base}\n\n` : "\n"),
+  ).join("");
+  await git(repoRoot, ["fast-import", "--quiet"], { input: commits });
+  const defaultHead = await git(repoRoot, ["rev-parse", "HEAD"]);
+  const records = await Promise.all(
+    branches.map(async (branch) => ({
+      id: branch,
+      branch,
+      repoRoot,
+      head: await git(repoRoot, ["rev-parse", branch]),
+      defaultHead,
+    })),
+  );
+  const patches = vi.spyOn(gitExec, "executeGitCommandBuffered");
+
+  expect(await classifyWorktreeEvictions(records)).toEqual(
+    branches.map((id) => ({ id, reason: "idle-age" })),
+  );
+  expect(
+    patches.mock.calls.filter(([, args]) => args[0] === "log" && args.includes("-p")),
+  ).toHaveLength(1);
 });
 
 it.each([

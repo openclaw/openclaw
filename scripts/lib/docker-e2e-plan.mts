@@ -571,6 +571,7 @@ function expandUpgradeSurvivorBaselineLanes(
           `OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_DIR="$PWD/.artifacts/upgrade-survivor/${name}"`,
           baselineSpec ? `OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC=${shellQuote(baselineSpec)}` : "",
           scenario ? `OPENCLAW_UPGRADE_SURVIVOR_SCENARIO=${shellQuote(scenario)}` : "",
+          scenario === "git-release" ? "OPENCLAW_UPGRADE_SURVIVOR_GIT_ROUTE=first-hop" : "",
         ]
           .filter(Boolean)
           .join(" ");

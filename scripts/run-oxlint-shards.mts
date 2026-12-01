@@ -189,7 +189,10 @@ export function createOxlintShards({
               index: index + 1,
               total: DEFAULT_CONSTRAINED_CORE_STRIPES,
             },
-            { isolateLargeTargets: env.OPENCLAW_TESTBOX_REMOTE_RUN === "1" },
+            {
+              isolateLargeTargets:
+                env.OPENCLAW_TESTBOX_REMOTE_RUN === "1" || Boolean(env.CRABBOX_LEASE_ID),
+            },
           ),
         ).flat()
       : coreGroups;

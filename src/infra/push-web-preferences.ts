@@ -27,6 +27,7 @@ const DEFAULT_WEB_PUSH_NOTIFICATION_PREFERENCES: WebPushNotificationPreferences 
     agentQuestion: false,
     humanMentioned: false,
     scheduledTaskFailed: false,
+    accountSecurity: true,
   },
   detailLevel: "private",
   quietHours: {
@@ -46,6 +47,7 @@ const CATEGORY_TO_KEY: Record<WebPushNotificationCategory, CategoryKey> = {
   "agent-question": "agentQuestion",
   "human-mentioned": "humanMentioned",
   "scheduled-task-failed": "scheduledTaskFailed",
+  "account-security": "accountSecurity",
 };
 const CATEGORY_KEYS = Object.values(CATEGORY_TO_KEY);
 

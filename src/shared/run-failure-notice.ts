@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { plainTextProviderRejection } from "./provider-rejection-text.js";
 
 /** Run failure code: the harness runtime must be updated; clients may offer a new session elsewhere. */
 export const HARNESS_UPDATE_REQUIRED_CODE = "harness_update_required";
@@ -56,12 +57,13 @@ export function readRunFailureNotice(
     return undefined;
   }
   const cause = readRunFailureCause(notice.cause);
-  const summary =
-    options?.audience === "desktop" &&
-    typeof notice.desktopSummary === "string" &&
-    notice.desktopSummary.trim()
-      ? notice.desktopSummary
-      : notice.summary;
+  let summary = notice.summary;
+  if (options?.audience === "desktop") {
+    summary =
+      typeof notice.desktopSummary === "string" && notice.desktopSummary.trim()
+        ? notice.desktopSummary
+        : plainTextProviderRejection(summary);
+  }
   return {
     runId: notice.runId,
     summary,

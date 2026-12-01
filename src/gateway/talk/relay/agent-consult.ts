@@ -255,7 +255,6 @@ export function createRelayAgentRunRegistration(
         ) {
           abortChatRunById(session.context, {
             runId: params.runId,
-            sessionKey: params.sessionKey,
             expectedEntry: chat,
             stopReason: "voice session binding failed",
           });

@@ -12,6 +12,7 @@ import { mergeSsrFPolicies, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-run
 import {
   asOptionalRecord,
   normalizeOptionalString,
+  normalizeTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeClawRouterApiBaseUrl } from "./base-url.js";
 
@@ -24,6 +25,7 @@ export type ClawRouterCapabilityOffer = {
   methods: string[];
   requestFormat: string;
   responseFormat: string;
+  permittedServiceTiers?: string[];
   model?: Record<string, unknown>;
 };
 
@@ -171,6 +173,9 @@ export function readClawRouterCapabilityOffers(
         methods: route.methods.filter((method): method is string => typeof method === "string"),
         requestFormat,
         responseFormat,
+        ...(Array.isArray(offer.permittedServiceTiers)
+          ? { permittedServiceTiers: normalizeTrimmedStringList(offer.permittedServiceTiers) }
+          : {}),
         ...(model ? { model } : {}),
       });
     }

@@ -47,7 +47,7 @@ import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./foll
 import { settleQueuedFollowupPresentation } from "./followup-presentation.js";
 import { executeFollowupTurn } from "./followup-turn-execution.js";
 import { readCreatedGoalContinuationId } from "./goal-continuation-return.js";
-import { enqueueGoalContinuation, createGoalContinuationReturn } from "./goal-continuation.js";
+import { enqueueTurnSuccessor, createGoalContinuationReturn } from "./goal-continuation.js";
 import { completeFollowupRunLifecycle, type FollowupRun } from "./queue.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { isFollowupRunAborted, type QueuedFollowupReplyBatch } from "./queue/types.js";
@@ -62,7 +62,7 @@ import {
   isReplyOperationStalledBeforeOutput,
   resolveStalledTurnNoticeText,
 } from "./stalled-turn-recovery.js";
-import { createTypingController } from "./typing.js";
+import { createTypingController, type TypingController } from "./typing.js";
 
 type FollowupDrainDisposition = { kind: "consumed" } | { kind: "retry"; error: unknown };
 
@@ -112,6 +112,20 @@ function resolveFollowupCompletion(
   return { kind: "completed", ...stopReason };
 }
 
+/** The dispatch that queued an input sealed its typing on return; the input owns fresh typing. */
+export function createFollowupTyping(
+  opts: FollowupRunnerParams["opts"],
+  queued: FollowupRun,
+): TypingController {
+  return createTypingController({
+    onReplyStart: opts?.onReplyStart,
+    onCleanup: opts?.onTypingCleanup,
+    typingIntervalSeconds: queued.run.config.agents?.defaults?.typingIntervalSeconds,
+    keepalive: opts?.typingKeepalive ?? true,
+    log: defaultRuntime.log,
+  });
+}
+
 export function createFollowupRunner(
   initialDefaults: Omit<FollowupRunnerParams, "typing">,
 ): (queued: FollowupRun) => Promise<void> {
@@ -126,17 +140,10 @@ export function createFollowupRunner(
         runWithAgentWorkspaceReadiness(undefined, () =>
           withPluginRuntimeGatewayContextResolver(
             resolveGatewayContext,
-            // The source dispatch sealed its typing when it returned; each turn owns a fresh one.
             () =>
               executeFollowup(queued, {
                 ...runnerDefaults,
-                typing: createTypingController({
-                  onReplyStart: runnerDefaults.opts?.onReplyStart,
-                  onCleanup: runnerDefaults.opts?.onTypingCleanup,
-                  typingIntervalSeconds: queued.run.config.agents?.defaults?.typingIntervalSeconds,
-                  keepalive: runnerDefaults.opts?.typingKeepalive ?? true,
-                  log: defaultRuntime.log,
-                }),
+                typing: createFollowupTyping(runnerDefaults.opts, queued),
               }),
             {
               inheritRequestScope: false,
@@ -271,11 +278,7 @@ export function createFollowupRunner(
       // Queued user input can explicitly start the next goal after completion.
       const initialGoalId = initialGoal?.status === "complete" ? undefined : initialGoal?.id;
       const runWithGoalReturn = createGoalContinuationReturn(
-        turn.session.kind === "session" &&
-          turn.session.storePath &&
-          initialSessionEntry &&
-          (initialSessionEntry.agentHarnessId === undefined ||
-            initialSessionEntry.agentHarnessId === "openclaw")
+        turn.session.kind === "session" && turn.session.storePath && initialSessionEntry
           ? {
               base: turn.queued,
               initialGoalId:
@@ -412,13 +415,14 @@ export function createFollowupRunner(
       // source owner settles in finally. Allocate its successor before that boundary.
       if (
         completion.kind === "completed" &&
-        completedAccounting?.activeSessionEntry?.goal?.status === "active" &&
+        completedAccounting &&
         turn.session.kind === "session" &&
         turn.session.storePath
       ) {
         const { key: sessionKey, storePath } = turn.session;
         await withSessionControllerOwner(turn.operation, () =>
-          enqueueGoalContinuation({
+          enqueueTurnSuccessor({
+            goalActive: completedAccounting.activeSessionEntry?.goal?.status === "active",
             base: turn.queued,
             result: completedAccounting.runResult,
             initialGoalId:

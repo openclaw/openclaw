@@ -1,4 +1,4 @@
-import { createMemo, Errored, For, latest, Loading, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, Errored, For, latest, Loading, onSettled, Show } from "solid-js";
 import type { ProjectRecord } from "../../../../packages/gateway-protocol/src/index.js";
 import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import "../../components/modal-dialog.tsx";
@@ -112,9 +112,10 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
     const snapshot = runtimeConfig.read().state.configSnapshot;
     return snapshot ? readConfiguredRoles(resolveEditableSnapshotConfig(snapshot)) : undefined;
   });
+  const [search, setSearch] = createSignal("");
   const filtered = createMemo(() => {
-    const query = foldSearchCase(view().query.trim().normalize("NFC"));
-    const records = view().records;
+    const query = foldSearchCase(search().trim().normalize("NFC"));
+    const records = view().displayedRecords;
     return query
       ? records.filter((project) =>
           [project.displayName, project.repositoryIdentity, project.repoRoot].some((value) =>
@@ -220,8 +221,8 @@ export function renderProjectsView(model: ProjectsModel, view: () => ProjectsMod
                   type="search"
                   aria-label={t("projectsPage.search")}
                   placeholder={t("projectsPage.search")}
-                  value={view().query}
-                  onInput={(event) => model.update({ query: event.currentTarget.value })}
+                  value={search()}
+                  onInput={(event) => setSearch(event.currentTarget.value)}
                 />
               </div>
             }
@@ -467,10 +468,16 @@ function ProjectDetails(props: {
             <button
               type="button"
               class="btn"
-              disabled={!props.model.gateway.connected || props.view().operation !== null}
+              disabled={
+                !props.model.gateway.connected ||
+                (props.view().operation !== null && props.view().operation !== "rename")
+              }
+              aria-disabled={props.view().operation === "rename" ? "true" : undefined}
               onClick={() => void props.model.rename(props.project)}
             >
-              {t("projectsPage.rename")}
+              {props.view().pendingRename?.projectId === props.project.id
+                ? t("common.saving")
+                : t("projectsPage.rename")}
             </button>
           </openclaw-modal-actions>
         </Show>

@@ -14,6 +14,9 @@ export function resolveSpeechTextLimit(config: unknown): number {
   return typeof limit === "number" ? limit : DEFAULT_MAX_TEXT_LENGTH;
 }
 
+/** A streamed speech segment; aborting its signal withdraws it if it has not started playing. */
+export type SpeechSegment = { text: string; signal: AbortSignal };
+
 /** Browser playback only; the Gateway owns provider selection and synthesis. */
 export class GatewaySpeechPlayback {
   private generation = 0;
@@ -89,7 +92,7 @@ export class GatewaySpeechPlayback {
 
   async speak(
     client: GatewayBrowserClient,
-    text: string,
+    text: string | ReadableStream<SpeechSegment>,
     method: "tts.speak" | "talk.speak" = "tts.speak",
     isCurrent: () => boolean = () => true,
     maxTextLength = DEFAULT_MAX_TEXT_LENGTH,
@@ -97,31 +100,29 @@ export class GatewaySpeechPlayback {
     this.cancelPlayback();
     const audio = this.prepare(client);
     const generation = this.generation;
+    const controller = new AbortController();
     const cancelled = new Promise<undefined>((resolve) => {
-      this.cancel = () => resolve(undefined);
+      this.cancel = () => {
+        controller.abort();
+        resolve(undefined);
+      };
     });
     try {
-      const { chunkText } = await import("../../../packages/markdown-core/src/chunk-text.js");
-      for (const textChunk of chunkText(text, maxTextLength)) {
-        if (generation !== this.generation || !isCurrent()) {
-          return;
-        }
-        const response = await Promise.race([
-          client
-            .request<TtsSpeakResult>(method, { text: textChunk })
-            .then((result) => ({ result })),
-          cancelled,
-        ]);
-        if (!response) {
-          return;
-        }
-        await Promise.race([this.ready, cancelled]);
-        if (generation !== this.generation || !isCurrent()) {
-          return;
-        }
-        await this.play(audio, response.result);
-      }
+      // Lazy so the synthesis loop stays out of the boot bundle; this class is imported at boot.
+      const { synthesizeAndPlay } = await import("./speech-playback-queue.ts");
+      await synthesizeAndPlay({
+        client,
+        method,
+        text,
+        maxTextLength,
+        signal: controller.signal,
+        cancelled,
+        ready: this.ready,
+        current: () => generation === this.generation && isCurrent(),
+        play: (result) => this.play(audio, result),
+      });
     } finally {
+      controller.abort();
       if (generation === this.generation) {
         this.cancel = undefined;
       }

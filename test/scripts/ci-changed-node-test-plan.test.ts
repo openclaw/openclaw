@@ -1,5 +1,5 @@
 import childProcess, { execFileSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -8,6 +8,7 @@ import { resolveTestGitCommits } from "../../.github/actions/git-owner/test-prer
 import { buildChildEnv, resolveShardPlans } from "../../scripts/ci-run-node-test-shard.mts";
 import {
   createChangedNodeTestShards as createChangedNodeTestShardsWithSmoke,
+  hasOnlyUnsharedUiE2eTestChanges,
   hasUiE2eAffectingChange,
   packChangedNodeBoundary,
 } from "../../scripts/lib/ci-changed-node-test-plan.mts";
@@ -283,55 +284,6 @@ const gitToolingTargets = [
 ].map((name) => `test/scripts/${name}.test.ts`);
 const lintSuppressionInventoryTest = "test/scripts/lint-suppressions.test.ts";
 
-it("keeps activity unit changes narrow alongside root package metadata", () => {
-  expect(hasUiE2eAffectingChange(["ui/src/pages/activity/activity-page.test.ts"])).toBe(false);
-  expect(
-    hasUiE2eAffectingChange(["ui/src/pages/activity/activity-page.test.ts", "package.json"]),
-  ).toBe(false);
-});
-
-it.each([
-  ["extensions/browser/chrome-extension/background.js", false],
-  ["src/gateway/control-ui.ts", true],
-  ["packages/gateway-protocol/src/schema/protocol-schemas.ts", true],
-  ["src/gateway/cron-stream-matcher.worker.ts", false],
-] as const)(
-  "selects browser proof only for its owner or imported wire contract: %s",
-  (file, expected) => {
-    expect(hasUiE2eAffectingChange([file])).toBe(expected);
-  },
-);
-
-it.each([
-  ["src/gateway/control-ui.ts", true],
-  ["packages/gateway-protocol/src/schema/protocol-schemas.ts", true],
-  ["ui/src/e2e/control-ui-e2e-suite.test-support.ts", true],
-  ["ui/src/e2e/settings-layout.e2e.test.ts", false],
-] as const)(
-  "selects real-Gateway tests through their source, fixture, and protocol owners: %s",
-  (file, expected) => {
-    const timings = vi.spyOn(testTimings, "readUiE2eFileTimings");
-    try {
-      expect(hasUiE2eAffectingChange([file], { family: "real-gateway" })).toBe(expected);
-      expect(timings).not.toHaveBeenCalled();
-    } finally {
-      timings.mockRestore();
-    }
-  },
-);
-
-it.each([
-  ["ui/src/styles/chat.css", false],
-  ["extensions/browser/chrome-extension/background.js", true],
-  ["extensions/browser/src/browser/extension-install.ts", true],
-  ["test/vitest/vitest.shared.config.ts", false],
-] as const)(
-  "selects the extension bootstrap through its source and shared owners: %s",
-  (file, expected) => {
-    expect(hasUiE2eAffectingChange([file], { family: "browser-extension" })).toBe(expected);
-  },
-);
-
 it.each(
   [
     [],
@@ -371,7 +323,15 @@ it.each([
   expect(
     hasImportGraphImpactOnTargets([target], (file) => file !== target, cwd, { tooling: true }),
   ).toBe(!/\/(?:\.cache|\.artifacts|dist|node_modules)\//u.test(consumer));
-  expect(hasUiE2eAffectingChange([target], { cwd })).toBe(expected);
+  // Boolean owner selection must not load the advisory timing inventory.
+  const timings = vi.spyOn(testTimings, "readUiE2eFileTimings");
+  try {
+    expect(hasUiE2eAffectingChange([target], { cwd })).toBe(expected);
+    hasUiE2eAffectingChange([target], { cwd, family: "real-gateway" });
+    expect(timings).not.toHaveBeenCalled();
+  } finally {
+    timings.mockRestore();
+  }
 });
 
 it.each(["archive", "untracked", "symlink"])(
@@ -396,6 +356,53 @@ it.each(["archive", "untracked", "symlink"])(
     expect(hasUiE2eAffectingChange([target], { cwd })).toBe(mode === "symlink");
   },
 );
+
+describe("unshared UI E2E entries", () => {
+  const target = "ui/src/e2e/example.e2e.test.ts";
+  function fixture(consumer?: string) {
+    const cwd = argvTempDirs.make("openclaw-ui-e2e-owner-");
+    writeFiles(cwd, { [target]: "export type Scenario = string;\nexport const scenario = 1;\n" });
+    if (consumer) {
+      writeFiles(cwd, { "ui/src/unit.test.ts": consumer });
+    }
+    execFileSync("git", ["init", "-q"], { cwd });
+    execFileSync("git", ["add", "."], { cwd });
+    return cwd;
+  }
+  it("omits the whole unit owner only for independent E2E entries", () => {
+    const cwd = fixture();
+    expect(hasOnlyUnsharedUiE2eTestChanges([target], { cwd })).toBe(true);
+    for (const paths of [
+      [],
+      [target, "ui/src/app.ts"],
+      ["ui/src/e2e/../e2e/example.e2e.test.ts"],
+    ]) {
+      expect(hasOnlyUnsharedUiE2eTestChanges(paths, { cwd })).toBe(false);
+    }
+  });
+  it.each([
+    'import "./e2e/example.e2e.test.js";\n',
+    'import type { Scenario } from "./e2e/example.e2e.test.js";\n',
+  ])("retains the unit owner for a consuming entry: %s", (consumer) => {
+    const cwd = fixture(consumer);
+    expect(hasOnlyUnsharedUiE2eTestChanges([target], { cwd })).toBe(false);
+  });
+  it.each(["missing", "symlink"])("retains the unit owner for %s entries", (kind) => {
+    const cwd = fixture();
+    unlinkSync(path.join(cwd, target));
+    if (kind === "symlink") {
+      writeFiles(cwd, { "ui/src/source.ts": "export {};\n" });
+      symlinkSync("../source.ts", path.join(cwd, target));
+    }
+    expect(hasOnlyUnsharedUiE2eTestChanges([target], { cwd })).toBe(false);
+  });
+  it("retains the unit owner when the inventory omits the changed entry", () => {
+    const cwd = fixture();
+    const untracked = "ui/src/e2e/untracked.e2e.test.ts";
+    writeFiles(cwd, { [untracked]: "export {};\n" });
+    expect(hasOnlyUnsharedUiE2eTestChanges([untracked], { cwd })).toBe(false);
+  });
+});
 
 describe("CI changed Node test plan", () => {
   it("keeps the native warm cleanup proof in its extension release tier", () => {
@@ -509,6 +516,7 @@ describe("CI changed Node test plan", () => {
       "src/types.ts": "export interface Value { value: string }\n",
       "src/type-consumer.test.ts": 'import type { Value } from "./types.js";\n',
       "src/later.ts": "export const value = 1;\n",
+      "test/helpers/later.test.ts": "export const value = 1;\n",
     };
     writeFiles(cwd, files);
     const git = (...args: string[]) =>
@@ -542,6 +550,14 @@ describe("CI changed Node test plan", () => {
       writeFileSync(path.join(cwd, "src/later-consumer.test.ts"), 'import "./later.js";\n');
       git("add", "src/later-consumer.test.ts");
       expect(hasImportGraphConsumers(["src/later.ts"], cwd, options)).toBe(true);
+      writeFileSync(
+        path.join(cwd, "src/helper-consumer.test.ts"),
+        'import "../test/helpers/later.test.js";\n',
+      );
+      git("add", "src/helper-consumer.test.ts");
+      expect(
+        resolveAffectedTestsFromImportGraph(["test/helpers/later.test.ts"], cwd, options),
+      ).toEqual(["src/helper-consumer.test.ts"]);
     } finally {
       spawn.mockRestore();
       syncBuiltinESMExports();

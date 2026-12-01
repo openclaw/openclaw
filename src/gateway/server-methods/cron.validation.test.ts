@@ -180,10 +180,7 @@ async function invokeCronUpdate(
   return await invokeCron("cron.update", params, { currentJob, ...options });
 }
 
-async function invokeCronUpdateDelivery(
-  delivery: Record<string, unknown>,
-  currentJob = createCronJob(),
-) {
+async function invokeCronUpdateDelivery(delivery: Record<string, unknown>, currentJob: CronJob) {
   return await invokeCronUpdate(
     {
       id: "cron-1",
