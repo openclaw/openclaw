@@ -165,6 +165,8 @@ export const uiE2eSerialTestFiles = [
     ...uiE2eRealGatewayTestFiles,
     // Native paste spans multiple gestures; sibling contexts share Chromium's clipboard.
     resolveUiTypeScriptPath("ui/src/e2e/chat-pasted-text-show-in-text-field.e2e.test.ts"),
+    // The WebKit flick advances once per animation frame and can time out under CPU contention.
+    resolveUiTypeScriptPath("ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts"),
     uiE2eRuntimeBudgetTestFile,
   ]),
 ].toSorted();

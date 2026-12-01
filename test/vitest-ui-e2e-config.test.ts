@@ -419,6 +419,9 @@ describe("Control UI E2E resource ownership", () => {
       )
       .toSorted();
     expectInventory(result, inventory);
+    expect(result.files).toContainEqual(
+      expect.objectContaining({ file: "ui/src/e2e/chat-scroll-tool-rows.e2e.test.ts", phase: 1 }),
+    );
     // These HTTP/plugin fixtures share the invocation's native worker build.
     const workerBorrowers = new Set([
       "ui/src/e2e/post-deploy-session-entry.e2e.test.ts",
