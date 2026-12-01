@@ -208,6 +208,7 @@ export async function maybeRepairNodeServiceConfig(
         "Node service",
       );
     }
+    return undefined;
   } catch (error) {
     if (error instanceof GatewayServiceAuthorityError || hasCommandProcessCleanupError(error)) {
       throw error;
