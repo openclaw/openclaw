@@ -31,6 +31,26 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: [input],
   })),
   {
+    // The installed observer pins the bytes bundled into the daemon probe.
+    testFile: "test/scripts/installed-terminal-observer.test.ts",
+    watchGlobs: [
+      "scripts/generate-runtime-script-assets.mjs",
+      "cli-invocation.mjs",
+      "cli-parent-lifetime.mjs",
+      "gateway-shutdown-budget.mjs",
+      "node-runtime-env.mjs",
+      "node-sqlite-capabilities.mjs",
+      "src/infra/bun-sqlite-library.ts",
+      "src/infra/bun-sqlite-library-probe{,.entry,.generated}.ts",
+      "src/infra/daemon-runtime-probe{,.entry}.ts",
+      "src/infra/daemon-runtime-probe.generated.mjs",
+      "src/infra/runtime-process-entrypoints.ts",
+      "src/infra/runtime-process-manifest.ts",
+      "src/infra/runtime-process-script-file.ts",
+      "src/shared/global-singleton.ts",
+    ],
+  },
+  {
     // A Node-only suite must execute, not silently skip, when its runtime policy changes.
     testFile: "src/infra/git-release.test.ts",
     watchGlobs: ["scripts/lib/ci-test-runtime.mts"],
