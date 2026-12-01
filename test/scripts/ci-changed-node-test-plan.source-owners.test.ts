@@ -128,6 +128,45 @@ describe("CI changed Node test plan", () => {
     ).toEqual([consumer]);
   });
 
+  it("keeps transcript report SDK coverage beyond the importer hub cutoff", () => {
+    const source = "src/config/sessions/session-transcript-reports.ts";
+    const sdk = "src/plugin-sdk/session-transcript-runtime.ts";
+    const consumer = "src/plugin-sdk/session-transcript-runtime.test.ts";
+    const owner = "src/config/sessions/session-transcript-reports.test.ts";
+    const unrelated = "src/plugin-sdk/unrelated.test.ts";
+    const cwd = createSourceFixture("changed-transcript-report-sdk-", {
+      [source]: "export const appendSessionTranscriptReport = () => {};\n",
+      [sdk]: `export { appendSessionTranscriptReport } from "../config/sessions/session-transcript-reports.js";\n`,
+      [consumer]: 'import "./session-transcript-runtime.js";\n',
+      [owner]: 'import "./session-transcript-reports.js";\n',
+      [unrelated]: "export {};\n",
+      ...Object.fromEntries(
+        Array.from({ length: 20 }, (_, index) => [
+          `src/config/sessions/report-consumer-${index}.ts`,
+          'import "./session-transcript-reports.js";\n',
+        ]),
+      ),
+    });
+    const selected = resolveChangedNodeTestTargets([source], {
+      cwd,
+      selectionMode: "aggressive",
+      includePrExemptRuntimeTests: false,
+      includeReleaseOnlyRuntimeTests: false,
+    });
+    expect(selected).toContain(owner);
+    expect(selected).toContain(consumer);
+    expect(selected).not.toContain(unrelated);
+    const shards = createChangedNodeTestShards([source], {
+      cwd,
+      selectedTestTargets: selected,
+      selectionMode: "aggressive",
+      includePrExemptRuntimeTests: false,
+      includeReleaseOnlyRuntimeTests: false,
+    });
+    expect(selectedFiles(shards)).toContain(consumer);
+    expect(selectedFiles(shards)).not.toContain(unrelated);
+  });
+
   it("packs the native inventory reader without a whole tooling family", () => {
     const reader = "test/scripts/native-app-i18n.test.ts";
     const shards = createChangedNodeTestShards(

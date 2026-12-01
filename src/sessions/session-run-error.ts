@@ -5,12 +5,10 @@ import {
 } from "../agents/failover/assistant-request-failure-copy.js";
 import { renderCodexAppServerFailureCopy } from "../agents/failover/user-copy.js";
 import { isHostMissingReplyNoticeText } from "../agents/reply-completion.js";
-import {
-  appendSessionTranscriptReport,
-  type SessionTranscriptWriteScope,
-} from "../config/sessions/session-accessor.js";
+import type { SessionTranscriptWriteScope } from "../config/sessions/session-accessor.js";
 import type { CustomMessageReportAppend } from "../config/sessions/session-accessor.sqlite-transcript-reports.types.js";
 import type { SessionEntryCurrentCheck } from "../config/sessions/session-entry-current.types.js";
+import { appendSessionTranscriptReport } from "../config/sessions/session-transcript-reports.js";
 import { withSessionTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import {

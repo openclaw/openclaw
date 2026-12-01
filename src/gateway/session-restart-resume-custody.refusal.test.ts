@@ -6,9 +6,9 @@ import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
-import type * as SessionAccessor from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
+import type * as SessionTranscriptReports from "../config/sessions/session-transcript-reports.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { GatewayOperatorAccessDeniedError } from "./operator-access-policy.js";
@@ -27,12 +27,12 @@ vi.mock("./operator-run-recovery.js", () => ({
 const restore = vi.mocked(restoreGatewayQueuedOperatorRecovery);
 // The real transcript owner, except that one case can make the notice append fail.
 const noticeAppend = vi.hoisted(() => ({ fail: false }));
-vi.mock("../config/sessions/session-accessor.js", async (importActual) => {
-  const actual = await importActual<typeof SessionAccessor>();
+vi.mock("../config/sessions/session-transcript-reports.js", async (importActual) => {
+  const actual = await importActual<typeof SessionTranscriptReports>();
   return {
     ...actual,
     appendSessionTranscriptReport: (
-      ...args: Parameters<typeof SessionAccessor.appendSessionTranscriptReport>
+      ...args: Parameters<typeof SessionTranscriptReports.appendSessionTranscriptReport>
     ) =>
       noticeAppend.fail
         ? Promise.resolve({ ok: false, error: { code: "test-append-refused" } })

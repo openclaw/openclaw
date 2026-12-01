@@ -1341,6 +1341,10 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     watchGlobs: [
       "src/config/sessions/session-cold-storage-worker.ts",
       "src/config/sessions/session-transcript-reconcile.worker.ts",
+      // The SDK report contract sits beyond the report owner's direct-importer cutoff.
+      "src/config/sessions/session-transcript-reports.ts",
+      "src/config/sessions/session-accessor.sqlite-transcript-reports.kernel.ts",
+      "src/config/sessions/session-accessor.sqlite-transcript-reports.worker.ts",
     ],
   },
   {

@@ -5,10 +5,6 @@ import {
   createTranscriptCommitIdentity,
 } from "../../gateway/worker-environments/transcript-commit.test-support.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import {
-  appendSessionTranscriptReport,
-  readLatestSessionTranscriptReport,
-} from "./session-accessor.sqlite-transcript-reports.js";
 import type { SessionActorAuthority } from "./session-actor-contract.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import {
@@ -20,6 +16,10 @@ import { readSessionActorStorageResult } from "./session-actor-storage-result.js
 import { rewritePreparedTranscriptMessageAtAnchor } from "./session-message-rewrite.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { withPreparedTranscriptCorrection } from "./session-transcript-correction.js";
+import {
+  appendSessionTranscriptReport,
+  readLatestSessionTranscriptReport,
+} from "./session-transcript-reports.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 
 vi.mock("node:sqlite", async (importOriginal) => ({

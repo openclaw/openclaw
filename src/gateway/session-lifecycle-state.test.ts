@@ -28,7 +28,7 @@ vi.mock("../plugins/loader-runtime-load.js", () => {
 });
 
 // mock-isolation: Exercise lifecycle reducers without native persistence or transcript writes.
-vi.mock("../config/sessions/session-accessor.js", () => ({
+vi.mock("../config/sessions/session-transcript-reports.js", () => ({
   appendSessionTranscriptReport: vi.fn(async () => ({ ok: true, value: undefined })),
 }));
 

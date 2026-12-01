@@ -1,9 +1,9 @@
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
+import type { SessionTranscriptWriteScope } from "../config/sessions/session-accessor.js";
 import {
   appendSessionTranscriptReport,
   readLatestSessionTranscriptReport,
-  type SessionTranscriptWriteScope,
-} from "../config/sessions/session-accessor.js";
+} from "../config/sessions/session-transcript-reports.js";
 import { withSessionTranscriptWriteAssertion } from "../config/sessions/transcript-write-context.js";
 import { boundedWorkerError } from "./worker-environments/worker-error.js";
 import {

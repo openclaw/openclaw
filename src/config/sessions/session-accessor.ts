@@ -2,7 +2,8 @@
  * Stable storage-neutral session and transcript access API.
  *
  * Implementations are split by entry, lifecycle, reset, and transcript ownership.
- * Runtime callers import this barrel instead of storage-specific modules.
+ * Runtime callers use this barrel or the focused session-transcript-reports API
+ * instead of storage-specific modules.
  */
 export * from "./session-history.js";
 export {
@@ -285,9 +286,5 @@ export {
   resolveSessionTranscriptRuntimeTarget,
 } from "./session-accessor.transcript-target.js";
 
-export {
-  appendSessionTranscriptReport,
-  readLatestSessionTranscriptReport,
-} from "./session-accessor.sqlite-transcript-reports.js";
 export { listSessionParticipantsReadOnly } from "./session-accessor.sqlite-participant-read.js";
 export { readSessionEntriesFromStoreInWorker } from "./session-entry-read-runtime.js";

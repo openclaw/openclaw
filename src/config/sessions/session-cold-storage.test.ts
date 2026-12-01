@@ -35,11 +35,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { formatSessionArchiveTimestamp } from "./artifacts.js";
-import {
-  appendSessionTranscriptReport,
-  replaceSessionEntry,
-  replaceSessionEntrySync,
-} from "./session-accessor.js";
+import { replaceSessionEntry, replaceSessionEntrySync } from "./session-accessor.js";
 import * as archiveWorkers from "./session-accessor.sqlite-archive.js";
 import type { SqliteSessionReclamationDiagnostics } from "./session-accessor.sqlite-contract.js";
 import { planSessionStateDeleteIfUnreferenced } from "./session-accessor.sqlite-delete-snapshot.js";
@@ -81,6 +77,7 @@ import { loadSessionTranscriptEvents as loadTranscriptEvents } from "./session-t
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
 import { findTranscriptEvent } from "./session-transcript-match.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import { appendSessionTranscriptReport } from "./session-transcript-reports.js";
 import { prepareTranscriptPayload, transcriptEventJsonSql } from "./transcript-payload.js";
 
 const tempDirs = createTempDirTracker();

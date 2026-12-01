@@ -8,10 +8,8 @@ import { createTestOperatorAuthority } from "../agents/admitted-run-context.test
 import { createFollowupRunner } from "../auto-reply/reply/followup-runner.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import {
-  readLatestSessionTranscriptReport,
-  replaceSessionEntry,
-} from "../config/sessions/session-accessor.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { readLatestSessionTranscriptReport } from "../config/sessions/session-transcript-reports.js";
 import { sendGatewayCronWebhook } from "../gateway/server-cron-notifications.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {

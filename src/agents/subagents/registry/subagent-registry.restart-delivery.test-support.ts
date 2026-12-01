@@ -4,10 +4,10 @@ import { expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import * as sessionEvents from "../../../auto-reply/reply/session-event-handoff.js";
 import {
-  appendSessionTranscriptReport,
   loadExactSessionEntryReadOnly,
   loadTranscriptEvents,
 } from "../../../config/sessions/session-accessor.js";
+import { appendSessionTranscriptReport } from "../../../config/sessions/session-transcript-reports.js";
 import { persistGatewaySessionLifecycleEvent } from "../../../gateway/session-lifecycle-state.js";
 import { resumeMarkedSessions } from "../../../gateway/session-restart-resume.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
