@@ -118,6 +118,7 @@ export async function fixture(
   }) => Promise<void>,
   options: {
     native?: boolean;
+    catalogId?: string;
     missing?: boolean;
     providerPatch?: Record<string, unknown>;
     offerPatch?: Record<string, unknown>;
@@ -127,7 +128,7 @@ export async function fixture(
   } = {},
 ) {
   const [upstreamProvider, upstream, api, capability, endpoint, path, format] = route;
-  const id = upstreamProvider + "/" + upstream;
+  const id = options.catalogId ?? upstreamProvider + "/" + upstream;
   const native = options.native ?? api === "anthropic-messages";
   const publicPath = native
     ? `/v1/native/${upstreamProvider}${path}`

@@ -165,6 +165,7 @@ describe("qualified OpenCode replay and native thinking", () => {
         },
         {
           native,
+          catalogId: native ? "opencode-go/opaque-kimi-id" : undefined,
           respond: () =>
             new Response(
               `data: ${JSON.stringify({
@@ -439,7 +440,7 @@ describe("qualified OpenCode replay and native thinking", () => {
             }
             expect(requests).toHaveLength(14);
           },
-          { native },
+          { native, catalogId: native ? "opencode-go/opaque-flash-id" : undefined },
         );
         clearLiveCatalogCacheForTests();
       }
@@ -527,7 +528,7 @@ describe("qualified OpenCode replay and native thinking", () => {
     { providerPatch: { offers: [] } },
     { offerPatch: { eligible: false } },
     { offerPatch: { modelId: "opencode-go/foreign" } },
-    { modelPatch: { upstream: "foreign" } },
+    { modelPatch: { upstream: "" } },
     { routePatch: { responseFormat: "unknown" } },
   ])("does not admit Qwen through an absent or mismatched offer: %j", async (patch) => {
     await fixture(routes[5], async () => {}, { ...patch, missing: true });

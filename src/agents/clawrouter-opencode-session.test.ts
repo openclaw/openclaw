@@ -259,6 +259,34 @@ describe("actual OpenCode proxy SDK session bridge", () => {
     });
   });
 
+  it("rejects forged native opaque mappings before transport", async () => {
+    await fixture(
+      routes[2],
+      async ({ model, plugin, requests }) => {
+        const stream = plugin.wrapStreamFn!({
+          provider: "clawrouter",
+          modelId: model.id,
+          streamFn: rawStream,
+        })!;
+        for (const patch of [
+          { upstream: "stale-upstream" },
+          { upstream: "" },
+          { modelId: "opencode/foreign-alias" },
+          { providerId: "opencode-go" },
+        ]) {
+          const invalid = structuredClone(model);
+          const metadata = invalid.params?.clawrouterRoute as { openCode: Record<string, unknown> };
+          Object.assign(metadata.openCode, patch);
+          expect(() =>
+            stream(invalid, completionContext("Denied"), { apiKey: "synthetic-router-key" }),
+          ).toThrow("qualified Chat, Responses or Messages route");
+        }
+        expect(requests).toHaveLength(0);
+      },
+      { native: true, catalogId: "opencode/opaque-catalog-id" },
+    );
+  });
+
   it("isolates concurrent Console aliases and restores terminal error views", async (test) => {
     const releaseFirst = Promise.withResolvers<void>();
     let requestIndex = 0;
@@ -310,6 +338,7 @@ describe("actual OpenCode proxy SDK session bridge", () => {
       },
       {
         native: true,
+        catalogId: "opencode/opaque-console-id",
         respond: async () => {
           const first = requestIndex++ === 0;
           if (first) {
@@ -547,9 +576,14 @@ describe("actual OpenCode proxy SDK session bridge", () => {
     });
   });
 
-  it.each(routes)(
-    "retains the selected %s %s owner through native %s projection",
-    async (...route) => {
+  it.each(
+    routes.flatMap((route) => [
+      { route, catalogId: undefined },
+      { route, catalogId: `${route[0]}/opaque-catalog-id` },
+    ]),
+  )(
+    "retains the selected $route.0 $route.1 owner through native projection ($catalogId)",
+    async ({ route, catalogId }) => {
       await fixture(
         route,
         async ({ model, plugin, requests, expectedUrl }) => {
@@ -583,6 +617,7 @@ describe("actual OpenCode proxy SDK session bridge", () => {
               modelId: model.id,
               model: projected,
               streamFn: streamSimple,
+              thinkingLevel: "high",
             },
           });
           if (!stream) {
@@ -612,9 +647,14 @@ describe("actual OpenCode proxy SDK session bridge", () => {
           expect(requests[0]?.headers.get("x-clawrouter-session-id")).toBe("native-conversation");
           expect(requests[0]?.headers.get("x-opencode-session")).toBeNull();
           expect(requests[0]?.headers.get("authorization")).toBe("Bearer synthetic-router-key");
-          expect((await requests[0]!.json()).model).toBe(route[1]);
+          const body = await requests[0]!.json();
+          expect(body.model).toBe(route[1]);
+          if (route[0] === "opencode-go" && route[1] === "deepseek-v4-pro") {
+            expect(body.thinking).toEqual({ type: "enabled" });
+            expect(body.reasoning_effort).toBe("high");
+          }
         },
-        { native: true },
+        { native: true, catalogId },
       );
     },
   );

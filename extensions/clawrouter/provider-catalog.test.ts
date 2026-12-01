@@ -534,6 +534,49 @@ describe("OpenCode catalog offer selection", () => {
     },
   );
 
+  it.each(transports)("keeps native opaque catalog identity for %s", (api, capability) => {
+    const index = transports.findIndex((row) => row[0] === api);
+    const model = { id: "opencode/opaque-catalog-id", upstream: "opaque/upstream-model" };
+    const native = { ...offer(index, "native"), model };
+    expect(
+      selectOpenCodeProxyOffer("opencode", model.id, model.upstream, [capability], [native]),
+    ).toMatchObject({ modelId: model.id, upstream: model.upstream, api, routeKind: "native" });
+    expect(
+      selectOpenCodeProxyOffer(
+        "opencode",
+        model.id,
+        model.upstream,
+        [capability],
+        [{ ...native, model: { ...model, upstream: "foreign" } }],
+      ),
+    ).toBeUndefined();
+  });
+
+  it.each(["openai-responses", "openai-completions"])(
+    "does not use an opaque alias on unified %s",
+    (api) => {
+      const index = transports.findIndex((row) => row[0] === api);
+      const model = { id: "opencode/opaque-catalog-id", upstream: "upstream-model" };
+      expect(
+        selectOpenCodeProxyOffer("opencode", model.id, model.upstream, capabilities, [
+          { ...offer(index, "unified"), model },
+        ]),
+      ).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { id: "opencode-go/foreign-provider", upstream: "model" },
+    { id: "opencode/", upstream: "model" },
+    { id: "opencode/opaque-catalog-id", upstream: "" },
+  ])("rejects an invalid native identity %j", (model) => {
+    expect(
+      selectOpenCodeProxyOffer("opencode", model.id, model.upstream, capabilities, [
+        { ...offer(0, "native"), model },
+      ]),
+    ).toBeUndefined();
+  });
+
   it("prioritizes Responses then Chat before preferring a native route within that transport", () => {
     expect(select([offer(2, "native"), offer(1, "native"), offer(0, "unified")])).toMatchObject({
       api: "openai-responses",

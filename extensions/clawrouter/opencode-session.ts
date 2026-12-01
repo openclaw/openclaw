@@ -47,6 +47,7 @@ function selectedOpenCode(model: ProviderRuntimeModel, sourceApi = model.api) {
   const transport = OPEN_CODE_TRANSPORTS.find((entry) => entry.api === sourceApi);
   if (
     !transport ||
+    model.id.length === provider.length + 1 ||
     !route ||
     route.api !== sourceApi ||
     route.baseUrl !== model.baseUrl ||
@@ -55,40 +56,41 @@ function selectedOpenCode(model: ProviderRuntimeModel, sourceApi = model.api) {
     selected.baseUrl !== model.baseUrl ||
     selected.providerId !== provider ||
     selected.modelId !== model.id ||
-    selected.upstream !== model.id.slice(provider.length + 1) ||
+    typeof selected.upstream !== "string" ||
+    !selected.upstream ||
     selected.url !== model.baseUrl + transport.suffix ||
     (selected.routeKind !== "native" && selected.routeKind !== "unified") ||
     (selected.routeKind === "native"
       ? route.upstreamModel !== selected.upstream
-      : route.upstreamModel !== undefined)
+      : route.upstreamModel !== undefined ||
+        selected.upstream !== model.id.slice(provider.length + 1))
   ) {
     throw new Error(
       "ClawRouter OpenCode session binding requires a qualified Chat, Responses or Messages route",
     );
   }
-  return provider;
+  return { providerId: provider, upstream: selected.upstream };
 }
 
 // Resolve from catalog authority before dispatch strips metadata or rewrites IDs.
 function resolveOpenCodeProxyStreamFamily(
-  provider: ReturnType<typeof selectedOpenCode>,
-  model: ProviderRuntimeModel,
-  sourceApi = model.api,
+  selected: ReturnType<typeof selectedOpenCode>,
+  sourceApi: ProviderRuntimeModel["api"],
 ) {
-  if (provider === "opencode" && sourceApi === "openai-responses") {
+  if (selected?.providerId === "opencode" && sourceApi === "openai-responses") {
     return "opencode-responses";
   }
   if (
-    provider === "opencode-go" &&
+    selected?.providerId === "opencode-go" &&
     sourceApi === "openai-completions" &&
-    model.id === "opencode-go/deepseek-v4-pro"
+    selected.upstream === "deepseek-v4-pro"
   ) {
     return "deepseek-v4-pro-thinking";
   }
   if (
-    provider === "opencode-go" &&
+    selected?.providerId === "opencode-go" &&
     sourceApi === "openai-completions" &&
-    (model.id === "opencode-go/deepseek-v4-flash" || model.id === "opencode-go/deepseek-v4.1-flash")
+    (selected.upstream === "deepseek-v4-flash" || selected.upstream === "deepseek-v4.1-flash")
   ) {
     return "deepseek-v4-flash-thinking";
   }
@@ -100,23 +102,23 @@ export function wrapOpenCodeProxyStream(
   model: ProviderRuntimeModel,
   underlying: StreamFn,
 ): StreamFn {
-  const provider = selectedOpenCode(model, ctx.sourceApi);
-  const family = resolveOpenCodeProxyStreamFamily(provider, model, ctx.sourceApi);
+  const selected = selectedOpenCode(model, ctx.sourceApi);
+  const family = resolveOpenCodeProxyStreamFamily(selected, ctx.sourceApi ?? model.api);
   const familyStream = family
     ? (buildProviderStreamFamilyHooks(family).wrapStreamFn!({ ...ctx, streamFn: underlying }) ??
       underlying)
     : underlying;
   const decorated =
-    provider === "opencode-go" &&
+    selected?.providerId === "opencode-go" &&
     (ctx.sourceApi ?? model.api) === "openai-completions" &&
-    (model.id === "opencode-go/kimi-k2.5" ||
-      model.id === "opencode-go/kimi-k2.6" ||
-      model.id === "opencode-go/kimi-k2.7-code")
+    (selected.upstream === "kimi-k2.5" ||
+      selected.upstream === "kimi-k2.6" ||
+      selected.upstream === "kimi-k2.7-code")
       ? createPayloadPatchStreamWrapper(familyStream, ({ payload }) =>
           stripReasoningReplayPayload(payload),
         )
       : familyStream;
-  if (!provider) {
+  if (!selected) {
     return decorated;
   }
   return (dispatchModel, context, options) => {
@@ -242,11 +244,12 @@ export function resolveOpenCodeProxyTurnState(ctx: ProviderResolveTransportTurnS
   if (!ctx.model || ctx.transport !== "stream") {
     return undefined;
   }
-  const provider = selectedOpenCode(ctx.model);
-  if (!provider || explicitSession(ctx.model.headers)) {
+  const selected = selectedOpenCode(ctx.model);
+  if (!selected || explicitSession(ctx.model.headers)) {
     return undefined;
   }
-  const identity = ctx.sessionId ?? (provider === "opencode-go" ? ctx.turnId : undefined);
+  const identity =
+    ctx.sessionId ?? (selected.providerId === "opencode-go" ? ctx.turnId : undefined);
   if (identity === undefined) {
     return undefined;
   }

@@ -31,7 +31,9 @@ export function selectOpenCodeProxyOffer(
 ) {
   if (
     (providerId !== "opencode" && providerId !== "opencode-go") ||
-    modelId !== `${providerId}/${upstream}`
+    !modelId.startsWith(`${providerId}/`) ||
+    modelId.length === providerId.length + 1 ||
+    !upstream
   ) {
     return undefined;
   }
@@ -48,7 +50,8 @@ export function selectOpenCodeProxyOffer(
         offer.requestFormat === transport.format &&
         offer.responseFormat === transport.format &&
         offer.url.endsWith(transport.suffix) &&
-        (offer.routeKind === "native" || offer.routeKind === "unified"),
+        (offer.routeKind === "native" ||
+          (offer.routeKind === "unified" && modelId === `${providerId}/${upstream}`)),
     );
     const native = eligible.filter((offer) => offer.routeKind === "native");
     const selected = native.length > 0 ? native : eligible;
