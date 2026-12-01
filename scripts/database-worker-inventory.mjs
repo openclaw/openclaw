@@ -3581,7 +3581,6 @@ const reviewedOperations = new Map([
   ],
 ]);
 const workerModules = new Set([
-  "src/config/sessions/session-accessor.sqlite-model-context-navigation.ts", // Its only caller, withTranscriptContextSnapshot in session-accessor.sqlite-model-context.ts, passes readCompacted only when !isMainThread, so these reads run inside the session transcript/history workers.
   "src/config/sessions/session-message-cut-in-place.kernel.ts", // session-message-cut.worker.ts owns both callers: commitSessionMessageCut installs the cut inside its write transaction, and preflightSessionMessageCut reads through session.messageCut.preflight. The remaining native caller in session-accessor.sqlite-message-cut.ts runs only when agent-database execution is unavailable (worker thread or unserved store) and passes its own handle.
   "src/config/sessions/session-transcript-active-path-repoint.ts", // Only session-message-cut-in-place.kernel.ts plans and applies the repoint, inside the message-cut write transaction; the full-rebuild owner shares its projection fact columns by type.
   "src/config/sessions/session-transcript-replay.kernel.ts", // Only session-history-read-operation.worker.ts and openclaw-agent-execution-transcript.worker.ts import and call this reader.
@@ -3620,6 +3619,7 @@ const workerModules = new Set([
   "src/state/user-github-connections.worker.ts", // openclaw-state-worker-registry installs its operation table; host imports are type-only.
   "src/config/sessions/session-accessor.sqlite-worktree-owner.ts", // Only session-entry-read.worker.ts reads the worktree projection after owner-protection's worker cutover.
   "src/config/sessions/session-accessor.sqlite-transcript-incremental-read.ts", // Anchor-read kernel worker roots; the sqlite-read wrapper's sole value caller is correction.ts runNative under !isMainThread.
+  "src/config/sessions/session-accessor.sqlite-model-context-navigation.ts", // The sole value caller, withTranscriptContextSnapshot in session-accessor.sqlite-model-context.ts, passes readCompactedModelContextNavigation only under !isMainThread; main-thread reads keep the canonical navigation.
   "src/gateway/worker-environments/placement-move-intent.ts", // Move reads and mutations run only in placement lifecycle, turn-claim, and projection workers.
   "src/gateway/worker-environments/placement-move-row-codec.ts", // SQL read callers are placement lifecycle/transitions/turn-claim workers, recordStagedWorkerWorkspaceResult in the turn-claim worker, and retireSessionRepositoryWorkspaceDiskInDatabase in session-repository-workspaces.worker.ts; other imports use pure codecs.
   "src/state/user-background.store.ts", // Background read/write workers; preference validation and profile merge/link/GitHub-sync also run in shared-state workers.

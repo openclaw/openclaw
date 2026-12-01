@@ -306,6 +306,8 @@ export default {
     allAgents: "All agents",
     agentFilter: "Filter by agent",
     allBoards: "All boards",
+    boardUnavailable: "Board unavailable",
+    viewAllBoards: "View all boards",
     boardFilter: "Filter by board",
     defaultBoard: "Default board",
     boardFilterSummary: "{active} active · {total} total",

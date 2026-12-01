@@ -48,9 +48,17 @@ which can be started again.
   and lessons from sessions belonging to the agent running the scribe.
   This applies even when session tools normally allow cross-agent reads.
   Ongoing runs check for newly finished
-  sessions daily at 4:00 AM in your time zone. Sessions already
-  learned from are skipped. Defaults are active sessions from the last 30
-  days.
+  sessions daily at 4:00 AM in your time zone. Sessions already learned from
+  are skipped. If a listed session disappears before its history can be read,
+  the scribe skips it without advancing its checkpoint and continues with the
+  remaining sessions. Each readable window publishes its lessons and checkpoint
+  together. The checkpoint records the last message read and the activity time
+  from the session list. An unchanged listing is already covered. Replaying a
+  published window returns its original receipt and adds zero claims. When only
+  the activity time changes, a reread refreshes that time on the checkpoint.
+  Existing Markdown checkpoints retain their cursor, and incremental reads stop
+  at the last learned message. Defaults
+  are active sessions from the last 30 days.
 - **Learn from Granola** turns each Granola meeting into a meeting page, updates
   the people, companies, and projects it discusses, and saves its decisions and
   commitments, through the [Granola plugin](#the-granola-plugin). Ongoing runs
@@ -352,8 +360,11 @@ last run. Each scribe turn also ends its reply with a plain status line, such as
 `Scribe status: done — read 3 files, saved 12 items`. The states are `on`,
 `done`, `failed`, and `needs attention`. The tab uses that line where the
 automation cannot tell: whether a once scribe is Done or Failing, and whether a
-run needs attention. It shows the sentence of the last run's line as its
-result.
+run needs attention. **Done** means the run finished. Its result counts the
+records the scribe saved that are still visible in the selected store. Each record
+counts once, even if the scribe edited it twice. If they're all claims, the
+page shows the claim count. If it can't check what was saved, it says so.
+Open the run details to read the scribe's own report.
 
 A scheduled Learn from Granola run works toward ingesting 4 meetings; a
 one-time run ingests every pending meeting. Each amount is a target: a run

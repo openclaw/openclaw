@@ -1,10 +1,9 @@
-import { requestUrl } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OllamaModelWithContext } from "./provider-models.js";
 import {
   buildAppGuidedOllamaModel,
   buildOllamaModelsConfig,
-  discoverOllamaModelsForSetup,
+  scanOllamaModelsForSetup,
   selectAppGuidedOllamaModelFromDiscovery,
 } from "./setup-model-selection.js";
 import { configureInteractive, startNonInteractive } from "./setup.test-support.js";
@@ -244,22 +243,18 @@ describe("Ollama onboarding model selection", () => {
     const controller = new AbortController();
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
-        if (requestUrl(input).endsWith("/api/tags")) {
-          return new Response(JSON.stringify({ models: [{ name: "gemma4" }] }), {
-            headers: { "content-type": "application/json" },
-          });
-        }
-        return pendingAbortableResponse(init?.signal);
-      }),
+      vi.fn((_input: string | URL | Request, init?: RequestInit) =>
+        pendingAbortableResponse(init?.signal),
+      ),
     );
 
-    const discovery = discoverOllamaModelsForSetup({
+    const discovery = scanOllamaModelsForSetup({
+      models: [{ name: "gemma4" }],
       baseUrl: "http://127.0.0.1:11434",
       signal: controller.signal,
     });
     await vi.waitFor(() => {
-      expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(fetch)).toHaveBeenCalledOnce();
     });
     controller.abort();
 

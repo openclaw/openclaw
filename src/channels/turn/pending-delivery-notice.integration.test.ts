@@ -16,6 +16,7 @@ import {
 } from "../../infra/outbound/delivery-completion.js";
 import { createPendingFinalFixture } from "../../infra/outbound/delivery-queue.test-helpers.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
+import { peekSystemEvents, resetSystemEventsForTest } from "../../infra/system-events.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -88,6 +89,7 @@ describe("pending delivery notice end to end", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    resetSystemEventsForTest();
     sendNotice.mockResolvedValue({ suppressed: false });
     appendAssistantMessageToSessionTranscript.mockResolvedValue({ ok: true });
     storePath = path.join(sessionDirs.make(), "sessions.json");
@@ -264,6 +266,11 @@ describe("pending delivery notice end to end", () => {
     expect(current?.pendingDeliveryNotice).toBeUndefined();
     expect(deliver).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledExactlyOnceWith(error, { kind: "final" });
+    expect(peekSystemEvents(sessionKey)).toEqual(
+      failure === "rejected"
+        ? ["Your previous reply was not delivered: sender preflight failed"]
+        : [],
+    );
 
     await freshTurn();
     expect(sendNotice).not.toHaveBeenCalled();

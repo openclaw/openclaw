@@ -354,7 +354,7 @@ describe("pending input read boundary", () => {
         activeRunIds: ["followup"],
         status: "queued",
       });
-      requestRpcSourceCancellation(source);
+      requestRpcSourceCancellation(source, undefined);
       for (const receipt of inputs.receipts) {
         await receipt.run(() => appendTranscriptMessage(scope, { message: receipt.message }));
       }
@@ -486,20 +486,22 @@ describe("pending input read boundary", () => {
           if (index === 3) {
             retireSessionControllerSourceCancellation(ref.input);
           } else if (index === 4) {
-            requestRpcSourceCancellation(ref);
+            requestRpcSourceCancellation(ref, undefined);
           }
         }
         const readPage = async () => {
           readDisplay.mockClear();
           const page = await read(context, { sessionKey: scope.sessionKey });
           const pending = expectDefined(asOptionalRecord(page.pendingInputs), "pending inputs");
-          expect(pending).toMatchObject({ total: 20, queuedCount: 1 });
+          expect(pending).toMatchObject({ total: 20, queuedCount: 2 });
           expect(readDisplay.mock.calls.filter(([id]) => id === profile.id)).toHaveLength(1);
           return pending.items as Array<Record<string, unknown>>;
         };
         const initial = await readPage();
+        // A stale captured session id does not move queued input out of its chat.
         expect(initial.filter((item) => item.queued).map((item) => item.runId)).toEqual([
           "pending-display-run-0",
+          "pending-display-run-1",
         ]);
         expect(initial).toMatchObject(
           receipts.map((receipt, index) => {
@@ -749,7 +751,7 @@ it.each(["chat.history", "chat.startup"] as const)(
         queuedCount: 1,
         items: [{ runId: "retained-20" }],
       });
-      expect(requestRpcSourceCancellation(retainedSource)).toBe(true);
+      expect(requestRpcSourceCancellation(retainedSource, undefined)).toBe(true);
       retained[0]?.finish("cancelled", "failed");
       await retained[0]?.settled?.();
       const cancelledPage = await call({ inputRunIds: ["retained-0"], limit: 1 });

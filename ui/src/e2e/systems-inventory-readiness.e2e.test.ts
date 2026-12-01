@@ -108,7 +108,11 @@ suite.define(() => {
         const refresh = await gateway.deferNext("environments.list");
         await sidebar.getByRole("button", { name: "Refresh devices", exact: true }).click();
         await gateway.waitForRequest("environments.list", { after: refresh });
+        await sidebar.locator('.systems-sidebar__list[aria-busy="true"]').waitFor();
         expect(await empty.isVisible()).toBe(true);
+        if (width === 1280) {
+          expect(await page.locator(".systems-overview__telemetry .skeleton").count()).toBe(0);
+        }
         await gateway.resolveDeferred("environments.list", {
           environments: [
             { id: "node:new", type: "node", label: "New device", status: "available" },

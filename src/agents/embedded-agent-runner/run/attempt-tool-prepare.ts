@@ -389,6 +389,19 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         agentId: params.setup.sessionAgentId,
         spillOwner,
         ...buildConversationContext(),
+        ...(attempt.prompt?.includes("knowledge_plan_conversations") && completionCheck
+          ? {
+              toolBindings: {
+                ...attempt.toolBindings,
+                knowledge_conversation_history_after: (key: string) =>
+                  completionCheck.conversationScribe?.historyAfter(key),
+                knowledge_plan_conversations: (key: string, updatedAt: number) =>
+                  completionCheck.conversationScribe?.isListedAt(key, updatedAt) ?? true,
+                knowledge_finish_conversation: (key: string, through: number) =>
+                  completionCheck.conversationScribe?.publicationWindow(key, through),
+              },
+            }
+          : {}),
         exec: {
           ...attempt.execOverrides,
           admitShellCall: createShellCallAdmission(attempt),

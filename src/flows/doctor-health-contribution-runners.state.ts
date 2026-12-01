@@ -69,6 +69,22 @@ export async function runAgentMemorySchemaHealth(ctx: DoctorHealthFlowContext): 
 export async function runCodexSessionRouteHealth(ctx: DoctorHealthFlowContext): Promise<void> {
   const { maybeRepairCodexSessionRoutes } =
     await import("../commands/doctor/shared/codex-route-warnings.js");
+  const blockedModelIdentities = new Set(ctx.configResult.blockedCodexModelIdentities);
+  if (ctx.prompter.shouldRepair && !ctx.configResultWriteCommitted) {
+    // External reporting reloads cfg. A legacy updater can leave an unpublished
+    // candidate in cfg. Saved selections still refer to the persisted catalog.
+    const persisted = ctx.externalConfigRepairsPending
+      ? ctx.cfg
+      : (ctx.configResult.referenceSource?.resolved ?? ctx.cfg);
+    const { legacyCodexProviderIdentityKey } =
+      await import("../commands/doctor/shared/codex-route-model-ref.js");
+    for (const provider of Object.keys(persisted.models?.providers ?? {})) {
+      const identity = legacyCodexProviderIdentityKey(provider);
+      if (identity) {
+        blockedModelIdentities.add(identity);
+      }
+    }
+  }
   const result = await maybeRepairCodexSessionRoutes({
     cfg: ctx.cfg,
     modelReplacements: ctx.options.modelReplacements,
@@ -80,9 +96,7 @@ export async function runCodexSessionRouteHealth(ctx: DoctorHealthFlowContext): 
       ? { providerRenames: ctx.configResult.providerRenames }
       : {}),
     shouldRepair: ctx.prompter.shouldRepair,
-    ...(ctx.configResult.blockedCodexModelIdentities?.length
-      ? { blockedModelIdentities: new Set(ctx.configResult.blockedCodexModelIdentities) }
-      : {}),
+    ...(blockedModelIdentities.size ? { blockedModelIdentities } : {}),
     ...(ctx.configResult.openAICodexAuthProfileIdMap?.size
       ? {
           authProfileIdMap: ctx.configResult.openAICodexAuthProfileIdMap,

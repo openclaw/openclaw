@@ -15,13 +15,22 @@ export function resolveModelCatalogAccessPrograms(params: {
   isCurrent: () => boolean;
 }): CyberAccessProgram[] | undefined {
   const { snapshot, entry, evaluation, runtimeId } = params;
+  const provider = normalizeProviderId(entry.provider);
+  // Another provider's failed refresh says nothing about this account. A failure without a
+  // provider scope (or a bare flag) still counts for every provider: stale rows never grant.
+  const failures: NonNullable<ModelCatalogSnapshot["refreshFailures"]> = snapshot.refreshFailures
+    ?.length
+    ? snapshot.refreshFailures
+    : snapshot.refreshFailed
+      ? [{ acquisition: "provider" }]
+      : [];
   if (
     !params.isCurrent() ||
     evaluation.availability !== true ||
-    snapshot.refreshFailed ||
-    snapshot.pendingProviders?.some(
-      (provider) => normalizeProviderId(provider) === normalizeProviderId(entry.provider),
-    )
+    failures.some(
+      (failure) => !failure.provider || normalizeProviderId(failure.provider) === provider,
+    ) ||
+    snapshot.pendingProviders?.some((pending) => normalizeProviderId(pending) === provider)
   ) {
     return undefined;
   }

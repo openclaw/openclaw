@@ -359,6 +359,26 @@ describe("cron trigger evaluation", () => {
     },
   );
 
+  it("skips a manual payload when active hours end during its condition", async () => {
+    vi.setSystemTime(new Date("2026-11-29T11:21:55Z"));
+    const h = await createHarness({
+      evaluateCronTrigger: async () => {
+        vi.setSystemTime(new Date("2026-11-29T11:22:07Z"));
+        return evaluated(true);
+      },
+    });
+    const job = await h.cron.add(
+      watcher({ activeHours: { start: "11:00", end: "11:22", timezone: "UTC" } }),
+    );
+
+    await h.cron.run(job.id, "force");
+
+    expect(h.runIsolatedAgentJob).not.toHaveBeenCalled();
+    expect(readHistory(h.storePath, job.id)).toMatchObject([
+      { status: "skipped", triggerFired: true, summary: "Outside this automation's active hours" },
+    ]);
+  });
+
   it("persists quiet evaluations and fires replacement triggers with fresh state", async () => {
     const replacementScript = 'return "replacement"';
     const evaluateCronTrigger = vi.fn(async (params: Parameters<Evaluator>[0]) =>

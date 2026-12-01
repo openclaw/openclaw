@@ -43,7 +43,7 @@ export function registerAlreadyCurrentUpdateTests() {
       {
         name: "a timestamp-only rewrite without requesting a restart",
         result: pluginResult({
-          changed: true,
+          changed: false,
           reloadTargets: collectPluginReloadTargets(
             { example: { source: "git", gitCommit: "a", resolvedAt: "2026-11-28" } },
             { example: { source: "git", gitCommit: "a", resolvedAt: "2026-11-29" } },
@@ -73,6 +73,13 @@ export function registerAlreadyCurrentUpdateTests() {
         detail: undefined,
         exitCode: 0,
       },
+      ...["an OpenClaw peer-link repair", "a stale npm-over-bundled removal"].map((name) => ({
+        name,
+        result: pluginResult({ changed: true, reloadTargets: [] }),
+        changed: true,
+        detail: undefined,
+        exitCode: 0,
+      })),
       {
         // The existing updater's warning result is a note, not a failed step.
         name: "a warning note",

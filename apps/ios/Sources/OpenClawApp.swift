@@ -4,6 +4,7 @@ import OpenClawChatUI
 import OpenClawKit
 import os
 import SwiftUI
+import TipKit
 import UIKit
 @preconcurrency import UserNotifications
 
@@ -607,6 +608,8 @@ struct OpenClawApp: App {
         // Retired unattended deep-link key; no build reads it.
         UserDefaults.standard.removeObject(forKey: "deeplink.agent.key")
         OpenClawType.installUIKitAppearance()
+        // Tips stay hidden until the store is configured; closing one is remembered across launches.
+        try? Tips.configure()
         let appModel = NodeAppModel(
             voiceNoteRecorder: Self.voiceNoteRecorder,
             audioAdmissionInitiallyAllowed: false,
@@ -623,6 +626,8 @@ struct OpenClawApp: App {
             UserDefaults.standard.set(true, forKey: "gateway.onboardingComplete")
             UserDefaults.standard.set(true, forKey: "gateway.hasConnectedOnce")
             UserDefaults.standard.set(true, forKey: "onboarding.quickSetupDismissed")
+            // A run that turned task progress off must not hide it from the next fixture.
+            UserDefaults.standard.removeObject(forKey: OpenClawChatTaskProgress.showKey)
             appModel.enterScreenshotFixtureMode()
             if let state = Self.talkFixtureState {
                 appModel.talkMode.enterChatFixture(state)
@@ -660,7 +665,7 @@ struct OpenClawApp: App {
                 .task { await Self.sendDebugSpokenTurnIfRequested(self.appModel) }
                 #endif
                 .menuStyle(PrimaryInkMenuStyle())
-                .tint(OpenClawBrand.accent)
+                .tint(OpenClawBrand.defaultTint)
                 .font(OpenClawType.body)
                 .environment(self.appearanceModel)
                 .preferredColorScheme(self.appearanceModel.preference.colorScheme)
@@ -785,7 +790,7 @@ struct OpenClawApp: App {
     @MainActor
     private func applyWindowTint() {
         for window in Self.connectedWindows() {
-            window.tintColor = OpenClawBrand.uiAccent
+            window.tintColor = OpenClawBrand.uiDefaultTint
         }
     }
 
