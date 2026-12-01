@@ -9,6 +9,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as turns from "../../gateway/message-action-turn-capability.js";
 import * as messageActionRunner from "../../infra/outbound/message-action-runner.js";
 import * as plugins from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import * as fixtures from "../../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
@@ -102,6 +103,51 @@ it.each([true, false])(
     }
   },
 );
+
+it("advertises only history reads from the named Discord bot when a dashboard creator account is disabled", async () => {
+  const config: OpenClawConfig = {
+    channels: {
+      discord: {
+        enabled: true,
+        defaultAccount: "watch",
+        accounts: {
+          default: { enabled: false },
+          watch: { enabled: true, token: "fixture-discord-watch" },
+        },
+      },
+    },
+  };
+  const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
+    pluginId: "discord",
+    artifactBasename: "api.js",
+  });
+  const options = {
+    ...toolOptions(config, undefined),
+    scheduledToolPolicy: {
+      version: 1 as const,
+      mode: "account" as const,
+      ownerSessionKey: "agent:main:dashboard:watch",
+      ownerAccountId: "default",
+      ownerOrigin: { kind: "local" as const },
+    },
+    preparedMessageToolCatalog: catalog([
+      {
+        id: "discord",
+        reconcilesUnknownSend: false,
+        actions: discordPlugin.actions,
+      },
+    ]),
+  };
+  const tool = await createMessageToolAsync(options);
+  expect(tool.parameters).toHaveProperty(
+    "properties.action.enum",
+    expect.arrayContaining(["read"]),
+  );
+  expect(tool.parameters).not.toHaveProperty(
+    "properties.action.enum",
+    expect.arrayContaining(["delete"]),
+  );
+});
 
 it.each([
   ["delivery", "async"],

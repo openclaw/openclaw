@@ -199,6 +199,7 @@ export function createCronPromptExecutor(
       runId,
       runSessionKey: params.runSessionKey,
       executionSessionDelivery: deliveryContextFromSession(params.cronSession.sessionEntry),
+      announcement: sourceDelivery.target,
       toolsAllow: params.agentPayload?.toolsAllow,
       operatorAuthority: params.operatorAuthority,
     });

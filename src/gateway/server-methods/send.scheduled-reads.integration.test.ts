@@ -11,6 +11,7 @@ import {
   resolveCronJobToolPolicyContext,
 } from "../../cron/execution-context-admission.js";
 import { createTestCronOperatorSource } from "../../cron/execution-context.test-support.js";
+import { resolveCronDeliveryContext } from "../../cron/isolated-agent/run-delivery-trace.js";
 import { prepareCronRunAdmission } from "../../cron/run-admission.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import {
@@ -219,7 +220,29 @@ async function createFixture(state: OpenClawTestState) {
       const senderId = "100000000000000004";
       linkUserChannelIdentity(profile.id, { channelId: "discord", accountId: "creator", senderId });
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
-      cfg = { ...cfg, commands: { ownerAllowFrom: [`discord:${senderId}`] } };
+      // Announcement routing uses the first agent binding, not the peer-specific binding.
+      cfg = {
+        ...cfg,
+        commands: { ownerAllowFrom: [`discord:${senderId}`] },
+        bindings: [
+          {
+            agentId: "main",
+            match: {
+              channel: "discord",
+              accountId: "creator",
+              peer: { kind: "channel", id: "100000000000000009" },
+            },
+          },
+          {
+            agentId: "main",
+            match: {
+              channel: "discord",
+              accountId: "other",
+              peer: { kind: "channel", id: channelId },
+            },
+          },
+        ],
+      };
       await state.writeConfig(cfg);
       setRuntimeConfigSnapshot(cfg, cfg);
       const parent = "agent:main:dashboard:watch";
@@ -268,12 +291,20 @@ async function createFixture(state: OpenClawTestState) {
         trigger: "cron",
       });
       const run = { ...identity, runId: "dashboard-watch-run" };
+      const announcement = (await resolveCronDeliveryContext({ cfg, agentId: "main", job }))
+        .sourceDelivery.target;
+      expect(announcement).toMatchObject({
+        channel: "discord",
+        to: `channel:${channelId}`,
+        accountId: "creator",
+      });
       const mint = () =>
         occurrence.mint({
           ...run,
           cfg,
           runSessionKey: sessionKey,
           toolsAllow: tools,
+          announcement,
           operatorAuthority: job.operatorSource
             ? {
                 profileId: profile.id,
@@ -348,6 +379,7 @@ async function createFixture(state: OpenClawTestState) {
               cfg,
               runSessionKey: sessionKey,
               toolsAllow: tools,
+              announcement,
             });
             try {
               return m.readDestination;

@@ -19,6 +19,7 @@ import {
 } from "../../channels/plugins/message-action-discovery.js";
 import type { ChannelMessageCapability } from "../../channels/plugins/message-capabilities.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
+import { isDashboardReadPolicy } from "../../channels/scheduled-read-destination.js";
 import { listRouteBindings } from "../../config/bindings.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { WEBCHAT_PROMPT_REACTIONS_CAPABILITY } from "../../config/sessions/client-capabilities.js";
@@ -66,7 +67,11 @@ export type MessageToolDiscoveryParams = {
   senderIsOwner?: boolean;
   /** Scheduled session identity; independent of the current turn's authority. */
   isScheduledRun?: boolean;
-  scheduledAccountScope?: { channels?: readonly string[]; accountId: string };
+  scheduledAccountScope?: {
+    channels?: readonly string[];
+    accountId: string;
+    discoverDiscordRead?: boolean;
+  };
   preparedMessageToolCatalog?: PreparedMessageToolCatalog;
 };
 
@@ -281,11 +286,22 @@ export function resolveMessageToolScheduledAccountScope(
     return undefined;
   }
   const origin = policy.ownerOrigin;
+  const discoverDiscordRead =
+    isDashboardReadPolicy(policy) &&
+    (origin?.kind !== "external" ||
+      origin.channel === "discord" ||
+      origin.channel === INTERNAL_MESSAGE_CHANNEL);
+  const scope = {
+    accountId: policy.ownerAccountId,
+    ...(discoverDiscordRead ? { discoverDiscordRead } : {}),
+  };
   return origin?.kind === "local"
-    ? { accountId: policy.ownerAccountId }
+    ? scope
     : origin?.kind === "external"
-      ? { accountId: policy.ownerAccountId, channels: [origin.channel] }
-      : undefined;
+      ? { ...scope, channels: [origin.channel] }
+      : discoverDiscordRead
+        ? { ...scope, channels: [] }
+        : undefined;
 }
 
 export function resolveEffectiveCurrentChannelContext(options?: MessageToolCurrentContextOptions) {
@@ -455,6 +471,24 @@ function* resolveMessageToolSchemaActionsSteps(
     for (const action of discovered) {
       available = true;
       actions.add(action);
+    }
+  }
+  // Capability discovery is stable across grants and restarts. Only add history reads,
+  // never the named account’s other actions. Execution still requires the exact destination.
+  if (
+    !actions.has("read") &&
+    params.scheduledAccountScope?.discoverDiscordRead &&
+    listMessageActionDiscoveryChannels(params.preparedMessageToolCatalog).some(
+      (plugin) => plugin.id === "discord",
+    )
+  ) {
+    const discord = yield* listChannelSupportedActionsSteps({
+      ...buildMessageActionDiscoveryInput(params, "discord"),
+      accountId: undefined,
+    });
+    if (discord.includes("read")) {
+      actions.add("read");
+      available = true;
     }
   }
   if (!available) {

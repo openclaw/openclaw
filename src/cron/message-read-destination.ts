@@ -6,8 +6,8 @@ import {
   admitScheduledRequesterGrant,
   decideChannelOwnerPrincipal,
 } from "../gateway/operator-admission.js";
+import type { SourceDeliveryTarget } from "../infra/outbound/source-delivery-plan.types.js";
 import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "../routing/account-id.js";
-import { resolveFirstBoundAccountId } from "../routing/bound-account-read.js";
 import {
   listCanonicalUserChannelIdentities,
   prepareUserChannelIdentityAuthority,
@@ -25,6 +25,7 @@ export async function admitCronMessageReadDestination(params: {
   /** Already admitted for this same profile, when the run has a requester or operator source. */
   profileOwner?: boolean;
   restoredProfileId?: string;
+  announcement?: SourceDeliveryTarget;
 }): Promise<ScheduledReadDestination | undefined> {
   const { job, cfg, agentId } = params;
   const profileId = job.ownerProfileId;
@@ -50,19 +51,15 @@ export async function admitCronMessageReadDestination(params: {
   if ((proof?.readOwnerProfileId ?? params.restoredProfileId) !== profileId) {
     return undefined;
   }
-  const accountId =
-    normalizeOptionalAccountId(job.delivery?.accountId) ??
-    resolveFirstBoundAccountId({
-      cfg,
-      agentId,
-      channelId: "discord",
-      peerId: channelId,
-      peerKind: "channel",
-    }) ??
-    (
-      await import("./isolated-agent/delivery-target.runtime.js")
-    ).resolveChannelDefaultAccountIdForDelivery({ cfg, agentId, channel: "discord" }) ??
-    DEFAULT_ACCOUNT_ID;
+  const route = params.announcement;
+  if (
+    route?.channel !== "discord" ||
+    (route.to !== channelId && route.to !== `channel:${channelId}`) ||
+    (route.threadId != null && String(route.threadId) !== channelId)
+  ) {
+    return undefined;
+  }
+  const accountId = normalizeOptionalAccountId(route.accountId) ?? DEFAULT_ACCOUNT_ID;
   const isOwner =
     params.profileOwner ??
     (await admitScheduledRequesterGrant(cfg, agentId, { kind: "profile", profileId }))?.owner;

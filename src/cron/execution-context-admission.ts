@@ -326,6 +326,7 @@ export async function admitScheduledOccurrence(
             job,
             toolsAllow: run.toolsAllow,
             restoredProfileId,
+            announcement: run.announcement,
             profileOwner: operatorSourceRequester
               ? restoredProfileId === profileId && run.operatorAuthority?.grant.owner === true
               : requester?.kind === "profile" && requester.profileId === profileId

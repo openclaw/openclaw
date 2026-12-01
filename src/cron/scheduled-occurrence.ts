@@ -11,6 +11,7 @@ import type { ScheduledReadDestination } from "../channels/scheduled-read-destin
 import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { SourceDeliveryTarget } from "../infra/outbound/source-delivery-plan.types.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import type {
   ScheduledExecutionContextResult,
@@ -34,6 +35,8 @@ type ScheduledOccurrenceRun = {
   runId: string;
   runSessionKey: string;
   executionSessionDelivery?: DeliveryContext;
+  /** Concrete account and target already selected by the announcement router. */
+  announcement?: SourceDeliveryTarget;
   toolsAllow?: readonly string[];
   /** Restored operator source authority, when the occurrence carries one. */
   operatorAuthority?: AdmittedRunOperatorAuthority;

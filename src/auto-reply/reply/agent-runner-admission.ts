@@ -79,6 +79,7 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
             runId,
             runSessionKey: sessionKey,
             toolsAllow: resolveCronRunToolsAllow(automation.job),
+            announcement: automation.sourceDelivery?.target,
             operatorAuthority: params.followupRun.operatorAuthority,
           }),
           admissionSource: automation.admissionSource,
