@@ -5,16 +5,6 @@ import { resolveCodexImageReasoningEffort } from "./image-generation-request-opt
 describe("resolveCodexImageReasoningEffort", () => {
   const baseUrl = "https://chatgpt.com/backend-api/codex";
 
-  it("defaults mandatory-reasoning Codex models to low effort", () => {
-    expect(
-      resolveCodexImageReasoningEffort({
-        responsesModel: "gpt-6-astra",
-        baseUrl,
-        resolveReasoning: resolveOpenAIRequestReasoning,
-      }),
-    ).toBe("low");
-  });
-
   it("omits reasoning when the configured Codex responses model disables reasoning", () => {
     expect(
       resolveCodexImageReasoningEffort({

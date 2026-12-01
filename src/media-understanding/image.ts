@@ -100,19 +100,6 @@ function hasImageReasoningOnlyResponse(message: AssistantMessage): boolean {
 
 type ImageReasoningModel = Omit<Model, "reasoning"> & { reasoning?: boolean };
 
-function resolveOpenAICodexImageReasoningEffort(model: ImageReasoningModel): string | undefined {
-  if (model.api !== "openai-chatgpt-responses" || model.reasoning === false) {
-    return undefined;
-  }
-  return resolveOpenAIRequestReasoning(
-    {
-      ...model,
-      reasoning: model.reasoning ?? true,
-    },
-    "low",
-  ).effort;
-}
-
 function resolveOpenAIImageRetryReasoningEffort(model: ImageReasoningModel): string | undefined {
   if (model.reasoning === false) {
     return undefined;
@@ -527,14 +514,13 @@ export async function describeImagesWithModelPayloadTransformCore(
             }
           : onPayload;
         const timeoutMs = configuredTimeoutMs;
-        const codexReasoningEffort = resolveOpenAICodexImageReasoningEffort(requestModel);
-        const streamOptions: ProviderStreamOptions & { reasoningEffort?: string } = {
+        const streamOptions: ProviderStreamOptions = {
           apiKey,
           maxTokens,
           signal: requestSignal,
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           ...(imageRequestHeaders ? { headers: imageRequestHeaders } : {}),
-          ...(codexReasoningEffort !== undefined ? { reasoningEffort: codexReasoningEffort } : {}),
+          ...(requestModel.api === "openai-chatgpt-responses" ? { reasoningEffort: "low" } : {}),
           ...(payloadHandler ? { onPayload: payloadHandler } : {}),
         };
         const task: Promise<AssistantMessage> = trackAsyncWork(() => {
