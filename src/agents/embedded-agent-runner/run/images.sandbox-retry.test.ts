@@ -140,7 +140,11 @@ it("records a lost sandbox image once across a real session tool loop and later 
   expect(
     read.mock.calls.filter(([arg]) => arg.filePath === path.join(inbound, "lost.png")),
   ).toHaveLength(1);
-  expect(warn.mock.calls).toEqual([["Native image: failed to load"]]);
+  expect(warn.mock.calls).toEqual([
+    [
+      "Native image: failed to load (reason=ENOENT, ref=path, gatewayAttachment=false, roots=sandbox)",
+    ],
+  ]);
   expect(onCurrentTurnImageFailure).toHaveBeenCalledWith(1);
   // Reappearing files must not silently change the established provider prefix.
   await fs.writeFile(path.join(inbound, "lost.png"), bytes);
