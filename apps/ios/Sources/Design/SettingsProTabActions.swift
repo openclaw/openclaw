@@ -163,6 +163,7 @@ extension SettingsProTab {
     }
 
     func syncSettingsState() {
+        guard self.usesGatewaySettingsState else { return }
         self.refreshGatewayRegistry()
         self.manualGatewayPortText = self.manualGatewayPort > 0 ? String(self.manualGatewayPort) : ""
         let activeManual = self.gatewayRegistry.activeEntry
@@ -558,7 +559,7 @@ extension SettingsProTab {
         // Access belongs to the selected saved profile, not the editable manual
         // credential fields. Resolve its durable grant origin through the ingress owner.
         guard let selected = registry.activeEntry,
-              let origin = ingress.sessionOrigin(stableID: selected.stableID)
+              let origin = ingress.sessionOrigin(stableID: selected.stableID, displayedProfiles: registry.entries)
         else { return nil }
         return (selected.stableID, origin)
     }
