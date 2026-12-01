@@ -13,7 +13,6 @@ import {
   captureSessionControllerSourceSettlement,
   trackSessionControllerSourceWork,
 } from "../sessions/session-controller.mailbox.js";
-import { getRpcSourceIdentity } from "../sessions/session-controller.rpc-sources.js";
 import {
   resetSessionControllerStateForTest,
   rpcSourceTesting,
@@ -73,7 +72,7 @@ function registeredRun(
         broadcast,
         nodeSendToSession: () => {},
       },
-      { runId, sessionKey: getRpcSourceIdentity(entry).sessionKey },
+      { runId },
     );
   return { runId, entry, registration, drain, abort };
 }
@@ -301,9 +300,8 @@ describe("delegated abort authority", () => {
       broadcast: vi.fn(),
       nodeSendToSession: vi.fn(),
     };
-    const abort = (
-      options: Omit<Parameters<typeof abortChatRunById>[1], "runId" | "sessionKey"> = {},
-    ) => abortChatRunById(ops, { runId, sessionKey, ...options });
+    const abort = (options: Omit<Parameters<typeof abortChatRunById>[1], "runId"> = {}) =>
+      abortChatRunById(ops, { runId, ...options });
     return { authority, operationalRunInstance, chatRunState, ops, registration, abort };
   }
 

@@ -53,7 +53,7 @@ export function createKernelStores(
     boards: asyncKeyedStore(kernel.boards),
     sessionsBoard: {
       get: async (boardId) => kernel.sessionsBoard.get(boardId),
-      update: async (boardId, patch) => kernel.sessionsBoard.update(boardId, patch),
+      update: async (...args) => kernel.sessionsBoard.update(...args),
       listPlacements: async (boardId) => kernel.sessionsBoard.listPlacements(boardId),
       repairPlacements: async () => kernel.sessionsBoard.repairPlacements(),
       writePlacement: async (...args) => kernel.sessionsBoard.writePlacement(...args),

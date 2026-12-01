@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { formatErrorMessage as formatError } from "../../../infra/errors.js";
+import { captureSessionTarget } from "../../../sessions/session-controller.lifecycle.js";
+import { getRpcSourceForGateway } from "../../../sessions/session-controller.rpc-sources.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { buildRealtimeVoiceAgentCancelProviderResult } from "../../../talk/agent-run-control-shared.js";
 import {
@@ -24,7 +26,6 @@ import { resolveOwnedActiveTalkRunTarget } from "../run-ownership.js";
 import { forgetUnifiedTalkSession, registerTalkConnectionCleanup } from "../session-registry.js";
 import {
   cancelTalkVoiceSessionChange,
-  isTalkVoiceSessionReplacing,
   registerTalkVoiceSession,
   unregisterTalkVoiceSession,
 } from "../voice-selection.js";
@@ -186,11 +187,7 @@ function finishRelaySessionClose(
   options?: RealtimeVoiceCloseOptions & { eventReason?: "output-cancelled" },
   preparation?: Promise<unknown>,
 ): Promise<void> {
-  const disposition =
-    options?.disposition ??
-    (isTalkVoiceSessionReplacing(session.id, session.connId, session.sessionTarget.agentId)
-      ? "detach"
-      : "abort");
+  const disposition = options?.disposition ?? "detach";
   unregisterTalkVoiceSession(session.id, session.connId, session.sessionTarget.agentId);
   session.transcriptReadiness.close();
   session.harness.close();
@@ -472,11 +469,21 @@ export function cancelTalkRealtimeRelayProviderToolCall(
   }
 
   const registration = session.activeAgentToolCalls.get(relayCallId);
-  if (registration?.isCurrent()) {
-    const { run } = registration;
+  const source =
+    registration?.isCurrent() &&
+    getRpcSourceForGateway(
+      registration.run.runId,
+      session.context.resolveGatewayContext,
+      captureSessionTarget({
+        storeScope: session.sessionTarget.storePath,
+        sessionKey: session.sessionTarget.canonicalKey,
+        agentId: session.sessionTarget.agentId,
+      }),
+    );
+  if (registration && source) {
     abortChatRunById(session.context, {
-      runId: run.runId,
-      sessionKey: run.sessionKey,
+      runId: registration.run.runId,
+      expectedEntry: source,
       stopReason: "realtime provider cancelled tool call",
     });
   }
@@ -693,6 +700,6 @@ export function stopTalkRealtimeRelaySession(params: {
   disposition?: RealtimeVoiceCloseOptions["disposition"];
 }): void | Promise<void> {
   return closeRelaySession(getRelaySession(params.relaySessionId, params.connId), "completed", {
-    disposition: params.disposition ?? "abort",
+    disposition: params.disposition ?? "detach",
   });
 }

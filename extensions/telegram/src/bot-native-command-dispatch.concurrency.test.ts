@@ -154,10 +154,10 @@ describe("Telegram commands during buffered message processing", () => {
             MessageThreadId: 99,
           });
         }
-        // /stop is acknowledged by the real shared dispatcher, not the model resolver.
+        // Topic 100 has no active turn. Telegram drops any buffered input before session dispatch.
         expect(apiCalls).toHaveBeenCalledWith(
           "sendMessage",
-          expect.objectContaining({ text: "⚙️ Agent was aborted.", message_thread_id: 100 }),
+          expect.objectContaining({ text: "⚙️ Nothing was running.", message_thread_id: 100 }),
         );
         release.resolve();
         await active.settled("completed");
