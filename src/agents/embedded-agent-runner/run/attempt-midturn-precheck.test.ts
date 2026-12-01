@@ -781,125 +781,182 @@ describe("a turn's first request after measured history", () => {
     ).join("\n");
 
   it.each`
-    name                                      | series                      | fits
-    ${"pinned prompt reuses the measurement"} | ${"pinned"}                 | ${true}
-    ${"restarted prompt is priced locally"}   | ${"restarted:model-change"} | ${false}
-  `("$name", async ({ series, fits }: { series: string; fits: boolean }) => {
-    const fixture = await createFixture({ exerciseTerminalMerges: false });
-    const model = { ...testModel, contextWindow: 32_768, maxTokens: 1_024 };
-    // One report per result: each stays under the per-result projection cap.
-    const reports = Array.from({ length: 10 }, (_, part) => denseReport(part));
-    const measured = 1_000 + Math.ceil(reports.join("\n").length / 4);
-    const sessionManager = SessionManager.inMemory();
-    await sessionManager.appendMessageAsync({
-      role: "user",
-      content: "Read the reports.",
-      timestamp: 1,
-    });
-    for (const [part, report] of reports.entries()) {
-      const call = { type: "toolCall" as const, id: `read-${part}`, name: "read", arguments: {} };
-      await sessionManager.appendMessageAsync(createAssistant(model, [call], "toolUse", 1_000));
-      await sessionManager.appendMessageAsync({
-        role: "toolResult",
-        toolCallId: call.id,
-        toolName: call.name,
-        content: [{ type: "text", text: report }],
-        isError: false,
-        timestamp: 1,
+    name                                      | series                      | tweakTools | fits
+    ${"pinned prompt reuses the measurement"} | ${"pinned"}                 | ${false}   | ${true}
+    ${"restarted prompt is priced locally"}   | ${"restarted:model-change"} | ${false}   | ${false}
+    ${"changed tools are priced locally"}     | ${"pinned"}                 | ${true}    | ${false}
+  `(
+    "$name",
+    async ({
+      series,
+      tweakTools,
+      fits,
+    }: {
+      series: string;
+      tweakTools: boolean;
+      fits: boolean;
+    }) => {
+      const fixture = await createFixture({ exerciseTerminalMerges: false });
+      const model = { ...testModel, contextWindow: 32_768, maxTokens: 1_024 };
+      const settingsManager = SettingsManager.inMemory({
+        compaction: { enabled: false, reserveTokens: 0 },
+        retry: { enabled: false },
       });
-    }
-    await sessionManager.appendMessageAsync(
-      createAssistant(model, "The reports are read.", "stop", measured),
-    );
-    const settingsManager = SettingsManager.inMemory({
-      compaction: { enabled: false, reserveTokens: 0 },
-      retry: { enabled: false },
-    });
-    const { session } = await createTestSession({
-      model,
-      systemPrompt: "Answer from the reports.",
-      sessionManager,
-      settingsManager,
-      contextOverflowRecoveryOwner: "caller",
-    });
-    Object.assign(fixture.input.attempt, {
-      config: {},
-      contextTokenBudget: model.contextWindow,
-      model,
-      modelId: model.id,
-      provider: model.provider,
-      sessionId: session.sessionId,
-    });
-    const projectionState = createToolResultPromptProjectionState();
-    const guards = installEmbeddedAttemptContextGuards({
-      activeContextEngine: undefined,
-      activeSession: session,
-      agentDir: "/fixture/agent",
-      attempt: fixture.input.attempt,
-      computerContextEpoch: { value: 0 },
-      dropThinkingBlocksForEstimate: false,
-      effectiveCwd: "/fixture",
-      effectiveFsWorkspaceOnly: true,
-      effectiveWorkspace: "/fixture",
-      getPrePromptMessageCount: () => 0,
-      getPromptCache: () => undefined,
-      getPromptCacheRetention: () => "none",
-      getCompactionReplayEnabled: () => false,
-      getServerToolClearingEnabled: () => false,
-      toolResultPromptProjectionState: projectionState,
-      getSystemPrompt: () => session.agent.state.systemPrompt,
-      isOpenAIResponsesApi: true,
-      repairToolUseResultPairing: false,
-      sessionAgentId: "main",
-      sessionManager,
-      settingsManager,
-    });
-    onTestFinished(() => guards.remove());
-    const runtime = fixture.input.prepared.sessionRuntime;
-    runtime.agentSession.activeSession = session;
-    runtime.contextGuards = guards;
-    runtime.sessionManager = sessionManager;
-    runtime.anthropicPayloadLogger = null;
-    runtime.cacheTrace = null;
-    runtime.isOpenAIResponsesApi = true;
-    runtime.transcriptPolicy = { ...runtime.transcriptPolicy, repairToolUseResultPairing: false };
-    Object.assign(runtime.state, { systemPromptSeries: series });
-    const requests: Context[] = [];
-    session.agent.streamFn = (_model, context) => {
-      requests.push(context);
-      return createAssistantResultStream(
-        createAssistant(model, "Answered.", "stop", measured + 20),
-      );
-    };
-    const streamGuards = installEmbeddedAttemptStreamGuards(fixture.input, {
-      onRejectedProviderReplayRepaired: vi.fn(),
-      isToolBoundarySafe: () => true,
-      onIdleTimeout: vi.fn(),
-      diagnosticOwner: createDiagnosticEmbeddedRunOwner({
-        runId: fixture.input.attempt.runId,
+      // One report per result: each stays under the per-result projection cap.
+      let part = 0;
+      const { session, sessionManager } = await createTestSession({
+        model,
+        systemPrompt: "Answer from the reports.",
+        settingsManager,
+        contextOverflowRecoveryOwner: "caller",
+        customTools: [
+          {
+            name: "read",
+            label: "Read",
+            description: "Read the next report",
+            parameters: Type.Object({}),
+            execute: async () => ({
+              content: [{ type: "text", text: denseReport((part += 1)) }],
+              details: {},
+            }),
+          },
+        ],
+      });
+      Object.assign(fixture.input.attempt, {
+        config: {},
+        contextTokenBudget: model.contextWindow,
+        model,
+        modelId: model.id,
+        provider: model.provider,
         sessionId: session.sessionId,
-      }),
-    });
-    await submitEmbeddedAttemptPrompt({
-      ...createBaseInput(),
-      attempt: fixture.input.attempt,
-      activeSession: session,
-      contextTokenBudget: model.contextWindow,
-      systemPrompt: "Answer from the reports.",
-      modelPrompt: "Which report is newest?",
-      transcriptPrompt: "Which report is newest?",
-      prependContext: undefined,
-      appendContext: undefined,
-      toolResultMaxChars: 200_000,
-      toolResultAggregateMaxChars: 800_000,
-      toolResultPromptProjectionState: projectionState,
-      prepareRequestTokenPressure: createFixedRequestTokenEstimator(),
-      onModelRequest: streamGuards.onModelRequest,
-      normalizeToolCallIds: streamGuards.normalizeToolCallIds,
-      promptActiveSession: (prompt, options) => session.prompt(prompt, options),
-    });
-    const pending = guards.takePendingMidTurnPrecheckRequest();
-    expect(requests, JSON.stringify(pending)).toHaveLength(fits ? 1 : 0);
-    expect(pending?.pressure).toBe(fits ? undefined : "overflow");
-  });
+      });
+      const projectionState = createToolResultPromptProjectionState();
+      const guards = installEmbeddedAttemptContextGuards({
+        activeContextEngine: undefined,
+        activeSession: session,
+        agentDir: "/fixture/agent",
+        attempt: fixture.input.attempt,
+        computerContextEpoch: { value: 0 },
+        dropThinkingBlocksForEstimate: false,
+        effectiveCwd: "/fixture",
+        effectiveFsWorkspaceOnly: true,
+        effectiveWorkspace: "/fixture",
+        getPrePromptMessageCount: () => 0,
+        getPromptCache: () => undefined,
+        getPromptCacheRetention: () => "none",
+        getCompactionReplayEnabled: () => false,
+        getServerToolClearingEnabled: () => false,
+        toolResultPromptProjectionState: projectionState,
+        getSystemPrompt: () => session.agent.state.systemPrompt,
+        isOpenAIResponsesApi: true,
+        repairToolUseResultPairing: false,
+        sessionAgentId: "main",
+        sessionManager,
+        settingsManager,
+      });
+      onTestFinished(() => guards.remove());
+      const runtime = fixture.input.prepared.sessionRuntime;
+      runtime.agentSession.activeSession = session;
+      runtime.contextGuards = guards;
+      runtime.sessionManager = sessionManager;
+      runtime.anthropicPayloadLogger = null;
+      runtime.cacheTrace = null;
+      runtime.isOpenAIResponsesApi = true;
+      runtime.transcriptPolicy = { ...runtime.transcriptPolicy, repairToolUseResultPairing: false };
+      const requests: Context[] = [];
+      session.agent.streamFn = (_model, context) => {
+        requests.push(context);
+        const results = context.messages.filter((message) => message.role === "toolResult");
+        // The provider counts these reports at about chars/4; the local estimator prices them higher.
+        const measured =
+          1_000 +
+          results.reduce(
+            (sum, message) =>
+              sum +
+              Math.ceil(
+                message.content.map((item) => (item.type === "text" ? item.text : "")).join("")
+                  .length / 4,
+              ),
+            0,
+          );
+        const reading = part < 10 && context.messages.at(-1)?.role !== "user";
+        return createAssistantResultStream(
+          createAssistant(
+            model,
+            reading || results.length === 0
+              ? [{ type: "toolCall", id: `read-${requests.length}`, name: "read", arguments: {} }]
+              : "Done.",
+            reading || results.length === 0 ? "toolUse" : "stop",
+            measured,
+          ),
+        );
+      };
+      // Each turn is its own attempt: a new request observer over the session's prompt cache.
+      const submit = async (prompt: string) => {
+        const streamGuards = installEmbeddedAttemptStreamGuards(fixture.input, {
+          onRejectedProviderReplayRepaired: vi.fn(),
+          isToolBoundarySafe: () => true,
+          onIdleTimeout: vi.fn(),
+          diagnosticOwner: createDiagnosticEmbeddedRunOwner({
+            runId: fixture.input.attempt.runId,
+            sessionId: session.sessionId,
+          }),
+        });
+        const modelState = createEmbeddedModelState(
+          {
+            session,
+            runId: fixture.input.attempt.runId,
+            onModelUsage: streamGuards.onModelUsage,
+          },
+          { warn: vi.fn() },
+        );
+        const unsubscribe = session.subscribe((event) => {
+          if (
+            event.type === "message_start" ||
+            event.type === "message_update" ||
+            event.type === "message_end"
+          ) {
+            modelState.captureModelEvent(event);
+          }
+        });
+        try {
+          await submitEmbeddedAttemptPrompt({
+            ...createBaseInput(),
+            attempt: fixture.input.attempt,
+            activeSession: session,
+            contextTokenBudget: model.contextWindow,
+            systemPrompt: "Answer from the reports.",
+            modelPrompt: prompt,
+            transcriptPrompt: prompt,
+            prependContext: undefined,
+            appendContext: undefined,
+            toolResultMaxChars: 200_000,
+            toolResultAggregateMaxChars: 800_000,
+            toolResultPromptProjectionState: projectionState,
+            prepareRequestTokenPressure: createFixedRequestTokenEstimator(),
+            onModelRequest: streamGuards.onModelRequest,
+            normalizeToolCallIds: streamGuards.normalizeToolCallIds,
+            promptActiveSession: (text, options) => session.prompt(text, options),
+          });
+        } finally {
+          unsubscribe();
+        }
+      };
+      await submit("Read the reports.");
+      expect(guards.takePendingMidTurnPrecheckRequest()).toBeNull();
+      expect(session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+      const sent = requests.length;
+      Object.assign(runtime.state, { systemPromptSeries: series });
+      if (tweakTools) {
+        session.agent.state.tools = session.agent.state.tools.map((tool) => ({
+          ...tool,
+          description: `${tool.description}. Return the report.`,
+        }));
+      }
+      await submit("Which report is newest?");
+      const pending = guards.takePendingMidTurnPrecheckRequest();
+      expect(requests.length - sent, JSON.stringify(pending)).toBe(fits ? 1 : 0);
+      expect(pending?.pressure).toBe(fits ? undefined : "overflow");
+    },
+  );
 });
