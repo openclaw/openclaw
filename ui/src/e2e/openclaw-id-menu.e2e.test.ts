@@ -415,7 +415,9 @@ suite.define(() => {
                 expect(await card.getAttribute("aria-label")).toBe("Copy claw link");
                 expect
                   .soft(
-                    await menu.getByRole("menuitem", { name: "Your devices", exact: true }).count(),
+                    await menu
+                      .getByRole("menuitem", { name: "Signed-in devices", exact: true })
+                      .count(),
                   )
                   .toBe(1);
                 await page.setViewportSize({ width, height: 900 });
