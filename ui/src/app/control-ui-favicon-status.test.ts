@@ -1,11 +1,7 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { handleChatGatewayEvent } from "../pages/chat/chat-gateway.ts";
 import { CHAT_RUN_ACTIVITY_CHANGED_EVENT } from "../pages/chat/chat-history-events.ts";
 import type { ChatPaneElement } from "../pages/chat/chat-pane.tsx";
-import { createChatState } from "../pages/chat/chat-state-controller.ts";
-import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
-import { createSessionEventState } from "../pages/chat/chat-state.test-support.ts";
 import { disposeSidebarContextLifecycles } from "../test-helpers/app-sidebar-context-lifecycle.ts";
 import { createContext, createSessionsHarness } from "../test-helpers/app-sidebar.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
@@ -34,10 +30,10 @@ function visibility(value: DocumentVisibilityState) {
 
 type Activity = NonNullable<ChatPaneElement["runActivity"]>;
 function completion(phase: NonNullable<Activity["completion"]>["phase"], runId: string) {
-  return { phase, runId, sessionKey: "agent:main:background", occurredAt: Date.now() };
+  return { phase, runId, sessionKey: "main", occurredAt: Date.now() };
 }
 
-function setup(mountPane = true, unread = true, readActivity?: () => Activity | null) {
+function setup(mountPane = true, unread = true) {
   const gatewayClient = client(async (method) =>
     method === "question.list" ? { questions: [] } : [],
   );
@@ -62,9 +58,7 @@ function setup(mountPane = true, unread = true, readActivity?: () => Activity | 
     shell.append(pane);
   }
   const disconnect = connectControlUiFavicon(shell, context, () =>
-    pane.isConnected && shell.contains(pane)
-      ? [{ runActivity: readActivity ? readActivity() : activity }]
-      : [],
+    pane.isConnected && shell.contains(pane) ? [{ runActivity: activity }] : [],
   );
   cleanups.push(() => {
     disconnect();
@@ -80,29 +74,6 @@ function setup(mountPane = true, unread = true, readActivity?: () => Activity | 
       pane.dispatchEvent(new Event(CHAT_RUN_ACTIVITY_CHANGED_EVENT, { bubbles: true }));
     },
     disconnect,
-  };
-}
-
-function setupLivePaneRun() {
-  const controller = createChatState<ChatPageHost>({ awaitDomCommit: async () => true });
-  cleanups.push(controller.dispose);
-  const { state } = createSessionEventState({ connected: true, chatRunId: "pane-run" });
-  const fixture = setup(true, false, () => controller.projectRunActivity(state));
-  state.client = fixture.context.gateway.snapshot.client;
-  return {
-    ...fixture,
-    state,
-    finish: (text?: string) => {
-      handleChatGatewayEvent(state, {
-        sessionKey: state.sessionKey,
-        runId: "pane-run",
-        state: "final",
-        ...(text === undefined
-          ? {}
-          : { message: { role: "assistant", content: [{ type: "text", text }] } }),
-      });
-      fixture.publish({});
-    },
   };
 }
 
@@ -148,25 +119,6 @@ it("ignores interrupted runs and clears an unseen completion when the selected a
   await flushMicrotasks();
   status("idle");
 });
-
-it("marks a hidden incognito pane completion after a visible answer without a roster row", async () => {
-  const { sessions, finish } = setupLivePaneRun();
-  sessions.publish({ result: { ...sessions.sessions.state.result!, sessions: [] } });
-  await flushMicrotasks();
-  visibility("hidden");
-  status("done", () => finish("A visible answer."));
-});
-
-it.each([undefined, "NO_REPLY"])(
-  "does not mark a hidden pane completion unread without a delivered visible message: %s",
-  async (text) => {
-    const { state, finish } = setupLivePaneRun();
-    await flushMicrotasks();
-    visibility("hidden");
-    status("idle", () => finish(text));
-    expect(state.chatRunStatus?.phase).toBe("done");
-  },
-);
 
 it("does not mark a hidden roster completion unread without a delivered visible message", async () => {
   const { sessions } = setup(false, false);

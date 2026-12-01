@@ -1,14 +1,7 @@
-import { isSilentAssistantTranscriptMessage } from "../../../../src/shared/chat-message-content.js";
-import { isTranscriptOnlyOpenClawAssistantMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
-import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
-import {
-  isVisibleChatHistoryMessage,
-  resolveMessageVisibleContent,
-} from "../../lib/chat/message-visibility.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -24,7 +17,6 @@ import { isChatRunWorking } from "./chat-run-working.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { invalidateImageLightbox } from "./chat-state-page.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
-import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import { resolveChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
 import { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
@@ -143,7 +135,6 @@ export function createChatState<TState extends ChatPageHost>(
     },
 
     projectRunActivity(state: TState | undefined) {
-      const completion = state?.chatRunStatus;
       return state?.connected
         ? {
             client: state.client,
@@ -155,25 +146,7 @@ export function createChatState<TState extends ChatPageHost>(
               sessionKey: state.sessionKey,
               startupStatus: activeChatRunStartupStatus(state.chatRunStartup),
             }),
-            completion:
-              completion?.runId &&
-              state.chatMessages.some((message) => {
-                if (
-                  transcriptRunId(message) !== completion.runId ||
-                  isSilentAssistantTranscriptMessage(message) ||
-                  isTranscriptOnlyOpenClawAssistantMessage(message) ||
-                  !isVisibleChatHistoryMessage(message)
-                ) {
-                  return false;
-                }
-                const normalized = normalizeMessage(message);
-                return (
-                  normalized.role === "assistant" &&
-                  resolveMessageVisibleContent(message, normalized) !== "none"
-                );
-              })
-                ? completion
-                : null,
+            completion: state.chatRunStatus,
           }
         : null;
     },
