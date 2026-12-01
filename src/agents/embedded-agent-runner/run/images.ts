@@ -80,17 +80,12 @@ type PromptImageEntry = {
 export function detectImageReferences(prompt: string): MediaFileRef[] {
   const refs: MediaFileRef[] = [];
   const seen = new Set<string>();
-  const seenResolved = new Set<string>();
   const pathPrompt = prompt.replace(LEGACY_ATTACHMENT_MARKER_PATTERN, (marker) =>
     " ".repeat(marker.length),
   );
 
   const addPathRef = (raw: string, fileUrl: boolean) => {
     const trimmed = raw.trim();
-    const dedupeKey = normalizeRefForDedupe(trimmed);
-    if (!trimmed || seen.has(dedupeKey)) {
-      return;
-    }
     // An extension-only basename is a dotfile even though the regex accepts it.
     if (!fileUrl && !path.extname(trimmed)) {
       return;
@@ -111,14 +106,14 @@ export function detectImageReferences(prompt: string): MediaFileRef[] {
     if (isOpenClawCliImageCachePath(resolved)) {
       return;
     }
-    // `file:///x.png` and `/x.png` are different raw keys but the same file, so
-    // dedupe the surviving references by the path they resolve to as well.
-    const resolvedKey = normalizeRefForDedupe(path.normalize(resolved));
-    if (seenResolved.has(resolvedKey)) {
+    // Folding ".." can hide an unreadable directory and discard a later valid path.
+    const key = normalizeRefForDedupe(
+      /(?:^|[/\\])\.\.(?:[/\\]|$)/u.test(resolved) ? resolved : path.normalize(resolved),
+    );
+    if (seen.has(key)) {
       return;
     }
-    seen.add(dedupeKey);
-    seenResolved.add(resolvedKey);
+    seen.add(key);
     refs.push({ raw: trimmed, type: "path", resolved });
   };
 
