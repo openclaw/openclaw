@@ -1,6 +1,5 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ChatPendingInputsPage } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-import { PROJECT_MOVE_NOTICE_TYPE } from "../../../../src/shared/project-move-notice.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { readSkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
@@ -151,16 +150,8 @@ export function projectChatSystemNotice(
       ];
     }
   }
-  if (raw?.role === "custom" && raw.customType === PROJECT_MOVE_NOTICE_TYPE) {
-    return [
-      {
-        kind: "notice",
-        key: item.key,
-        text: "",
-        timestamp: (normalized ?? safeNormalizeMessage(item.message))?.timestamp ?? 0,
-        projectMove: item.message,
-      },
-    ];
+  if (raw?.customType === "openclaw.project-move") {
+    return [{ kind: "notice", key: item.key, text: "", timestamp: 0, projectMove: raw }];
   }
   const provenance = asRecord(raw?.provenance);
   const agentUpdate = provenance?.kind === "inter_session";

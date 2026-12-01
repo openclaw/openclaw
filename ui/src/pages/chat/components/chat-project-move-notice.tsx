@@ -28,7 +28,7 @@ export function ChatProjectMoveNotice(props: { item: Extract<ChatItem, { kind: "
                   : count() === 1
                     ? t("chat.sessionHeader.moveToProject.copiedOneFile")
                     : t("chat.sessionHeader.moveToProject.copiedFiles", { count: String(count()) }),
-              timestamp: props.item.timestamp,
+              timestamp: Number(props.item.projectMove?.timestamp) || 0,
             }}
           />
         );
