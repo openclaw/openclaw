@@ -114,6 +114,11 @@ describe("install runtime enforcement", () => {
   it.each([
     { name: "no marker", launcher: "" },
     { name: "matching shim", accepted: true },
+    {
+      name: "explicit Bun launcher with affected SQLite",
+      sqliteVersion: "3.53.4",
+      error: "Bun 1.4.4: SQLite 3.53.4",
+    },
     { name: "foreign shim", shimMatchesBun: false },
     {
       name: "affected launcher",
@@ -162,7 +167,7 @@ describe("install runtime enforcement", () => {
             _command,
             isNode ? (persistent === "old-node" ? "24.14.1" : "24.22.3") : "24.3.0",
             isNode ? null : bun,
-            isNode ? sqliteVersion : null,
+            sqliteVersion,
           );
         },
       );

@@ -354,37 +354,40 @@ export function enforceSupportedNodeRuntime(
     : { version, execPath, sqliteVersion };
   if (detectedRuntime?.bunVersion) {
     if (
-      isNodeVersionAtLeast(parseNodeReleaseVersion(detectedRuntime.bunVersion), MINIMUM_BUN_VERSION)
+      !isNodeVersionAtLeast(
+        parseNodeReleaseVersion(detectedRuntime.bunVersion),
+        MINIMUM_BUN_VERSION,
+      )
     ) {
-      return true;
+      reportError(
+        `[openclaw] error: Bun launcher ${detectedRuntime.execPath ?? execPath} requires Bun 1.4.4+ (detected ${detectedRuntime.bunVersion}).`,
+      );
+      return false;
     }
+  } else if (!nodeVersionSatisfiesPackageEngine(detectedRuntime?.version ?? null, engine)) {
+    const requirement = engine
+      ? `this OpenClaw release requires Node ${engine}.`
+      : "could not read this OpenClaw release's Node requirement.";
     reportError(
-      `[openclaw] error: Bun launcher ${detectedRuntime.execPath ?? execPath} requires Bun 1.4.4+ (detected ${detectedRuntime.bunVersion}).`,
+      [
+        `[openclaw] error: ${requirement}`,
+        `[openclaw] detected Node ${detectedRuntime?.version ?? "missing"} (exec: ${detectedRuntime?.execPath || "unknown"}).`,
+        "[openclaw] install Node: https://nodejs.org/en/download",
+        "[openclaw] upgrade Node, then retry the OpenClaw update.",
+      ].join("\n"),
     );
     return false;
   }
-  if (nodeVersionSatisfiesPackageEngine(detectedRuntime?.version ?? null, engine)) {
-    const failure =
-      detectedRuntime?.sqliteVersion && sqliteRuntimeVersionFailure(detectedRuntime.sqliteVersion);
-    if (failure) {
-      reportError(`[openclaw] error: Node ${detectedRuntime.version}: ${failure}`);
-      return false;
-    }
-    return true;
+  const failure =
+    detectedRuntime?.sqliteVersion && sqliteRuntimeVersionFailure(detectedRuntime.sqliteVersion);
+  if (failure) {
+    const label = detectedRuntime.bunVersion
+      ? `Bun ${detectedRuntime.bunVersion}`
+      : `Node ${detectedRuntime.version}`;
+    reportError(`[openclaw] error: ${label}: ${failure}`);
+    return false;
   }
-
-  const requirement = engine
-    ? `this OpenClaw release requires Node ${engine}.`
-    : "could not read this OpenClaw release's Node requirement.";
-  reportError(
-    [
-      `[openclaw] error: ${requirement}`,
-      `[openclaw] detected Node ${detectedRuntime?.version ?? "missing"} (exec: ${detectedRuntime?.execPath || "unknown"}).`,
-      "[openclaw] install Node: https://nodejs.org/en/download",
-      "[openclaw] upgrade Node, then retry the OpenClaw update.",
-    ].join("\n"),
-  );
-  return false;
+  return true;
 }
 
 /**

@@ -5,6 +5,10 @@ process.stdout.write(
     version: process.versions.node ?? null,
     bunVersion: process.versions.bun ?? null,
     execPath: process.execPath ?? null,
-    sqliteVersion: process.versions.bun ? null : (await detectCurrentSqliteCapabilities()).version,
+    // macOS Bun selects its dylib at OpenClaw startup; everywhere else its SQLite is static.
+    sqliteVersion:
+      process.versions.bun && process.platform === "darwin"
+        ? null
+        : (await detectCurrentSqliteCapabilities()).version,
   }),
 );

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { resourceBytes, runtimeFlavor, runtimeTarget, stageWindowsRuntime } from "./stage-runtime.mjs";
 import { stageAotRuntime, validateAotExecutable, validateAotManifest } from "./stage-standalone.mjs";
 
-test("uses the requested target rather than the staging host", () => {
+void test("uses the requested target rather than the staging host", () => {
   assert.deepEqual(runtimeTarget("aarch64-unknown-linux-gnu"), { platform: "linux", arch: "arm64" });
   assert.deepEqual(runtimeTarget("x86_64-unknown-linux-gnu"), { platform: "linux", arch: "x64" });
   assert.deepEqual(runtimeTarget("x86_64-pc-windows-msvc"), { platform: "windows", arch: "x64" });
@@ -20,7 +20,7 @@ test("uses the requested target rather than the staging host", () => {
   assert.throws(() => runtimeTarget("i686-pc-windows-msvc"), /Unsupported/);
 });
 
-test("hides Linux ELF resources from linuxdeploy without changing executable bytes", () => {
+void test("hides Linux ELF resources from linuxdeploy without changing executable bytes", () => {
   const executable = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0xff]);
   const resource = resourceBytes(executable);
   const prefix = Buffer.from("OPENCLAW-BUN-RUNTIME-V1\n");
@@ -29,7 +29,7 @@ test("hides Linux ELF resources from linuxdeploy without changing executable byt
   assert.deepEqual(resource.subarray(prefix.length), executable);
 });
 
-test("leaves unsupported FreeBSD builds without an embedded runtime", () => {
+void test("leaves unsupported FreeBSD builds without an embedded runtime", () => {
   for (const triple of [
     "x86_64-unknown-freebsd",
     "aarch64-unknown-freebsd",
@@ -38,7 +38,7 @@ test("leaves unsupported FreeBSD builds without an embedded runtime", () => {
   }
 });
 
-test("accepts only the two explicit desktop runtime flavors", () => {
+void test("accepts only the two explicit desktop runtime flavors", () => {
   assert.equal(runtimeFlavor("jit"), "jit");
   assert.equal(runtimeFlavor("aot"), "aot");
   for (const flavor of ["", "bytecode", "AOT", "auto"]) {
@@ -48,7 +48,7 @@ test("accepts only the two explicit desktop runtime flavors", () => {
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
-test("runtime-only fixture staging preserves Bun without building the disposable package", { skip: process.platform === "win32" }, (t) => {
+void test("runtime-only fixture staging preserves Bun without building the disposable package", { skip: process.platform === "win32" }, (t) => {
   // openclaw-temp-dir: allow exercises the real staging CLI without downloading or building a package
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "runtime-staging-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -177,7 +177,7 @@ function aotFixture(t, target = { platform: "linux", arch: "x64" }) {
 }
 
 for (const arch of ["x64", "arm64"]) {
-  test(`stages the ${arch} AOT invocation and verifies unmodified sidecar resources`, async (t) => {
+  void test(`stages the ${arch} AOT invocation and verifies unmodified sidecar resources`, async (t) => {
     const target = { platform: "linux", arch };
     const { source, work, manifest, executable, metadata } = aotFixture(t, target);
     const before = fs.readFileSync(path.join(source, "manifest.json"));
@@ -194,7 +194,7 @@ for (const arch of ["x64", "arm64"]) {
   });
 }
 
-test("rejects a corrupt executable or sidecar before writing AOT resources", async (t) => {
+void test("rejects a corrupt executable or sidecar before writing AOT resources", async (t) => {
   const { source, work, executable, manifest } = aotFixture(t);
   fs.writeFileSync(path.join(source, "openclaw"), "corrupt executable");
   await assert.rejects(stageAotRuntime(work, manifest.target, source, "2026.10.7"), /executable sha256 mismatch/);
@@ -205,7 +205,7 @@ test("rejects a corrupt executable or sidecar before writing AOT resources", asy
   assert.deepEqual(fs.readdirSync(work), []);
 });
 
-test("rejects a foreign-architecture executable even when its manifest and checksum match", async (t) => {
+void test("rejects a foreign-architecture executable even when its manifest and checksum match", async (t) => {
   const { source, work, executable, manifest, save } = aotFixture(t);
   executable.writeUInt16LE(183, 18);
   fs.writeFileSync(path.join(source, "openclaw"), executable);
@@ -215,7 +215,7 @@ test("rejects a foreign-architecture executable even when its manifest and check
   assert.deepEqual(fs.readdirSync(work), []);
 });
 
-test("checks the executable format and architecture on Linux and macOS", (t) => {
+void test("checks the executable format and architecture on Linux and macOS", (t) => {
   const linux = aotFixture(t);
   validateAotExecutable(linux.executable, linux.manifest.target);
   for (const offset of [0, 4, 5]) {
@@ -233,7 +233,7 @@ test("checks the executable format and architecture on Linux and macOS", (t) => 
   assert.throws(() => validateAotExecutable(mac.executable.subarray(0, 16), mac.manifest.target), /Mach-O 64-bit/);
 });
 
-test("rejects mismatched AOT identity and unsafe invocation paths", (t) => {
+void test("rejects mismatched AOT identity and unsafe invocation paths", (t) => {
   const { manifest } = aotFixture(t);
   assert.throws(() => validateAotManifest(manifest, { platform: "linux", arch: "arm64" }, "2026.10.7"), /target differs/);
   assert.throws(() => validateAotManifest(manifest, manifest.target, "2026.10.8"), /version differs/);
@@ -247,7 +247,7 @@ test("rejects mismatched AOT identity and unsafe invocation paths", (t) => {
   }
 });
 
-test("macOS AOT requires Apple Silicon and a hardened policy without JIT entitlements", (t) => {
+void test("macOS AOT requires Apple Silicon and a hardened policy without JIT entitlements", (t) => {
   const { manifest } = aotFixture(t, { platform: "darwin", arch: "arm64" });
   validateAotManifest(manifest, manifest.target, "2026.10.7");
   const intel = { ...manifest, target: { platform: "darwin", arch: "x64" } };
@@ -290,9 +290,11 @@ function releaseFixture(t) {
 }
 
 for (const signingMetadata of [false, true]) {
-  test(`stages admitted Windows bytes with ${signingMetadata ? "signing metadata" : "a four-field pin"}`, async (t) => {
+  void test(`stages admitted Windows bytes with ${signingMetadata ? "signing metadata" : "a four-field pin"}`, async (t) => {
     const { work, pin } = releaseFixture(t);
-    if (signingMetadata) Object.assign(pin.artifacts["windows-x64"], { authenticodeSigned: true, testOnly: false, signerSubject });
+    if (signingMetadata) {
+      Object.assign(pin.artifacts["windows-x64"], { authenticodeSigned: true, testOnly: false, signerSubject });
+    }
     assert.equal(await stageWindowsRuntime(work, { platform: "windows", arch: "x64" }, pin), true);
     assert.deepEqual(fs.readFileSync(path.join(work, "bin/bun.exe")), executable);
     const embedded = JSON.parse(fs.readFileSync(path.join(work, "manifest.json"), "utf8"));
@@ -302,7 +304,7 @@ for (const signingMetadata of [false, true]) {
   });
 }
 
-test("missing Windows pin stages no runtime and never falls back to another platform", async (t) => {
+void test("missing Windows pin stages no runtime and never falls back to another platform", async (t) => {
   const { work, pin } = releaseFixture(t);
   pin.artifacts = { "linux-x64": pin.artifacts["windows-x64"] };
   assert.equal(await stageWindowsRuntime(work, { platform: "windows", arch: "x64" }, pin), false);
@@ -310,7 +312,7 @@ test("missing Windows pin stages no runtime and never falls back to another plat
   assert.equal(globalThis.fetch.mock.calls.length, 0);
 });
 
-test("refuses unsigned, test-only, foreign-platform, and unpinned Windows release bytes", async (t) => {
+void test("refuses unsigned, test-only, foreign-platform, and unpinned Windows release bytes", async (t) => {
   const { work, pin, manifest } = releaseFixture(t);
   const asset = manifest.assets[0];
   const pinned = pin.artifacts["windows-x64"];
@@ -330,7 +332,10 @@ test("refuses unsigned, test-only, foreign-platform, and unpinned Windows releas
     object[key] = rejected;
     await assert.rejects(stageWindowsRuntime(work, { platform: "windows", arch: "x64" }, pin), expected);
     assert.deepEqual(fs.readdirSync(work), []);
-    if (existed) object[key] = original;
-    else delete object[key];
+    if (existed) {
+      object[key] = original;
+    } else {
+      delete object[key];
+    }
   }
 });
