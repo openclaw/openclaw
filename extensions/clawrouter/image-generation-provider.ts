@@ -10,6 +10,10 @@ import {
   GOOGLE_IMAGE_CAPABILITIES,
   GOOGLE_IMAGE_MODELS,
   isClawRouterGoogleImageModel,
+  isClawRouterMiniMaxH3ImageModel,
+  MINIMAX_H3_IMAGE_CAPABILITIES,
+  MINIMAX_H3_IMAGE_MODELS,
+  MINIMAX_H3_IMAGE_TIMEOUT_MS,
 } from "./image-model-catalog.js";
 
 const loadRuntime = createLazyRuntimeModule(() => import("./image-generation-runtime.js"));
@@ -22,29 +26,43 @@ export function buildClawRouterImageGenerationProvider(): ImageGenerationProvide
     // No credential-independent models/default: callers select an entitled live row.
     models: [],
     capabilities: CLAWROUTER_IMAGE_CAPABILITIES,
-    capabilitiesByModel: Object.fromEntries(
-      GOOGLE_IMAGE_MODELS.map((model) => [model, GOOGLE_IMAGE_CAPABILITIES]),
-    ),
+    capabilitiesByModel: {
+      ...Object.fromEntries(GOOGLE_IMAGE_MODELS.map((model) => [model, GOOGLE_IMAGE_CAPABILITIES])),
+      ...Object.fromEntries(
+        MINIMAX_H3_IMAGE_MODELS.map((model) => [model, MINIMAX_H3_IMAGE_CAPABILITIES]),
+      ),
+    },
     async generateImage(req) {
       req.signal?.throwIfAborted();
       const google = isClawRouterGoogleImageModel(req.model);
+      const minimaxH3 = isClawRouterMiniMaxH3ImageModel(req.model);
+      const defaultTimeoutMs = minimaxH3
+        ? MINIMAX_H3_IMAGE_TIMEOUT_MS
+        : CLAWROUTER_IMAGE_TIMEOUT_MS;
       // The first import is part of this operation's budget, before any credential or network work.
       const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs ?? CLAWROUTER_IMAGE_TIMEOUT_MS,
-        label: google ? "ClawRouter Google images" : "ClawRouter image generation",
+        timeoutMs: req.timeoutMs ?? defaultTimeoutMs,
+        label: google
+          ? "ClawRouter Google images"
+          : minimaxH3
+            ? "ClawRouter MiniMax H3 images"
+            : "ClawRouter image generation",
       });
       const runtime = await loadRuntime();
       req.signal?.throwIfAborted();
       const remaining = createProviderOperationTimeoutResolver({
         deadline,
-        defaultTimeoutMs: google
-          ? CLAWROUTER_IMAGE_TIMEOUT_MS
-          : (deadline.timeoutMs ?? CLAWROUTER_IMAGE_TIMEOUT_MS),
+        defaultTimeoutMs:
+          google || minimaxH3 ? defaultTimeoutMs : (deadline.timeoutMs ?? defaultTimeoutMs),
       });
       remaining();
-      return google
-        ? runtime.generateClawRouterGoogleImage(req, remaining)
-        : runtime.generateClawRouterImage(req, remaining);
+      if (google) {
+        return runtime.generateClawRouterGoogleImage(req, remaining);
+      }
+      if (minimaxH3) {
+        return runtime.generateClawRouterMiniMaxH3Image(req, remaining);
+      }
+      return runtime.generateClawRouterImage(req, remaining);
     },
   };
 }

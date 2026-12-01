@@ -23,6 +23,8 @@ it("keeps registration synchronous and charges cold image loading to each caller
   expect(Object.keys(provider.capabilitiesByModel ?? {}).toSorted()).toEqual([
     "google/gemini-3-pro-image",
     "google/gemini-3.1-flash-image",
+    "minimax/MiniMax-H3-Image",
+    "minimax/MiniMax-H3-Image-Highspeed",
   ]);
   expect(
     captured.modelCatalogProviders.find((entry) => entry.kinds.includes("image_generation")),
@@ -51,6 +53,7 @@ it("keeps registration synchronous and charges cold image loading to each caller
     const requests = Promise.allSettled([
       provider.generateImage(request),
       provider.generateImage({ ...request, model: "google/gemini-3-pro-image" }),
+      provider.generateImage({ ...request, model: "minimax/MiniMax-H3-Image" }),
     ]);
     await imageSdk.entered.promise;
     clock.mockReturnValue(performance.now() + request.timeoutMs + 1);
@@ -61,6 +64,10 @@ it("keeps registration synchronous and charges cold image loading to each caller
         reason: new Error("ClawRouter image generation timed out after 60000ms"),
       },
       { status: "rejected", reason: new Error("ClawRouter Google images timed out after 60000ms") },
+      {
+        status: "rejected",
+        reason: new Error("ClawRouter MiniMax H3 images timed out after 60000ms"),
+      },
     ]);
     expect(imageSdk.loaded).toHaveBeenCalledOnce();
     expect(fetchSpy).not.toHaveBeenCalled();
