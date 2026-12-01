@@ -219,6 +219,27 @@ describe("web session", () => {
     openMock.restore();
   });
 
+  it("passes the live WhatsApp Web revision to the socket and falls back when lookup fails", async () => {
+    const live = vi.mocked(baileys.fetchLatestWaWebVersion);
+    const fallback = vi.mocked(baileys.fetchLatestBaileysVersion);
+    live.mockResolvedValueOnce({ version: [2, 3000, 1002], isLatest: true });
+    live.mockResolvedValueOnce({
+      version: [2, 3000, 0],
+      isLatest: false,
+      error: new Error("lookup timeout"),
+    });
+    fallback.mockResolvedValueOnce({ version: [2, 3000, 1001], isLatest: true });
+    await createWaSocket(false, false, { authDir: createTempAuthDir("openclaw-wa-live-version") });
+    expect(vi.mocked(baileys.makeWASocket).mock.calls.at(-1)?.[0].version).toEqual([2, 3000, 1002]);
+    expect(fallback).not.toHaveBeenCalled();
+    expect(live).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
+    await createWaSocket(false, false, {
+      authDir: createTempAuthDir("openclaw-wa-version-fallback"),
+    });
+    expect(vi.mocked(baileys.makeWASocket).mock.calls.at(-1)?.[0].version).toEqual([2, 3000, 1001]);
+    expect(fallback).toHaveBeenCalledOnce();
+  });
+
   it("creates standalone directory sockets without inbound message consumers", async () => {
     const authDir = createTempAuthDir("openclaw-wa-directory-socket");
     const ws = new EventEmitter() as EventEmitter & { close: ReturnType<typeof vi.fn> };

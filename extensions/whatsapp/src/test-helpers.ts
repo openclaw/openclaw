@@ -664,6 +664,16 @@ export function resetBaileysMocks() {
     implementation: fetchLatestBaileysVersionImpl,
   });
 
+  const fetchLatestWaWebVersion = vi.mocked(baileys.fetchLatestWaWebVersion);
+  const fetchLatestWaWebVersionImpl: typeof baileys.fetchLatestWaWebVersion = (...args) =>
+    (recreated.mod.fetchLatestWaWebVersion as unknown as typeof baileys.fetchLatestWaWebVersion)(
+      ...args,
+    );
+  resetMockExport({
+    current: fetchLatestWaWebVersion,
+    implementation: fetchLatestWaWebVersionImpl,
+  });
+
   const makeCacheableSignalKeyStore = vi.mocked(baileys.makeCacheableSignalKeyStore);
   const makeCacheableSignalKeyStoreImpl: typeof baileys.makeCacheableSignalKeyStore = (...args) =>
     (
