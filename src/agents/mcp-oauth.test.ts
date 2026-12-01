@@ -499,21 +499,28 @@ describe("MCP OAuth provider", () => {
     ).toBeUndefined();
   });
 
-  it("requires a new sign-in at actual expiry only when the grant cannot refresh", async () => {
+  it("requires sign-in at the runtime freshness cutoff only when the grant cannot refresh", async () => {
     const tokens = { access_token: "fixture-access", token_type: "Bearer" };
-    const tokenExpiresAt = 10_000;
-    using now = vi.spyOn(Date, "now").mockReturnValue(tokenExpiresAt - 1);
+    const tokenExpiresAt = 1_000_000;
+    using now = vi.spyOn(Date, "now").mockReturnValue(tokenExpiresAt - 600_000);
     const status = (refresh_token?: string) =>
       readMcpOAuthCredentialsStatus(REMOTE_IDENTITY, {
         tokens: { ...tokens, refresh_token },
         tokenExpiresAt,
       });
     await expect(status()).resolves.toEqual({ state: "authorized", expiresAt: tokenExpiresAt });
-    now.mockReturnValue(tokenExpiresAt);
+    now.mockReturnValue(tokenExpiresAt - 30_001);
+    await expect(status()).resolves.toEqual({ state: "authorized", expiresAt: tokenExpiresAt });
+    now.mockReturnValue(tokenExpiresAt - 30_000);
+    await expect(status()).resolves.toEqual({ state: "requires-authorization" });
+    now.mockReturnValue(tokenExpiresAt - 15_000);
     await expect(status()).resolves.toEqual({ state: "requires-authorization" });
     await expect(status("fixture-refresh")).resolves.toEqual({
       state: "authorized",
       expiresAt: tokenExpiresAt,
+    });
+    await expect(readMcpOAuthCredentialsStatus(REMOTE_IDENTITY, { tokens })).resolves.toEqual({
+      state: "authorized",
     });
   });
 

@@ -4,7 +4,11 @@ import type {
   McpAuthLoginLinkResult,
   McpAuthStatusResult,
 } from "../../packages/gateway-protocol/src/index.js";
-import { clearMcpOAuthCredentials, readMcpOAuthCredentialsStatus } from "../agents/mcp-oauth.js";
+import {
+  clearMcpOAuthCredentials,
+  readMcpOAuthCredentialsStatus,
+  resolveMcpOAuthAccessToken,
+} from "../agents/mcp-oauth.js";
 import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
 import { installMcpAuthLoginSuite } from "./server.mcp-auth-login.test-support.js";
 import { connectOk, rpcReq } from "./test-helpers.server.js";
@@ -71,8 +75,8 @@ describe("registered mcp.authLogin shared links", () => {
     }
   });
 
-  it("schedules a relative recheck for a grant that cannot be renewed", async () => {
-    const expiresAt = Date.now() + 60_000;
+  it("schedules a relative recheck when requests will stop accepting a nonrenewable grant", async () => {
+    const expiresAt = Date.now() + 600_000;
     seedMcpOAuthStoreForTest(identity().storeKey, {
       tokens: { access_token: "fixture-access", token_type: "Bearer" },
       tokenExpiresAt: expiresAt,
@@ -82,10 +86,33 @@ describe("registered mcp.authLogin shared links", () => {
       const result = await rpcReq<McpAuthStatusResult>(readOnly, "mcp.authStatus", {});
       expect(result.ok, JSON.stringify(result.error)).toBe(true);
       const delay = result.payload?.recheckAfterMs;
-      expect(delay).toBeGreaterThanOrEqual(expiresAt - Date.now());
-      expect(delay).toBeLessThanOrEqual(expiresAt - before);
+      expect(delay).toBeGreaterThanOrEqual(expiresAt - 30_000 - Date.now());
+      expect(delay).toBeLessThanOrEqual(expiresAt - 30_000 - before);
     } finally {
       await clearMcpOAuthCredentials(identity());
+    }
+  });
+
+  it("can sign in again while a nonrenewable bearer is inside the request safety window", async () => {
+    const tokens = { access_token: "old-access", token_type: "Bearer", expires_in: 3600 };
+    const tokenExpiresAt = Date.now() + 15_000;
+    seedMcpOAuthStoreForTest(identity().storeKey, { tokens, tokenExpiresAt });
+    await expect(resolveMcpOAuthAccessToken({ identity: identity() })).rejects.toThrow(
+      "expired OAuth credentials",
+    );
+    expect((await rpcReq(readOnly, "mcp.authStatus", {})).payload).toEqual({
+      servers: [{ serverName: "docs", state: "requires-authorization" }],
+    });
+    const started = await begin();
+    try {
+      expect((await callback(started.state, "error=access_denied")).status).toBe(400);
+      const pending = await store();
+      expect([pending.tokens, pending.tokenExpiresAt]).toEqual([tokens, tokenExpiresAt]);
+      expect((await callback(started.state)).status).toBe(200);
+      expect(await terminal(started.sessionId)).toMatchObject({ status: "done" });
+      expect((await store()).tokens?.access_token).toBe("fixture-access");
+    } finally {
+      await rpcReq(owner, "wizard.cancel", { sessionId: started.sessionId });
     }
   });
 
