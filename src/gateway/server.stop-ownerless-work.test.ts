@@ -1,6 +1,9 @@
 import type { ServerResponse } from "node:http";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { latestInput, readWireRequest } from "../../test/helpers/fake-model-transports.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import { stripInternalRuntimeContext } from "../agents/internal-runtime-context.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 
@@ -9,31 +12,62 @@ type Client = Fixture["sender"];
 
 const HELD = /hold-[a-z0-9-]+/;
 const WAKE = "WAKE-GOAL review the module with a child";
+const GOAL = "[System] Advance the active goal; keep it active until fully achieved.";
 const text = (response: ServerResponse, value: string) =>
   writeOpenAiResponsesText(response, { text: value, messageId: "m", responseId: "r" });
+
+function currentInput(body: string): string {
+  const input = latestInput(readWireRequest("openai-responses", JSON.parse(body)));
+  return (
+    input
+      .split("\n")
+      .filter(Boolean)
+      .map((item): unknown => JSON.parse(item))
+      .flatMap((user) => {
+        if (!isRecord(user) || user.role !== "user") {
+          return [];
+        }
+        const content =
+          typeof user.content === "string"
+            ? user.content
+            : Array.isArray(user.content)
+              ? user.content
+                  .flatMap((item: unknown) =>
+                    isRecord(item) &&
+                    (item.type === "input_text" || item.type === "text") &&
+                    typeof item.text === "string"
+                      ? [item.text]
+                      : [],
+                  )
+                  .join("\n")
+              : "";
+        return [stripInternalRuntimeContext(content).trim()];
+      })
+      .findLast((content) => content.length > 0) ?? ""
+  );
+}
 
 /** Leaves each `hold-<id>` model request unanswered until released; scripts the child-wake goal. */
 function holdReplies(fixture: Fixture) {
   const open = new Map<string, ServerResponse>();
-  const turns = new Map<string, number>();
   const closed = new Set<string>();
-  const goalTurn = new Map<string, boolean>();
-  const hold = (id: string, body: string, response: ServerResponse) => {
+  const inputs = new Map<string, string>();
+  const hold = (id: string, response: ServerResponse, input: string) => {
     open.set(id, response);
     closed.delete(id);
-    turns.set(id, (turns.get(id) ?? 0) + 1);
-    goalTurn.set(id, body.includes("Advance the active goal"));
+    inputs.set(id, input);
     response.on("close", () => open.get(id) === response && open.delete(id) && closed.add(id));
   };
   fixture.providerReplies.reply = (body, response) => {
     const id = HELD.exec(body)?.[0];
+    const input = currentInput(body);
     if (body.includes("Generate a concise session title")) {
       text(response, "Done.");
     } else if (!body.includes(WAKE)) {
-      return id ? hold(id, body, response) : text(response, "Done.");
-    } else if (body.includes("Advance the active goal")) {
+      return id ? hold(id, response, input) : text(response, "Done.");
+    } else if (input.includes(GOAL)) {
       // The goal spawns a child, yields, and its next goal turn holds after the child's result.
-      hold("hold-wake", body, response);
+      hold("hold-wake", response, input);
     } else if (!body.includes("function_call_output")) {
       writeToolCall(response, "sessions_spawn", {
         task: "Return the review hold-wakechild",
@@ -50,11 +84,13 @@ function holdReplies(fixture: Fixture) {
   return {
     held: (id: string) => open.has(id),
     closed: (id: string) => closed.has(id),
-    turns: (id: string) => turns.get(id) ?? 0,
-    heldGoalTurn: (id: string) => open.has(id) && goalTurn.get(id) === true,
-    release(id: string) {
-      const response = open.get(id);
-      open.delete(id);
+    response: (id: string) => open.get(id),
+    input: (id: string) => inputs.get(id) ?? "",
+    heldGoalTurn: (id: string) => open.has(id) && inputs.get(id)?.includes(GOAL) === true,
+    release(id: string, response = open.get(id)) {
+      if (open.get(id) === response) {
+        open.delete(id);
+      }
       if (response) {
         text(response, "Working.");
       }
@@ -80,13 +116,26 @@ const send = (client: Client, sessionKey: string, message: string, extra = {}) =
   });
 
 /** Lets each held person's turn finish until an automatic goal turn holds. */
-async function untilGoalTurn(stream: Stream, id: string) {
-  for (let turns = stream.turns(id); !stream.heldGoalTurn(id); turns = stream.turns(id)) {
-    if (stream.held(id)) {
-      stream.release(id);
+async function untilGoalTurn(
+  stream: Stream,
+  id: string,
+  options: { previous?: ServerResponse; afterInput?: string } = {},
+) {
+  let previous = options.previous;
+  let observedInput = options.afterInput === undefined;
+  for (;;) {
+    await until(() => {
+      const response = stream.response(id);
+      return response !== undefined && response !== previous;
+    }, `${id} next turn`);
+    if (observedInput && stream.heldGoalTurn(id)) {
+      return;
     }
-    // History carries the goal's objective, so every later turn holds under the goal's id.
-    await until(() => stream.turns(id) > turns && stream.held(id), `${id} next turn`);
+    if (!stream.heldGoalTurn(id)) {
+      observedInput ||= stream.input(id).includes(options.afterInput ?? "");
+    }
+    previous = stream.response(id);
+    stream.release(id, previous);
   }
 }
 
@@ -160,14 +209,13 @@ const ROWS: ReadonlyArray<{
     name: "her goal after a Gateway restart, which forgets its starter",
     start: async (ctx) => {
       await goal(ctx, "carol", "hold-restart");
+      const previous = ctx.stream.response("hold-restart");
       await ctx.fixture.restart();
       // The restart does not answer the old turn's model request; release it.
-      ctx.stream.release("hold-restart");
-      // Her next message holds (its history names the goal), then the goal's next turn.
+      ctx.stream.release("hold-restart", previous);
       await send(ctx.people.carol(), ctx.key, "Carry on");
-      await until(() => ctx.stream.turns("hold-restart") === 3, "her message");
-      ctx.stream.release("hold-restart");
-      await until(() => ctx.stream.turns("hold-restart") === 4, "goal turn");
+      // Resume/retry requests can precede her message; identify the fresh goal input itself.
+      await untilGoalTurn(ctx.stream, "hold-restart", { previous, afterInput: "Carry on" });
       return "hold-restart";
     },
     refused: ["carol chat.abort"],
