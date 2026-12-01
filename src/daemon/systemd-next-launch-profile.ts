@@ -166,14 +166,14 @@ export async function readSystemdNextLaunchProfile(
     const [commands] = await read(params.unitPath, SERVICE, { ExecStart: "a(sasbttttuii)" });
     const commandRow: unknown =
       Array.isArray(commands) && commands.length === 1 ? commands[0] : null;
-    const argv: unknown = Array.isArray(commandRow) ? commandRow[1] : null;
+    const loadedArgv: unknown = Array.isArray(commandRow) ? commandRow[1] : null;
     if (
       !Array.isArray(commandRow) ||
       commandRow.length !== 10 ||
       commandRow[0] !== params.executable ||
-      !Array.isArray(argv) ||
-      argv.length !== params.programArguments.length ||
-      !params.programArguments.every((arg, i) => arg === argv[i]) ||
+      !Array.isArray(loadedArgv) ||
+      loadedArgv.length !== params.programArguments.length ||
+      !params.programArguments.every((arg, i) => arg === loadedArgv[i]) ||
       typeof commandRow[7] !== "number" ||
       !Number.isSafeInteger(commandRow[7]) ||
       commandRow[7] < 0
