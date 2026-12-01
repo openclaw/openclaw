@@ -32,6 +32,7 @@ import {
   validateUsersGitHubAuthorizePollParams,
   validateUsersGitHubAuthorizeCancelParams,
   validateUsersGitHubDisconnectParams,
+  validateUsersGitHubPublishingPreferenceParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
   GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY,
@@ -48,6 +49,7 @@ import {
   changeCanonicalUserChannelIdentity,
   listCanonicalUserChannelIdentities,
 } from "../../state/user-channel-identity-operations.js";
+import { mutateUserGitHubConnection } from "../../state/user-github-connections.js";
 import {
   getCanonicalUserPreferences,
   setCanonicalUserPreferences,
@@ -357,6 +359,26 @@ export const usersHandlers: GatewayRequestHandlers = {
         await service.disconnectAsync(action);
         return { disconnected: true };
       }),
+  ),
+  "users.github.publishingPreference": defineValidatedGatewayMethod(
+    "users.github.publishingPreference",
+    validateUsersGitHubPublishingPreferenceParams,
+    (options) =>
+      runPersonalGitHub(
+        options,
+        "My GitHub preference could not be saved.",
+        async (action, service) => {
+          await mutateUserGitHubConnection(
+            action.owner,
+            {
+              kind: "publishingPreference",
+              enabled: options.params.allowConversationalPublishing,
+            },
+            action.assertCurrent,
+          );
+          return service.status(action);
+        },
+      ),
   ),
   ...usersPersonalFileHandlers,
   ...usersChannelIdentityHandlers,

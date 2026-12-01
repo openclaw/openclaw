@@ -69,7 +69,7 @@ export const githubActionGuidance = {
   close:
     "Closing keeps saved work and does not merge. Inspect again after an uncertain response before retrying.",
   publish:
-    'requested or publishing means accepted, not finished: retain requestId, finish the turn and await its result here; do not submit another publication to recover it. The receipt does not resume you. If authorized review, CI or landing remains, continue before ending the turn, or schedule a continuation with automations when it offers add (at + agentTurn + sessionTarget "session:<this session key from Runtime>"; rearm a waiting one with next_check, not a new job); otherwise explain the remaining work. Publishing this checkout again updates the same PR.',
+    'needs_confirmation means the PR is prepared but not published: ask the person to use Publish as me; do not resubmit or switch publisher. requested or publishing means accepted, not finished: retain requestId, finish the turn and await its result here; do not submit another publication to recover it. The receipt does not resume you. If authorized review, CI or landing remains, continue before ending the turn, or schedule a continuation with automations when it offers add (at + agentTurn + sessionTarget "session:<this session key from Runtime>"; rearm a waiting one with next_check, not a new job); otherwise explain the remaining work. Publishing this checkout again updates the same PR.',
 } as const;
 
 /** The model reads the guidance in the result text; details keep the Gateway's payload. */

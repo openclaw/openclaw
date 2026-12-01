@@ -87,6 +87,8 @@ export async function requestGitHubSessionPublication(
       "Connect My GitHub in Settings → Profile → GitHub accounts, then ask me to publish again.",
     );
   }
+  // The person's My GitHub preference controls dispatch; preparation still retains their text.
+  action.requireConfirmation = connection.allowConversationalPublishing !== true;
   // Reuse personal receipt, credential and source custody; never fall back to shared.
   return (
     loaded.entry.repositoryWorkspaceId ? owners.repository : owners.personal

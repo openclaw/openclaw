@@ -103,6 +103,47 @@ async function openPublicationPage(
 }
 
 suite.define(() => {
+  it.each([1180, 390])(
+    "publishes an agent-prepared personal PR only after the button at %ipx",
+    async (width) => {
+      const requestId = "8c698e8a-bdc7-4927-a0f2-73a842c2d7b9";
+      const confirmation = confirmationFixture("team/demo", "alice/demo", "feature/prepared");
+      const { page, gateway } = await openPublicationPage(
+        {
+          methodResponses: {
+            "sessions.github.options": {
+              ...publicationOptions,
+              pendingPersonal: {
+                result: {
+                  requestId,
+                  status: "needs_confirmation",
+                  publisher: { source: "personal", ...personalAccount },
+                  message: "Your PR is prepared. Use Publish as me.",
+                },
+                confirmation,
+              },
+            },
+            "sessions.github.confirm": published(requestId, "team/demo", "feature/prepared"),
+          },
+        },
+        confirmation.branch,
+        width,
+      );
+      const button = publicationAction(page, "Publish as @alice-tools");
+      await button.waitFor();
+      expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
+      expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
+      await button.click();
+      expect((await gateway.waitForRequest("sessions.github.confirm")).params).toMatchObject({
+        requestId,
+        requestDigest: confirmation.requestDigest,
+        account: personalAccount,
+      });
+      await page.getByRole("link", { name: "Open PR" }).waitFor();
+      expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(1);
+    },
+  );
+
   it.each([true, false])(
     "publishes from the mobile personal-account button with shared account available: %s",
     async (sharedAvailable) => {
@@ -282,7 +323,7 @@ suite.define(() => {
       const status = await gateway.waitForRequest("sessions.github.status");
       expect(status.params).toEqual({ ...target, requestId });
       await openChatPublication(page);
-      const confirm = publicationAction(page, "Confirm original publication");
+      const confirm = publicationAction(page, "Publish as @alice-tools");
       await confirm.waitFor();
 
       await confirm.click();

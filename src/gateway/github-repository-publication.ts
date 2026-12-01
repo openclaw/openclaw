@@ -541,6 +541,11 @@ export function createRepositoryGitHubPublicationCoordinator(params: {
       if (!("request_id" in prepared)) {
         return prepared;
       }
+      if (action.requireConfirmation) {
+        const source = await preparePersonalStatus(prepared.request_id);
+        using _ = { [Symbol.dispose]: () => source?.release() };
+        return (await personalStatus(prepared, action, action, source)).result;
+      }
       return await placements.withWorkspaceExclusion(prepared.session_id, (assertCustody) =>
         execute(prepared, { assertCustody, assertCurrent: action.assertCurrent, action }),
       );

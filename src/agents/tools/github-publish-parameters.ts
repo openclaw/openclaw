@@ -38,7 +38,7 @@ const assignee = Type.Optional(GitHubPublicationAddAssigneeSchema.properties.ass
 const publisher = Type.Optional(
   stringEnum(["personal", "shared"], {
     description:
-      'Publish only: use personal when asked to publish "as me", with the requesting human\'s connected GitHub account and no extra button click. If unavailable, report the connection needed; never fall back to shared. Shared explicitly uses shared credentials.',
+      'Publish only: use personal when asked to publish "as me", with the requesting human\'s connected GitHub account. Prepare title/body for their Publish as me button; publish immediately only if they enabled conversational publishing in My GitHub. If unavailable, report the connection needed; never fall back to shared. Shared explicitly uses shared credentials.',
   }),
 );
 

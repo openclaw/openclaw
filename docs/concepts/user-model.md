@@ -525,8 +525,11 @@ Account discovery through `sessions.github.options` is unchanged.
 
 Connect **My GitHub** once in **Settings → Profile → GitHub accounts**, then ask
 the agent to publish a PR as you. The agent supplies the title and description
-and calls `github_publish` with `publisher: "personal"`. Your chat instruction is
-the publication request; no second button click is required. The Gateway uses
+and calls `github_publish` with `publisher: "personal"`. By default, this prepares
+the PR without pushing or publishing: use **Publish as me** to publish the saved
+title and description. On **My GitHub**, enable **Allow conversational publishing**
+to let an explicit chat request publish without the button. This per-person setting
+is off by default. The Gateway uses
 the authenticated requesting person's connection, not the session creator's.
 The tool waits for the current turn's workspace handoff before publishing.
 Existing profiles, conversations, sign-in and co-author settings are unchanged.
