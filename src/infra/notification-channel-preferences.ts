@@ -11,7 +11,7 @@ import {
 export const CHANNEL_NOTIFICATION_PREFERENCES_KEY = "notifications.channels.v1";
 
 /** Stable key of one linked account inside the `accounts` record. */
-function channelNotificationAccountKey(identity: UserChannelIdentity): string {
+export function channelNotificationAccountKey(identity: UserChannelIdentity): string {
   return JSON.stringify([identity.channelId, identity.accountId, identity.senderId]);
 }
 

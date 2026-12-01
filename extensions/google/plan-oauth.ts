@@ -29,6 +29,7 @@ import {
   readOAuthRefreshErrorReason,
   withOAuthLoginAbort,
 } from "openclaw/plugin-sdk/provider-oauth-runtime";
+import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { waitForGooglePlanChatPaste } from "./plan-chat-paste.js";
@@ -468,14 +469,26 @@ async function signIn(ctx: ProviderAuthContext): Promise<ProviderAuthResult> {
     });
     let code: string;
     if (ctx.isRemote) {
-      // A browser on this host, an SSH tunnel or a paste: the first valid answer wins.
-      const answers = [pasted(), ...(listened ? [listened] : []), ...(relay ? [relay] : [])];
+      // A browser on this host, an SSH tunnel or a paste: the first valid answer wins. The
+      // person's cancel at the prompt ends every wait at once; other paste failures leave the
+      // listener and the relay answering.
+      const paste = pasted().catch((error: unknown) => {
+        if (error instanceof WizardCancelledError) {
+          pasteAbort.abort(error);
+        }
+        throw error;
+      });
+      const answers = [paste, ...(listened ? [listened] : []), ...(relay ? [relay] : [])];
       code = await withOAuthLoginAbort(
         Promise.any(answers).catch((error: unknown) => {
           throw error instanceof AggregateError ? error.errors[0] : error;
         }),
         signal,
-      );
+      ).catch((error: unknown) => {
+        throw pasteAbort.signal.reason instanceof WizardCancelledError
+          ? pasteAbort.signal.reason
+          : error;
+      });
     } else if (listened) {
       code = await listened.catch(() => {
         ctx.signal?.throwIfAborted();

@@ -73,6 +73,7 @@ const ciVolumeTargets = [
   "test/scripts/type-suppression-inventory.test.ts",
 ];
 const ciFailedTests = "test/scripts/ci-failed-tests.test.ts";
+const lifecycleCheck = "test/scripts/check-runtime-process-lifecycle.test.ts";
 
 it.each([
   {
@@ -348,6 +349,12 @@ it.each([
 
 it.each([
   {
+    name: "worker lifecycle source checker",
+    targets: [lifecycleCheck],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
     name: "CI failure diagnostics",
     targets: [ciFailedTests],
     config: "test/vitest/vitest.tooling.config.ts",
@@ -382,6 +389,9 @@ it.each([
 });
 
 it.each([
+  { targets: [lifecycleCheck], extraArgs: false, preset: "tooling" },
+  { targets: [lifecycleCheck, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [lifecycleCheck], extraArgs: true, preset: "full" },
   { targets: [ciFailedTests], extraArgs: false, preset: "tooling" },
   { targets: [ciFailedTests, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [ciFailedTests], extraArgs: true, preset: "full" },

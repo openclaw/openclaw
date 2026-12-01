@@ -749,7 +749,7 @@ costs. Native evidence with the same inventory must verify latency, actual
 resources and cleanup before claiming improvement.
 
 `config/ci-test-timings.json` records CI measurements for UI and Gateway E2E files,
-PR tooling files, and compact Node groups. UI and compact packers prefer active weights over their in-source cold-start
+tooling files, and compact Node groups. UI and compact packers prefer active weights over their in-source cold-start
 tables. UI E2E keys are repo-relative paths, including tests under `ui/src/pages/`,
 and every file estimate includes the measured fork, import, and setup overhead.
 Compact groups have separate Blacksmith, GitHub-hosted and Boat measurements,
@@ -862,8 +862,11 @@ survive repacking. Direct profile measurements are not scaled; hosted fallbacks
 use measured Blacksmith files with the existing hosted factor. Unmeasured files use
 the remaining cold hints or the positive two-second default.
 
-Only successful complete tooling invocations contribute. Native file summaries
-include suite hooks. Without native file time, a single-file group recording
+Successful complete tooling invocations in compact CI jobs, including scheduled
+main and PR jobs, contribute file measurements through the same parser. Tooling
+maps retain unobserved files even when a successful main run covers the full
+inventory; ordinary refits still require two independent runs per file and profile.
+Native file summaries include suite hooks. Without native file time, a single-file group recording
 exactly one successful tooling process uses its complete begin-to-end span,
 even if reporters duplicate their summaries. Multiple processes and older
 verbose-only logs retain the existing summary or summed-case fallback.
@@ -882,8 +885,10 @@ single run only for tooling, preserves all other timing maps, and records the
 seed run IDs and merge-ref provenance in `source`. The initial tooling seed uses
 run `35506602947`; subsequent daily samples replace it under the ordinary rules.
 
-It also samples up to five successful manual runs of each release-check workflow
-that owns Gateway E2E. Run searches remain bounded by 25 pages and GitHub's
+It also samples up to five successful manual runs with parsed Gateway E2E
+measurements from each release-check workflow. Successful preparation or targeted
+runs without those measurements do not fill the sample quota. Run searches
+remain bounded by 25 pages and GitHub's
 1,000-result filtered-query limit. Incomplete pagination fails without writing.
 Main pages contain up to 100 runs so cancelled tips do not exhaust that search
 before contributing runs; the requested contributor quota remains unchanged.
