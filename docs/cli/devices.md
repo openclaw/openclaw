@@ -136,11 +136,12 @@ refuses to mint a link. For a loopback Gateway behind public HTTPS ingress, set
 `gateway.publicOrigin` to the proxy's bare HTTPS origin and include the proxy's
 source address in `gateway.trustedProxies`.
 
-Join codes, `/pair`, and QR setup preserve existing endpoint selection:
+For node join codes, discovery checks
 `plugins.entries.device-pair.config.publicUrl`, an explicitly preferred
 `gateway.remote.url`, Tailscale Serve/Funnel, the non-preferred remote URL,
 then bind-derived addresses. `gateway.publicOrigin` is used only as the final
 fallback before the loopback-only error; it does not replace an existing route.
+[Phone setup codes](/cli/qr#gateway-url-resolution) prefer a non-loopback sign-in origin when the Gateway requires a verified operator.
 Callers targeting the local Gateway omit the remote URL. HTTP(S) URLs become
 matching `ws:`/`wss:` pairing endpoints.
 
