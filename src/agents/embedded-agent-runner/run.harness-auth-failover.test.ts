@@ -360,7 +360,36 @@ describe("native harness auth failover", () => {
     });
   });
 
-  it.each(["401 Unauthorized"])(
+  it("keeps AgentHarnessModelRequestPolicyError out of profile cooldown, rotation, and model fallback while allowing a sibling run", async () => {
+    const runEmbeddedAgent = prepareAuthFailoverRun();
+    const { AgentHarnessModelRequestPolicyError, MODEL_REQUEST_POLICY_DENIED_TEXT } =
+      await import("../harness/errors.js");
+    const { resolveModelFallbackError } = await import("../failover-error.js");
+    const { buildExternalRunFailureReply } =
+      await import("../../auto-reply/reply/agent-runner-failure-reply.js");
+    const denial = new AgentHarnessModelRequestPolicyError();
+    mockedRunEmbeddedAttempt
+      .mockResolvedValueOnce(
+        makeAttemptResult({ promptError: denial, promptErrorSource: "prompt" }),
+      )
+      .mockResolvedValueOnce(makeAttemptResult());
+
+    await expect(runEmbeddedAgent(createCodexAuthRunParams())).rejects.toBe(denial);
+    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
+    expect(mockedMarkAuthProfileFailure).not.toHaveBeenCalled();
+    expect(resolveModelFallbackError(denial)).toEqual({ kind: "terminal", error: denial });
+    expect(buildExternalRunFailureReply({ error: denial, message: denial.message }).text).toBe(
+      MODEL_REQUEST_POLICY_DENIED_TEXT,
+    );
+
+    // A subsequent authorized sibling run reuses the same healthy profile and succeeds.
+    const sibling = await runEmbeddedAgent(createCodexAuthRunParams());
+    expect(sibling.meta.error).toBeUndefined();
+    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(2);
+    expect(mockedMarkAuthProfileFailure).not.toHaveBeenCalled();
+  });
+
+  it.each(["401 Unauthorized", "403 Forbidden"])(
     "still records genuine harness auth failure and shows sign-in guidance: %s",
     async (message) => {
       const runEmbeddedAgent = prepareAuthFailoverRun();

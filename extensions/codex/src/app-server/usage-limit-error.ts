@@ -10,6 +10,10 @@ import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce
 import { CODEX_CONTROL_METHODS } from "./capabilities.js";
 import type { CodexAppServerClient } from "./client.js";
 import { resolveMacOSDesktopCodexAppPathCandidates } from "./desktop-app-paths.js";
+import {
+  CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE,
+  CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE,
+} from "./inference-dispatch.js";
 import { isJsonObject, type CodexServerNotification, type JsonValue } from "./protocol.js";
 import {
   readCodexRateLimitsRevision,
@@ -137,12 +141,12 @@ export function resolveCodexPromptError(
       }
     }
   }
+  const singleHttp403Variant =
+    isJsonObject(info) && Object.keys(info).length === 1 && status === 403;
   if (
-    isJsonObject(info) &&
-    Object.keys(info).length === 1 &&
-    isJsonObject(info.httpConnectionFailed) &&
-    info.httpConnectionFailed.httpStatusCode === 403 &&
-    isRequestPolicyDenial(source.message)
+    singleHttp403Variant &&
+    ((isJsonObject(info.httpConnectionFailed) && isRequestPolicyDenial(source.message)) ||
+      isLocalCodexAuthorizationDenial(source.message))
   ) {
     return new AgentHarnessModelRequestPolicyError();
   }
@@ -222,6 +226,85 @@ function isRequestPolicyDenial(message: string | null | undefined): boolean {
         error.reason_code === "request_credential_denied" &&
         error.layer === "l7"
       );
+    } catch {
+      // A closing brace in a string or nested object is not the end of the envelope.
+    }
+  }
+  return false;
+}
+
+const LOCAL_CODEX_AUTHORIZATION_MESSAGES = new Set([
+  CODEX_INFERENCE_MODEL_AUTHORIZATION_MESSAGE,
+  CODEX_INFERENCE_OWNER_AUTHORIZATION_MESSAGE,
+]);
+
+function isLoopbackProxyMetadata(suffix: string): boolean {
+  if (!suffix.startsWith(", ") || /[\r\n]/.test(suffix)) {
+    return false;
+  }
+  const fields = suffix.slice(2).split(", ");
+  let sawLoopbackUrl = false;
+  for (const field of fields) {
+    if (field.startsWith("url: ")) {
+      if (sawLoopbackUrl) {
+        return false;
+      }
+      try {
+        const parsed = new URL(field.slice("url: ".length));
+        if (
+          (parsed.protocol !== "http:" && parsed.protocol !== "ws:") ||
+          (parsed.hostname !== "127.0.0.1" &&
+            parsed.hostname !== "[::1]" &&
+            parsed.hostname !== "::1") ||
+          !parsed.port ||
+          parsed.username !== "" ||
+          parsed.password !== ""
+        ) {
+          return false;
+        }
+        sawLoopbackUrl = true;
+      } catch {
+        return false;
+      }
+      continue;
+    }
+    if (field.startsWith("request id: ") && field.length > "request id: ".length) {
+      continue;
+    }
+    return false;
+  }
+  return sawLoopbackUrl;
+}
+
+function isLocalCodexAuthorizationDenial(message: string | null | undefined): boolean {
+  const prefix = "unexpected status 403 Forbidden: ";
+  if (!message || message.length > 8_192 || !message.startsWith(prefix)) {
+    return false;
+  }
+  const body = message.slice(prefix.length);
+  for (const expected of LOCAL_CODEX_AUTHORIZATION_MESSAGES) {
+    if (body.startsWith(expected) && isLoopbackProxyMetadata(body.slice(expected.length))) {
+      return true;
+    }
+  }
+  for (let end = body.indexOf("}"); end !== -1; end = body.indexOf("}", end + 1)) {
+    if (!isLoopbackProxyMetadata(body.slice(end + 1))) {
+      continue;
+    }
+    try {
+      const parsed: unknown = JSON.parse(body.slice(0, end + 1));
+      if (
+        isJsonObject(parsed) &&
+        parsed.type === "error" &&
+        parsed.status === 403 &&
+        isJsonObject(parsed.error) &&
+        parsed.error.type === "invalid_request_error" &&
+        parsed.error.code === "model_permission_denied" &&
+        typeof parsed.error.message === "string" &&
+        LOCAL_CODEX_AUTHORIZATION_MESSAGES.has(parsed.error.message)
+      ) {
+        return true;
+      }
     } catch {
       // A closing brace in a string or nested object is not the end of the envelope.
     }
