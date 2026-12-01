@@ -39,6 +39,7 @@ type LlamaServerPropsWire = Record<string, unknown> & {
       n_predict?: unknown;
     };
   };
+  chat_template?: unknown;
   chat_template_caps?: Record<string, unknown>;
   modalities?: Record<string, unknown>;
 };
@@ -128,11 +129,15 @@ export function mapLlamaServerModel(
   const contextTokens =
     runtimeContextWindow ?? (nativeContextWindow === undefined ? contextWindow : undefined);
   const compat = buildCompat(props, useRuntimeDefaults);
+  // The off level sends chat_template_kwargs.enable_thinking, so a template that reads it can
+  // switch reasoning without supporting reasoning_effort.
+  const templateTogglesThinking =
+    typeof props?.chat_template === "string" && /\benable_thinking\b/.test(props.chat_template);
   return {
     config: {
       id,
       name: id,
-      reasoning: compat.supportsReasoningEffort === true,
+      reasoning: compat.supportsReasoningEffort === true || templateTogglesThinking,
       input: resolveInput(row, props),
       cost: { ...SELF_HOSTED_DEFAULT_COST },
       contextWindow,
