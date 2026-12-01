@@ -14,7 +14,7 @@ import { maybeRepairCronInferenceBindings } from "./inference-binding-migration.
 import { cronBindingRenameProofKey } from "./inference-binding-rename.js";
 import { inspectCronJobsForDoctor } from "./store-repair.js";
 
-// Doctor renames retired provider accounts (`gemini:x` -> `google:x`); a cron job's recorded
+// Doctor renames retired provider accounts (`google-gemini-cli:x` -> `google:x`); a cron job's recorded
 // inference account follows that rename only when it was current for the old account.
 
 const withAccounts = (run: (state: OpenClawTestState) => Promise<void>) =>
@@ -74,7 +74,7 @@ const legacyJob = (id: string): CronStoredJob => ({
   state: { lastRunAtMs: 123, lastRunStatus: "ok", consecutiveErrors: 2 },
 });
 
-const pilotOAuth = (realm: "gemini" | "google") => ({
+const subscriptionAccount = (realm: "google-gemini-cli" | "google") => ({
   profileId: `${realm}:pilot`,
   credential: {
     type: "oauth" as const,
@@ -86,8 +86,8 @@ const pilotOAuth = (realm: "gemini" | "google") => ({
 });
 const pilotBinding = {
   version: 1 as const,
-  provider: "gemini",
-  profileId: "gemini:pilot",
+  provider: "google-gemini-cli",
+  profileId: "google-gemini-cli:pilot",
   authorizationId: "f".repeat(64),
   authRequirement: "subscription" as const,
   source: "auto" as const,
@@ -104,22 +104,25 @@ const googleConfig = (
   plugins: { allow: ["google", "openai"], slots: { memory: "none" } },
   ...extra,
 });
-const profileIdMap = new Map([["gemini:pilot", "google:pilot"]]);
+const profileIdMap = new Map([["google-gemini-cli:pilot", "google:pilot"]]);
 /** What Doctor's auth repair hands over after proving `authorizationId` before the rename. */
 async function renameProven(authorizationId: string) {
   const [stored] = (await inspectCronJobsForDoctor({ env: process.env })).jobs;
   return {
     profileIdMap,
     proofs: new Map([
-      [cronBindingRenameProofKey(stored!), { profileId: "gemini:pilot", authorizationId }],
+      [
+        cronBindingRenameProofKey(stored!),
+        { profileId: "google-gemini-cli:pilot", authorizationId },
+      ],
     ]),
   };
 }
 
-it("follows Doctor's gemini -> google rename for a binding proven current before it", async () => {
+it("follows Doctor's Google CLI account rename for a binding proven current before it", async () => {
   await withAccounts(async (state) => {
-    const cfg = await configure(state, googleConfig(state, "google/gemini-4-neon"));
-    await saveProfiles(pilotOAuth("google"));
+    const cfg = await configure(state, googleConfig(state, "google/gemini-2.5-flash"));
+    await saveProfiles(subscriptionAccount("google"));
     const store = state.statePath("cron", "jobs.json");
     const job = { ...legacyJob("pilot"), enabled: false, inferenceBinding: pilotBinding };
     await saveJobs(store, job);
@@ -139,7 +142,7 @@ it("follows Doctor's gemini -> google rename for a binding proven current before
       expect(planned.changes).toEqual([]);
       expect(planned.warnings).toEqual([
         expect.stringContaining(
-          "(pilot): its gemini:pilot account was renamed to google:pilot without repair, so its recorded account was not moved. To keep it on that account, run openclaw automations edit pilot --model google/gemini-4-neon@google:pilot.",
+          "(pilot): its google-gemini-cli:pilot account was renamed to google:pilot without repair, so its recorded account was not moved. To keep it on that account, run openclaw automations edit pilot --model google/gemini-2.5-flash@google:pilot.",
         ),
       ]);
       expect(await readJobs(store)).toEqual([job]);
@@ -150,7 +153,7 @@ it("follows Doctor's gemini -> google rename for a binding proven current before
       });
       expect(repaired.warnings).toEqual([]);
       expect(repaired.changes.join("\n")).toContain(
-        "follow the renamed gemini:pilot account as google:pilot",
+        "follow the renamed google-gemini-cli:pilot account as google:pilot",
       );
       expect(
         (await maybeRepairCronInferenceBindings({ cfg, shouldRepair: true, authProfileRename }))
@@ -184,7 +187,12 @@ it("follows Doctor's gemini -> google rename for a binding proven current before
 });
 
 it.each([
-  ["an unproven binding", "e".repeat(64), [pilotOAuth("google")], /no usable upgrade receipt/],
+  [
+    "an unproven binding",
+    "e".repeat(64),
+    [subscriptionAccount("google")],
+    /no usable upgrade receipt/,
+  ],
   [
     "another provider's account",
     pilotBinding.authorizationId,
@@ -206,7 +214,7 @@ it.each([
   ],
 ] as const)("leaves the job unchanged for %s", async (_case, proven, profiles, warning, to?) => {
   await withAccounts(async (state) => {
-    const cfg = await configure(state, googleConfig(state, "google/gemini-4-neon"));
+    const cfg = await configure(state, googleConfig(state, "google/gemini-2.5-flash"));
     await saveProfiles(...profiles);
     const store = state.statePath("cron", "jobs.json");
     const job = { ...legacyJob("pilot"), enabled: false, inferenceBinding: pilotBinding };
@@ -217,7 +225,7 @@ it.each([
         cfg,
         shouldRepair: true,
         authProfileRename: to
-          ? { ...rename, profileIdMap: new Map([["gemini:pilot", to]]) }
+          ? { ...rename, profileIdMap: new Map([["google-gemini-cli:pilot", to]]) }
           : rename,
       });
       expect(result.changes).toEqual([]);
@@ -227,10 +235,10 @@ it.each([
   });
 });
 
-const customGemini: Partial<OpenClawConfig> = {
+const customGoogleCli: Partial<OpenClawConfig> = {
   models: {
     providers: {
-      gemini: {
+      "google-gemini-cli": {
         api: "openai-completions",
         baseUrl: "https://gemini.invalid/v1",
         apiKey: "fixture-key",
@@ -241,13 +249,20 @@ const customGemini: Partial<OpenClawConfig> = {
 };
 
 it.each<[string, Partial<OpenClawConfig>, string]>([
-  ["the retired gemini provider", {}, "google/gemini-4-neon"],
-  ["a configured custom gemini provider", customGemini, "gemini/gemini-4-neon"],
+  ["the retired Google CLI provider prefix", {}, "google/gemini-2.5-flash"],
+  [
+    "a configured custom Google CLI provider",
+    customGoogleCli,
+    "google-gemini-cli/gemini-2.5-flash",
+  ],
 ])("names %s correctly in account recovery advice", async (_case, extra, advised) => {
   await withAccounts(async (state) => {
-    // The live default can still say gemini/ until Doctor (or the operator) rewrites config.
-    const cfg = await configure(state, googleConfig(state, "gemini/gemini-4-neon", extra));
-    await saveProfiles(pilotOAuth("google"));
+    // The live default can still say google-gemini-cli/ until Doctor (or the operator) rewrites config.
+    const cfg = await configure(
+      state,
+      googleConfig(state, "google-gemini-cli/gemini-2.5-flash", extra),
+    );
+    await saveProfiles(subscriptionAccount("google"));
     const store = state.statePath("cron", "jobs.json");
     await saveJobs(store, { ...legacyJob("pilot"), inferenceBinding: pilotBinding });
     await doctor.withDoctorConfigMaintenance(async () => {
@@ -260,22 +275,31 @@ it.each<[string, Partial<OpenClawConfig>, string]>([
   });
 });
 
-it("moves only current gemini-bound automations with the account in one Doctor repair", async () => {
+it("moves only current Gemini CLI automations with the account in one Doctor repair", async () => {
   await withAccounts(async (state) => {
-    const cfg = await configure(state, googleConfig(state, "gemini/gemini-4-neon"));
-    await saveProfiles(pilotOAuth("gemini"));
+    const cfg = await configure(state, googleConfig(state, "google-gemini-cli/gemini-2.5-flash"));
+    await saveProfiles(apiProfile("google-gemini-cli:pilot", "fixture-key"));
     const current = await captureAuthProfileAuthorization({
       cfg,
       agentDir: state.agentDir(),
-      profileId: "gemini:pilot",
+      profileId: "google-gemini-cli:pilot",
       assertCurrent() {},
     });
-    const binding = { ...pilotBinding, authorizationId: current.authorizationId };
+    const binding = {
+      ...pilotBinding,
+      authRequirement: "api-key" as const,
+      authorizationId: current.authorizationId,
+    };
     current.dispose();
     const store = state.statePath("cron", "jobs.json");
     const job = { ...legacyJob("pilot"), enabled: false, inferenceBinding: binding };
     // Its account was replaced after it was recorded, so runs refuse it; the rename must not revive it.
-    const stale = { ...job, id: "stale", name: "stale", inferenceBinding: pilotBinding };
+    const stale = {
+      ...job,
+      id: "stale",
+      name: "stale",
+      inferenceBinding: { ...binding, authorizationId: pilotBinding.authorizationId },
+    };
     await saveJobs(store, job, stale);
     await repair(state.configPath);
     const [after, staleAfter] = await readJobs(store);

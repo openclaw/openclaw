@@ -84,7 +84,7 @@ export async function maybeRepairCronInferenceBindings(params: {
   shouldRepair: boolean;
   env?: NodeJS.ProcessEnv;
   /**
-   * Doctor's committed auth-profile renames (`gemini:x` -> `google:x`) and the bindings proven
+   * Doctor's committed auth-profile renames (for example, `google-gemini-cli:x` to `google:x`) and the bindings proven
    * current for the old account just before that rename. Only proven bindings follow it.
    */
   authProfileRename?: {

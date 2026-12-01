@@ -47,14 +47,8 @@ Doctor moves private `gemini` plugin OAuth profiles to `google`, keeping their
 profile suffixes and moving account order, usage state, model references, and
 saved session and cron pins. Packed refresh grants become a plain refresh token
 plus the host-bound DPoP key. Same-ID collisions keep both accounts under
-distinct profile IDs, with pins following the migrated account. Automations
-whose recorded inference account was still current just before the rename move
-to the renamed `google` account in the same run, keeping their schedule and run
-history, when it is a stored `google` credential with the same auth
-requirement. Automations whose account was already signed in again or replaced
-stay unchanged and need `openclaw automations edit <id> --model
-'google/<model>@<profileId>'`. Malformed packed grants remain intact and
-produce a warning.
+distinct profile IDs, with pins following the migrated account. Malformed
+packed grants remain intact and produce a warning.
 
 Unbound pilot grants remain usable until they expire; sign in again afterward.
 Doctor removes the retired plugin registration, install record, and identified
@@ -396,7 +390,8 @@ Doctor keeps the `claude-cli/*` refs as written, and reports a warning, when an
 agent runs the same model both ways: in its primary, fallbacks, heartbeat, or
 subagent model (including selections inherited from `agents.defaults`), or by
 listing both spellings in one model map or allowlist. Both routes keep working.
-The same rule applies to `google-gemini-cli/*` refs.
+The same rule applies to `google-gemini-cli/*`. When Doctor renames a stored
+account, automations follow only if their saved account is still current.
 
 ## Command-owner target kinds
 
