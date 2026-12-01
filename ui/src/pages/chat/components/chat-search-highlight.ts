@@ -1,8 +1,9 @@
 import { listen } from "../../../lib/reactive/listener.ts";
 import { phraseQueryPattern } from "../../../lib/text-match.ts";
+/** CSS name shared by the independent pane owners. */
+import { isChatSearchTextBlock, observeChatSearchTextBlocks } from "./chat-search-text-blocks.ts";
 import { subscribeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 
-/** CSS name shared by the independent pane owners. */
 const CHAT_SEARCH_HIGHLIGHT = "openclaw-chat-search";
 
 type BlockText = { text: string; nodes: Text[]; starts: number[] };
@@ -24,8 +25,6 @@ type PaneHighlight = {
 };
 
 const panes = new Map<HTMLElement, PaneHighlight>();
-// Ref ownership outlives search; derived text and ranges exist only in active panes.
-const textBlocks = new Set<HTMLElement>();
 let highlight: Highlight | undefined;
 
 function publish(): void {
@@ -50,18 +49,21 @@ function clearRanges(block: BlockHighlight): void {
 // Adjacent block elements need the same phrase separator as the Markdown projection.
 const BLOCK_SELECTOR =
   "address, blockquote, dd, details, div, dl, dt, h1, h2, h3, h4, h5, h6, li, ol, p, pre, summary, table, td, th, tr, ul";
-const IMAGE_SELECTOR = "img.markdown-inline-image, .markdown-inline-image-button";
+const MEDIA_SELECTOR =
+  "img.markdown-inline-image, .markdown-inline-image-button, .markdown-media-slot";
 const IMAGE_BARRIER = "￼";
 
 function readableNode(node: Node): number {
   if (!(node instanceof Element)) {
     return NodeFilter.FILTER_ACCEPT;
   }
-  if (node.matches(IMAGE_SELECTOR)) {
+  if (node.matches(MEDIA_SELECTOR)) {
     return NodeFilter.FILTER_ACCEPT;
   }
   if (
-    node.matches(".code-block-header, button:not(.markdown-person-reference), [aria-hidden='true']")
+    node.matches(
+      ".markdown-media-slot > *, .code-block-header, button:not(.markdown-person-reference), [aria-hidden='true']",
+    )
   ) {
     return NodeFilter.FILTER_REJECT;
   }
@@ -313,23 +315,6 @@ function visitElements(node: Node, visit: (element: HTMLElement) => void): void 
   }
 }
 
-/** Adds a rendered transcript text block until its existing ref owner releases it. */
-export function registerChatSearchTextBlock(element: HTMLElement): () => void {
-  textBlocks.add(element);
-  for (const [root, pane] of panes) {
-    attach(root, pane, element);
-  }
-  return () => {
-    textBlocks.delete(element);
-    if (panes.size) {
-      for (const pane of panes.values()) {
-        detach(pane, element);
-      }
-      publish();
-    }
-  };
-}
-
 /** Tracks only mutations to registered text blocks while this pane is searching. */
 function syncChatSearchHighlight(root: HTMLElement, query: string): void {
   const pattern = phraseQueryPattern(query);
@@ -369,7 +354,7 @@ function syncChatSearchHighlight(root: HTMLElement, query: string): void {
         }
         for (const added of record.addedNodes) {
           visitElements(added, (element) => {
-            if (textBlocks.has(element)) {
+            if (isChatSearchTextBlock(element)) {
               attach(root, current, element);
             }
           });
@@ -415,7 +400,16 @@ function syncChatSearchHighlight(root: HTMLElement, query: string): void {
       }
     };
     const stopFonts = listen(root.ownerDocument.fonts, "loadingdone", fontsChanged);
+    const active = pane;
+    const stopBlocks = observeChatSearchTextBlocks({
+      add: (element) => attach(root, active, element),
+      remove: (element) => {
+        detach(active, element);
+        publish();
+      },
+    });
     pane.stopGeometry = () => {
+      stopBlocks();
       stopScroll();
       stopNestedScroll();
       stopFonts();
@@ -427,9 +421,6 @@ function syncChatSearchHighlight(root: HTMLElement, query: string): void {
       attributes: true,
       attributeFilter: ["class", "style", "hidden", "open", "aria-hidden"],
     });
-    for (const element of textBlocks) {
-      attach(root, pane, element);
-    }
   } else if (pane.query === query) {
     return;
   } else {

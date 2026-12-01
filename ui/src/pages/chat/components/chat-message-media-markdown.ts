@@ -2,6 +2,7 @@ import type { Component } from "solid-js";
 import type { MarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
 import { toSanitizedMarkdownHtml } from "../../../components/markdown.ts";
 import { isInlineChatImage } from "./chat-image-lightbox.ts";
+import type { prepareMarkdownMediaSource } from "./chat-message-media-projection.ts";
 import type { ImageBlock, ProjectedMessageContent } from "./chat-message-media.ts";
 
 export type PositionedMedia = Exclude<ProjectedMessageContent, { type: "text" }>;
@@ -11,34 +12,6 @@ export type MarkdownMedia = {
   items: PositionedMedia[];
   render: Component<{ item: PositionedMedia; index: number }>;
 };
-
-export function prepareMarkdownMedia(
-  content: readonly ProjectedMessageContent[],
-  render: MarkdownMedia["render"],
-): { markdown: string; media: MarkdownMedia } {
-  const { markdown, ...media } = prepareMarkdownMediaSource(content);
-  return { markdown, media: { ...media, render } };
-}
-
-/** Slot preparation is pure; offscreen warming must not mount media resources. */
-export function prepareMarkdownMediaSource(content: readonly ProjectedMessageContent[]) {
-  const text = content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n");
-  let prefix = "OPENCLAWMEDIASLOT";
-  while (text.includes(prefix)) {
-    prefix += "X";
-  }
-  const items: PositionedMedia[] = [];
-  const markdown = content
-    .map((item) => {
-      if (item.type === "text") {
-        return item.text;
-      }
-      items.push(item);
-      return `${prefix}${items.length - 1}END`;
-    })
-    .join("\n");
-  return { markdown, prefix, text, items };
-}
 
 export function readMarkdownImageSlots(
   markdown: string,

@@ -2,10 +2,19 @@ import { onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import "../../../components/tooltip.ts";
 import type { TranscriptSearchProps } from "./chat-transcript-search.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+
+export function TranscriptSearchHighlights(props: {
+  root: HTMLElement;
+  search: TranscriptSearchProps["search"];
+}) {
+  onSettled(() => watchChatSearchHighlight(props.root, props.search));
+  return null;
+}
 
 export function TranscriptSearchContent(props: TranscriptSearchProps & { query: string }) {
   onSettled(() => {

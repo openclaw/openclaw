@@ -7,7 +7,7 @@ import { participantPalette } from "../../../lib/reactive/participant-palette.ts
 import { ChatAvatar } from "../chat-avatar.ts";
 import type { ChatTypingActorView, ChatTypingOverflow } from "../chat-typing-presence.ts";
 import { ChatAuthorAvatar } from "./chat-author-avatar.ts";
-import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
+import { registerChatSearchTextBlock } from "./chat-search-text-blocks.ts";
 
 registerEnglishCatalog(registerChatSessionSharingEnglish);
 

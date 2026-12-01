@@ -17,7 +17,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPermissionCard } from "./chat-message-deferred.tsx";
-import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
+import { registerChatSearchTextBlock } from "./chat-search-text-blocks.ts";
 import type { ChatThreadProps } from "./chat-thread-interactions.ts";
 
 registerEnglishCatalog(registerChatMessageMetadataEnglish);

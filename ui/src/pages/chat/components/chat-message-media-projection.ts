@@ -4,6 +4,10 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { formatBytes } from "../../../lib/agents/display.ts";
 import type { MessageContentItem, MessageImageSource } from "../../../lib/chat/chat-types.ts";
+import {
+  type ChatMessageRenderPreparation,
+  resolveMessageDisplayMarkdown,
+} from "../../../lib/chat/message-display.ts";
 import { readTranscriptMediaEntries } from "../../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import {
@@ -284,6 +288,36 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
     supplementalAttachments,
     expiredPairingQrCount,
     nextPairingQrExpiresAt,
+  };
+}
+
+/** Slot preparation is pure; offscreen warming must not mount media resources. */
+export function prepareMarkdownMediaSource(
+  prepared: Pick<ChatMessageRenderPreparation, "message" | "normalizedMessage">,
+  content: readonly ProjectedMessageContent[],
+) {
+  const text = content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n");
+  let prefix = "OPENCLAWMEDIASLOT";
+  while (text.includes(prefix)) {
+    prefix += "X";
+  }
+  const items: Exclude<ProjectedMessageContent, { type: "text" }>[] = [];
+  const markdown = content
+    .map((item) => {
+      if (item.type === "text") {
+        return item.text;
+      }
+      items.push(item);
+      return `${prefix}${items.length - 1}END`;
+    })
+    .join("\n");
+  return {
+    markdown: resolveMessageDisplayMarkdown(prepared.message, {
+      ...prepared.normalizedMessage,
+      content: [{ type: "text", text: markdown }],
+    }),
+    prefix,
+    items,
   };
 }
 

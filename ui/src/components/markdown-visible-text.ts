@@ -4,6 +4,10 @@ import { stripUnsupportedCitationControlMarkers } from "../../../src/shared/text
 import type { SlashCommandDef } from "../lib/chat/commands.ts";
 import type { ChatMessageRenderPreparation } from "../lib/chat/message-display.ts";
 import { transcriptSkillReferences } from "../lib/chat/skill-references.ts";
+import {
+  prepareMarkdownMediaSource,
+  projectMessageMedia,
+} from "../pages/chat/components/chat-message-media-projection.ts";
 import { prepareMarkdownHumanMentions } from "./markdown-human-mentions.ts";
 import { parseMarkdownJson, renderMarkdownJsonTree } from "./markdown-json.ts";
 import { createMarkdownParser } from "./markdown-parser.ts";
@@ -94,12 +98,13 @@ function collectVisibleText(
 /** Search the Raw and Tree presentations separately; a phrase cannot span two views. */
 export function markdownVisibleTexts(
   owner: unknown,
-  markdown: string,
+  displayMarkdown: string,
   options: VisibleTextOptions = {},
 ): readonly string[] {
   // Recovered views may wrap the same saved message in a new expansion. Its
   // immutable source owns the selected mention offsets for these exact bytes.
-  const prepared = options.prepared?.displayMarkdown === markdown ? options.prepared : undefined;
+  const prepared =
+    options.prepared?.displayMarkdown === displayMarkdown ? options.prepared : undefined;
   const sourceOwner = prepared?.message ?? owner;
   const cacheOwner =
     sourceOwner !== null && typeof sourceOwner === "object" ? sourceOwner : undefined;
@@ -108,13 +113,24 @@ export function markdownVisibleTexts(
   const cached = cacheOwner && visibleTexts.get(cacheOwner);
   if (
     cached &&
-    cached.markdown === markdown &&
+    cached.markdown === displayMarkdown &&
     cached.document === document &&
     cached.assistant === assistant &&
     cached.userSkillCommands === options.userSkillCommands
   ) {
     return cached.texts;
   }
+  // Parse the same slot-bearing Markdown as the bubble so formatting can continue
+  // across a positioned tile without making the words on its sides a phrase.
+  const content = prepared?.normalizedMessage.content;
+  const media =
+    assistant && prepared && content?.some((part) => part.type !== "text")
+      ? prepareMarkdownMediaSource(
+          prepared,
+          projectMessageMedia(prepared.message, content).orderedContent,
+        )
+      : undefined;
+  const markdown = media?.markdown ?? displayMarkdown;
   let raw = markdown;
   let tree: string | undefined;
   // Selected mention offsets belong to the same immutable message as this cache.
@@ -159,13 +175,18 @@ export function markdownVisibleTexts(
       // As in the renderer, failed parses keep literal source. Cache that result too.
     }
   }
+  if (media?.items.length) {
+    const slots = new RegExp(media.prefix + "\\d+END", "g");
+    raw = raw.replace(slots, "\uFFFC");
+    tree = tree?.replace(slots, "\uFFFC");
+  }
   const texts = [raw.normalize("NFC")];
   if (tree !== undefined && tree !== raw) {
     texts.push(tree.normalize("NFC"));
   }
   if (cacheOwner) {
     visibleTexts.set(cacheOwner, {
-      markdown,
+      markdown: displayMarkdown,
       document,
       assistant,
       userSkillCommands: options.userSkillCommands,

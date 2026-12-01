@@ -562,6 +562,7 @@ export class MarkdownDomReconciler {
       let slot = this.#mediaSlots.get(index);
       if (!slot) {
         slot = { element: document.createElement("div") };
+        slot.element.className = "markdown-media-slot";
         this.#mediaSlots.set(index, slot);
       }
       const root = media?.render(index, slot.element);

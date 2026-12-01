@@ -48,8 +48,8 @@ import { splitChatConstruction, yieldChatTask } from "../yield-chat-task.ts";
 import { ChatConversationLoading } from "./chat-conversation-loading.tsx";
 import { ChatConversationMobile } from "./chat-conversation-presentation.ts";
 import { CHAT_HISTORY_BOUNDARY_HEIGHT_PX, ChatHistoryBoundary } from "./chat-history-boundary.tsx";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
-import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import {
   getTranscriptState,
   handleTranscriptContextMenu,
@@ -67,6 +67,10 @@ import { WIDGET_COMMENT_INTENT, type WidgetCommentIntent } from "./widget-commen
 import "../../../styles/chat/selection-annotations.css";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+
+const TranscriptSearchHighlights = lazy(() => import("./chat-transcript-search-content.tsx"), {
+  export: "TranscriptSearchHighlights",
+});
 
 const TemplateReferenceView = lazy(
   () => import("../../../components/template-reference-view.tsx"),
@@ -435,17 +439,17 @@ function ChatThreadContent(
     <>
       <Show when={input.presented && root()}>
         {(element) => {
-          onSettled(() => {
-            const initialStopSearch = watchChatSearchHighlight(
-              element(),
-              getTranscriptState(paneId()).search,
-            );
-            return () => {
-              initialStopSearch();
-              setTemplateIntent(null);
-            };
-          });
-          return null;
+          onSettled(() => () => setTemplateIntent(null));
+          return (
+            <Show when={search().read().open}>
+              <ChatLazyBoundary>
+                <TranscriptSearchHighlights
+                  root={element()}
+                  search={getTranscriptState(paneId()).search}
+                />
+              </ChatLazyBoundary>
+            </Show>
+          );
         }}
       </Show>
       <Show when={input.props.fetchLinkFavicon} keyed>

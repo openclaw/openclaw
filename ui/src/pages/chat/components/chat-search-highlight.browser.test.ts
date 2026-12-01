@@ -1,5 +1,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
-import { registerChatSearchTextBlock, watchChatSearchHighlight } from "./chat-search-highlight.ts";
+import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
+import { registerChatSearchTextBlock } from "./chat-search-text-blocks.ts";
 import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import { TranscriptSearchState } from "./chat-transcript-search-state.ts";
 

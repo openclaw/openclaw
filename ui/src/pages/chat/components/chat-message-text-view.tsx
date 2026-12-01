@@ -40,7 +40,7 @@ import {
   prepareMessageMarkdown,
 } from "./chat-message-text-preparation.ts";
 import { ChatRowDisplayContext } from "./chat-row-display-context.ts";
-import { registerChatSearchTextBlock } from "./chat-search-highlight.ts";
+import { registerChatSearchTextBlock } from "./chat-search-text-blocks.ts";
 
 export type { AssistantMessageDisclosure } from "./chat-message-text-preparation.ts";
 

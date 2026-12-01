@@ -21,10 +21,7 @@ import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-compo
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
-import {
-  resolveMessageDisplayMarkdown,
-  type ChatMessageRenderPreparation,
-} from "../../../lib/chat/message-display.ts";
+import type { ChatMessageRenderPreparation } from "../../../lib/chat/message-display.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { ContentPresentation } from "../../../lib/solid/presentation.ts";
@@ -57,7 +54,7 @@ import {
 } from "./chat-message-deferred.tsx";
 import { MessageImages } from "./chat-message-images-solid.tsx";
 import type { MarkdownMedia, PositionedMedia } from "./chat-message-media-markdown.ts";
-import { prepareMarkdownMedia } from "./chat-message-media-markdown.ts";
+import { prepareMarkdownMediaSource } from "./chat-message-media-projection.ts";
 import {
   type AttachmentItem,
   schedulePairingQrExpiryRefresh,
@@ -254,15 +251,17 @@ function MessageText(props: ContentProps) {
     let text = state.bodyMarkdown;
     let media: MarkdownMedia | undefined;
     if (!state.asyncQuestions && state.renderInOrder) {
-      const ordered = prepareMarkdownMedia(state.orderedContent, OrderedMedia);
-      text = resolveMessageDisplayMarkdown(state.message, {
-        ...state.normalizedMessage,
-        content: [{ type: "text", text: ordered.markdown }],
-      });
+      const ordered = prepareMarkdownMediaSource(state, state.orderedContent);
+      text = ordered.markdown;
       options.assistantMessageDisclosure = state.disclosure
         ? { ...state.disclosure, markdown: text }
         : undefined;
-      media = { ...ordered.media, text: state.bodyMarkdown ?? "" };
+      media = {
+        prefix: ordered.prefix,
+        items: ordered.items,
+        render: OrderedMedia,
+        text: state.bodyMarkdown ?? "",
+      };
     }
     return { text, options, media, json: state.renderInOrder ? null : state.jsonResult };
   });
