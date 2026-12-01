@@ -4,18 +4,19 @@ import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,7 +29,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.util.ReflectionHelpers
 import java.util.UUID
-import java.util.concurrent.Executors
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.Continuation
@@ -100,22 +101,19 @@ class SessionCatalogRuntimeTest {
             }
           }
         progressThread = delayedProgress
-        val dataLock = ReflectionHelpers.getField<Any>(runtime, "gatewayDataScopeLock")
-        val workRefresh =
-          synchronized(dataLock) {
-            delayedProgress.start()
-            val deadline = System.nanoTime() + 2_000_000_000L
-            while (delayedProgress.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
-              Thread.yield()
-            }
-            assertEquals("Progress must wait at the held publication lock", Thread.State.BLOCKED, delayedProgress.state)
-            val refresh =
-              gateway.captureRefresh { runtime.refreshSessionCatalog("work") }
-            gateway.clock.runCurrent()
-            assertEquals("work", runtime.sessionCatalogState.value.agentId)
-            assertTrue("Replacement refresh must own publication before progress resumes", runtime.sessionCatalogState.value.loading)
-            refresh
+        onNextCatalogRead(runtime) { holdsDataLock ->
+          check(holdsDataLock)
+          delayedProgress.start()
+          val deadline = System.nanoTime() + 2_000_000_000L
+          while (delayedProgress.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+            Thread.yield()
           }
+          assertEquals("Progress must wait for catalog publication", Thread.State.BLOCKED, delayedProgress.state)
+        }
+        val workRefresh = gateway.captureRefresh { runtime.refreshSessionCatalog("work") }
+        gateway.clock.runCurrent()
+        assertEquals("work", runtime.sessionCatalogState.value.agentId)
+        assertTrue("Replacement refresh must own publication before progress resumes", runtime.sessionCatalogState.value.loading)
         withTimeout(2_000) { progressHandled.await() }
         gateway.request("sessions.catalog.list")
         releaseWork.complete(Unit)
@@ -228,69 +226,79 @@ class SessionCatalogRuntimeTest {
     runBlocking {
       val gateway = createGateway()
       val runtime = gateway.runtime
-      val paginationDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-      val paginationMutex = ReflectionHelpers.getField<Mutex>(runtime, "sessionCatalogListMutex")
-      val admissionOwner = Any()
+      val paginationStarted = CompletableDeferred<Unit>()
+      val workPublished = CompletableFuture<Unit>()
       var pagination: Deferred<Unit>? = null
       try {
         gateway.respond = respond@{ wire ->
           if (wire.method != "sessions.catalog.list") return@respond null
           val request = wire.params
           val agentId = requireNotNull(request["agentId"]).jsonPrimitive.content
-          val threadId = if ("cursors" in request) "$agentId-next" else "$agentId-first"
-          """{"catalogs":[{"id":"codex","label":"Catalog","hosts":[{"hostId":"desktop","label":"Desktop","kind":"node","connected":true,"nextCursor":"cursor-2","sessions":[{"threadId":"$threadId","status":"idle","canContinue":true}]}]}]}"""
+          val page = "cursors" in request
+          if (page && agentId == "main") {
+            paginationStarted.complete(Unit)
+            workPublished.await()
+          }
+          val threadId = if (page) "$agentId-next" else "$agentId-first"
+          val nextCursor = if (page) "null" else "\"$agentId-cursor\""
+          """{"catalogs":[{"id":"codex","label":"Catalog","hosts":[{"hostId":"desktop","label":"Desktop","kind":"node","connected":true,"nextCursor":$nextCursor,"sessions":[{"threadId":"$threadId","status":"idle","canContinue":true}]}]}]}"""
         }
         val initial = gateway.captureRefresh { runtime.refreshSessionCatalog("main") }
         gateway.await { initial.isCompleted }
         assertEquals("main", runtime.sessionCatalogState.value.agentId)
         assertFalse(runtime.sessionCatalogState.value.loading)
 
-        val paginationThread = withContext(paginationDispatcher) { Thread.currentThread() }
-        paginationMutex.lock(admissionOwner)
         val delayedPagination =
-          async(paginationDispatcher, start = CoroutineStart.UNDISPATCHED) {
+          async(Dispatchers.IO) {
+            // An unguarded read can retain the main snapshot across the switch.
+            // An admitted main page can instead receive its reply after work is published.
+            onNextCatalogRead(runtime) { holdsDataLock ->
+              if (!holdsDataLock) {
+                paginationStarted.complete(Unit)
+                workPublished.join()
+              }
+            }
             invokeLoadMoreSessionCatalogFromGateway(runtime, "codex")
           }
         pagination = delayedPagination
-        assertFalse("Pagination must be waiting for admission", delayedPagination.isCompleted)
-        val dataLock = ReflectionHelpers.getField<Any>(runtime, "gatewayDataScopeLock")
-        synchronized(dataLock) {
-          // Reach coroutine admission before the bounded monitor wait, excluding cold worker startup.
-          paginationMutex.unlock(admissionOwner)
-          val deadline = System.nanoTime() + 2_000_000_000L
-          while (paginationThread.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
-            Thread.yield()
-          }
-          assertEquals("Pagination must wait at the held data lock", Thread.State.BLOCKED, paginationThread.state)
-          val replacement =
-            gateway.captureRefresh { runtime.refreshSessionCatalog("work") }
-          // Service caller continuations while the replacement reenters this thread's monitor.
-          runBlocking { gateway.await { replacement.isCompleted } }
-          assertTrue("The replacement refresh must finish before pagination resumes", replacement.isCompleted)
-          assertEquals("work", runtime.sessionCatalogState.value.agentId)
-          assertFalse(runtime.sessionCatalogState.value.loading)
-        }
+        gateway.await { paginationStarted.isCompleted }
+
+        val replacement = gateway.captureRefresh { runtime.refreshSessionCatalog("work") }
+        gateway.await { replacement.isCompleted }
+        assertEquals("work", runtime.sessionCatalogState.value.agentId)
+        assertFalse(runtime.sessionCatalogState.value.loading)
+        workPublished.complete(Unit)
         gateway.await { delayedPagination.isCompleted }
         delayedPagination.await()
 
+        val replaced = runtime.sessionCatalogState.value
+        assertEquals("Retired pagination must keep the replacement agent", "work", replaced.agentId)
+        assertTrue("Retired pagination must clear its loading marker", replaced.loadingMoreCatalogIds.isEmpty())
+        val nextPage = gateway.captureRefresh { runtime.loadMoreSessionCatalog("codex") }
+        gateway.await { nextPage.isCompleted }
+        for (request in gateway.requests) {
+          if (request.method != "sessions.catalog.list") continue
+          val cursors = request.params["cursors"]?.jsonObject ?: continue
+          val agent =
+            request.params
+              .getValue("agentId")
+              .jsonPrimitive.content
+          assertEquals("Page cursor must belong to the requested agent", "$agent-cursor", cursors.getValue("desktop").jsonPrimitive.content)
+        }
         val state = runtime.sessionCatalogState.value
         assertEquals("work", state.agentId)
-        assertTrue(
-          "Retired pagination must not leave the replacement catalog loading more",
-          state.loadingMoreCatalogIds.isEmpty(),
-        )
-        assertTrue(
+        assertTrue(state.loadingMoreCatalogIds.isEmpty())
+        val sessions =
           state.catalogs
             .single()
             .hosts
             .single()
             .sessions
-            .all { it.agentId == "work" },
-        )
+        assertEquals(listOf("work-first", "work-next"), sessions.map { it.threadId })
+        assertTrue(sessions.all { it.agentId == "work" })
       } finally {
-        if (paginationMutex.holdsLock(admissionOwner)) paginationMutex.unlock(admissionOwner)
+        workPublished.complete(Unit)
         withContext(NonCancellable) { pagination?.cancelAndJoin() }
-        paginationDispatcher.close()
         gateway.close()
       }
     }
@@ -373,6 +381,34 @@ class SessionCatalogRuntimeTest {
         gateway.close()
       }
     }
+
+  @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+  private fun onNextCatalogRead(
+    runtime: NodeRuntime,
+    onRead: (holdsDataLock: Boolean) -> Unit,
+  ) {
+    val state = ReflectionHelpers.getField<MutableStateFlow<SessionCatalogState>>(runtime, "_sessionCatalogState")
+    val dataLock = ReflectionHelpers.getField<Any>(runtime, "gatewayDataScopeLock")
+    val reader = Thread.currentThread()
+    ReflectionHelpers.setField(
+      runtime,
+      "_sessionCatalogState",
+      object : MutableStateFlow<SessionCatalogState> by state {
+        override var value: SessionCatalogState
+          get() {
+            val snapshot = state.value
+            if (Thread.currentThread() === reader) {
+              ReflectionHelpers.setField(runtime, "_sessionCatalogState", state)
+              onRead(Thread.holdsLock(dataLock))
+            }
+            return snapshot
+          }
+          set(value) {
+            state.value = value
+          }
+      },
+    )
+  }
 
   private suspend fun createGateway(): NodeRuntimeGatewayTestFixture {
     val app = RuntimeEnvironment.getApplication()
