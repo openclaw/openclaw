@@ -240,6 +240,13 @@ type GatewayKernelContext = {
     handleResolved: (resolved: { id: string }) => Promise<void>;
     handleExpired: (request: { id: string }) => Promise<void>;
   };
+  /** Chat app DM alerts for pending approvals; resolution sends nothing. */
+  approvalChannelDelivery?: {
+    handleApprovalRequested: <TPayload>(
+      record: ExecApprovalRecord<TPayload>,
+      kind: "exec" | "plugin",
+    ) => Promise<boolean>;
+  };
   pluginApprovalIosPushDelivery?: {
     handleRequested?: (
       record: ExecApprovalRecord<PluginApprovalRequestPayload>,

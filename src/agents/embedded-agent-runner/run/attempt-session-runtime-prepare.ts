@@ -387,7 +387,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   const pinTools = usesSystemPromptSeries
     ? (tools: AnyAgentTool[]) => {
         if (forkPin) {
-          return listSessionForkTools(forkPin, tools);
+          return listSessionForkTools(forkPin, tools, attempt.sessionForkRequest);
         }
         const pending = sessionPromptState.pendingToolSurface;
         const pinned = prepareSessionToolSurface({

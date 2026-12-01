@@ -170,12 +170,13 @@ struct RootTabs: View {
     var body: some View {
         self.rootPresentation(
             self.rootLifecycle(
-                self.rootOverlays(
-                    self.sidebarSplitContent
-                        .tint(OpenClawBrand.accent))))
+                self.rootOverlays(self.sidebarSplitContent)))
             .overlay(alignment: .topLeading) {
                 self.uiTestReadinessMarker
             }
+            #if DEBUG
+            .task { self.presentRootSheetFixtureIfRequested() }
+            #endif
             .task(id: self.appModel.agentAvatarRequest) {
                 await self.appModel.refreshAgentAvatars(self.appModel.agentAvatarRequest)
             }
@@ -797,6 +798,29 @@ struct RootTabs: View {
 }
 
 extension RootTabs {
+    #if DEBUG
+    /// Screenshot mode only: `--openclaw-root-sheet-fixture connection-problem|session-dashboard` opens that sheet;
+    /// `connection-problem-banner` shows the same problem in its banner.
+    private func presentRootSheetFixtureIfRequested() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard arguments.contains("--openclaw-screenshot-mode"),
+              let index = arguments.firstIndex(of: "--openclaw-root-sheet-fixture"),
+              arguments.indices.contains(index + 1)
+        else { return }
+        switch arguments[index + 1] {
+        case "connection-problem":
+            self.appModel._debug_presentGatewayProblemForScreenshot()
+            self.showGatewayProblemDetails = self.appModel.lastGatewayProblem != nil
+        case "connection-problem-banner":
+            self.appModel._debug_presentGatewayProblemForScreenshot()
+        case "session-dashboard":
+            self.presentedSheet = .sessionDashboard(sessionKey: "main", agentId: nil)
+        default:
+            break
+        }
+    }
+    #endif
+
     private func selectSidebarSession(_ session: OpenClawChatSessionEntry) {
         switch Self.sidebarPresentation(for: session) {
         case .chat:

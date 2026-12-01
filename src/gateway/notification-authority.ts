@@ -1,7 +1,9 @@
 // Shared per-recipient authority for notification destinations. Every destination
 // rechecks each recipient here, against current session facts, before it sends.
 import { buildControlUiSessionPath } from "@openclaw/session-url-contract";
+import { resolveAgentIdentity } from "../agents/identity.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import type { NotificationIntent } from "./notification-intent.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import type { PreparedSessionMutationFacts } from "./session-sharing-policy.js";
@@ -75,10 +77,7 @@ export async function withNotificationSessionFacts<T>(
 }
 
 /** Session sharing access for one recipient, from one authority snapshot. */
-export function notificationSessionAccess(
-  snapshot: NotificationAuthoritySnapshot,
-  client: GatewayClient,
-) {
+function notificationSessionAccess(snapshot: NotificationAuthoritySnapshot, client: GatewayClient) {
   return {
     sharing: prepareProjectedSessionSharing({
       cfg: snapshot.cfg,
@@ -142,4 +141,18 @@ export function resolveNotificationPath(
     return undefined;
   }
   return sessionPath?.slice(1) ?? "sessions";
+}
+
+/** The intent agent's sanitized display name, falling back to its id; none for account-wide alerts. */
+export function readNotificationAgentName(
+  intent: NotificationIntent,
+  cfg: OpenClawConfig,
+): string | undefined {
+  if (intent.accountWide || !intent.agentId) {
+    return undefined;
+  }
+  return (
+    normalizeWebPushDisplayLabel(resolveAgentIdentity(cfg, intent.agentId)?.name) ??
+    normalizeWebPushDisplayLabel(intent.agentId)
+  );
 }

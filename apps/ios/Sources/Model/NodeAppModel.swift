@@ -5693,6 +5693,13 @@ extension NodeAppModel {
         #else
         guard self.operatorConnected, route != nil else { return }
         #endif
+        // Same rule as Control UI canReviewApprovals: a Gateway that omits granted scopes keeps review.
+        if let route,
+           let scopes = await self.operatorGateway.currentOperatorScopes(ifCurrentRoute: route),
+           scopes.isDisjoint(with: ["operator.approvals", "operator.admin"])
+        {
+            return
+        }
         self.approvalInboxRefreshGeneration &+= 1
         let generation = self.approvalInboxRefreshGeneration
         let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
@@ -9820,6 +9827,15 @@ extension NodeAppModel {
             approvalID: prompt.id,
             gatewayStableID: prompt.gatewayStableID,
             message: message)
+    }
+
+    /// The rejection a Gateway sends when its operator role policy needs a verified user, as the app maps it.
+    func _debug_presentGatewayProblemForScreenshot() {
+        self.lastGatewayProblem = GatewayConnectionProblemMapper.map(error: GatewayConnectAuthError(
+            message: "operator role policies require a verified user identity for this authentication method; "
+                + "reconnect through the trusted proxy or Tailscale, or use the shared gateway token/password",
+            detailCode: GatewayConnectAuthDetailCode.authVerifiedUserRequired.rawValue,
+            canRetryWithDeviceToken: false))
     }
 
     func _debug_presentNotificationPermissionGuidancePromptForScreenshot() {

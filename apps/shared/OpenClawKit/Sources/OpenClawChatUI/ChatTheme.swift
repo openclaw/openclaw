@@ -172,6 +172,27 @@ public enum OpenClawChatTheme {
         self.userBubble
     }
 
+    #if os(iOS)
+    /// Filled primary buttons use ink, not the brand red; Send keeps its own red.
+    static var prominentFill: Color {
+        Color(uiColor: OpenClawIOSBrand.prominentFill)
+    }
+
+    static var prominentForeground: Color {
+        Color(uiColor: OpenClawIOSBrand.prominentForeground)
+    }
+    #endif
+
+    /// Unread marks keep the brand red on iOS, where the app's default tint is neutral ink; elsewhere they
+    /// follow the tint.
+    static var unreadMark: AnyShapeStyle {
+        #if os(iOS)
+        AnyShapeStyle(self.accent)
+        #else
+        AnyShapeStyle(.tint)
+        #endif
+    }
+
     static var danger: Color {
         #if os(macOS)
         Color(nsColor: .systemRed)

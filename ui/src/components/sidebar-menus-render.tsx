@@ -275,6 +275,14 @@ function renderSidebarMenus(
         <Loading>
           <AgentCreateDialog
             context={context}
+            onBrowseTemplates={
+              (view.enabledRouteIds?.includes("templates") ?? true)
+                ? () => {
+                    projected.closeAgentCreateDialog();
+                    view.onNavigate?.("templates");
+                  }
+                : undefined
+            }
             onCancel={() => projected.closeAgentCreateDialog()}
             onCreate={(identity) => {
               projected.closeAgentCreateDialog();

@@ -2232,6 +2232,7 @@ describe("ci workflow guards", () => {
           "test/scripts/ios-release-e2e.test.ts",
           "test/scripts/ios-release-e2e-diagnostics.test.ts",
           "test/scripts/simslim.test.ts",
+          "test/vitest/helper.mjs",
         ];
         const paths = [
           "scripts/ios-release-e2e.ts",
