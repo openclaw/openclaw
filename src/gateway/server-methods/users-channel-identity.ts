@@ -20,6 +20,7 @@ import {
   listCanonicalUserChannelIdentities,
 } from "../../state/user-channel-identity-operations.js";
 import { cancelChannelLinkCode, issueChannelLinkCode } from "../channel-link-codes.js";
+import { readChannelNotificationUnreachableReason } from "../channel-notification-reachability.js";
 import { createProviderBrowserAuthSession } from "../provider-browser-auth.js";
 import { preparePersonalProfileAction } from "./personal-profile-authorization.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -77,24 +78,33 @@ export const usersChannelIdentityHandlers: GatewayRequestHandlers = {
                   .map((link) => link.identity.accountId),
               ]);
               return await Promise.all(
-                [...ids].map(async (accountId) => ({
-                  channelId,
-                  label: channelPlugin?.meta.label || channelId,
-                  accountId,
-                  available: Boolean(
-                    await channelPlugin?.identityLink?.prepare(
+                [...ids].map(async (accountId) => {
+                  const linked = links.filter(
+                    (link) =>
+                      link.identity.channelId === channelId &&
+                      link.identity.accountId === accountId,
+                  );
+                  const unreachable = linked.flatMap(({ identity }) => {
+                    const reason = readChannelNotificationUnreachableReason(
                       context.getRuntimeConfig(),
-                      accountId,
+                      identity,
+                    );
+                    return reason ? [{ senderId: identity.senderId, reason }] : [];
+                  });
+                  return {
+                    channelId,
+                    label: channelPlugin?.meta.label || channelId,
+                    accountId,
+                    available: Boolean(
+                      await channelPlugin?.identityLink?.prepare(
+                        context.getRuntimeConfig(),
+                        accountId,
+                      ),
                     ),
-                  ),
-                  senderIds: links
-                    .filter(
-                      (link) =>
-                        link.identity.channelId === channelId &&
-                        link.identity.accountId === accountId,
-                    )
-                    .map((link) => link.identity.senderId),
-                })),
+                    senderIds: linked.map((link) => link.identity.senderId),
+                    unreachable: unreachable.length > 0 ? unreachable : undefined,
+                  };
+                }),
               );
             }),
           );
