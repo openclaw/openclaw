@@ -6,7 +6,10 @@ import "../styles.css";
 import { AgentCreateDialog } from "./agent-create-dialog.tsx";
 import "./modal-dialog.tsx";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  document.documentElement.style.removeProperty("--control-ui-text-scale");
+});
 
 it.each([320, 1024])(
   "fits the agent creation form to its centered modal at %s px",
@@ -25,8 +28,11 @@ it.each([320, 1024])(
     await expect.element(page.getByPlaceholder("Name your agent")).toHaveFocus();
     const baselineHeader = form.querySelector<HTMLElement>(".oc-dialog__header")!.offsetHeight;
     const baselineHeight = form.offsetHeight;
+    document.documentElement.style.setProperty("--control-ui-text-scale", "1.5");
+    const scaledHeader = form.querySelector<HTMLElement>(".oc-dialog__header")!.offsetHeight;
+    document.documentElement.style.removeProperty("--control-ui-text-scale");
     await expect
-      .element(page.getByRole("link", { name: "Browse Agent Templates" }))
+      .element(page.getByRole("link", { name: "Browse templates" }))
       .not.toBeInTheDocument();
     view.unmount();
     const onBrowseTemplates = vi.fn();
@@ -39,7 +45,7 @@ it.each([320, 1024])(
         onCreate={onCreate}
       />
     ));
-    const link = page.getByRole("link", { name: "Browse Agent Templates" });
+    const link = page.getByRole("link", { name: "Browse templates" });
     const close = page.getByRole("button", { name: "Close", exact: true });
     const name = page.getByPlaceholder("Name your agent");
     await expect.element(name).toHaveFocus();
@@ -54,6 +60,15 @@ it.each([320, 1024])(
     expect(closeBox.right).toBeLessThanOrEqual(header.getBoundingClientRect().right);
     expect(header.offsetHeight).toBe(baselineHeader);
     expect(nextForm.offsetHeight).toBe(baselineHeight);
+    // Wider text, as with a fallback font, clips the action; the title keeps its line.
+    document.documentElement.style.setProperty("--control-ui-text-scale", "1.5");
+    const title = header.querySelector("h2")!;
+    expect(header.offsetHeight).toBe(scaledHeader);
+    expect(title.scrollWidth).toBeLessThanOrEqual(title.clientWidth);
+    expect(title.getBoundingClientRect().right).toBeLessThanOrEqual(
+      link.element().getBoundingClientRect().left,
+    );
+    document.documentElement.style.removeProperty("--control-ui-text-scale");
     await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
     await expect.element(close).toHaveFocus();
     await userEvent.keyboard("{Shift>}{Tab}{/Shift}");

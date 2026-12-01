@@ -12,14 +12,23 @@
   color: var(--text);
 }
 
+/* The title keeps its line; when a wide font or larger text leaves too little
+   room, the Templates action is the part that clips. */
+.agent-create-dialog .oc-dialog__header {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
 /* A quiet text action beside Close. The shared icon-button classes supply its box,
-   ink, hover, focus and motion; this only lets the box grow to hold a label. */
+   ink, hover, focus and motion; this lets the box hold a label, sit at the trailing
+   edge and shrink. */
 a.agent-create-dialog__templates {
+  flex-shrink: 1;
   grid-auto-flow: column;
   gap: 6px;
   width: auto;
-  margin-inline-end: var(--space-1);
+  margin-inline: auto var(--space-1);
   padding-inline: var(--space-2);
+  overflow: hidden;
   font-size: var(--control-ui-text-sm);
   font-weight: 500;
   white-space: nowrap;
