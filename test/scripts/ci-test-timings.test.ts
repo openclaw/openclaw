@@ -269,6 +269,8 @@ childProcess.execFileSync = (file, args, options) =>
   file === "git" && args[0] === "diff" && ${!fixture.gitDirectory}
     ? ""
     : execFileSync(file, args, options);
+// Retry counts stay real; only their delay is removed from this CLI fixture.
+require("node:timers/promises").setTimeout = async () => {};
 require("node:module").syncBuiltinESMExports();
 const OriginalDate = Date;
 global.Date = class extends OriginalDate {
@@ -518,6 +520,61 @@ describe("CI timing sampler provenance", () => {
     expect(result.stderr).toContain("github returned status 403");
     expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(1);
     expect(fixture.contents()).toBe(fixture.original);
+  });
+  it("discards every attempt of an unavailable cohort and samples older runs", () => {
+    const endpoint = "repos/fixture/repo/actions/runs/3/attempts/2/jobs?per_page=100&page=1";
+    const fixture = makeFixture({
+      runs: [samplerRun(3, { run_attempt: 2 }), ...samplerRuns([1, 2])],
+      jobs: [samplerJob(31, 3), samplerJob(11, 1), samplerJob(21, 2)],
+      baseline: compactBaseline({ "keep-without-complete-inventory": 80 }),
+      failedRequest: { endpoint, message: "gh: Server Error (HTTP 502)" },
+    });
+    const result = invoke(fixture);
+    expect(result.stdout).toContain("Skipped unavailable main run 3:");
+    expect(result.stdout).toContain("Independent main compact contributors: 2 ");
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(4);
+    expect(fixture.requestUrls().filter((url) => url.endsWith("/logs"))).toEqual([
+      "repos/fixture/repo/actions/jobs/11/logs",
+      "repos/fixture/repo/actions/jobs/21/logs",
+    ]);
+    for (const requestUrl of fixture.requestUrls().filter((url) => url.includes("/workflows/"))) {
+      expectWindow(requestUrl);
+    }
+    expect(readTimings(fixture).compactGroupSeconds.blacksmith).toEqual({
+      "keep-without-complete-inventory": 80,
+      "core-unit-src-security-2": 20,
+    });
+  });
+  it.each([
+    { message: "gh: Forbidden (HTTP 403)", attempts: 1 },
+    { message: "gh: Too Many Requests (HTTP 429)", attempts: 4 },
+    { message: "read ETIMEDOUT", attempts: 4 },
+    {
+      message: "error: github returned status 502\nerror: github returned status 403",
+      attempts: 4,
+    },
+  ])("does not skip metadata failures for $message", ({ message, attempts }) => {
+    const endpoint = "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=1";
+    const fixture = makeFixture({ failedRequest: { endpoint, message } });
+    reject(fixture, "GitHub read failed");
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(attempts);
+  });
+  it("does not skip a cohort when its job log is unavailable", () => {
+    const endpoint = "repos/fixture/repo/actions/jobs/11/logs";
+    const fixture = makeFixture({
+      failedRequest: { endpoint, message: "error: github returned status 502" },
+    });
+    reject(fixture, "GitHub read failed", false);
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(4);
+  });
+  it("fails when an explicitly requested tooling run has unavailable metadata", () => {
+    const endpoint = "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=1";
+    const fixture = makeFixture({
+      toolingRuns: samplerRuns([1], { event: "pull_request" }),
+      failedRequest: { endpoint, message: "gh: Server Error (HTTP 502)" },
+    });
+    reject(fixture, "GitHub read failed", true, false, 2, [1]);
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(4);
   });
   it("reports complete and incomplete parent generations without changing their contribution", () => {
     const parentShardName = "agentic-control-plane-agent-chat";

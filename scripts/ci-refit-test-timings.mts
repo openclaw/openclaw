@@ -12,6 +12,8 @@ import { CI_TIMING_PROFILES, ciTestTimingsSchema } from "./lib/ci-test-timings-s
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
 import { execPlainGhAsync } from "./lib/plain-gh.mjs";
 
+class UnavailableRunJobsError extends Error {}
+
 const jobPageSchema = z.object({
   total_count: z.number().int().nonnegative(),
   jobs: z.array(
@@ -136,14 +138,25 @@ async function main() {
         if (++pages > 25) {
           throw new Error(`Job pagination limit reached for run ${run.id}`);
         }
-        const payload = jobPageSchema.parse(
-          JSON.parse(
-            await readGh([
-              "api",
-              `repos/${repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
-            ]),
-          ),
-        );
+        let body: string;
+        try {
+          body = await readGh([
+            "api",
+            `repos/${repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
+          ]);
+        } catch (error) {
+          // The read owner exhausted retries; only its final HTTP 5xx permits an omission.
+          if (
+            error instanceof Error &&
+            /(?:^|\n)(?:gh: [^\r\n]*\(HTTP 5\d\d\)|error: github returned status 5\d\d)\s*$/iu.test(
+              error.message,
+            )
+          ) {
+            throw new UnavailableRunJobsError(error.message, { cause: error });
+          }
+          throw error;
+        }
+        const payload = jobPageSchema.parse(JSON.parse(body));
         const observedAt = Date.now();
         if (total !== undefined && total !== payload.total_count) {
           throw new Error(`Job pagination changed for run ${run.id} attempt ${attempt}`);
@@ -346,7 +359,17 @@ async function main() {
         if (run.conclusion !== "success" && run.conclusion !== "failure") {
           continue;
         }
-        const timingRun = await readRun(run, source);
+        let timingRun: Awaited<ReturnType<typeof readRun>>;
+        try {
+          timingRun = await readRun(run, source);
+        } catch (error) {
+          if (!(error instanceof UnavailableRunJobsError)) {
+            throw error;
+          }
+          // No attempt from an unavailable cohort supplies measurements or pruning evidence.
+          console.log(`Skipped unavailable ${source} run ${run.id}: ${error.message}`);
+          continue;
+        }
         if (timingRun === null) {
           console.error(
             `Skipped ${source} run ${run.id}: jobs completed after frozen UTC cutoff ${upper}.`,
