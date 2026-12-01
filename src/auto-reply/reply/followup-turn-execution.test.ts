@@ -98,6 +98,7 @@ describe("executeFollowupTurn", () => {
   it.each([
     { typingMode: "instant", speaking: false },
     { typingMode: "instant", speaking: true },
+    { typingMode: "message", speaking: false },
     { typingMode: "never", speaking: true },
   ] as const)(
     "keeps automatic Goal typing text-driven (mode=$typingMode speaking=$speaking)",
@@ -129,6 +130,19 @@ describe("executeFollowupTurn", () => {
       );
     },
   );
+
+  // A person's queued turn in a group chat without a mention may work with tools for minutes
+  // before any text; message mode keeps showing typing for that activity.
+  it("starts message-mode typing on execution activity for a person's queued turn", async () => {
+    const turn = sessionTurn(() => ({ sessionId: "session", updatedAt: 1, verboseLevel: "off" }));
+    const typing = createMockTypingController();
+    mockExecution(async (params) => {
+      await params.typingSignals.signalExecutionActivity?.();
+    });
+    const result = await executeTestTurn({ turn, defaults: { typing, typingMode: "message" } });
+    await result.progress.drain();
+    expect(typing.startTypingLoop).toHaveBeenCalledTimes(1);
+  });
 
   it("keeps preflight ownership on source receipts without changing newer runner state", async () => {
     const receipts: ReplyOperationRunState[] = [{}, {}];

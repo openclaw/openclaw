@@ -141,7 +141,6 @@ it("keeps execution typing alive past its base TTL until the dispatcher settles"
   const lifecycle = createReplyDispatcherWithTyping({ deliver: async () => undefined });
   lifecycle.replyOptions.onTypingController?.(typing);
   const signaler = createTypingSignaler({ typing, mode: "message" });
-  await signaler.signalTextDelta("Visible reply");
   await signaler.signalExecutionActivity?.();
   expect(onReplyStart).toHaveBeenCalledTimes(1);
   await advance(243_000, 3);

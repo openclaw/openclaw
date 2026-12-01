@@ -190,15 +190,19 @@ export async function executeFollowupTurn(params: {
             return (await settleProgressVisibilityCallbackResult(callback(...args))).visible;
           })
       : undefined;
+  // An automatic turn may end silent, so it never starts typing before visible text.
+  const quietUntilText = isAutomaticTranscriptFollowup(turn.queued);
   const baseTypingSignals = createTypingSignaler({
     typing: defaults.typing,
     mode:
       !progressAllowed() || defaults.typingMode === "never"
         ? "never"
-        : isAutomaticTranscriptFollowup(turn.queued)
+        : quietUntilText
           ? "message"
           : defaults.typingMode,
   });
+  const signalExecutionActivity =
+    baseTypingSignals.signalExecutionActivity ?? baseTypingSignals.signalRunStart;
   const typingSignals: TypingSignaler = {
     ...baseTypingSignals,
     signalRunStart: () => enqueueProgress(baseTypingSignals.signalRunStart),
@@ -207,8 +211,8 @@ export async function executeFollowupTurn(params: {
     signalReasoningDelta: () => enqueueProgress(baseTypingSignals.signalReasoningDelta),
     signalToolStart: () => enqueueProgress(baseTypingSignals.signalToolStart),
     signalExecutionActivity: () =>
-      enqueueProgress(
-        baseTypingSignals.signalExecutionActivity ?? baseTypingSignals.signalRunStart,
+      enqueueProgress(() =>
+        quietUntilText && !defaults.typing.isActive() ? undefined : signalExecutionActivity(),
       ),
   };
   const progressOpts: InternalGetReplyOptions = {
