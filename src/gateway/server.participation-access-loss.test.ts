@@ -1,7 +1,8 @@
 import type { ServerResponse } from "node:http";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import type * as TranscriptLease from "../config/sessions/transcript-lease.js";
@@ -195,6 +196,8 @@ const aborted = (fixture: Fixture, runId: string) =>
 it("stops only the removed person's runs in that session, keeps partial output and tells the session", async ({
   signal,
 }) => {
+  const runIds = ["hold-carol-removed", "hold-carol-kept", "hold-owner"];
+  const firstOutput = new Map(runIds.map((id) => [id, createDeferred<unknown>()]));
   await withInvitedGuestGateway(
     signal,
     async (fixture) => {
@@ -205,10 +208,13 @@ it("stops only the removed person's runs in that session, keeps partial output a
       await startHeld(fixture, signal, "invited", removedFrom, "hold-carol-removed");
       await startHeld(fixture, signal, "invited", stillMember, "hold-carol-kept");
       await startHeld(fixture, signal, "sender", ownerOnly, "hold-owner");
-      await until(
-        () => ["hold-carol-removed", "hold-carol-kept", "hold-owner"].every(replies.held),
-        "three streaming runs",
-      );
+      for (const [id, output] of firstOutput) {
+        expect(await withinTest(output.promise, signal), id).toMatchObject({
+          state: "delta",
+          deltaText: `partial ${id}`,
+        });
+        expect(replies.held(id), id).toBe(true);
+      }
 
       await fixture.sender.request(
         "sessions.messages.subscribe",
@@ -275,7 +281,19 @@ it("stops only the removed person's runs in that session, keeps partial output a
       ).rejects.toThrow();
       expect(fixture.providerRequests).toHaveLength(requests);
     },
-    { maxInvitedAccess: "send" },
+    {
+      maxInvitedAccess: "send",
+      onInvitedEvent: ({ event, payload }) => {
+        if (
+          event === "chat" &&
+          isRecord(payload) &&
+          typeof payload.runId === "string" &&
+          payload.state !== "status"
+        ) {
+          firstOutput.get(payload.runId)?.resolve(payload);
+        }
+      },
+    },
   );
 });
 
