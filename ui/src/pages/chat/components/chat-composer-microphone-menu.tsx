@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, onSettled } from "solid-js";
+import { patchSettings } from "../../../app/settings.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { InlineAlert } from "../../../components/solid/inline-alert.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
@@ -9,12 +10,15 @@ import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import { type RealtimeTalkDeviceIssue, realtimeTalkDeviceIssueMessage } from "../talk/input.ts";
 import { voiceApiKeyMessage } from "../voice-api-key-notice.tsx";
 
+export type MicrophoneMenuContent = { items: () => MenuEntry[]; select: (id: string) => void };
+
 export function MicrophoneMenu(props: {
   picker: MicrophonePickerProps;
   renderItems: (items: () => readonly MenuEntry[]) => JSX.Element;
-  onReady: (items: (() => MenuEntry[]) | undefined) => void;
-  onDevicePointer: (pointer: boolean) => void;
+  onReady: (menu: MicrophoneMenuContent | undefined) => void;
+  onDevicePointerSelect: () => void;
 }) {
+  let pointerDeviceSelection = false;
   const items = createMemo(
     () => {
       const keyed = props.picker.apiKeyProviders ?? {};
@@ -183,7 +187,7 @@ export function MicrophoneMenu(props: {
               "data-chat-talk-device": "",
               value: option.deviceId,
               onClick: (event) => {
-                props.onDevicePointer(event.detail > 0);
+                pointerDeviceSelection = event.detail > 0;
               },
             },
             icon: (
@@ -277,8 +281,33 @@ export function MicrophoneMenu(props: {
     },
     { lazy: true },
   );
+  const select = (id: string) => {
+    if (id.startsWith("device:")) {
+      props.picker.onSelect(id.slice("device:".length));
+      // Pointer selection should not leave the hover-revealed microphone expanded.
+      if (pointerDeviceSelection) {
+        pointerDeviceSelection = false;
+        props.onDevicePointerSelect();
+      }
+    } else if (id === "mode:dictate" || id === "mode:clip" || id === "mode:talk") {
+      patchSettings({
+        composerMicrophoneMode:
+          id === "mode:dictate" ? "dictate" : id === "mode:clip" ? "clip" : "talk",
+      });
+    } else if (id === "gesture:hold" || id === "gesture:toggle") {
+      patchSettings({ composerMicrophoneGesture: id === "gesture:hold" ? "hold" : "toggle" });
+    } else if (id === "voice-settings" || id === "capability:realtime") {
+      props.picker.onOpenTalkSettings?.();
+    } else if (id === "capability:dictation") {
+      props.picker.onOpenDictationSettings?.();
+    } else if (id === "speech-api-key") {
+      props.picker.onConfigureApiKey?.(undefined);
+    } else if (id.startsWith("api-key:")) {
+      props.picker.onConfigureApiKey?.(id.slice("api-key:".length));
+    }
+  };
   onSettled(() => {
-    props.onReady(items);
+    props.onReady({ items, select });
     return () => props.onReady(undefined);
   });
   return <>{props.renderItems(items)}</>;

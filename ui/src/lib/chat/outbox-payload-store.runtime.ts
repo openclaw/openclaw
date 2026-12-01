@@ -133,6 +133,7 @@ export async function readOutboxPayload(
         !(entry.blob instanceof Blob) ||
         typeof entry.mimeType !== "string" ||
         (entry.origin !== undefined && entry.origin !== "paste" && entry.origin !== "file") ||
+        (entry.inputMode !== undefined && entry.inputMode !== "native") ||
         (entry.fileName !== undefined && typeof entry.fileName !== "string") ||
         (entry.sizeBytes !== undefined && entry.sizeBytes !== entry.blob.size)
       ) {
@@ -143,6 +144,7 @@ export async function readOutboxPayload(
         blob: entry.blob,
         mimeType: entry.mimeType,
         ...(entry.origin ? { origin: entry.origin } : {}),
+        ...(entry.inputMode ? { inputMode: entry.inputMode } : {}),
         ...(selectionAnnotation ? { selectionAnnotation } : {}),
         ...(typeof entry.fileName === "string" ? { fileName: entry.fileName } : {}),
         ...(typeof entry.sizeBytes === "number" ? { sizeBytes: entry.sizeBytes } : {}),

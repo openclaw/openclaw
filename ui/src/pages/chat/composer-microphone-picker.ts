@@ -48,8 +48,6 @@ export type MicrophonePickerProps = {
   mode?: ComposerMicrophoneMode;
   holdToRecord?: boolean;
   recording?: boolean;
-  onModeChange?: (mode: ComposerMicrophoneMode) => void;
-  onGestureChange?: (gesture: "toggle" | "hold") => void;
   realtimeStatus: ComposerTalkCapabilityStatus;
   dictationStatus: ComposerTalkCapabilityStatus;
   splitTalkMissing?: SplitTalkMissing;

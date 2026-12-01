@@ -214,11 +214,12 @@ export async function prepareOutboxPayload(
     host.settings?.gatewayUrl,
     readOfflineStorageScope(host),
     purpose,
-    item.attachments?.map(({ mimeType, fileName, sizeBytes, origin }) => [
+    item.attachments?.map(({ mimeType, fileName, sizeBytes, origin, inputMode }) => [
       mimeType,
       fileName,
       sizeBytes,
       origin,
+      inputMode,
     ]),
   ]);
   const isCurrent = captureOutboxPayloadOwner(host, scope);

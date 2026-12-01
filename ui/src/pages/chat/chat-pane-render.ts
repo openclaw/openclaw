@@ -26,7 +26,7 @@ import { isChatBubbleMode } from "./chat-bubble-mode.ts";
 import { bindChatGoalActions, chatGoalRecovery, submitChatGoalDraft } from "./chat-goals.ts";
 import { chatHistoryOlderSelector } from "./chat-history-request.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
-import { chatComposerMicrophonePreferences, resolveChatModelSetup } from "./chat-model-setup.ts";
+import { resolveChatModelSetup } from "./chat-model-setup.ts";
 import { ChatPaneLayoutRender } from "./chat-pane-layout-render.ts";
 import { synchronizeChatPanePublication } from "./chat-pane-publication.ts";
 import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
@@ -494,7 +494,9 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       connected: state.connected,
       offline: gatewaySnapshot.offlineStable,
       gatewayClient: state.client,
-      ...chatComposerMicrophonePreferences(state.settings),
+      composerMicrophoneMode: state.settings.composerMicrophoneMode,
+      composerMicrophoneGesture: state.settings.composerMicrophoneGesture,
+      realtimeTalkInputDeviceId: state.settings.realtimeTalkInputDeviceId,
       onOpenTalkSettings: () => this.context.navigate("talk"),
       onOpenDictationSettings: () => this.context.navigate("talk"),
       suggestionComposer: suggestionViewer,

@@ -4,7 +4,6 @@ import type {
   ModelAuthStatusResult,
   ModelCatalogResult,
 } from "../../api/types.ts";
-import type { UiSettings } from "../../app/settings-contract.ts";
 import { t } from "../../i18n/index.ts";
 import {
   chatModelUnavailableMessage,
@@ -105,14 +104,6 @@ export function resolveChatModelSetup(
         ? t("chat.modelControls.modelsUnavailable")
         : modelUnavailableBanner?.text,
   };
-}
-
-export function chatComposerMicrophonePreferences({
-  composerMicrophoneMode,
-  composerMicrophoneGesture,
-  realtimeTalkInputDeviceId,
-}: UiSettings) {
-  return { composerMicrophoneMode, composerMicrophoneGesture, realtimeTalkInputDeviceId };
 }
 
 export function requiresChatModelSetup(state: ChatModelSetupState): boolean {

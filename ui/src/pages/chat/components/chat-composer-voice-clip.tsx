@@ -1,5 +1,6 @@
 import { Show } from "solid-js";
 import { t } from "../../../lib/reactive/i18n.ts";
+import { generateAttachmentId } from "../attachment-payload-store.ts";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
 
 export function ComposerVoiceClip(props: {
@@ -56,7 +57,26 @@ export function ComposerVoiceClip(props: {
                   type="button"
                   class="btn btn--sm primary"
                   disabled={!props.context.canSendVoiceClip}
-                  onClick={(event) => props.context.sendVoiceClip(event)}
+                  onClick={(event) =>
+                    props.context.sendVoiceClip(event, (draft, recording) => ({
+                      attachment: {
+                        id: generateAttachmentId(),
+                        mimeType: "audio/wav",
+                        fileName: "voice-clip.wav",
+                        dataUrl: recording.dataUrl,
+                        inputMode: "native",
+                      },
+                      // A transcribed slash command remains message content.
+                      message: recording.transcript
+                        ? [
+                            draft,
+                            `${t("chat.composer.voiceClipTranscript")}: ${recording.transcript}`,
+                          ]
+                            .filter(Boolean)
+                            .join("\n\n")
+                        : draft,
+                    }))
+                  }
                 >
                   {t("chat.composer.voiceClipSendAudio")}
                 </button>

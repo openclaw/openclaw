@@ -6,7 +6,7 @@ import {
 } from "../../../app/settings.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../../i18n/locales/en-chat-goals.ts";
-import type { HumanMention } from "../../../lib/chat/chat-types.ts";
+import type { ChatAttachment, HumanMention } from "../../../lib/chat/chat-types.ts";
 import "../../../components/tooltip.ts";
 import {
   canSubmitBeforeChatHistory,
@@ -20,7 +20,6 @@ import { clearCompositionEnd, recordCompositionEnd } from "../../../lib/ime.ts";
 import { isSessionRunVisuallyActive } from "../../../lib/session-run-state.ts";
 import { detectTextDirection } from "../../../lib/text-direction.ts";
 import { uploadsEnabled } from "../../../lib/uploads.ts";
-import { generateAttachmentId } from "../attachment-payload-store.ts";
 import { chatGoalCreationObjective } from "../chat-goals.ts";
 import { hasTerminalRunStatus, type readComposerRunProgress } from "../chat-run-working.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
@@ -254,12 +253,13 @@ export function createChatComposerContext(
     !isBusy &&
     !goalComposer.active &&
     !/^[\s]*[\/!]/.test(draft);
-  const stagedVoiceClip = props.attachments?.some((item) => item.inputMode === "native");
+  const isVoiceClip = (item: ChatAttachment) => item.inputMode === "native";
+  const stagedVoiceClip = props.attachments?.some(isVoiceClip);
   const canSubmitDraft = (draft: string, submittingClip = false) =>
     props.canSend &&
     (!props.modelRequiredReason ||
       (!goalComposer.active &&
-        (props.getAttachments?.() ?? props.attachments ?? []).length === 0 &&
+        readAttachments().length === 0 &&
         isModelIndependentChatCommand(draft))) &&
     (!props.submitDisabledReason || (!goalComposer.active && canSubmitBeforeChatHistory(draft))) &&
     !(getMentions().length > 0 && (mentionsUnsupported || draft.trimStart().startsWith("/"))) &&
@@ -267,7 +267,7 @@ export function createChatComposerContext(
     state.dictation?.locksComposer !== true &&
     !voice.dictation.preparingClip &&
     (submittingClip || !voice.dictation.voiceClip) &&
-    (!readAttachments().some((item) => item.inputMode === "native") || nativeAudioCanSend(draft)) &&
+    (!readAttachments().some(isVoiceClip) || nativeAudioCanSend(draft)) &&
     !(state.skillMenu.state.skillMenuOpen && state.skillMenu.state.skillCommandRefreshPending) &&
     (props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) === 0 &&
     (props.connected ||
@@ -335,9 +335,15 @@ export function createChatComposerContext(
 
   const canSendVoiceClip = (draft: string) =>
     nativeAudioCanSend(draft) && canSubmitDraft(draft, true);
-  const sendVoiceClip = (event: MouseEvent) => {
+  const sendVoiceClip = (
+    event: MouseEvent,
+    prepare: (
+      draft: string,
+      clip: NonNullable<ComposerDictationOwner["voiceClip"]>,
+    ) => { attachment: ChatAttachment; message: string },
+  ) => {
     const clip = voice.dictation.voiceClip;
-    const draft = state.composerTextarea?.value ?? props.getDraft?.() ?? props.draft;
+    const draft = skillMenuHost.getDraft();
     if (
       !clip ||
       !canSendVoiceClip(draft) ||
@@ -346,25 +352,10 @@ export function createChatComposerContext(
     ) {
       return;
     }
-    const staged = props.onAttachmentsChange([
-      ...readAttachments(),
-      {
-        id: generateAttachmentId(),
-        mimeType: "audio/wav",
-        fileName: "voice-clip.wav",
-        dataUrl: clip.dataUrl,
-        inputMode: "native",
-      },
-    ]);
-    if (staged === false) {
+    const { attachment, message } = prepare(draft, clip);
+    if (props.onAttachmentsChange([...readAttachments(), attachment]) === false) {
       return;
     }
-    // A dictated slash command is still transcript data, not a composer command.
-    const message = clip.transcript
-      ? [draft, `${t("chat.composer.voiceClipTranscript")}: ${clip.transcript}`]
-          .filter(Boolean)
-          .join("\n\n")
-      : draft;
     voice.dictation.dismissClip();
     if (state.composerTextarea) {
       state.composerTextarea.value = message;
@@ -574,9 +565,6 @@ export function createChatComposerContext(
           voice.dictation.locksComposer ||
           voice.dictation.preparingClip,
         ),
-        onModeChange: (composerMicrophoneMode) => patchSettings({ composerMicrophoneMode }),
-        onGestureChange: (composerMicrophoneGesture) =>
-          patchSettings({ composerMicrophoneGesture }),
         showRealtimeCapability: props.composerMicrophoneMode === "talk",
         realtimeStatus: devicePicker.realtimeStatus,
         splitTalkMissing: devicePicker.splitTalkMissing,
@@ -712,7 +700,7 @@ export function createChatComposerContext(
     sendVoiceClip,
     stagedVoiceClip,
     discardStagedVoiceAudio: () =>
-      props.onAttachmentsChange?.(readAttachments().filter((item) => item.inputMode !== "native")),
+      props.onAttachmentsChange?.(readAttachments().filter((item) => !isVoiceClip(item))),
     runControlsProps,
     menus,
     mentionMenuHost,
