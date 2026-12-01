@@ -12,6 +12,7 @@ import {
   withMemoryWriteProvenance,
 } from "../../memory-write-provenance.js";
 import { wrapStreamFnObserveHostedNetworkContent } from "./attempt-stream.js";
+import { createTerminalToolPresentationTracker } from "./terminal-tool-presentation.js";
 import { createAgentTurnTaintState } from "./turn-taint-state.js";
 
 afterEach(() => resetPluginStateStoreForTests());
