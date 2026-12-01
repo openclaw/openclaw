@@ -437,15 +437,18 @@ export async function installScheduledTask(
             await registration?.assertCurrent();
             await terminateGatewayProcessTree(previous.pid, args.assertCurrent);
           }
-          registration?.retainRecovery();
           try {
             await launchFallbackTaskScript(activationEnv);
           } catch (error) {
-            if (previous?.pid && installedCommand) {
+            if (!previous) {
+              // A newly published login item still needs its staged launcher.
+              registration?.retainRecovery();
+            } else if (previous.pid && installedCommand) {
               await launchFallbackTaskScript(fallbackEnv, installedCommand);
             }
             throw error;
           }
+          registration?.retainRecovery();
           writeFormattedLines(stdout, [
             { label: "Installed Windows login item", value: startupEntryPath },
             { label: "Startup mode", value: "Per-user desktop (requires interactive logon)" },

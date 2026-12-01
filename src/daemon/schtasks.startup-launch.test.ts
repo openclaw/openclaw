@@ -252,4 +252,35 @@ describe("Windows Startup launcher", () => {
       });
     },
   );
+
+  it("restores the installed login item's launcher when its replacement cannot spawn", async () => {
+    await withWindowsEnv("openclaw-win-reinstall-", async ({ env }) => {
+      schtasksRegistration.response = { code: 1, stdout: "", stderr: "Task not found" };
+      spawnSync.mockImplementation((_exe, args) =>
+        args?.includes("-EncodedCommand")
+          ? makeSpawnSyncResult({ status: 1, stdout: "-2147024894" })
+          : makeSpawnSyncResult({ stdout: JSON.stringify([{ ProcessId: 1, Name: "other.exe" }]) }),
+      );
+      inspectPortUsageMock.mockResolvedValue({
+        port: 18790,
+        status: "free",
+        listeners: [],
+        hints: [],
+      });
+      const install = (port: string) => {
+        schtasksResponses.push({ code: 1, stdout: "", stderr: "Access is denied." });
+        return installScheduledTask({
+          env,
+          stdout: new PassThrough(),
+          programArguments: ["C:\\node.exe", "gateway", "--port", port],
+          environment: { OPENCLAW_SERVICE_KIND: "gateway", OPENCLAW_GATEWAY_PORT: port },
+        });
+      };
+      const { scriptPath } = await install("18789");
+      const original = await fs.readFile(scriptPath);
+      spawn.mockImplementationOnce(() => createSpawnChild(childUnref, new Error("spawn UNKNOWN")));
+      await expect(install("18790")).rejects.toThrow("spawn UNKNOWN");
+      expect(await fs.readFile(scriptPath)).toEqual(original);
+    });
+  });
 });
