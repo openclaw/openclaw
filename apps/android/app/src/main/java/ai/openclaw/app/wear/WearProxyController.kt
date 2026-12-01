@@ -175,7 +175,18 @@ internal class WearProxyController(
                 WearProxyCapability.ModelCatalogSearch,
                 -> hasOperatorAdminScope() && supportsSessionModelCatalog()
 
-                else -> true
+                // Only a captured connection can keep the roster and the lookup on one Gateway.
+                WearProxyCapability.ScopedSessionSelectionLookup -> gatewayRoute != null
+
+                WearProxyCapability.SessionSelectionLookup -> false
+
+                WearProxyCapability.ReplyText,
+                WearProxyCapability.AgentControls,
+                WearProxyCapability.GatewayControls,
+                WearProxyCapability.SessionSearchPagination,
+                WearProxyCapability.AgentPulse,
+                WearProxyCapability.AttemptScopedRealtimeAudio,
+                -> true
               }
             }.forEach { capability -> add(JsonPrimitive(capability.wireValue)) }
         },
@@ -320,11 +331,16 @@ internal class WearProxyController(
   }
 
   private suspend fun listSessions(params: JsonObject): JsonObject {
-    params.requireOnly("limit", "offset", "search", "selectedSessionKey")
+    params.requireOnly("limit", "offset", "search", "selectedSessionKey", "gatewayRoute")
     val limit = params.intParam("limit", default = DEFAULT_SESSION_LIMIT, range = 1..MAX_SESSION_LIMIT)
     val offset = params.optionalIntParam("offset", range = 0..MAX_SESSION_OFFSET)
     val search = params.optionalStringParam("search", MAX_SEARCH_QUERY_CHARS)?.trim()?.takeIf(String::isNotEmpty)
-    val selectedSessionKey = params.optionalStringParam("selectedSessionKey", MAX_SESSION_KEY_CHARS)
+    // The key may be resolved only on its originating connection. Unqualified callers get the roster.
+    val expectedRoute = params.optionalStringParam("gatewayRoute", 64)
+    val selectedSessionKey =
+      params
+        .optionalStringParam("selectedSessionKey", MAX_SESSION_KEY_CHARS)
+        ?.takeIf { expectedRoute != null && expectedRoute == gatewayRoute }
     val agentId = activeAgentId()?.trim()?.takeIf(String::isNotEmpty)
     val gatewayResult =
       requestObject("sessions.list") {
@@ -345,7 +361,7 @@ internal class WearProxyController(
         ?.takeIf { selectedKey -> sessions.none { session -> session.stringOrNull("key") == selectedKey } }
         ?.let { selectedKey ->
           val lookupResult =
-            requestObject("sessions.resolve") {
+            requestObject("sessions.resolve", sendRoute = expectedRoute) {
               put("key", selectedKey)
               put("allowMissing", true)
               put("includeGlobal", false)

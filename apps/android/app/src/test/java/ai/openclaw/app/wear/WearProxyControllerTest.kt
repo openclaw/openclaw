@@ -85,7 +85,9 @@ class WearProxyControllerTest {
           .filter {
             it != WearProxyCapability.SessionScopedModelCatalog &&
               it != WearProxyCapability.ModelControls &&
-              it != WearProxyCapability.ModelCatalogSearch
+              it != WearProxyCapability.ModelCatalogSearch &&
+              it != WearProxyCapability.SessionSelectionLookup &&
+              it != WearProxyCapability.ScopedSessionSelectionLookup
           }.map(WearProxyCapability::wireValue),
         result.getValue("capabilities").jsonArray.map { it.jsonPrimitive.content },
       )
@@ -124,12 +126,16 @@ class WearProxyControllerTest {
           .filter {
             it != WearProxyCapability.ModelControls &&
               it != WearProxyCapability.ModelCatalogSearch &&
-              it != WearProxyCapability.SessionScopedModelCatalog
+              it != WearProxyCapability.SessionScopedModelCatalog &&
+              it != WearProxyCapability.SessionSelectionLookup &&
+              it != WearProxyCapability.ScopedSessionSelectionLookup
           }.map(WearProxyCapability::wireValue),
         limitedCapabilities,
       )
       assertEquals(
-        WearProxyCapability.entries.map(WearProxyCapability::wireValue),
+        WearProxyCapability.entries
+          .filter { it != WearProxyCapability.SessionSelectionLookup && it != WearProxyCapability.ScopedSessionSelectionLookup }
+          .map(WearProxyCapability::wireValue),
         adminCapabilities,
       )
       supportsSessionModelCatalog = false
@@ -954,6 +960,7 @@ class WearProxyControllerTest {
           },
           isGatewayConnected = { true },
           gatewayStatusText = { "Connected" },
+          gatewayRoute = "gateway-a",
           activeAgentId = { "main" },
         )
 
@@ -963,6 +970,7 @@ class WearProxyControllerTest {
             WearRpcMethod.SessionsList,
             buildJsonObject {
               put("limit", 5)
+              put("gatewayRoute", "gateway-a")
               put("selectedSessionKey", "agent:main:watch-selected")
             },
           ),

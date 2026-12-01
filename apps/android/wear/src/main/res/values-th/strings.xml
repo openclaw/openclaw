@@ -80,6 +80,13 @@
     <string name="phone_unavailable_detail" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"วางโทรศัพท์ที่จับคู่ไว้ใกล้ ๆ และติดตั้งแอป OpenClaw รุ่นที่เข้ากันได้"</string>
     <string name="selection_not_found" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"รายการที่เลือกไม่พร้อมใช้งานแล้ว"</string>
     <string name="message_not_sent" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"การดำเนินการไม่ได้รับการยอมรับ"</string>
+    <string name="draft" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ฉบับร่าง"</string>
+    <string name="draft_sent" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ส่งข้อความแล้ว"</string>
+    <string name="draft_sent_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ส่งไปยังแชทที่คุณเริ่มต้นแล้ว"</string>
+    <string name="draft_saved" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"บันทึกฉบับร่างแล้ว"</string>
+    <string name="draft_saved_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"เปิดแชตเดิมเพื่อแก้ไขหรือส่งข้อความฉบับร่าง"</string>
+    <string name="draft_delivery_unconfirmed" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ยังไม่ได้รับการยืนยันการส่ง"</string>
+    <string name="draft_delivery_unconfirmed_detail" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ตรวจสอบแชทเดิมก่อนส่งอีกครั้ง"</string>
     <string name="something_went_wrong" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"เกิดข้อผิดพลาด"</string>
     <string name="refresh_and_try_again" tools:ignore="Typos,TypographyDashes,TypographyEllipsis">"รีเฟรชรายการแล้วลองอีกครั้ง"</string>
     <string name="model_catalog_refresh_failed" tools:ignore="MissingTranslation,Typos,TypographyDashes,TypographyEllipsis">"ไม่สามารถรีเฟรชโมเดลบางรายการได้ โมเดลที่แสดงอยู่ยังคงใช้งานได้"</string>

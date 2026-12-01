@@ -3,7 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import {
-  loadRatchetReference,
   loadRatchetSnapshot,
   loadRatchetSources,
   parseRatchetArgs,
@@ -73,13 +72,13 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     if (!base) {
       throw new Error("The update-line ratchet needs a comparison base; pass --base <ref>.");
     }
-    const previous = loadRatchetReference(root, base, BASELINE, parseBaseline);
     const before = countLines(root, base);
     const baseline = loadRatchetSnapshot(root, BASELINE, args.staged, parseBaseline);
     const current = countLines(root, args.staged ? "" : null);
-    const allowed = Math.min(previous ?? before, before);
-    if (baseline > allowed) {
-      throw new Error(`${BASELINE} may only shrink: ${baseline} > ${allowed}.`);
+    // The base tree's real size bounds the budget: growth that already landed on the
+    // base can be recorded, but a change can never raise the budget above the base.
+    if (baseline > before) {
+      throw new Error(`${BASELINE} may only shrink: ${baseline} > ${before}.`);
     }
     if (current > baseline) {
       throw new Error(

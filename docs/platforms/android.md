@@ -111,6 +111,8 @@ any failure. Offline messages still use the durable queue.
 
 ## Wear OS companion
 
+After a Gateway outage, the watch can return to the chat it had open even when the phone has a different chat open. If a refresh fails, the next chat event can retry it. A chat identifier is never used to look up that chat on a different Gateway. Update both apps if you need the watch to reopen a chat outside the recent list. They negotiate an optional Gateway-scoped lookup on wire version 1. Without it, the watch can fall back to the phone’s active chat. Reading a listed chat and sending a reply do not require that capability.
+
 The Wear OS companion uses the paired Android phone's authenticated Gateway connection; the watch never receives or stores Gateway credentials. It can select agents and sessions, read bounded transcripts, send text or dictated replies, abort an active run, start realtime Talk inside the selected session, and connect or disconnect the paired phone's Gateway. It also offers local reply notifications, dark or light appearance, and optional automatic speech for replies. Agent and Gateway controls are capability-negotiated for staggered phone/watch updates. Realtime Talk streams microphone and playback audio over a temporary Wear OS Data Layer channel and stops when the selected phone, Gateway connection, or audio channel is lost.
 
 If you switch Gateways on the phone while typing or dictating on the watch, Send still uses the chat where you started. The watch confirms when the original chat accepts the message. If that Gateway is unavailable, the text stays in the original chat as a draft. Return to that chat to edit or send it; opening it does not send the draft.

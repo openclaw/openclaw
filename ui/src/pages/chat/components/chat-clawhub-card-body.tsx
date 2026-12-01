@@ -288,7 +288,7 @@ export function ChatClawHubCardBody(
             return { status: "empty" };
           }
           if (result.installed) {
-            installations.reconcileInstalled(result.id, result.pluginId);
+            installations.retireFinishedForPlugin(result.id, result.pluginId);
           }
           if (result.iconUrl && !state.iconUrls[result.iconUrl]) {
             catalogIcons.invalidate(result.iconUrl);

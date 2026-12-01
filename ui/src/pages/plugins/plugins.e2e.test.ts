@@ -225,20 +225,25 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     await calendar.waitFor();
   });
 
-  it("explains why Install is disabled while plugin inventory is loading", async () => {
+  it("shows inventory loading feedback only after the plugin detail loads", async () => {
     const { page, gateway } = await setup(
       {},
-      { heldMethods: ["plugins.list"], awaitInitialRoster: false },
+      { heldMethods: ["plugins.list", "plugins.catalog.get"], awaitInitialRoster: false },
     );
     await page.goto(`${server.baseUrl}plugins/${matrixDiscoveryPlugin.id}`);
     await gateway.waitForRequest("plugins.list");
 
+    const loading = page.getByRole("status").filter({ hasText: "Loading plugins…" });
+    await loading.waitFor();
+    await page.locator(".plugin-catalog-detail--loading").waitFor();
+    await captureScreenshot(page, "catalog-detail-inventory-pending.png", "viewport");
+    expect(await loading.boundingBox()).toMatchObject({ width: 1, height: 1 });
+
+    await gateway.resolveDeferred("plugins.catalog.get", matrixDetail);
     const install = role(page, "button", "Install");
-    const loading = page.getByText("Loading plugins…", { exact: true });
     await install.waitFor();
     expect(await install.isDisabled()).toBe(true);
-    await loading.waitFor({ timeout: 1_500 });
-    await captureScreenshot(page, "catalog-detail-inventory-pending.png", "viewport");
+    expect((await loading.boundingBox())?.height).toBeGreaterThan(1);
 
     await gateway.resolveDeferred("plugins.list");
     await expect.poll(() => install.isEnabled()).toBe(true);

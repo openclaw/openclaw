@@ -11,7 +11,7 @@ import {
 } from "openclaw/plugin-sdk/reply-runtime";
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import { slackSetupPlugin } from "../../channel.setup.js";
-import type { SlackSendResult } from "../../send.js";
+import type { SlackSendResult } from "../../send-results.js";
 import { planSlackStreamUpdateFit, SlackStreamMessageLedger } from "../../stream-size.js";
 import {
   createDraftStreamStub,
