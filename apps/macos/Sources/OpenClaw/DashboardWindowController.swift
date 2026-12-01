@@ -417,7 +417,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         if shouldReload {
             self.refreshNativeScripts()
             let route = (restoringRoute ?? self.retiredDocumentURL)
-                .flatMap { WebChatRoute.recoveryDocumentURL(for: $0, baseURL: url) }
+                .flatMap { ControlUIDocumentHost.isTrustedLinkSource($0, dashboardURL: url) ? $0 : nil }
             self.load(route ?? url)
         }
         self.requestBrowserProfileImportOfferIfNeeded()
@@ -528,9 +528,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         guard self.retiredDocumentURL == nil else { return }
         self.webView.stopLoading()
         guard self.auth.usesNativeDevice, self.isTrustedDashboardDocument else { return }
-        // Revival reloads this URL as a document, so a private chat must re-enter through its session entry.
-        self.retiredDocumentURL = self.webView.url
-            .flatMap { WebChatRoute.recoveryDocumentURL(for: $0, baseURL: self.currentURL) } ?? self.currentURL
+        self.retiredDocumentURL = self.webView.url ?? self.currentURL
         // stopLoading only cancels navigation; a retained closed page otherwise keeps reconnecting
         // even though its native auth owner has already withdrawn this window's authority.
         self.documentHost.retireDocument()
@@ -542,7 +540,8 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         self.retiredDocumentURL = nil
         self.invalidateGatewayHealth()
         self.nativeCommandsReady = false
-        self.documentHost.load(url)
+        // Every document load of a private chat must enter the signed-in app shell.
+        self.documentHost.load(WebChatRoute.documentURL(for: url, baseURL: self.currentURL))
     }
 
     func reloadDashboard() {
@@ -550,10 +549,9 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         if self.isShowingFailurePage {
             DashboardManager.shared.recoverDashboard(self)
         } else if self.isTrustedDashboardDocument {
-            if let url = self.webView.url,
-               let recovery = WebChatRoute.recoveryDocumentURL(for: url, baseURL: self.currentURL), recovery != url
-            {
-                self.load(recovery)
+            // A WebKit reload of a private chat would request the public reader.
+            if let url = self.webView.url, WebChatRoute.documentURL(for: url, baseURL: self.currentURL) != url {
+                self.load(url)
             } else {
                 self.webView.reload()
             }
@@ -911,8 +909,7 @@ extension DashboardWindowController {
         guard self.documentHost.browserSession != nil else {
             // Chrome and WebKit have separate cookies. Identity redirects must
             // return to this WebKit store, retaining the requested chat route.
-            guard let recovery = WebChatRoute.recoveryDocumentURL(for: url, baseURL: self.currentURL) else { return }
-            self.load(recovery)
+            self.load(url)
             return
         }
         guard case let .profile(id) = target else { return }
