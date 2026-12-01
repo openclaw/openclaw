@@ -42,7 +42,6 @@ const CLIENT_ID = "627614795142-8cahe9iqbo1i08bqtjap2dap8gtd1p2f.apps.googleuser
 const CLIENT_SECRET = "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";
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
-const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 const PLAN_SCOPE = "https://www.googleapis.com/auth/generative-language.peruserquota";
 const LOOPBACK_PORT = 8787;
 // Google: close the loopback listener after 10 minutes, which leaves time for a plan upgrade.
@@ -51,7 +50,6 @@ const TOKEN_TIMEOUT_MS = 30_000;
 const TOKEN_MAX_BYTES = 256 * 1024;
 
 export const GOOGLE_PLAN_DEFAULT_MODEL = "google/gemini-4-hydrogen";
-export const GOOGLE_PLAN_CONNECTIONS_URL = "https://myaccount.google.com/connections";
 const SIGN_IN_NOTE =
   'Sign in with the Google account that has your Google AI Ultra plan, and keep "Use your Google Account to access generative AI capabilities" checked.';
 const PASTE_NOTE =
@@ -557,59 +555,10 @@ export async function refreshGooglePlanCredential(
   };
 }
 
-/** Disconnect Google Account: revokes OpenClaw's grant at Google (no DPoP header). */
-async function revoke({
-  credential,
-  signal,
-}: {
-  credential: OAuthCredential;
-  signal: AbortSignal;
-}) {
-  let status: number | undefined;
-  try {
-    const { response, release } = await fetchWithSsrFGuard({
-      url: REVOKE_URL,
-      init: {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ token: credential.refresh }),
-      },
-      signal,
-      timeoutMs: TOKEN_TIMEOUT_MS,
-      requireHttps: true,
-      auditContext: "google-plan-oauth-revoke",
-    });
-    try {
-      status = response.status;
-      // invalid_token: the grant is already gone at Google.
-      const body =
-        status === 400
-          ? await readProviderJsonObjectResponse(response, "Google revoke", {
-              maxBytes: TOKEN_MAX_BYTES,
-            }).catch(() => undefined)
-          : undefined;
-      if (status === 200 || body?.error === "invalid_token") {
-        return;
-      }
-    } finally {
-      await release();
-    }
-  } catch {
-    // Transport errors can echo the token; report only the status below.
-  }
-  throw new Error(
-    `Google could not revoke access right now${status === undefined ? "" : ` (HTTP ${status})`}. Try again, or remove OpenClaw at Google Account Connections.`,
-  );
-}
-
 export const googlePlanAuthMethod: ProviderAuthMethod = {
   id: "oauth",
   label: "Sign in with Google (AI Ultra)",
   hint: "Use your Google AI Ultra plan",
   kind: "oauth",
   run: signIn,
-  revoke,
-  disconnectLabel: "Disconnect Google Account",
-  accountManagementUrl: GOOGLE_PLAN_CONNECTIONS_URL,
-  accountManagementLabel: "Google Account Connections",
 };
