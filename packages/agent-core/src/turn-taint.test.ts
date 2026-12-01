@@ -14,45 +14,59 @@ const readResult = {
 const runningShell = { status: "running", sessionId: "process-1", startedAt: 1 };
 const pending = { status: "approval-pending", host: "gateway", approvalId: "approval" };
 
-it.each([
-  ["memory_get", {}, true],
-  ["dispatch_action", { tool: { name: "memory_search" } }, true],
-  ["dispatch_action", { tool: { name: "read" } }, false],
-  ["exec", { telemetry: { callCount: 1 }, value: { exitCode: 0, durationMs: 1 } }, true],
-  ["wait", { telemetry: { callCount: 0 } }, false],
-  ["exec", { exitCode: 0, durationMs: 1 }, false],
-  ["exec", runningShell, false],
-  ["exec", pending, false],
-  ["exec", { status: "approval-unavailable", host: "node", reason: "no-approval-route" }, false],
-  ["exec", { status: "approval-pending" }, true],
-  ["exec", {}, true],
-  ["exec", { status: "completed", telemetry: { callCount: 1 }, value: pending }, true],
-  ["exec", { ...runningShell, sessionId: "" }, true],
-  ["exec", { ...runningShell, startedAt: "1" }, true],
-  ["exec", { ...runningShell, status: "waiting" }, true],
-  ["wait", runningShell, true],
-  ["exec", { status: "completed", telemetry: { callCount: 1 }, value: runningShell }, true],
-] as const)("recovers %s from host result details %j", async (name, details, unknown) => {
-  const result = withToolResultContentSource({ ...readResult, toolName: name, details }, undefined);
-  const rows = [user(), makeAssistantMessage([makeCall(name, "call")]), result];
-  for (const [messages, tainted] of [
-    [rows, false],
-    [structuredClone(rows), unknown],
-    [[user(), { ...readResult, toolName: "memory_get" }, structuredClone(result)], true],
-    [[...structuredClone(rows), user("fresh")], false],
+it("recovers ambiguous saved results while keeping observed clean results clean", () => {
+  for (const [toolName, details, tainted] of [
+    ["memory_get", {}, true],
+    ["dispatch_action", { tool: { name: "memory_search" } }, true],
+    ["dispatch_action", { tool: { name: "read" } }, false],
+    ["exec", { telemetry: { callCount: 1 }, value: { exitCode: 0, durationMs: 1 } }, true],
+    ["wait", { telemetry: { callCount: 0 } }, false],
+    ["exec", { exitCode: 0, durationMs: 1 }, false],
+    ["exec", runningShell, false],
+    ["exec", pending, false],
+    ["exec", { status: "approval-unavailable", host: "node", reason: "no-approval-route" }, false],
+    ["exec", { status: "approval-pending" }, true],
+    ["exec", {}, true],
+    ["exec", { status: "completed", telemetry: { callCount: 1 }, value: pending }, true],
+    ["exec", { ...runningShell, sessionId: "" }, true],
+    ["exec", { ...runningShell, startedAt: "1" }, true],
+    ["exec", { ...runningShell, status: "waiting" }, true],
+    ["wait", runningShell, true],
+    ["exec", { status: "completed", telemetry: { callCount: 1 }, value: runningShell }, true],
   ] as const) {
-    const { agent } = captureAgent([], { initialState: { messages: [...messages] } }, [
-      [{ type: "text", text: "answer" }],
-    ]);
-    await agent.continue();
-    const answer = agent.state.messages.at(-1);
-    expect(answer?.role).toBe("assistant");
-    if (tainted) {
-      expect(answer).toHaveProperty("__openclaw.turnTainted", true);
-    } else {
-      expect(answer).not.toHaveProperty("__openclaw.turnTainted");
-    }
+    const live = withToolResultContentSource({ ...readResult, toolName, details }, undefined);
+    expect(isActiveTurnTainted([live])).toBe(false);
+    expect
+      .soft(isActiveTurnTainted([structuredClone(live)]), JSON.stringify([toolName, details]))
+      .toBe(tainted);
   }
+});
+
+const recall = { ...readResult, toolName: "memory_get" };
+const approval = { ...readResult, toolName: "exec", toolCallId: "shell", details: pending };
+
+async function resumedReply(results: (typeof readResult)[], ...followUp: AgentMessage[]) {
+  const calls = results.map(({ toolName, toolCallId }) => makeCall(toolName, toolCallId));
+  const messages = [user(), makeAssistantMessage(calls), ...results, ...followUp];
+  const { agent } = captureAgent([], { initialState: { messages } }, [
+    [{ type: "text", text: "answer" }],
+  ]);
+  await agent.continue();
+  const answer = agent.state.messages.at(-1);
+  expect(answer?.role).toBe("assistant");
+  return answer;
+}
+
+const taintPath = "__openclaw.turnTainted";
+
+it("recovers interrupted recall until the next user turn", async () => {
+  expect(await resumedReply([recall])).toHaveProperty(taintPath, true);
+  expect(await resumedReply([recall], user("fresh"))).not.toHaveProperty(taintPath);
+});
+
+it("keeps a shell approval clean unless an earlier result carried recall", async () => {
+  expect(await resumedReply([approval])).not.toHaveProperty(taintPath);
+  expect(await resumedReply([recall, approval])).toHaveProperty(taintPath, true);
 });
 
 it("does not treat a sibling fragment of the same response as observing an async result", () => {

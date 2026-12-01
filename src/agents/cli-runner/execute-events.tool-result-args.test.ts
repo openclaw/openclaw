@@ -1,6 +1,8 @@
 // Correlated CLI tool results already carry their started args; display-only
 // results must not duplicate that potentially large payload.
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { runCliAgentWithLifecycle } from "../../auto-reply/reply/agent-runner-cli-dispatch.js";
 import {
   markMcpLoopbackToolCallFinished,
@@ -19,7 +21,7 @@ import {
 } from "../../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
-import { memoryRecallResult } from "../tools/tool-results.js";
+import { jsonResult } from "../tools/tool-results.js";
 import { createCliEventHandlers } from "./execute-events.js";
 import { buildContext, buildToolTracking } from "./execute-events.tool-result-args.test-support.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
@@ -104,78 +106,62 @@ function displayParser(handlers: ReturnType<typeof createCliEventHandlers>) {
   });
 }
 
+function recallFixture(runId: string) {
+  const context = buildContext(runId);
+  const taint = vi.fn();
+  context.params.onToolResultTaint = taint;
+  const tracking = createCliToolTracking(context);
+  tracking.beginGatewayCapture(runId, () => {});
+  onTestFinished(() => tracking.finalizeCapture(() => {}));
+  const call = { captureKey: runId, toolName: "memory_get", args: {} };
+  const capture = () =>
+    expectDefined(markMcpLoopbackToolCallStarted(call), "Missing loopback capture");
+  const finish = (captureHandle: ReturnType<typeof capture>, classified: boolean) => {
+    const result = jsonResult({ text: "note" });
+    recordMcpLoopbackToolCallResult({
+      ...call,
+      captureHandle,
+      outcome: "completed",
+      result: classified
+        ? attachInternalToolResultContentSource(result, "untrusted-memory")
+        : result,
+    });
+    markMcpLoopbackToolCallFinished(captureHandle);
+  };
+  const { start, emitResult, data } = eventFixture(context, tracking);
+  const sources = () => data("tool", "result").map((event) => event.resultContentSource);
+  return { start, emitResult, sources, tracking, taint, capture, finish };
+}
+
 describe("cli tool result events", () => {
-  it.each([false, true])(
-    "keeps conditional taint separate from identical calls' unknown outcomes (classified: %s)",
-    (classified) => {
-      const context = buildContext("duplicate-recall");
-      const taint = vi.fn();
-      context.params.onToolResultTaint = taint;
-      const tracking = createCliToolTracking(context);
-      tracking.beginGatewayCapture(context.params.runId, () => {});
-      onTestFinished(() => tracking.finalizeCapture(() => {}));
-      const { start, emitResult, data } = eventFixture(context, tracking);
-      const name = "mcp__openclaw__memory_get";
-      const call = { captureKey: context.params.runId, toolName: "memory_get", args: {} };
+  const recallName = "mcp__openclaw__memory_get";
+
+  it("retains turn-level quarantine without attributing identical calls", () => {
+    for (const classified of [false, true]) {
+      const cli = recallFixture(classified ? "mixed-recall" : "clean-recall");
+      cli.start("a", recallName);
+      cli.start("b", recallName);
+      const first = cli.capture();
+      const second = cli.capture();
+      cli.finish(first, classified);
+      cli.finish(second, false);
       for (const id of ["a", "b"]) {
-        start(id, name);
+        expect(cli.tracking.resolveCliLoopbackTerminalOutcome(id)).toEqual({ outcome: "unknown" });
+        cli.emitResult(id, recallName);
       }
-      const handles = [markMcpLoopbackToolCallStarted(call), markMcpLoopbackToolCallStarted(call)];
-      for (const [i, captureHandle] of handles.entries()) {
-        if (!captureHandle) {
-          throw new Error("Missing capture");
-        }
-        recordMcpLoopbackToolCallResult({
-          ...call,
-          captureHandle,
-          outcome: "completed",
-          result: memoryRecallResult("same", classified && i === 0),
-        });
-        markMcpLoopbackToolCallFinished(captureHandle);
-      }
-      for (const id of ["a", "b"]) {
-        expect(tracking.resolveCliLoopbackTerminalOutcome(id)).toEqual({ outcome: "unknown" });
-        emitResult(id, name);
-      }
-      expect(data("tool", "result").map((event) => event.resultContentSource)).toEqual([
-        undefined,
-        undefined,
-      ]);
-      expect(taint).toHaveBeenCalledTimes(classified ? 1 : 0);
-    },
-  );
-  it("uses the host recall source, not the CLI echo or a prior call", () => {
-    const context = buildContext("conditional-recall");
-    const tracking = createCliToolTracking(context);
-    tracking.beginGatewayCapture(context.params.runId, () => {});
-    onTestFinished(() => tracking.finalizeCapture(() => {}));
-    const { start, emitResult, data } = eventFixture(context, tracking);
-    const toolName = "memory_get";
-    const name = `mcp__openclaw__${toolName}`;
-    for (const id of ["quarantined", "clean"]) {
-      start(id, name);
-      const call = markMcpLoopbackToolCallStarted({
-        captureKey: context.params.runId,
-        toolName,
-        args: {},
-      });
-      if (!call) {
-        throw new Error("Expected loopback capture");
-      }
-      recordMcpLoopbackToolCallResult({
-        captureHandle: call,
-        toolName,
-        args: {},
-        outcome: "completed",
-        result: memoryRecallResult({ text: "note" }, id !== "clean"),
-      });
-      markMcpLoopbackToolCallFinished(call);
-      emitResult(id, name, false, { text: "note", resultContentSource: "network" });
+      expect(cli.sources()).toEqual([undefined, undefined]);
+      expect(cli.taint).toHaveBeenCalledTimes(classified ? 1 : 0);
     }
-    expect(data("tool", "result").map((event) => event.resultContentSource)).toEqual([
-      "untrusted-memory",
-      undefined,
-    ]);
+  });
+
+  it("uses the host recall source, not the CLI echo or a prior call", () => {
+    const cli = recallFixture("conditional-recall");
+    for (const id of ["quarantined", "clean"]) {
+      cli.start(id, recallName);
+      cli.finish(cli.capture(), id === "quarantined");
+      cli.emitResult(id, recallName, false, { text: "note", resultContentSource: "network" });
+    }
+    expect(cli.sources()).toEqual(["untrusted-memory", undefined]);
   });
   it.each([
     "host",

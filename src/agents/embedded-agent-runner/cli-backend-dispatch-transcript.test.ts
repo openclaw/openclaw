@@ -48,76 +48,65 @@ beforeEach(() => {
   appendTranscriptMessage.mockResolvedValue({ appended: true, message: {}, messageId: "m" });
 });
 
-it.each(["wrapped", "bare-array", "quarantined"])(
-  "mirrors %s recall results without mislabeling the source",
-  async (shape) => {
-    const recorder = createRecorder();
-    const details = shape === "wrapped" ? recallDetails : undefined;
-    const result = shape === "wrapped" ? { content: recallContent, details } : recallContent;
-    recorder.noteToolEvent({
-      phase: "start",
-      ...recallCall,
-      args: { query: "wings" },
-    });
-    recorder.noteToolEvent({
-      phase: "result",
-      ...recallCall,
-      result,
-      isError: false,
-      resultContentSource:
-        shape === "wrapped" ? "network" : shape === "quarantined" ? "untrusted-memory" : undefined,
-    });
-    await recorder.finalize("Lemon pepper.");
-
-    expect(appendedRecords()[0]?.scope).toMatchObject(scope);
-    expect(messages()).toMatchObject([
-      {
-        role: "user",
-        content: textContent("recall prompt"),
-        __openclaw: { senderIsOwner: true },
-      },
-      {
-        role: "assistant",
-        content: [
-          {
-            type: "toolCall",
-            id: "call-1",
-            name: "memory_search",
-            arguments: { query: "wings" },
-          },
-        ],
-        stopReason: "toolUse",
-      },
-      {
-        role: "toolResult",
-        ...recallCall,
-        content: recallContent,
-        details,
-        isError: false,
-      },
-      assistantMessage("Lemon pepper.", "stop"),
-    ]);
-    expect(messages()[1]?.["__openclaw"]).toBeUndefined();
-    expect(messages()[2]?.["__openclaw"]).toEqual(
-      shape === "wrapped" ? { resultContentSource: "network" } : undefined,
-    );
-    expect(messages()[3]?.["__openclaw"]).toEqual(
-      shape === "bare-array" ? undefined : { turnTainted: true },
-    );
-  },
-);
-
-it("does not relabel an earlier assistant or guess an ambiguous tool result", async () => {
+const recallCases = ["wrapped", "bare-array", "quarantined", "ambiguous"] as const;
+it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
   const recorder = createRecorder();
-  recorder.noteToolResultTaint();
-  recorder.noteToolEvent({ phase: "start", ...recallCall });
-  recorder.noteToolEvent({ phase: "result", ...recallCall });
-  await recorder.finalize("after recall");
-  expect(
-    messages()
-      .slice(1)
-      .map((m) => m["__openclaw"]),
-  ).toEqual([undefined, undefined, { turnTainted: true }]);
+  if (shape === "ambiguous") {
+    recorder.noteToolResultTaint();
+  }
+  const details = shape === "wrapped" ? recallDetails : undefined;
+  const result = shape === "wrapped" ? { content: recallContent, details } : recallContent;
+  recorder.noteToolEvent({
+    phase: "start",
+    ...recallCall,
+    args: { query: "wings" },
+  });
+  recorder.noteToolEvent({
+    phase: "result",
+    ...recallCall,
+    result,
+    isError: false,
+    resultContentSource:
+      shape === "wrapped" ? "network" : shape === "quarantined" ? "untrusted-memory" : undefined,
+  });
+  await recorder.finalize("Lemon pepper.");
+
+  expect(appendedRecords()[0]?.scope).toMatchObject(scope);
+  expect(messages()).toMatchObject([
+    {
+      role: "user",
+      content: textContent("recall prompt"),
+      __openclaw: { senderIsOwner: true },
+    },
+    {
+      role: "assistant",
+      content: [
+        {
+          type: "toolCall",
+          id: "call-1",
+          name: "memory_search",
+          arguments: { query: "wings" },
+        },
+      ],
+      stopReason: "toolUse",
+    },
+    {
+      role: "toolResult",
+      ...recallCall,
+      content: recallContent,
+      details,
+      isError: false,
+    },
+    assistantMessage("Lemon pepper.", "stop"),
+  ]);
+  const metadata = messages()
+    .slice(1)
+    .map((message) => message["__openclaw"]);
+  expect(metadata).toEqual([
+    undefined,
+    shape === "wrapped" ? { resultContentSource: "network" } : undefined,
+    shape === "bare-array" ? undefined : { turnTainted: true },
+  ]);
 });
 
 it("survives a failed append and publishes later tool records before finalization", async () => {
