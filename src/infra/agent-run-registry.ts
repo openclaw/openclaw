@@ -141,11 +141,13 @@ export function registerAgentRunContext(
     existing.verboseLevel = context.verboseLevel;
   }
   existing.completionSource ??= context.completionSource;
+  existing.replyOrigin ??= context.replyOrigin;
   existing.onRestartResumeSaved ??= context.onRestartResumeSaved;
   if (context.sessionEventDelivery === false) {
     existing.sessionEventDelivery = false;
   }
   existing.sessionEventScheduledOrigin ??= context.sessionEventScheduledOrigin;
+  existing.preserveSessionActivity ??= context.preserveSessionActivity;
   for (const key of [
     "isControlUiVisible",
     "projectSessionActive",
@@ -255,6 +257,11 @@ export function claimAgentRunContext(
 /** Returns the currently registered context for a run, if it has not been cleared or swept. */
 export function getAgentRunContext(runId: string): AgentRunContext | undefined {
   return getAgentRunRegistryState().contexts.get(runId);
+}
+
+/** Cron retries its own occurrence; callers exclude an operation that accepted a person's reply. */
+export function isCronOwnedRestartRun(context: AgentRunContext | undefined): boolean {
+  return Boolean(context?.cronRunsByJobId?.size);
 }
 
 /** Holds an existing run context only while its current execution awaits lane admission. */
@@ -371,7 +378,6 @@ export function claimAgentRunDelegatedAuthority(
     releaseAgentRunContext(runId, claimId);
     throw new Error("agent run delegated authority lost its lifecycle during admission");
   }
-  context.acceptedUserReply = undefined;
   context.delegatedAuthority = authority;
   context.assertSourceCurrent = assertSourceCurrent;
   return authority;

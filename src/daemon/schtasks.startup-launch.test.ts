@@ -252,4 +252,66 @@ describe("Windows Startup launcher", () => {
       });
     },
   );
+
+  it.each(["cmd", "vbs"] as const)(
+    "restores the prior .%s Startup entry and task script on a rejected spawn",
+    async (extension) => {
+      await withWindowsEnv("openclaw-win-reinstall-", async ({ env }) => {
+        schtasksRegistration.response = { code: 1, stdout: "", stderr: "Task not found" };
+        spawnSync.mockImplementation((_exe, args) =>
+          args?.includes("-EncodedCommand")
+            ? makeSpawnSyncResult({ status: 1, stdout: "-2147024894" })
+            : makeSpawnSyncResult({
+                stdout: JSON.stringify([{ ProcessId: 1, Name: "other.exe" }]),
+              }),
+        );
+        inspectPortUsageMock.mockResolvedValue({
+          port: 18790,
+          status: "free",
+          listeners: [],
+          hints: [],
+        });
+        const install = (port: string, hidden: boolean) => {
+          schtasksResponses.push({ code: 1, stdout: "", stderr: "Access is denied." });
+          return installScheduledTask({
+            env,
+            stdout: new PassThrough(),
+            programArguments: [
+              "C:\\node.exe",
+              "C:\\openclaw\\dist\\index.js",
+              "gateway",
+              "--port",
+              port,
+            ],
+            environment: {
+              OPENCLAW_SERVICE_KIND: "gateway",
+              OPENCLAW_GATEWAY_PORT: port,
+              OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER: hidden ? "1" : "0",
+            },
+          });
+        };
+        const { scriptPath } = await install("18789", extension === "vbs");
+        const entry = resolveStartupEntryPath(env, extension);
+        if (extension === "vbs") {
+          // The single-line launcher shipped before the hidden supervisor launcher.
+          await fs.writeFile(
+            entry,
+            Buffer.from(
+              `\uFEFFWScript.Quit CreateObject("WScript.Shell").Run("""${scriptPath}""", 0, True)\r\n`,
+              "utf16le",
+            ),
+          );
+        }
+        const originalEntry = await fs.readFile(entry);
+        const original = await fs.readFile(scriptPath);
+        spawn.mockImplementationOnce(() =>
+          createSpawnChild(childUnref, new Error("spawn UNKNOWN")),
+        );
+        await expect(install("18790", true)).rejects.toThrow("spawn UNKNOWN");
+        expect(await fs.readFile(scriptPath)).toEqual(original);
+        expect(await fs.readdir(path.dirname(entry))).toEqual([path.basename(entry)]);
+        expect(await fs.readFile(entry)).toEqual(originalEntry);
+      });
+    },
+  );
 });

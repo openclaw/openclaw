@@ -1,5 +1,11 @@
 import SwiftUI
 
+/// The phone's task progress switch, like the web chat's `chatShowTaskProgress`: kept on this device only. Off hides
+/// the task progress pill; the saved plan and other clients are unchanged.
+public enum OpenClawChatTaskProgress {
+    public static let showKey = "openclaw.chat.showTaskProgress"
+}
+
 /// The composer dock's activity, right above the approval card it also holds: the pill row when there is
 /// any, and the sheet each pill opens. Order from the transcript down: status strip, pills, approval card,
 /// composer.
@@ -13,6 +19,7 @@ struct ChatActivityDock: View {
     @Environment(\.openClawOpenChildChat) private var openChildChat
     @State private var pendingChild: (key: String, name: String)?
     @State private var sheet: ChatActivitySheet?
+    @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
     #endif
     /// The approval card draws nothing without an approval, so its height says whether one waits.
     @State private var approvalShown = false
@@ -41,7 +48,8 @@ struct ChatActivityDock: View {
     var body: some View {
         #if os(iOS)
         let signature = self.viewModel.progressCard.map { String(describing: $0) }
-        let showsProgress = signature.map { !self.dismissedProgressCards.contains($0) } ?? false
+        let notDismissed = signature.map { !self.dismissedProgressCards.contains($0) } ?? false
+        let showsProgress = self.showsTaskProgress && notDismissed
         let childRequest = self.viewModel.healthOK ? self.viewModel.activityChildrenRequest : nil
         let input = self.viewModel.activityInput(approvalPending: self.approvalShown, showsProgress: showsProgress)
         let scope = self.viewModel.prVisibilityScope

@@ -3,6 +3,7 @@ import {
   isFutureDateTimestampMs,
   resolveDateTimestampMs,
 } from "@openclaw/normalization-core/number-coercion";
+import { readAgentRunAbortCause } from "../agents/run-termination.js";
 import {
   resolveAgentRunExpiresAtMs,
   resolveChatRunExpiresAtMs,
@@ -162,22 +163,15 @@ export function hasRpcSource(runId: string): boolean {
 /** Reports whether an indexed source can still own the matching protocol attempt. */
 export function hasUnretiredRpcSource(
   runId: string,
-  scope: Partial<RpcSourceIdentity>,
   resolveGatewayContext: GatewayContextResolver | undefined,
 ): boolean {
   const ref = getRpcSourceForGateway(runId, resolveGatewayContext);
-  if (!ref) {
-    return false;
-  }
-  const identity = getRpcSourceIdentity(ref);
   return (
+    ref !== undefined &&
     ref.input.phase !== "consumed" &&
     !ref.input.retirementRequested &&
     !ref.input.custody.cancellationRetired &&
-    !ref.input.abortSignal.aborted &&
-    (scope.sessionId === undefined || identity.sessionId === scope.sessionId) &&
-    (scope.sessionKey === undefined || identity.sessionKey === scope.sessionKey) &&
-    (scope.agentId === undefined || identity.agentId === scope.agentId)
+    !ref.input.abortSignal.aborted
   );
 }
 
@@ -255,6 +249,11 @@ export function isRpcSourceQueued(ref: RpcSourceRef | undefined): boolean {
     !ref.input.custody.cancellationRetired &&
     !ref.input.abortSignal.aborted
   );
+}
+
+/** Queue custody, unlike a preparing reservation, carries the input through a new admission. */
+export function isEnqueuedRpcSource(ref: RpcSourceRef): boolean {
+  return ref.input.custody.enqueued === true && isRpcSourceQueued(ref);
 }
 
 /** Waiting input may be discarded by a committed history cut; producers must settle first. */
@@ -497,12 +496,13 @@ export function markRpcSourceExecutionStarted(ref: RpcSourceRef): boolean {
 /** Exact owner operation, not a run-ID lookup; controller owns cancellation and settlement. */
 export function requestRpcSourceCancellation(
   ref: RpcSourceRef,
-  reason?: unknown,
+  reason: unknown,
   assertCurrent: () => void = () => {},
 ): boolean {
   const capture = captureSessionControllerStop({ inputs: [ref.input] });
   return cancelCapturedSessionControllerSource(capture, {
     reason,
+    cause: readAgentRunAbortCause(reason),
     assertCurrent,
   }).abortedInputs.includes(ref.input);
 }

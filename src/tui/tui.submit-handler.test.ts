@@ -175,7 +175,10 @@ describe("createEditorSubmitHandler", () => {
       createSubmitHarness({ admitMessage: () => ({ status: "blocked", reason: "pending" }) });
     onSubmit("/abort");
     expect(editor.setText).toHaveBeenCalledWith("");
-    expect(handleCommand).toHaveBeenCalledWith("/abort", expect.any(Function));
+    expect(handleCommand).toHaveBeenCalledWith(
+      "/abort",
+      expect.objectContaining({ restoreDraft: expect.any(Function) }),
+    );
     expectUnused(sendMessage, onBlockedMessageSubmit);
   });
 

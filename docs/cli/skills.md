@@ -156,7 +156,9 @@ install slug comes from `SKILL.md` frontmatter `name` when it is valid, then
 the source directory or repository name; use `--as <slug>` to override it.
 `--version` is ClawHub-only. Skill installs do not support npm package specs
 or zip/archive paths, and `openclaw skills update` updates ClawHub-tracked
-installs only.
+installs only. When an update reinstalls the same version, the CLI reports
+`Reinstalled` and requests an immediate rescan from the local Gateway, even
+with `skills.load.watch` disabled.
 
 Gateway-backed skill dependency installs triggered from onboarding or Skills
 settings use the separate `skills.install` request path instead.
@@ -387,7 +389,8 @@ openclaw skills workshop restore release-notes --version <version-id>
 | `restore <name> [--version <id>]`              | Restores the newest saved version, or the named one. The current live copy is saved first, so restore is undoable.               |
 
 Every Workshop command accepts `--agent <id>` and `--json`. With a remote Gateway,
-`--agent <id>` selects an agent on that Gateway; it does not need to exist on the client.
+omit `--agent` to use that Gateway’s default agent. Pass `--agent <id>` to select
+another agent on the Gateway; it does not need to exist on the client.
 
 `archive` and `restore` act as `user` in the change feed. When an archive returns a saved version,
 its printed Undo command includes `--agent <id>` and `--version <id>`. It restores that snapshot

@@ -78,9 +78,9 @@ Sign in from the Control UI, the CLI, or a private chat. You can connect more th
 Sign-in waits up to 10 minutes, which leaves time to upgrade your plan at Google if needed.
 </Note>
 
-### Staying signed in
+<a id="staying-signed-in" />
 
-Google sets how long a sign-in lasts (currently 7 days) and does not extend it on its own. The account row in **Models → Providers** shows **Sign in again by** with the date, so you can sign in again before it runs out. After that date, the row shows **Sign-in expired** with a **Sign in again** button.
+If Google sets an end date for your sign-in, the account row in **Models → Providers** shows **Sign in again by** `<date>`. When a sign-in ends, OpenClaw asks you to sign in again: the row shows **Sign-in expired** with a **Sign in again** button.
 
 Signing in again with the same Google Account updates that account in place. Your models, auth order, and other settings stay as they are.
 
@@ -122,6 +122,7 @@ To make a plan model your default in `openclaw.json`:
 - `xhigh` is not offered. A request for `xhigh` runs at `high`.
 - Gemini 4 models cannot turn thinking off: `off` runs at the lowest level and hides the thinking.
 - `adaptive` lets Google choose the thinking level for each request.
+- The thinking level is a setting (`/think medium`), not part of the model ref. `google/gemini-4-neon-medium` is not a model; OpenClaw rejects it before sending and names `google/gemini-4-neon` with thinking `medium` instead.
 
 ## Plan and Gemini API key together
 
@@ -222,7 +223,7 @@ You can also remove OpenClaw at [Google Account Connections](https://myaccount.g
   </Accordion>
 
   <Accordion title="A Gemini model is missing on the plan">
-    A plan account lists only the five models above. Use a Gemini API key for other Gemini models, such as `google/gemini-4-argon`.
+    A plan account serves only the five models above. Without a Gemini API key, `openclaw models list` and the model picker show other Gemini models, such as `google/gemini-4-argon`, as unavailable. Add a Gemini API key to use them.
   </Accordion>
 </AccordionGroup>
 

@@ -426,7 +426,7 @@ if (args[0] === 'pack') {
       const selected = await resolveTarget({
         kind: "package",
         channel: "stable",
-        archiveWorkspace: staging,
+        staging,
         ...(source === "tag" ? { tag: `file:${archive}` } : {}),
       });
       if (selected.kind !== "package" || !selected.archivePath) {

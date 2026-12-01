@@ -779,6 +779,7 @@ describe("personal navigation rail", () => {
 
   it.each([
     ["ungrouped", false],
+    ["ungrouped", true],
     ["groups", false],
     ["groups", true],
   ] as const)(
@@ -792,11 +793,11 @@ describe("personal navigation rail", () => {
       );
       if (section === "groups") {
         sidebar.setSessionsEmptyGroupsMode("never");
-        if (readOnly) {
-          gateway.publish({ hello: gatewayHelloForMethods(["sessions.list"], ["operator.read"]) });
-        }
-        await sidebar.updateComplete;
       }
+      if (readOnly) {
+        gateway.publish({ hello: gatewayHelloForMethods(["sessions.list"], ["operator.read"]) });
+      }
+      await sidebar.updateComplete;
       const transfer = createDataTransferStub();
       const target = dom.query(`[data-session-section="${section}"]`)!;
       expect(target).not.toBeNull();

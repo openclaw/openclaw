@@ -24,6 +24,7 @@ import {
   needsCronTimerMaintenance,
   resolveJobErrorBackoffUntilMs,
 } from "./jobs-scheduling.js";
+import { update } from "./ops-mutations.js";
 import type { CronServiceDeps, DeferredCronNotifications } from "./state.js";
 import { runPostPersistCronNotifications } from "./store.js";
 import { applyJobResult } from "./timer-outcomes.js";
@@ -403,6 +404,12 @@ it.each([
       runIsolatedAgentJob: run,
       runSessionEvent: run,
     });
+    if (expr === "at" && path === "isolated") {
+      const paused = await update(state, job.id, { enabled: false });
+      expect(paused.state.nextRunAtMs).toBeUndefined();
+      const resumed = await update(restarted, job.id, { enabled: true });
+      expect(resumed.state.nextRunAtMs).toBe(resetAt);
+    }
     await runMissedJobs(restarted, { deferAgentWork: true });
     expect((await loadCronStore(store.storePath)).jobs[0]?.state.nextRunAtMs).toBe(expectedNext);
     if (expr === "at") {

@@ -259,6 +259,8 @@ export function respondChatSendRetry(
       errorShape(ErrorCodes.UNAVAILABLE, "Chat input is being admitted; retry the same request.", {
         retryable: true,
       }),
+      // Log-only metadata: ties this refusal to its session in the Gateway log.
+      { sessionKey: session.sessionKey },
     );
     return true;
   }
@@ -380,7 +382,12 @@ export async function runChatSendPreAdmission(
   }
 
   if (stopCommand) {
-    const stopRequester = resolveChatAbortRequester(client);
+    // Same requester as chat.abort, so the person who started a turn may stop it with /stop.
+    const stopRequester = resolveChatAbortRequester(
+      client,
+      params.sessionMutationAuthorization,
+      params.sessionMutationAuthorization?.assertCurrent,
+    );
 
     const stopStorePath = session.readSource?.path ?? storePath;
     const guard: { failure?: { error: unknown } } = {};
@@ -427,6 +434,7 @@ export async function runChatSendPreAdmission(
         },
         defaultAgentId: tryResolveSessionCompatibilityOwnerAgentId(cfg, sessionKey),
         stopReason: "stop",
+        diagnosticReason: "stop",
         requester: stopRequester,
         stopSource: "channel-user",
         // The controller keeps the selected store locator; persistence uses its physical DB.

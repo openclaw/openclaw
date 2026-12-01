@@ -217,7 +217,7 @@ export function registerNativeCancellationCases(
           startSessionControllerInterruption({
             scope: bound.storePath,
             identities: [targetKey, getRpcSourceIdentity(target).sessionId],
-            reason: createAgentRunDirectAbortError(),
+            reason: createAgentRunDirectAbortError("rpc"),
           });
         }
         const nativeKillSpy = vi

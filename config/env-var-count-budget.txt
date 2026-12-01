@@ -32,4 +32,5 @@
 # OPENCLAW_WORKER_TOOL_DATA supplies node-selected public data to local tools.
 # OPENCLAW_GATEWAY_REQUIRE_NAMESPACE_PROOF lets a supervisor require verified Linux namespace recovery.
 # OPENCLAW_NODE_OPTIONS_READY was removed with the warning-only CLI respawn.
-469
+# OPENCLAW_EXEC_SCRIPT (owner-approved 2026-11-29) carries agent exec scripts outside shell argv so pgrep -f cannot match them.
+470
