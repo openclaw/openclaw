@@ -48,6 +48,7 @@ export const createOpenClawCodingToolsMock = vi.fn();
 export const toolExecuteMock = vi.fn();
 export const handleCodexAppServerApprovalRequestMock = vi.fn();
 export const resolveCodexProviderWebSearchSupportForClientMock = vi.fn();
+export const isCodexModelListedForCodeModeMock = vi.fn();
 type RequestScopeParams = {
   lease: { client?: unknown };
   options: { timeoutMs?: number; abandonSignal?: AbortSignal };
@@ -96,6 +97,7 @@ vi.mock("./approval-bridge.js", () => ({
 }));
 
 vi.mock("./provider-capabilities.js", () => ({
+  isCodexModelListedForCodeMode: (...args: unknown[]) => isCodexModelListedForCodeModeMock(...args),
   resolveCodexProviderWebSearchSupportForClient: (...args: unknown[]) =>
     resolveCodexProviderWebSearchSupportForClientMock(...args),
 }));
@@ -357,6 +359,7 @@ export function useSideQuestionTestSetup() {
     handleCodexAppServerApprovalRequestMock.mockReset();
     withCodexAppServerClientRequestScopeMock.mockReset().mockImplementation(runRequestScope);
     resolveCodexProviderWebSearchSupportForClientMock.mockReset().mockResolvedValue("supported");
+    isCodexModelListedForCodeModeMock.mockReset().mockResolvedValue(true);
 
     toolExecuteMock.mockReset().mockResolvedValue({
       content: [{ type: "text", text: "tool output" }],

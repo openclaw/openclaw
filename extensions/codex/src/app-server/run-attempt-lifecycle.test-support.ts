@@ -9,6 +9,14 @@ import type { CodexAppServerClient } from "./client.js";
 import * as attemptActiveTurn from "./run-attempt-active-turn.js";
 import { runCodexAppServerAttempt } from "./run-attempt-test-harness.js";
 
+export const CODEX_ATTEMPT_STARTUP_REQUEST_METHODS = [
+  "account/read",
+  "model/list",
+  "configRequirements/read",
+  "config/read",
+  "configRequirements/read",
+];
+
 export function startClockControlledAttempt(params: EmbeddedRunAttemptParams) {
   // Cold transcript workers must not consume a success scenario's execution budget.
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });

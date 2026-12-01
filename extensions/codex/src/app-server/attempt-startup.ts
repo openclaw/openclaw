@@ -62,6 +62,7 @@ import {
 import type { CodexContextEngineThreadBootstrapProjection } from "./thread-context-engine.js";
 import { CodexThreadClientReplacementError } from "./thread-lifecycle-errors.js";
 import { startOrResumeThread } from "./thread-lifecycle-run.js";
+import { CODEX_UNLISTED_MODEL_THREAD_CONFIG } from "./thread-requests.js";
 import { getCodexAppServerTurnRouter, type CodexThreadRouteReservation } from "./turn-router.js";
 import type { CodexNativeWebSearchSupport } from "./web-search.js";
 
@@ -118,6 +119,8 @@ export async function startCodexAttemptThread(params: {
   /** OpenClaw owns configured MCP dynamically for this scheduled turn. */
   configuredMcpOwnershipVersion?: 1;
   nativeToolSurfaceEnabled: boolean;
+  /** False when the catalog does not list the model, so its thread runs without code mode. */
+  nativeCodeModeAvailable?: boolean;
   nativeProviderWebSearchSupport: CodexNativeWebSearchSupport;
   sandboxExecServerEnabled: boolean;
   sandbox: CodexSandboxContext;
@@ -195,6 +198,7 @@ export async function startCodexAttemptThread(params: {
           params.configuredMcpDynamicSurface
             ? undefined
             : (params.bundleMcpThreadConfig?.configPatch as JsonObject | undefined),
+          params.nativeCodeModeAvailable === false ? CODEX_UNLISTED_MODEL_THREAD_CONFIG : undefined,
         );
         const pluginStartupPolicy = resolveCodexPluginThreadConfigStartupPolicy({
           pluginConfig: params.pluginConfig,

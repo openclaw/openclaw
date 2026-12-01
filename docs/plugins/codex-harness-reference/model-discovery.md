@@ -117,6 +117,15 @@ reject arbitrary model overrides, so the broker must enforce allowed selectors
 on every request. Disable native session discovery with
 `sessionCatalog.enabled: false` when no native history should be imported.
 
+When the app-server's `model/list` does not list the selected model, as with a
+model served by vLLM or LiteLLM, OpenClaw starts its threads without Codex code
+mode and loads OpenClaw tools directly. Codex's fallback metadata for such a
+model would otherwise send code mode's grammar-format `exec` tool, which those
+servers reject. The native shell stays available as direct tools. Add the model
+to `model_catalog_json` to give it Codex's catalog metadata instead. ChatGPT
+accounts, supervised native threads, and `appServer.codeModeOnly: true` skip
+this check.
+
 A custom endpoint is not automatically a supported Codex route. Explicit
 `agentRuntime.id: "codex"` does not bypass prepared-route compatibility or the
 trusted-endpoint requirement for model-backed approval review. A workload API

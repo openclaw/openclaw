@@ -66,10 +66,7 @@ import { CodexEphemeralTurn } from "./ephemeral-turn.js";
 import { CodexNativeToolLifecycleProjector } from "./event-projector-native-tool-lifecycle.js";
 import { prepareCodexNativeExecutionPolicyForRun } from "./native-execution-policy.js";
 import { createCodexNativePreToolUseFailureBuffer } from "./native-pre-tool-use-failures.js";
-import {
-  mergeCodexThreadConfigs,
-  refreshCodexPluginAppApprovalPolicy,
-} from "./plugin-thread-config.js";
+import { refreshCodexPluginAppApprovalPolicy } from "./plugin-thread-config.js";
 import {
   assertCodexThreadForkResponse,
   assertCodexTurnStartResponse,
@@ -83,6 +80,7 @@ import {
   readCodexSupportedReasoningEfforts,
   resolveCodexAppServerReasoningEffort,
 } from "./reasoning-effort.js";
+import type { CodexAppServerScopedRequest } from "./request.js";
 import { runCodexCleanupStep } from "./run-attempt-lifecycle.js";
 import type { CodexRunAttemptOptions } from "./run-attempt-types.js";
 import {
@@ -105,6 +103,7 @@ import {
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
 import { cleanupCodexSideQuestion } from "./side-question-cleanup.js";
+import { buildCodexSideForkThreadConfig } from "./side-question-fork-config.js";
 import {
   acquireCodexSideQuestionClient,
   CodexSideQuestionFork,
@@ -130,7 +129,6 @@ import {
   CodexThreadPolicyHandoffError,
   refreshCodexThreadPolicy,
 } from "./thread-policy.js";
-import { buildCodexRuntimeThreadConfig } from "./thread-requests.js";
 import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
 import { buildCodexTemporalAdditionalContext } from "./turn-params.js";
 import type { CodexAppServerServerRequest, CodexThreadRouteScope } from "./turn-router.js";
@@ -688,10 +686,6 @@ export async function runCodexAppServerSideQuestion(
         options: options.nativeHookRelay,
         assertCurrent,
       });
-      const runtimeThreadConfig = buildCodexRuntimeThreadConfig(webSearchPlan.threadConfig, {
-        nativeCodeModeEnabled: nativeToolSurfaceEnabled,
-        nativeCodeModeOnlyEnabled: appServer.codeModeOnly,
-      });
       const sideThreadId = await withCodexAppServerClientRequestScope({
         lease: clientLease,
         options: clientOptions,
@@ -753,15 +747,19 @@ export async function runCodexAppServerSideQuestion(
                 }
               }
               assertCurrentBinding();
-              // Fork reloads native config; refresh ask overrides before replaying the
-              // bound app policy, including when /btw is the first run after restart.
-              const threadConfig =
-                mergeCodexThreadConfigs(
-                  nativeHookRelayConfig,
-                  runtimeThreadConfig,
-                  pluginAppsConfigPatch,
-                  appServer.networkProxy?.configPatch,
-                ) ?? runtimeThreadConfig;
+              const threadConfig = await buildCodexSideForkThreadConfig({
+                webSearchThreadConfig: webSearchPlan.threadConfig,
+                nativeToolSurfaceEnabled,
+                appServer,
+                model: modelSelection.model,
+                request: <T>({
+                  method,
+                  requestParams,
+                }: Parameters<CodexAppServerScopedRequest>[0]) =>
+                  forkClient.request<T>(method, requestParams, currentRequestOptions()),
+                nativeHookRelayConfig,
+                pluginAppsConfigPatch,
+              }).finally(assertCurrentBinding);
               const response = assertCodexThreadForkResponse(
                 await forkCodexSideThread(
                   forkClient,

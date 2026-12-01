@@ -2,6 +2,9 @@ import type { EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams } from "ope
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
 import { readProviderField } from "./inference-provider-config.js";
+import { listAllCodexAppServerModels } from "./models.js";
+import type { CodexGetAccountResponse } from "./protocol.js";
+import type { CodexAppServerScopedRequest } from "./request.js";
 import {
   releaseCodexProbeClient,
   type CodexAppServerClientOptions,
@@ -102,6 +105,66 @@ export async function resolveCodexProviderWebSearchSupport(params: {
     });
   } catch {
     return "unknown";
+  } finally {
+    if (client) {
+      await releaseCodexProbeClient(client, params.clientFactory, params.callerOwnedClient);
+    }
+  }
+}
+
+/**
+ * Codex 0.172.0 gives a model it has no catalog metadata for the code-mode tool surface whenever
+ * `features.code_mode` is on, and code mode's `exec` tool declares a grammar format that
+ * OpenAI-compatible servers such as vLLM reject. Reports whether the app-server catalog lists
+ * `model`; a ChatGPT account or a failed read counts as listed.
+ */
+export async function isCodexModelListedForCodeMode(params: {
+  request: CodexAppServerScopedRequest;
+  model: string;
+}): Promise<boolean> {
+  try {
+    // ChatGPT sign-in on the OpenAI provider serves catalog models, and its model/list can
+    // refetch the remote catalog (see model-catalog.ts).
+    const current = await params.request<CodexGetAccountResponse>({
+      method: "account/read",
+      requestParams: { refreshToken: false },
+    });
+    if (current.requiresOpenaiAuth && current.account?.type === "chatgpt") {
+      return true;
+    }
+    const { models } = await listAllCodexAppServerModels({
+      includeHidden: true,
+      request: params.request,
+    });
+    // OpenClaw may run a provider-qualified ref ("openai/gpt-5.5") for a catalog slug.
+    return models.some(
+      (entry) => entry.model === params.model || params.model.endsWith(`/${entry.model}`),
+    );
+  } catch {
+    return true;
+  }
+}
+
+export async function resolveCodexNativeCodeModeAvailable(params: {
+  clientFactory: CodexAppServerClientFactory;
+  callerOwnedClient?: boolean;
+  clientOptions: CodexAppServerClientOptions;
+  model: string;
+  timeoutMs: number;
+  signal: AbortSignal;
+}): Promise<boolean> {
+  let client: CodexAppServerClient | undefined;
+  try {
+    client = await params.clientFactory(params.clientOptions);
+    const probeClient = client;
+    const options = { timeoutMs: params.timeoutMs, signal: params.signal };
+    return await isCodexModelListedForCodeMode({
+      model: params.model,
+      request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
+        probeClient.request<T>(method, requestParams, options),
+    });
+  } catch {
+    return true;
   } finally {
     if (client) {
       await releaseCodexProbeClient(client, params.clientFactory, params.callerOwnedClient);
