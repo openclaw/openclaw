@@ -148,10 +148,7 @@ export type SystemdServiceAccountMismatch = {
     },
     probe: (prefix: string[]) => Promise<T>,
   ): Promise<T>;
-  readEnvironment: (
-    timeoutMs: number,
-    observeLoader?: (loader: ReturnType<typeof preStartLoader>) => void,
-  ) => Promise<Record<string, string | undefined>>;
+  readEnvironment: (timeoutMs: number) => Promise<Record<string, string | undefined>>;
 };
 
 /** The same refusal, carrying what was observed so callers can name the unit and its account. */

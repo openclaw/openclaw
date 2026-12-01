@@ -9,7 +9,7 @@ import {
   resolveSystemdEnvironmentFiles,
   type SystemdEnvironmentFileSpec,
 } from "./systemd-environment-files.js";
-import { preStartLoader } from "./systemd-pre-start-loader.js";
+import { isSystemdRuntimeLoaderKey } from "./systemd-pre-start-loader.js";
 import { readSystemdAccountHome } from "./systemd-state-identity.js";
 
 export async function isRootOwnedSystemExecutable(candidate: string): Promise<boolean> {
@@ -95,7 +95,6 @@ export async function readSystemdServiceRuntimeEnvironment(params: {
   unset: string[];
   inlineEnvironment: Record<string, string>;
   fileSpecs: SystemdEnvironmentFileSpec[];
-  observeLoader?: (loader: ReturnType<typeof preStartLoader>) => void;
   timeoutMs: number;
 }): Promise<Record<string, string>> {
   const read = createSystemdRuntimePropertyReader(params.destination, params.timeoutMs);
@@ -123,9 +122,10 @@ export async function readSystemdServiceRuntimeEnvironment(params: {
         failOnUnavailable: true,
       })),
     };
-    const needed = SYSTEMD_RUNTIME_ENV_KEYS.filter(
-      (key) => !Object.hasOwn(environment, key) && !params.unset.includes(key),
-    );
+    const needed = [
+      ...SYSTEMD_RUNTIME_ENV_KEYS,
+      ...params.passed.filter(isSystemdRuntimeLoaderKey),
+    ].filter((key) => !Object.hasOwn(environment, key) && !params.unset.includes(key));
     const passed = needed.find((key) => params.passed.includes(key));
     if (passed) {
       // Manager.Environment is not the executor's getenv() used by PassEnvironment.
@@ -133,21 +133,24 @@ export async function readSystemdServiceRuntimeEnvironment(params: {
         `Cannot verify ${passed} inherited through PassEnvironment=. Set it in the unit's Environment= or EnvironmentFile=, or unset it by name, then retry.`,
       );
     }
-    if (needed.length || params.observeLoader) {
-      const [entries] = await read(managerPath, manager, { Environment: "as" });
-      if (!isStringArray(entries)) {
+    // Manager defaults may supply loader controls not explicitly named in the unit.
+    const [entries] = await read(managerPath, manager, { Environment: "as" });
+    if (!isStringArray(entries)) {
+      throw unavailable();
+    }
+    for (const entry of entries) {
+      const split = entry.indexOf("=");
+      if (split < 1) {
         throw unavailable();
       }
-      params.observeLoader?.(preStartLoader(entries, environment, params.passed, params.unset));
-      for (const entry of entries) {
-        const split = entry.indexOf("=");
-        if (split < 1) {
-          throw unavailable();
-        }
-        const key = entry.slice(0, split);
-        if (needed.includes(key)) {
-          environment[key] = entry.slice(split + 1);
-        }
+      const key = entry.slice(0, split);
+      if (
+        needed.includes(key) ||
+        (isSystemdRuntimeLoaderKey(key) &&
+          !Object.hasOwn(environment, key) &&
+          !params.unset.includes(key))
+      ) {
+        environment[key] = entry.slice(split + 1);
       }
     }
     const needsHome = needed.includes("HOME");

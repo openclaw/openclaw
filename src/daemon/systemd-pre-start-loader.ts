@@ -1,45 +1,25 @@
 import { lstat } from "node:fs/promises";
 import { runCommandBuffered } from "../process/exec.js";
-import { applySystemdUnsetEnvironment } from "./systemd-environment-files.js";
 
-/** Resolve pre-command loader controls from the existing private manager and file reads. */
+export function isSystemdRuntimeLoaderKey(key: string): boolean {
+  return (
+    /^(?:LD_|GLIBC_|MALLOC_)[A-Za-z0-9_]+$/u.test(key) ||
+    ["GCONV_PATH", "LOCPATH", "NLSPATH"].includes(key)
+  );
+}
+
+/** A pre-start binary is predictable only with the loader inputs this verifier models. */
 export function preStartLoader(
-  manager: readonly string[],
-  unitAndFiles: Record<string, string>,
-  passed: readonly string[],
-  unset: string[],
+  environment: Record<string, string | undefined>,
 ): { directory?: string } | null {
-  const control = (k: string) =>
-    /^(?:LD_|GLIBC_|MALLOC_)/u.test(k) || ["GCONV_PATH", "LOCPATH", "NLSPATH"].includes(k);
-  const values: Record<string, string> = Object.create(null);
-  for (const assignment of manager) {
-    const eq = assignment.indexOf("=");
-    if (eq < 1) {
-      return null;
-    }
-    const key = assignment.slice(0, eq);
-    if (control(key)) {
-      values[key] = assignment.slice(eq + 1);
-    }
-  }
-  // The executor's getenv is not Manager.Environment. A value-qualified unset
-  // cannot prove removal when only PassEnvironment could have furnished the value.
-  if (passed.some((k) => control(k) && !Object.hasOwn(unitAndFiles, k) && !unset.includes(k))) {
-    throw new Error("Cannot establish inherited service loader controls.");
-  }
-  for (const [k, v] of Object.entries(unitAndFiles)) {
-    if (control(k)) {
-      values[k] = v;
-    }
-  }
-  applySystemdUnsetEnvironment(values, unset);
-  if (Object.keys(values).some((k) => k !== "LD_LIBRARY_PATH" && k !== "LD_PRELOAD")) {
-    throw new Error("Cannot reproduce the configured loader controls.");
-  }
-  if (Object.hasOwn(values, "LD_PRELOAD")) {
+  if (
+    Object.keys(environment).some(
+      (key) => isSystemdRuntimeLoaderKey(key) && key !== "LD_LIBRARY_PATH",
+    )
+  ) {
     return null;
   }
-  const directory = values.LD_LIBRARY_PATH;
+  const directory = environment.LD_LIBRARY_PATH;
   return directory === undefined
     ? {}
     : directory.length < 4096 &&
@@ -105,7 +85,7 @@ def verify():
     packaged(exe, 'gnu-coreutils' if exe.name=='gnu'+name else 'coreutils', {'usr/bin/'+exe.name,'bin/'+exe.name})
     for obj in (ld, libc): packaged(obj, 'libc6:amd64', {str(obj)[1:], str(obj)[5:]})
     # Verify the actual kernel interpreter before using the distribution interpreter's
-    # clean --list mode. It prints the closure, without transferring control to true.
+    # clean --list mode. It prints the closure, without transferring control to the pre-start binary.
     headers = cmd(['/usr/bin/readelf','-lW',str(exe)])
     need(re.findall(r'\[Requesting program interpreter: (.*?)\]', headers)==[interp])
     lines = [s.strip() for s in cmd([interp,'--list',str(exe)]).splitlines()]

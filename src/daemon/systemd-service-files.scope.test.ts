@@ -478,6 +478,7 @@ describe("system-scope effective command", () => {
           "NODE_OPTIONS=--trace-warnings",
           "; unescaped newline after two backslashes" + slash.repeat(2),
           "NODE_PATH=/modules",
+          "MALLOC_ARENA_MAX=2",
           "; CRLF after escape" + slash + "\r",
           "LD_LIBRARY_PATH=/lib",
           'LITERAL="start',
@@ -495,7 +496,7 @@ describe("system-scope effective command", () => {
         .mockReset()
         .mockResolvedValueOnce(privateReply('s ""'))
         .mockResolvedValueOnce(privateReply('s "' + version + '"'))
-        .mockResolvedValueOnce(privateReply("as 0"));
+        .mockResolvedValueOnce(privateReply('as 2 "MALLOC_ARENA_MAX=8" "MALLOC_PERTURB_=7"'));
       const mismatch = await readLoaded().catch(findSystemdServiceAccountMismatch);
       if (!mismatch || !("readEnvironment" in mismatch)) {
         throw new Error("Expected cross-account unit");
@@ -506,6 +507,8 @@ describe("system-scope effective command", () => {
         NODE_PATH: "/modules",
         LD_LIBRARY_PATH: "/lib",
         LITERAL: "start\n#quotedend",
+        MALLOC_ARENA_MAX: "2",
+        MALLOC_PERTURB_: "7",
         NODE_OPTIONS: version < 254 ? "--no-experimental-sqlite" : "--trace-warnings",
         ...(version < 254 ? { REMOVE: "original" } : {}),
       });

@@ -143,6 +143,7 @@ function serviceAccountMismatch(account = "openclaw") {
     readEnvironment: async () => ({
       NODE_OPTIONS: "--require=./loader.cjs",
       LD_LIBRARY_PATH: "/srv/lib",
+      MALLOC_ARENA_MAX: "2",
       SERVICE_TOKEN: "not-for-probe",
     }),
   });
@@ -242,7 +243,7 @@ it.each([
         env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
         cwd: "/",
         input: expect.stringContaining(
-          "cd /srv/openclaw || exit 1\nexport LD_LIBRARY_PATH=/srv/lib\nexport NODE_OPTIONS=--require=./loader.cjs\n",
+          "cd /srv/openclaw || exit 1\nexport LD_LIBRARY_PATH=/srv/lib\nexport NODE_OPTIONS=--require=./loader.cjs\nexport MALLOC_ARENA_MAX=2\n",
         ),
       }),
     );

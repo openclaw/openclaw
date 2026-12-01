@@ -20,7 +20,7 @@ import { parseDaemonRuntimeProbeOutput } from "../daemon/runtime-paths.js";
 import type { SystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
 import { gatewayServiceCommandMatchesRoot } from "../daemon/service-layout.js";
 import { execSystemctl } from "../daemon/systemd-exec.js";
-import type { preStartLoader } from "../daemon/systemd-pre-start-loader.js";
+import { isSystemdRuntimeLoaderKey, preStartLoader } from "../daemon/systemd-pre-start-loader.js";
 import {
   UnverifiedSystemdRuntimeEnvironmentError,
   SYSTEMD_RUNTIME_ENV_KEYS,
@@ -158,11 +158,8 @@ export async function updateSystemServicePackage(
   if (typeof script !== "number" || !entry) {
     throw new Error(`The recorded runtime flags could not be identified. ${nextStep}`);
   }
-  let preLoader: ReturnType<typeof preStartLoader> = null;
   const environment = await unit
-    .readEnvironment(Math.min(remaining(), 10_000), (loader) => {
-      preLoader = loader;
-    })
+    .readEnvironment(Math.min(remaining(), 10_000))
     .catch((cause: unknown) => {
       if (cause instanceof UnverifiedSystemdRuntimeEnvironmentError) {
         throw new Error(`${cause.message} The package was not changed.`);
@@ -173,11 +170,17 @@ export async function updateSystemServicePackage(
     });
   // Keep loader assignments off the command line and out of the privileged setup environment.
   // Keep the unit's flags, but replace the application, so the probe opens only an in-memory DB.
+  const runtimeKeys = [
+    ...new Set([
+      ...SYSTEMD_RUNTIME_ENV_KEYS,
+      ...Object.keys(environment).filter(isSystemdRuntimeLoaderKey),
+    ]),
+  ];
   const input = [
     '[ "$(/usr/bin/id -u)" -gt 0 ] || exit 126',
-    `unset ${SYSTEMD_RUNTIME_ENV_KEYS.join(" ")}`,
+    `unset ${runtimeKeys.join(" ")}`,
     `cd ${quoteCliArg(unit.workingDirectory || "/")} || exit 1`,
-    ...SYSTEMD_RUNTIME_ENV_KEYS.flatMap((key) => {
+    ...runtimeKeys.flatMap((key) => {
       const value = environment[key];
       return value === undefined ? [] : [`export ${key}=${quoteCliArg(value)}`];
     }),
@@ -202,7 +205,7 @@ export async function updateSystemServicePackage(
     {
       root,
       account,
-      preLoader,
+      preLoader: preStartLoader(environment),
       probePath,
       entry,
       timeoutMs: Math.min(remaining(), 10_000),

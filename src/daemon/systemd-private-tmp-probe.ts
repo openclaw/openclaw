@@ -75,18 +75,38 @@ export async function makeSystemdPrivateTmpPrefix(
       prop = "";
     }
   }
-  for (const dir of [
-    "/run",
-    "/run/systemd",
-    ...(prop ? ["/run/systemd/propagate", prop, "/run/systemd/incoming"] : []),
-  ]) {
+  for (const dir of ["/run", "/run/systemd", ...(prop ? ["/run/systemd/incoming"] : [])]) {
     const s = await fs.lstat(dir);
     if (!s.isDirectory() || s.uid !== 0 || s.mode & 0o022 || (await fs.realpath(dir)) !== dir) {
       throw unavailable();
     }
   }
-  if (prop && ((await fs.stat(prop)).mode & 0o077 || (await fs.readdir(prop)).length)) {
-    throw unavailable();
+  if (prop) {
+    for (const dir of [path.dirname(prop), prop]) {
+      const info = await fs.lstat(dir).catch((error: unknown) => {
+        if (extractErrorCode(error) !== "ENOENT") {
+          throw error;
+        }
+        return null;
+      });
+      if (!info) {
+        // A newly loaded PrivateTmp setting need not have a running private instance.
+        // PID 1 would create an empty root-only propagation source at its next start.
+        prop = await fs.mkdtemp("/run/.openclaw-propagate-");
+        const scratch = prop;
+        lifetime.defer(() => fs.rmdir(scratch));
+        await fs.chmod(scratch, 0o600);
+        break;
+      }
+      if (
+        !info.isDirectory() ||
+        info.uid !== 0 ||
+        info.mode & 0o022 ||
+        (dir === prop && (info.mode & 0o077 || (await fs.readdir(dir)).length))
+      ) {
+        throw unavailable();
+      }
+    }
   }
   const creds = await fs.lstat("/run/credentials").catch((e: unknown) => {
     if (extractErrorCode(e) !== "ENOENT") {
