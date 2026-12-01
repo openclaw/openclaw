@@ -167,3 +167,27 @@ describe("chat.abort exact controller input withdrawal", () => {
     }
   });
 });
+
+describe("chat.abort session Stop of controller input", () => {
+  it("names queued input without a Gateway source by its protocol run id", async () => {
+    const { input } = createUnscopedRun("main", {
+      storeScope: "/synthetic/withdrawal/sessions.json",
+      sessionId: "main-session",
+      agentId: "main",
+      queued: true,
+      runId: "channel-input-run",
+    });
+    const respond = await invokeChatAbortHandler({
+      handler: handleChatAbortRequestWithLifecycle,
+      context: createChatAbortContext({ getSessionEventSubscriberConnIds: () => new Set() }),
+      request: { sessionKey: "main" },
+      client: { connect: { scopes: ["operator.admin"] } },
+    });
+    expect(input.abortSignal.aborted).toBe(true);
+    expect(respond).toHaveBeenCalledWith(true, {
+      ok: true,
+      aborted: true,
+      runIds: ["channel-input-run"],
+    });
+  });
+});
