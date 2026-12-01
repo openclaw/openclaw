@@ -23,7 +23,7 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 - Exposes node capabilities: Screen snapshot, Camera capture, Location, Talk mode, Voice wake, and opt-in Health summaries.
 - Receives `node.invoke` commands and reports node status events.
 - Browses the selected agent's workspace read-only from the Agents surface (Files): directory drill-down, syntax-highlighted text previews, image previews, and share-sheet export. No write operations; previews are size-capped by the Gateway.
-- Keeps a small read-only offline cache of recent chat sessions and transcripts per paired Gateway: cold opens paint the last known transcript immediately and refresh once the Gateway responds, recent chats stay browsable while disconnected, and reset/forget purges the protected local cache.
+- Keeps a read-only offline cache of recent chat sessions and transcripts per paired Gateway. On cold launch, the last known transcript opens immediately, and the sidebar shows the last confirmed list for the same Gateway, agent, and account: up to 50 recent sessions plus any older pinned sessions. Pins keep the Gateway's saved order. The app refreshes when the Gateway responds, and recent chats stay browsable while disconnected. **Clear Cache**, **Forget**, and **Reset Onboarding** remove the corresponding cached sessions, transcripts, and pin order.
 - Queues text messages sent while disconnected in a durable per-gateway outbox (up to 50): queued bubbles show in the transcript, flush in order on reconnect without duplicating sends on retries, remain durable until saved history confirms the send, retry with backoff before surfacing a retry/delete action, and expire instead of sending after 48 hours offline; reset/forget clears the queue with the cache.
 - Long-press a queued or **Not sent** message and choose **Edit** to move its text and attachments back into the composer, below anything you already typed. Edit is unavailable while the message is sending or confirming, or when delivery is unknown, because the Gateway may already have it. If the Gateway rejects a message on its final attempt, or it expires before it was ever sent, and chat history loaded afterward on the same connection does not contain it, the message returns to an empty, visible composer automatically with a **Not sent: … Your message is back in the composer.** note; otherwise it stays **Not sent** with Edit.
 - Send text while a reply is running: tapping Send uses the Gateway's configured queue mode, and `/steer` works as a normal slash command. Touch and hold Send to use the opposite action for that message: **Steer now** when the default is Queue, or **Queue next** when it is Steer. Both choices appear if the Gateway uses another mode or does not report its default. The follow-up appears immediately with its delivery status while the current reply keeps streaming. A menu choice survives reconnect and does not change the session default. Attachments and local session reset/compact commands still wait for the current reply to finish.
@@ -39,8 +39,11 @@ The app requires iOS 26.2 or iPadOS 26.2 or later.
 - Preserves Markdown paragraph breaks, including before lists and while responses are streaming.
 - Renders completed Mermaid code fences as inline diagrams, with source/copy controls and a full-screen zoomable preview. Diagram rendering uses bundled assets and works offline.
 - Press and hold any message for its actions: **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen** (assistant replies), and **Open Full Message** for a shortened reply. A held reply shows its opening lines above the menu, not a shrunken copy of the whole reply. **Select Text** opens the message in a native text view to select any span. Under a reply there is only its time, and its reactions when it has some. Code fences show a copy button that copies the raw code.
+- Press and hold an earlier message you sent and choose **Rewind to Here** to edit and resend it. Rewind restores that message’s text and images together. If you edit the text while waiting, the conversation still rewinds, but your draft stays in the composer. Adding an image without editing the text does not cancel the restore.
 - **Settings** in the sidebar opens native app settings. **Advanced** opens the Dashboard settings with full Gateway access.
 - Speaks assistant messages on demand: press and hold a reply and choose **Listen**. The app plays supported Gateway `tts.speak` clips with the configured TTS provider and falls back to on-device speech when Gateway audio is unavailable or unplayable. Playback stops on session switch or backgrounding.
+
+Open **Automations** in the sidebar to schedule a task for the selected agent. When the agent has none yet, the list offers a few examples, such as a morning briefing or a weekly review; tapping one opens **New automation** already filled in, and examples that need a tool the agent lacks are hidden. Describe what the agent should do, choose when it runs and the chat to run in, then tap **Create**; the Gateway names the automation from its prompt. Open an existing automation from this list, the agent profile, chat details, or an automation link in a chat to edit it, pause it, run it now, see its run history, or delete it. **Open in Dashboard** opens advanced settings for options such as delivery and event triggers.
 
 ## Chat text size
 
@@ -58,15 +61,18 @@ Icon glyphs stay within their controls while chat text continues to scale.
 
 ## Model sign-in
 
-Open the model menu in the chat composer and choose **Model sign-in**. The menu
-remains available during a response, while session settings are saving, and when
-no models are listed. Model choices still respect their existing permission and
-busy-state restrictions; opening sign-in does not grant permission to change them.
+Open the model picker in the chat composer. Choose a provider's **Sign in** or
+**Sign in again** action, or choose **Provider accounts** to manage connections.
+The picker remains available during a response, while session settings are saving,
+and when no models are listed. Model choices still respect their existing permission
+and busy-state restrictions; opening sign-in does not grant permission to change them.
 
-When the selected model cannot send because its credentials are missing or invalid,
-a **Model sign-in** link also appears beside the composer. The link stays available
-when camera or voice-note capture replaces the model menu. Provider authentication
-and Gateway permissions are unchanged.
+When the selected model's credentials block an online send, the warning remains visible
+and Send stays disabled. Tapping the model chip then opens **Provider accounts**
+directly; **Back** returns to the model list. While Talk or a voice-note recording
+hides the model chip, a **Sign in** or **Sign in again** link under the composer opens
+the same page. Drafts routed through the durable queue are not blocked by this
+model-availability check. Provider authentication and Gateway permissions are unchanged.
 
 ## Settings
 
@@ -152,7 +158,6 @@ navigation chrome:
 | Instances           | `/settings/devices`       |
 | Dreaming            | `/settings/memory/dreams` |
 | Usage               | `/usage`                  |
-| Automations         | `/automations`            |
 
 These pages require the same connected `operator.admin` session as Settings.
 Without that access, they show the native Gateway connection guidance. Instances
@@ -249,8 +254,8 @@ Tomorrow. Each preset shows its local wake time.
 The **Snoozed** scope shows **Wakes** and the scheduled time. Long-press a
 snoozed row and choose **Wake session** to bring it back early. A session also
 wakes when its deadline arrives, a real inbound message arrives, or an agent
-run completes. Pinning or archiving clears its snooze. Protected main sessions,
-child/subagent sessions, and archived sessions cannot be snoozed.
+run completes. Pinning or archiving clears its snooze. Child sessions can be snoozed independently of their parent.
+Protected main sessions and archived sessions cannot be snoozed.
 
 Cached snoozed sessions remain browsable offline under the **Snoozed** scope.
 

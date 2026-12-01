@@ -154,6 +154,7 @@ export type ChatProps = Omit<
     onResolveSessionSuggestion?: (
       suggestion: SessionSuggestion,
       resolution: SessionSuggestionResolution,
+      beforeHide?: (composer: HTMLTextAreaElement | null) => void,
     ) => void;
     detailsEnabled?: boolean;
     hideComposerSessionCards?: boolean;
@@ -170,6 +171,7 @@ export function createChatViewFrame(
   props: ChatProps,
   focusComposer: (replacement?: boolean) => void,
   asyncQuestions: AsyncQuestionPresentation,
+  presentation?: () => ChatProps,
 ) {
   // The request session hosts the card; only sourceSessionKey names the requester.
   const approvalSourceSessionKey = props.inlineApproval?.sourceSessionKey;
@@ -278,7 +280,7 @@ export function createChatViewFrame(
   const startupLabel = createMemo(() =>
     chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
-  const threadProps: ChatThreadProps = merge(props, {
+  const threadProps: ChatThreadProps = merge(presentation ?? props, {
     asyncQuestions,
     loading: props.loading && !placementStartup,
     streamStartedAt: placementStartup?.startedAt ?? props.streamStartedAt,

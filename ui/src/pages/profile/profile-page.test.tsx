@@ -175,13 +175,21 @@ it("renders identity before Usage statistics and opens the usage page", async ()
   expect(docsLink?.href).toBe("https://docs.openclaw.ai/concepts/user-model");
   expect(page.querySelector(".profile-stats")).toBeNull();
   expect(page.querySelector(".profile-heatmap")).toBeNull();
-  const usageRow = page.querySelector<HTMLButtonElement>("button.settings-row--nav");
+  const usageRow = page.querySelector<HTMLAnchorElement>("a.settings-row--nav");
+  expect(usageRow?.getAttribute("href")).toBe("/usage");
   expect(usageRow?.textContent).toContain("Usage statistics");
   expect(page.querySelector("#settings-profile-identity")?.compareDocumentPosition(usageRow!)).toBe(
     Node.DOCUMENT_POSITION_FOLLOWING,
   );
 
-  usageRow?.click();
+  for (const modifiers of [{ ctrlKey: true }, { metaKey: true }, { button: 1 }]) {
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true, ...modifiers });
+    usageRow!.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(harness.context.navigate).not.toHaveBeenCalled();
+  }
+
+  usageRow!.click();
   expect(harness.context.navigate).toHaveBeenCalledWith("usage");
 });
 

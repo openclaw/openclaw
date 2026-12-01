@@ -175,6 +175,34 @@ describe("sessions page lifecycle", () => {
     },
   );
 
+  it("keeps the message query and expanded row when reconnect replaces the client, not the viewer", async () => {
+    const connection = createGateway();
+    connection.emit({ selfUser: { id: "reader", name: "Reader" } });
+    const row = sessionRow("harbor");
+    const page = await createRenderedPage(
+      createContext(connection.gateway, createSessions()),
+      sessionsResult([row], 1),
+    );
+    page.updateTranscriptSearchQuery("west pier checklist");
+    page.onToggleDetails(row.key);
+    page.onToggleSelect(row.key);
+    expect(page.selectedKeys.has(row.key)).toBe(true);
+
+    connection.emit({
+      phase: "reconnecting",
+      client: createTestGatewayClient(async () => ({})),
+      hello: null,
+    });
+    connection.emit({ phase: "connected", hello: sessionMutationGatewayHello() });
+    expect(page.transcriptSearchQuery).toBe("west pier checklist");
+    expect(page.expandedSessionKey).toBe(row.key);
+    expect(page.selectedKeys.size).toBe(0);
+
+    connection.emit({ selfUser: { id: "another-reader", name: "Another reader" } });
+    expect(page.transcriptSearchQuery).toBe("");
+    expect(page.expandedSessionKey).toBeNull();
+  });
+
   it("retries a retained agent identity on roster publication after reconnect backoff", async () => {
     let now = 1_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -503,7 +531,7 @@ describe("sessions page lifecycle", () => {
       vi.mocked(showConfirmDialog).mockResolvedValue(true);
       const selectRow = () => {
         const checkbox = page.querySelector<HTMLInputElement>(
-          `input[aria-label="Select session: ${target.key}"]`,
+          '.session-data-row input[type="checkbox"]',
         );
         expect(checkbox).not.toBeNull();
         checkbox!.click();
@@ -647,12 +675,12 @@ describe("sessions page lifecycle", () => {
     const deleted = createDeferred<Awaited<ReturnType<SessionCapability["deleteMany"]>>>();
     const patched = createDeferred<Awaited<ReturnType<SessionCapability["patch"]>>>();
     const forked = createDeferred<Awaited<ReturnType<SessionCapability["createResult"]>>>();
-    const groups = createDeferred<Awaited<ReturnType<SessionCapability["groupsPut"]>>>();
+    const groups = createDeferred<Awaited<ReturnType<SessionCapability["groupsCreate"]>>>();
     const { page, sessions, connection, context } = await mountMutation({
       deleteMany: vi.fn(() => deleted.promise),
       patch: vi.fn(() => patched.promise),
       createResult: vi.fn(() => forked.promise),
-      groupsPut: vi.fn(() => groups.promise),
+      groupsCreate: vi.fn(() => groups.promise),
     });
     const target = sessionRow("main", { key: "main" });
     page.result = sessionsResult([target], 1);
@@ -719,15 +747,15 @@ describe("sessions page new group", () => {
   const row = { key, sessionId, kind: "direct" as const, archived: false };
   const identity = { agentId: undefined, expectedSessionId: sessionId };
   const assignment = [key, { category: group }, identity];
-  async function mount(groupsPut: () => Promise<SessionGroupMutationResult>) {
+  async function mount(groupsCreate: () => Promise<SessionGroupMutationResult>) {
     const sessions = createSessions({
-      groupsPut: vi.fn(groupsPut),
+      groupsCreate: vi.fn(groupsCreate),
       patch: vi.fn(async () => ({ ok: true as const, key, path: "", entry: { sessionId } })),
     });
     const connection = createGateway();
     connection.emit({
       hello: gatewayHelloForMethods(
-        ["sessions.groups.put", "sessions.patch"],
+        ["sessions.groups.create", "sessions.patch"],
         ["operator.read", "operator.write"],
       ),
     });
@@ -760,18 +788,18 @@ describe("sessions page new group", () => {
     page.remove();
     await Promise.all([first, second]);
     expect(signals[0]?.aborted).toBe(true);
-    expect(sessions.groupsPut).not.toHaveBeenCalled();
+    expect(sessions.groupsCreate).not.toHaveBeenCalled();
   });
 
   it("rejects a stale catalog write and lets the operator resubmit on the new connection", async () => {
     const pending = createDeferred<SessionGroupMutationResult>();
-    const groupsPut = vi
+    const groupsCreate = vi
       .fn<() => Promise<SessionGroupMutationResult>>()
       .mockResolvedValue("completed")
       .mockReturnValueOnce(pending.promise);
-    const { connection, page, sessions, messages } = await mount(groupsPut);
+    const { connection, page, sessions, messages } = await mount(groupsCreate);
     const created = page.requestNewCategory(key);
-    await waitForFast(() => expect(sessions.groupsPut).toHaveBeenCalledOnce());
+    await waitForFast(() => expect(sessions.groupsCreate).toHaveBeenCalledOnce());
     connection.emit({ client: createTestGatewayClient(async () => ({ profiles: [] })) });
     pending.resolve("completed");
     await created;
@@ -795,21 +823,56 @@ describe("sessions page new group", () => {
     });
     const created = page.requestNewCategory(key);
     page.result = sessionsResult([{ ...row, sessionId: "replacement-session" }], 2);
-    await waitForFast(() => expect(sessions.groupsPut).toHaveBeenCalledWith([group]));
+    await waitForFast(() => expect(sessions.groupsCreate).toHaveBeenCalledWith(group));
     expect(sessions.patch).not.toHaveBeenCalled();
     pending.resolve("completed");
     await created;
     expect(sessions.patch).toHaveBeenCalledExactlyOnceWith(...assignment);
     expect(vi.mocked(sessions.patch).mock.invocationCallOrder[0]).toBeGreaterThan(
-      vi.mocked(sessions.groupsPut).mock.invocationCallOrder[0]!,
+      vi.mocked(sessions.groupsCreate).mock.invocationCallOrder[0]!,
     );
     expect(messages).toEqual([failure]);
+  });
+
+  it("keeps both empty groups when two pages create from the same catalog", async () => {
+    let names: string[] = [];
+    const catalog = () => ({ groups: names.map((name, position) => ({ name, position })) });
+    const mountTab = async () => {
+      const { sessions, context } = liveSessions<{ name?: string; names?: string[] }>({
+        "sessions.list": () => sessionsResult([], 1),
+        "sessions.subscribe": () => ({ subscribed: true }),
+        "sessions.groups.list": catalog,
+        "sessions.groups.create": (params) => {
+          if (!params?.name) {
+            throw new Error("expected a group name");
+          }
+          names = [...new Set([...names, params.name])];
+          return catalog();
+        },
+        "sessions.groups.put": (params) => {
+          if (!params?.names) {
+            throw new Error("expected a replacement catalog");
+          }
+          names = params.names;
+          return catalog();
+        },
+      });
+      await sessions.groupsLoad();
+      expect(sessions.state.groups).toEqual([]);
+      return createRenderedPage(context, sessionsResult([], 1));
+    };
+
+    const [first, second] = await Promise.all([mountTab(), mountTab()]);
+    expect(
+      await Promise.all([first.rememberCustomGroup("Alpha"), second.rememberCustomGroup("Beta")]),
+    ).toEqual(["completed", "completed"]);
+    expect(names.toSorted()).toEqual(["Alpha", "Beta"]);
   });
 
   it("creates an empty group without assigning a row", async () => {
     const { page, sessions, messages } = await mount(async () => "completed");
     await page.requestNewCategory();
-    expect(sessions.groupsPut).toHaveBeenCalledWith([group]);
+    expect(sessions.groupsCreate).toHaveBeenCalledWith(group);
     expect(sessions.patch).not.toHaveBeenCalled();
     expect(messages).toEqual([null]);
   });
@@ -833,7 +896,7 @@ describe("sessions page new group", () => {
       const catalog = createDeferred<SessionGroupMutationResult>();
       const { page, sessions, connection } = await mount(() => catalog.promise);
       const operation = page.onAssignCategory(key, group);
-      await waitForFast(() => expect(sessions.groupsPut).toHaveBeenCalledWith([group]));
+      await waitForFast(() => expect(sessions.groupsCreate).toHaveBeenCalledWith(group));
       if (outcome === "retirement") {
         connection.emit({ client: createTestGatewayClient(async () => ({ profiles: [] })) });
         catalog.resolve("completed");
@@ -850,7 +913,7 @@ describe("sessions page new group", () => {
     page.result = sessionsResult([{ key, kind: "direct" }], 1);
     await page.requestNewCategory(key);
     expect(showInputDialog).not.toHaveBeenCalled();
-    expect(sessions.groupsPut).not.toHaveBeenCalled();
+    expect(sessions.groupsCreate).not.toHaveBeenCalled();
     expect(sessions.patch).not.toHaveBeenCalled();
     expect(page.error).toBe("Refresh");
   });

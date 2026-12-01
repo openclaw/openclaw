@@ -89,7 +89,7 @@ There are four separate pieces:
 
 ### Adding an account
 
-Open **Settings → Profile → Connected accounts**, select **Add account**, then choose a provider and sign-in method. Adding an account needs an identified connection with `operator.write`.
+Open **Settings → Profile → Saved accounts** and select **Add account**. When the list has just one provider with sign-in methods, that provider is already selected. If it has only one method, that is selected too. Choose among any remaining options, then select **Sign in**. Adding an account needs an identified connection with `operator.write`.
 
 - **Anthropic** accepts an API key for personal setup, not a Claude subscription token.
 - **OpenAI** offers API key, Codex login (device code), and Sign in with ChatGPT.
@@ -272,7 +272,7 @@ Personal involvement and hide/show choices live in private metadata on the logic
 
 The Inbox and its replay bookkeeping use the shared database's existing machine-state records, with no SQLite schema change. Mention annotations stay in the existing message JSON, and notification preferences use existing preference records. See [Inbox storage and retention](/reference/database-schemas#mentions-inbox).
 
-The Inbox works without browser notification permission. For optional alerts while away from the Control UI, enable **Someone mentions me** in [Notifications](/web/notifications#receive-human-mention-alerts). See [WebChat](/web/webchat#human-mention-delivery) for the send and retry contract.
+The Inbox works without browser notification permission. For optional alerts while away from the Control UI, enable **Someone mentions me** in [Notifications](/web/notifications#receive-human-mention-alerts). The same alerts can also reach your linked chat accounts as direct messages; see [chat app notifications](/web/notifications#receive-notifications-in-chat-apps). See [WebChat](/web/webchat#human-mention-delivery) for the send and retry contract.
 
 ## Agent-spawned sessions
 

@@ -30,6 +30,11 @@ compute replay reduced the archive from 2.24 GB to
 957 MB and median extraction plus offline installation from 31.5 to 12.2 seconds.
 This does not measure WAN transfer, PR completion time, or billed savings.
 
+With Boat selected, the dependency publisher also seeds Blacksmith's pnpm store
+for Testboxes. That extra Linux job skips exact dependency archives, Bun, Chromium,
+and code warming. It uses the existing 2-class runner and 20-minute deadline;
+Testboxes remain restore-only. See [cache routing](/ci/runners#boat-build-qualification).
+
 Gateway server tests use the same 16-file process bound in local full-suite runs
 and CI config/include selections. This retires the shared worker before retained
 module graphs exhaust a 16 GB runner on Bun. The CI shard keeps its original file
@@ -412,6 +417,11 @@ Eligible core-source and core-test PRs use targeted type checks when every selec
 Numeric test-budget records retain full guard coverage without widening an
 otherwise scoped source/test compiler and lint selection.
 
+Qualified source and root-test edits lint the changed files and their transitive
+consumers. Configuration inputs, missing files, and ambient declarations retain the
+full lint fallback. The central row keeps the complete test and root-file
+resource-safety scan when it replaces full scripts lint with selected files.
+
 Selected singleton compiler rows share setup in pairs within the existing
 two-compiler limit. Full stripes and rows carrying root partitions stay unchanged.
 
@@ -702,6 +712,10 @@ Auto-reply reply tests run files in parallel with two workers per compact group.
 The Gateway isolated/database-worker cohort keeps its two-worker budget, including
 roomy serial Blacksmith and hybrid jobs, to leave cold startup headroom within
 existing test deadlines. Other packed groups retain their existing caps.
+
+When new timings overflow the hourly hybrid plan, bounded split recovery retains
+the existing row cap and checks both native and hosted retry costs. See
+[capacity and shard weights](/ci/capacity).
 
 Commands tests share the existing worker budget across independent files. The
 Doctor session SQLite cases are split by operation while preserving the complete

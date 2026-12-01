@@ -1,5 +1,4 @@
 import type { ChatMetadataResult } from "../../lib/chat/chat-metadata-cache.ts";
-import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import {
   applyRemoteSlashCommandsResult,
   invalidateSessionSlashCommands,
@@ -7,11 +6,6 @@ import {
 } from "../../lib/chat/slash-command-catalog.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
-
-export type ChatSessionCommandCatalog = {
-  scope: string;
-  commands: readonly SlashCommandDef[];
-};
 
 const pendingRefreshes = new WeakMap<ChatPageHost, object>();
 

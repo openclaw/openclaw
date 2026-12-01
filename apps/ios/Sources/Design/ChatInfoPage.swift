@@ -5,6 +5,7 @@ import SwiftUI
 struct ChatInfoPage: View {
     let visit: ChatInfoVisit
     let writesDisabled: Bool
+    @Environment(ChatInfoCatalog.self) private var catalog
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.colorScheme) private var colorScheme
     @State private var scrolled = false
@@ -28,7 +29,7 @@ struct ChatInfoPage: View {
     }
 
     private var session: OpenClawChatSessionEntry? {
-        self.isCurrent ? self.visit.model.currentSessionEntry() ?? self.visit.session : self.visit.session
+        self.isCurrent ? self.visit.model.activeSessionEntry() ?? self.visit.session : self.visit.session
     }
 
     private var title: String {
@@ -38,6 +39,9 @@ struct ChatInfoPage: View {
 
     var body: some View {
         self.page
+            .onChange(of: self.visit.model.contextUsage, initial: true) { _, usage in
+                if self.isCurrent, let usage { self.catalog.usage = usage }
+            }
             .onChange(of: self.visit.model.errorText) { _, error in
                 if self.isCurrent,
                    let error { self.appModel.toasts.post(.failure(error)) }
@@ -113,10 +117,10 @@ struct ChatInfoPage: View {
             }
             ChatInfoMedia(visit: self.visit)
             ChatInfoSection("Automations") { ChatInfoAutomations(visit: self.visit) }
-            if let original = self.visit.usage {
+            if let usage = self.visit.model.contextUsage ?? self.catalog.usage {
                 ChatInfoSection("Context") {
                     ChatInfoContext(
-                        usage: self.isCurrent ? self.visit.model.contextUsage ?? original : original,
+                        usage: usage,
                         canCompact: !self.disabled && self.visit.model.canRequestSessionCompact,
                         compact: { self.visit.model.requestSessionCompact() })
                 }
@@ -154,7 +158,7 @@ struct ChatInfoPage: View {
             HStack(spacing: 10) {
                 self.action("Export", symbol: "square.and.arrow.up", perform: self.exportTranscript)
                     .accessibilityLabel(Text("Export chat"))
-                    .disabled(!self.isCurrent || self.visit.model.isLoading)
+                    .disabled(!self.canExport)
                 if ChatInfoVisit.offersArchive(
                     isProfile: self.visit.isProfile,
                     session: self.visit.session,
@@ -206,8 +210,12 @@ struct ChatInfoPage: View {
         }.buttonStyle(.plain)
     }
 
+    private var canExport: Bool {
+        self.isCurrent && (!self.visit.model.isLoading || !self.visit.model.messages.isEmpty)
+    }
+
     private func exportTranscript() {
-        guard self.isCurrent, !self.visit.model.isLoading else { return }
+        guard self.canExport else { return }
         var directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("OpenClawTranscripts", isDirectory: true)
         #if DEBUG
@@ -227,7 +235,7 @@ struct ChatInfoPage: View {
     }
 
     static func writeTranscript(for viewModel: OpenClawChatViewModel, in directory: URL) throws -> URL {
-        let title = viewModel.currentSessionEntry()?.displayName
+        let title = viewModel.activeSessionEntry()?.displayName
         let key = viewModel.sessionKey
         let filename = ChatTranscriptExporter.filename(sessionTitle: title, sessionKey: key)
         let markdown = ChatTranscriptExporter.markdown(

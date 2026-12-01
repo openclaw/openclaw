@@ -107,7 +107,7 @@ describe("single lifecycle publication", () => {
             ...h,
             removeChatRun: h.chatRunState.registry.remove,
           },
-          { runId, sessionKey, stopReason },
+          { runId, stopReason },
         ),
       ).toEqual({ aborted: true });
       expect(observedPhases).toEqual(["start", "error", "end"]);

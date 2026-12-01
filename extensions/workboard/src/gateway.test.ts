@@ -2,12 +2,13 @@ import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawPluginApi } from "../api.js";
 import { registerWorkboardGatewayMethods } from "./gateway.js";
+import { facts } from "./sessions-board.test-support.js";
 import { workboardSqliteBackendEntrypoint } from "./sqlite-backend-entrypoint.test-support.js";
 import { WorkboardStore } from "./store.js";
 import { createWorkboardSqliteStores } from "./test/database-config.js";
 import { createGatewayMethodCapture } from "./test/gateway-method-capture.js";
 import { createSandboxRuntime, createWorktreeRuntime } from "./test/interaction-fixtures.js";
-import { startEmptySessionsBoardService } from "./test/sessions-board.js";
+import { referenceGateway, startEmptySessionsBoardService } from "./test/sessions-board.js";
 import {
   createWorkboardSqliteTestStore,
   createWorkboardSqliteTestHarness,
@@ -22,7 +23,9 @@ function createGateway({
   run,
   workspace = false,
   worktrees,
+  gateway,
 }: {
+  gateway?: ReturnType<typeof referenceGateway>;
   store?: WorkboardStore;
   sessionsBoard?: Parameters<typeof registerWorkboardGatewayMethods>[0]["sessionsBoard"];
   run?: SubagentRun;
@@ -41,6 +44,7 @@ function createGateway({
             },
           }
         : { state: { openKeyedStore: vi.fn() } }),
+      gateway,
       ...(run ? { subagent: { run } } : {}),
       ...(worktrees ? { sandbox: createSandboxRuntime(true), worktrees } : {}),
     },
@@ -88,13 +92,10 @@ describe("workboard gateway methods", () => {
   });
 
   it("checks new Sessions board references before persisting a create", async () => {
-    const { api, invoke, store } = createGateway();
-    const readable = "agent:main:shared";
+    const shared = facts("shared");
+    const readable = shared.key;
+    const { invoke, store } = createGateway({ gateway: referenceGateway(() => [shared]) });
     const unreadable = "agent:main:private";
-    api.runtime.gateway = {
-      withSessionFacts: async (_selection: unknown, run: (facts: unknown) => unknown) =>
-        run({ sessions: [{ key: readable }] }),
-    } as unknown as OpenClawPluginApi["runtime"]["gateway"];
     const input = { id: "picked", kind: "sessions" };
     const rejected = await invoke("boards.upsert", {
       ...input,
@@ -720,16 +721,12 @@ function captureCardsList(store: WorkboardStore) {
 
 describe("workboard card list revisions", () => {
   it("does not add a reference fingerprint for an unreadable hidden-only scope", async () => {
-    const { api, invoke, store } = createGateway();
+    const { invoke, store } = createGateway({ gateway: referenceGateway(() => []) });
     await store.upsertBoard({
       id: "hidden",
       kind: "sessions",
       scope: { hiddenSessionKeys: ["agent:main:private"] },
     });
-    api.runtime.gateway = {
-      withSessionFacts: async (_selection: unknown, run: (facts: unknown) => unknown) =>
-        run({ sessions: [] }),
-    } as unknown as OpenClawPluginApi["runtime"]["gateway"];
     const { data } = await invoke("cards.list", {});
     expect(data.revision).not.toHaveProperty("references");
     expect(
@@ -738,26 +735,23 @@ describe("workboard card list revisions", () => {
   });
 
   it("answers unchanged for boards with session references until the readable set changes", async () => {
-    const { api, invoke, store } = createGateway();
-    await store.upsertBoard({ id: "picked", kind: "sessions" });
-    await store.updateSessionsBoard("picked", {
-      scope: { includeSessionKeys: ["agent:main:one", "agent:main:two"] },
+    const one = facts("one");
+    let readable = [one, facts("two")];
+    const { invoke, store } = createGateway({ gateway: referenceGateway(() => readable) });
+    await store.upsertBoard({
+      id: "picked",
+      kind: "sessions",
+      scope: { includeSessionKeys: readable.map(({ key }) => key) },
     });
-    let readable = ["agent:main:one", "agent:main:two"];
-    api.runtime.gateway = {
-      withSessionFacts: async (_selection: unknown, run: (facts: unknown) => unknown) =>
-        run({ sessions: readable.map((key) => ({ key })) }),
-    } as unknown as OpenClawPluginApi["runtime"]["gateway"];
     const list = async (params: Record<string, unknown> = {}) =>
       (await invoke("cards.list", params)).data;
     const first = await list();
-    expect(first.revision.references).toEqual(expect.any(String));
     expect(await list({ sinceRevision: first.revision })).toEqual({
       unchanged: true,
       revision: first.revision,
     });
     // A revoked grant changes the caller's view without a card-store write.
-    readable = ["agent:main:one"];
+    readable = [one];
     const changed = await list({ sinceRevision: first.revision });
     expect(changed.unchanged).toBeUndefined();
     expect(

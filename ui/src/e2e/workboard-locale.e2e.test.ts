@@ -90,7 +90,9 @@ suite.define(() => {
           const row = form.locator('[data-column-id="working"]');
           const name = form.locator(".workboard-board-draft__name input");
           await named(form, "button", locale === "fr" ? "Annuler" : "Cancel").waitFor();
-          if (locale === "fr") await name.fill("Unsaved locale draft");
+          if (locale === "fr") {
+            await name.fill("Unsaved locale draft");
+          }
           await row.click();
           await named(form, "combobox", locale === "fr" ? "Couleur" : "Color").waitFor();
           expect(await form.textContent()).not.toContain("workboard.boardColor");

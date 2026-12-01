@@ -212,7 +212,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
     }
 
     func watchSessionPullRequests(sessionKeys: [String]) async throws -> Bool? {
-        guard ActivityPillsFixture.isEnabled, !ActivityPillsFixture.goalOnly,
+        guard ActivityPillsFixture.isEnabled, !ActivityPillsFixture.goalOnly, !ActivityPillsFixture.statusMarks,
               let key = sessionKeys.first, ActivityPillsFixture.child(forKey: key) == nil else { return nil }
         let store = self.store
         Task {
@@ -231,6 +231,17 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
               ["progressCard.get", "progressCard.refresh"].contains(method)
         else { return nil }
         return true
+    }
+
+    /// The activity fixture's agent takes its time with a refresh, so the plan's working state stays on screen.
+    func refreshProgressCard(
+        sessionKey _: String,
+        agentID _: String?,
+        idempotencyKey _: String) async throws -> OpenClawChatProgressCardRefreshResult
+    {
+        guard ActivityPillsFixture.isEnabled else { throw CancellationError() }
+        try await Task.sleep(for: .seconds(60))
+        throw CancellationError()
     }
 
     func fetchProgressCard(sessionKey: String, agentID _: String?) async throws -> ProgressCard? {
@@ -564,7 +575,7 @@ actor LocalFixtureChatStore {
 
     init(fixture: LocalChatFixture) {
         self.fixture = fixture
-        self.messages = Self.seedMessages(fixture: fixture)
+        self.messages = PhotoAlbumFixture.messages ?? Self.seedMessages(fixture: fixture)
         self.modelID = fixture.modelID
         if Self.playsToolRunFixture || Self.commandStretchModel != nil {
             self.activeRunID = Self.toolRunID
@@ -681,8 +692,8 @@ actor LocalFixtureChatStore {
             thinkingLevel: self.thinkingLevel,
             // The progress card is read only for a session whose owner the history names.
             sessionInfo: OpenClawChatSessionInfo(
-                hasActiveRun: self.activeRunID != nil,
-                activeRunIds: self.activeRunID.map { [$0] },
+                hasActiveRun: self.historyRunID(normalizedSessionKey) != nil,
+                activeRunIds: self.historyRunID(normalizedSessionKey).map { [$0] },
                 key: owner.map { "agent:\($0):\(normalizedSessionKey)" },
                 agentId: owner),
             inFlightRun: startupSnapshot ?? self.duplicateReplaySessionKey.flatMap { _ in
@@ -1033,7 +1044,7 @@ actor LocalFixtureChatStore {
     func reset() {
         self.duplicateReplaySessionKey = nil
         self.duplicateReplayStarted = false
-        self.messages = Self.seedMessages(fixture: self.fixture)
+        self.messages = PhotoAlbumFixture.messages ?? Self.seedMessages(fixture: self.fixture)
         self.nestedSuccessPending = false
         self.reactionOverrides.removeAll()
         self.modelID = self.fixture.modelID
@@ -1450,9 +1461,28 @@ actor LocalFixtureChatStore {
                 transcriptMessageID: "fixture-step-answer"),
         ]
     }
+}
 
+extension LocalFixtureChatStore {
     /// Each chat is several screens tall; its first and latest rows carry markers.
     private static func chatSwitchTranscript(secondSession: Bool) -> [OpenClawChatMessage] {
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-session-links-fixture") {
+            let answer = secondSession
+                ? "The launch plan is ready for review."
+                : """
+                The schedule is in [Launch plan](/chat/main/~key/launch-plan).
+
+                The earlier draft was in [Previous plan](/chat/main/~key/previous-plan).
+                """
+            return [
+                Self.message(
+                    role: "user",
+                    text: "Where can I find the release schedule?",
+                    timestamp: 1,
+                    transcriptMessageID: "question"),
+                Self.message(role: "assistant", text: answer, timestamp: 2, transcriptMessageID: "answer"),
+            ]
+        }
         let id = secondSession ? "B" : "A"
         let topic = secondSession ? "launch plan" : "release checklist"
         let paragraph = String(repeating: "Notes for the \(topic), kept here for later review. ", count: 14)

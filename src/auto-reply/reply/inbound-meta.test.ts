@@ -253,8 +253,6 @@ describe("buildInboundUserContextPrefix", () => {
     name: string;
     context: Record<string, unknown>;
     expected: Record<string, unknown>;
-    envelope?: Parameters<typeof buildInboundUserContextPrefix>[1];
-    excludes?: string[];
   }>([
     {
       name: "includes the original source modality in per-turn conversation metadata",
@@ -283,14 +281,11 @@ describe("buildInboundUserContextPrefix", () => {
       context: { ChatType: "group", MessageSid: "msg-with-bad-ts", Timestamp: 1e20 },
       expected: { timestamp: undefined },
     },
-  ])("$name", ({ context, expected, envelope, excludes = [] }) => {
-    const text = buildInboundUserContextPrefix(context as TemplateContext, envelope);
+  ])("$name", ({ context, expected }) => {
+    const text = buildInboundUserContextPrefix(context as TemplateContext);
     const conversationInfo = parseConversationInfoPayload(text);
     for (const [field, value] of Object.entries(expected)) {
       expect(conversationInfo[field], field).toEqual(value);
-    }
-    for (const fragment of excludes) {
-      expect(text).not.toContain(fragment);
     }
   });
 
