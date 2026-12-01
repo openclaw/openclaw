@@ -38,7 +38,6 @@ export class WorktreesModel {
   records: WorktreeRecord[] = [];
   listLoaded = false;
   listFailed = false;
-  listRead: { result: Promise<void> } = { result: Promise.resolve() };
   private presentationLifetime = Promise.withResolvers<void>();
   error: string | null = null;
   operation: "row" | "create" | "gc" | null = null;
@@ -149,10 +148,7 @@ export class WorktreesModel {
     if (!options.preserveError) {
       this.error = null;
     }
-    const pending = this.listRequest.run(scope);
-    this.listRead = { result: Promise.race([pending, this.retired]) };
-    this.publish();
-    await pending;
+    await this.listRequest.run(scope);
   }
 
   private async runOperation(scope: GatewayConnectionScope, action: () => Promise<unknown>) {

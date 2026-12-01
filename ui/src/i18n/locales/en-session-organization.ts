@@ -328,6 +328,7 @@ const enSessionOrganization = {
     customRepository: "Enter another repository path…",
     customRef: "Enter a branch, tag, or commit…",
     empty: "No managed worktrees.",
+    reconnectToLoad: "Reconnect to load managed worktrees.",
     restorable: "Restorable",
     cleanupStopped: "Cleanup stopped",
     nestedRepositoryReason: "Save the nested Git repository outside this worktree before retrying.",

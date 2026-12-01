@@ -1,13 +1,4 @@
-import {
-  action,
-  createMemo,
-  createOptimistic,
-  Errored,
-  For,
-  latest,
-  Loading,
-  Show,
-} from "solid-js";
+import { action, createMemo, createOptimistic, For, Show } from "solid-js";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import {
@@ -16,6 +7,7 @@ import {
   SettingsRow,
   SettingsSection,
   SettingsStatus,
+  SettingsUnavailable,
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -84,14 +76,6 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
     onSnapshot: () => model.update(model.operatorAccess.canAdmin ? {} : { createOpen: false }),
   });
 
-  const receipt = createMemo(() => view().listRead);
-  const listRead = createMemo(() =>
-    receipt().result.then(() => {
-      if (!model.listLoaded && model.error) {
-        throw new Error(model.error);
-      }
-    }),
-  );
   const scope = createMemo(() => model.gateway.epoch);
   const pending = createMemo(() => {
     const epoch = scope();
@@ -205,7 +189,7 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
               tone="danger"
               role="alert"
               action={
-                <Show when={view().listLoaded && view().listFailed}>
+                <Show when={view().listFailed}>
                   <button
                     class="btn btn--sm"
                     disabled={!model.gateway.connected || busy()}
@@ -313,121 +297,110 @@ export function renderWorktreesView(model: WorktreesModel, view: () => Worktrees
                 }
               />
             </Show>
-            <Errored
-              fallback={(_error, reset) => (
-                <button
-                  class="btn"
-                  onClick={() => {
-                    void model.load();
-                    reset();
-                  }}
-                >
-                  {t("common.retry")}
-                </button>
-              )}
-            >
-              <Loading
-                on={latest(scope)}
-                fallback={<SettingsEmpty message={t("common.loading")} />}
-              >
-                {(latest(listRead), null)}
-                <Show
-                  when={records().length > 0}
-                  fallback={<SettingsEmpty message={t("worktrees.empty")} />}
-                >
-                  <For each={records()} keyed={(record) => record.id}>
-                    {(record) => (
-                      <SettingsRow
-                        title={
-                          <span class="worktree-row__name" title={record().name}>
-                            <span>{record().name.slice(0, -10)}</span>
-                            <span>{record().name.slice(-10)}</span>
-                          </span>
-                        }
-                        description={
-                          <>
-                            <Show when={!record().removedAt && record().cleanup}>
-                              {(cleanup) => <CleanupNotice cleanup={cleanup()} />}
-                            </Show>
-                            <details class="worktree-row__details">
-                              <summary title={record().repoRoot}>
-                                {repoLabels().get(record().repoRoot)}
-                              </summary>
-                              <span id={`worktree-repository-${record().id}`}>
-                                {record().repoRoot}
-                              </span>
-                              {" · "}
-                              {record().branch}
-                              {" · "}
-                              {owner(record())}
-                              {" · "}
-                              {formatRelativeTimestamp(record().lastActiveAt)}
-                            </details>
-                          </>
-                        }
-                        control={
-                          <>
-                            <Show when={record().removedAt || !record().cleanup}>
-                              <SettingsStatus
-                                kind={record().removedAt ? "muted" : "ok"}
-                                label={
-                                  record().removedAt
-                                    ? t("worktrees.restorable")
-                                    : t("common.active")
-                                }
-                              />
-                            </Show>
-                            <button
-                              class={[
-                                "btn btn--sm",
-                                {
-                                  danger:
-                                    !record().removedAt && record().cleanup?.state !== "preserved",
-                                },
-                              ]}
-                              title={
-                                view().operatorAccess.canAdmin
-                                  ? ""
-                                  : t("worktrees.adminRequiredTooltip")
-                              }
-                              aria-label={`${rowActionLabel(record())}: ${record().name}`}
-                              aria-describedby={`worktree-repository-${record().id}`}
-                              disabled={
-                                !model.gateway.connected ||
-                                !view().operatorAccess.canAdmin ||
-                                busy()
-                              }
-                              onClick={(event) => {
-                                const trigger = event.currentTarget;
-                                const epoch = model.gateway.readEpoch();
-                                void (async () => {
-                                  await mutate("row", () =>
-                                    record().removedAt
-                                      ? model.restore(record())
-                                      : model.removeWorktree(record()),
-                                  );
-                                  // A confirmation cannot restore its disabled invoker. Restore it
-                                  // after refresh only if this row remains and focus hasn't moved.
-                                  if (
-                                    epoch === model.gateway.readEpoch() &&
-                                    trigger.isConnected &&
-                                    document.activeElement === document.body
-                                  ) {
-                                    focusProgrammatically(trigger, { preventScroll: true });
-                                  }
-                                })();
-                              }}
-                            >
-                              {rowActionLabel(record())}
-                            </button>
-                          </>
-                        }
-                      />
-                    )}
-                  </For>
+            <Show
+              when={view().listLoaded}
+              fallback={
+                <Show when={!view().listFailed || !model.gateway.connected}>
+                  <SettingsUnavailable
+                    message={
+                      model.gateway.connected ? t("common.loading") : t("worktrees.reconnectToLoad")
+                    }
+                  />
                 </Show>
-              </Loading>
-            </Errored>
+              }
+            >
+              <Show
+                when={records().length > 0}
+                fallback={<SettingsEmpty message={t("worktrees.empty")} />}
+              >
+                <For each={records()} keyed={(record) => record.id}>
+                  {(record) => (
+                    <SettingsRow
+                      title={
+                        <span class="worktree-row__name" title={record().name}>
+                          <span>{record().name.slice(0, -10)}</span>
+                          <span>{record().name.slice(-10)}</span>
+                        </span>
+                      }
+                      description={
+                        <>
+                          <Show when={!record().removedAt && record().cleanup}>
+                            {(cleanup) => <CleanupNotice cleanup={cleanup()} />}
+                          </Show>
+                          <details class="worktree-row__details">
+                            <summary title={record().repoRoot}>
+                              {repoLabels().get(record().repoRoot)}
+                            </summary>
+                            <span id={`worktree-repository-${record().id}`}>
+                              {record().repoRoot}
+                            </span>
+                            {" · "}
+                            {record().branch}
+                            {" · "}
+                            {owner(record())}
+                            {" · "}
+                            {formatRelativeTimestamp(record().lastActiveAt)}
+                          </details>
+                        </>
+                      }
+                      control={
+                        <>
+                          <Show when={record().removedAt || !record().cleanup}>
+                            <SettingsStatus
+                              kind={record().removedAt ? "muted" : "ok"}
+                              label={
+                                record().removedAt ? t("worktrees.restorable") : t("common.active")
+                              }
+                            />
+                          </Show>
+                          <button
+                            class={[
+                              "btn btn--sm",
+                              {
+                                danger:
+                                  !record().removedAt && record().cleanup?.state !== "preserved",
+                              },
+                            ]}
+                            title={
+                              view().operatorAccess.canAdmin
+                                ? ""
+                                : t("worktrees.adminRequiredTooltip")
+                            }
+                            aria-label={`${rowActionLabel(record())}: ${record().name}`}
+                            aria-describedby={`worktree-repository-${record().id}`}
+                            disabled={
+                              !model.gateway.connected || !view().operatorAccess.canAdmin || busy()
+                            }
+                            onClick={(event) => {
+                              const trigger = event.currentTarget;
+                              const epoch = model.gateway.readEpoch();
+                              void (async () => {
+                                await mutate("row", () =>
+                                  record().removedAt
+                                    ? model.restore(record())
+                                    : model.removeWorktree(record()),
+                                );
+                                // A confirmation cannot restore its disabled invoker. Restore it
+                                // after refresh only if this row remains and focus hasn't moved.
+                                if (
+                                  epoch === model.gateway.readEpoch() &&
+                                  trigger.isConnected &&
+                                  document.activeElement === document.body
+                                ) {
+                                  focusProgrammatically(trigger, { preventScroll: true });
+                                }
+                              })();
+                            }}
+                          >
+                            {rowActionLabel(record())}
+                          </button>
+                        </>
+                      }
+                    />
+                  )}
+                </For>
+              </Show>
+            </Show>
           </SettingsSection>
         </SettingsPage>
       </SettingsWorkspace>
