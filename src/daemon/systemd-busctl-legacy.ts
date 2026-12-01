@@ -2,7 +2,7 @@
 // only accepts the effective-command reader's signatures, not arbitrary D-Bus.
 const MAX_BYTES = 1024 * 1024;
 const MAX_VALUES = 16_384;
-const SIGNATURES = new Set(["s", "o", "u", "b", "as", "a(sb)", "a(ssbt)", "a(sasbttttuii)"]);
+const SIGNATURES = new Set(["s", "o", "u", "t", "b", "as", "a(sb)", "a(ssbt)", "a(sasbttttuii)"]);
 const ESCAPES: Record<string, number> = {
   a: 7,
   b: 8,

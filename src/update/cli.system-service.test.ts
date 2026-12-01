@@ -10,6 +10,7 @@ import { registerUpdateCli } from "../cli/update-cli.js";
 import * as immutableUpdate from "../cli/update-cli/update-command-immutable.js";
 import { updateCommand } from "../cli/update-cli/update-command.js";
 import { SystemdServiceAccountRefusalError } from "../daemon/service-inspection-error.js";
+import { withSystemdRuntimeFilesystem } from "../daemon/systemd-runtime-filesystem.js";
 import { readSystemdServiceRuntimeEnvironment } from "../daemon/systemd-service-account-command.js";
 import * as installSource from "../infra/install-source-utils.js";
 import type * as registryTarget from "../infra/update-check-package-target.js";
@@ -434,13 +435,33 @@ it.each(["LD_LIBRARY_PATH", "LD_PRELOAD", "PAMName"])(
   },
 );
 
-it("keeps the package and service when the running unit's filesystem cannot be established", async () => {
+it("does not trust a main PID without a launcher or executor handoff", async () => {
   const refused = serviceAccountMismatch();
-  refused.mismatch.withRuntimeFilesystem = async () => {
-    throw new Error("Cannot verify the service's filesystem view.");
-  };
+  const property = (stdout: string) => ({
+    code: 0,
+    termination: "exit",
+    stdout: Buffer.from(stdout),
+    stderr: Buffer.alloc(0),
+  });
+  native.property
+    .mockResolvedValueOnce(
+      property('u 42\ns "/system.slice/test.service"\na(ssbt) 0\na(ssbt) 0\ns ""\ns ""'),
+    )
+    .mockResolvedValueOnce(property("u 42\nt 0"));
+  refused.mismatch.withRuntimeFilesystem = (options, probe) =>
+    withSystemdRuntimeFilesystem(
+      {
+        ...options,
+        destination: ":1.5",
+        unitPath: "/org/freedesktop/systemd1/unit/test",
+        launchPid: 0,
+        executable: serviceNode,
+      },
+      probe,
+    );
   native.command.mockRejectedValue(refused);
   await expect(updateCommand({ yes: true })).rejects.toThrow("filesystem view");
+  expect(native.property).toHaveBeenCalledTimes(2);
   expect(native.probe).not.toHaveBeenCalled();
   expect(native.install).not.toHaveBeenCalled();
   expect(native.restart).not.toHaveBeenCalled();

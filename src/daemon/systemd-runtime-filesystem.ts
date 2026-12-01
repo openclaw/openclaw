@@ -59,7 +59,7 @@ export async function withSystemdRuntimeFilesystem<T>(
     if (
       typeof pid !== "number" ||
       pid < 2 ||
-      pid !== params.launchPid ||
+      (params.launchPid !== 0 && pid !== params.launchPid) ||
       typeof cgroup !== "string" ||
       !cgroup.startsWith("/") ||
       directory !== "" ||
@@ -70,6 +70,18 @@ export async function withSystemdRuntimeFilesystem<T>(
       readOnly.length > 1
     ) {
       throw unavailable();
+    }
+    // daemon-reload can clear ExecStart's per-command PID without stopping the service.
+    // The executor's credentialled handoff survives that reload, but is reset on MAINPID= replacement.
+    // Older managers without this evidence must not treat a reported main PID alone as the launcher.
+    if (params.launchPid === 0) {
+      const [execPid, handoff] = await read(params.unitPath, "org.freedesktop.systemd1.Service", {
+        ExecMainPID: "u",
+        ExecMainHandoffTimestampMonotonic: "t",
+      });
+      if (execPid !== pid || typeof handoff !== "number" || handoff <= 0) {
+        throw unavailable();
+      }
     }
     const proc = await pin(`/proc/${pid}`);
     const root = await pin(`${proc}/root`);
@@ -92,7 +104,9 @@ export async function withSystemdRuntimeFilesystem<T>(
         .trimEnd()
         .split("\n")
         .map((line) => {
-          const [, , , , target, options] = line.split(" ");
+          const fields = line.split(" ");
+          const target = fields[4];
+          const options = fields[5];
           if (!target || !options) {
             throw unavailable();
           }

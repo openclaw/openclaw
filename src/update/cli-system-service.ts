@@ -194,7 +194,7 @@ export async function updateSystemServicePackage(
     "dist",
     runtimeProcessEntrypoints.daemonRuntimeProbe.distWorkerPath,
   );
-  const argv = [
+  const probeArguments = [
     "/bin/sh",
     "-s",
     "--",
@@ -212,7 +212,9 @@ export async function updateSystemServicePackage(
     },
     (prefix) =>
       runCommandWithTimeout(
-        prefix ? [...prefix, ...argv] : serviceAccountArgv({ runuser, account, argv }),
+        prefix
+          ? [...prefix, ...probeArguments]
+          : serviceAccountArgv({ runuser, account, argv: probeArguments }),
         {
           baseEnv: {},
           env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" },
