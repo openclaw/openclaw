@@ -92,10 +92,13 @@ export async function withSystemdRuntimeFilesystem<T>(
         .trimEnd()
         .split("\n")
         .map((line) => {
-          const fields = line.split(" ");
+          const [, , , , target, options] = line.split(" ");
+          if (!target || !options) {
+            throw unavailable();
+          }
           return {
-            target: decodeMountInfoPath(fields[4]),
-            options: fields[5].split(","),
+            target: decodeMountInfoPath(target),
+            options: options.split(","),
           };
         });
       const pkg = await fs.realpath(params.root);
@@ -151,6 +154,8 @@ export async function withSystemdRuntimeFilesystem<T>(
       if (
         passwd.code !== 0 ||
         name !== params.account ||
+        !uid ||
+        !gid ||
         !/^[1-9]\d*$/u.test(uid) ||
         !/^[1-9]\d*$/u.test(gid) ||
         Number(uid) >= 0xffffffff ||

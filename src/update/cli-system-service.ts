@@ -161,7 +161,8 @@ export async function updateSystemServicePackage(
     });
   });
   const script = resolveRuntimeScriptPosition(unit.programArguments).position;
-  if (typeof script !== "number") {
+  const entry = typeof script === "number" ? unit.programArguments[script] : undefined;
+  if (!entry) {
     throw new Error(`The recorded runtime flags could not be identified. ${nextStep}`);
   }
   const environment = await unit
@@ -206,7 +207,7 @@ export async function updateSystemServicePackage(
       root,
       account,
       probePath,
-      entry: unit.programArguments[script],
+      entry,
       timeoutMs: Math.min(remaining(), 10_000),
     },
     (prefix) =>
