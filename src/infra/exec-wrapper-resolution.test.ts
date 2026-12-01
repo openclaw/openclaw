@@ -134,6 +134,10 @@ describe("unwrapEnvInvocation", () => {
       ["env", "--", "FOO=bar", "bash", "-lc", "echo hi"],
       ["bash", "-lc", "echo hi"],
     ],
+    [
+      ["env", "--", "--", "/usr/bin/printf", "ok"],
+      ["--", "/usr/bin/printf", "ok"],
+    ],
     [["env", "-"], null],
     [["env", "--"], null],
     [["env", "--bogus", "bash", "-lc", "echo hi"], null],
@@ -231,6 +235,12 @@ describe("resolveDispatchWrapperTrustPlan", () => {
 
   test("still allows non-semantic dashdash env passthrough", () => {
     expect(resolveDispatchWrapperTrustPlan(["env", "--", "bash", "-lc", "echo hi"]).policyBlocked).toBe(false);
+  });
+
+  test("preserves a repeated separator in the command position", () => {
+    // GNU env consumes only the first option separator; a second `--` is the
+    // program name, so approval must match `--` rather than `printf`.
+    expect(resolveDispatchWrapperTrustPlan(["env", "--", "--", "/usr/bin/printf", "ok"]).argv[0]).toBe("--");
   });
 
   test.each([

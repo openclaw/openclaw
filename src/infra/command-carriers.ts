@@ -197,7 +197,7 @@ export function parseEnvInvocationPrelude(
       assignmentKeys.push(token.slice(0, token.indexOf("=")));
       continue;
     }
-    if (token === "-" || token === "--") {
+    if (optionsAllowed && (token === "-" || token === "--")) {
       // GNU coreutils treats a bare `-` as `-i` (clear the inherited
       // environment) and still accepts `KEY=VALUE` assignments afterwards;
       // `--` also leaves assignment operands in play. Both only terminate
@@ -208,6 +208,10 @@ export function parseEnvInvocationPrelude(
       // every following token is an assignment until the first
       // non-assignment token, which starts the command. After `--`, option
       // flags end too, and the first non-assignment token is the command.
+      // Separators are only syntax while options are still being parsed:
+      // once option processing has ended, a `-`/`--` token is the command
+      // operand itself (GNU env execs a program named `--`), so it must be
+      // preserved in the carried argv rather than skipped.
       optionsAllowed = false;
       if (token === "-") {
         usesModifiers = true;
