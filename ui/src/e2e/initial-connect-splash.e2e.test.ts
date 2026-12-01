@@ -386,68 +386,66 @@ suite.define(() => {
         terminalEnabled: true,
       });
 
-    await page.goto(suite.server.baseUrl);
-    await page.waitForURL("**/settings/model-providers?firstRun=1");
-    expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
-    await gateway.waitForRequest("openclaw.setup.detect");
-    expect(await gateway.getRequests("openclaw.setup.detect")).toHaveLength(1);
-    await page.getByRole("heading", { name: "Models", exact: true }).waitFor();
-    // Slow discovery never holds the provider catalog.
-    const catalog = page.locator("[data-models-catalog]");
-    await catalog.getByRole("heading", { name: "Connect a provider", exact: true }).waitFor();
-    expect(await page.locator(".model-setup-discovery").count()).toBe(0);
-    expect(await page.locator(".connect-splash").count()).toBe(0);
-    expect([...requestedWorkspaceModules]).toEqual([]);
-    await page.setViewportSize({ height: 844, width: 390 });
-    await expectNoHorizontalOverflow(page);
-    await page.setViewportSize(viewport);
+      await page.goto(suite.server.baseUrl);
+      await page.waitForURL("**/settings/model-providers?firstRun=1");
+      expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
+      await gateway.waitForRequest("openclaw.setup.detect");
+      expect(await gateway.getRequests("openclaw.setup.detect")).toHaveLength(1);
+      await page.getByRole("heading", { name: "Models", exact: true }).waitFor();
+      // Slow discovery never holds the provider catalog.
+      const catalog = page.locator("[data-models-catalog]");
+      await catalog.getByRole("heading", { name: "Connect a provider", exact: true }).waitFor();
+      expect(await page.locator(".model-setup-discovery").count()).toBe(0);
+      expect(await page.locator(".connect-splash").count()).toBe(0);
+      expect([...requestedWorkspaceModules]).toEqual([]);
+      await expectNoHorizontalOverflow(page);
 
-    const catalogTop = await catalog.evaluate((section) => section.getBoundingClientRect().top);
-    await gateway.resolveDeferred("openclaw.setup.detect", {
-      candidates: [
-        {
-          kind: "claude-cli",
-          brandId: "claude",
-          label: "Claude Code",
-          detail: "Installed, not signed in",
-          modelRef: "claude-cli/claude-opus-5",
-          recommended: false,
-          credentials: false,
-        },
-      ],
-      manualProviders: [{ id: "openai", brandId: "openai", label: "OpenAI" }],
-      authOptions: [
-        {
-          id: "openai-oauth",
-          brandId: "openai",
-          label: "OpenAI",
-          kind: "oauth",
-          featured: true,
-        },
-      ],
-      prepareOptions: [
-        { id: "ollama", brandId: "ollama", label: "Ollama" },
-        { id: "lmstudio", brandId: "lmstudio", label: "LM Studio" },
-      ],
-      setupComplete: false,
-      workspace: "/tmp/openclaw-e2e",
-    });
-    const candidates = page.locator('[data-candidate-kind="claude-cli"]');
-    await candidates.waitFor();
-    expect(await candidates.textContent()).toContain("Claude Code");
-    // Discovery finished after the catalog painted: its results render below, nothing moves.
-    expect(await catalog.evaluate((section) => section.getBoundingClientRect().top)).toBe(
-      catalogTop,
-    );
-    const catalogBottom = await catalog.evaluate(
-      (section) => section.getBoundingClientRect().bottom,
-    );
-    const candidateTop = await candidates.evaluate((row) => row.getBoundingClientRect().top);
-    expect(candidateTop).toBeGreaterThanOrEqual(catalogBottom);
-    expect([...requestedWorkspaceModules]).toEqual([]);
-    await page.setViewportSize({ height: 844, width: 390 });
-    await expectNoHorizontalOverflow(page);
-  });
+      const catalogTop = await catalog.evaluate((section) => section.getBoundingClientRect().top);
+      await gateway.resolveDeferred("openclaw.setup.detect", {
+        candidates: [
+          {
+            kind: "claude-cli",
+            brandId: "claude",
+            label: "Claude Code",
+            detail: "Installed, not signed in",
+            modelRef: "claude-cli/claude-opus-5",
+            recommended: false,
+            credentials: false,
+          },
+        ],
+        manualProviders: [{ id: "openai", brandId: "openai", label: "OpenAI" }],
+        authOptions: [
+          {
+            id: "openai-oauth",
+            brandId: "openai",
+            label: "OpenAI",
+            kind: "oauth",
+            featured: true,
+          },
+        ],
+        prepareOptions: [
+          { id: "ollama", brandId: "ollama", label: "Ollama" },
+          { id: "lmstudio", brandId: "lmstudio", label: "LM Studio" },
+        ],
+        setupComplete: false,
+        workspace: "/tmp/openclaw-e2e",
+      });
+      const candidates = page.locator('[data-candidate-kind="claude-cli"]');
+      await candidates.waitFor();
+      expect(await candidates.textContent()).toContain("Claude Code");
+      // Discovery finished after the catalog painted: its results render below, nothing moves.
+      expect(await catalog.evaluate((section) => section.getBoundingClientRect().top)).toBe(
+        catalogTop,
+      );
+      const catalogBottom = await catalog.evaluate(
+        (section) => section.getBoundingClientRect().bottom,
+      );
+      const candidateTop = await candidates.evaluate((row) => row.getBoundingClientRect().top);
+      expect(candidateTop).toBeGreaterThanOrEqual(catalogBottom);
+      expect([...requestedWorkspaceModules]).toEqual([]);
+      await expectNoHorizontalOverflow(page);
+    },
+  );
 
   it.each(["entrance", "ancestor entrance", "lazy content"] as const)(
     "captures recovery pixels after %s readiness despite perpetual descendant animation",
