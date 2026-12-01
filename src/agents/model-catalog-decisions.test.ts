@@ -781,9 +781,9 @@ describe("catalog decisions with prepared CLI auth directories", () => {
         ...runtimeAvailable,
         runtimeAuth: { id: "google-gemini-cli", source: "native" },
       });
-      // The release route resolver can leave automatic provider readiness indeterminate.
+      // Reused account listings make automatic provider readiness determinate, as on main.
       const automatic = menu(false, "auto").evaluateEntry(google);
-      expect(automatic.availability).toBeUndefined();
+      expect(automatic.availability).toBe(false);
       expect(automatic.runtimeAuth).toBeUndefined();
       const apiAccount = decisions({
         cfg: runtimeConfig({ "google/*": "google-gemini-cli" }),
