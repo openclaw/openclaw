@@ -1251,6 +1251,9 @@ const config = {
     // Direct release-checkout and global-package boundary tests consume these helpers;
     // the full-tree scan still audits their exports against those consumers.
     "src/cli/update-cli/update-command-git.ts": ["exports"],
+    // Stable lacks the formatUserFacingError hook. Keep the Google plan formatter's
+    // direct test seam until that hook lands; the full-tree scan audits its consumer.
+    [bundledPluginFile("google", "plan-errors.ts")]: ["exports"],
     // These in-module helpers are direct seams in compaction-floor.test.ts and
     // package-release-retention.test.ts. The full-tree scan verifies those consumers.
     "packages/agent-core/src/harness/compaction/compaction-floor.ts": ["exports"],

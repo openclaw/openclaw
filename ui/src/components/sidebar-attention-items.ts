@@ -150,7 +150,7 @@ export function compactCronAttentionJob(job: CronCompactJob): CronAttentionJob {
   };
 }
 
-export function cronOverdueAt(job: CronAttentionJob, schedulerEnabled: boolean | null): number {
+function cronOverdueAt(job: CronAttentionJob, schedulerEnabled: boolean | null): number {
   return schedulerEnabled !== false &&
     job.enabled &&
     !isCronJobRunning(job) &&
