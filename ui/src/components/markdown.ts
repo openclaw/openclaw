@@ -132,6 +132,13 @@ function decorateMarkdownAnchor(node: Element): void {
       node.removeAttribute("rel");
       node.removeAttribute("target");
       node.setAttribute("data-app-route", "");
+      if (node.dataset.templatePackage) {
+        // The same decoration runs for settled HTML and the streaming DOM renderer.
+        const art = node.ownerDocument.createElement("openclaw-template-artwork");
+        art.dataset.templatePackage = node.dataset.templatePackage;
+        node.prepend(art);
+        void import("./template-reference-artwork.tsx").catch(() => undefined);
+      }
       return;
     }
   } catch {

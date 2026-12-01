@@ -584,12 +584,14 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
         false,
         "dark",
       );
+      const description = "Reviews weekly progress and suggests next steps. ".repeat(60).trim();
       const longMessage = weeklyAutomations[1]!.message + "\n\n" + "reference_".repeat(80);
       await gateway.setMethodResponse("templates.catalog.detail", {
         detail: {
           ...workflowOperator,
           version: "1.2.0",
           agentId: "workflow-operator",
+          agentDescription: description,
           contents: {
             instructions: [{ name: "AGENTS.md", source: "AGENTS.md" }],
             skills: [],
@@ -646,9 +648,37 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       await second.waitFor({ state: "hidden" });
       expect(await midweek.evaluate((element) => element.matches(":focus"))).toBe(true);
 
+      expect(await detail.getByRole("heading", { name: /^(Skills|Plugins)$/ }).count()).toBe(0);
       await page.goto(`${server.baseUrl}chat/main`);
+      await gateway.deferNext("templates.catalog.detail");
       await page.locator("a.markdown-template-link").first().click();
       const shell = page.getByRole("dialog", { name: "Template details", exact: true });
+      const loading = shell.getByRole("status", { name: "Loading template contents…" });
+      await loading.waitFor({ timeout: 5000 });
+      expect(await loading.textContent()).toBe("");
+      const add = shell.getByRole("button", { name: "Add", exact: true });
+      expect(await add.isDisabled()).toBe(true);
+      await gateway.resolveDeferred("templates.catalog.detail");
+      const summary = shell.getByText(description, { exact: true });
+      await summary.waitFor();
+      expect(await loading.count()).toBe(0);
+      expect(await shell.getByRole("button", { name: /Skills|Plugins|Show more/ }).count()).toBe(0);
+      expect(await add.isEnabled()).toBe(true);
+      // The final line is reachable by scrolling the body; neither it nor the rows sit under Add.
+      const lastLineVisible = await summary.evaluate((element) => {
+        const body = element.closest(".template-preview__body");
+        if (!body) {
+          return false;
+        }
+        element.scrollIntoView({ block: "end" });
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const last = [...range.getClientRects()].at(-1)!;
+        const bounds = body.getBoundingClientRect();
+        return last.top >= bounds.top - 1 && last.bottom <= bounds.bottom + 1;
+      });
+      expect(lastLineVisible).toBe(true);
+      expect(await shell.getByRole("button", { name: /Workspace files/ }).count()).toBe(1);
       await shell.getByRole("button", { name: /Automations/ }).click();
       const previewRow = shell.getByRole("button", { name: /Weekly brief/ });
       await previewRow.getByText(weeklySchedule, { exact: true }).waitFor();
@@ -661,6 +691,56 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       expect(await gateway.getRequests("templates.add.apply")).toHaveLength(0);
     },
   );
+
+  it("shares reference artwork and a three-line preview across keyboard and pointer intent", async () => {
+    const entry = {
+      ...workflowOperator,
+      iconUrl: new URL("favicon-32.png", server.baseUrl).href,
+      summary: "A long catalog description that should stay readable in the full preview. ".repeat(
+        10,
+      ),
+    };
+    const { page, gateway } = await fixture(undefined, entry, undefined, true);
+    const method = "templates.catalog.search";
+    const match = { query: entry.packageName };
+    await page.goto(`${server.baseUrl}chat/main`);
+    const links = page.locator("a.markdown-template-link");
+    const first = links.first();
+    const other = links.nth(1);
+    await first.focus();
+    const card = page.locator(".template-reference-card");
+    await card.waitFor();
+    const status = card.getByRole("status", { name: "Loading templates…" });
+    expect(await status.count()).toBe(1);
+    expect(await status.textContent()).toBe("");
+    const action = card.getByRole("button", { name: "View template", exact: true });
+    // Layout coordinates exclude the popover's scale-in animation; offsetTop rounds to pixels.
+    const actionTop = () => action.evaluate((el: HTMLElement) => el.offsetTop);
+    await first.locator("openclaw-template-artwork svg").waitFor();
+    const loadingTop = await actionTop();
+    await gateway.resolveDeferred(method);
+    expect(await page.getByRole("link", { name: "Workflow Operator", exact: true }).count()).toBe(
+      1,
+    );
+    await card.getByText(entry.summary.trim(), { exact: true }).waitFor();
+    const summary = card.locator("p");
+    expect(
+      await summary.evaluate(
+        (el) => el.clientHeight / Number.parseFloat(getComputedStyle(el).lineHeight),
+      ),
+    ).toBeCloseTo(3, 1);
+    expect(Math.abs((await actionTop()) - loadingTop)).toBeLessThanOrEqual(1);
+    for (const anchor of [first, other]) {
+      await expect
+        .poll(() =>
+          anchor.locator("img").evaluateAll((images) => images.map((image) => image.currentSrc)),
+        )
+        .toEqual([entry.iconUrl]);
+    }
+    await other.hover();
+    await card.getByText(entry.summary.trim(), { exact: true }).waitFor();
+    expect(await gateway.getRequests(method, match)).toHaveLength(1);
+  });
 
   it("keeps the inline preview shell stable through category and file navigation", async () => {
     const { page, gateway } = await fixture();
