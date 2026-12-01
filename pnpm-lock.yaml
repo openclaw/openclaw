@@ -3031,6 +3031,9 @@ importers:
       micromark-extension-gfm-table:
         specifier: 2.1.2
         version: 2.1.2
+      micromark-util-decode-string:
+        specifier: 2.0.1
+        version: 2.0.1
       yaml:
         specifier: 2.9.1
         version: 2.9.1

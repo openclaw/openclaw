@@ -64,6 +64,7 @@
     "mdast-util-gfm-table": "2.0.0",
     "micromark": "4.0.3",
     "micromark-extension-gfm-table": "2.1.2",
+    "micromark-util-decode-string": "2.0.1",
     "yaml": "2.9.1"
   }
 }

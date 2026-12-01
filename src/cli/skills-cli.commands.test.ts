@@ -209,7 +209,7 @@ describe("skills cli commands", () => {
           "cat src/example.ts",
           "```",
           "Run `cat src/example.ts` or write `./output.json`.",
-          "See another checkout’s docs/tips.md, {baseDir}/references/Makefile and &#10; src/missing.ts.",
+          "See another checkout’s docs/tips.md, {baseDir}/references/Makefile and ../Dockerfile. Check&#10;src/missing.ts.",
         ].join("\r\n"),
       );
       await expectFailure(["lint", root, "--json"]);
@@ -220,6 +220,7 @@ describe("skills cli commands", () => {
           { file, line: 6, target: "scripts/helper.py" },
           { file, line: 9, target: "./appendix.md" },
           { file, line: 15, target: "{baseDir}/references/Makefile" },
+          { file, line: 15, target: "../Dockerfile" },
           { file, line: 15, target: "src/missing.ts" },
         ],
       });
@@ -227,6 +228,7 @@ describe("skills cli commands", () => {
       await fs.writeFile(path.join(root, "scripts", "helper.py"), "");
       await fs.writeFile(path.join(dir, "appendix.md"), "");
       await fs.writeFile(path.join(dir, "references", "Makefile"), "");
+      await fs.writeFile(path.join(dir, "..", "Dockerfile"), "");
       await fs.writeFile(path.join(root, "src", "missing.ts"), "");
       stdout.length = 0;
       await run(["lint", dir]);
