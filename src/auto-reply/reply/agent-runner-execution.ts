@@ -43,7 +43,7 @@ import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { notifyPreparedAgentRunStart } from "../agent-run-start.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
-import { prepareReplyTurnExecution } from "./agent-runner-admission.js";
+import { prepareReplyTurnExecution, readRunReplyOrigin } from "./agent-runner-admission.js";
 import {
   clearRecoveredAutoFallbackPrimaryProbeSelection,
   resolveRunAfterAutoFallbackPrimaryProbeRecheck,
@@ -154,6 +154,7 @@ async function executeAgentTurnInternalLoop(
   if (params.sessionKey) {
     registerAgentRunContext(runId, {
       sessionKey: params.sessionKey,
+      ...readRunReplyOrigin(params.sessionCtx),
       ...(params.followupRun.run.sessionId ? { sessionId: params.followupRun.run.sessionId } : {}),
       agentId: params.followupRun.run.agentId,
       lifecycleGeneration,

@@ -3144,14 +3144,6 @@ final class TalkModeManager {
         guard await context.gateway.currentRoute() == context.route else { throw CancellationError() }
         guard let json = try JSONSerialization.jsonObject(with: res) as? [String: Any] else { return nil }
         guard let messages = json["messages"] as? [[String: Any]] else { return nil }
-        return Self.latestAssistantText(messages: messages, runId: runId, since: since)
-    }
-
-    private static func latestAssistantText(
-        messages: [[String: Any]],
-        runId: String,
-        since: Double?) -> String?
-    {
         for msg in messages.reversed() {
             guard (msg["role"] as? String) == "assistant" else { continue }
             let metadata = msg["__openclaw"] as? [String: Any]
@@ -3163,8 +3155,10 @@ final class TalkModeManager {
             {
                 continue
             }
-            guard let content = msg["content"] as? [[String: Any]] else { continue }
-            let text = content.compactMap { $0["text"] as? String }.joined(separator: "\n")
+            guard let message = try? GatewayPayloadDecoding.decode(AnyCodable(msg), as: OpenClawChatMessage.self),
+                  message.isCompletedReply
+            else { continue }
+            let text = ChatMessageVisibleText.visibleText(in: message)
             if let trimmed = text.trimmedNonEmpty {
                 return trimmed
             }
@@ -4609,14 +4603,6 @@ extension TalkModeManager {
 
     static func _test_isPCMFormatRejectedByAPI(_ error: Error?) -> Bool {
         self.isPCMFormatRejectedByAPI(error)
-    }
-
-    static func _test_latestAssistantText(
-        messages: [[String: Any]],
-        runId: String,
-        since: Double? = nil) -> String?
-    {
-        self.latestAssistantText(messages: messages, runId: runId, since: since)
     }
 
     func _test_applyLoadedTalkConfig(_ parsed: TalkModeGatewayConfigState) {

@@ -1,6 +1,9 @@
 import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { get } from "node:http";
+import { createServer } from "node:net";
 import type { OpenClawPluginApi, ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import type { OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
+import { WizardCancelledError } from "openclaw/plugin-sdk/setup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerGooglePlanChatPaste } from "./plan-chat-paste.js";
 import { googlePlanAuthMethod, refreshGooglePlanCredential } from "./plan-oauth.js";
@@ -240,4 +243,105 @@ describe("Sign in with Google (AI Ultra)", () => {
       ]);
     },
   );
+
+  function remoteSignIn(onPrompt: (authorizeUrl: URL) => Promise<string>) {
+    let authorizeUrl: URL | undefined;
+    return {
+      config: {},
+      isRemote: true,
+      openUrl: async () => {},
+      runtime: { log: () => {} },
+      prompter: {
+        note: async () => {},
+        progress: () => ({ update: () => {}, stop: () => {} }),
+      },
+      existingProfiles: [],
+      oauth: {
+        createVpsAwareHandlers: () => ({
+          onAuth: async ({ url }: { url: string }) => {
+            authorizeUrl = new URL(url);
+          },
+          onPrompt: async () => await onPrompt(authorizeUrl!),
+        }),
+      },
+    } as unknown as ProviderAuthContext;
+  }
+
+  // The SSH-tunnel answer: Google's redirect reaches the loopback listener.
+  function answerOnListener(authorizeUrl: URL) {
+    const callback = new URL(authorizeUrl.searchParams.get("redirect_uri")!);
+    callback.searchParams.set("code", "auth-code");
+    callback.searchParams.set("state", authorizeUrl.searchParams.get("state")!);
+    setImmediate(() => get(callback, (response) => response.resume()));
+  }
+
+  function stubPlanToken(nonce: () => string | null) {
+    const codes: Array<string | null> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        codes.push(formBody(init).get("code"));
+        return Response.json({
+          access_token: "access",
+          expires_in: 3599,
+          refresh_token: "refresh",
+          scope: "openid https://www.googleapis.com/auth/generative-language.peruserquota",
+          id_token: `e30.${Buffer.from(
+            JSON.stringify({
+              iss: "https://accounts.google.com",
+              aud: CLIENT_ID,
+              sub: "1076915035",
+              email: "user@example.com",
+              nonce: nonce(),
+              exp: Math.floor(Date.now() / 1000) + 3600,
+            }),
+          ).toString("base64url")}.sig`,
+        });
+      }),
+    );
+    return codes;
+  }
+
+  it.each([
+    [
+      "a pasted address from another sign-in",
+      async () => "http://127.0.0.1:8787/oauth2callback?code=other&state=another-sign-in-state",
+    ],
+    [
+      "a prompt that cannot run",
+      async () => {
+        throw new Error("Setup connection closed.");
+      },
+    ],
+  ])("still finishes a remote sign-in on the listener after %s", async (_name, paste) => {
+    let nonce: string | null = null;
+    const codes = stubPlanToken(() => nonce);
+    const ctx = remoteSignIn(async (authorizeUrl) => {
+      nonce = authorizeUrl.searchParams.get("nonce");
+      answerOnListener(authorizeUrl);
+      return await paste();
+    });
+
+    const result = await googlePlanAuthMethod.run(ctx);
+
+    expect(codes).toEqual(["auth-code"]);
+    expect(result.profiles[0]?.profileId).toBe("google:1076915035");
+  });
+
+  it("ends a remote sign-in and frees its port when the paste prompt is cancelled", async () => {
+    const cancelled = new WizardCancelledError();
+    const ctx = remoteSignIn(async () => {
+      throw cancelled;
+    });
+
+    // Before the fix the sign-in waited for the loopback listener's 10-minute timeout.
+    await expect(googlePlanAuthMethod.run(ctx)).rejects.toBe(cancelled);
+    const server = createServer();
+    const listening = Promise.withResolvers<void>();
+    server.once("error", listening.reject).listen(8787, "127.0.0.1", listening.resolve);
+    await listening.promise;
+    const closed = Promise.withResolvers<void>();
+    server.close(() => closed.resolve());
+    await closed.promise;
+  });
 });
