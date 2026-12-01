@@ -78,6 +78,7 @@ import {
 } from "./state-upgrade-databases.js";
 import {
   beginStateUpgradeRestore,
+  captureStateUpgradeConvergenceRestore,
   pruneGenerations,
   publishStateUpgradeRestore,
   type StateUpgradeRestore,
@@ -344,16 +345,17 @@ export async function upgradeStateDirectory(params: {
             );
           }
         }
+        const restoreTargets = [
+          ...protectedTargets,
+          ...(configWritePending || includeRepair
+            ? [{ path: snapshot.path, engine: "file" as const }]
+            : []),
+          ...(includeRepair && includeTarget
+            ? [{ path: includeTarget, engine: "file" as const }]
+            : []),
+        ];
         const completeRestore = await publishStateUpgradeRestore(restore, {
-          targets: [
-            ...protectedTargets,
-            ...(configWritePending || includeRepair
-              ? [{ path: snapshot.path, engine: "file" as const }]
-              : []),
-            ...(includeRepair && includeTarget
-              ? [{ path: includeTarget, engine: "file" as const }]
-              : []),
-          ],
+          targets: restoreTargets,
           config,
         });
         const migrationResult = await runWithDoctorMigrationBackup(
@@ -492,80 +494,98 @@ export async function upgradeStateDirectory(params: {
                   });
                 }
               }
+            } finally {
+              await closeOpenClawStateDatabaseAsync();
+            }
+            admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
+            if (upgraded || heartbeatMigration || dataPlanningFailed) {
+              try {
+                dataMigrations = await planDoctorStartupMigrations({ cfg: config, env });
+              } catch (error) {
+                warnMigration("automation migration planning", error);
+              }
+            }
+            const beforeConvergence = upgraded;
+            let rollback: (() => Promise<void>) | undefined;
+            let migrationName = "config migration";
+            try {
+              if (
+                convergenceNeeded &&
+                (configWritePending ||
+                  includeRepair ||
+                  dataMigrations.some((owner) => owner.pending === "work"))
+              ) {
+                rollback = await captureStateUpgradeConvergenceRestore({
+                  stateDir,
+                  generation: buildId ?? VERSION,
+                  targets: restoreTargets,
+                  config,
+                });
+              }
               if (configRepair && (configWritePending || heartbeatMigration)) {
-                try {
-                  await commitAutomaticConfigRepair(
-                    configRepair,
-                    snapshot,
-                    heartbeatMigration
-                      ? async (current) => {
-                          const source = normalizeHeartbeatRepairSource(current);
-                          const retired = await retireHeartbeatWithDoctor(
-                            source.sourceConfig,
-                            env,
-                            (warnings) => log.warn(warnings.join("\n")),
+                await commitAutomaticConfigRepair(
+                  configRepair,
+                  snapshot,
+                  heartbeatMigration
+                    ? async (current) => {
+                        const source = normalizeHeartbeatRepairSource(current);
+                        const retired = await retireHeartbeatWithDoctor(
+                          source.sourceConfig,
+                          env,
+                          (warnings) => log.warn(warnings.join("\n")),
+                        );
+                        if (!isDeepStrictEqual(retired, heartbeatMigration.config)) {
+                          throw new Error(
+                            "Heartbeat migration changed after validation; config was retained.",
                           );
-                          if (!isDeepStrictEqual(retired, heartbeatMigration.config)) {
-                            throw new Error(
-                              "Heartbeat migration changed after validation; config was retained.",
-                            );
-                          }
                         }
-                      : undefined,
-                  );
-                  log.info(`Migrated config: ${configRepair.changes.join("; ")}`);
-                  upgraded ||= configWritePending;
-                } catch (error) {
-                  if (!snapshot.valid) {
-                    throw error;
-                  }
-                  warnMigration("config migration", error);
-                }
+                      }
+                    : undefined,
+                );
+                log.info(`Migrated config: ${configRepair.changes.join("; ")}`);
+                upgraded ||= configWritePending;
               }
               if (includeRepair) {
-                try {
-                  const repaired = await repairLegacyConfigForUpdateChannel({
-                    configSnapshot: snapshot,
-                    plan: includeRepair,
-                    jsonMode: true,
-                  });
-                  upgraded ||= repaired.repaired;
-                  if (repaired.warnings?.length) {
-                    log.warn(repaired.warnings.join("\n"));
-                  }
-                } catch (error) {
-                  if (!snapshot.valid) {
-                    throw error;
-                  }
-                  warnMigration("included config migration", error);
-                }
-              }
-              // Planning is side-effect free; only these existing migration
-              // owners enter the backed-up, exclusive write interval.
-              admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
-              if (upgraded || heartbeatMigration || dataPlanningFailed) {
-                try {
-                  dataMigrations = await planDoctorStartupMigrations({ cfg: config, env });
-                } catch (error) {
-                  warnMigration("automation migration planning", error);
+                migrationName = "included config migration";
+                const repaired = await repairLegacyConfigForUpdateChannel({
+                  configSnapshot: snapshot,
+                  plan: includeRepair,
+                  jsonMode: true,
+                });
+                upgraded ||= repaired.repaired;
+                for (const warning of repaired.warnings ?? []) {
+                  log.warn(warning);
                 }
               }
               for (const owner of dataMigrations) {
                 if (owner.pending === "none") {
                   continue;
                 }
+                migrationName = owner.id;
                 if (owner.pending === "undecidable") {
                   log.warn(`${owner.id}: migration needs your choice. Run openclaw doctor.`);
                   continue;
                 }
+                const migrated = await owner.apply();
+                logStateMigrationResult(migrated, log);
+                upgraded ||= migrated.changes.length > 0;
+              }
+            } catch (error) {
+              if (rollback) {
                 try {
-                  const migrated = await owner.apply();
-                  logStateMigrationResult(migrated, log);
-                  upgraded ||= migrated.changes.length > 0;
-                } catch (error) {
-                  warnMigration(owner.id, error);
+                  await rollback();
+                } catch (restoreError) {
+                  warnMigration("convergence restore", restoreError);
                 }
               }
+              upgraded = beforeConvergence;
+              if (!snapshot.valid) {
+                throw error;
+              }
+              warnMigration(migrationName, error);
+              log.warn(
+                "Startup convergence was rolled back, including earlier migration changes; the next start will retry.",
+              );
             } finally {
               await closeOpenClawStateDatabaseAsync();
             }

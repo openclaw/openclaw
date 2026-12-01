@@ -8,9 +8,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
 import { readAdmittedConfigSnapshot } from "../commands/config-preflight-snapshot.js";
 import { noteSessionTranscriptHealth } from "../commands/doctor-session-transcripts.js";
+import * as startupMigrations from "../commands/doctor-startup-migrations.js";
 import * as cronAdoption from "../commands/doctor/cron/inference-binding-migration.js";
 import * as automaticConfigRepair from "../commands/doctor/shared/automatic-config-repair.js";
-import * as implicitPrimary from "../commands/doctor/shared/implicit-openai-primary.js";
 import * as legacyConfig from "../commands/doctor/shared/legacy-config-compat.js";
 import { createConfigIO } from "../config/io.factory.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -156,9 +156,16 @@ it("retains valid config after a failed migration and retries on the next start"
         plugins: { enabled: false },
       });
       fs.writeFileSync(state.configPath, authored);
-      const fail = vi
-        .spyOn(implicitPrimary, "preserveImplicitOpenAIPrimary")
-        .mockRejectedValueOnce(new Error("forced config migration failure"));
+      const fail = vi.spyOn(startupMigrations, "planDoctorStartupMigrations").mockResolvedValue([
+        {
+          id: "cron-payloads",
+          pending: "work",
+          databasePaths: [state.statePath("state", "openclaw.sqlite")],
+          apply: async () => {
+            throw new Error("forced cron migration failure");
+          },
+        },
+      ]);
       const warn = vi.fn();
       const lock = await acquireGatewayLock({
         env: state.env,
@@ -177,7 +184,7 @@ it("retains valid config after a failed migration and retries on the next start"
       } finally {
         await lock?.release();
       }
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("config migration"));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("cron-payloads"));
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
       {
         using db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"), {
@@ -189,10 +196,10 @@ it("retains valid config after a failed migration and retries on the next start"
             .get("state.upgrade.convergedBuild"),
         ).toBeUndefined();
       }
+      fail.mockRestore();
       await expect(upgradeStateOnGatewayStart(state.env, () => true)).resolves.toMatchObject({
         status: "upgraded",
       });
-      expect(fail).toHaveBeenCalledTimes(2);
       expect(JSON.parse(fs.readFileSync(state.configPath, "utf8"))).toHaveProperty(
         "agents.defaults.model.primary",
         "openai/gpt-6-astra",
@@ -322,6 +329,7 @@ it("adopts a legacy automation account during boot without Doctor", async () => 
             agentId: "main",
             name: "Legacy automation",
             enabled: true,
+            ownerProfileId: "fixture-owner",
             createdAtMs: 1,
             updatedAtMs: 1,
             schedule: { kind: "every", everyMs: 60_000 },
