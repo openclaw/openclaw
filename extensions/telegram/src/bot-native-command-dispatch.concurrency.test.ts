@@ -155,9 +155,13 @@ describe("Telegram commands during buffered message processing", () => {
           });
         }
         // /stop is acknowledged by the real shared dispatcher, not the model resolver.
+        // Without a buffered message in topic 100, the run in topic 99 is another session.
         expect(apiCalls).toHaveBeenCalledWith(
           "sendMessage",
-          expect.objectContaining({ text: "⚙️ Agent was aborted.", message_thread_id: 100 }),
+          expect.objectContaining({
+            text: authorized ? "⚙️ Agent was aborted." : "⚙️ Nothing was running.",
+            message_thread_id: 100,
+          }),
         );
         release.resolve();
         await active.settled("completed");
