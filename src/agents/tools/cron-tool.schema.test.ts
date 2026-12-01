@@ -239,6 +239,41 @@ describe("cron model schema regressions", () => {
     expect(disabled.description).toContain("say it is unsupported");
   });
 
+  it.each([
+    [
+      "gateway",
+      { cron: { delivery: { channel: "telegram", to: "group" } } },
+      "agent:main:main",
+      true,
+    ],
+    [
+      "owner agent",
+      { cron: { agents: { ops: { delivery: { channel: "telegram", to: "group" } } } } },
+      "agent:ops:main",
+      true,
+    ],
+    [
+      "another agent",
+      { cron: { agents: { ops: { delivery: { channel: "telegram", to: "group" } } } } },
+      "agent:main:main",
+      false,
+    ],
+    ["no", { cron: { enabled: true } }, "agent:main:main", false],
+  ] as const)(
+    "describes result routing for a %s default destination",
+    (_, config, agentSessionKey, configured) => {
+      const { description } = createCronTool({ config, agentSessionKey });
+      const defaultCopy = [
+        "the configured default destination when the job names no route",
+        "Route-less announce jobs use the configured default destination; any route field, even channel alone, opts out.",
+      ];
+      for (const copy of defaultCopy) {
+        expect(description.includes(copy)).toBe(configured);
+      }
+      expect(description.includes("(this conversation by default)")).toBe(!configured);
+    },
+  );
+
   it("keeps the full trigger surface and approval guidance when config omits cron.triggers", () => {
     const defaults = createCronTool({ config: { cron: { enabled: true } } });
     expect(propertyAt(defaults.parameters, "job.trigger.script")).toMatchObject({ type: "string" });

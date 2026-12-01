@@ -172,7 +172,14 @@ describe("candidate admission for a system unit run by another account", () => {
   });
 
   it("identifies a custom unit skipped by discovery for its account", async () => {
+    vi.spyOn(process, "geteuid").mockReturnValue(0);
     systemd.findScope.mockImplementation(async (_env, options) => {
+      options?.onAccountMismatch?.(
+        mismatch({
+          unitName: "unrelated-gateway.service",
+          programArguments: ["/bin/bash", "/opt/other/start.sh"],
+        }).mismatch,
+      );
       options?.onAccountMismatch?.(mismatch({ unitName: "company-gateway.service" }).mismatch);
       return null;
     });
@@ -311,6 +318,18 @@ describe("candidate admission for a system unit run by another account", () => {
           options?.onAccountMismatch?.(mismatch({ programArguments: otherInstall }).mismatch);
           return null;
         }),
+    },
+    {
+      name: "a skipped custom wrapper has no installation identity",
+      setup: () => {
+        vi.spyOn(process, "geteuid").mockReturnValue(0);
+        systemd.findScope.mockImplementation(async (_env, options) => {
+          options?.onAccountMismatch?.(
+            mismatch({ programArguments: ["/bin/bash", "/opt/other/start.sh"] }).mismatch,
+          );
+          return null;
+        });
+      },
     },
     {
       name: "the unit could not be inspected",

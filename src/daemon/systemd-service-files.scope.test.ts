@@ -51,6 +51,8 @@ const defaults = {
   refuseManualStart: false,
   emptyCommand: false,
   executable: "/usr/bin/openclaw",
+  programArguments: ["/usr/bin/openclaw", "gateway"],
+  dropInPaths: [] as string[],
 };
 let state = { ...defaults };
 
@@ -105,7 +107,7 @@ beforeEach(async () => {
     }
     const properties: Record<string, unknown> = {
       FragmentPath: property("s", target.unitPath),
-      DropInPaths: property("as", []),
+      DropInPaths: property("as", state.dropInPaths),
       NeedDaemonReload: property("b", false),
       LoadState: property("s", state.loadState),
       UnitFileState: property("s", state.unitFileState),
@@ -116,7 +118,7 @@ beforeEach(async () => {
         "a(sasbttttuii)",
         state.emptyCommand
           ? []
-          : [[state.executable, ["/usr/bin/openclaw", "gateway"], false, 0, 0, 0, 0, 0, 0, 0]],
+          : [[state.executable, state.programArguments, false, 0, 0, 0, 0, 0, 0, 0]],
       ),
       WorkingDirectory: property("s", "/home/gateway"),
       Environment: property("as", state.assignments),
@@ -141,6 +143,22 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("system-scope effective command", () => {
+  it("reads a same-account wrapper ExecStart without interpreting its script", async () => {
+    const dropIn = path.join(path.dirname(target.unitPath), "10-wrapper.conf");
+    const wrapper = path.join(path.dirname(target.unitPath), "start.sh");
+    await fs.writeFile(wrapper, "#!/bin/bash\nexec /usr/bin/openclaw gateway run\n");
+    await fs.writeFile(dropIn, `[Service]\nExecStart=\nExecStart=/bin/bash ${wrapper}\n`);
+    state.dropInPaths = [dropIn];
+    state.executable = "/bin/bash";
+    state.programArguments = ["/bin/bash", wrapper];
+    await expect(readLoaded()).resolves.toMatchObject({
+      programArguments: ["/bin/bash", wrapper],
+      definitionPaths: [target.unitPath, dropIn],
+      environment: { HOME: "/home/gateway", OPENCLAW_SERVICE_KIND: "gateway" },
+    });
+    expectNoLoad();
+  });
+
   it.each(["/runtime/bun", "/runtime/node"])(
     "reports native executable %s separately from argv zero",
     async (executable) => {
