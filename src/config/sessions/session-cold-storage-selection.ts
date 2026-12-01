@@ -195,28 +195,54 @@ function selectSessionColdCleanupSessions(
     cleanupCursor = { sessionId: cold.session_id };
     let needsCleanup = Boolean(cold.hasCleanup);
     if (!needsCleanup) {
+      const events = db
+        .selectFrom("transcript_events")
+        .where("session_id", "=", cold.session_id)
+        .where("seq", ">", cursor?.sessionId === cold.session_id ? (cursor.afterSeq ?? -1) : -1)
+        .orderBy("seq")
+        .limit(remainingRows);
+      // Apply the row budget before filtering so stripped events still advance discovery.
+      const page = events
+        .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
+        .select((eb) => eb("navigation_json", "is not", null).as("hasNavigation"))
+        .as("page");
       for (const row of iterateSqliteQuerySync(
         database.db,
         db
-          .selectFrom("transcript_events")
-          .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
-          .select((eb) => eb("navigation_json", "is not", null).as("hasNavigation"))
-          .where("session_id", "=", cold.session_id)
-          .where("seq", ">", cursor?.sessionId === cold.session_id ? (cursor.afterSeq ?? -1) : -1)
-          .orderBy("seq")
-          .limit(remainingRows),
+          .selectFrom(page)
+          .selectAll()
+          .where((eb) =>
+            eb.or([eb("event_json", "is not", null), eb("event_zstd", "is not", null)]),
+          )
+          .orderBy("seq"),
       )) {
-        remainingRows--;
-        cleanupCursor.afterSeq = row.seq;
         if (
-          (row.event_json !== null || row.event_zstd !== null) &&
-          (row.hasNavigation ||
-            prepareColdTranscriptPayload(database.db, readTranscriptPayload(row))
-              .navigation_json !== null)
+          row.hasNavigation ||
+          prepareColdTranscriptPayload(database.db, readTranscriptPayload(row)).navigation_json !==
+            null
         ) {
           needsCleanup = true;
+          cleanupCursor.afterSeq = row.seq;
           break;
         }
+      }
+      // Sequence numbers can have gaps. Charge actual rows through the first hit or the end of the page.
+      const through = cleanupCursor.afterSeq;
+      const scanned = (through === undefined ? events : events.where("seq", "<=", through))
+        .select("seq")
+        .as("scanned");
+      const span = executeSqliteQuerySync(
+        database.db,
+        db
+          .selectFrom(scanned)
+          .select(({ fn }) => [
+            fn.countAll<number | bigint>().as("count"),
+            fn.max<number | null>("seq").as("lastSeq"),
+          ]),
+      ).rows[0]!;
+      remainingRows -= Number(span.count);
+      if (span.lastSeq !== null) {
+        cleanupCursor.afterSeq = span.lastSeq;
       }
     }
     if (needsCleanup) {
