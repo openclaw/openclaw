@@ -51,7 +51,7 @@ export async function sendMcpAppNewConversation(
       client,
       agentId,
       result,
-      turn,
+      turn: { ...turn, widgetPrompt: true },
       navigation: new StartedSessionNavigation(),
       instant: undefined,
       isCurrent: current,
