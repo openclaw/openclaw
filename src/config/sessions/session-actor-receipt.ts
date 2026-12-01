@@ -43,9 +43,11 @@ export function projectSessionActorCommittedOutcome<
     const result = snapshot?.ok && snapshot.value.result;
     // The append kernel omits result.message only when it used the caller's prepared body.
     if (result && result.appended && "messageId" in result && result.message === undefined) {
-      for (const [index, { event }] of (receipt.transcript.appendedEvents ?? []).entries()) {
+      for (const [index, row] of (receipt.transcript.appendedEvents ?? []).entries()) {
+        const { event } = row;
         if (isRecord(event) && event.type === "message" && event.id === result.messageId) {
-          delete event.message;
+          const { message: _message, ...envelope } = event;
+          row.event = envelope;
           receipt.appendMessageReference = index;
           break;
         }
@@ -165,11 +167,8 @@ function collectAppendedEvents(
     if (!payload) {
       return undefined;
     }
-    events.push({
-      rawSeq,
-      event: structuredClone(payload.event),
-      serializedBytes: payload.serializedBytes,
-    });
+    // Borrow replace-only payloads until native receipt capture detaches them.
+    events.push({ rawSeq, event: payload.event, serializedBytes: payload.serializedBytes });
   }
   return events;
 }

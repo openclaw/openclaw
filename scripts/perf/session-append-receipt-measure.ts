@@ -22,6 +22,8 @@
  * --fixture-agent-db and --workspace use an existing synthetic fixture. Use a fresh
  * fixture copy per run. --save-authority saves synthetic frames for interleaved replay
  * using --compare-authority-file <base-output>/authority.v8 on the candidate.
+ * --writer-profile replaces replay with native writer profiling after warmup.
+ * Use --mode timing for CPU and --mode allocation for a collected heap profile.
  */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -58,12 +60,19 @@ const { values } = parseArgs({
     "compare-metrics-file": { type: "string" },
     "extra-pair": { type: "boolean", default: false },
     "sample-all": { type: "boolean", default: false },
+    "writer-profile": { type: "boolean", default: false },
   },
 });
 assert(values.output && ["census", "timing", "allocation"].includes(values.mode));
 assert(!values["extra-pair"] || values["compare-metrics-file"]);
 assert(!values["save-authority"] || values.authority);
 assert(!values["compare-authority-file"] || (values.authority && !values["compare-metrics-file"]));
+assert(
+  !values["writer-profile"] ||
+    (values.mode !== "census" &&
+      !values["compare-authority-file"] &&
+      !values["compare-metrics-file"]),
+);
 const iterations = Number(values.iterations),
   rounds = Number(values.rounds),
   sessions = Number(values.sessions),
@@ -171,6 +180,26 @@ const { drainGlobalSingletonLifecycleState, readGlobalSingleton } =
 assert(loaded, "Replica owner substitution was not loaded");
 const stateRoot = path.join(output, "state");
 const fixtureDb = values["fixture-agent-db"] && path.resolve(values["fixture-agent-db"]);
+const storePath = fixtureDb || path.join(stateRoot, "openclaw-agent.sqlite");
+const writers = new Set<Worker>();
+const postMessage = Object.getOwnPropertyDescriptors(Worker.prototype).postMessage.value!;
+if (values["writer-profile"]) {
+  Worker.prototype.postMessage = function (message, transferList) {
+    if (
+      message?.type === "open" &&
+      message.databasePath === storePath &&
+      typeof message.moduleUrl === "string" &&
+      message.moduleUrl.includes("/openclaw-agent-execution.worker.")
+    ) {
+      writers.add(this);
+    }
+    postMessage.call(this, message, transferList);
+  };
+}
+let writerCpuUsPerAppend: number | undefined;
+let writerSampledBytesPerAppend: number | undefined;
+let writer: Worker | undefined;
+const writerHostLoadBefore = loadavg();
 const state = await createOpenClawTestState({
   label: "append-receipt",
   scenario: "minimal",
@@ -200,7 +229,7 @@ try {
     agentId: "main",
     sessionId: `synthetic-${name}`,
     sessionKey: `agent:main:synthetic-${name}`,
-    storePath: fixtureDb || path.join(stateRoot, "openclaw-agent.sqlite"),
+    storePath,
   }));
   const assistant = {
     role: "assistant" as const,
@@ -303,6 +332,8 @@ try {
       );
       return;
     }
+    let writerCpu: NodeJS.CpuUsage | undefined;
+    let writerProfile: Awaited<ReturnType<Worker["startHeapProfile"]>> | undefined;
     for (let round = -1; round < rounds; round++) {
       const managers = [];
       for (const [index, target] of targets.entries()) {
@@ -311,6 +342,20 @@ try {
             SessionManager.openAsync(target, values.workspace ?? state.workspaceDir, limits),
           ),
         );
+      }
+      if (values["writer-profile"] && round === 0) {
+        assert.equal(writers.size, 1, "Expected one native agent database writer");
+        writer = [...writers][0]!;
+        writer.ref();
+        writerCpu = await writer.cpuUsage();
+        if (values.mode === "allocation") {
+          writerProfile = await writer.startHeapProfile({
+            sampleInterval: 1024,
+            stackDepth: 64,
+            includeObjectsCollectedByMajorGC: true,
+            includeObjectsCollectedByMinorGC: true,
+          });
+        }
       }
       for (const [slot, manager] of managers.entries()) {
         const message =
@@ -401,10 +446,26 @@ try {
         });
       }
     }
+    if (writer && writerCpu) {
+      assert.equal(writers.size, 1, "The native writer changed during profiling");
+      writer.ref();
+      const cpu = await writer.cpuUsage(writerCpu);
+      writerCpuUsPerAppend = (cpu.user + cpu.system) / census.length;
+      if (writerProfile) {
+        const raw = await writerProfile.stop();
+        writeFileSync(path.join(output, "writer.heapprofile"), raw);
+        const profile: HeapProfiler.SamplingHeapProfile = JSON.parse(raw);
+        writerSampledBytesPerAppend = allocated(profile.head) / census.length;
+      }
+    }
   }
   await withReaders(0);
 } finally {
   capture = false;
+  if (values["writer-profile"]) {
+    Worker.prototype.postMessage = postMessage;
+    writer?.unref();
+  }
   await state.cleanup();
   await drainGlobalSingletonLifecycleState();
   Reflect.deleteProperty(globalThis, captureKey);
@@ -611,7 +672,7 @@ async function measureReplay(arm: string): Promise<Record<string, unknown>> {
     await worker.terminate();
   }
 }
-if (values.mode !== "census") {
+if (values.mode !== "census" && !values["writer-profile"]) {
   for (const arm of baselineAuthorityFrames
     ? [
         "base",
@@ -647,6 +708,10 @@ const result = {
   textRepeats,
   rounds,
   sessions,
+  writerCpuUsPerAppend,
+  writerSampledBytesPerAppend,
+  hostLoadBefore: writerHostLoadBefore,
+  hostLoadAfter: loadavg(),
   requestBytes,
   receiptBytes,
   evictions,
