@@ -448,9 +448,11 @@ locks or infer quiescence. It requires the existing registered correction
 checkout, unchanged clean source, approved correction review, exact hosted
 publication authority, and no merge outcome, unresolved capture, or pending
 dispatch. Select the destination from authenticated current official main.
-If main advances during handoff or dependency preparation, the selected revision
-remains the destination only when it is an ancestor of the freshly fetched main
-and their complete workflow inventories, file modes, and blob identities match.
+If main advances between destination review and invocation, during handoff, or
+during dependency preparation, the selected revision remains the destination
+only when it descends from the bound workflow, is an ancestor of the freshly
+fetched main, and their complete workflow inventories, file modes, and blob
+identities match.
 The fetched main remains the trust anchor; the binding retains the selected
 revision. Changed or missing workflow inputs refuse without replacing authority.
 Unlanded code, arbitrary revisions, and admin admission flags are not accepted.
