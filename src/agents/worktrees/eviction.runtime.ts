@@ -55,8 +55,10 @@ function dependencyInspectionBudget() {
   };
 }
 
-function checkoutKey(checkout: string) {
-  const resolved = safeRealpathSync(checkout) ?? path.resolve(checkout);
+function checkoutKey(checkout: string, verifiedRoots?: ReadonlySet<string>) {
+  const resolved = verifiedRoots?.has(checkout)
+    ? checkout
+    : (safeRealpathSync(checkout) ?? path.resolve(checkout));
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
@@ -346,12 +348,19 @@ export async function purgeWorktreeCheckout(
     : [];
   const primary = registrations[0]?.path;
   const assertBudget = dependencyInspectionBudget();
-  const readAdministration = (storage: ReturnType<typeof readGitMetadataDirectories>) => {
+  const readAdministration = (
+    storage: ReturnType<typeof readGitMetadataDirectories>,
+    verifiedRoots: ReadonlySet<string>,
+  ) => {
     if (!storage) {
       return undefined;
     }
-    const inventory = administrationInventory(storage.commonDir, assertBudget);
-    const matches = inventory.byCheckout.get(checkoutKey(checkout)) ?? [];
+    const inventory = readGitWorktreeAdministrations(storage.commonDir, assertBudget);
+    const target = checkoutKey(checkout);
+    const matches = inventory.entries.filter((entry) => {
+      assertBudget();
+      return checkoutKey(entry.checkoutPath, verifiedRoots) === target;
+    });
     if (!inventory.complete || matches.length > 1) {
       throw new Error("Managed worktree administration is unavailable or ambiguous; retry cleanup");
     }
@@ -427,7 +436,17 @@ export async function purgeWorktreeCheckout(
       assertBudget();
     }
     const currentSource = repositories.get(source)!;
-    const currentAdministration = readAdministration(currentSource.storage);
+    // Only exact physical roots from this pass can satisfy a backlink lookup.
+    // Relative backlinks and aliases still go through native administration resolution.
+    const verifiedRoots = new Set<string>();
+    const checkouts = others.map((candidate) => {
+      const storage = readGitMetadataDirectories(candidate.path, assertBudget);
+      if (storage) {
+        verifiedRoots.add(storage.physicalRoot);
+      }
+      return { candidate, storage };
+    });
+    const currentAdministration = readAdministration(currentSource.storage, verifiedRoots);
     if (initialCensus) {
       // The first census establishes the removal target as well as checking its
       // dependencies. Later passes read the whole inventory again after each effect.
@@ -483,9 +502,8 @@ export async function purgeWorktreeCheckout(
       );
     }
     const unresolved: string[] = [];
-    for (const candidate of others) {
+    for (const { candidate, storage } of checkouts) {
       const repository = repositories.get(candidate.repoRoot)!;
-      const storage = readGitMetadataDirectories(candidate.path, assertBudget);
       const physicalPath = storage?.physicalRoot ?? safeRealpathSync(candidate.path);
       const checkoutDependencies = objectDependencies(storage);
       if (

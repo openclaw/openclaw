@@ -12,6 +12,7 @@ import {
 } from "./eviction.runtime.js";
 import {
   expectPrivateMetadata,
+  gitDirectory,
   linkDirectory,
   read,
   relocatePrivateGitDirectory,
@@ -69,6 +70,10 @@ it("purges a fleet checkout with a constant Git process budget despite ambient r
   const buffered = vi.spyOn(gitExec, "executeGitCommandBuffered");
   const effects = vi.spyOn(workerContext, "requestGitWorkerEffect").mockResolvedValue(undefined);
   const readDirectory = vi.spyOn(fsSync, "opendirSync");
+  const nativeRealpath = fsSync.realpathSync.native;
+  const ordinaryRealpath = Object.assign(vi.spyOn(fsSync, "realpathSync"), {
+    native: nativeRealpath,
+  });
 
   await purgeCheckout(victim, records);
 
@@ -80,6 +85,10 @@ it("purges a fleet checkout with a constant Git process budget despite ambient r
   expect(inventoryOrder).toHaveLength(2);
   expect(inventoryOrder[0]).toBeLessThan(effects.mock.invocationCallOrder[0]!);
   expect(inventoryOrder[1]).toBeGreaterThan(effects.mock.invocationCallOrder[0]!);
+  const otherPaths = new Set(records.slice(1).map((record) => record.path));
+  expect(ordinaryRealpath.mock.calls.filter(([lookup]) => otherPaths.has(String(lookup)))).toEqual(
+    [],
+  );
   expect(
     text.mock.calls.length + bytes.mock.calls.length + buffered.mock.calls.length,
   ).toBeLessThanOrEqual(2);
@@ -93,6 +102,25 @@ it("purges a fleet checkout with a constant Git process budget despite ambient r
   }
   expect(await listGitWorktrees(unrelated.repoRoot)).toEqual(unrelatedInventory);
   expect(await git(unrelated.repoRoot, ["rev-parse", "HEAD"])).toBe(unrelatedHead);
+});
+
+it("refuses a second registration that points at the victim through an alias after admission", async () => {
+  const root = tempDirs.make("openclaw-eviction-backlink-alias-");
+  const { records } = await createEvictionCheckouts(root, 2);
+  const victim = records[0]!;
+  const other = records[1]!;
+  const admin = await gitDirectory(other.path);
+  const alias = path.join(root, "alias");
+  await linkDirectory(victim.path, alias);
+  const effects = vi.spyOn(workerContext, "requestGitWorkerEffect").mockImplementation(async () => {
+    await write(admin, "gitdir", alias.replaceAll("\\", "/") + "/.git\n");
+  });
+
+  await expect(purgeCheckout(victim, records)).rejects.toThrow(/administration.*ambiguous/);
+
+  expect(effects).toHaveBeenCalledExactlyOnceWith({ type: "worktree.eviction-admit", input: {} });
+  expect(await read(victim.path, "unsaved.txt")).toBe("tree-0\n");
+  expect(await read(other.path, "unsaved.txt")).toBe("tree-1\n");
 });
 
 it("defers an expired metadata census before admitting or deleting the checkout", async () => {
