@@ -8,6 +8,7 @@ import {
   stopActiveManagedProviderLocalServices,
 } from "../agents/provider-runtime-lifecycle.js";
 import { getActiveMcpLoopbackRuntime } from "../gateway/mcp-http.loopback-runtime.js";
+import { throwSettledAggregate } from "../infra/error-graph-internal.js";
 import { cleanupSnapshotOperations } from "../infra/sqlite-readonly-location-cleanup.js";
 import { hasMemoryRuntime } from "../plugins/memory-state.js";
 import { markPluginRegistryRetired } from "../plugins/registry-lifecycle.js";
@@ -81,9 +82,27 @@ export async function finalizeCliResources(cleanup?: CliHarnessCleanup): Promise
     await runCliDisposer(name, finalize, runCleanup);
   }
   if (cleanup?.closeRootPluginRegistry) {
-    // A published registry owns its instances and source captures, not the CLI cache.
-    // Join actual retirement after the harnesses and before releasing state or SDK custody.
+    // Prepared inspections can borrow root plugin instances, and harness cleanup can pin
+    // those inspections. Release both after the harnesses and before joining root retirement.
     await waitForPendingCliDisposers();
+    if (cleanup.harnessRegistryClaims?.size) {
+      const claims = [...cleanup.harnessRegistryClaims];
+      await runCliDisposer(
+        "agent-harness-registry-claims",
+        async () => {
+          throwSettledAggregate(
+            await Promise.allSettled(claims.map((release) => release())),
+            "CLI agent harness registry claims failed to close",
+          );
+        },
+        runCleanup,
+      );
+      await waitForPendingCliDisposers();
+    }
+    if (cleanup.closePreparedModelRuntime) {
+      await runCliDisposer("prepared-model-runtime", cleanup.closePreparedModelRuntime, runCleanup);
+      await waitForPendingCliDisposers();
+    }
     await runCliDisposer("plugin-runtime-registry", cleanup.closeRootPluginRegistry, runCleanup);
     await waitForPendingCliDisposers();
   }
