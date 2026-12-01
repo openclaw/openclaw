@@ -126,7 +126,9 @@ sequences in installed skill metadata before styling.
 
 `info` resolves an exact skill name before a metadata key. Key, case-insensitive,
 and separator-normalized matches must identify one skill; ambiguous selectors
-fail instead of choosing discovery order.
+fail instead of choosing discovery order. If `info` cannot find a skill or
+`list --eligible` finds no matches, the suggested unfiltered list keeps an
+explicitly supplied `--agent`.
 
 `check` separates **inventory**, **readiness**, and **visibility**:
 

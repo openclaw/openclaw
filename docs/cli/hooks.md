@@ -110,6 +110,8 @@ over matching keys. A key must identify a single hook. Shows source, descriptor
 and handler paths, homepage, events, unknown-event warnings, blocked reason, and
 per-requirement status. A missing or ambiguous hook exits with code 1. An
 ambiguous selector lists candidates so you can choose a unique name or key.
+If `info` cannot find a hook or `list --eligible` finds no matches, the
+suggested unfiltered list keeps an explicitly supplied `--agent`.
 
 JSON includes the list fields plus `filePath`, `baseDir`, `handlerPath`,
 `hookKey`, `always`, `requirements`, `configChecks`, and normalized `install`
