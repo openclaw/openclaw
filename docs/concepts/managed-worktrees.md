@@ -48,8 +48,10 @@ runner already owns a short, process-scoped temp directory for native socket tes
 
 Docker and Podman have private `/tmp`, `/var/tmp`, and `/run` tmpfs mounts by
 default; they do not bind the host's `/tmp`. Their agent commands instead default
-to `.openclaw/tmp/` in the writable workspace mount. Read-only workspaces retain
-the container's writable `/tmp`; that scratch stays in private tmpfs until the
+to `.openclaw/tmp/` in the writable workspace mount. If the sandbox user cannot
+create or write that directory, or the workspace is read-only, commands use
+the container's `/tmp` without changing workspace permissions. By default,
+that scratch stays in private tmpfs until the
 container lifecycle releases it. Maintenance expires workspace scratch
 in registered local sandbox workspaces, with the same live/queued-session guard.
 Container retirement also releases the private tmpfs mounts. Remote execution
@@ -377,7 +379,7 @@ See [Configuration reference](/gateway/config-runtime#worktreeroot) for the opti
 }
 ```
 
-The policy is: **squashed/merged first, then by age including unsaved data**. Cleanup prefers branches merged into the repository's default branch, then branches detected as squash-landed, then idle checkouts ordered from oldest to newest by last use. Manual worktrees and moved branches remain capacity candidates. A failed recovery snapshot preserves the checkout, including nested repositories and unreadable contents; recorded retry and preservation receipts also protect it from capacity eviction. Commit or otherwise back up work you need to retain.
+The policy is: **squashed/merged first, then by age including unsaved data**. Background cleanup prefers branches merged into the repository's default branch, then branches detected as squash-landed, then idle checkouts ordered from oldest to newest by last use. When a create or restore needs a slot at the cap, it skips that Git ranking and evicts the least recently used idle candidates. If a pass of at most 8 candidates (or about 5 seconds) frees nothing, it fails with the cap error instead of trying the rest. Manual worktrees and moved branches remain capacity candidates. A failed recovery snapshot preserves the checkout, including nested repositories and unreadable contents; recorded retry and preservation receipts also protect it from capacity eviction. Commit or otherwise back up work you need to retain.
 
 Creation and snapshot restore reserve a persisted slot before preparing files. Name and owner checks happen at that reservation; materialization, ignored-file provisioning, and setup then run independently of other creates. Publication atomically replaces the pending slot with a live record. Concurrent requests for the same owner wait and reuse its completed checkout. Capacity admission waits for an in-progress creation when its slot prevents admission; pending checkouts are never eviction candidates. The global allocation lease covers reservation and count checks only. Snapshot capture, hydration, restoration, rollback, and recursive deletion retain checkout custody outside that lease, so slow maintenance does not block unrelated allocations. Eviction claims the selected checkout against run admission and checks its authoritative binding before destructive work.
 
@@ -781,15 +783,11 @@ Group **New session defaults** checks the agent workspace the same way as a cust
 
 The Place picker's **Projects** section can start the same worktree flow from a registered project ID. The Gateway resolves the recorded checkout path, so this path remains available at [`operator.write`](/gateway/operator-scopes); selecting an arbitrary host folder still requires `operator.admin`.
 
-Agents can also call `suggest_task` when they discover confirmed follow-up work outside the current task. The Control UI and Gateway-backed TUI offer **Start in a new session**. This starts the task directly in the suggested folder without creating a worktree or requiring Git. The new session is instructed to explain the need and ask the user before creating or switching to a worktree later. Dismissing a suggestion starts nothing. Suggestions and their IDs are ephemeral and do not survive a Gateway restart.
+Agents can also call `suggest_task` when they discover confirmed follow-up work outside the current task. The Gateway-backed TUI offers **Start in a new session**. This starts the task directly in the suggested folder without creating a worktree or requiring Git. The new session is instructed to explain the need and ask the user before creating or switching to a worktree later. Dismissing a suggestion starts nothing. Suggestions and their IDs are ephemeral and do not survive a Gateway restart.
 
-In the Control UI, the arrow beside **Start in a new session** offers two additional actions: **Start in a new worktree** creates an isolated session from the suggested Git checkout, and **Start in this session** sends the task to the current conversation. If the current session is running, the task follows its normal steering behavior. Worktree creation requires a usable Git checkout; a failed start displays an error and keeps the suggestion available to retry.
+The TUI calls `taskSuggestions.accept` with `mode: "local"`. RPC clients can also request `worktree`, `session`, or `cloud` mode. Omitting the mode defaults to `worktree`.
 
-Closing a suggested-task card removes it immediately while the Control UI sends the dismissal to the Gateway. Other cards and the composer remain usable. If the request fails, the card returns with an error so you can retry; switching chats does not bring the old card into the new conversation.
-
-The primary action and the Gateway-backed TUI send `taskSuggestions.accept` with `mode: "local"`. The Control UI menu sends explicit `worktree` or `session` modes for those choices. RPC clients also retain `cloud` mode. Omitted mode still means `worktree` for callers that used the original worktree action; the Control UI and TUI never omit it.
-
-OpenClaw exposes these tools only to operator sessions with an actionable Gateway UI. Channel sessions and local/embedded TUI sessions do not receive them, because those surfaces have no portable typed task-action contract.
+OpenClaw exposes `suggest_task` and `dismiss_task` only to operator sessions whose client supports task suggestions. Channel sessions and local/embedded TUI sessions do not receive them, because those surfaces have no portable typed task-action contract.
 
 The resulting managed worktree is owned by the session, and every agent run in that session uses its checkout. When the workspace is a repository subdirectory, the worktree is anchored at the repository root and the session runs from the matching subdirectory inside it. Session worktree creation uses the method's `operator.write` scope. Repository checkout/ref hooks and filesystem monitors are always disabled. The `.openclaw/worktree-setup.sh` step runs only for an `operator.admin` caller; retries evaluate the current caller's scope rather than retaining the original caller's permission. `.worktreeinclude` provisioning still applies to every caller. Deleting the session attempts to snapshot and remove its managed worktree, including dirty worktrees and branches with unpushed commits. Hourly cleanup also snapshots session worktrees after 7 idle days, treating recent session activity as worktree activity. Removed worktrees remain restorable from their snapshots as described below.
 
@@ -941,7 +939,7 @@ checkout or session mutation custody; the existing live checks still run after
 the wait. Capacity eviction and explicit single-worktree removal retain their
 existing policies.
 
-Cleanup progress and JSON output report `eligibleCount` (removal candidates that passed initial policy and checkout checks), `deferredCount`, and `failedCount`. These are running totals for the current sweep, not a prediction of the next sweep: final authority checks can still defer an eligible removal. Deferred and failed totals count dispositions across all cleanup stages, even when the 64-entry issue detail list is full. Protected checkouts contribute to deferred totals. Retiring an orphan record while preserving its files is reported separately in `orphansRetired` and `retiredCheckoutPaths`; it does not count as a successful checkout deletion.
+Cleanup progress and JSON output report `eligibleCount` (removal candidates that passed initial policy and checkout checks), `deferredCount`, and `failedCount`. These are running totals for the current sweep, not a prediction of the next sweep: final authority checks can still defer an eligible removal. Deferred and failed totals count dispositions across all cleanup stages, even when the 64-entry issue detail list is full. The list keeps the first 64 failures and fills any remaining slots with other issues. Protected checkouts contribute to deferred totals. Retiring an orphan record while preserving its files is reported separately in `orphansRetired` and `retiredCheckoutPaths`; it does not count as a successful checkout deletion.
 
 Idle collection checks registry eligibility, remembered dispositions, owner activity, and run leases before requesting Git inventories. It classifies candidates serially and shares one preliminary lock and branch inventory per repository. Known provisioning ledgers use filesystem checks without Git setup. Ordinary removal rereads the current lock and HEAD and verifies worktree activity under its allocation lease. Cap eviction ranks branch history in the Git worker and checks live removal authority again before deletion. Preliminary inventories never authorize removal. If cleanup cannot acquire the lease, it preserves orphan candidates and expired snapshots for a later pass.
 
@@ -1248,7 +1246,7 @@ the cause, run `openclaw worktrees remove <id> --retry-preserved` to explicitly 
 The flag also works with `--force` or `--exact-state`, but not `--if-lossless`.
 It does not bypass preservation checks or authorize deleting unpreserved content.
 `gc --retry-deferred` remains the explicit retry for a cleanup sweep.
-The Control UI shows the preservation reason and offers a separate **Retry** confirmation that keeps snapshot safety enabled.
+On the Worktrees page, **Cleanup stopped** shows why the checkout was kept. After repairing the cause, select **Retry cleanup** and confirm to try again with snapshot safety enabled. If cleanup will retry automatically, the row shows the earliest retry time instead.
 
 `--if-lossless --json` returns `removed` plus the recorded `cleanup` outcome. A retained checkout returns `removed: false`; it is not a successful deletion. The qualified Gateway removal contract preserves this outcome.
 

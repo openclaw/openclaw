@@ -69,7 +69,6 @@ function createReconnectRequest(
     "sessions.list": sessionsResult([], 0),
     "sessions.messages.subscribe": (params: { key: string }) => ({ key: params.key }),
     "question.list": { questions: [] },
-    "taskSuggestions.list": { suggestions: [] },
     "sessions.companion.state": { exchanges: [] },
     ...handlers,
   });
@@ -501,7 +500,7 @@ describe("chat pane connection lifecycle", () => {
 
   it("keeps explicit mobile Outputs available during pending history only while presented", async () => {
     const { pane, state, request } = reconnectPane(new Promise<ChatHistoryResult>(() => {}));
-    getPaneTestRuntime(pane).mergedChrome = true;
+    getPaneTestRuntime(pane).viewport = { mergedChrome: true };
     pane.connectedClient = null;
     pane.presented = false;
     pane.applyGatewaySnapshot(pane.context.gateway.snapshot);

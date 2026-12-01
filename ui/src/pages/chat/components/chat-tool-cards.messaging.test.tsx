@@ -23,7 +23,7 @@ it.each([
   [{ emoji: "👍" }, { completed: true }, "Reacted to message"],
   [{ emoji: "👍", remove: true }, { live: true }, "Removing reaction"],
   [{ emoji: "👍", remove: true }, { completed: true }, "Removed reaction"],
-  [{ emoji: "👍", remove: true, dryRun: true }, { completed: true }, "Remove reaction"],
+  [{ emoji: "👍", remove: true, dryRun: true }, { completed: true }, "Preview: Remove reaction"],
   [{ channel: "slack", emoji: "" }, { completed: true }, "Cleared reactions"],
   [{ channel: "feishu", messageId: "om_1", clearAll: true }, { live: true }, "Clearing reactions"],
   [
@@ -85,7 +85,7 @@ it.each([
     "WebChat dry run",
     { emoji: "👍", remove: true, dryRun: true },
     { ...webchatReaction, changed: false, remove: true, dryRun: true },
-    "Remove reaction",
+    "Preview: Remove reaction",
   ],
   ["empty Slack clear", slackClear, { removed: [] }, "No reactions cleared"],
   ["Slack clear with a match", slackClear, { removed: ["thumbsup"] }, "Cleared reactions"],

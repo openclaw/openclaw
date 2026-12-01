@@ -91,7 +91,7 @@ function previewStatus(preview: EffectivePreview) {
 export function ToolRuntime(props: {
   preview: EffectivePreview;
   sessionKey: string;
-  resolveJump: (anchorId: string) => ((event: Event) => void) | undefined;
+  resolveJump: (anchorId: string) => ((anchorId: string) => void) | undefined;
 }) {
   const uniqueEffectiveTools = () => [...(props.preview.facts?.available.values() ?? [])];
   const visibleEffectiveTools = () => uniqueEffectiveTools().slice(0, MAX_RUNTIME_TOOL_CHIPS);
@@ -149,7 +149,18 @@ export function ToolRuntime(props: {
                         component={jump() ? "a" : "span"}
                         class="agent-tools-runtime-chip"
                         href={jump() ? `#${anchorId()}` : undefined}
-                        onClick={(event: Event) => jump()?.(event)}
+                        onClick={(event: Event) => {
+                          const reveal = jump();
+                          if (!reveal) {
+                            return;
+                          }
+                          event.preventDefault();
+                          const id = anchorId();
+                          reveal(id);
+                          const url = new URL(window.location.href);
+                          url.hash = id;
+                          window.history.replaceState(null, "", url);
+                        }}
                       >
                         <span class="mono" translate="no">
                           {tool().label}

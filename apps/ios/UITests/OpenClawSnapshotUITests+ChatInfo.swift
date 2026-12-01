@@ -1,6 +1,50 @@
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testReopeningAgentProfileWhileCatalogRepliesAreHeld() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        try XCTSkipUnless(environment["OPENCLAW_IOS_CHAT_INFO_URL"] != nil, "Requires --chat-info loopback Gateway")
+        let url = try XCTUnwrap(environment["OPENCLAW_IOS_CHAT_INFO_URL"].flatMap(URL.init(string:)))
+        func catalogs(_ phase: String) async throws -> [String: Int] {
+            var request = URLRequest(url: url.appendingPathComponent("chat-info/" + phase))
+            request.httpMethod = "POST"
+            let (data, _) = try await URLSession.shared.data(for: request)
+            return try JSONDecoder().decode([String: Int].self, from: data)
+        }
+        let app = try self.launchPairedLiveGatewayApp(initialTab: "chat", initialDestination: "chat")
+        let identity = app.buttons["chat-agent-identity"]
+        XCTAssertTrue(identity.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        identity.tap()
+        let picture = app.buttons["chat-info-media-palette"]
+        let first = app.buttons["chat-info-automation-Archive"]
+        let second = app.buttons["chat-info-automation-Weekly"]
+        XCTAssertTrue(self.showsPicture(picture))
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        self.attachScreenshot(named: "profile-warm")
+        let initialReads = try await catalogs("release")
+        var retained = [Bool]()
+        var ordered = [Bool]()
+        for visit in 1...3 {
+            app.navigationBars.buttons.firstMatch.tap()
+            _ = try await catalogs("hold")
+            identity.tap()
+            XCTAssertTrue(app.staticTexts["chat-info-agent-title"].waitForExistence(timeout: 5))
+            self.attachScreenshot(named: "profile-reopen-\(visit)")
+            retained.append(picture.exists && self.tileWarmth(picture) > 35 && first.exists && second.exists &&
+                app.staticTexts["Context"].exists && !app.buttons["Couldn’t load media and files"].exists &&
+                !app.buttons["Couldn’t load automations"].exists)
+            let reads = try await catalogs("release")
+            XCTAssertEqual(reads["held"], 2)
+            XCTAssertEqual(reads["historyReads"], initialReads["historyReads"])
+            XCTAssertTrue(app.buttons["Export chat"].isEnabled && app.buttons["Reset chat"].isEnabled)
+            XCTAssertEqual(reads["thumbnailReads"], 1)
+            XCTAssertTrue(second.waitForExistence(timeout: 5))
+            ordered.append(first.frame.minY < second.frame.minY)
+        }
+        XCTAssertEqual(retained, [true, true, true])
+        XCTAssertEqual(ordered, [true, true, true])
+    }
+
     func testChatInfoMediaCatalogStates() throws {
         let target = ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "info-media")
         var contextY: CGFloat?
@@ -187,13 +231,19 @@ extension OpenClawSnapshotUITests {
         style: String,
         arguments: [String]) throws -> XCUIApplication
     {
-        self.launchApp(for: target, appearance: style, additionalArguments: [
-            "--openclaw-chat-info-fixture", "--openclaw-chat-switch-fixture", "--openclaw-activity-fixture",
-            "--openclaw-activity-fixture-pr-only", "--openclaw-info-populated",
-        ] + arguments)
+        // These scenarios exercise the saved chat, not the drawer's opening transition.
+        self.launchApp(
+            for: target,
+            appearance: style,
+            initialSidebarVisible: true,
+            additionalArguments: [
+                "--openclaw-chat-info-fixture", "--openclaw-chat-switch-fixture", "--openclaw-activity-fixture",
+                "--openclaw-activity-fixture-pr-only", "--openclaw-info-populated",
+            ] + arguments)
         let app = try XCTUnwrap(self.app)
-        app.buttons["RootTabs.Sidebar.Show"].tap()
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Launch plan")).firstMatch.tap()
+        let row = app.buttons["Launch plan"]
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        row.tap()
         XCTAssertTrue(app.staticTexts["OPENCLAW_SWITCH_B_LATEST"].waitForExistence(timeout: 8))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "#148")).firstMatch
             .waitForExistence(timeout: 8))

@@ -4,6 +4,7 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { loadTranscriptEvents } from "../config/sessions/session-accessor.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { appendGitConfig, gitMaintenanceEnvironment } from "../infra/git-maintenance-env.js";
+import * as hostMemory from "../infra/host-memory.js";
 import * as loggingConfig from "../logging/config.js";
 import { withPluginRuntimePluginScope } from "../plugins/runtime/gateway-request-scope.js";
 import { githubPublicationReceipts } from "../state/github-publication-receipts.js";
@@ -640,6 +641,7 @@ describe("Gateway GitHub publication", () => {
   );
 
   it("reports an in-run publication notice into the requesting run", async () => {
+    using _ = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
     await persistPublicationTestSession();
     const runtime = createGitHubPublicationRuntime({
       placements: createWorkerSessionPlacementStore({ database: openDatabase() }),
@@ -671,6 +673,7 @@ describe("Gateway GitHub publication", () => {
   });
 
   it("projects an accepted worker publication exactly once across transcript-report restart", async () => {
+    using _ = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
     const { database, placements, claim } = await workerClaim(
       "environment-publication",
       "publication-integration",

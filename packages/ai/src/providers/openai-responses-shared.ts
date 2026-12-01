@@ -32,7 +32,7 @@ import {
   awaitProviderLifecycleCallback,
   failTransportStream,
   finalizeTransportStream,
-  withProviderResponseHook,
+  prepareProviderResponseStream,
 } from "../transports/transport-stream-shared.js";
 import type { Api, AssistantMessage, Context, Model, StreamOptions, Usage } from "../types.js";
 import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
@@ -251,11 +251,10 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
         suppressOpenAIResponsesCompaction(output, model, options, checkpoint),
       canRetryStream: () => output.content.length === 0,
       onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
-      wrapStream: ({ stream: openaiStream, response, attempt }) => {
+      async wrapStream({ stream: openaiStream, response, attempt }) {
         requestedTier = attempt.request.service_tier;
         admittedRequest = attempt.kind === "initial" ? attempt.request : undefined;
-        return withProviderResponseHook({
-          stream: openaiStream,
+        await prepareProviderResponseStream({
           signal: firstEvent.signal,
           abort: firstEvent.abort,
           hook: createOpenAIProviderAcceptanceHook(options, response, model),
@@ -266,6 +265,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
             }
           },
         });
+        return openaiStream;
       },
     });
 

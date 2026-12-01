@@ -141,15 +141,49 @@ describe("Signal durable ingress", () => {
     },
   );
 
-  it("resumes accepted ingress and publishes HTTP recovery", async () => {
+  it.each(
+    [
+      { lineEnding: "LF", newline: "\n" },
+      { lineEnding: "CRLF", newline: "\r\n" },
+    ].flatMap(({ lineEnding, newline }) =>
+      (["none", "partialId", "id", "event", "json", "data", "dataLine"] as const).map((cut) => ({
+        lineEnding,
+        newline,
+        cut,
+      })),
+    ),
+  )("resumes only complete ingress frames ($lineEnding, cut=$cut)", async ({ newline, cut }) => {
     const abort = new AbortController();
     const received: Array<string | undefined> = [];
+    const completed: Array<string | undefined> = [];
+    let completedBeforeReplay: Array<string | undefined> | undefined;
     const headers: Array<string | string[] | undefined> = [];
     const statusSink = vi.fn<SignalStatusSink>();
     const frame = (id: string) =>
-      `id: ${id}\nevent: receive\ndata: ${signalEvent({ timestamp: Number(id) }).data}\n\n`;
+      [
+        `id: ${id}`,
+        "event: receive",
+        `data: ${signalEvent({ timestamp: Number(id) }).data}`,
+        "",
+        "",
+      ].join(newline);
+    const pending = frame("2");
+    const dataStart = pending.indexOf("data: ") + "data: ".length;
+    const dataEnd = pending.length - 2 * newline.length;
+    const cuts = {
+      none: 0,
+      partialId: 1,
+      id: pending.indexOf(newline) + newline.length,
+      event: pending.indexOf("data: "),
+      json: dataStart + Math.floor((dataEnd - dataStart) / 2),
+      data: dataEnd,
+      dataLine: dataEnd + newline.length,
+    };
     const baseUrl = await withSignalServer((request, response) => {
       headers.push(request.headers["last-event-id"]);
+      if (headers.length === 3) {
+        completedBeforeReplay = [...completed];
+      }
       response.writeHead(headers.length === 1 ? 503 : 200, {
         "Content-Type": "text/event-stream",
       });
@@ -158,7 +192,7 @@ describe("Signal durable ingress", () => {
         headers.length === 1
           ? ""
           : headers.length === 2
-            ? frame("1")
+            ? frame("1") + pending.slice(0, cuts[cut])
             : (cursor ? ["1", "2", "3"].slice(Number(cursor)) : ["3"]).map(frame).join(""),
       );
     });
@@ -174,6 +208,8 @@ describe("Signal durable ingress", () => {
         statusSink,
         onEvent: async (event) => {
           await ingress.receive(event);
+          // Even a frame that ingress ignores must not advance the reconnect cursor before its terminator.
+          completed.push(event.id);
           if (event.id === "3") {
             abort.abort();
           }
@@ -184,6 +220,7 @@ describe("Signal durable ingress", () => {
       await ingress.waitForIdle();
     }
     expect(received).toEqual(["1", "2", "3"]);
+    expect(completedBeforeReplay).toEqual(["1"]);
     expect(headers).toEqual([undefined, undefined, "1"]);
     expect(statusSink).toHaveBeenCalledWith(
       expect.objectContaining({ lifecycle: "ready", connected: true }),

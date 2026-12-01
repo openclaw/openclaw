@@ -212,9 +212,33 @@ function samplerToolingLog(seconds: number) {
   ].join("\n");
 }
 
+function samplerDirectLog(seconds: number) {
+  const target = "test/scripts/direct.test.ts";
+  const config = "test/vitest/vitest.infra.config.ts";
+  const line = (second: number, body: string) =>
+    `${new Date(Date.parse("2026-08-27T23:00:00Z") + second * 1000).toISOString()} ${body}`;
+  return [
+    line(0, `OPENCLAW_NODE_TEST_TARGETS_JSON: ${JSON.stringify([target])}`),
+    line(
+      0,
+      `OPENCLAW_NODE_TEST_TARGET_VOLUMES_GZIP_BASE64: ${encodeNodeTestGroups([{ target, configs: [config], volume: {} }])}`,
+    ),
+    line(0, `[shard:${target}] begin`),
+    line(1, `[shard:${target}] [test] starting ${config}`),
+    line(2, `[shard:${target}] ✓ infra ${target} > native fixture 1000ms`),
+    line(seconds - 1, `[shard:${target}] [test] passed 1 Vitest shard in ${seconds - 2}s`),
+    line(seconds, `[shard:${target}] end (exit 0)`),
+    line(
+      seconds + 1,
+      '[shard:completion] {"version":1,"planned":1,"completed":1,"invocations":1,"failedInvocations":0}',
+    ),
+  ].join("\n");
+}
+
 type SamplerFixture = {
   gitDirectory?: string;
   observedAt?: string;
+  failedRequest?: { endpoint: string; message: string; attempts?: number };
   runs: ReturnType<typeof samplerRun>[];
   jobs: ReturnType<typeof samplerJob>[];
   pushRuns?: ReturnType<typeof samplerRun>[];
@@ -245,6 +269,8 @@ childProcess.execFileSync = (file, args, options) =>
   file === "git" && args[0] === "diff" && ${!fixture.gitDirectory}
     ? ""
     : execFileSync(file, args, options);
+// Retry counts stay real; only their delay is removed from this CLI fixture.
+require("node:timers/promises").setTimeout = async () => {};
 require("node:module").syncBuiltinESMExports();
 const OriginalDate = Date;
 global.Date = class extends OriginalDate {
@@ -257,12 +283,21 @@ global.Date = class extends OriginalDate {
     `#!/usr/bin/env node
 import fs from "node:fs";
 const args = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(requests)}, JSON.stringify(args) + "\\n");
+const requests = ${JSON.stringify(requests)};
+fs.appendFileSync(requests, JSON.stringify(args) + "\\n");
 const fixture = ${JSON.stringify(fixture)};
 const endpoint = new URL(args[1], "https://api.github.com/");
 const page = Number(endpoint.searchParams.get("page") || 1);
 const size = Number(endpoint.searchParams.get("per_page") || 100);
 const slice = rows => rows.slice((page - 1) * size, page * size);
+if (args[1] === fixture.failedRequest?.endpoint) {
+  const attempts = fs.readFileSync(requests, "utf8").trim().split("\\n")
+    .filter(line => JSON.parse(line)[1] === args[1]).length;
+  if (fixture.failedRequest.attempts === undefined || attempts <= fixture.failedRequest.attempts) {
+    console.error(fixture.failedRequest.message);
+    process.exit(1);
+  }
+}
 if (args[1] === "--help") {
   console.log("--allow-escape-sequences");
 } else if (endpoint.pathname.includes("/workflows/")) {
@@ -459,6 +494,88 @@ describe("CI timing sampler provenance", () => {
     expect(new URL(url, "https://api.github.com").searchParams.get("created")).toBe(
       `2026-08-21T12:00:00.000Z..${sampleNow}`,
     );
+  it("retries an upstream 502 and retains the complete timing inventory", () => {
+    const endpoint = "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=1";
+    const fixture = makeFixture({
+      failedRequest: { endpoint, message: "error: github returned status 502", attempts: 1 },
+    });
+    invoke(fixture);
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(2);
+    expect(fixture.requestUrls().filter((url) => url.endsWith("/logs"))).toEqual([
+      "repos/fixture/repo/actions/jobs/11/logs",
+      "repos/fixture/repo/actions/jobs/21/logs",
+    ]);
+    expect(readTimings(fixture).compactGroupSeconds.blacksmith).toEqual({
+      "core-unit-src-security-2": 20,
+    });
+  });
+  it("identifies upstream permission failures without retrying or replacing saved timings", () => {
+    const endpoint = "repos/fixture/repo/actions/jobs/11/logs";
+    const fixture = makeFixture({
+      failedRequest: { endpoint, message: "error: github returned status 403" },
+    });
+    const result = fixture.invoke();
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain(`GitHub read failed (api ${endpoint}`);
+    expect(result.stderr).toContain("github returned status 403");
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(1);
+    expect(fixture.contents()).toBe(fixture.original);
+  });
+  it("discards every attempt of an unavailable cohort and samples older runs", () => {
+    const endpoint = "repos/fixture/repo/actions/runs/3/attempts/2/jobs?per_page=100&page=1";
+    const fixture = makeFixture({
+      runs: [samplerRun(3, { run_attempt: 2 }), ...samplerRuns([1, 2])],
+      jobs: [samplerJob(31, 3), samplerJob(11, 1), samplerJob(21, 2)],
+      baseline: compactBaseline({ "keep-without-complete-inventory": 80 }),
+      failedRequest: { endpoint, message: "gh: Server Error (HTTP 502)" },
+    });
+    const result = invoke(fixture);
+    expect(result.stdout).toContain("Skipped unavailable main run 3:");
+    expect(result.stdout).toContain("Independent main compact contributors: 2 ");
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(4);
+    expect(fixture.requestUrls().filter((url) => url.endsWith("/logs"))).toEqual([
+      "repos/fixture/repo/actions/jobs/11/logs",
+      "repos/fixture/repo/actions/jobs/21/logs",
+    ]);
+    for (const requestUrl of fixture.requestUrls().filter((url) => url.includes("/workflows/"))) {
+      expectWindow(requestUrl);
+    }
+    expect(readTimings(fixture).compactGroupSeconds.blacksmith).toEqual({
+      "keep-without-complete-inventory": 80,
+      "core-unit-src-security-2": 20,
+    });
+  });
+  it.each([
+    { message: "gh: Forbidden (HTTP 403)", attempts: 1 },
+    { message: "gh: Too Many Requests (HTTP 429)", attempts: 4 },
+    { message: "read ETIMEDOUT", attempts: 4 },
+    {
+      message: "error: github returned status 502\nerror: github returned status 403",
+      attempts: 4,
+    },
+  ])("does not skip metadata failures for $message", ({ message, attempts }) => {
+    const endpoint = "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=1";
+    const fixture = makeFixture({ failedRequest: { endpoint, message } });
+    reject(fixture, "GitHub read failed");
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(attempts);
+  });
+  it("does not skip a cohort when its job log is unavailable", () => {
+    const endpoint = "repos/fixture/repo/actions/jobs/11/logs";
+    const fixture = makeFixture({
+      failedRequest: { endpoint, message: "error: github returned status 502" },
+    });
+    reject(fixture, "GitHub read failed", false);
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(4);
+  });
+  it("fails when an explicitly requested tooling run has unavailable metadata", () => {
+    const endpoint = "repos/fixture/repo/actions/runs/1/attempts/1/jobs?per_page=100&page=1";
+    const fixture = makeFixture({
+      toolingRuns: samplerRuns([1], { event: "pull_request" }),
+      failedRequest: { endpoint, message: "gh: Server Error (HTTP 502)" },
+    });
+    reject(fixture, "GitHub read failed", true, false, 2, [1]);
+    expect(fixture.requestUrls().filter((url) => url === endpoint)).toHaveLength(4);
+  });
   it("reports complete and incomplete parent generations without changing their contribution", () => {
     const parentShardName = "agentic-control-plane-agent-chat";
     const complete = splitTimingGeneration({
@@ -492,6 +609,38 @@ describe("CI timing sampler provenance", () => {
     expect(result.stdout).toContain("| 2/2 | 320 | 420 |");
     expect(result.stdout.match(/\| 1\/3 \| 999 \| — \|/gu)).toHaveLength(2);
   });
+  it("skips release runs without timing evidence before filling the sample quota", () => {
+    const emptyRuns = [10, 11, 12, 13, 14];
+    const releaseFile = "test/release.e2e.test.ts";
+    const fixture = makeFixture({
+      releaseRuns: samplerRuns([...emptyRuns, 15, 16], { event: "workflow_dispatch" }),
+      jobs: [
+        ...pair().jobs,
+        ...emptyRuns.map((id) =>
+          samplerJob(id * 10, id, { name: "Gateway E2E", conclusion: "skipped" }),
+        ),
+        samplerJob(101, 10, { name: "Docker E2E targeted lanes", log: "unrelated success" }),
+        samplerJob(111, 11, { name: "Repo E2E (Gateway 1/4)", log: "No completed tests" }),
+        ...[15, 16].map((id, index) =>
+          samplerJob(id * 10, id, {
+            name: "Repo E2E (Gateway 1/4)",
+            log: `✓ ${releaseFile} (1 test) ${(40 + index * 20) * 1000}ms\nDuration 60s`,
+          }),
+        ),
+      ],
+    });
+    const result = invoke(fixture);
+    expect(readTimings(fixture).repoE2eFileSeconds).toEqual({ [releaseFile]: 50 });
+    expect(result.stdout).toContain("Release Gateway contributors: 2");
+    const requests = fixture.requestUrls();
+    for (const id of [111, 150, 160]) {
+      expect(requests.some((url) => url.endsWith(`/jobs/${id}/logs`))).toBe(true);
+    }
+    for (const id of [100, 101, 110, 120, 130, 140]) {
+      expect(requests.some((url) => url.endsWith(`/jobs/${id}/logs`))).toBe(false);
+    }
+  });
+
   it("counts qualified Boat main contributors through the sampler and preserves old prices", () => {
     const fixture = makeFixture({
       jobs: [1, 2].map((id) =>
@@ -551,6 +700,28 @@ describe("CI timing sampler provenance", () => {
       requests.some((url) => url.includes("ci.yml/runs?event=workflow_dispatch&status=completed")),
     ).toBe(true);
     expect(requests.some((url) => url.endsWith("/jobs/111/logs"))).toBe(false);
+  });
+
+  it("counts packed release contributors across profiles only once per run", () => {
+    const fixture = makeFixture({
+      packedReleaseRuns: samplerRuns([11, 12], { event: "workflow_dispatch" }),
+      jobs: [
+        ...pair().jobs,
+        ...[11, 12].map((id) => samplerJob(id * 10, id, { log: compactLog(id === 11 ? 40 : 60) })),
+        samplerJob(121, 12, { labels: ["ubuntu-24.04"], log: compactLog(80) }),
+        samplerJob(122, 12, { labels: ["boat-xlarge"], log: boatLog(compactLog(100)) }),
+      ],
+    });
+    const result = invoke(fixture);
+    expect(result.stdout).toContain("Independent packed release contributors: 2;");
+    expect(result.stdout).toContain(
+      "Independent main compact contributors: 2 (Blacksmith: 2; GitHub: 0; Boat: 0).",
+    );
+    expect(readTimings(fixture).compactGroupSeconds).toEqual({
+      blacksmith: { "core-unit-src-security-2": 30 },
+      github: {},
+      boat: {},
+    });
   });
 
   it("collects full-dispatch compact runtime spans without repricing single-run or failed siblings", () => {
@@ -766,25 +937,51 @@ describe("CI timing sampler provenance", () => {
     expect(fixture.contents()).toBe(updated);
   });
 
-  it("requires two PR runs before repricing tooling from compact logs", () => {
-    const runs = [1, 2, 3, 4].map((id) =>
-      Object.assign(compactRun(id, samplerToolingLog(id * 10), "blacksmith-8vcpu-ubuntu-2404"), {
-        pullRequestMergeRef: id > 2,
-        completeInventory: id <= 2,
-      }),
+  it.each([
+    { sources: "main", pullRequests: [false, false, false] },
+    { sources: "main and PR", pullRequests: [false, true, true] },
+    { sources: "PR", pullRequests: [true, true, true] },
+  ])("requires two independent $sources runs before repricing tooling", ({ pullRequests }) => {
+    const previous = {
+      ...baseline,
+      toolingFileSeconds: { blacksmith: { unobserved: 90 }, github: {}, boat: {} },
+    };
+    const runs = pullRequests.map((pullRequestMergeRef, index) => ({
+      ...compactRun(index + 1, samplerToolingLog((index + 1) * 10), "blacksmith-8vcpu-ubuntu-2404"),
+      pullRequestMergeRef,
+      completeInventory: !pullRequestMergeRef,
+    }));
+    expect(refitTestTimings(runs.slice(0, 1), previous).timings.toolingFileSeconds).toEqual(
+      previous.toolingFileSeconds,
     );
-    expect(refitTestTimings(runs.slice(0, 3)).timings.toolingFileSeconds).toEqual({
-      blacksmith: {},
-      boat: {},
-      github: {},
-    });
-    const result = refitTestTimings(runs);
+    const result = refitTestTimings(runs.slice(0, 2), previous);
     expect(result.timings.toolingFileSeconds).toEqual({
-      blacksmith: { [toolingFile]: 35 },
+      blacksmith: { unobserved: 90, [toolingFile]: 15 },
       boat: {},
       github: {},
     });
-    expect(result.contributingRunIds.toolingBlacksmith).toEqual([3, 4]);
+    expect(result.contributingRunIds.toolingBlacksmith).toEqual([1, 2]);
+    expect(refitTestTimings(runs, previous).timings.toolingFileSeconds.blacksmith).toEqual({
+      unobserved: 90,
+      [toolingFile]: 20,
+    });
+  });
+
+  it("writes tooling file measurements collected from scheduled main jobs", () => {
+    const fixture = makeFixture({
+      baseline: {
+        ...retained,
+        toolingFileSeconds: { blacksmith: { unobserved: 90 }, github: {}, boat: {} },
+      },
+      jobs: [1, 2].map((id) => samplerJob(id * 10, id, { log: samplerToolingLog(id * 20) })),
+    });
+    const result = invoke(fixture);
+    expect(readTimings(fixture).toolingFileSeconds).toEqual({
+      blacksmith: { unobserved: 90, [toolingFile]: 30 },
+      github: {},
+      boat: {},
+    });
+    expect(result.stdout).toContain("Independent tooling contributors: 2");
   });
 
   it("collects successful jobs from failed PR workflows without pruning absent timings", () => {
@@ -807,6 +1004,14 @@ describe("CI timing sampler provenance", () => {
         ...pair().jobs,
         ...[3, 4].flatMap((id) => [
           samplerJob(id * 10 + 1, id, { log: samplerToolingLog(20) }),
+          samplerJob(id * 10 + 6, id, {
+            name: id === 3 ? "checks-node-changed" : "checks-node-changed-2",
+            log: samplerDirectLog(40),
+          }),
+          samplerJob(id * 10 + 7, id, {
+            name: "checks-node-changed-boundary",
+            log: samplerDirectLog(400),
+          }),
           samplerJob(id * 10 + 5, id, {
             run_attempt: 2,
             log: samplerToolingLog(60),
@@ -824,11 +1029,11 @@ describe("CI timing sampler provenance", () => {
     });
     const result = invoke(fixture);
     expect(readTimings(fixture).toolingFileSeconds).toEqual({
-      blacksmith: { unobserved: 90, [toolingFile]: 40 },
+      blacksmith: { unobserved: 90, [toolingFile]: 40, "test/scripts/direct.test.ts": 40 },
       github: {},
       boat: {},
     });
-    expect(result.stdout).toContain("Independent PR tooling contributors: 2");
+    expect(result.stdout).toContain("Independent tooling contributors: 2");
     const requests = fixture.requestUrls();
     const prPages = requests.filter((url) => url.includes("event=pull_request"));
     expect(prPages).toHaveLength(2);
@@ -836,8 +1041,21 @@ describe("CI timing sampler provenance", () => {
       expect(new URL(url, "https://api.github.com").searchParams.get("status")).toBe("completed");
       expectWindow(url);
     }
-    expect(requests.some((url) => /\/jobs\/(?:32|33|42|43)\/logs$/u.test(url))).toBe(false);
+    expect(requests.some((url) => /\/jobs\/(?:32|33|37|42|43|47)\/logs$/u.test(url))).toBe(false);
     expect(requests.some((url) => /\/runs\/1\d\d\/attempts\//u.test(url))).toBe(false);
+  });
+
+  it("seeds an explicitly selected direct-target job without changing other timing maps", () => {
+    const fixture = makeFixture({
+      baseline: retained,
+      toolingRuns: [samplerRun(3, { event: "pull_request" })],
+      jobs: [samplerJob(36, 3, { name: "checks-node-changed", log: samplerDirectLog(40) })],
+    });
+    invoke(fixture, false, 2, [3]);
+    const result = readTimings(fixture);
+    expect(result.toolingFileSeconds.blacksmith).toEqual({ "test/scripts/direct.test.ts": 40 });
+    expect(result.compactGroupSeconds).toEqual(retained.compactGroupSeconds);
+    expect(result.runtimePlacementTimings).toEqual(retained.runtimePlacementTimings);
   });
 
   it.each(["release", "explicit tooling"])(
@@ -1078,6 +1296,32 @@ describe("CI timing sampler provenance", () => {
     expect(fixture.requestUrls().filter((url) => /\/jobs\/(?:12|22)\/logs$/u.test(url))).toEqual(
       [],
     );
+  });
+
+  it("samples a 193-job attempt with two metadata reads and keeps its last timing job", () => {
+    const fixture = makeFixture({
+      jobs: [1, 2].flatMap((runId) =>
+        Array.from({ length: 193 }, (_, index) =>
+          samplerJob(runId * 1000 + index, runId, index === 192 ? {} : { name: "check-lint" }),
+        ),
+      ),
+    });
+    invoke(fixture);
+    expect(readTimings(fixture).compactGroupSeconds.blacksmith["core-unit-src-security-2"]).toBe(
+      20,
+    );
+    const requests = fixture.requestUrls();
+    for (const runId of [1, 2]) {
+      const pages = requests
+        .filter((url) => url.includes(`/runs/${runId}/attempts/1/jobs?`))
+        .map((url) => new URL(url, "https://api.github.com").searchParams);
+      expect(pages.map((params) => params.get("per_page"))).toEqual(["100", "100"]);
+      expect(pages.map((params) => params.get("page"))).toEqual(["1", "2"]);
+    }
+    expect(requests.filter((url) => url.endsWith("/logs"))).toEqual([
+      "repos/fixture/repo/actions/jobs/1192/logs",
+      "repos/fixture/repo/actions/jobs/2192/logs",
+    ]);
   });
 
   it("deduplicates overlapping run and job pages without treating retries as extra runs", () => {

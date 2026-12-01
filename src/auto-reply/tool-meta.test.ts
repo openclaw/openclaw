@@ -1,6 +1,7 @@
 /** Tests compact tool metadata formatting for auto-reply progress output. */
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { withEnv } from "../test-utils/env.js";
 import { formatToolAggregate } from "./tool-meta.js";
 
@@ -19,6 +20,31 @@ describe("tool meta formatting", () => {
       expect(formatToolAggregate("exec", [`cd ${home}/dir && ls`])).toContain("cd ~/dir && ls");
       expect(formatToolAggregate("fs", [""])).toBe("Fs");
     });
+  });
+
+  it("round-trips literal read metadata as one Markdown code span", () => {
+    const seed = 158523;
+    let state = seed;
+    const spaces = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return " ".repeat(1 + ((state >>> 16) % 5));
+    };
+    const inputs = ["notes.txt", "🦞 `draft` ``notes``.md", "\t", "\u00a0"].flatMap((body) => {
+      const left = spaces();
+      const right = spaces();
+      return [`${left}${body}${right}`, `${left}${body}`, `${body}${right}`];
+    });
+    inputs.push(spaces()); // All-space code must not gain preservation padding.
+
+    const prefix = "Read: ";
+    for (const input of inputs) {
+      const markdown = formatToolAggregate("read", [input], { markdown: true });
+      const { text, styles } = markdownToIR(markdown);
+      expect({ text, styles }, `seed ${seed}, input ${JSON.stringify(input)}`).toEqual({
+        text: `${prefix}${input}`,
+        styles: [{ start: prefix.length, end: prefix.length + input.length, style: "code" }],
+      });
+    }
   });
 
   it("preserves path spelling and group order after raw metadata", () => {

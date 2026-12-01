@@ -466,7 +466,7 @@ describe("tool terminal outcome observer", () => {
     ).toBeUndefined();
   });
 
-  it("keeps the latest failure when a different tool succeeds", () => {
+  it("keeps a failed send when a different tool succeeds", () => {
     const observe = createToolTerminalObserver("run-1");
     observe(
       failed("message", "A failed", {
@@ -484,6 +484,24 @@ describe("tool terminal outcome observer", () => {
     const payloads = buildPayloads({ lastToolError: afterRead.lastToolError });
     expect(payloads).toHaveLength(1);
     expect(payloads[0]).toMatchObject({ isError: true });
+  });
+
+  // write: later work succeeded; exec: a Code Mode cell that caught a failed nested call completed.
+  it.each(["write", "exec"])("clears a read-only failure once %s runs and succeeds", (next) => {
+    const observe = createToolTerminalObserver(`run-recovered-${next}`);
+    observe(failed("read", "File not found"));
+    expect(observe({ toolName: next, outcome: "success" }).lastToolError).toBeUndefined();
+  });
+
+  it.each([
+    ["exec", { command: "cat state.json" }, "SYSTEM_RUN_DENIED: approval required"],
+    ["browser", { action: "act" }, "click target not found"],
+  ] as const)("keeps a failed %s without a read-only fact after read", (tool, args, error) => {
+    const observe = createToolTerminalObserver(`run-kept-${tool}`);
+    observe(failed(tool, error, { arguments: args, executionStarted: true }));
+    expect(observe({ toolName: "read", outcome: "success" }).lastToolError).toMatchObject({
+      error,
+    });
   });
 
   it.each(["tracked", "started", "settled blocked"] as const)(

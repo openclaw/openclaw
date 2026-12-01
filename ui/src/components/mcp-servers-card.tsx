@@ -16,6 +16,7 @@ import { shellEscapeBackslash } from "../../../src/shared/shell-quote.js";
 import type { ToolsEffectiveResult } from "../api/types.ts";
 import { hasOperatorAdminAccess } from "../app/operator-access.ts";
 import { registerMcpManagementEnglish } from "../i18n/locales/en-mcp-management.ts";
+import { configSettingId } from "../lib/config-setting-id.ts";
 import { resolveEditableSnapshotConfig } from "../lib/config/config-state-model.ts";
 import {
   resolveReadMcpServerRuntime,
@@ -30,6 +31,7 @@ import {
   parseMcpTarget,
   patchMcpServers,
   summarizeMcpServers,
+  linkedMcpServerName,
   type McpServerSummary,
 } from "../lib/config/mcp-servers.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -62,7 +64,11 @@ export type McpServerEditorRenderer = (
   onRenamed: (name: string) => void,
 ) => JSX.Element;
 
-type McpServersCardProps = { docsUrl: string; renderEditor?: McpServerEditorRenderer };
+type McpServersCardProps = {
+  docsUrl: string;
+  linkedSetting?: string | null;
+  renderEditor?: McpServerEditorRenderer;
+};
 type McpServerMessage = { kind: "error" | "success"; text: string };
 type McpServerMutation = Parameters<typeof patchMcpServers>[1] & {
   successText: string;
@@ -260,6 +266,7 @@ function McpServerRow(props: {
   onSignIn: () => void;
   onRemove: () => void;
 }) {
+  const enabledId = () => configSettingId(["mcp", "servers", props.server.name, "enabled"]);
   // Preview the requested configuration, never tool status or sign-in eligibility.
   const [requested, setRequested] = createOptimistic<boolean | null>(null);
   const checked = () => requested() ?? props.server.enabled;
@@ -280,7 +287,7 @@ function McpServerRow(props: {
       ]}
       data-mcp-name={props.server.name}
     >
-      <div class="mcp-server-row__head">
+      <div class="mcp-server-row__head" id={enabledId()}>
         <button
           type="button"
           class="mcp-server-row__summary"
@@ -288,7 +295,9 @@ function McpServerRow(props: {
           aria-controls={detailId()}
           onClick={() => props.onToggleOpen()}
         >
-          <span class="mcp-server-row__name">{props.server.name}</span>
+          <span class="mcp-server-row__name" id={`${enabledId()}-title`}>
+            {props.server.name}
+          </span>
           <span class="mcp-server-row__status">
             <RowStatus server={props.server} runtime={props.runtime} />
           </span>
@@ -349,8 +358,11 @@ export function McpServersCard(props: McpServersCardProps) {
     message: McpServerMessage | null;
     formOpen: boolean;
     formError: string | null;
-    expanded: string | null;
-  }>({ message: null, formOpen: false, formError: null, expanded: null });
+  }>({ message: null, formOpen: false, formError: null });
+  // A reader can close or switch editors until another setting link arrives.
+  const [expandedSetting, setExpandedSetting] = createSignal(() => props.linkedSetting);
+  const selectServer = (name: string) =>
+    setExpandedSetting(configSettingId(["mcp", "servers", name]));
   const [busy, setBusy] = createOptimistic(false);
   const [toolsRead, setToolsRead] = createSignal<McpToolsRead | null>(null);
   // Admission must be synchronous even before Solid publishes the busy state.
@@ -558,6 +570,7 @@ export function McpServersCard(props: McpServersCardProps) {
   const rows = createMemo(() =>
     summarizeMcpServers(resolveEditableSnapshotConfig(config.read().configSnapshot)),
   );
+  const expanded = createMemo(() => linkedMcpServerName(expandedSetting(), rows()));
   const disabled = () => busy() || !canMutate();
   const closeForm = () =>
     setView((draft) => {
@@ -637,24 +650,16 @@ export function McpServersCard(props: McpServersCardProps) {
                         server().name,
                         savedServers(config.read().configSnapshot)[server().name],
                       )}
-                      open={view.expanded === server().name}
+                      open={expanded() === server().name}
                       disabled={disabled()}
                       saving={busy()}
                       blockedReason={mutationBlockedReason()}
                       canSignIn={canSignIn(server())}
-                      editor={
-                        view.expanded === server().name
-                          ? props.renderEditor?.(server(), (name) =>
-                              setView((draft) => {
-                                draft.expanded = name;
-                              }),
-                            )
-                          : undefined
-                      }
+                      editor={props.renderEditor?.(server(), selectServer)}
                       onToggleOpen={() =>
-                        setView((draft) => {
-                          draft.expanded = draft.expanded === server().name ? null : server().name;
-                        })
+                        expanded() === server().name
+                          ? setExpandedSetting(null)
+                          : selectServer(server().name)
                       }
                       onToggleEnabled={(enabled, present) =>
                         void toggleServer(server().name, enabled, present)

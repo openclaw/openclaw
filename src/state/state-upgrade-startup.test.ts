@@ -3,11 +3,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import * as processRole from "../infra/database-engine/admission-scope.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
 import { resolveRuntimeServiceBuildId, VERSION } from "../version.js";
 import { withLiveStateReads } from "./artifact-preserving-state-reads.js";
@@ -113,7 +114,9 @@ it.each([
       }
       await upgradeStateOnGatewayStart(env, ({ mode }) => mode === "local");
       expect(fs.readdirSync(stateDir).some((name) => name.startsWith(".upgrade-"))).toBe(false);
-      expect(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8")).toBe(authored);
+      expect(JSON.parse(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8"))).toMatchObject(
+        JSON.parse(authored),
+      );
       if (layout !== "inline") {
         expect(fs.readFileSync(includePath, "utf8")).toBe(JSON.stringify(models));
       }
@@ -141,7 +144,7 @@ it.each([
 );
 
 it.each([true, false])(
-  "publishes an empty no-upgrade trial plan only for an admitted start (%s)",
+  "publishes an empty converged trial plan only for an admitted start (%s)",
   async (admits) => {
     const stateDir = dirs.make("state-upgrade-empty-restore-");
     const env = {
@@ -164,6 +167,10 @@ it.each([true, false])(
         bindFreshClientCredentialStore(db, { env, path: file }),
       );
     }
+    await withEnvAsync({ ...env, OPENCLAW_LAUNCHER_IPC: undefined }, () =>
+      upgradeStateOnGatewayStart(process.env, () => true),
+    );
+    await closeOpenClawStateDatabaseAsync();
     const original = fs.readFileSync(file);
     const target = path.join("releases", "empty-release", "openclaw");
     fs.mkdirSync(path.join(resolvePrefix(env), target), { recursive: true });

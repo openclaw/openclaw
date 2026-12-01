@@ -138,6 +138,41 @@ it("hides only the authenticated viewer's complete self-only desktop People sect
   await waitForSolid(() => expect(section()).not.toBeNull());
   publish({ ...gateway.snapshot, selfUser: undefined });
   await waitForSolid(() => expect(section()).not.toBeNull());
+  // The pane projects its account-scoped display profile while hello is pending. A
+  // solitary matching profile still isn't proof that the previous People list settled.
+  await updateDetails(element, { sessionFactsReady: false, userId: self.identity.id });
+  expect(section()).not.toBeNull();
+  await updateDetails(element, {
+    cachedDetails: {
+      locale: "en",
+      selfOnlyPeople: true,
+      session: { createdActor: actor, participantCount: 0 },
+    },
+  });
+  expect(section()).toBeNull();
+  await select({ ...onlySelf, participantCount: 2 }, true);
+  await select({ ...onlySelf, createdActor: { type: "human", id: "untyped" } }, true);
+  await select({ ...onlySelf, participants: [other] }, true);
+  await select(onlySelf, false);
+  const sharing: NonNullable<ChatDetailsProps["sharing"]> = {
+    loading: false,
+    result: {
+      sessionKey: "agent:main:details",
+      members: [{ identityId: "silent", addedAt: 1 }],
+      identities: [{ type: "human", id: "silent" }],
+      role: "owner",
+      allowedVisibilities: ["shared"],
+    },
+  };
+  await updateDetails(element, { sharing });
+  expect(section()).not.toBeNull();
+  await updateDetails(element, { sharing: { ...sharing, sessionId: "previous-session" } });
+  expect(section()).toBeNull();
+  await updateDetails(element, { userId: other.identity.id });
+  expect(section()).not.toBeNull();
+  await updateDetails(element, { userId: self.identity.id });
+  publish({ ...gateway.snapshot, selfUser: null });
+  await waitForSolid(() => expect(section()).not.toBeNull());
 });
 it("omits empty linked-work disclosures and opens arriving pull requests", async () => {
   const element = await mount();
@@ -930,7 +965,7 @@ it("shows two members who have never sent, dedupes contributors, and removes rev
       participants: [member("speaker")],
       participantCount: 1,
     },
-    sharing,
+    sharing: { loading: false, result: sharing },
     desktopPresentation: {
       peopleLabel: "People",
       outputsLabel: "Outputs",
@@ -949,8 +984,11 @@ it("shows two members who have never sent, dedupes contributors, and removes rev
   expect(element.querySelector(".chat-details-people")?.textContent).not.toContain("Can send");
   await updateDetails(element, {
     sharing: {
-      ...sharing,
-      members: sharing.members.filter(({ identityId }) => identityId !== "Silent Two"),
+      loading: false,
+      result: {
+        ...sharing,
+        members: sharing.members.filter(({ identityId }) => identityId !== "Silent Two"),
+      },
     },
   });
   await waitForSolid(() =>

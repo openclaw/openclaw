@@ -11,8 +11,12 @@ import type { createQaGatewayChild, QaGatewayChild } from "../../../../extension
 import type { NodePluginToolDescriptor } from "../../../../packages/gateway-protocol/src/schema/nodes.js";
 import type { McpServerConfig } from "../../../../src/config/types.mcp.js";
 import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
+import {
+  ensureSqliteLibrarySelected,
+  withSelectedSqliteLibraryEnv,
+} from "../../../../src/infra/bun-sqlite-library.js";
 import { signalProcessTree } from "../../../../src/process/kill-tree.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../../helpers/promise.js";
+import { createDeferred, withinTest } from "../../../helpers/promise.js";
 
 export const TEST_TIMEOUT_MS = 180_000;
 const WAIT_TIMEOUT_MS = 30_000;
@@ -183,6 +187,27 @@ function captureChild(child: ChildProcess): CapturedChild {
   };
 }
 
+async function waitForChildReady<T>(
+  captured: CapturedChild,
+  ready: Promise<T>,
+  signal: AbortSignal,
+  exitMessage: string,
+): Promise<T> {
+  // Register close up front. Exit still triggers immediate process-tree cleanup.
+  const closed = new Promise<void>((resolve) => {
+    captured.child.once("close", () => resolve());
+  });
+  const result = await withinTest(
+    Promise.race([ready.then((value) => ({ value })), captured.exited]),
+    signal,
+  );
+  if (!result || captured.child.exitCode !== null || captured.child.signalCode !== null) {
+    await withinTest(closed, signal);
+    throw new Error(`${exitMessage}:\n${captured.logs()}`);
+  }
+  return result.value;
+}
+
 export function createChildEnv(params: {
   home: string;
   tempDir: string;
@@ -230,17 +255,13 @@ export async function startHttpFixture(params: {
       throw new Error("HTTP MCP fixture stdout was not piped");
     }
     lines = createInterface({ input: captured.child.stdout });
-    const line = await withinTest(
-      awaitGateBeforeSettlement(
-        new Promise<string>((resolve) => {
-          lines?.once("line", resolve);
-        }),
-        captured.exited.then(() => {
-          throw new Error(`HTTP MCP fixture exited before readiness:\n${captured.logs()}`);
-        }),
-        "HTTP MCP fixture exited before readiness",
-      ),
+    const line = await waitForChildReady(
+      captured,
+      new Promise<string>((resolve) => {
+        lines?.once("line", resolve);
+      }),
       params.signal,
+      "HTTP MCP fixture exited before readiness",
     );
     const value: unknown = JSON.parse(line);
     if (
@@ -266,8 +287,15 @@ export async function startHttpFixture(params: {
   }
 }
 
-export function startNodeProcess(gatewayPort: number, nodeEnv: NodeJS.ProcessEnv): CapturedChild {
-  return spawnCaptured(
+export async function startNodeProcess(
+  gatewayPort: number,
+  nodeEnv: NodeJS.ProcessEnv,
+  signal: AbortSignal,
+): Promise<CapturedChild> {
+  signal.throwIfAborted();
+  // The packaged node opens SQLite on startup even though it has its own HOME.
+  ensureSqliteLibrarySelected();
+  const captured = spawnCaptured(
     [
       "dist/index.js",
       "node",
@@ -279,8 +307,34 @@ export function startNodeProcess(gatewayPort: number, nodeEnv: NodeJS.ProcessEnv
       "--display-name",
       NODE_DISPLAY_NAME,
     ],
-    nodeEnv,
+    // Bun can load a checkout .env; the manifest readiness message is logged at info.
+    withSelectedSqliteLibraryEnv({ ...nodeEnv, OPENCLAW_LOG_LEVEL: "info" }),
   );
+  // The node reports its manifest before it opens the Gateway connection. Start the
+  // pairing deadline at this boundary so it still covers the complete handshake.
+  const ready = createDeferred();
+  const onOutput = () => {
+    if (captured.logs().includes("advertised commands:")) {
+      ready.resolve();
+    }
+  };
+  captured.child.stdout?.on("data", onOutput);
+  captured.child.stderr?.on("data", onOutput);
+  try {
+    await waitForChildReady(
+      captured,
+      ready.promise,
+      signal,
+      "node exited before advertising commands",
+    );
+    return captured;
+  } catch (error) {
+    await stopChild(captured);
+    throw error;
+  } finally {
+    captured.child.stdout?.off("data", onOutput);
+    captured.child.stderr?.off("data", onOutput);
+  }
 }
 
 export async function stopChild(captured: CapturedChild | undefined): Promise<void> {

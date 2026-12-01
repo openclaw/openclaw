@@ -32,7 +32,7 @@ struct ClientCredentialStartupTests {
         defer { fixture.remove() }
         let profile = AppProfile(environment: ["OPENCLAW_PROFILE": profileName])
         try await ClientCredentialStartup.prepare(
-            executionRoot: fixture.executionRoot,
+            root: fixture.executionRoot,
             configURL: fixture.configURL,
             bundle: fixture.bundle,
             profile: profile,
@@ -58,7 +58,7 @@ struct ClientCredentialStartupTests {
         environment["TEST_EXIT_CODE"] = "7"
         do {
             try await ClientCredentialStartup.prepare(
-                executionRoot: fixture.executionRoot,
+                root: fixture.executionRoot,
                 configURL: fixture.configURL,
                 bundle: fixture.bundle,
                 profile: AppProfile(environment: [:]),
@@ -77,7 +77,7 @@ struct ClientCredentialStartupTests {
         try Data("{}".utf8).write(to: fixture.buildInfo)
         await #expect(throws: MacNodeHostWorker.WorkerError.self) {
             try await ClientCredentialStartup.prepare(
-                executionRoot: fixture.executionRoot,
+                root: fixture.executionRoot,
                 configURL: fixture.configURL,
                 bundle: fixture.bundle,
                 profile: AppProfile(environment: [:]),
@@ -92,7 +92,7 @@ struct ClientCredentialStartupTests {
         defer { fixture.remove() }
         let operation = Task { @MainActor in
             try await ClientCredentialStartup.prepare(
-                executionRoot: fixture.executionRoot,
+                root: fixture.executionRoot,
                 configURL: fixture.configURL,
                 bundle: fixture.bundle,
                 profile: AppProfile(environment: [:]),
@@ -119,7 +119,7 @@ struct ClientCredentialStartupTests {
 
         do {
             try await ClientCredentialStartup.prepare(
-                executionRoot: fixture.executionRoot,
+                root: fixture.executionRoot,
                 configURL: fixture.configURL,
                 bundle: fixture.bundle,
                 profile: AppProfile(environment: [:]),

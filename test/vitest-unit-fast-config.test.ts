@@ -358,10 +358,11 @@ describe("unit-fast vitest lane", () => {
     });
   });
 
-  it("keeps registry-owning helper consumers exactly once in the isolated fast lane", () => {
+  it("keeps audited suites exactly once in the isolated fast lane", () => {
     const files = [
       "src/agents/embedded-agent-runner/run/agent-hook-context.test.ts",
       "src/agents/harness/hook-context.test.ts",
+      "src/gateway/client-callsites.guard.test.ts",
       "src/plugins/memory-provider-runtime.audience.test.ts",
     ];
     expect(paths.getUnitFastTestFiles(files)).toEqual(files);
@@ -402,6 +403,9 @@ describe("unit-fast vitest lane", () => {
       .map((entry) => entry.file);
     expect(unitFastTimerTestFiles.length).toBeGreaterThan(0);
     expect(unitFastTimerTestFiles).toEqual(fakeTimerFiles);
+    expect(unitFastTimerTestFiles).toContain(
+      "src/agents/tools/web-search.clawrouter-perplexity.test.ts",
+    );
     for (const file of unitFastTimerTestFiles) {
       expect(paths.isUnitFastTimerTestFile(file)).toBe(true);
       expect(paths.resolveUnitFastTestIncludePattern(file)).toBeNull();

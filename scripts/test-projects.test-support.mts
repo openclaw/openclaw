@@ -1740,7 +1740,11 @@ function resolveExactSourceDirectoryTestTargets(targetArg: string, cwd: string) 
   if (!isExactSourceDirectoryTarget(relative)) {
     return null;
   }
-  if (isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) {
+  if (
+    isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd) ||
+    isPathAtOrUnder(relative, "src/gateway")
+  ) {
+    // Gateway's aggregate includes its isolated light project as well.
     return [targetArg];
   }
   const prefix = `${relative}/`;
@@ -2434,7 +2438,7 @@ function findDirectImporters(
 
 /** Prove an entry is unshared using the canonical targeted reverse-import scan. */
 export function hasImportGraphConsumers(
-  changedPaths: string[],
+  changedPaths: readonly string[],
   cwd = process.cwd(),
   options: ImportGraphOptions = {},
 ) {
@@ -2471,6 +2475,10 @@ export function hasImportGraphConsumers(
     return changedPaths.some((file) =>
       cached.graph.reverseImports.get(file)?.some((importer) => importer !== file),
     );
+  }
+  // Helper searches omit basenames, so only a complete cached graph can rule out sharing.
+  if (changedPaths.some((file) => file.startsWith("test/helpers/"))) {
+    return true;
   }
   const terms = [...termsByFile.values()].flat();
   const matches = listImportGraphGrepMatches(cwd, terms, options);
@@ -2546,7 +2554,11 @@ function getImportGraph(
   const missingKey = missingPaths.toSorted().join("\0");
   const cacheKey = importGraphCacheKey(cwd, options);
   const cached = cachedImportGraphs.get(cacheKey);
-  if (cached?.additionalPaths === missingKey) {
+  if (
+    cached?.additionalPaths === missingKey &&
+    cached.graph.files.length === files.length &&
+    cached.graph.files.every((file, index) => file === files[index])
+  ) {
     return cached.graph;
   }
   for (const file of missingPaths) {
@@ -2653,6 +2665,25 @@ export function hasImportGraphImpactOnTargets(
   const targets = Array.isArray(targetPaths) ? targetPaths : files.filter(targetPaths);
   if (targets.some((file) => changed.has(file))) {
     return true;
+  }
+  const cached = options.direct
+    ? cachedImportGraphs.get(importGraphCacheKey(cwd, options))
+    : undefined;
+  if (
+    cached?.graph.files === files &&
+    targets.every((file) => files.includes(file)) &&
+    cached.additionalPaths ===
+      changedPaths
+        .filter((file) => !files.includes(file))
+        .toSorted()
+        .join("\0")
+  ) {
+    // A full graph already owns these direct edges; reuse it without resolving
+    // the same inventory and dependencies for every route-owner query.
+    const targetSet = new Set(targets);
+    return changedPaths.some((file) =>
+      cached.graph.reverseImports.get(file)?.some((importer) => targetSet.has(importer)),
+    );
   }
   // Staged deletions have left the index, but surviving importers still own their edges.
   const fileSet = new Set([...files, ...changed]);
@@ -5634,7 +5665,8 @@ export function buildVitestRunPlans(
     // A requested Gateway aggregate already owns its child tests. Watch also
     // keeps that aggregate; mixed E2E selections retain their serial build owner.
     const kind =
-      (targetKind === "gatewayDatabaseWorkers" ||
+      ((targetKind === "unitFastIsolated" && isPathAtOrUnder(relative, "src/gateway")) ||
+        targetKind === "gatewayDatabaseWorkers" ||
         (targetKind === "gatewayServer" && !isVitestConfigFileTarget(relative))) &&
       (watchMode || hasGatewayAggregateTarget)
         ? "gateway"
@@ -5750,7 +5782,14 @@ export function buildVitestRunPlans(
     ...impliedExtensionWorkerTargets,
   ];
   const previousWatchKinds = watchMode
-    ? new Set(classifiedTargets.map(({ targetArg }) => classifyTarget(targetArg, cwd, true)))
+    ? new Set(
+        classifiedTargets.map(({ targetArg, relative }) => {
+          const kind = classifyTarget(targetArg, cwd, true);
+          return kind === "unitFastIsolated" && isPathAtOrUnder(relative, "src/gateway")
+            ? "gateway"
+            : kind;
+        }),
+      )
     : new Set<string>();
   if (watchMode && (groupedTargets.size > 1 || previousWatchKinds.size > 1)) {
     if (impliedWatchWorkerTargets.length > 0 && previousWatchKinds.size === 1) {

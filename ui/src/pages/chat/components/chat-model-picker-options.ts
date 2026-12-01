@@ -8,6 +8,10 @@ import type { ChatContextWindowControlParams } from "./chat-context-window-contr
 registerModelControlsEnglish();
 
 export type ChatModelPickerOption = {
+  /** Admitted from the scoped catalog, not synthesized to show or clear a saved model. */
+  catalogBacked?: true;
+  /** Unabridged name for exact search, regardless of the display label. */
+  catalogName?: string;
   /** Configured provider branding from the admitted catalog row. */
   presentation?: ProviderPresentation;
   agentRuntimeId?: string;

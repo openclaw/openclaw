@@ -351,7 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if BundledRuntime.isBundledApp {
                     let prepare = {
                         try await ClientCredentialStartup.prepare(
-                            executionRoot: executionRoot,
+                            root: executionRoot,
                             configURL: OpenClawPaths.configURL)
                     }
                     installedService = GatewayLaunchAgentManager.installedServiceCLI()
@@ -369,7 +369,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 try Task.checkCancellation()
                 // Independent native identities retain their native import owner.
                 // The shared execution root is prepared by its matching CLI first.
-                try DeviceCredentialAccess.prepareAppRoots(identityRoot: root, executionRoot: executionRoot)
+                try await ClientCredentialStartup.admitAppRoots(identityRoot: root, executionRoot: executionRoot)
                 guard await MacControlServer.shared.startAndWait() else {
                     throw GatewayHostingError(message: "The local credential control server could not start.")
                 }

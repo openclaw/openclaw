@@ -17,7 +17,7 @@ import {
   collectReleases,
   readTrial,
   readUpdateLock,
-  releaseUpdateLock,
+  retireDeadUpdateLock,
   resolvePrefix,
   writeTrial,
   type Trial,
@@ -171,7 +171,7 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     // The terminal trial handed ownership to this Gateway, not its expired preparer.
     const preparationLock = await readUpdateLock(prefix);
     if (preparationLock?.dead) {
-      await releaseUpdateLock(prefix);
+      await retireDeadUpdateLock(preparationLock, prefix);
     }
     await recordUpdateRunVerificationAsync(trial.runId, {
       runningVersion: VERSION,
@@ -206,6 +206,7 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
             reason: `${outcome.reason ?? "The new version did not start"}; v${VERSION} is still running`,
           },
     );
+    wakeUpdateRunWatcher(trial.runId);
     if (finished.steps.some((step) => step.step === "notice:ack" && step.status === "completed")) {
       const { createUpdateRunNotifier } = await import("../gateway/update-run-notice.runtime.js");
       await (
@@ -230,7 +231,7 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     if ((await getUpdateRunAsync(lock.runId))?.status === "running") {
       await finishUpdateRunAsync(lock.runId, { status: "failed", reason: "interrupted" });
     }
-    await releaseUpdateLock(prefix);
+    await retireDeadUpdateLock(lock, prefix);
   }
 }
 

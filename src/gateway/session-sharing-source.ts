@@ -9,7 +9,6 @@ import {
 import { retainSessionHistoryWorkerDatabase } from "../config/sessions/session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "../config/sessions/transcript-target-binding.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { bindSessionEffectTransition } from "../sessions/session-controller.owner-context.js";
 import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
@@ -374,21 +373,20 @@ export function createAdmittedSessionSharingAuthority(params: {
           }),
         )
     : undefined;
-  const assertAdmittedInputCurrent =
-    target && !isIncognitoSessionKey(target.sessionKey)
-      ? withPreparedSessionSharingSource({
-          targets: [target],
-          sourceConfig: params.getConfig(),
-          request: params.request,
-          talk: undefined,
-          assertTalkTargetCurrent: () => undefined,
-          assertTargetCurrent: (_selected, _expected, cfg, _ensured, prepared) =>
-            params.withStorage(() => {
-              assertAdmittedTargetCurrent(target, cfg, prepared);
-              bindCurrentEffect();
-            }),
-        })
-      : undefined;
+  const assertAdmittedInputCurrent = target
+    ? withPreparedSessionSharingSource({
+        targets: [target],
+        sourceConfig: params.getConfig(),
+        request: params.request,
+        talk: undefined,
+        assertTalkTargetCurrent: () => undefined,
+        assertTargetCurrent: (_selected, _expected, cfg, _ensured, prepared) =>
+          params.withStorage(() => {
+            assertAdmittedTargetCurrent(target, cfg, prepared);
+            bindCurrentEffect();
+          }),
+      })
+    : undefined;
   return {
     bindCurrentEffect,
     assertAdmittedTargetCurrent,
