@@ -206,7 +206,7 @@ export function createChannelNotificationDestination(params: {
         if (
           !webPushCategoryEnabled(preferences, intent.category) ||
           isWebPushQuietHours(preferences) ||
-          !webPushAgentAllowed(preferences, intent.agentId)
+          !(intent.accountWide || webPushAgentAllowed(preferences, intent.agentId))
         ) {
           continue;
         }

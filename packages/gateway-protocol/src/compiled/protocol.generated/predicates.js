@@ -915,11 +915,11 @@ var External = [
     /(^title$|^body$)/u,
     /(^endpoint$|^scope$|^preferences$)/u,
     /(^categories$|^detailLevel$|^quietHours$|^agentIds$)/u,
-    /(^approvalRequested$|^agentFinished$|^agentQuestion$|^humanMentioned$|^scheduledTaskFailed$)/u,
+    /(^approvalRequested$|^agentFinished$|^agentQuestion$|^humanMentioned$|^scheduledTaskFailed$|^accountSecurity$)/u,
     /(^enabled$|^startMinute$|^endMinute$|^timeZone$)/u,
     /(^endpoint$|^scope$|^preferences$)/u,
     /(^enabled$|^label$|^categories$|^detailLevel$|^quietHours$|^agentIds$)/u,
-    /(^approvalRequested$|^agentFinished$|^agentQuestion$|^humanMentioned$|^scheduledTaskFailed$)/u,
+    /(^approvalRequested$|^agentFinished$|^agentQuestion$|^humanMentioned$|^scheduledTaskFailed$|^accountSecurity$)/u,
     /(^enabled$|^startMinute$|^endMinute$|^timeZone$)/u,
     /(^enabled$|^phase$)/u,
     /(^provider$|^model$|^sessionKey$)/u,
@@ -7011,7 +7011,10 @@ var External = [
     (value.humanMentioned === void 0 ||
       !("humanMentioned" in value) ||
       check_64(value.humanMentioned)) &&
-    check_99(value.scheduledTaskFailed),
+    check_99(value.scheduledTaskFailed) &&
+    (value.accountSecurity === void 0 ||
+      !("accountSecurity" in value) ||
+      check_64(value.accountSecurity)),
   check_964 = (value) =>
     typeof value == "string" &&
     (value === "private" || value === "identified" || value === "detailed"),
@@ -7089,7 +7092,10 @@ var External = [
       check_64(value.humanMentioned)) &&
     (value.scheduledTaskFailed === void 0 ||
       !("scheduledTaskFailed" in value) ||
-      check_64(value.scheduledTaskFailed)),
+      check_64(value.scheduledTaskFailed)) &&
+    (value.accountSecurity === void 0 ||
+      !("accountSecurity" in value) ||
+      check_64(value.accountSecurity)),
   check_972 = (value) =>
     typeof value == "string" &&
     (value === "private" || value === "identified" || value === "detailed"),

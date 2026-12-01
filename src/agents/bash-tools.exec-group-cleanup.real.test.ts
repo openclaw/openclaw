@@ -854,3 +854,33 @@ it.skipIf(process.platform !== "linux")(
     }
   },
 );
+
+it.skipIf(process.platform === "win32")(
+  "keeps command text out of the shell's argv, so process matching cannot find the command itself",
+  async () => {
+    const cwd = tempDirs.make("exec-self-match-");
+    const command = [
+      "pgrep -f selfmatch7c1e >/dev/null && echo pgrep=found || echo pgrep=clear",
+      // Only grep's own argv carries the token.
+      "echo ps=$(ps -A -ww -o args= | grep -c -F selfmatch7c1e)",
+      "echo inherited=$(sh -c 'echo ${OPENCLAW_EXEC_SCRIPT-unset}')",
+      "exit 3",
+    ].join("\n");
+    for (const [shell, pty] of [
+      ["/bin/sh", false],
+      ["/bin/bash", true],
+    ] as const) {
+      await withEnvAsync({ ...testEnv(cwd), SHELL: shell }, async () => {
+        const result = await hostExec(cwd, "agent:main:exec-self-match").execute("self-match", {
+          command,
+          pty,
+        });
+        expect(result.details).toMatchObject({ status: "completed", exitCode: 3 });
+        expect(aggregated(result.details).replaceAll("\r", "")).toContain(
+          "pgrep=clear\nps=1\ninherited=unset\n",
+        );
+      });
+    }
+  },
+  30_000,
+);

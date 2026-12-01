@@ -12,6 +12,7 @@ import { createCronExecutionId } from "../cron/run-id.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
+import type { OwnerAttention } from "./openclaw-id/owner-attention.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import { ADMIN_SCOPE, READ_SCOPE } from "./operator-scopes.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
@@ -64,6 +65,8 @@ export type NotificationIntent = {
   /** Control UI path without a leading slash. Defaults to the session, then the sessions list. */
   path?: string;
   agentId?: string;
+  /** About the claw rather than any agent, so the recipient's agent filter does not apply. */
+  accountWide?: true;
   sessionKeys: readonly string[];
   /** Scopes every recipient needs. */
   requiredScopes: readonly string[];
@@ -265,33 +268,108 @@ export function approvalNotificationIntent(params: {
   };
 }
 
+/** Access → People, where join requests and member devices are decided. */
+const PEOPLE_PAGE_PATH = `plugin?${new URLSearchParams({ plugin: "openclaw-id-access", id: "access" })}`;
+
+function openclawIdAttentionCopy(item: OwnerAttention): {
+  category: NotificationCategory;
+  title: string;
+  identifiedBody: string;
+  path: string;
+} {
+  const label = normalizeWebPushDisplayLabel;
+  if (item.kind === "browser-request") {
+    const name = label(item.name) ?? label(item.email);
+    const email = name && name !== label(item.email) ? label(item.email) : undefined;
+    const who = name ? `${name}${email ? ` (${email})` : ""}` : "A member";
+    return {
+      category: "approval-requested",
+      title: "Browser sign-in waiting for approval",
+      identifiedBody: `${who} is asking to sign in from ${label(item.browser) ?? "a new browser"}.`,
+      path: "?openclawId=approve-browser",
+    };
+  }
+  if (item.kind === "member-join") {
+    const name = label(item.name) ?? "Someone";
+    const email = label(item.email);
+    return {
+      category: "approval-requested",
+      title: "Join request waiting for approval",
+      identifiedBody: `${name}${email && email !== name ? ` (${email})` : ""} is asking to join.`,
+      path: PEOPLE_PAGE_PATH,
+    };
+  }
+  if (item.kind === "node-join") {
+    return {
+      category: "approval-requested",
+      title: "Node join request waiting for approval",
+      identifiedBody: `${label(item.name) ?? "A node"} is asking to join as a node.`,
+      path: PEOPLE_PAGE_PATH,
+    };
+  }
+  if (item.kind === "recovery-use") {
+    return {
+      category: "account-security",
+      title: "Recovery kit used",
+      identifiedBody: `${label(item.memberName) ?? "A member"} used a recovery kit to add ${label(item.deviceLabel) ?? "a browser"}.`,
+      path: `${PEOPLE_PAGE_PATH}&${new URLSearchParams({ "p.member": item.accountId, "p.device": item.peerKey })}`,
+    };
+  }
+  return {
+    category: "account-security",
+    title: "OpenClaw ID remote access needs attention",
+    identifiedBody:
+      item.reason === "binding_superseded"
+        ? "Newer keys are in use for this claw. Move to new keys on this claw's computer."
+        : `Remote access is off: a key file ${item.reason === "key_mismatch" ? "doesn't match" : "is missing"}. Move to new keys on this claw's computer.`,
+    path: "?openclawId=move-keys",
+  };
+}
+
 /**
- * Alerts the claw owner's person that an OpenClaw ID request waits for an owner device.
- * The alert grants nothing: approval stays on an owner device, so it requires no scope.
+ * Alerts the claw's owners to a new owner Inbox row. A browser receives it as one of the
+ * claw's OpenClaw ID owner devices; a person, in their chat apps, as the profile linked to
+ * the claw's owner account. Deciding stays on an owner device, so the alert requires no scope.
  */
-export function openclawIdOwnerApprovalIntent(params: {
-  inviteId: string;
-  recipientProfileId: string;
+export function openclawIdAttentionIntent(params: {
+  item: OwnerAttention;
+  /** The profile linked to the claw's owner account when the alert was raised. */
+  ownerProfileId: string | undefined;
+  /** False once the claw's owner account is no longer the one the profile was read for. */
+  isOwnerCurrent: () => boolean;
+  /** False once OpenClaw ID is off or the row is no longer listed. */
   isCurrent: () => boolean;
 }): NotificationIntent {
-  const id = createHash("sha256").update(params.inviteId).digest("base64url");
-  const body = "An OpenClaw ID request is waiting. Approve it on an owner device.";
+  const { item, ownerProfileId } = params;
+  const copy = openclawIdAttentionCopy(item);
+  const id = createHash("sha256").update(item.id).digest("base64url");
   return {
-    category: "approval-requested",
-    title: "OpenClaw ID approval requested",
-    body,
-    identifiedBody: body,
-    tag: `openclaw-id-owner-approval-${id}`,
-    path: "devices",
+    category: copy.category,
+    title: copy.title,
+    body:
+      copy.category === "approval-requested"
+        ? "OpenClaw ID needs your approval."
+        : "OpenClaw ID needs your attention.",
+    identifiedBody: copy.identifiedBody,
+    tag: `openclaw-id-${item.kind}-${id}`,
+    path: copy.path,
+    accountWide: true,
     sessionKeys: [],
     requiredScopes: [],
-    recipient: {
-      profileId: params.recipientProfileId,
-      prepare: async () => {},
-      isCurrent: params.isCurrent,
-    },
     urgency: "high",
-    canReceive: () => true,
+    canReceive: ({ client }) => {
+      if (!params.isCurrent()) {
+        return false;
+      }
+      if (client.connect.device) {
+        return client.internal?.openclawIdPrincipal?.kind === "owner";
+      }
+      return (
+        ownerProfileId !== undefined &&
+        client.preparedSessionProfile?.profileId === ownerProfileId &&
+        params.isOwnerCurrent()
+      );
+    },
   };
 }
 
