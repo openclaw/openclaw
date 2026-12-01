@@ -407,6 +407,13 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
           disabled={props.voiceActive || !props.readDictation}
         />
       </Show>
+      <Show when={props.onToggleVoice && props.reserveTalkButton && !props.voiceActive}>
+        <span
+          class="chat-send-btn chat-send-btn--voice chat-send-btn--talk-idle"
+          aria-hidden="true"
+          style={{ visibility: "hidden" }}
+        />
+      </Show>
       <Show when={props.onToggleVoice && (props.voiceActive || props.talkReady)}>
         <openclaw-tooltip
           prop:content={

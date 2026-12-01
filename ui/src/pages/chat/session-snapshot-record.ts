@@ -65,6 +65,7 @@ const snapshotSchema = json.object(
     headerSharing: json.optional(json.nullable(chatHeaderSharingSnapshotSchema)),
     rowDisplay: json.optional(rowDisplaySchema),
     avatarSources: json.optional(avatarSourcesSchema),
+    talkButtonVisible: json.optionalBoolean,
     composer: json.optional(
       json.nullable(
         json.object({

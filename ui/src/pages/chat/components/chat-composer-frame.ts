@@ -582,6 +582,10 @@ export function createChatComposerContext(
     microphonePicker,
     readDictation: dictation ? () => dictation : undefined,
     talkReady: devicePicker.realtimeStatus === "ready",
+    // Keep the last Talk footprint while its live catalog is unresolved.
+    reserveTalkButton:
+      props.talkButtonLayout?.visible &&
+      (devicePicker.realtimeStatus === "unknown" || devicePicker.realtimeStatus === "checking"),
     onDirectDictationStart: handleDictationStart,
     onPrimaryActionPointerDown: (event: PointerEvent) => {
       if (composerInput.composerInputHasFocus(state.composerTextarea)) {
