@@ -1214,10 +1214,10 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
       ...config.agents?.defaults,
       compaction: { model: "anthropic/reloaded-summary" },
     });
+    // A reloaded compaction model is a different route; the session's codex binding stays off it.
     expect(plannedCompactionPluginSelections(admittedConfig)).toContainEqual({
       ...fallback,
       modelId: "reloaded-summary",
-      runtime: "codex",
     });
   });
 
