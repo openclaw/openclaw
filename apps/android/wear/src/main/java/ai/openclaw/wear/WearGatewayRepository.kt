@@ -30,6 +30,7 @@ internal data class WearProxyStatus(
   val phoneNodeId: String,
   val eventStreamId: String? = null,
   val failure: WearConversationFailure? = null,
+  val gatewayRoute: String? = null,
 )
 
 internal enum class WearAgentPulseSwarmState {
@@ -90,6 +91,7 @@ internal data class WearSession(
   val phoneNodeId: String,
   val agentId: String? = null,
   val modelRef: String? = null,
+  val gatewayRoute: String? = null,
 )
 
 internal data class WearSessionList(
@@ -101,6 +103,7 @@ internal data class WearSessionList(
   val selectedSessionValid: Boolean = false,
   val hasMore: Boolean = false,
   val nextOffset: Int? = null,
+  val gatewayRoute: String? = null,
 )
 
 internal data class WearModel(
@@ -393,12 +396,18 @@ internal class WearGatewayRepository(
 
   suspend fun sessions(
     expectedNodeId: String? = null,
-    selectedSessionKey: String? = null,
+    selectedSession: WearSession? = null,
+    expectedGatewayRoute: String? = null,
     capabilities: Set<WearProxyCapability> = emptySet(),
     limit: Int = 30,
     offset: Int? = null,
     search: String? = null,
   ): WearSessionList {
+    val lookup =
+      selectedSession?.takeIf {
+        WearProxyCapability.ScopedSessionSelectionLookup in capabilities &&
+          expectedGatewayRoute != null && it.gatewayRoute == expectedGatewayRoute && it.phoneNodeId == expectedNodeId
+      }
     val response =
       request(WearRpcMethod.SessionsList, expectedNodeId, requirePreferredNode = false) {
         put("limit", limit)
@@ -406,21 +415,24 @@ internal class WearGatewayRepository(
           offset?.let { put("offset", it) }
           search?.takeIf(String::isNotBlank)?.let { put("search", it) }
         }
-        if (WearProxyCapability.SessionSelectionLookup in capabilities) {
-          selectedSessionKey?.takeIf(String::isNotBlank)?.let { put("selectedSessionKey", it) }
+        if (lookup != null) {
+          put("selectedSessionKey", lookup.key)
+          put("gatewayRoute", lookup.gatewayRoute)
         }
       }
     val result = response.payload.asObject("sessions.list")
+    val gatewayRoute = result.string("gatewayRoute")
     return WearSessionList(
+      gatewayRoute = gatewayRoute,
       sessions =
         (result["sessions"] as? JsonArray)
           .orEmpty()
-          .mapNotNull { parseSession(it, response.sourceNodeId) },
+          .mapNotNull { parseSession(it, response.sourceNodeId, gatewayRoute) },
       eventStreamId = response.eventStreamId,
       eventSequence = response.eventSequence,
       phoneNodeId = response.sourceNodeId,
       activeAgentId = result.string("activeAgentId"),
-      selectedSessionValid = result.boolean("selectedSessionValid") ?: false,
+      selectedSessionValid = lookup != null && lookup.gatewayRoute == gatewayRoute && result.boolean("selectedSessionValid") == true,
       hasMore = result.boolean("hasMore") ?: false,
       nextOffset = result.long("nextOffset")?.toInt(),
     )
@@ -547,6 +559,7 @@ private fun WearRpcResult.toProxyStatus(method: String): WearProxyStatus {
   val result = payload.asObject(method)
   return WearProxyStatus(
     connected = result.boolean("connected") ?: false,
+    gatewayRoute = result.string("gatewayRoute"),
     failure = wearConversationFailureForConnection(result),
     activeAgentId = result.string("activeAgentId"),
     activeSessionKey = result.string("activeSessionKey"),
@@ -637,6 +650,7 @@ private const val MAX_AGENT_PULSE_PHASES = 8
 private fun parseSession(
   element: JsonElement,
   phoneNodeId: String,
+  gatewayRoute: String?,
 ): WearSession? {
   val source = element as? JsonObject ?: return null
   val key = source.string("key") ?: return null
@@ -652,6 +666,7 @@ private fun parseSession(
     phoneNodeId = phoneNodeId,
     agentId = source.string("agentId"),
     modelRef = source.string("modelRef"),
+    gatewayRoute = gatewayRoute,
   )
 }
 

@@ -110,6 +110,8 @@ internal data class WearUiState(
   val sessions: List<WearSession> = emptyList(),
   val selectedSession: WearSession? = null,
   val phoneActiveSessionKey: String? = null,
+  // Navigation preference only. Chat events, input and drafts use selectedSession, never this hint.
+  val sessionToRestore: WearSession? = null,
   val sessionSearchQuery: String? = null,
   val sessionSearchResults: List<WearSession> = emptyList(),
   val sessionSearchHasMore: Boolean = false,
@@ -178,6 +180,14 @@ private fun WearUiState.clearSessionSearch(): WearUiState =
     sessionSearchNextOffset = null,
   )
 
+private fun WearUiState.withoutSessionRoster(): WearUiState =
+  clearSessionSearch().copy(
+    connected = false,
+    sessions = emptyList(),
+    selectedSession = null,
+    sessionToRestore = selectedSession ?: sessionToRestore,
+  )
+
 private fun WearUiState.clearConversationContext(): WearUiState =
   clearReplyState().clearSessionSearch().copy(
     modelSearchQuery = null,
@@ -195,6 +205,7 @@ internal fun WearUiState.switchAgentContext(agentId: String): WearUiState =
     activeAgentId = agentId,
     sessions = emptyList(),
     selectedSession = null,
+    sessionToRestore = null,
     phoneActiveSessionKey = null,
     selectedModelRef = null,
   )
@@ -484,6 +495,7 @@ internal class WearViewModel(
   fun openSession(session: WearSession) {
     val current = mutableState.value
     if (
+      !current.connected ||
       current.contextChangeBusy ||
       current.selectedSession?.key == session.key
     ) {
@@ -924,11 +936,19 @@ internal class WearViewModel(
               emptyList()
             }
           val previousSession = mutableState.value.selectedSession
+          if (previousSession != null && previousSession.phoneNodeId != status.phoneNodeId) {
+            loadJob = null
+            reloadForPreferredPhone(status.phoneNodeId)
+            return@launch
+          }
+          val remembered = mutableState.value.sessionToRestore?.takeIf { it.phoneNodeId == status.phoneNodeId }
+          val preferredSession = previousSession ?: remembered
           val sessionList =
             if (status.connected) {
               repository.sessions(
                 expectedNodeId = status.phoneNodeId,
-                selectedSessionKey = previousSession?.key,
+                selectedSession = preferredSession,
+                expectedGatewayRoute = status.gatewayRoute,
                 capabilities = status.capabilities,
               )
             } else {
@@ -939,22 +959,31 @@ internal class WearViewModel(
                 phoneNodeId = status.phoneNodeId,
               )
             }
+          if (status.connected && status.gatewayRoute != sessionList.gatewayRoute) {
+            loadSessions(status.phoneNodeId)
+            return@launch
+          }
           val activeSessionKey =
+            remembered?.let { watchChat ->
+              sessionList.sessions.firstOrNull { wearTranscriptRequestIsCurrent(watchChat, it, sessionList.phoneNodeId) }?.key
+            }
+          val phoneActiveKey =
             coherentWearActiveSessionKey(
               statusAgentId = status.activeAgentId,
               statusSessionKey = status.activeSessionKey,
               sessionListAgentId = sessionList.activeAgentId,
             )
           val retainedSession =
-            previousSession?.takeIf { previous ->
+            preferredSession?.takeIf { previous ->
               sessionList.selectedSessionValid &&
+                previous.gatewayRoute == sessionList.gatewayRoute &&
                 previous.phoneNodeId == sessionList.phoneNodeId &&
                 sessionList.sessions.none { session -> session.key == previous.key }
             }
           val listedSessions = retainedSession?.let { listOf(it) + sessionList.sessions } ?: sessionList.sessions
           val projectedSessions =
-            activeSessionKey
-              ?.takeIf { activeKey -> listedSessions.none { session -> session.key == activeKey } }
+            phoneActiveKey
+              ?.takeIf { activeKey -> status.connected && listedSessions.none { session -> session.key == activeKey } }
               ?.let { activeKey ->
                 listOf(
                   WearSession(
@@ -964,16 +993,21 @@ internal class WearViewModel(
                     hasActiveRun = false,
                     phoneNodeId = sessionList.phoneNodeId,
                     agentId = sessionList.activeAgentId,
+                    gatewayRoute = sessionList.gatewayRoute,
                   ),
                 ) + listedSessions
               } ?: listedSessions
           val selectedSession =
-            projectedSessions.firstOrNull { session -> session.key == previousSession?.key }
+            projectedSessions.firstOrNull { session ->
+              session.key == previousSession?.key && session.gatewayRoute == previousSession.gatewayRoute && session.phoneNodeId == previousSession.phoneNodeId
+            }
               ?: projectedSessions.firstOrNull { session -> session.key == activeSessionKey }
+              ?: retainedSession
+              ?: projectedSessions.firstOrNull { session -> session.key == phoneActiveKey }
               ?: projectedSessions.firstOrNull()
           val selectedModelRef =
             selectedSession?.modelRef
-              ?: wearSelectedModelRef(selectedSession?.key, activeSessionKey, status.selectedModelRef)
+              ?: wearSelectedModelRef(selectedSession?.key, phoneActiveKey, status.selectedModelRef)
           val modelList =
             if (
               status.connected &&
@@ -1007,7 +1041,7 @@ internal class WearViewModel(
             return@launch
           }
           if (mutableState.value.selectedSession != previousSession) return@launch
-          val selectionChanged = selectedSession?.key != previousSession?.key
+          val selectionChanged = selectedSession?.key != previousSession?.key || selectedSession?.gatewayRoute != previousSession?.gatewayRoute
           if (status.connected) {
             sendAttemptTracker.retainForTarget(selectedSession?.key, sessionList.phoneNodeId)
           } else {
@@ -1039,7 +1073,8 @@ internal class WearViewModel(
               proxyCapabilities = status.capabilities,
               sessions = projectedSessions,
               selectedSession = selectedSession,
-              phoneActiveSessionKey = activeSessionKey,
+              phoneActiveSessionKey = phoneActiveKey,
+              sessionToRestore = preferredSession?.takeIf { !status.connected },
               modelSearchQuery = null,
               modelSearchResults = emptyList(),
               messages = if (selectionChanged || !status.connected) emptyList() else it.messages,
@@ -1060,9 +1095,8 @@ internal class WearViewModel(
           }
           markDisconnectedContext(mutableState.value.phoneNodeId)
           mutableState.update {
-            it.clearReplyState().copy(
+            it.withoutSessionRoster().clearReplyState().copy(
               loading = false,
-              connected = false,
               phoneNodeId = null,
               agents = emptyList(),
               activeAgentId = null,
@@ -1070,8 +1104,6 @@ internal class WearViewModel(
               models = emptyList(),
               modelCatalogRefreshFailed = false,
               proxyCapabilities = emptySet(),
-              sessions = emptyList(),
-              selectedSession = null,
               messages = emptyList(),
               failure = err.toWearConversationFailure(),
             )
@@ -1291,6 +1323,7 @@ internal class WearViewModel(
 
       WearSequenceDecision.AwaitingSnapshot -> {
         resyncEventBuffer.append(event)
+        recoverRosterIfIdle(event.sourceNodeId)
         return
       }
 
@@ -1400,8 +1433,7 @@ internal class WearViewModel(
   }
 
   private fun WearUiState.disconnected(): WearUiState =
-    clearReplyState().copy(
-      connected = false,
+    withoutSessionRoster().clearReplyState().copy(
       realtimeTalk = WearRealtimeTalkSnapshot(),
       talkBusy = false,
       talkStopping = false,
@@ -1418,16 +1450,26 @@ internal class WearViewModel(
     mutableState.update {
       (if (connected) it else it.disconnected()).copy(
         loading = false,
-        connected = connected,
+        connected = connected && it.connected,
         failure = wearConversationFailureForConnection(payload),
       )
     }
     if (connected) refresh()
   }
 
+  private fun recoverRosterIfIdle(phoneNodeId: String) {
+    if (loadJob?.isActive != true) loadSessions(phoneNodeId)
+  }
+
   private fun handleChatEvent(inbound: WearInboundEvent) {
     val event = parseWearChatEvent(inbound.payload) ?: return
-    val selected = mutableState.value.selectedSession ?: return
+    val snapshot = mutableState.value
+    val selected = snapshot.selectedSession
+    if (selected == null) {
+      // Traffic from the phone can recover a missing roster, but cannot confirm the chat itself.
+      if (!snapshot.connected) recoverRosterIfIdle(inbound.sourceNodeId)
+      return
+    }
     if (event.sessionKey != selected.key) return
     when (event.state) {
       "delta" -> {
@@ -1802,6 +1844,7 @@ internal fun wearTranscriptRequestIsCurrent(
 ): Boolean =
   currentSession?.key == requestedSession.key &&
     currentSession.phoneNodeId == requestedSession.phoneNodeId &&
+    currentSession.gatewayRoute == requestedSession.gatewayRoute &&
     responsePhoneNodeId == requestedSession.phoneNodeId
 
 internal fun wearSessionActionIsCurrent(
@@ -1853,8 +1896,8 @@ internal fun applyWearGatewayControlStatus(
   status: WearProxyStatus,
   enabled: Boolean,
 ): WearUiState =
-  state.copy(
-    connected = status.connected,
+  (if (status.connected) state else state.withoutSessionRoster()).copy(
+    connected = state.connected && status.connected,
     failure = status.failure,
     phoneNodeId = status.phoneNodeId,
     activeAgentId = status.activeAgentId ?: state.activeAgentId,
