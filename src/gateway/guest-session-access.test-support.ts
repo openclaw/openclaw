@@ -211,8 +211,8 @@ async function startInvitedGuestGateway(
             },
             creator: {
               agents: ["main"],
-              scopes: invitedScopes,
-              sessions: { others: options.others ?? "invited" },
+              scopes: ["operator.read", "operator.write"],
+              sessions: { others: "write" },
             },
             invited: {
               agents: ["main"],
