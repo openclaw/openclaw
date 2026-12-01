@@ -850,7 +850,8 @@ final class NodeAppModel {
             outboxGatewayID: outboxGatewayID,
             mediaArtifactLoader: IOSMediaArtifactLoader(connectionProvider: connectionProvider),
             sourceResourceLoader: IOSSourceResourceLoader(
-                gateway: self.operatorSession, connectionProvider: connectionProvider))
+                gateway: self.operatorSession, connectionProvider: connectionProvider),
+            subscriptions: self.chatMessageSubscriptions)
     }
 
     /// Gateway identity the transcript cache is scoped to: the active
@@ -877,6 +878,7 @@ final class NodeAppModel {
 
     /// Chat and the persistent sidebar consume the same Gateway-scoped request lifecycle.
     let chatPresentation = IOSChatViewModelOwner()
+    private let chatMessageSubscriptions = IOSChatMessageSubscriptions()
     var liveSettingsAccount: SettingsAccount?
     @ObservationIgnored var settingsAccountDiskMemo: SettingsAccount?
     var agentAvatarImages: [String: UIImage] = [:]
