@@ -416,6 +416,61 @@ describe("minimax video generation provider", () => {
     });
   });
 
+  it("uses concrete default ratio 16:9 for MiniMax-H3-Lite reference-to-video", async () => {
+    mockV2VideoTask("task-h3-lite-r2v", {
+      model: "MiniMax-H3-Lite",
+      content: { url: "https://example.com/h3-lite-r2v.mp4" },
+    });
+    mockDownload();
+
+    await generateVideo({
+      model: "MiniMax-H3-Lite",
+      prompt: "Animate character",
+      inputImages: [{ url: "https://example.com/char.png", role: "reference_image" }],
+    });
+
+    expect(mockCallArg(post).body).toMatchObject({
+      model: "MiniMax-H3-Lite",
+      ratio: "16:9",
+      content: [
+        { type: "text", text: "Animate character" },
+        {
+          type: "image_url",
+          image_url: { url: "https://example.com/char.png" },
+          role: "reference_image",
+        },
+      ],
+    });
+  });
+
+  it("allows a lone last_frame image for H3 image-to-video", async () => {
+    mockV2VideoTask("task-h3-last-frame", {
+      model: "MiniMax-H3",
+      content: { url: "https://example.com/h3-last.mp4" },
+    });
+    mockDownload();
+
+    await generateVideo({
+      model: "MiniMax-H3",
+      prompt: "Lead into the ending frame",
+      inputImages: [{ url: "https://example.com/end.png", role: "last_frame" }],
+    });
+
+    expect(mockCallArg(post).body).toEqual({
+      model: "MiniMax-H3",
+      content: [
+        { type: "text", text: "Lead into the ending frame" },
+        {
+          type: "image_url",
+          image_url: { url: "https://example.com/end.png" },
+          role: "last_frame",
+        },
+      ],
+      resolution: "768P",
+      duration: 6,
+    });
+  });
+
   it.each([
     ["MiniMax-H3", "2K", 4, "2K", 4],
     ["MiniMax-H3-Max", "2K", 4, "768P", 5],
@@ -456,14 +511,6 @@ describe("minimax video generation provider", () => {
         inputVideos: [{ url: "https://example.com/ref.mp4" }],
       },
       /cannot mix first_frame\/last_frame/u,
-    ],
-    [
-      "last_frame without first_frame",
-      {
-        model: "MiniMax-H3",
-        inputImages: [{ url: "https://example.com/1.png", role: "last_frame" }],
-      },
-      /requires a first_frame image/u,
     ],
     [
       "exceeding 12 total reference items",

@@ -69,16 +69,33 @@ const MINIMAX_H3_REFERENCE_ROLES = new Set([
 ]);
 const MINIMAX_H3_FRAME_ROLES = new Set(["first_frame", "last_frame"]);
 
-type MinimaxH3ModelSpec = { resolutions: readonly string[]; durations: readonly number[] };
+type MinimaxH3ModelSpec = {
+  resolutions: readonly string[];
+  durations: readonly number[];
+  supportsAdaptiveReferenceRatio: boolean;
+};
 
 const MINIMAX_H3_MODEL_SPECS: Readonly<Record<string, MinimaxH3ModelSpec>> = {
-  "MiniMax-H3": { resolutions: ["768P", "2K"], durations: MINIMAX_H3_DURATIONS_4_TO_15 },
+  "MiniMax-H3": {
+    resolutions: ["768P", "2K"],
+    durations: MINIMAX_H3_DURATIONS_4_TO_15,
+    supportsAdaptiveReferenceRatio: true,
+  },
   "MiniMax-H3-Highspeed": {
     resolutions: ["480P", "768P"],
     durations: MINIMAX_H3_DURATIONS_4_TO_15,
+    supportsAdaptiveReferenceRatio: true,
   },
-  "MiniMax-H3-Lite": { resolutions: ["480P", "768P"], durations: MINIMAX_H3_DURATIONS_4_TO_15 },
-  "MiniMax-H3-Max": { resolutions: ["480P", "768P"], durations: MINIMAX_H3_DURATIONS_5_TO_15 },
+  "MiniMax-H3-Lite": {
+    resolutions: ["480P", "768P"],
+    durations: MINIMAX_H3_DURATIONS_4_TO_15,
+    supportsAdaptiveReferenceRatio: false,
+  },
+  "MiniMax-H3-Max": {
+    resolutions: ["480P", "768P"],
+    durations: MINIMAX_H3_DURATIONS_5_TO_15,
+    supportsAdaptiveReferenceRatio: true,
+  },
 };
 const MINIMAX_H3_VIDEO_MODELS = Object.keys(MINIMAX_H3_MODEL_SPECS);
 
@@ -317,7 +334,14 @@ function buildMinimaxH3RequestBody(
         content.push({ type, [type]: { url }, role });
       }
     }
-    body.ratio = normalizeOptionalString(req.aspectRatio) ?? "adaptive";
+    const requestedRatio = normalizeOptionalString(req.aspectRatio);
+    body.ratio =
+      requestedRatio &&
+      (spec.supportsAdaptiveReferenceRatio || requestedRatio.toLowerCase() !== "adaptive")
+        ? requestedRatio
+        : spec.supportsAdaptiveReferenceRatio
+          ? "adaptive"
+          : MINIMAX_H3_DEFAULT_ASPECT_RATIO;
     return body;
   }
 
@@ -337,11 +361,6 @@ function buildMinimaxH3RequestBody(
       }
       seenRoles.add(role);
       entries.push({ image, role });
-    }
-    if (seenRoles.has("last_frame") && !seenRoles.has("first_frame")) {
-      throw new Error(
-        "MiniMax H3 image-to-video requires a first_frame image when last_frame is provided.",
-      );
     }
     for (const { image, role } of entries) {
       const url = resolveH3AssetUrl(

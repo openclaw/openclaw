@@ -278,8 +278,8 @@ The bundled MiniMax plugin registers video generation through the shared `video_
   - Modes: text-to-video and single-image reference flows
   - Supports `resolution` (`768P` or `1080P` on Hailuo 2.3/02 models) and `duration` (`6` or `10` seconds on Hailuo 2.3/02); `aspectRatio` is not supported and is ignored
 - V2 H3 models (`/v2/video_generation`): `MiniMax-H3`, `MiniMax-H3-Highspeed`, `MiniMax-H3-Lite`, and `MiniMax-H3-Max`
-  - Modes: text-to-video, first/last-frame image-to-video (1–2 images), and multimodal reference-to-video (up to 9 images, 3 videos, and 3 audios; 12 total references; `first_frame`/`last_frame` cannot be mixed with `reference_*` roles)
-  - Supports `resolution` (`768P` or `2K` on `MiniMax-H3`; `480P` or `768P` on `MiniMax-H3-Highspeed`, `MiniMax-H3-Lite`, and `MiniMax-H3-Max`), `duration` (`4`–`15` seconds; `5`–`15` seconds on `MiniMax-H3-Max`), and `aspectRatio` (`16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `21:9`; defaults to `16:9` for text-to-video and `adaptive` for reference-to-video, omitted for first/last-frame image-to-video)
+  - Modes: text-to-video, first/last-frame image-to-video (1–2 images, including lone `first_frame`, lone `last_frame`, or both), and multimodal reference-to-video (up to 9 images, 3 videos, and 3 audios; 12 total references; `first_frame`/`last_frame` cannot be mixed with `reference_*` roles)
+  - Supports `resolution` (`768P` or `2K` on `MiniMax-H3`; `480P` or `768P` on `MiniMax-H3-Highspeed`, `MiniMax-H3-Lite`, and `MiniMax-H3-Max`), `duration` (`4`–`15` seconds; `5`–`15` seconds on `MiniMax-H3-Max`), and `aspectRatio` (`16:9`, `9:16`, `1:1`, `4:3`, `3:4`, `21:9`; defaults to `16:9` for text-to-video, `adaptive` for reference-to-video except `16:9` on `MiniMax-H3-Lite`, and omitted for first/last-frame image-to-video)
 
 ```json5
 {
