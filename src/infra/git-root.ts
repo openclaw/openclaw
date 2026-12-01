@@ -170,7 +170,7 @@ function resolveGitDirFromMarker(repoRoot: string): string | null {
 export function readGitMetadataDirectories(
   repoRoot: string,
   assertBudget: () => void = () => {},
-): { gitDir: string; commonDir: string; paths: string[] } | undefined {
+): { physicalRoot: string; gitDir: string; commonDir: string; paths: string[] } | undefined {
   const paths = new Set<string>();
   const root = resolveGitStoragePath(repoRoot, paths, assertBudget);
   if (!root) {
@@ -251,7 +251,7 @@ export function readGitMetadataDirectories(
     }
     commonDir = resolved;
   }
-  return { gitDir, commonDir, paths: [...paths] };
+  return { physicalRoot: root, gitDir, commonDir, paths: [...paths] };
 }
 
 export type GitObjectStorageDependencies = { paths: string[]; complete: boolean };

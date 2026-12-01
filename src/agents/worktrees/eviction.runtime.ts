@@ -7,6 +7,7 @@ import {
   readGitObjectStorageDependencies,
   readGitWorktreeAdministrations,
   type GitObjectStorageDependencies,
+  type GitWorktreeAdministration,
 } from "../../infra/git-root.js";
 import { requestGitWorkerEffect } from "../../infra/git-worker-context.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
@@ -345,8 +346,7 @@ export async function purgeWorktreeCheckout(
     : [];
   const primary = registrations[0]?.path;
   const assertBudget = dependencyInspectionBudget();
-  let deletionStorage = readGitMetadataDirectories(source, assertBudget);
-  const readAdministration = (storage: typeof deletionStorage) => {
+  const readAdministration = (storage: ReturnType<typeof readGitMetadataDirectories>) => {
     if (!storage) {
       return undefined;
     }
@@ -357,18 +357,7 @@ export async function purgeWorktreeCheckout(
     }
     return matches[0];
   };
-  const administration = readAdministration(deletionStorage);
-  const registered = administration !== undefined;
   const targets = [{ path: checkout, physicalPath: physicalCheckout, stat, physicalStat: stat }];
-  if (administration) {
-    const adminStat = fsSync.lstatSync(administration.adminPath, { bigint: true });
-    targets.push({
-      path: administration.adminPath,
-      physicalPath: administration.physicalAdminPath,
-      stat: adminStat,
-      physicalStat: fsSync.statSync(administration.adminPath, { bigint: true }),
-    });
-  }
   const assertTargetsCurrent = () => {
     for (const target of targets) {
       const current = fsSync.lstatSync(target.path, { bigint: true, throwIfNoEntry: false });
@@ -400,6 +389,9 @@ export async function purgeWorktreeCheckout(
   };
   const fenced = new Set<string>();
   let admitted = false;
+  let initialCensus = true;
+  let administration: GitWorktreeAdministration | undefined;
+  let deletionStorage: ReturnType<typeof readGitMetadataDirectories>;
   for (;;) {
     await yieldTurn();
     // A fresh worker census follows every snapshot/fence await; no cached absence
@@ -428,7 +420,7 @@ export async function purgeWorktreeCheckout(
     for (const root of roots) {
       const storage = readGitMetadataDirectories(root, assertBudget);
       repositories.set(root, {
-        physicalRoot: safeRealpathSync(root) ?? root,
+        physicalRoot: storage?.physicalRoot ?? safeRealpathSync(root) ?? root,
         storage,
         objects: objectDependencies(storage),
       });
@@ -436,7 +428,20 @@ export async function purgeWorktreeCheckout(
     }
     const currentSource = repositories.get(source)!;
     const currentAdministration = readAdministration(currentSource.storage);
-    if (
+    if (initialCensus) {
+      // The first census establishes the removal target as well as checking its
+      // dependencies. Later passes read the whole inventory again after each effect.
+      initialCensus = false;
+      administration = currentAdministration;
+      if (administration) {
+        targets.push({
+          path: administration.adminPath,
+          physicalPath: administration.physicalAdminPath,
+          stat: fsSync.lstatSync(administration.adminPath, { bigint: true }),
+          physicalStat: fsSync.statSync(administration.adminPath, { bigint: true }),
+        });
+      }
+    } else if (
       currentAdministration?.adminPath !== administration?.adminPath ||
       currentAdministration?.physicalAdminPath !== administration?.physicalAdminPath
     ) {
@@ -480,8 +485,8 @@ export async function purgeWorktreeCheckout(
     const unresolved: string[] = [];
     for (const candidate of others) {
       const repository = repositories.get(candidate.repoRoot)!;
-      const physicalPath = safeRealpathSync(candidate.path);
       const storage = readGitMetadataDirectories(candidate.path, assertBudget);
+      const physicalPath = storage?.physicalRoot ?? safeRealpathSync(candidate.path);
       const checkoutDependencies = objectDependencies(storage);
       if (
         [
@@ -528,7 +533,7 @@ export async function purgeWorktreeCheckout(
       fenced.add(id);
     }
   }
-  if (registered) {
+  if (administration) {
     // Two force flags deliberately override stale/foreign Git locks. The registry
     // removal claim, not a branch name or Git lock file, owns run exclusion.
     await requireGit(source, ["worktree", "remove", "--force", "--force", "--", checkout], {

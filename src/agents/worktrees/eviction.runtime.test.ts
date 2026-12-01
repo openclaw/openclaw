@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -66,10 +67,19 @@ it("purges a fleet checkout with a constant Git process budget despite ambient r
   const text = vi.spyOn(gitExec, "executeGitCommand");
   const bytes = vi.spyOn(gitExec, "executeGitCommandBytes");
   const buffered = vi.spyOn(gitExec, "executeGitCommandBuffered");
-  vi.spyOn(workerContext, "requestGitWorkerEffect").mockResolvedValue(undefined);
+  const effects = vi.spyOn(workerContext, "requestGitWorkerEffect").mockResolvedValue(undefined);
+  const readDirectory = vi.spyOn(fsSync, "opendirSync");
 
   await purgeCheckout(victim, records);
 
+  const administrationRoot = path.join(repoRoot, ".git", "worktrees");
+  const inventoryOrder = readDirectory.mock.invocationCallOrder.filter(
+    (_, index) => readDirectory.mock.calls[index]?.[0] === administrationRoot,
+  );
+  expect(effects).toHaveBeenCalledExactlyOnceWith({ type: "worktree.eviction-admit", input: {} });
+  expect(inventoryOrder).toHaveLength(2);
+  expect(inventoryOrder[0]).toBeLessThan(effects.mock.invocationCallOrder[0]!);
+  expect(inventoryOrder[1]).toBeGreaterThan(effects.mock.invocationCallOrder[0]!);
   expect(
     text.mock.calls.length + bytes.mock.calls.length + buffered.mock.calls.length,
   ).toBeLessThanOrEqual(2);
