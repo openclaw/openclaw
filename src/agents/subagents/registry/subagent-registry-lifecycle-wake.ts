@@ -24,7 +24,6 @@ import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.j
 import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
 import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
-import { hasConsumedRequesterInput } from "./subagent-delivery-state.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
 import type {
   RequesterSettleWakeEvaluation,
@@ -136,10 +135,9 @@ export async function retireSubagentObligationsInContext(
         return { value: undefined };
       }
       const next = { ...current };
-      // A result already committed to the requester transcript reached requester history; a
-      // retirement that races its bookkeeping (a Stop during the resumed turn) settles it
-      // through the kernel's batch rule, so a result that was never owed keeps its status.
-      if (current.delivery && hasConsumedRequesterInput(current)) {
+      // A Stop racing a consumed result settles it by the batch rule. queueId stays: the queue
+      // sends its media entry once and clears it; clearing it here would strand the files.
+      if (current.delivery?.requesterDelivery?.state === "consumed") {
         next.delivery = { ...current.delivery };
         settleRequesterBatchMemberDelivery(next, Date.now());
       }

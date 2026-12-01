@@ -105,16 +105,19 @@ export function registerRequesterDatabaseAdmissionTests({
         "Requester completion source changed before continuation admission.",
       );
     });
-    await expect(
-      controller.completeCleanupBookkeeping({
-        runId: entry.runId,
-        entry,
-        cleanup: "keep",
-        completedAt: 5_000,
-      }),
-    ).resolves.toBeUndefined();
-    await waitForLifecycleState(() => expect(settleWake).toHaveBeenCalledOnce());
-    expect(warn).not.toHaveBeenCalledWith("requester settle wake failed", expect.anything());
+    const join = observeRootWork();
+    await controller.completeCleanupBookkeeping({
+      runId: entry.runId,
+      entry,
+      cleanup: "keep",
+      completedAt: 5_000,
+    });
+    // The wake's rejection reaches the owner's catch inside this root work.
+    await join();
+    expect(settleWake).toHaveBeenCalledOnce();
+    expect(warn.mock.calls.map(([message]) => message)).not.toContain(
+      "requester settle wake failed",
+    );
     expect(read().requesterSettleWake).toBeDefined();
   });
 }

@@ -128,14 +128,8 @@ function markDelivered(subagent: SubagentRunRecord, deliveredAt: number): void {
   clearSubagentPendingDelivery(subagent);
 }
 
-/**
- * A requester-batch member whose result reached requester history is delivered. Only a
- * result still owed changes; not_required and discarded rows keep their status.
- */
-export function settleRequesterBatchMemberDelivery(
-  subagent: SubagentRunRecord,
-  deliveredAt: number,
-): void {
+/** A requester-batch member still owed its result is delivered; any other status stays. */
+export function settleRequesterBatchMemberDelivery(subagent: SubagentRunRecord, at: number): void {
   if (
     !isSubagentPausedByYield(subagent) &&
     subagent.expectsCompletionMessage === true &&
@@ -143,7 +137,7 @@ export function settleRequesterBatchMemberDelivery(
       subagent.delivery?.status ?? "pending",
     )
   ) {
-    markDelivered(subagent, deliveredAt);
+    markDelivered(subagent, at);
   }
 }
 
