@@ -6,6 +6,7 @@ import SwiftUI
 
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
+    @Environment(AppAppearanceModel.self) private var appearanceModel
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -54,6 +55,7 @@ struct ChatProTab: View {
     }
 
     @State private var showsNewSessionOptions = false
+    @State private var showsChatTextSize = false
     @State private var speech: OpenClawChatSpeechController?
     var childKey: String?
     var childName: String?
@@ -149,6 +151,11 @@ struct ChatProTab: View {
                 } else {
                     self.appModel.toasts.post(.failure(String(localized: "Couldn’t open this session.")))
                 }
+            }
+            .sheet(isPresented: self.$showsChatTextSize) {
+                ChatTextSizeSettingsView()
+                    .presentationDetents(self.dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium])
+                    .presentationDragIndicator(.visible)
             }
             .sheet(item: self.$linkedAutomation) { link in
                 NavigationStack {
@@ -287,6 +294,9 @@ struct ChatProTab: View {
                         actionTitle: String(localized: "Connect"),
                         action: start)
                 })
+                .environment(
+                    \.dynamicTypeSize,
+                    self.appearanceModel.chatTextSize.dynamicTypeSize(relativeTo: self.dynamicTypeSize))
                 .environment(
                     \.openClawEmbeddedBrowserUnavailableReason,
                     self.appModel.activeGatewayConnectConfig?.ingressAuthorization == nil ? nil :
@@ -654,6 +664,7 @@ struct ChatProTab: View {
             isMainChat: self.isMainChat,
             hasInfoPage: self.childKey == nil && self.viewModel?.isNewChatDraft == false,
             isDisabled: self.areSessionActionsDisabled,
+            showTextSize: { self.showsChatTextSize = true },
             newChat: {
                 guard !self.areSessionActionsDisabled else { return }
                 self.appModel.requestNewChat()

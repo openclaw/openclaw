@@ -44,6 +44,7 @@ struct ChatActionsMenu: View {
     let isMainChat: Bool
     let hasInfoPage: Bool
     let isDisabled: Bool
+    let showTextSize: () -> Void
     let newChat: () -> Void
 
     @State private var editor: Editor?
@@ -73,6 +74,17 @@ struct ChatActionsMenu: View {
 
     var body: some View {
         Menu {
+            Section {
+                Button(action: self.showTextSize) {
+                    Label {
+                        Text("Chat text size")
+                            .font(OpenClawType.body)
+                    } icon: {
+                        Image(systemName: "textformat.size")
+                    }
+                }
+                .accessibilityIdentifier("chat-text-size")
+            }
             if let viewModel { ChatPRRestoreMenu(viewModel: viewModel) }
             ForEach(Array(self.sections.enumerated()), id: \.offset) { _, section in
                 Section {
