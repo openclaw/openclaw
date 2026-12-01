@@ -632,7 +632,9 @@ it("cancels held detached maintenance embeddings during strict memory-core repla
   });
   let holdRequests = false;
   const heldReqStarted = createDeferredCore<void>();
-  let heldReqAborted = false;
+  const heldResClosed = createDeferredCore<void>();
+  let heldResponse: http.ServerResponse | undefined;
+  let heldResAborted = false;
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -642,12 +644,14 @@ it("cancels held detached maintenance embeddings during strict memory-core repla
       };
       const inputs = Array.isArray(parsed.input) ? parsed.input : [parsed.input ?? ""];
       if (holdRequests) {
-        heldReqStarted.resolve();
-        req.on("close", () => {
+        heldResponse = res;
+        res.on("close", () => {
           if (!res.writableEnded) {
-            heldReqAborted = true;
+            heldResAborted = true;
+            heldResClosed.resolve();
           }
         });
+        heldReqStarted.resolve();
         return;
       }
       const data = inputs.map((_, index) => ({
@@ -705,14 +709,30 @@ it("cancels held detached maintenance embeddings during strict memory-core repla
     maintenance = rawMaintenance;
     await withinTest(heldReqStarted.promise, signal);
 
+    // Verify the held HTTP response/socket is still open before strict reload begins.
+    expect(heldResAborted).toBe(false);
+    expect(heldResponse?.writableEnded).toBe(false);
+    expect(heldResponse?.destroyed).toBe(false);
+
     const stopStart = Date.now();
     await services.reload(config, new Set([index.id]));
     const stopElapsedMs = Date.now() - stopStart;
 
-    expect(heldReqAborted).toBe(true);
+    await withinTest(heldResClosed.promise, signal);
+    expect(heldResAborted).toBe(true);
     expect(stopElapsedMs).toBeLessThan(PLUGIN_SERVICE_REPLACEMENT_STOP_TIMEOUT_MS);
     expect((await maintenanceOutcome).status).toBe("rejected");
     expect(internals.dirty).toBe(true);
+
+    // Successor manager indexes the pending file cleanly once the embedder responds again.
+    holdRequests = false;
+    const successor = await openManager(memory, config);
+    await successor.manager.sync?.({ reason: "successor-verify", force: true });
+    const hits = await successor.manager.search("detached automatic maintenance", {
+      maxResults: 5,
+      minScore: 0,
+    });
+    expect(hits.some((entry) => entry.path === "memory/detached-maintenance.md")).toBe(true);
   } finally {
     holdRequests = false;
     server.closeAllConnections?.();
