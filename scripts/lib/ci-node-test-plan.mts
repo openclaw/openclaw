@@ -4322,6 +4322,10 @@ export function packNodeTestGroups<Group>(
   const exchange = (group: Group) => {
     for (const [leftIndex, left] of bins.entries()) {
       for (const right of bins.slice(leftIndex + 1)) {
+        // Swapping singletons only repeats the failed direct-placement checks.
+        if (left.length === 1 && right.length === 1) {
+          continue;
+        }
         for (const [leftSlot, leftGroup] of left.entries()) {
           for (const [rightSlot, rightGroup] of right.entries()) {
             const nextLeft: [Group, ...Group[]] = [...left];
