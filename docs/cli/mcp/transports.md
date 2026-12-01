@@ -198,6 +198,8 @@ The shared operator flow uses the following commands:
 
     With the Gateway stopped, login keeps its local loopback flow: it starts a callback listener and waits for the browser to return. Offline login resolves configured `mcp.servers`; the running Gateway can also resolve plugin-declared servers.
 
+    If the OAuth server rejects dynamic client registration, offline login reports the HTTP status and any recognized OAuth error code instead of printing a sign-in URL. Check the provider's client registration settings before retrying.
+
     Providers may register an HTTP loopback callback without a port, as allowed by RFC 8252. OpenClaw retains that registration for the same `127.0.0.1`, `[::1]`, or `localhost` callback while sending the listener's port in authorization and token requests. Other callback components must match; non-loopback callbacks still require an exact match.
 
   </Step>
@@ -241,6 +243,10 @@ If the provider rotates tokens or the authorization state gets stuck, run `openc
 ## Streamable HTTP transport
 
 `streamable-http` is an additional transport option alongside `sse` and `stdio`. It uses HTTP streaming for bidirectional communication with remote MCP servers.
+
+On each `streamable-http` connection, OpenClaw first sends `server/discover`. A server that offers `2026-07-28` can use that protocol. A legacy-only counteroffer can select the `initialize` handshake. OpenClaw also tries that handshake when an older server rejects or leaves the discovery probe unanswered. A version error that lists modern revisions with no modern overlap ends the attempt, including when it also lists an older revision. OpenClaw waits up to 5 seconds (or half of `connectionTimeoutMs`, if shorter) for that answer. A sign-in or token refresh that fails is not tried a second time. Ordinary session tools use the `initialize` handshake over `stdio` and `sse`.
+
+Ordinary session tools return completed actions and server refusals on `2026-07-28`. A server can defer work using only its request state. An embedded request for client input ends the call. Operations that require form confirmation remain refused even with the [MCP Apps host](/cli/mcp/apps) enabled. Servers using the legacy handshake retain URL elicitation and can request forms when the Apps host is enabled.
 
 | Field                       | Description                                                                            |
 | --------------------------- | -------------------------------------------------------------------------------------- |

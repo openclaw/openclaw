@@ -552,7 +552,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       }),
       offset: optionalNonNegativeIntegerSchema({
         description:
-          'Offset for action="list" or action="runs"; use nextOffset to load the next page',
+          "Use nextOffset for the next list, runs, or scratch_get page (scratch_get also requires expectedRevision).",
       }),
       job: managementOnly ? Type.Optional(Type.Omit(job, ["declarationKey", "owner"])) : job,
       toolsAllowMode: Type.Optional(
@@ -565,6 +565,14 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       id: Type.Optional(Type.String()),
       content: Type.Optional(Type.Union([Type.String({ maxLength: 262144 }), Type.Null()])),
       expectedRevision: optionalNonNegativeIntegerSchema(),
+      ...(!managementOnly
+        ? {
+            maxChars: optionalPositiveIntegerSchema({
+              description:
+                "scratch_get: smaller page size in UTF-16 units for retrying a cut read at the same offset.",
+            }),
+          }
+        : {}),
       outcome: Type.Optional(AutomationOutcomeSchema),
       summary: Type.Optional(AutomationResultSummarySchema),
       in: Type.Optional(
@@ -616,7 +624,9 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
         : [
             "in",
             "runId",
-            ...(options.activeRun ? ["content", "expectedRevision", "outcome", "summary"] : []),
+            ...(options.activeRun
+              ? ["content", "expectedRevision", "offset", "maxChars", "outcome", "summary"]
+              : []),
           ]),
     ]);
   }

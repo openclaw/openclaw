@@ -68,6 +68,7 @@ import { projectTranscriptImageArtifacts } from "./transcript-image-artifacts.js
 export type ChatDisplayProjectionOptions = {
   resolveCronJobName?: (jobId: string) => string | undefined;
   includeCommentaryFallbacks?: boolean;
+  includeCommentaryLineRanges?: boolean;
   includePluginSteering?: boolean;
   maxChars?: number;
   toolResultMaxChars?: number;
@@ -646,6 +647,7 @@ export function projectChatDisplayMessagesWithState(
     : (options?.maxChars ?? DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS);
   const sanitizedMessages = sanitizeChatHistoryMessages(projectedErrors, normalizationMaxChars, {
     includeCommentaryFallbacks: options?.includeCommentaryFallbacks,
+    includeCommentaryLineRanges: options?.includeCommentaryLineRanges,
   }).filter(
     (message) => !isCompletedAssistantMessage(message) || hasAssistantHistoryMaterial(message),
   );

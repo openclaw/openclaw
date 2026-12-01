@@ -62,6 +62,7 @@ import {
   isReplyOperationStalledBeforeOutput,
   resolveStalledTurnNoticeText,
 } from "./stalled-turn-recovery.js";
+import { createTypingController, type TypingController } from "./typing.js";
 
 type FollowupDrainDisposition = { kind: "consumed" } | { kind: "retry"; error: unknown };
 
@@ -111,13 +112,27 @@ function resolveFollowupCompletion(
   return { kind: "completed", ...stopReason };
 }
 
+/** The dispatch that queued an input sealed its typing on return; the input owns fresh typing. */
+export function createFollowupTyping(
+  opts: FollowupRunnerParams["opts"],
+  queued: FollowupRun,
+): TypingController {
+  return createTypingController({
+    onReplyStart: opts?.onReplyStart,
+    onCleanup: opts?.onTypingCleanup,
+    typingIntervalSeconds: queued.run.config.agents?.defaults?.typingIntervalSeconds,
+    keepalive: opts?.typingKeepalive ?? true,
+    log: defaultRuntime.log,
+  });
+}
+
 export function createFollowupRunner(
-  initialDefaults: FollowupRunnerParams,
+  initialDefaults: Omit<FollowupRunnerParams, "typing">,
 ): (queued: FollowupRun) => Promise<void> {
   const resolveGatewayContext = Object.hasOwn(initialDefaults, "resolveGatewayContext")
     ? initialDefaults.resolveGatewayContext
     : getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext;
-  const defaults = { ...initialDefaults, resolveGatewayContext };
+  const runnerDefaults = { ...initialDefaults, resolveGatewayContext };
   // Follow-ups retain the host owner, never the invoking turn's transcript or request scope.
   const runFollowup = (queued: FollowupRun): Promise<void> =>
     withoutRequiredSessionPlacement(() =>
@@ -125,7 +140,11 @@ export function createFollowupRunner(
         runWithAgentWorkspaceReadiness(undefined, () =>
           withPluginRuntimeGatewayContextResolver(
             resolveGatewayContext,
-            () => executeFollowup(queued),
+            () =>
+              executeFollowup(queued, {
+                ...runnerDefaults,
+                typing: createFollowupTyping(runnerDefaults.opts, queued),
+              }),
             {
               inheritRequestScope: false,
             },
@@ -133,7 +152,10 @@ export function createFollowupRunner(
         ),
       ),
     );
-  const executeFollowup = async (queued: FollowupRun): Promise<void> => {
+  const executeFollowup = async (
+    queued: FollowupRun,
+    defaults: FollowupRunnerParams,
+  ): Promise<void> => {
     let disposition: FollowupDrainDisposition = { kind: "retry", error: undefined };
     let operation: ReplyOperation | undefined;
     let admittedTurn: AdmittedFollowupTurn | undefined;
@@ -256,11 +278,7 @@ export function createFollowupRunner(
       // Queued user input can explicitly start the next goal after completion.
       const initialGoalId = initialGoal?.status === "complete" ? undefined : initialGoal?.id;
       const runWithGoalReturn = createGoalContinuationReturn(
-        turn.session.kind === "session" &&
-          turn.session.storePath &&
-          initialSessionEntry &&
-          (initialSessionEntry.agentHarnessId === undefined ||
-            initialSessionEntry.agentHarnessId === "openclaw")
+        turn.session.kind === "session" && turn.session.storePath && initialSessionEntry
           ? {
               base: turn.queued,
               initialGoalId:

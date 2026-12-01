@@ -1,30 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { QueueDropPolicy } from "../config/types.queue.js";
 import { isFastTestRuntimeEnv } from "../infra/env.js";
 import { sleep } from "./sleep.js";
-
-type QueueSummaryState = {
-  droppedCount: number;
-  summaryLines: string[];
-};
-
-/** Build a summary prompt preview without mutating the source queue state. */
-export function previewQueueSummaryPrompt(state: QueueSummaryState): string | undefined {
-  if (state.droppedCount <= 0) {
-    return undefined;
-  }
-  const lines = [
-    `[Queue overflow] Dropped ${state.droppedCount} message${state.droppedCount === 1 ? "" : "s"} due to cap.`,
-  ];
-  if (state.summaryLines.length > 0) {
-    lines.push("Summary:");
-    for (const line of state.summaryLines) {
-      lines.push(`- ${line}`);
-    }
-  }
-  return lines.join("\n");
-}
 
 /** Count identities that are still pending in the queue, excluding active deliveries. */
 export function countPendingQueueItems<T>(items: readonly T[], inFlight?: ReadonlySet<T>): number {
@@ -34,16 +11,17 @@ export function countPendingQueueItems<T>(items: readonly T[], inFlight?: Readon
   return items.reduce((count, item) => count + (inFlight.has(item) ? 0 : 1), 0);
 }
 
-/** Apply overflow policy before enqueueing another item. */
+/**
+ * Apply overflow policy before enqueueing another item. Removed items go to
+ * `onDrop`; the caller decides whether they still reach the model.
+ */
 export function applyQueueDropPolicy<T>(params: {
-  queue: QueueSummaryState & {
+  queue: {
     items: T[];
     cap: number;
     dropPolicy: QueueDropPolicy;
   };
-  summarize: (item: T) => string;
   onDrop?: (items: T[]) => void;
-  onSummaryElide?: (lines: string[]) => void;
   inFlight?: ReadonlySet<T>;
   isProtected?: (item: T) => boolean;
 }): boolean {
@@ -80,22 +58,6 @@ export function applyQueueDropPolicy<T>(params: {
     );
   }
   params.onDrop?.(dropped);
-  if (params.queue.dropPolicy === "summarize") {
-    for (const item of dropped) {
-      params.queue.droppedCount += 1;
-      const cleaned = params.summarize(item).replace(/\s+/g, " ").trim();
-      params.queue.summaryLines.push(
-        cleaned.length <= 160 ? cleaned : `${truncateUtf16Safe(cleaned, 159).trimEnd()}…`,
-      );
-    }
-    // Summary memory is bounded independently from the item cap to avoid prompt blowups.
-    const summaryLines = params.queue.summaryLines;
-    if (summaryLines.length > cap) {
-      // Round the cutoff first; subtraction can erase a fraction just below an integer.
-      const elidedLines = summaryLines.splice(0, summaryLines.length - Math.floor(cap));
-      params.onSummaryElide?.(elidedLines);
-    }
-  }
   return true;
 }
 
