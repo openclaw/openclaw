@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { prepareOpenClawAgentDatabaseRegistrySnapshotRead } from "../../state/openclaw-agent-db-registry-listing.js";
 import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawConfig } from "../types.js";
@@ -19,12 +20,9 @@ export async function withSessionColdStorageInventory<T>(
   ) => T | Promise<T>,
   assertCallerCurrent?: () => void,
 ) {
-  const captured = captureSessionStoreTargetInventory(
-    config,
-    listConfiguredSessionStoreAgentIds(config),
-    process.env,
-    "configured",
-  );
+  const capture = (agentIds: readonly string[]) =>
+    captureSessionStoreTargetInventory(config, agentIds, process.env, "configured");
+  let captured = capture(listConfiguredSessionStoreAgentIds(config));
   const { env } = captured;
   const context = captureOpenClawStateReadWorkerContext({ env });
   const registryRead = prepareOpenClawAgentDatabaseRegistrySnapshotRead({ env });
@@ -35,8 +33,28 @@ export async function withSessionColdStorageInventory<T>(
   };
   assertCurrent();
   // SAFETY: the inventory request always returns its captured selection with qualified candidates.
-  const prepared = (await prepareSessionStoreCandidatesInWorker({ inventory: true, ...captured }))
+  let prepared = (await prepareSessionStoreCandidatesInWorker({ inventory: true, ...captured }))
     .inventory!;
+  if (kind === "maintenance") {
+    // First use creates an absent agent database; a captured absence would refuse that file, so
+    // maintenance leaves such an agent to the next pass.
+    const absent = new Set(
+      prepared.candidates.flatMap((candidate) =>
+        candidate.identity && !candidate.identity.key.startsWith("file:")
+          ? [resolve(candidate.path)]
+          : [],
+      ),
+    );
+    const present = captured.agentIds.filter(
+      (agentId) => !absent.has(resolve(captured.paths.get(agentId)!.configured)),
+    );
+    if (present.length < captured.agentIds.length) {
+      captured = capture(present);
+      // SAFETY: the inventory request always returns its captured selection with qualified candidates.
+      prepared = (await prepareSessionStoreCandidatesInWorker({ inventory: true, ...captured }))
+        .inventory!;
+    }
+  }
   assertCurrent();
   registryRead.assertCurrent();
   const { candidates } = prepared;
@@ -95,26 +113,17 @@ export async function prepareSessionColdStorageTargets(
     (inventory, env) =>
       inventory.agents.flatMap(({ result, reads }) =>
         result.available
-          ? result.targets.flatMap((target, index) => {
-              const read = reads[index]!;
-              // First use creates an absent database; its path identity would refuse that file.
-              if (!read.readIdentity.key.startsWith("file:")) {
-                return [];
-              }
-              return [
-                {
-                  databaseOptions: {
-                    ...read.database,
-                    // Archive paths and restore cooldowns retain the configured SQLite locator.
-                    path: read.target.storePath,
-                    env,
-                  },
-                  ownerStorePath: target.storePath,
-                  readIdentity: read.readIdentity,
-                  readCustody: read.readCustody,
-                },
-              ];
-            })
+          ? result.targets.map((target, index) => ({
+              databaseOptions: {
+                ...reads[index]!.database,
+                // Archive paths and restore cooldowns retain the configured SQLite locator.
+                path: reads[index]!.target.storePath,
+                env,
+              },
+              ownerStorePath: target.storePath,
+              readIdentity: reads[index]!.readIdentity,
+              readCustody: reads[index]!.readCustody,
+            }))
           : [],
       ),
     assertCallerCurrent,
