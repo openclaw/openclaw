@@ -98,11 +98,32 @@ describe("cooperative catalog projection regressions", () => {
     expect(await owner.projectCatalog(requestAuthority)).toHaveLength(ROW_COUNT);
     expect(interleaved).toBeGreaterThanOrEqual(3);
   });
-  it.each(["authority", "owner", "expiry"] as const)("stops on %s changes", async (change) => {
+  it("finishes an admitted projection after authority revokes mid-scan", async () => {
+    const revoked = new Error("Fixture read revoked");
+    const assertCurrent = vi.fn();
+    let callsAtStart = 0;
+    let rowsAtRevocation = ROW_COUNT;
+    const { owner, routes } = cooperativeCatalog((count) => {
+      if (count === 1) {
+        callsAtStart = assertCurrent.mock.calls.length;
+        const revocation = nextImmediate().then(() => {
+          rowsAtRevocation = routes.mock.calls.length;
+          assertCurrent.mockImplementation(() => {
+            throw revoked;
+          });
+        });
+        onTestFinished(() => revocation);
+      }
+    });
+    expect(await owner.projectCatalog({ assertCurrent })).toHaveLength(ROW_COUNT);
+    expect(rowsAtRevocation).toBeLessThan(ROW_COUNT);
+    expect(callsAtStart).toBeGreaterThanOrEqual(1);
+    expect(assertCurrent).toHaveBeenCalledTimes(callsAtStart);
+  });
+  it.each(["owner", "expiry"] as const)("stops on %s changes", async (change) => {
     let current = true;
     const expiry = Date.now() + 3_600_000;
     using time = vi.spyOn(Date, "now");
-    const revoked = new Error("Fixture read revoked");
     const visit = (count: number) => {
       if (count === 3) {
         const invalidation = nextImmediate().then(() => {
@@ -118,14 +139,7 @@ describe("cooperative catalog projection regressions", () => {
       isCurrent: () => change !== "owner" || current,
       preparedAuthStore: authStore({ "openai:fixture": token("synthetic", expiry) }),
     });
-    const assertCurrent = () => {
-      if (change === "authority" && !current) {
-        throw revoked;
-      }
-    };
-    const error = await owner.projectCatalog({ assertCurrent }).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(change === "authority" ? Error : SupersededError);
-    expect(error === revoked).toBe(change === "authority");
+    await expect(owner.projectCatalog(requestAuthority)).rejects.toBeInstanceOf(SupersededError);
     expect(routes).toHaveBeenCalledTimes(3);
   });
   it("shares prepared catalog fallback and runtime override decisions", async () => {

@@ -674,31 +674,36 @@ describe("cooperative models list preparation regressions", () => {
       const { read } = await prepareModelsListResult({ ...params, preparationAuthority });
       expect([visited.size, read().models.length]).toEqual([12, 12]);
       expect(interleaved).toBeGreaterThanOrEqual(3);
-      expect(wrapperEntries).toBeLessThanOrEqual(6);
+      expect(wrapperEntries).toBe(view === "provider-config" ? 6 : 5);
     }),
   );
-  it.each(revocations)("stops $view when its $source scope revokes", ({ view, source }) =>
-    inPicker(async (dir) => {
-      const revoked = new Error("Fixture scope revoked");
-      const assertCurrent = vi.fn();
-      const { params, visited } = cooperativePicker(dir, view, (count) => {
-        if (count === 3) {
-          const pending = nextImmediate().then(() => {
-            assertCurrent.mockImplementation(() => {
-              throw revoked;
+  it.each(revocations)(
+    "finishes $view after its $source scope revokes mid-scan",
+    ({ view, source }) =>
+      inPicker(async (dir) => {
+        const revoked = new Error("Fixture scope revoked");
+        const assertCurrent = vi.fn();
+        let rowsAtRevocation = 12;
+        const { params, visited } = cooperativePicker(dir, view, (count) => {
+          if (count === 3) {
+            const pending = nextImmediate().then(() => {
+              rowsAtRevocation = visited.size;
+              assertCurrent.mockImplementation(() => {
+                throw revoked;
+              });
             });
-          });
-          onTestFinished(() => pending);
-        }
-      });
-      const scope =
-        source === "draft"
-          ? { readScope: draft(assertCurrent) }
-          : { publicationScope: { assertCurrent } };
-      const prep = { ...params, ...scope, preparationAuthority: { assertCurrent() {} } };
-      await expect(prepareModelsListResult(prep)).rejects.toBe(revoked);
-      expect(visited.size).toBe(3);
-    }),
+            onTestFinished(() => pending);
+          }
+        });
+        const scope =
+          source === "draft"
+            ? { readScope: draft(assertCurrent) }
+            : { publicationScope: { assertCurrent } };
+        const prep = { ...params, ...scope, preparationAuthority: { assertCurrent() {} } };
+        const { read } = await prepareModelsListResult(prep);
+        expect([visited.size, read().models.length]).toEqual([12, 12]);
+        expect(rowsAtRevocation).toBeLessThan(12);
+      }),
   );
   it("reads the main row's live harness fallback", () =>
     inPicker(async (dir) => {

@@ -178,6 +178,7 @@ async function prepareModelsListResultForOwner(
   const publishedOwner = source.kind === "published" ? source.owner : undefined;
   const profiles = resolveSessionCatalogProfiles(sessionEntry, initialConfig, initialAgentId);
   const refresh = params.params.refresh === true;
+  // Wrapper-only scopes can bind captured state to the synchronous consume frame.
   const canYieldDuringPreparation = !(
     (preparationAuthority?.withCurrent !== undefined &&
       preparationAuthority.assertCurrent === undefined) ||
@@ -231,7 +232,7 @@ async function prepareModelsListResultForOwner(
   // projections of those prepared facts.
   return withPluginRuntimeRegistryScope(preparedPluginRegistry, async () => {
     const preparedOwnerIsCurrent = preparedProjectionOwner?.isCurrent;
-    // Mid-read config changes are best effort. Catalog and account authority still apply.
+    // Mid-read config changes are best effort. Catalog and account observations must stay current.
     const isCurrent = () =>
       preparedOwnerIsCurrent?.() === true && publicationScope?.isCurrent?.() !== false;
     if (!metadataSnapshot || !preparedAuthStore) {
@@ -314,7 +315,6 @@ async function prepareModelsListResultForOwner(
       if (view !== "provider-config") {
         await projector.prepareSelectedAccountCatalog(
           () => {
-            preparationAuthority?.assertCurrent?.();
             draft?.assertCurrent();
             publicationScope?.assertCurrent?.();
             if (!isCurrent()) {
@@ -464,7 +464,7 @@ async function prepareModelsListResultForOwner(
       apiKeyProviders,
       manualSelectionAllowed,
     };
-    const createScanAuthority = (targetDecisions: typeof projector) => {
+    const createCatalogFenceCheck = (targetDecisions: typeof projector) => {
       const currentChecks = [
         isCurrent,
         () => publicationScope?.isCurrent?.() !== false,
@@ -472,10 +472,7 @@ async function prepareModelsListResultForOwner(
         targetDecisions.isCurrent,
       ];
       let initiallyCurrent: boolean[] | undefined;
-      const reassertModelsListPreparationCurrent = () => {
-        preparationAuthority?.assertCurrent?.();
-        draft?.assertCurrent();
-        publicationScope?.assertCurrent?.();
+      return () => {
         const capturedInitial = initiallyCurrent;
         if (!capturedInitial) {
           initiallyCurrent = currentChecks.map((check) => check());
@@ -486,10 +483,6 @@ async function prepareModelsListResultForOwner(
             "Model catalog changed while preparing this result. Retry the request.",
           );
         }
-      };
-      return {
-        withCurrent: authority?.withCurrent,
-        assertCurrent: reassertModelsListPreparationCurrent,
       };
     };
 
@@ -507,16 +500,18 @@ async function prepareModelsListResultForOwner(
           ? { routeResolverFactory: params.routeResolverFactory }
           : {}),
       });
-      const scanAuthority = createScanAuthority(inventoryProjector);
-      const inventory = await inventoryProjector.projectCatalog(scanAuthority, {
+      const assertCatalogFenceCurrent = createCatalogFenceCheck(inventoryProjector);
+      const inventory = await inventoryProjector.projectCatalog(authority, {
         allowYield: canYieldDuringPreparation,
+        assertCatalogFenceCurrent,
       });
       const { projectPublic, warmPublicProjection } = createModelsListPublicProjector({
         ...publicProjection,
         decisions: inventoryProjector,
         modelCatalog: inventory,
       });
-      const entries = await withCurrentReadAuthority(scanAuthority, async () => {
+      const entries = await withCurrentReadAuthority(authority, async () => {
+        assertCatalogFenceCurrent();
         const prepared: {
           entry: ModelCatalogEntry;
           host: ModelAuthAvailabilityEvaluation;
@@ -528,7 +523,7 @@ async function prepareModelsListResultForOwner(
             performance.now() - sliceStartMs >= CATALOG_SCAN_YIELD_BUDGET_MS
           ) {
             await yieldToEventLoop();
-            scanAuthority.assertCurrent();
+            assertCatalogFenceCurrent();
             sliceStartMs = performance.now();
           }
           const host = inventoryProjector.evaluateEntry(entry);
@@ -536,7 +531,7 @@ async function prepareModelsListResultForOwner(
           warmPublicProjection(entry, host);
           prepared.push({ entry, host });
         }
-        scanAuthority.assertCurrent();
+        assertCatalogFenceCurrent();
         return prepared;
       });
       return {
@@ -620,8 +615,9 @@ async function prepareModelsListResultForOwner(
         });
       };
     };
-    const scanAuthority = createScanAuthority(projector);
-    const readCatalog = await withCurrentReadAuthority(scanAuthority, async () => {
+    const readCatalog = await withCurrentReadAuthority(authority, async () => {
+      const assertCatalogFenceCurrent = createCatalogFenceCheck(projector);
+      assertCatalogFenceCurrent();
       let sliceStartMs = canYieldDuringPreparation ? performance.now() : 0;
       const read = await prepareLogicalVisibleModelCatalog({
         cfg,
@@ -648,13 +644,13 @@ async function prepareModelsListResultForOwner(
           }
           return (async () => {
             await yieldToEventLoop();
-            scanAuthority.assertCurrent();
+            assertCatalogFenceCurrent();
             sliceStartMs = performance.now();
             return prepareEntry(entry, variants);
           })();
         },
       });
-      scanAuthority.assertCurrent();
+      assertCatalogFenceCurrent();
       return read;
     });
 

@@ -583,14 +583,13 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     publishProjection(projection) {
       projectedCatalog = projection;
     },
-    captureCurrent(authority) {
+    captureCurrent() {
       const initiallyAuthValid = Date.now() < authValidUntil;
       const initialChecks = ownerCurrentChecks.map((check) => check());
       return {
         initiallyAuthValid,
         initiallyOwnerCurrent: initialChecks.every(Boolean),
-        reassertCatalogScanCurrent() {
-          authority?.assertCurrent?.();
+        assertCatalogFenceCurrent() {
           if (
             (initiallyAuthValid && Date.now() >= authValidUntil) ||
             ownerCurrentChecks.some((check, index) => initialChecks[index] && !check())

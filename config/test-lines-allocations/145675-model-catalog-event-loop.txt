@@ -1,0 +1,3 @@
+# Covers large-catalog slice interleaving and fence aborts, shared harness availability delegation,
+# and selected-account publication alignment, including the sibling suite overhead for the line cap.
+74

@@ -575,8 +575,8 @@ export function createCatalogProjectionReader(params: {
   readPendingAccountPrep: () => Promise<void> | undefined;
   readProjection: () => CatalogProjection | undefined;
   publishProjection: (projection: CatalogProjection) => void;
-  captureCurrent: (authority: CurrentReadAuthority | undefined) => {
-    reassertCatalogScanCurrent: () => void;
+  captureCurrent: () => {
+    assertCatalogFenceCurrent: () => void;
     initiallyOwnerCurrent: boolean;
     initiallyAuthValid: boolean;
   };
@@ -585,32 +585,32 @@ export function createCatalogProjectionReader(params: {
   const { evaluateEntry, prepareNativePolicy, readProjection, publishProjection } = params;
   return async function projectCatalog(
     authority?: CurrentReadAuthority,
-    options?: { allowYield?: boolean },
+    options?: { allowYield?: boolean; assertCatalogFenceCurrent?: () => void },
   ) {
+    // Wrapper-only callers can bind captured state to the synchronous consume frame.
     const canYield =
       (options?.allowYield ?? true) &&
       !(authority?.withCurrent !== undefined && authority.assertCurrent === undefined);
-    const assertPreWrapper = () => {
-      if (!authority?.withCurrent) {
-        authority?.assertCurrent?.();
-      }
-    };
-    assertPreWrapper();
     if (authority !== undefined && params.hasAccountCatalogSelections && readEpoch() === 0) {
       // Session metadata starts this projection before its sibling registers account preparation.
       await Promise.resolve();
-      assertPreWrapper();
     }
     for (let pending = readPending(); pending; pending = readPending()) {
       await pending;
-      assertPreWrapper();
     }
     return await withCurrentReadAuthority(authority, async () => {
-      const { reassertCatalogScanCurrent, initiallyOwnerCurrent, initiallyAuthValid } =
-        params.captureCurrent(authority);
+      const {
+        assertCatalogFenceCurrent: assertProjectionFenceCurrent,
+        initiallyOwnerCurrent,
+        initiallyAuthValid,
+      } = params.captureCurrent();
+      const assertCatalogFenceCurrent = () => {
+        assertProjectionFenceCurrent();
+        options?.assertCatalogFenceCurrent?.();
+      };
       let view: CatalogSnapshotView | undefined;
       for (;;) {
-        reassertCatalogScanCurrent();
+        assertCatalogFenceCurrent();
         const cached = readProjection();
         if (
           !readPending() &&
@@ -628,7 +628,7 @@ export function createCatalogProjectionReader(params: {
         for (const entry of scanView.logicalEntries) {
           if (canYield && performance.now() - sliceStartMs >= CATALOG_SCAN_YIELD_BUDGET_MS) {
             await yieldToEventLoop();
-            reassertCatalogScanCurrent();
+            assertCatalogFenceCurrent();
             if (readEpoch() !== startEpoch) {
               break;
             }
@@ -643,18 +643,18 @@ export function createCatalogProjectionReader(params: {
         if (canYield) {
           for (let pending = readPending(); pending; pending = readPending()) {
             await pending;
-            reassertCatalogScanCurrent();
+            assertCatalogFenceCurrent();
           }
           if (readEpoch() !== startEpoch) {
             continue;
           }
         }
-        reassertCatalogScanCurrent();
-        // Read revocable native state and project the whole catalog in one synchronous frame.
+        assertCatalogFenceCurrent();
+        // Read live native readiness and project the whole catalog in one synchronous frame.
         const projection = prepared.map(({ entry, host }) =>
           params.projectEntry(scanView, entry, host),
         );
-        reassertCatalogScanCurrent();
+        assertCatalogFenceCurrent();
         if (
           authority === undefined &&
           !readPending() &&
