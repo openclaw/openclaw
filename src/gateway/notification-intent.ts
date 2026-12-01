@@ -12,11 +12,12 @@ import { createCronExecutionId } from "../cron/run-id.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
-import type { notificationSessionAccess } from "./notification-authority.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import { ADMIN_SCOPE, READ_SCOPE } from "./operator-scopes.js";
 import type { GatewayBroadcastOpts } from "./server-broadcast-types.js";
 import type { GatewayClient } from "./server-methods/types.js";
+import type { prepareProjectedSessionSharing } from "./session-sharing-read.js";
+import type { SessionSharingTarget } from "./session-sharing-target.types.js";
 import { canReceiveSessionEvent } from "./session-sharing.js";
 
 type NotificationCategory = WebPushNotificationCategory;
@@ -28,7 +29,10 @@ type NotificationRecipientAccess = {
   /** The recipient as a Gateway client, carrying its current scopes, profile and principal. */
   client: GatewayClient;
   /** Session sharing facts from the same authority snapshot, built on first use. */
-  sessionAccess: () => ReturnType<typeof notificationSessionAccess>;
+  sessionAccess: () => {
+    sharing: ReturnType<typeof prepareProjectedSessionSharing>;
+    target: (sessionKey: string) => SessionSharingTarget | null;
+  };
 };
 
 /** The one person a targeted intent reaches; untargeted intents reach every authorized recipient. */

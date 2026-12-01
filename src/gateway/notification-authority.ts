@@ -2,10 +2,8 @@
 // rechecks each recipient here, against current session facts, before it sends.
 import { buildControlUiSessionPath } from "@openclaw/session-url-contract";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import type { NotificationIntent } from "./notification-intent.js";
 import type { GatewayClient } from "./server-methods/types.js";
-import type { SessionRowProjection } from "./session-row-projection.js";
 import type { PreparedSessionMutationFacts } from "./session-sharing-policy.js";
 import {
   prepareSessionMutationFacts,
@@ -144,28 +142,4 @@ export function resolveNotificationPath(
     return undefined;
   }
   return sessionPath?.slice(1) ?? "sessions";
-}
-
-/** The authorized session's explicit label for `labelsSession` intents about exactly one session. */
-export function readNotificationSessionLabel(
-  intent: NotificationIntent,
-  snapshot: NotificationAuthoritySnapshot,
-  projection: Pick<SessionRowProjection, "readCapabilityEntry"> | undefined,
-): string | undefined {
-  const sessionKey = intent.sessionKeys.length === 1 ? intent.sessionKeys[0] : undefined;
-  if (!intent.labelsSession || !sessionKey) {
-    return undefined;
-  }
-  // Read resident metadata only after authorization; never infer a title from content.
-  const authorized = snapshot.sessions.get(sessionKey)?.target;
-  const entry = authorized
-    ? projection?.readCapabilityEntry({
-        agentId: authorized.agentId,
-        storePath: authorized.storePath,
-        key: authorized.canonicalKey,
-      })?.entry
-    : undefined;
-  return normalizeWebPushDisplayLabel(
-    entry?.sessionId === authorized?.entry.sessionId ? entry?.label : undefined,
-  );
 }

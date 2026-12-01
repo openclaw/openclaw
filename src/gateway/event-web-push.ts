@@ -7,6 +7,7 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   isWebPushQuietHours,
+  normalizeWebPushDisplayLabel,
   webPushAgentAllowed,
   webPushCategoryEnabled,
 } from "../infra/push-web-preferences.js";
@@ -20,8 +21,8 @@ import { resolveControlUiWebPushUrl } from "./control-ui-shared.js";
 import {
   canNotificationRecipientReceive,
   currentNotificationRecipientProfileId,
-  readNotificationSessionLabel,
   resolveNotificationPath,
+  type NotificationAuthoritySnapshot,
 } from "./notification-authority.js";
 import type { NotificationDestination } from "./notification-delivery.js";
 import { renderNotificationCopy, type NotificationIntent } from "./notification-intent.js";
@@ -36,6 +37,30 @@ import { currentWebPushAgentIcon, prepareWebPushAgentIcon } from "./web-push-ava
 
 const EVENT_PUSH_TTL_SECONDS = 5 * 60;
 const log = createSubsystemLogger("gateway/web-push");
+
+/** The authorized session's explicit label for `labelsSession` intents about exactly one session. */
+function readNotificationSessionLabel(
+  intent: NotificationIntent,
+  snapshot: NotificationAuthoritySnapshot,
+  projection: Pick<SessionRowProjection, "readCapabilityEntry"> | undefined,
+): string | undefined {
+  const sessionKey = intent.sessionKeys.length === 1 ? intent.sessionKeys[0] : undefined;
+  if (!intent.labelsSession || !sessionKey) {
+    return undefined;
+  }
+  // Read resident metadata only after authorization; never infer a title from content.
+  const authorized = snapshot.sessions.get(sessionKey)?.target;
+  const entry = authorized
+    ? projection?.readCapabilityEntry({
+        agentId: authorized.agentId,
+        storePath: authorized.storePath,
+        key: authorized.canonicalKey,
+      })?.entry
+    : undefined;
+  return normalizeWebPushDisplayLabel(
+    entry?.sessionId === authorized?.entry.sessionId ? entry?.label : undefined,
+  );
+}
 
 /** Sends event intents to offline browsers without expanding live session visibility. */
 export function createWebPushNotificationDestination(
