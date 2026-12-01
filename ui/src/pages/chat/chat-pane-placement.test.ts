@@ -172,7 +172,10 @@ describe("chat pane placement", () => {
       answerWorkerPicker("Continue on device");
       await dispatching;
 
-      expect(request).toHaveBeenCalledWith("environments.list", { runtimeId: "openclaw" });
+      expect(request).toHaveBeenCalledWith("environments.list", {
+        runtimeId: "openclaw",
+        includeProfiles: false,
+      });
       expect(request).toHaveBeenCalledWith("sessions.dispatch", {
         key: session.key,
         agentId: "main",
@@ -358,7 +361,10 @@ describe("chat pane placement", () => {
       const moving = dialogs.track(startMove(pane, session));
       if (scenario === "unauthorized command") {
         await dialogs.waitFor(() =>
-          expect(request).toHaveBeenCalledWith("environments.list", { runtimeId: "codex" }),
+          expect(request).toHaveBeenCalledWith("environments.list", {
+            runtimeId: "codex",
+            includeProfiles: false,
+          }),
         );
       }
       await waitForOption("device:build-mac");
