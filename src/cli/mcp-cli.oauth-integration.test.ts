@@ -630,7 +630,7 @@ it("still probes healthy servers when one client secret cannot be resolved", asy
 
       const invocationExitCode = process.exitCode;
       await runCliWithExitFinalization({
-        run: () => run("probe", "--json"),
+        run: () => run("probe", "--json").then(() => undefined),
         onError: (error) => {
           throw error;
         },
