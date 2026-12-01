@@ -1,12 +1,16 @@
 import { setImmediate as yieldToGateway } from "node:timers/promises";
-import type { TranscriptProjectionPublicationOperations } from "./session-transcript-projection-publication.worker.js";
 
-type ProjectionStatus = TranscriptProjectionPublicationOperations["preflight"]["output"];
+export type TranscriptIndexProgress = {
+  hasMore: boolean;
+  traversalComplete: boolean;
+  /** Clean fast receipts need no traversal history. */
+  traversal?: { schemaVersion: number; completedTraversals: number };
+};
 
 /** Bound one pass even when foreign commits keep restarting admission. */
-export async function drainTranscriptIndexStatus<Status extends ProjectionStatus>(
+export async function drainTranscriptIndexStatus<Status extends TranscriptIndexProgress>(
   maintain: () => Promise<Status>,
-  previousTraversal?: ProjectionStatus["traversal"],
+  previousTraversal?: TranscriptIndexProgress["traversal"],
 ): Promise<Status> {
   let traversal = previousTraversal;
   for (let batch = 0; ; batch++) {

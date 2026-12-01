@@ -18,6 +18,7 @@ import {
   isModernGoogleModel,
   resolveGoogleGeminiForwardCompatModel,
   resolveGoogleModelApi,
+  splitGoogleThinkingLevelModelId,
 } from "./provider-models.js";
 import {
   isOfficialGoogleAiStudioBaseUrl,
@@ -155,6 +156,12 @@ export function buildGoogleProvider(): ProviderPlugin {
         providerId: ctx.provider,
         ctx,
       }),
+    buildUnknownModelHint: ({ provider, modelId }) => {
+      const suffixed = provider === "google" ? splitGoogleThinkingLevelModelId(modelId) : undefined;
+      return suffixed
+        ? `Thinking level is a separate setting, not part of the model id. Use google/${suffixed.baseModelId} and set thinking to ${suffixed.thinkingLevel} (for example \`/think ${suffixed.thinkingLevel}\`).`
+        : undefined;
+    },
     createStreamFn: ({ model }) => {
       if (
         model.api === "google-vertex" ||
