@@ -17,7 +17,7 @@ import {
   writeRuntimeStdout,
 } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import { parseConcreteConfigPathTokens } from "../shared/dot-path.js";
+import { formatConcreteConfigPath, parseConcreteConfigPathTokens } from "../shared/dot-path.js";
 import { shortenHomePath } from "../utils.js";
 import { formatCliCommand } from "./command-format.js";
 import type {
@@ -229,7 +229,19 @@ export async function runConfigGet(opts: { path: string; json?: boolean; runtime
     const uiHints =
       runtimeSchema?.uiHints ??
       (await import("../config/schema-base.js")).computeBaseConfigUiHints();
-    const res = getAtPath(redactConfigObject(snapshot.config, uiHints), parsedPath);
+    const redacted = redactConfigObject(snapshot.config, uiHints);
+    const res = getAtPath(redacted, parsedPath);
+    if (res.outOfRange) {
+      const { offset, index, length } = res.outOfRange;
+      const arrayPath = formatConcreteConfigPath(parsedPath.slice(0, offset), redacted);
+      const hint =
+        length === 0
+          ? "The array is empty."
+          : length === 1
+            ? "Use index 0."
+            : `Use an index from 0 to ${length - 1}.`;
+      throw new Error(`Index ${index} is out of range for config array ${arrayPath}. ${hint}`);
+    }
     if (!res.found || res.value === undefined) {
       const schema =
         runtimeSchema?.schema ??
