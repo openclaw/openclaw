@@ -24,6 +24,7 @@ import { withSessionManagerWrite } from "../../sessions/session-manager-write-ad
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import { makeZeroUsageSnapshot } from "../../usage.js";
+import { clearPromptCacheObservations } from "../prompt-cache-observability.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
 import { createBaseInput } from "./attempt-prompt-submit.test-support.js";
@@ -780,25 +781,19 @@ describe("a turn's first request after measured history", () => {
         `{"sha":"${(part * 7_919 + row * 104_729).toString(16).padStart(40, "a")}","n":${row * 7_919},"path":"src/m${row % 17}/f${row}.ts"}`,
     ).join("\n");
 
+  // change: what differs between the measured turn and the next turn's first request.
   it.each`
-    name                                      | series                      | tweakTools | compacted | fits
-    ${"pinned prompt reuses the measurement"} | ${"pinned"}                 | ${false}   | ${false}  | ${true}
-    ${"restarted prompt is priced locally"}   | ${"restarted:model-change"} | ${false}   | ${false}  | ${false}
-    ${"changed tools are priced locally"}     | ${"pinned"}                 | ${true}    | ${false}  | ${false}
-    ${"compaction drops the old measurement"} | ${"pinned"}                 | ${false}   | ${true}   | ${true}
+    name                                         | series                      | change          | fits
+    ${"pinned prompt reuses the measurement"}    | ${"pinned"}                 | ${"none"}       | ${true}
+    ${"restarted prompt is priced locally"}      | ${"restarted:model-change"} | ${"none"}       | ${false}
+    ${"changed tools are priced locally"}        | ${"pinned"}                 | ${"tools"}      | ${false}
+    ${"no previous request is priced locally"}   | ${"pinned"}                 | ${"restart"}    | ${false}
+    ${"another model's measurement is ignored"}  | ${"pinned"}                 | ${"otherModel"} | ${false}
+    ${"results between fragments are new input"} | ${"pinned"}                 | ${"fragments"}  | ${false}
+    ${"compaction drops the old measurement"}    | ${"pinned"}                 | ${"compaction"} | ${true}
   `(
     "$name",
-    async ({
-      series,
-      tweakTools,
-      compacted,
-      fits,
-    }: {
-      series: string;
-      tweakTools: boolean;
-      compacted: boolean;
-      fits: boolean;
-    }) => {
+    async ({ series, change, fits }: { series: string; change: string; fits: boolean }) => {
       const fixture = await createFixture({ exerciseTerminalMerges: false });
       const model = { ...testModel, contextWindow: 32_768, maxTokens: 1_024 };
       const settingsManager = SettingsManager.inMemory({
@@ -873,7 +868,7 @@ describe("a turn's first request after measured history", () => {
         // The provider counts these reports at about chars/4; the local estimator prices them higher.
         const reading = part < 10;
         const measured =
-          compacted && !reading
+          change === "compaction" && !reading
             ? 32_000
             : 1_000 +
               results.reduce(
@@ -885,9 +880,12 @@ describe("a turn's first request after measured history", () => {
                   ),
                 0,
               );
+        // A fallback model answered the last request; its total says nothing about this model.
+        const answering =
+          change === "otherModel" && !reading ? { ...model, id: "other-model" } : model;
         return createAssistantResultStream(
           createAssistant(
-            model,
+            answering,
             reading
               ? [{ type: "toolCall", id: `read-${requests.length}`, name: "read", arguments: {} }]
               : "Done.",
@@ -952,13 +950,55 @@ describe("a turn's first request after measured history", () => {
       expect(session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
       const sent = requests.length;
       Object.assign(runtime.state, { systemPromptSeries: series });
-      if (tweakTools) {
+      if (change === "tools") {
         session.agent.state.tools = session.agent.state.tools.map((tool) => ({
           ...tool,
           description: `${tool.description}. Return the report.`,
         }));
       }
-      if (compacted) {
+      if (change === "restart") {
+        // A Gateway restart: the next attempt has no previous request to compare with.
+        clearPromptCacheObservations(session.sessionId);
+      }
+      if (change === "fragments") {
+        // One response in two fragments; the async results persisted between them were not in
+        // its request, so the earliest of them starts the new input.
+        const done = session.messages.at(-1);
+        const total =
+          done?.role === "assistant" && done.usage.contextUsage?.state === "available"
+            ? done.usage.contextUsage.totalTokens
+            : 0;
+        const calls = ["late-a", "late-b"].map((id) => ({
+          type: "toolCall" as const,
+          id,
+          name: "read",
+          arguments: {},
+        }));
+        const first = createAssistant(model, calls, "toolUse", 1);
+        first.usage.contextUsage = undefined;
+        await sessionManager.appendMessageAsync({ ...first, responseId: "resp-split" });
+        for (const [index, call] of calls.entries()) {
+          await sessionManager.appendMessageAsync({
+            role: "toolResult",
+            toolCallId: call.id,
+            toolName: call.name,
+            content: [
+              {
+                type: "text",
+                text: index === 0 ? [20, 21, 22].map(denseReport).join("\n") : "ok",
+              },
+            ],
+            isError: false,
+            timestamp: 1,
+          });
+        }
+        await sessionManager.appendMessageAsync({
+          ...createAssistant(model, "Read.", "stop", total + 2_000),
+          responseId: "resp-split",
+        });
+        session.agent.state.messages = sessionManager.buildSessionContext().messages;
+      }
+      if (change === "compaction") {
         // The summary replaces the reports; the kept final answer still carries the 32k total
         // measured before compaction, which no longer describes this history.
         const kept = sessionManager.getEntries().findLast((entry) => entry.type === "message");
@@ -967,7 +1007,7 @@ describe("a turn's first request after measured history", () => {
       }
       // About 1k tokens: past the window on the old measurement, far inside it on this history.
       await submit(
-        compacted
+        change === "compaction"
           ? `Which report is newest? ${"Answer from the summary only. ".repeat(140)}`
           : "Which report is newest?",
       );
