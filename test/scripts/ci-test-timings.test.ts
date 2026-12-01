@@ -1175,7 +1175,7 @@ describe("CI timing sampler provenance", () => {
       { version: 2 },
       { runs: captured.runs.slice(0, 1) },
       {
-        runs: captured.runs.map((run) => Object.assign(run, { logs: [] })),
+        runs: captured.runs.map((run) => ({ ...run, logs: [] })),
       },
     ]) {
       fixture.replaceCapture(JSON.stringify({ ...captured, ...patch }));
