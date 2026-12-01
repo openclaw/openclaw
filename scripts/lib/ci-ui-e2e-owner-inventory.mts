@@ -957,6 +957,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["ui/src/components/command-palette.tsx"],
   ),
   pageWatch("ui/src/e2e/composer-text-readability.e2e.test.ts", ["chat", "new-session"]),
+  pageWatch("ui/src/e2e/config-controls-visual.e2e.test.ts", ["config", "usage"]),
   pageWatch("ui/src/e2e/config-enum-controls.e2e.test.ts", ["config"]),
   pageWatch(
     "ui/src/e2e/config-form-defaults.e2e.test.ts",
@@ -1231,6 +1232,7 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
     ["config", "model-providers"],
     ["ui/src/pages/model-setup/model-setup-page.ts"],
   ),
+  pageWatch("ui/src/e2e/model-providers.e2e.test.ts", ["config", "model-providers"]),
   pageWatch(
     "ui/src/e2e/model-setup-activation-feedback.e2e.test.ts",
     ["config", "model-providers", "model-setup"],
@@ -1325,6 +1327,10 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
   ),
   pageWatch("ui/src/e2e/new-session-page.cloud-os.e2e.test.ts", ["chat", "new-session"]),
   pageWatch("ui/src/e2e/new-session-page.cloud-size.e2e.test.ts", ["chat", "new-session"]),
+  pageWatch("ui/src/e2e/new-session-page.cloud-startup-failure.e2e.test.ts", [
+    "chat",
+    "new-session",
+  ]),
   pageWatch(
     "ui/src/e2e/new-session-page.cloud-startup.e2e.test.ts",
     ["chat", "new-session", "profile"],
@@ -1501,6 +1507,11 @@ const ownerWatches: readonly UiE2eOwnerWatch[] = [
       "ui/src/lib/plugins/index.ts",
       "ui/src/pages/plugins/plugins-page.tsx",
     ],
+  ),
+  pageWatch(
+    "ui/src/e2e/plugins-settings-admin.e2e.test.ts",
+    ["config", "plugins"],
+    ["ui/src/pages/plugins/plugins-page.tsx"],
   ),
   pageWatch(
     "ui/src/e2e/plugins-settings-refresh.e2e.test.ts",
