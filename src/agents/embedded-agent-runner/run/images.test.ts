@@ -114,7 +114,7 @@ describe("prompt image preparation", () => {
     expect(roots).toHaveBeenCalledOnce();
   });
 
-  describe("a session running in a worktree (#1594)", () => {
+  describe("a session running in a worktree (#209867)", () => {
     async function worktreeWorld() {
       const stateDir = tempDirs.make("openclaw-prompt-worktree-");
       setTestEnvValue("OPENCLAW_STATE_DIR", stateDir);

@@ -112,7 +112,7 @@ describe("embedded provider image handoff", () => {
     });
   });
 
-  describe("a session running in a worktree (#1594)", () => {
+  describe("a session running in a worktree (#209867)", () => {
     async function handoffFromWorktree(stageIn: "own worktree" | "sibling worktree") {
       return await withOpenClawTestState({ label: "provider-worktree" }, async (testState) => {
         const canonicalWorkspace = path.join(testState.stateDir, "workspace");

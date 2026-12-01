@@ -231,7 +231,7 @@ describe("prepareEmbeddedAttemptSetup", () => {
     }
   });
 
-  describe("history replay of a session running in a worktree (#1594)", () => {
+  describe("history replay of a session running in a worktree (#209867)", () => {
     const describeMessage = (media: Record<string, unknown>) =>
       castAgentMessage({
         role: "user",
