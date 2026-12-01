@@ -589,6 +589,7 @@ extension GatewayProcessManager {
             .init(activation: activation, generation: ownedGeneration, source: source)
         }
         if self.gatewayHosting == .service, !OpenClawPaths.current.usesServicePaths(for: .current) {
+            if AppStateStore.shared.isPaused { return completion(.deferred) }
             throw GatewayHostingError(message: GatewayHosting.servicePathsRequired)
         }
         try self.loadRetainedServiceForResume()
