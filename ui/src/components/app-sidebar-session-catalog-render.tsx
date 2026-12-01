@@ -42,6 +42,8 @@ import {
   SessionRowBadges,
   sessionRunVisibility,
 } from "./solid/session-presentation.tsx";
+// Rendering and applying a cursor page share the catalog's lazy entry. Its data owner stays usable on its own.
+export { applySessionCatalogPage } from "./app-sidebar-session-catalog-pages.ts";
 export {
   memoizedSidebarCatalogRows,
   revealSidebarCatalogSelection,

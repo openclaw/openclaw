@@ -171,7 +171,14 @@ it("closes the creating turn with its card, after the final answer and before th
     makeMessage("next prompt", 6, { role: "user", runId: "later" }),
     makeMessage("later answer", 7, { runId: "later", stopReason: "stop" }),
   ];
-  const opts = { sessionKey, messages, toolMessages: [], showToolCalls: false };
+  const opts = {
+    sessionKey,
+    messages,
+    toolMessages: [],
+    showToolCalls: false,
+    runWorking: false,
+    searchActive: false,
+  };
   const order = projectTranscriptChain(buildItems(opts), opts)
     .transcriptItems.flatMap(chatItemGroups)
     .flatMap((group) => group.messages)

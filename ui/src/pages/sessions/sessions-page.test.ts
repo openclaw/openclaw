@@ -175,6 +175,34 @@ describe("sessions page lifecycle", () => {
     },
   );
 
+  it("keeps the message query and expanded row when reconnect replaces the client, not the viewer", async () => {
+    const connection = createGateway();
+    connection.emit({ selfUser: { id: "reader", name: "Reader" } });
+    const row = sessionRow("harbor");
+    const page = await createRenderedPage(
+      createContext(connection.gateway, createSessions()),
+      sessionsResult([row], 1),
+    );
+    page.updateTranscriptSearchQuery("west pier checklist");
+    page.onToggleDetails(row.key);
+    page.onToggleSelect(row.key);
+    expect(page.selectedKeys.has(row.key)).toBe(true);
+
+    connection.emit({
+      phase: "reconnecting",
+      client: createTestGatewayClient(async () => ({})),
+      hello: null,
+    });
+    connection.emit({ phase: "connected", hello: sessionMutationGatewayHello() });
+    expect(page.transcriptSearchQuery).toBe("west pier checklist");
+    expect(page.expandedSessionKey).toBe(row.key);
+    expect(page.selectedKeys.size).toBe(0);
+
+    connection.emit({ selfUser: { id: "another-reader", name: "Another reader" } });
+    expect(page.transcriptSearchQuery).toBe("");
+    expect(page.expandedSessionKey).toBeNull();
+  });
+
   it("retries a retained agent identity on roster publication after reconnect backoff", async () => {
     let now = 1_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);

@@ -179,7 +179,7 @@ it("acquires fresh required placement for a queued successor after its predecess
     await retirement;
     predecessor.complete();
     successor?.complete();
-    clearFollowupQueue(identity.sessionKey);
+    clearFollowupQueue(identity.sessionKey, "reset");
     await queued.controllerInput?.settlement.promise;
     uninstall();
     clearRuntimeConfigSnapshot();
@@ -295,7 +295,7 @@ it.each([
     for (const operation of operations) {
       operation.complete();
     }
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
     await Promise.allSettled(sources.map((source) => source.controllerInput!.settlement.promise));
   }
 });

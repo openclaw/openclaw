@@ -138,14 +138,16 @@ it.skipIf(process.platform === "win32")(
         const packet = path.join(root, `packet-${index}`);
         let result;
         if (pythonCommands.includes(args)) {
-          const execution = await tool.execute("python-git", {
-            command: `GIT_TRACE_PACKET=${quoteCliArg(packet)} python3 - <<'PY'
+          const execution = await withEnvAsync({ GIT_ALLOW_PROTOCOL: undefined }, () =>
+            tool.execute("python-git", {
+              command: `GIT_TRACE_PACKET=${quoteCliArg(packet)} python3 - <<'PY'
 import subprocess
-subprocess.run(${JSON.stringify(["git", "-c", "protocol.file.allow=always", ...args])}, check=True)
+subprocess.run(${JSON.stringify(["git", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", ...args])}, check=True)
 PY`,
-            workdir: clone,
-            yieldMs: 120_000,
-          });
+              workdir: clone,
+              yieldMs: 120_000,
+            }),
+          );
           const details = execution.details;
           if (details.status !== "completed" && details.status !== "failed") {
             throw new Error(`Expected a settled Python command, got ${details.status}`);
@@ -275,11 +277,13 @@ it.skipIf(process.platform === "win32")(
       const tool = await createGitExecTool(root, clone);
       const trace = path.join(root, "probe.trace");
       const command = async (args: string[], workdir = clone) => {
-        const result = await tool.execute("git-probe", {
-          command: `GIT_TRACE=${quoteCliArg(trace)} git -c protocol.file.allow=always ${args.map(quoteCliArg).join(" ")}`,
-          workdir,
-          yieldMs: 120_000,
-        });
+        const result = await withEnvAsync({ GIT_ALLOW_PROTOCOL: undefined }, () =>
+          tool.execute("git-probe", {
+            command: `GIT_TRACE=${quoteCliArg(trace)} git -c protocol.allow=never -c protocol.file.allow=always ${args.map(quoteCliArg).join(" ")}`,
+            workdir,
+            yieldMs: 120_000,
+          }),
+        );
         const details = result.details;
         if (details.status !== "completed" && details.status !== "failed") {
           throw new Error(`Expected a settled Git command, got ${details.status}`);

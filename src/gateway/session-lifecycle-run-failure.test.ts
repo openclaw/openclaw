@@ -364,8 +364,9 @@ describe("durable pre-reply run failure", () => {
         try {
           expect(
             abortChatRunById(ops, {
+              diagnosticReason:
+                stopReason === "timeout" ? "timeout" : stopReason === "restart" ? "restart" : "rpc",
               runId: queuedRunId,
-              sessionKey: target.sessionKey,
               stopReason,
             }),
           ).toEqual({ aborted: true });

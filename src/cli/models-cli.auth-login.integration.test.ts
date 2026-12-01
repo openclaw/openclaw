@@ -1,11 +1,8 @@
-// Exercises the shipped models auth login command across shared credential and local order owners.
-import { DatabaseSync } from "node:sqlite";
+// Exercises the shipped models auth login command with a shared credential owner.
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { createOAuthRefreshCredential } from "../agents/auth-profiles/credential-fixtures.test-support.js";
 import { loadPersistedAuthProfileStore } from "../agents/auth-profiles/persisted.js";
-import { setAuthProfileOrder } from "../agents/auth-profiles/profiles.js";
-import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
 import { loadAuthProfileStoreForRuntime } from "../agents/auth-profiles/store-runtime.js";
 import * as providerAuthPersistence from "../plugins/provider-auth-persistence.js";
 import type { ProviderPlugin } from "../plugins/types.js";
@@ -14,12 +11,9 @@ import { runRegisteredCli } from "../test-utils/command-runner.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { runLocalProviderLogin } from "../tui/tui-auth-invocation.js";
 import { registerModelsCli } from "./models-cli.js";
-import { defaultRuntime } from "./models-cli.runtime.js";
 import { createCliTtyMock } from "./test-runtime-capture.js";
 
 const FRESH_PROFILE_ID = "openai:fresh-login";
-const ORDER_BUSY_MESSAGE =
-  "The auth profile was saved, but its order could not be updated because the auth store is busy. Wait a moment, then retry the login.";
 const STALE_PROFILE_ID = "openai:stale-login";
 
 const mocks = vi.hoisted(() => ({
@@ -55,8 +49,6 @@ vi.mock("../plugins/providers.runtime.js", () => ({
 }));
 
 describe("models auth login owner integration", () => {
-  let lock: DatabaseSync | undefined;
-
   function withLoginState(run: Parameters<typeof withOpenClawTestState>[1]) {
     return withOpenClawTestState(
       { label: "models-auth-login-owner", scenario: "minimal" },
@@ -71,13 +63,6 @@ describe("models auth login owner integration", () => {
         try {
           return await run(state);
         } finally {
-          if (lock?.isOpen) {
-            if (lock.isTransaction) {
-              lock.exec("ROLLBACK");
-            }
-            lock.close();
-          }
-          lock = undefined;
           tty.restore();
           vi.clearAllMocks();
           vi.restoreAllMocks();
@@ -97,7 +82,7 @@ describe("models auth login owner integration", () => {
       provider: "openai",
     });
 
-  it("promotes a relocated shared login through the shipped CLI command", async () => {
+  it("saves a relocated shared login through the shipped CLI command without writing an order", async () => {
     await withLoginState(async (state) => {
       await login();
 
@@ -105,10 +90,7 @@ describe("models auth login owner integration", () => {
       expect(
         loadPersistedAuthProfileStore(state.agentDir())?.profiles[FRESH_PROFILE_ID],
       ).toBeUndefined();
-      expect(loadAuthProfileStoreForRuntime(state.agentDir()).order?.openai).toEqual([
-        FRESH_PROFILE_ID,
-        STALE_PROFILE_ID,
-      ]);
+      expect(loadAuthProfileStoreForRuntime(state.agentDir()).order?.openai).toBeUndefined();
       expect(mocks.callGateway).toHaveBeenCalledWith(
         expect.objectContaining({
           method: "models.authRefresh",
@@ -149,45 +131,6 @@ describe("models auth login owner integration", () => {
       }
       await expect(localLogin).rejects.toBe(controller.signal.reason);
       expect(loadPersistedAuthProfileStore()?.profiles[FRESH_PROFILE_ID]).toMatchObject(previous);
-    });
-  });
-
-  it("reports partial success when the local order owner is busy", async () => {
-    await withLoginState(async (state) => {
-      expect(
-        await setAuthProfileOrder({
-          agentDir: state.agentDir(),
-          provider: "openai",
-          order: [STALE_PROFILE_ID],
-        }),
-      ).not.toBeNull();
-      const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => undefined);
-      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
-      vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
-        throw new Error(`exit:${code}`);
-      });
-      const persist = providerAuthPersistence.persistProviderAuthProfilesAfterLogin;
-      vi.spyOn(
-        providerAuthPersistence,
-        "persistProviderAuthProfilesAfterLogin",
-      ).mockImplementationOnce(async (params) => {
-        const profiles = await persist(params);
-        lock = new DatabaseSync(resolveAuthProfileDatabasePath(state.agentDir()));
-        lock.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE;");
-        return profiles;
-      });
-
-      await expect(login()).rejects.toThrow("exit:1");
-
-      expect(error).toHaveBeenCalledWith(ORDER_BUSY_MESSAGE);
-      expect(log).not.toHaveBeenCalledWith(
-        expect.stringContaining(`Auth profile: ${FRESH_PROFILE_ID}`),
-      );
-      expect(mocks.callGateway).not.toHaveBeenCalled();
-      expectSavedCredential();
-      expect(loadPersistedAuthProfileStore(state.agentDir())?.order?.openai).toEqual([
-        STALE_PROFILE_ID,
-      ]);
     });
   });
 });
