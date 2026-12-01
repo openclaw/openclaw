@@ -36,7 +36,7 @@ export function projectModelRouteAvailability(
   entry: Pick<ModelCatalogEntry, "id" | "provider">,
   evaluation: ModelAuthAvailabilityEvaluation,
   runtimeId: string,
-  preserveUnknownAvailability: boolean,
+  preserveUnknownAvailability: boolean | undefined,
 ): Pick<
   ModelChoice,
   "available" | "unavailableReason" | "unavailableUntil" | "supportsNativeAudioInput"
