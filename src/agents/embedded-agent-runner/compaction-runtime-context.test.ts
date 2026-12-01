@@ -22,6 +22,7 @@ import {
   resolveEmbeddedCompactionThinkingLevel,
   resolveEmbeddedCompactionTarget,
 } from "./compaction-runtime-context.js";
+import { resolveCompactionRuntimeSelection } from "./compaction-runtime-preparation.js";
 import { buildAfterTurnRuntimeContext } from "./run/attempt-prompt-helpers.js";
 import { readCompactionAccountingRecorder } from "./run/compaction-accounting-bridge.js";
 import { buildContextEngineCompactionSessionTarget } from "./run/session-bootstrap.js";
@@ -339,6 +340,40 @@ describe("compaction runtime context", () => {
         }),
       ).toBe(expected);
     }
+  });
+
+  it("does not carry a CLI session's runtime onto a different compaction provider (#210168)", () => {
+    const selection = resolveCompactionRuntimeSelection({
+      config: {
+        ...configFor("mockapi", "http://127.0.0.1:19499/v1", {
+          api: "openai-completions",
+          models: [modelDefinition("echo")],
+        }),
+        ...config("mockapi/echo"),
+      },
+      provider: "cursor-cli",
+      modelId: "auto",
+      // The manual-compaction CLI target binds the session's CLI backend runtime.
+      boundHarnessRuntime: "cursor-cli",
+      allowPluginNormalization: false,
+    });
+
+    expect(selection.target.provider).toBe("mockapi");
+    expect(selection.selectedHarnessRuntime).toBeUndefined();
+    expect(selection.boundHarnessRuntime).toBeUndefined();
+  });
+
+  it("keeps a CLI session's own runtime when it compacts on its own model", () => {
+    const selection = resolveCompactionRuntimeSelection({
+      provider: "cursor-cli",
+      modelId: "auto",
+      boundHarnessRuntime: "cursor-cli",
+      allowPluginNormalization: false,
+    });
+
+    expect(selection.target.provider).toBe("cursor-cli");
+    expect(selection.selectedHarnessRuntime).toBe("cursor-cli");
+    expect(selection.boundHarnessRuntime).toBe("cursor-cli");
   });
 
   it.each([

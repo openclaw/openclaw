@@ -77,7 +77,12 @@ export function resolveCompactionRuntimeSelection(params: {
     !isDefaultAgentRuntimeId(policy.runtime)
       ? policy.runtime
       : undefined;
-  const boundHarnessRuntime = normalizeOptionalAgentRuntimeId(params.boundHarnessRuntime);
+  // The session's bound runtime owns only its own route; a configured compaction
+  // model is a different target and resolves its runtime on its own.
+  const boundHarnessRuntime =
+    policyProvider === params.provider?.trim() && policyModelId === params.modelId?.trim()
+      ? normalizeOptionalAgentRuntimeId(params.boundHarnessRuntime)
+      : undefined;
   const selectedHarnessRuntime =
     params.selectedHarnessRuntime ??
     resolveCompactionHarnessRuntime({
