@@ -442,7 +442,7 @@ describe("plugin surface refresh", () => {
     };
   }
 
-  function currentClient(expiresAtMs = 1_100) {
+  function currentClient(expiresAtMs: number) {
     return {
       ...surfaceClient(),
       pluginNodeCapabilities: { canvas: { capability: "current-token", expiresAtMs } },

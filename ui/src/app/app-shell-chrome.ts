@@ -61,7 +61,7 @@ import {
   SHELL_APPROVALS_OPEN_EVENT,
   type LazyShellEvent,
 } from "./lazy-shell-action.ts";
-import { isMobileNavLayout } from "./mobile-nav-layout.ts";
+import { observeNavigationLayout, isMobileNavLayout } from "./mobile-nav-layout.ts";
 import {
   NATIVE_HISTORY_STATE_EVENT,
   readNativeHistoryState,
@@ -101,6 +101,7 @@ export interface ShellChromeHost
   setNativeHistoryState(state: NativeHistoryState): void;
   commandPaletteTarget: CommandPaletteTargetDetail | undefined;
   invalidate(): void;
+  invalidateViewport(sessionOnly: boolean): void;
   closeNavDrawer(options?: NavDrawerCloseOptions): void;
 }
 
@@ -136,6 +137,7 @@ export class ShellChromeOwner {
       listen(document, "keydown", this.handleDocumentKeydownBubble),
       listen(window, "dragover", this.handleUnhandledFileDrag),
       listen(window, "drop", this.handleUnhandledFileDrag),
+      observeNavigationLayout(this.handleWindowResize),
     ];
     for (const type of [CHAT_HISTORY_RECOVERY_CHANGED_EVENT, CHAT_PANE_LIFECYCLE_CHANGED_EVENT]) {
       this.listeners.push(listen(host.element, type, () => host.invalidate()));
@@ -146,7 +148,6 @@ export class ShellChromeOwner {
       [SHELL_NAV_DRAWER_TOGGLE_EVENT, this.handleShellNavDrawerToggle],
       [DEBUG_OVERLAY_REQUEST_EVENT, this.handleDebugOverlayRequest],
       [KEYBOARD_SHORTCUTS_REQUEST_EVENT, this.handleKeyboardShortcutsRequest],
-      ["resize", this.handleWindowResize],
       [NATIVE_HISTORY_STATE_EVENT, this.handleNativeHistoryState],
       ["openclaw:native-toggle-sidebar", () => this.toggleNavigationSurface()],
       ["openclaw:native-open-search", this.openPalette],
@@ -349,9 +350,8 @@ export class ShellChromeOwner {
     this.host.setNativeHistoryState(detail);
   };
 
-  readonly handleWindowResize = (): void => {
+  private readonly handleWindowResize = (mobileNavLayout: boolean): void => {
     const host = this.host;
-    const mobileNavLayout = isMobileNavLayout();
     // Dismiss the old surface before moving the shared sidebar between breakpoints.
     const dismissedSidebarMenus =
       mobileNavLayout && !host.navDrawerOpen && this.dismissSidebarTransientMenus();
@@ -363,7 +363,7 @@ export class ShellChromeOwner {
       // Preserve the tab-local state while keeping the responsive handoff expanded.
       host.desktopNavigationExpanded = host.context?.navigation.snapshot.navCollapsed ?? false;
     }
-    host.invalidate();
+    host.invalidateViewport(isSessionRouteId(host.routeState.routeId) && !host.onboardingMode);
     void host.updateComplete.then(() => {
       if (isMobileNavLayout() && !host.navDrawerOpen && dismissedSidebarMenus) {
         requestAnimationFrame(() => this.restoreFocusTo(visibleNavDrawerToggle(host)));
