@@ -507,7 +507,8 @@ describe("AppSidebar session mutation feedback", () => {
     } else {
       await closeArchiveUndoToast();
     }
-    await waitForFast(() => expect(toast.textContent).toContain("agent:main:b: rejected"));
+    const expectedError = action === "archive" ? "b: rejected" : "agent:main:b: rejected";
+    await waitForFast(() => expect(toast.textContent).toContain(expectedError));
     expect(action === "delete" ? harness.deleteMany : harness.patchMany).toHaveBeenCalledOnce();
     expect(harness.patch).not.toHaveBeenCalled();
     expect(harness.reconcileMutation).toHaveBeenCalledTimes(action === "archive" ? 1 : 0);

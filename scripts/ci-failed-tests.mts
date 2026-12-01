@@ -109,13 +109,10 @@ export async function resolveRun(target: string, repo: string, api: Api): Promis
       );
     const runs: Run[] = inventory.workflow_runs;
     const latest = runs
-      .filter(
-        (entry) =>
-          entry.head_sha === pull.head.sha && ["completed", "in_progress"].includes(entry.status),
-      )
+      .filter((entry) => entry.head_sha === pull.head.sha)
       .toSorted((a, b) => b.run_number - a.run_number || b.id - a.id)[0];
     if (!latest) {
-      throw new Error("No completed or in-progress ci.yml run for the PR head");
+      throw new Error("No ci.yml run for the PR head");
     }
     run = latest;
   }
@@ -287,7 +284,14 @@ export function formatFailures(run: Run, failures: Failure[], command: string | 
       );
     }
   }
-  lines.push("", command ? `Rerun: ${command}` : "No selected Vitest failures to rerun.");
+  lines.push(
+    "",
+    command
+      ? `Rerun: ${command}`
+      : run.status === "completed"
+        ? "No selected Vitest failures to rerun."
+        : `No selected Vitest failures yet; CI is ${run.status}.`,
+  );
   return lines.join("\n");
 }
 

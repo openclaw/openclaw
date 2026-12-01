@@ -12,7 +12,6 @@ export function LocalToggleRow(props: {
   preference:
     | "chatShowTaskProgress"
     | "chatCollapseTaskProgress"
-    | "composerHoldToRecord"
     | "sidebarLiveActivity"
     | "sessionDeleteConfirm"
     | "lobsterPetVisits"
