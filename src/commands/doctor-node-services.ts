@@ -146,7 +146,7 @@ export async function maybeRepairNodeServiceConfig(
       return repair;
     }
     if (!repair) {
-      return;
+      return undefined;
     }
     const { service, command, managed, serviceEnv, nativeEnv, programArguments, state, policy } =
       repair;
