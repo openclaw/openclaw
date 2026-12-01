@@ -29,7 +29,7 @@ it.each([
 ] as const)(
   "preserves %s maintenance contention from the real read worker",
   async (kind, ErrorType) => {
-    const root = directories.make(`state-read-maintenance-${"long-path-".repeat(22)}`);
+    const root = path.join(directories.make("state-read-"), "long-state-").padEnd(180, "x");
     const databasePath = path.join(root, "state", "openclaw.sqlite");
     const options = { path: databasePath, env: { ...process.env, OPENCLAW_STATE_DIR: root } };
     openOpenClawStateDatabase(options);
@@ -70,6 +70,7 @@ it.each([
       expect(diagnostic).toContain(`sqlite-maintenance process ${pid}`);
       expect(diagnostic).toContain(databasePath);
       expect(diagnostic).toContain("last renewed");
+      expect(formatForLog(outcome.error)).not.toContain("last renewed");
       expect(
         errorShapeFromError("UNAVAILABLE", outcome.error, { message: formatForLog(outcome.error) }),
       ).toMatchObject({
