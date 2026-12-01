@@ -1,11 +1,13 @@
 import { expect, it, vi } from "vitest";
+import type { HelloOk } from "../../packages/gateway-protocol/src/frame-guards.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { callGateway as CallGateway, formatGatewayTransportErrorJson } from "./call.js";
-import type { GatewayClientRequestOptions } from "./client.js";
+import type { GatewayClientOptions, GatewayClientRequestOptions } from "./client.js";
 import { isGatewayTransportError } from "./transport-error.js";
 
 // Reuse the call owner fixture without growing its oversized test file or duplicating mocks.
 export function registerGatewayCallDeadlineTests(
+  makeHello: () => HelloOk,
   setup: () => {
     call: typeof CallGateway;
     formatError: typeof formatGatewayTransportErrorJson;
@@ -18,22 +20,22 @@ export function registerGatewayCallDeadlineTests(
     ) => void;
     setStop: (stop: () => Promise<void>) => void;
     startCalls: () => number;
-    hello: () => void;
+    client: () => GatewayClientOptions | null;
   },
 ): void {
-  it.each(["not accepted", "legacy acceptance", "managed deadline"] as const)(
-    "bounds the model run wait until the Gateway owns the deadline: %s",
+  it.each(["legacy", "streaming", "stalled"] as const)(
+    "waits only for accepted inference with output on this request: %s",
     async (mode) => {
       vi.useFakeTimers();
       const harness = setup();
       const final = createDeferred<string>();
       harness.setRequest(async (_method, _params, options) => {
-        if (mode !== "not accepted") {
-          options?.onAccepted?.({
-            status: "accepted",
-            ...(mode === "managed deadline" ? { modelRunDeadlineManaged: true } : {}),
-          });
-        }
+        expect(options?.timeoutMs).toBeNull();
+        options?.onSent?.("inference");
+        options?.onAccepted?.({
+          status: "accepted",
+          ...(mode === "legacy" ? {} : { modelRunOutput: true }),
+        });
         return await final.promise;
       });
       const outcome = harness
@@ -41,16 +43,30 @@ export function registerGatewayCallDeadlineTests(
           method: "agent",
           params: { modelRun: true },
           expectFinal: true,
-          timeoutMs: null,
+          caps: ["model-run-output"],
+          timeoutMs: 120_000,
         })
         .catch((error: unknown) => error);
       await vi.waitFor(() => expect(harness.startCalls()).toBe(1));
-      harness.hello();
-      await vi.advanceTimersByTimeAsync(120_001);
-      final.resolve("model reply");
-      if (mode === "managed deadline") {
+      await vi.advanceTimersByTimeAsync(100_000);
+      const client = harness.client();
+      client?.onHelloOk?.(makeHello());
+      const event = (name: string, requestId: string) =>
+        client?.onEvent?.({ type: "event", event: name, payload: { requestId } });
+      await vi.advanceTimersByTimeAsync(21_000);
+      if (mode === "legacy") {
+        await expect(outcome).resolves.toMatchObject({ kind: "timeout", timeoutMs: 120_000 });
+        return;
+      }
+      event("model-run-output", "inference");
+      await vi.advanceTimersByTimeAsync(119_999);
+      event("tick", "inference");
+      event("model-run-output", "another-request");
+      if (mode === "streaming") {
+        final.resolve("model reply");
         await expect(outcome).resolves.toBe("model reply");
       } else {
+        await vi.advanceTimersByTimeAsync(1);
         await expect(outcome).resolves.toMatchObject({ kind: "timeout", timeoutMs: 120_000 });
       }
     },
@@ -78,7 +94,7 @@ export function registerGatewayCallDeadlineTests(
       expect(harness.startCalls()).toBe(1);
       expect(stop).not.toHaveBeenCalled();
       if (mode === "delayed-hello") {
-        harness.hello();
+        harness.client()?.onHelloOk?.(makeHello());
       }
       const dispatched = mode !== "silent";
       expect(request).toHaveBeenCalledTimes(dispatched ? 1 : 0);
@@ -88,7 +104,7 @@ export function registerGatewayCallDeadlineTests(
       expect(settled).toBe(false);
       expect(vi.getTimerCount()).toBe(0);
       controller.abort();
-      harness.hello();
+      harness.client()?.onHelloOk?.(makeHello());
       expect(request).toHaveBeenCalledTimes(dispatched ? 1 : 0);
       expect(stop).toHaveBeenCalledOnce();
       teardown.resolve();

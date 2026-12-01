@@ -1151,7 +1151,7 @@ describe("callGateway error details", () => {
     },
   );
 
-  registerGatewayCallDeadlineTests(() => {
+  registerGatewayCallDeadlineTests(makeStubGatewayHello, () => {
     startMode = "silent";
     setLocalLoopbackGatewayConfig();
     return {
@@ -1164,7 +1164,7 @@ describe("callGateway error details", () => {
         gatewayClientStopAndWait = stop;
       },
       startCalls: () => startCalls,
-      hello: () => lastClientOptions?.onHelloOk?.(makeStubGatewayHello()),
+      client: () => lastClientOptions,
     };
   });
 

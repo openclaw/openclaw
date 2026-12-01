@@ -1,23 +1,16 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolvePreauthHandshakeTimeoutMs } from "../../packages/gateway-client/src/timeouts.js";
+import type { EventFrame } from "../../packages/gateway-protocol/src/frame-guards.js";
 import { isVitestRuntimeEnv } from "../infra/env.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import type { CallGatewayBaseOptions } from "./call-options.js";
+import { MODEL_RUN_OUTPUT } from "./model-run-output.js";
 
-export function isFinalModelRunRequest(
-  input: Pick<CallGatewayBaseOptions, "method" | "params" | "expectFinal">,
-) {
-  return (
-    input.method === "agent" &&
-    input.expectFinal === true &&
-    asOptionalRecord(input.params)?.modelRun === true
-  );
-}
-
-export function resolveGatewayCallTimeout(input: CallGatewayBaseOptions) {
-  const waitForModelRunDeadline = input.timeoutMs === null && isFinalModelRunRequest(input);
-  // Keep the original caller budget through startup retries and legacy acceptance.
-  const timeoutValue = waitForModelRunDeadline ? 120_000 : input.timeoutMs;
+export function resolveGatewayCallTimeout(timeoutValue: unknown): {
+  timeoutMs: number | null;
+  startupTimeoutMs: number;
+  safeTimerTimeoutMs: number;
+} {
   const hasEnvHandshakeTimeout =
     Boolean(process.env.OPENCLAW_HANDSHAKE_TIMEOUT_MS) ||
     Boolean(isVitestRuntimeEnv() && process.env.OPENCLAW_TEST_HANDSHAKE_TIMEOUT_MS);
@@ -33,5 +26,41 @@ export function resolveGatewayCallTimeout(input: CallGatewayBaseOptions) {
   const startupTimeoutMs = explicitTimeoutMs ?? defaultTimeoutMs;
   const timeoutMs = timeoutValue === null ? null : (explicitTimeoutMs ?? defaultTimeoutMs);
   const safeTimerTimeoutMs = resolveSafeTimeoutDelayMs(timeoutMs ?? startupTimeoutMs);
-  return { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs, waitForModelRunDeadline };
+  return { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs };
+}
+
+export function observeModelRunOutput(opts: CallGatewayBaseOptions, refresh: () => void) {
+  if (
+    !opts.caps?.includes(MODEL_RUN_OUTPUT) ||
+    opts.method !== "agent" ||
+    !opts.expectFinal ||
+    asOptionalRecord(opts.params)?.modelRun !== true
+  ) {
+    return undefined;
+  }
+  let requestId: string | undefined;
+  let accepted = false;
+  return {
+    onSent(id: string) {
+      requestId = id;
+    },
+    onAccepted(payload: unknown) {
+      accepted = asOptionalRecord(payload)?.modelRunOutput === true;
+      if (accepted) {
+        refresh();
+      }
+      opts.onAccepted?.(payload);
+    },
+    onEvent(event: EventFrame) {
+      if (
+        accepted &&
+        requestId &&
+        event.event === MODEL_RUN_OUTPUT &&
+        asOptionalRecord(event.payload)?.requestId === requestId
+      ) {
+        refresh();
+      }
+      opts.onEvent?.(event);
+    },
+  };
 }

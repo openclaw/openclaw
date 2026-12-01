@@ -9,6 +9,7 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { GatewayRequestFunction } from "../gateway/call.js";
+import { MODEL_RUN_OUTPUT } from "../gateway/model-run-output.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
 import type { DatabaseEngineSelection } from "../infra/database-engine/context.js";
 import type { DatabasePortRecoveryIntent } from "../infra/database-port-recovery.js";
@@ -242,19 +243,14 @@ export async function runWithLocalStateOwner<T>(params: {
     ): Promise<R> => {
       const port = listenerPort();
       const { callGateway, isGatewayClientRequestError } = await import("../gateway/call.js");
-      const { isFinalModelRunRequest } = await import("../gateway/call-timeout.js");
-      const rpc = {
-        method: gatewayMethod,
-        params: primary ? { ...gatewayInput, expectedOwnerId: owner.ownerId } : gatewayInput,
-        expectFinal: requestOptions?.expectFinal ?? (primary ? params.expectFinal : undefined),
-      };
       let dispatched = false;
       try {
         assertTargetCurrent();
         // The transport owns reduced connection config; full runtime loading can write state.
         return await callGateway<R>({
-          ...rpc,
+          method: gatewayMethod,
           configPath: paths.configPath,
+          params: primary ? { ...gatewayInput, expectedOwnerId: owner.ownerId } : gatewayInput,
           localPortOverride: port,
           ignoreEnvUrlOverride: true,
           requireLocalBackendSharedAuth: params.requireLocalBackendSharedAuth,
@@ -264,7 +260,12 @@ export async function runWithLocalStateOwner<T>(params: {
             GATEWAY_SERVER_CAPS.LOCAL_STATE_OWNER_ROUTING,
             ...(params.requiredCapabilities ?? []),
           ],
-          timeoutMs: params.timeoutMs ?? (isFinalModelRunRequest(rpc) ? null : 600_000),
+          timeoutMs: params.timeoutMs ?? 600_000,
+          expectFinal: requestOptions?.expectFinal ?? (primary ? params.expectFinal : undefined),
+          caps:
+            params.method === "infer model run" && gatewayMethod === "agent"
+              ? [MODEL_RUN_OUTPUT]
+              : undefined,
           signal: requestOptions?.signal
             ? AbortSignal.any([controller.signal, requestOptions.signal])
             : controller.signal,

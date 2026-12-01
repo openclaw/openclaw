@@ -46,7 +46,8 @@ it("runs infer model run through the Gateway that owns the shared credentials", 
     expect.objectContaining({
       method: "agent",
       expectFinal: true,
-      timeoutMs: null,
+      timeoutMs: 120_000,
+      caps: ["model-run-output"],
       localPortOverride: 18789,
     }),
   );

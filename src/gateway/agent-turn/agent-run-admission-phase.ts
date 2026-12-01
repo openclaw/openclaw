@@ -555,9 +555,6 @@ export async function prepareAgentRunDispatch(
     agentId: params.activeSessionAgentId,
     status: "accepted" as const,
     acceptedAt: Date.now(),
-    ...(params.isOneShotModelRun && activeRunAbort.entry?.adapter.timing
-      ? { modelRunDeadlineManaged: true }
-      : {}),
     ...(pluginSubagent ? { runtime: resolvedRuntime } : {}),
     ...(parentResume ? { taskRunId: parentResume.taskRunId } : {}),
   };
@@ -653,7 +650,9 @@ export async function prepareAgentRunDispatch(
     // may reject its execution after this synchronous ownership transfer.
     assertInputAdmissionCurrent = undefined;
     preparing = false;
-    params.io.emitAcceptance([true, accepted, undefined], { runId: params.runId });
+    // Output receipts belong to this request, not the replayable run.
+    const ack = params.io.emitModelOutput ? { ...accepted, modelRunOutput: true } : accepted;
+    params.io.emitAcceptance([true, ack, undefined], { runId: params.runId });
     capturedOperator.armCancellation();
     if (lifecycleStorePath) {
       recordAgentRunUserTurnParticipant(

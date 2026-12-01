@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
 import {
   GATEWAY_CLIENT_CAPS,
@@ -46,7 +45,7 @@ import {
   resolveCliScopeRetry,
   resolveDefaultCliScopes,
 } from "./call-scopes.js";
-import { resolveGatewayCallTimeout } from "./call-timeout.js";
+import { observeModelRunOutput, resolveGatewayCallTimeout } from "./call-timeout.js";
 import { isReadOnlyGatewayCliCall } from "./cli-read-policy.js";
 import {
   ensureExplicitGatewayAuth,
@@ -486,8 +485,9 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   { localCliAbort = false, explicitScopes = false } = {},
 ): Promise<T> {
   const context = await resolveGatewayCallContext(input);
-  const { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs, waitForModelRunDeadline } =
-    resolveGatewayCallTimeout(input);
+  const { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs } = resolveGatewayCallTimeout(
+    input.timeoutMs,
+  );
   const urlOverrideSource = resolveGatewayUrlOverride({
     gatewayUrl: input.url,
     env: process.env,
@@ -642,6 +642,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
     }
     let settled = false;
     let timer: NodeJS.Timeout | undefined;
+    const output = observeModelRunOutput(opts, () => timer?.refresh());
     let responseWork: Promise<void> | undefined;
     const startAbort = new AbortController();
     let primaryRequestStarted = false;
@@ -713,7 +714,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
         ...(opts.caps ?? []),
       ],
-      onEvent: opts.onEvent,
+      onEvent: output?.onEvent ?? opts.onEvent,
       platform: opts.platform,
       mode: opts.mode ?? GATEWAY_CLIENT_MODES.CLI,
       ...(opts.approvalRuntimeToken ? { approvalRuntimeToken: opts.approvalRuntimeToken } : {}),
@@ -767,16 +768,10 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
             primaryRequestStarted = true;
             const result = await client.request<T>(opts.method, opts.params, {
               expectFinal: opts.expectFinal,
-              timeoutMs: opts.timeoutMs,
+              timeoutMs: output ? null : opts.timeoutMs,
               signal: opts.signal,
-              onAccepted: waitForModelRunDeadline
-                ? (payload) => {
-                    if (asOptionalRecord(payload)?.modelRunDeadlineManaged === true) {
-                      clearTimeout(timer);
-                    }
-                    opts.onAccepted?.(payload);
-                  }
-                : opts.onAccepted,
+              onSent: output?.onSent,
+              onAccepted: output?.onAccepted ?? opts.onAccepted,
             });
             if (opts.onResponse) {
               const onResponse = opts.onResponse;
