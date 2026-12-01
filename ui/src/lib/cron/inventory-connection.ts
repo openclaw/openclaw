@@ -24,6 +24,7 @@ export type Entry<Row> = {
   };
 };
 export type Inventory = {
+  selected?: { jobId: string; scopeId: string | null };
   hello: GatewayHelloOk | null;
   version: number;
   compact: Map<string, Entry<CronCompactJob>>;
@@ -79,6 +80,7 @@ function invalidateCronInventory(client: GatewayBrowserClient): void {
     return;
   }
   owner.version += 1;
+  owner.selected = undefined;
   owner.runtime.clear();
   if (!owner.debounce) {
     const { promise, resolve } = Promise.withResolvers<void>();

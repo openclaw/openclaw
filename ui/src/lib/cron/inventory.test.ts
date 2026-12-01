@@ -21,7 +21,7 @@ import {
   clearCronInventory,
   receiveCronInventoryEvent,
 } from "./inventory-connection.ts";
-import { readCronInventory } from "./inventory.ts";
+import { readCronInventory, readSelectedCronPreview, selectListedCronJob } from "./inventory.ts";
 import { loadCronJobsPage } from "./jobs-full.ts";
 
 const hello: GatewayHelloOk = {
@@ -350,6 +350,27 @@ it("absorbs definition bursts during a read and publishes only the trailing auth
   expect((await first).jobs).toEqual([]);
   expect((await joined).jobs).toEqual([]);
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("does not carry a clicked row into another agent, identity or reconnect", async () => {
+  const { client } = fixture();
+  const list = () => readCronInventory(client, { compact: true });
+  const preview = (scope: string) => readSelectedCronPreview(client, scope, fullJob.id);
+  await list();
+  selectListedCronJob(client, "ops", fullJob.id);
+  expect(preview("ops")?.name).toBe(fullJob.name);
+  expect(preview("writer")).toBeUndefined();
+  receiveCronInventoryEvent(client, {
+    type: "event",
+    event: "sessions.changed",
+    payload: { reason: "profile-identity" },
+  });
+  await list();
+  expect(preview("ops")).toBeUndefined();
+  selectListedCronJob(client, "ops", fullJob.id);
+  bindCronInventory(client, { ...hello });
+  await list();
+  expect(preview("ops")).toBeUndefined();
 });
 
 it("retires cached visibility when the connection's profile access changes", async () => {

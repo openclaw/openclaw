@@ -8,6 +8,7 @@ import {
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
 import {
+  automationRow,
   cronJob,
   cronList,
   cronSidebarFeatureMethods,
@@ -38,6 +39,110 @@ function durationResponses(jobs: CronJob[]) {
 }
 
 suite.define(() => {
+  it("opens a listed automation read-only until its exact definition arrives", async () => {
+    const museum = cronJob("museum", "Museum reminder", {
+      enabled: false,
+      description: "A reminder to check the afternoon museum program.",
+      payload: { kind: "systemEvent", text: "Review the museum program" },
+    });
+    const garden = cronJob("garden", "Garden reminders");
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        featureMethods: cronSidebarFeatureMethods,
+        methodResponses: durationResponses([museum, garden]),
+      });
+      await page.goto(suite.server.baseUrl + "cron");
+      const main = page.locator("openclaw-cron-page");
+      const title = main.locator(".cron-detail-title");
+      const prompt = main.locator(".cron-prompt__saved-text");
+      const editButton = main.locator('[data-test-id="cron-edit"]');
+      const openPending = async (job: CronJob) => {
+        const match = { id: job.id };
+        const after = await gateway.deferNext("cron.get", match);
+        await (await automationRow(page, job.id)).click();
+        await gateway.waitForRequest("cron.get", { match, after });
+        await expect.poll(() => title.textContent()).toBe(job.name);
+        expect(await main.locator(".cron-detail-actions button,fieldset.cron-editor").count()).toBe(
+          0,
+        );
+      };
+      await openPending(museum);
+      expect(await main.locator(".cron-detail-meta").textContent()).toBe("Every 1 minute · Paused");
+      expect(await main.locator(".cron-detail-description").textContent()).toBe(museum.description);
+      expect(await prompt.textContent()).toBe("Review the museum program");
+      expect(await editButton.isDisabled()).toBe(true);
+      const before = await prompt.boundingBox();
+      await gateway.resolveDeferred("cron.get", { ...museum, name: "Updated museum reminder" });
+      await expect.poll(() => title.textContent()).toBe("Updated museum reminder");
+      expect(await editButton.isEnabled()).toBe(true);
+      expect(await prompt.boundingBox()).toEqual(before);
+      await openPending(garden);
+      expect(await main.textContent()).not.toContain("museum");
+      await gateway.rejectDeferred("cron.get", { code: "UNAVAILABLE", message: "Unavailable" });
+      await expect
+        .poll(() => main.locator(".callout.danger").textContent())
+        .toContain("Couldn’t open this automation");
+      expect(await title.count()).toBe(0);
+      expect(await editButton.count()).toBe(0);
+    });
+  });
+
+  it("does not infer a direct-link preview from an unselected sidebar row", async () => {
+    const job = cronJob("morning", "Morning report");
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        featureMethods: cronSidebarFeatureMethods,
+        methodResponses: durationResponses([job]),
+        methodDelays: { "cron.get": "forever" },
+      });
+      await page.goto(suite.server.baseUrl + "cron?job=" + job.id);
+      await gateway.waitForRequest("cron.get", { match: { id: job.id } });
+      await automationRow(page, job.id);
+      expect(await page.locator("openclaw-cron-page").textContent()).toBe("Loading…");
+      await gateway.setMethodDelay("cron.get", null);
+      await page.locator('[data-test-id="cron-edit"]').waitFor();
+    });
+  });
+
+  it("keeps an embedded list selection visible with only a compact inventory", async () => {
+    const job = cronJob("museum", "Museum reminder", { enabled: false });
+    await suite.withPage(
+      { ...pageOptions, viewport: { width: 400, height: 820 } },
+      async ({ page }) => {
+        await page.addInitScript(() =>
+          Object.assign(window, {
+            __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor: "phone" },
+          }),
+        );
+        const responses = durationResponses([job]);
+        const gateway = await installMockGateway(page, {
+          featureMethods: cronSidebarFeatureMethods,
+          methodResponses: {
+            ...responses,
+            "cron.list": {
+              cases: [
+                { match: { compact: false }, response: cronList([], "other-scope") },
+                ...responses["cron.list"].cases,
+              ],
+            },
+          },
+        });
+        await page.goto(suite.server.baseUrl + "cron");
+        const row = await automationRow(page, job.id);
+        await gateway.deferNext("cron.get");
+        await row.click();
+        await gateway.waitForRequest("cron.get", { match: { id: job.id } });
+        const main = page.locator("openclaw-cron-page");
+        await expect
+          .poll(() => main.locator(".cron-detail-meta").textContent())
+          .toBe("Every 1 minute · Paused");
+        expect(await main.locator(".cron-detail-title").textContent()).toBe(job.name);
+        expect(await main.locator(".cron-detail-actions button,.cron-prompt").count()).toBe(0);
+        await gateway.resolveDeferred("cron.get", job);
+        await main.locator('[data-test-id="cron-edit"]').waitFor();
+      },
+    );
+  });
   it.each(["rename", "clone", "reschedule"] as const)(
     "%s a one-shot after the browser time zone changes with the editor open",
     async (action) => {

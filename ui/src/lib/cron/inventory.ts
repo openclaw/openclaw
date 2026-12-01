@@ -319,6 +319,41 @@ function queryKey(params: CronListParams) {
   );
 }
 
+/** A row click carries selection intent, not an editor or a second copy of the inventory. */
+export function selectListedCronJob(
+  client: GatewayBrowserClient,
+  scopeId: string | null,
+  jobId: string,
+) {
+  getCronInventory(client).selected = { jobId, scopeId };
+}
+
+export function readSelectedCronPreview(
+  client: GatewayBrowserClient,
+  scopeId: string | null,
+  jobId: string,
+) {
+  const owner = getCronInventory(client);
+  if (owner.selected?.jobId !== jobId || owner.selected.scopeId !== scopeId) {
+    return undefined;
+  }
+  const compact = owner.compact.get(queryKey(inventoryQuery({ compact: true })));
+  const row =
+    compact?.version === owner.version && compact.value?.jobs.find((job) => job.id === jobId);
+  if (!row) {
+    return undefined;
+  }
+  // The page and sidebar can finish in either order. Only a matching full definition
+  // can supply the description and saved prompt missing from the compact row.
+  const full = owner.full.get(
+    queryKey(inventoryQuery({ agentId: scopeId ?? undefined, includeDeliveryPreviews: false })),
+  );
+  const job =
+    full?.version === owner.version &&
+    full.value?.jobs.find((entry) => entry.id === jobId && entry.updatedAtMs === row.updatedAtMs);
+  return job || row;
+}
+
 /** Runtime cannot introduce membership; the canonical scope includes every runtime-filter candidate. */
 export function cronInventoryHasJob(
   client: GatewayBrowserClient,

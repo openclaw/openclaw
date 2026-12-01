@@ -1,4 +1,4 @@
-import { createMemo, Show } from "solid-js";
+import { createMemo, lazy, Show } from "solid-js";
 import type { CronJob } from "../../api/types.ts";
 import { highlightCodeHtml } from "../../components/markdown-code-blocks.ts";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -20,7 +20,6 @@ import {
   JobMenu,
   NoticeBanner,
 } from "./view-controls.tsx";
-import { Editor, EditorActions } from "./view-editor.tsx";
 import {
   describeEditedOneShotStatus,
   describeJobNextRun,
@@ -33,6 +32,10 @@ import { CronSuggestionLists } from "./view-suggestions.tsx";
 import type { CronProps, CronPanelMode } from "./view-types.ts";
 
 registerEnglishCatalog(registerPreferencesEnglish);
+
+// A row already supplies the reading view. Only opening the editor needs its form bundle.
+const Editor = lazy(() => import("./view-editor.tsx"), { export: "Editor" });
+const EditorActions = lazy(() => import("./view-editor.tsx"), { export: "EditorActions" });
 
 export function DetailView(
   props: CronProps & {
@@ -47,7 +50,12 @@ export function DetailView(
     { equals: false },
   );
   // A saved automation opens on its prompt and history; Edit (the settings tab) swaps in the form.
-  const editing = () => props.mode !== "job" || props.detailTab !== "history";
+  const editing = () =>
+    props.mode !== "job" || (!props.previewJob && props.detailTab !== "history");
+  const promptJob = () => {
+    const preview = props.previewJob;
+    return selectedJob() ?? (preview && "payload" in preview ? preview : undefined);
+  };
   const attentionJob = () => {
     const job = selectedJob();
     // Show compares its condition by identity. Wrap the retained job so runtime
@@ -79,7 +87,9 @@ export function DetailView(
           phoneLayout={phoneLayout()}
           selectedJob={selectedJob()}
         />
-        <AdminRequired {...props} />
+        <Show when={!props.previewJob || promptJob()}>
+          <AdminRequired {...props} />
+        </Show>
         <ErrorBanner error={props.error} reads={editing() ? props.reads : undefined} />
         <NoticeBanner notice={props.notice} />
         <div id="cron-detail-panel" class="cron-tab-panel">
@@ -89,44 +99,52 @@ export function DetailView(
               <CronSuggestionLists {...props} />
             </>
           ) : (
-            <Show when={selectedJob()} keyed>
-              {(job) => (
-                <>
-                  <SavedPrompt {...props} job={job} />
-                  <Show when={attentionJob()}>
-                    {(current) => (
-                      <AttentionDetails
-                        job={current().job}
-                        onReviewRun={(() => {
-                          const currentJob = current().job;
-                          // A retained blocker may predate the last quiet run. Only execution
-                          // failures identify that last run; never link an old result to it.
-                          if (resolveCronJobAttention(currentJob) !== "error") {
-                            return undefined;
-                          }
-                          const runId = failedRunId(currentJob);
-                          return runId ? () => props.onSelectJob(currentJob, runId) : undefined;
-                        })()}
-                      />
-                    )}
-                  </Show>
-                  <RunHistory
-                    {...props}
-                    title={t("cron.detail.historyTitle")}
-                    emptyHint={
-                      props.canManage &&
-                      job.payloadSource?.kind === "scriptCopy" &&
-                      job.payloadSource.runAsProfileId &&
-                      !job.enabled &&
-                      job.state.lastRunAtMs === undefined
-                        ? t("cron.runs.turnOnCopy")
-                        : undefined
-                    }
-                    conditionActivity={conditionActivity()}
-                  />
-                </>
-              )}
-            </Show>
+            <>
+              <Show when={promptJob()} keyed>
+                {(job) => <SavedPrompt {...props} job={job} />}
+              </Show>
+              <Show
+                when={selectedJob()}
+                keyed
+                fallback={<p role="status">{t("common.loading")}</p>}
+              >
+                {(job) => (
+                  <>
+                    <Show when={attentionJob()}>
+                      {(current) => (
+                        <AttentionDetails
+                          job={current().job}
+                          onReviewRun={(() => {
+                            const currentJob = current().job;
+                            // A retained blocker may predate the last quiet run. Only execution
+                            // failures identify that last run; never link an old result to it.
+                            if (resolveCronJobAttention(currentJob) !== "error") {
+                              return undefined;
+                            }
+                            const runId = failedRunId(currentJob);
+                            return runId ? () => props.onSelectJob(currentJob, runId) : undefined;
+                          })()}
+                        />
+                      )}
+                    </Show>
+                    <RunHistory
+                      {...props}
+                      title={t("cron.detail.historyTitle")}
+                      emptyHint={
+                        props.canManage &&
+                        job.payloadSource?.kind === "scriptCopy" &&
+                        job.payloadSource.runAsProfileId &&
+                        !job.enabled &&
+                        job.state.lastRunAtMs === undefined
+                          ? t("cron.runs.turnOnCopy")
+                          : undefined
+                      }
+                      conditionActivity={conditionActivity()}
+                    />
+                  </>
+                )}
+              </Show>
+            </>
           )}
         </div>
       </SettingsPage>
@@ -141,24 +159,33 @@ function DetailHeader(
     selectedJob?: CronJob;
   },
 ) {
+  const displayed = () => props.selectedJob ?? props.previewJob;
   const title = () =>
     props.mode === "job"
-      ? (props.selectedJob?.displayName ?? props.selectedJob?.name ?? props.form.name)
+      ? (displayed()?.displayName ?? displayed()?.name ?? props.form.name)
       : t("cron.detail.newTitle");
   const reading = () => props.mode === "job" && !props.editing;
-  const description = () => (reading() ? props.selectedJob?.description?.trim() : undefined);
+  const description = () => {
+    const job = displayed();
+    return reading() && job && "description" in job ? job.description?.trim() : undefined;
+  };
   const editStatus = () =>
     props.editing ? describeEditedOneShotStatus(props.selectedJob, props.form) : undefined;
   // Header describes the SAVED job (schedule + next run); the form's live
   // summary describes unsaved edits, so the two never contradict each other.
   // The cadence reads as the Automations sidebar does ("Daily"); event triggers keep their source.
   const subtitle = () => {
-    const job = props.selectedJob;
-    return reading() && job
-      ? `${
-          job.schedule.kind === "event" ? describeJobSchedule(job) : formatCronCadence(job)
-        } · ${describeJobNextRun(job)}`
-      : undefined;
+    const job = displayed();
+    if (!reading() || !job) {
+      return undefined;
+    }
+    const schedule = job.schedule;
+    const cadence = !schedule
+      ? undefined
+      : schedule.kind === "event"
+        ? describeJobSchedule({ schedule })
+        : formatCronCadence({ schedule });
+    return [cadence, describeJobNextRun(job)].filter(Boolean).join(" · ");
   };
   return (
     <div class="cron-detail-header">
@@ -167,7 +194,7 @@ function DetailHeader(
         {subtitle() ? (
           <div class="cron-detail-meta">
             <span class="cron-detail-sub">{subtitle()}</span>
-            {props.selectedJob?.trigger ? <TriggerIndicator /> : undefined}
+            {displayed()?.trigger ? <TriggerIndicator /> : undefined}
           </div>
         ) : undefined}
         {editStatus() ? (
@@ -182,6 +209,9 @@ function DetailHeader(
         ) : undefined}
       </div>
       <Show
+        fallback={
+          props.previewJob ? <div class="cron-detail-actions" aria-hidden="true" /> : undefined
+        }
         when={
           props.mode === "job" && !(props.editing && props.phoneLayout)
             ? props.selectedJob
@@ -275,6 +305,7 @@ function SavedPrompt(props: CronProps & { job: CronJob }) {
             type="button"
             class="btn btn--sm cron-prompt__edit"
             data-test-id="cron-edit"
+            disabled={Boolean(props.previewJob)}
             onClick={() => props.onDetailTabChange("settings")}
           >
             <Icon name={props.canManage ? "pencil" : "settings"} />{" "}

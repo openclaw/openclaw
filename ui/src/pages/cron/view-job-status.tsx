@@ -1,4 +1,4 @@
-import type { CronJob } from "../../api/types.ts";
+import type { CronCompactJob, CronJob } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { isCronJobRunning } from "../../lib/cron-status.ts";
 import { hasUnchangedCronSchedule } from "../../lib/cron/form-schedule.ts";
@@ -25,7 +25,7 @@ export function describeScriptCopy(
     : t("cron.form.scriptCopyRunsAsCreator");
 }
 
-export function describeJobSchedule(job: CronJob): string {
+export function describeJobSchedule(job: Pick<CronJob, "schedule">): string {
   if (job.schedule.kind !== "event") {
     return formatCronSchedule(job);
   }
@@ -39,25 +39,26 @@ export function describeJobSchedule(job: CronJob): string {
 }
 
 /** Runtime facts, not the authored occurrence, decide what happens next. */
-export function describeJobNextRun(job: CronJob, absolute = false): string {
-  if (isCronJobRunning(job)) {
+export function describeJobNextRun(job: CronJob | CronCompactJob, absolute = false): string {
+  const state = "state" in job ? job.state : job;
+  if (isCronJobRunning({ state: { runningAtMs: state.runningAtMs } })) {
     return t("cron.runs.runStatusRunning");
   }
-  if (job.state?.autoDisabled) {
+  if (state.autoDisabled) {
     return t("cron.attention.noNextRun");
   }
   if (!job.enabled) {
-    return job.state.oneShotEnded === true ? t("cron.form.noNextRun") : t("cron.list.paused");
+    return state.oneShotEnded === true ? t("cron.form.noNextRun") : t("cron.list.paused");
   }
-  const waiting = job.state?.admissionDeferred;
+  const waiting = state.admissionDeferred;
   if (waiting) {
     return t("cron.jobState.waiting", {
       reason: formatUiExternalText(waiting.reason),
       since: formatMs(waiting.sinceMs),
     });
   }
-  const next = job.state?.nextRunAtMs;
-  return next === undefined
+  const next = state.nextRunAtMs;
+  return next == null
     ? t("cron.form.noNextRun")
     : absolute
       ? t("cron.form.nextRunAt", { at: formatMs(next) })

@@ -7,7 +7,7 @@ import { registerCronEnglish } from "../i18n/locales/en-cron.ts";
 import { automationGroups, type AutomationGroup } from "../lib/cron/automation-groups.ts";
 import { automationsFilter } from "../lib/cron/automations-filter.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
-import { readCronInventory } from "../lib/cron/inventory.ts";
+import { readCronInventory, selectListedCronJob } from "../lib/cron/inventory.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { createCompactMsFormatter, createMsFormatter } from "../lib/format.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
@@ -191,9 +191,15 @@ export function SidebarAutomations(props: {
         href={href()}
         aria-current={current() ? "page" : undefined}
         onClick={(event) =>
-          handleNavigationClick(event, () =>
-            props.host.onNavigate?.("cron", { search: `?job=${encodeURIComponent(row.job.id)}` }),
-          )
+          handleNavigationClick(event, () => {
+            const client = app.gateway.snapshot.client;
+            if (client) {
+              selectListedCronJob(client, app.agentSelection.state.scopeId, row.job.id);
+            }
+            return props.host.onNavigate?.("cron", {
+              search: `?job=${encodeURIComponent(row.job.id)}`,
+            });
+          })
         }
       >
         <span class="sidebar-automations__copy">

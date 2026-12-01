@@ -744,7 +744,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     cronModelCatalog: presentation.modelCatalog,
     resolveModelAgentId,
     activityOpen,
-    unresolvedJob: () => Boolean(routeSelection.target?.jobId && !cron.cronEditingJob),
+    unresolvedJob: () => (!cron.cronEditingJob && routeSelection.target?.jobId) || null,
     detailTab,
     actions,
     deliveryDirectory,

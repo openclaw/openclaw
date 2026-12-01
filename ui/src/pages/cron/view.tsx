@@ -1,4 +1,4 @@
-import { lazy, Loading, Errored, Show } from "solid-js";
+import { Loading, Errored, Show } from "solid-js";
 import { SidebarAutomations } from "../../components/app-sidebar-automations.tsx";
 import { SidebarViewBoundary } from "../../components/sidebar-view-boundary.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -11,6 +11,7 @@ import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { sectionListsItems } from "../../lib/section-navigation.ts";
 import { BackRow, ErrorBanner, NoticeBanner } from "./view-controls.tsx";
+import { DetailView } from "./view-detail.tsx";
 import { RunsSection } from "./view-runs.tsx";
 import type { CronProps } from "./view-types.ts";
 import "../../styles/chat/startup-layout.css";
@@ -18,9 +19,9 @@ import "../../styles/chat/text.css";
 import "../../styles/cron.css";
 import "../../components/tooltip.ts";
 registerEnglishCatalog(registerCronEnglish);
-const DetailView = lazy(() => import("./view-detail.tsx"), { export: "DetailView" });
 export function CronView(props: CronProps) {
-  const mode = () => (props.editingJob ? "job" : props.createOpen ? "create" : "overview");
+  const mode = () =>
+    props.editingJob || props.previewJob ? "job" : props.createOpen ? "create" : "overview";
   const canCreate = () => props.canCreate ?? props.canManage;
   const sidebarListsJobs = () => sectionListsItems("automations");
   return (

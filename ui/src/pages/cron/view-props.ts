@@ -5,6 +5,7 @@ import {
 import { userProfileDisplayName } from "../../../../src/shared/user-profile-display-name.js";
 import type { GatewayAgentRow } from "../../api/types.ts";
 import { hasCronFormErrors } from "../../lib/cron/form.ts";
+import { readSelectedCronPreview } from "../../lib/cron/inventory.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
 import { getCronRunsForDisplay, getCronRunsViewState } from "../../lib/cron/runs.ts";
 import type { ModelCatalogPresentation } from "../../lib/model-catalog-store.ts";
@@ -74,10 +75,22 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     failureAlertToSuggestions = forDeliveryMode(savedDeliveryTargets);
     deliveryToSuggestions = forDeliveryMode(deliveryTargets);
   }
+  const unresolvedJob = page.unresolvedJob();
+  const error = cron.cronError ?? page.deliveryDirectory.error;
+  const previewJob =
+    unresolvedJob && cron.client && cron.connected && !error && !cron.cronJobsError
+      ? readSelectedCronPreview(
+          cron.client,
+          page.context().agentSelection.state.scopeId,
+          unresolvedJob,
+        )
+      : undefined;
   const canManage =
     cron.cronEditingJob || cron.cronCreateOpen
       ? page.canManageCron()
-      : page.canCreateCron() || cron.cronJobs.some(page.canManageJob);
+      : previewJob && "payload" in previewJob
+        ? page.canManageJob(previewJob)
+        : page.canCreateCron() || cron.cronJobs.some(page.canManageJob);
   const directory = profileDirectory(page.context().gateway);
   const selectedOwner = cron.cronForm.ownerProfileId;
   const profiles = directory.result?.profiles.filter((profile) => !profile.mergedInto) ?? [];
@@ -127,9 +140,10 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     cloning: page.cron().cronCloningJob !== null,
     createOpen: page.cron().cronCreateOpen,
     activityOpen: page.activityOpen(),
-    unresolvedJob: page.unresolvedJob(),
+    unresolvedJob,
+    previewJob,
     detailTab: page.detailTab(),
-    error: page.cron().cronError ?? page.deliveryDirectory.error,
+    error,
     notice: page.cron().cronNotice,
     busy: page.cron().cronBusy,
     form: page.cron().cronForm,
