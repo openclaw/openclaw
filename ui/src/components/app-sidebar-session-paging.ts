@@ -319,7 +319,7 @@ export async function loadMoreSidebarSection(
   searching.add(sectionId);
   pages.setStatus(sectionId, "searching");
   let outcome: SidebarPagingOutcome = "cancelled";
-  let released = false;
+  const released: string[] = [];
   try {
     for (;;) {
       const previous = sidebarSectionResult(host, sectionId);
@@ -353,7 +353,8 @@ export async function loadMoreSidebarSection(
       const visible = shown();
       for (const id of pages.held.keys()) {
         if (!visible.has(id)) {
-          released = pages.held.delete(id);
+          released.push(id);
+          pages.held.delete(id);
         }
       }
     }
@@ -370,5 +371,5 @@ export async function loadMoreSidebarSection(
   if (outcome === "found" && section && section.totalRowCount > total(sectionId, before)) {
     host.setVisibleSessionLimit(sectionId, section.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
   }
-  return released;
+  return released.length > 0;
 }
