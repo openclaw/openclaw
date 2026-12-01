@@ -399,7 +399,12 @@ class LockTests(unittest.TestCase):
                 owner.stdin.write('release\n')
                 owner.stdin.flush()
                 self.assertTrue(exits.control([], 1, OPERATION_TIMEOUT), 'operation leader did not exit')
-                self.complete(self.supervise('try_acquire_pr_operation_lock 42'), 1)
+                contender = self.supervise(
+                    'status=0\n'
+                    'try_acquire_pr_operation_lock 42 || status=$?\n'
+                    'echo "lock probe returned $status"\n'
+                    'test "$status" -eq 1')
+                self.complete(contender, 0)
             finally:
                 owner.send_signal(signal.SIGCONT)
         self.complete(owner, 0)
