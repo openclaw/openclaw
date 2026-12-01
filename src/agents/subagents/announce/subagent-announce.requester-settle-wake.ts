@@ -475,7 +475,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       batchKey,
       directIdempotencyKey,
       continuationCaller,
-      { requester },
+      { requester, signal: params.signal },
     );
     if (!reservedInput) {
       return false;
