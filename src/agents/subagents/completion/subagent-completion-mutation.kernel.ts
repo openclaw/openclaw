@@ -128,11 +128,11 @@ function markDelivered(subagent: SubagentRunRecord, deliveredAt: number): void {
   clearSubagentPendingDelivery(subagent);
 }
 
-/** A requester-batch member still owed its result is delivered; any other status stays. */
+/** A batch member still owed its result has it in requester history: delivered. */
 export function settleRequesterBatchMemberDelivery(subagent: SubagentRunRecord, at: number): void {
   if (
     !isSubagentPausedByYield(subagent) &&
-    subagent.expectsCompletionMessage === true &&
+    subagent.expectsCompletionMessage !== false &&
     ["pending", "in_progress", "failed", "suspended"].includes(
       subagent.delivery?.status ?? "pending",
     )
@@ -262,7 +262,6 @@ function mutateRequesterBatch(
     if (consumeSubagentPauseNotice(subagent)) {
       return { subagent };
     }
-    // A batch that missed its turn already has its status in requester history.
     settleRequesterBatchMemberDelivery(
       subagent,
       (params.outcome.delivered ? params.outcome.deliveredAt : undefined) ?? now,
