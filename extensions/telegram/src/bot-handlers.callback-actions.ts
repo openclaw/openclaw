@@ -1,9 +1,24 @@
 import type { Message, User } from "grammy/types";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
+import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import { buildTelegramThreadParams, type TelegramThreadSpec } from "./bot/helpers.js";
 import type { TelegramCallbackButton } from "./button-types.js";
+import { escapeTelegramHtml } from "./format-html.js";
+import {
+  isRecoverableTelegramNetworkError,
+  isSafeToRetrySendError,
+  isTelegramBadRequestError,
+  isTelegramClientRejection,
+  isTelegramEditTargetMissingError,
+  isTelegramMessageHasNoTextError,
+  isTelegramMessageNotModifiedError,
+  isTelegramRateLimitError,
+  isTelegramServerError,
+} from "./network-errors.js";
 import type { TelegramQuestionCallback } from "./question-callback-data.js";
+import type { TelegramInputRichMessage } from "./rich-message.js";
 import { buildInlineKeyboard } from "./send.js";
 
 type TelegramCallbackReplyParams = Omit<
@@ -17,6 +32,68 @@ type TelegramCallbackEditParams = Parameters<
 export type TelegramCallbackMessageActions = ReturnType<
   typeof createTelegramCallbackMessageActions
 >;
+
+function isTelegramRichCallbackMessage(callbackMessage: Message): boolean {
+  return "rich_message" in callbackMessage && Boolean(callbackMessage.rich_message);
+}
+
+export function buildTelegramLiteralRichMessage(text: string): TelegramInputRichMessage {
+  const paragraphs = text.split(/\n{2,}/).filter(Boolean);
+  return {
+    blocks: (paragraphs.length === 0 ? [" "] : paragraphs).map((paragraph) => ({
+      type: "paragraph",
+      text: paragraph,
+    })),
+    skip_entity_detection: true,
+  };
+}
+
+export function buildTelegramModelSelectionConfirmation({
+  model,
+  agentRuntime,
+  defaultAuthProfileNotice,
+}: {
+  model: string | undefined;
+  agentRuntime: string;
+  defaultAuthProfileNotice: string | undefined;
+}): { html: string; richMessage: TelegramInputRichMessage } {
+  type ConfirmationPart = string | { type: "bold"; text: string };
+  const runtime: ConfirmationPart[] = ["Runtime set to ", { type: "bold", text: agentRuntime }];
+  const paragraphs: ConfirmationPart[][] = [
+    model === undefined
+      ? ["✅ Model reset to default"]
+      : ["✅ Model changed to ", { type: "bold", text: model }],
+    model === undefined
+      ? [
+          "Session model selection cleared. ",
+          ...(defaultAuthProfileNotice ? [defaultAuthProfileNotice, " "] : []),
+          ...runtime,
+          " from configured policy. New replies use the agent's configured default.",
+        ]
+      : [
+          "Session-only model selection. ",
+          ...runtime,
+          ". The agent default in openclaw.json is unchanged. This chat keeps the model selection across /new and /reset; use /model default -s to clear the session model selection.",
+        ],
+  ];
+  return {
+    html: paragraphs
+      .map((parts) =>
+        parts
+          .map((part) =>
+            typeof part === "string"
+              ? escapeTelegramHtml(part)
+              : `<b>${escapeTelegramHtml(part.text)}</b>`,
+          )
+          .join(""),
+      )
+      .join("\n\n"),
+    richMessage: {
+      blocks: paragraphs.map((parts) => ({ type: "paragraph", text: parts })),
+      skip_entity_detection: true,
+    },
+  };
+}
 
 export function createTelegramCallbackMessageActions(params: {
   bot: RegisterTelegramHandlerParams["bot"];
@@ -70,26 +147,83 @@ export function createTelegramCallbackMessageActions(params: {
   const editCallbackMessageWithButtons = async (
     text: string,
     buttons: TelegramCallbackButton[][],
-    extra?: { parse_mode?: "HTML" | "Markdown" | "MarkdownV2" },
-  ) => {
+    extra?: {
+      parse_mode?: "HTML" | "Markdown" | "MarkdownV2";
+      richMessage?: TelegramInputRichMessage;
+      retryTransientEdit?: boolean;
+    },
+  ): Promise<boolean> => {
     const keyboard = buildInlineKeyboard(buttons);
-    const editParams = keyboard ? { reply_markup: keyboard, ...extra } : extra;
-    try {
-      await editCallbackMessage(text, editParams);
-    } catch (editErr) {
-      const errStr = String(editErr);
-      if (errStr.includes("no text in the message")) {
-        // Preserve the original controls if Telegram rejects their replacement.
-        await replyToCallbackChat(text, editParams);
-        try {
-          await deleteCallbackMessage();
-        } catch {
-          await editCallbackButtons([]).catch(() => {});
+    const parseParams = extra?.parse_mode ? { parse_mode: extra.parse_mode } : undefined;
+    const editParams = keyboard ? { reply_markup: keyboard, ...parseParams } : parseParams;
+    const richMessage = isTelegramRichCallbackMessage(callbackMessage)
+      ? extra?.richMessage
+      : undefined;
+    const edit = async () => {
+      if (richMessage) {
+        await bot.api.raw.editMessageText({
+          chat_id: callbackMessage.chat.id,
+          message_id: callbackMessage.message_id,
+          rich_message: richMessage,
+          ...(keyboard ? { reply_markup: keyboard } : {}),
+          ...callbackBusinessParams,
+        });
+      } else {
+        await editCallbackMessage(text, editParams);
+      }
+    };
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await edit();
+        return true;
+      } catch (editErr) {
+        const errStr = formatErrorMessage(editErr);
+        if (
+          errStr.includes("message is not modified") ||
+          (richMessage && isTelegramMessageNotModifiedError(editErr))
+        ) {
+          return true;
         }
-      } else if (!errStr.includes("message is not modified")) {
-        throw editErr;
+        if (
+          attempt === 0 &&
+          extra?.retryTransientEdit &&
+          (isTelegramServerError(editErr) ||
+            (!isTelegramClientRejection(editErr) && isRecoverableTelegramNetworkError(editErr)))
+        ) {
+          continue;
+        }
+        const canReplace = richMessage
+          ? isTelegramMessageHasNoTextError(editErr) ||
+            (isTelegramBadRequestError(editErr) &&
+              !isTelegramEditTargetMissingError(editErr) &&
+              /\bRICH_MESSAGE_[A-Z0-9_]+\b|rich[_ ]?message|InputRich/i.test(errStr))
+          : errStr.includes("no text in the message");
+        if (!canReplace) {
+          throw editErr;
+        }
+        break;
       }
     }
+    try {
+      await replyToCallbackChat(text, editParams);
+    } catch (sendErr) {
+      if (
+        !richMessage ||
+        isTelegramClientRejection(sendErr) ||
+        isSafeToRetrySendError(sendErr) ||
+        isTelegramRateLimitError(sendErr)
+      ) {
+        throw sendErr;
+      }
+      logVerbose(`telegram: callback replacement delivery is unknown: ${String(sendErr)}`);
+      return false;
+    }
+    try {
+      await deleteCallbackMessage();
+    } catch {
+      await editCallbackButtons([]).catch(() => {});
+    }
+    return true;
   };
 
   return {

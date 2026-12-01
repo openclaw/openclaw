@@ -22,6 +22,8 @@ import {
   parseTelegramApprovalCallbackData,
 } from "./approval-callback-data.js";
 import {
+  buildTelegramLiteralRichMessage,
+  buildTelegramModelSelectionConfirmation,
   createTelegramCallbackMessageActions,
   handleTelegramQuestionCallback,
   sendTelegramQuestionFeedback,
@@ -59,7 +61,6 @@ import {
   startTelegramCallbackQueryAnswer,
 } from "./callback-query-answer-state.js";
 import { buildCommandsPaginationKeyboard } from "./command-ui.js";
-import { escapeTelegramHtml } from "./format-html.js";
 import { markdownToTelegramHtml } from "./format.js";
 import { resolveTelegramInlineButtonsScope } from "./inline-buttons.js";
 import {
@@ -127,6 +128,7 @@ export function createTelegramCallbackRouter({
       return;
     }
 
+    let modelSelectionApplied = false;
     try {
       const callbackMessage = callback.message;
       if (!data || !callbackMessage) {
@@ -412,7 +414,6 @@ export function createTelegramCallbackRouter({
         });
         return;
       }
-
       const modelCallback = parseModelCallbackData(data);
       if (modelCallback) {
         if (!(await authorizeCallback())) {
@@ -431,8 +432,14 @@ export function createTelegramCallbackRouter({
         });
         let commandText = "/model";
         const showModelReply = async (...args: Parameters<typeof editMessageWithButtons>) => {
-          await editMessageWithButtons(...args);
-          const [text, buttons] = args;
+          const [text, buttons, extra] = args;
+          const delivered = await editMessageWithButtons(text, buttons, {
+            ...extra,
+            richMessage: extra?.richMessage ?? buildTelegramLiteralRichMessage(text),
+          });
+          if (!delivered) {
+            return;
+          }
           await recordDeliveredCommandExchange({
             config: runtimeCfg,
             agentId: sessionState.agentId,
@@ -525,35 +532,36 @@ export function createTelegramCallbackRouter({
         }
 
         commandText = `/model ${selection.provider}/${selection.model}`;
+        const storePath = resolveStorePath(runtimeCfg.session?.store, {
+          agentId: sessionState.agentId,
+        });
+        const resolvedDefault = resolveDefaultModelForAgent({
+          cfg: runtimeCfg,
+          agentId: sessionState.agentId,
+        });
+        const isDefaultSelection =
+          selection.provider === resolvedDefault?.provider &&
+          selection.model === resolvedDefault?.model;
+        const persistedSessionEntry = sessionState.sessionEntry;
+        const sessionEntryMissing = persistedSessionEntry === undefined;
+        const sessionEntry = persistedSessionEntry ?? {
+          sessionId: randomUUID(),
+          updatedAt: Date.now(),
+        };
+        const previousAuthProfileId = sessionEntry.authProfileOverride?.trim();
+        const sessionStore = { [sessionState.sessionKey]: sessionEntry };
+        const currentModelRef = sessionState.model?.trim();
+        const currentModelSeparator = currentModelRef?.indexOf("/") ?? -1;
+        const currentSelection =
+          currentModelRef && currentModelSeparator > 0
+            ? {
+                provider: currentModelRef.slice(0, currentModelSeparator),
+                model: currentModelRef.slice(currentModelSeparator + 1),
+              }
+            : resolvedDefault;
+        let applied: Awaited<ReturnType<typeof applySessionModelSelection>>;
         try {
-          const storePath = resolveStorePath(runtimeCfg.session?.store, {
-            agentId: sessionState.agentId,
-          });
-          const resolvedDefault = resolveDefaultModelForAgent({
-            cfg: runtimeCfg,
-            agentId: sessionState.agentId,
-          });
-          const isDefaultSelection =
-            selection.provider === resolvedDefault?.provider &&
-            selection.model === resolvedDefault?.model;
-          const persistedSessionEntry = sessionState.sessionEntry;
-          const sessionEntryMissing = persistedSessionEntry === undefined;
-          const sessionEntry = persistedSessionEntry ?? {
-            sessionId: randomUUID(),
-            updatedAt: Date.now(),
-          };
-          const previousAuthProfileId = sessionEntry.authProfileOverride?.trim();
-          const sessionStore = { [sessionState.sessionKey]: sessionEntry };
-          const currentModelRef = sessionState.model?.trim();
-          const currentModelSeparator = currentModelRef?.indexOf("/") ?? -1;
-          const currentSelection =
-            currentModelRef && currentModelSeparator > 0
-              ? {
-                  provider: currentModelRef.slice(0, currentModelSeparator),
-                  model: currentModelRef.slice(currentModelSeparator + 1),
-                }
-              : resolvedDefault;
-          const applied = await retryModelAction(() =>
+          applied = await retryModelAction(() =>
             applySessionModelSelection({
               cfg: runtimeCfg,
               agentId: sessionState.agentId,
@@ -577,33 +585,39 @@ export function createTelegramCallbackRouter({
               markLiveSwitchPending: true,
             }),
           );
-          if (applied.status !== "applied") {
-            await showModelReply(`❌ ${applied.message}`, []);
-            return;
-          }
-          const defaultAuthProfileNotice =
-            isDefaultSelection && previousAuthProfileId
-              ? sessionStore[sessionState.sessionKey]?.authProfileOverride?.trim() ===
-                previousAuthProfileId
-                ? "Compatible auth profile retained."
-                : "Incompatible auth profile cleared."
-              : undefined;
-          const actionText = isDefaultSelection
-            ? "reset to default"
-            : `changed to <b>${escapeTelegramHtml(selection.provider)}/${escapeTelegramHtml(selection.model)}</b>`;
-          const runtimeText = `Runtime set to <b>${escapeTelegramHtml(applied.agentRuntime)}</b>${isDefaultSelection ? " from configured policy" : ""}.`;
-          const scopeText = isDefaultSelection
-            ? `Session model selection cleared.${defaultAuthProfileNotice ? ` ${defaultAuthProfileNotice}` : ""} ${runtimeText} New replies use the agent's configured default.`
-            : `Session-only model selection. ${runtimeText} The agent default in openclaw.json is unchanged. This chat keeps the model selection across /new and /reset; use /model default -s to clear the session model selection.`;
-          await showModelReply(`✅ Model ${actionText}\n\n${scopeText}`, [], {
-            parse_mode: "HTML",
-          });
         } catch (err) {
           if (err instanceof TelegramRetryableCallbackError) {
             throw err;
           }
-          await showModelReply(`❌ Failed to change model: ${String(err)}`, []);
+          await showModelReply(`❌ Failed to change model: ${String(err)}`, []).catch(
+            (replyErr: unknown) =>
+              logVerbose(`telegram: failed to report model selection error: ${String(replyErr)}`),
+          );
+          return;
         }
+        if (applied.status !== "applied") {
+          const { message } = applied;
+          await retryModelAction(() => showModelReply(`❌ ${message}`, []));
+          return;
+        }
+        modelSelectionApplied = true;
+        const defaultAuthProfileNotice =
+          isDefaultSelection && previousAuthProfileId
+            ? sessionStore[sessionState.sessionKey]?.authProfileOverride?.trim() ===
+              previousAuthProfileId
+              ? "Compatible auth profile retained."
+              : "Incompatible auth profile cleared."
+            : undefined;
+        const { html, richMessage } = buildTelegramModelSelectionConfirmation({
+          model: isDefaultSelection ? undefined : `${selection.provider}/${selection.model}`,
+          agentRuntime: applied.agentRuntime,
+          defaultAuthProfileNotice,
+        });
+        await showModelReply(html, [], {
+          parse_mode: "HTML",
+          richMessage,
+          retryTransientEdit: true,
+        });
         return;
       }
       if (hasReservedModelPrefix) {
@@ -636,7 +650,7 @@ export function createTelegramCallbackRouter({
         },
       });
     } catch (err) {
-      if (err instanceof TelegramRetryableCallbackError) {
+      if (!modelSelectionApplied && err instanceof TelegramRetryableCallbackError) {
         if (isPermanentTelegramCallbackEditError(err.cause)) {
           logVerbose(`telegram: swallowing permanent callback edit error: ${String(err.cause)}`);
           return;
@@ -645,7 +659,7 @@ export function createTelegramCallbackRouter({
         throw err.cause;
       }
       runtime.error?.(danger(`callback handler failed: ${String(err)}`));
-      if (isTelegramSpooledReplayUpdate(ctx.update)) {
+      if (!modelSelectionApplied && isTelegramSpooledReplayUpdate(ctx.update)) {
         recordTelegramMessageProcessingResult({ kind: "failed-retryable", error: err });
       }
     }
