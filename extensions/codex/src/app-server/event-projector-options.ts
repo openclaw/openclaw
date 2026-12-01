@@ -13,6 +13,11 @@ export type CodexAppServerEventProjectorOptions = {
   agentHookContext?: Parameters<typeof runAgentHarnessBeforeCompactionHook>[0]["ctx"];
   /** The running Codex and its update owner, for model-version failures. */
   codexRuntime?: CodexRuntimeUpdateFacts;
+  hasLocalAuthorizationRefusal?: (query: {
+    threadId: string;
+    turnId?: string;
+    message: string;
+  }) => boolean;
   initialContextTokens?: number;
   nativePostToolUseRelayEnabled?: boolean;
   asyncUserMessageAllowed?: boolean;
