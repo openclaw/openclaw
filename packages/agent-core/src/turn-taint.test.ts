@@ -35,14 +35,15 @@ it("checks current turn taint without reading history before its user boundary",
   expect(historicalReads).toBe(0);
 });
 
-it("treats network-sourced assistant messages as turn taint until the next user boundary", () => {
-  const assistant: Extract<AgentMessage, { role: "assistant" }> = {
+it("treats network-sourced assistant messages as turn taint and preserves stored transcript compatibility", () => {
+  const makeAssistant = (
+    text: string,
+  ): Extract<AgentMessage, { role: "assistant" }> => ({
     role: "assistant",
     api: "openai-responses",
     provider: "openai",
     model: "gpt-5.4",
-    content: [{ type: "text", text: "Search summary" }],
-    resultContentSource: "network",
+    content: [{ type: "text", text }],
     usage: {
       input: 1,
       output: 1,
@@ -53,11 +54,28 @@ it("treats network-sourced assistant messages as turn taint until the next user 
     },
     stopReason: "stop",
     timestamp: 2,
-  };
-  expect(isActiveTurnTainted([user("search"), assistant])).toBe(true);
-  expect(isActiveTurnTainted([user("search"), assistant, user("fresh turn")])).toBe(false);
-  expect(Reflect.get(withAssistantTurnTaint(assistant, true), "__openclaw")).toEqual({
+  });
+
+  const hostedAssistant = makeAssistant("Search summary");
+  Reflect.set(hostedAssistant, Symbol.for("openclaw.resultContentSource"), "network");
+  expect(isActiveTurnTainted([user("search"), hostedAssistant])).toBe(true);
+  expect(isActiveTurnTainted([user("search"), hostedAssistant, user("fresh turn")])).toBe(false);
+  expect(Reflect.get(withAssistantTurnTaint(hostedAssistant, true), "__openclaw")).toEqual({
     resultContentSource: "network",
     turnTainted: true,
   });
+
+  // Existing stored transcript entries without new top-level fields remain compatible.
+  const legacyCleanAssistant = makeAssistant("Stored clean reply");
+  const legacyTaintedAssistant = {
+    ...makeAssistant("Stored tainted reply"),
+    __openclaw: { turnTainted: true as const },
+  };
+  const persistedNetworkAssistant = {
+    ...makeAssistant("Persisted hosted reply"),
+    __openclaw: { resultContentSource: "network" as const, turnTainted: true as const },
+  };
+  expect(isActiveTurnTainted([user("old"), legacyCleanAssistant])).toBe(false);
+  expect(isActiveTurnTainted([user("old"), legacyTaintedAssistant])).toBe(true);
+  expect(isActiveTurnTainted([user("old"), persistedNetworkAssistant])).toBe(true);
 });

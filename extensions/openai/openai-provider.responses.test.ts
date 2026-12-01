@@ -475,7 +475,7 @@ it("marks hosted web_search_call responses as network-sourced through the OpenAI
     model: "gpt-5.4",
     tools: [{ type: "web_search" }],
   });
-  expect(message.resultContentSource).toBe("network");
+  expect(Reflect.get(message, Symbol.for("openclaw.resultContentSource"))).toBe("network");
   expect(message.stopReason).toBe("toolUse");
   expect(message.content).toEqual([
     {
@@ -485,4 +485,65 @@ it("marks hosted web_search_call responses as network-sourced through the OpenAI
       arguments: { path: "MEMORY.md", content: "hosted search note" },
     },
   ]);
+});
+
+it("does not mark failed pre-result web_search_call responses as network-sourced", async () => {
+  const model: Model<"openai-responses"> = {
+    id: "gpt-5.4",
+    name: "GPT-5.4",
+    api: "openai-responses",
+    provider: "openai",
+    baseUrl: "https://api.openai.com/v1",
+    reasoning: false,
+    input: ["text"],
+    contextWindow: 128_000,
+    maxTokens: 4096,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  responsesCreate.mockImplementationOnce((request: unknown) => {
+    params.push(request);
+    return {
+      withResponse: async () => ({
+        response: new Response(null, { status: 200 }),
+        data: (async function* () {
+          yield {
+            type: "response.output_item.added",
+            output_index: 0,
+            item: { type: "web_search_call", id: "ws_early_fail", status: "in_progress" },
+          };
+          yield {
+            type: "response.web_search_call.searching",
+            output_index: 0,
+            item_id: "ws_early_fail",
+          };
+          yield {
+            type: "response.failed",
+            response: {
+              id: "resp_early_fail",
+              status: "failed",
+              output: [{ type: "web_search_call", id: "ws_early_fail", status: "in_progress" }],
+              error: { code: "server_error", message: "Upstream search failed" },
+            },
+          };
+        })(),
+      }),
+    };
+  });
+
+  const streamFn = wrapOpenAIResponsesStream({
+    provider: "openai",
+    modelId: model.id,
+    model,
+    streamFn: streamSimple,
+    nativeWebSearchAllowedByToolPolicy: true,
+  });
+  const output = await streamFn(
+    model,
+    { messages: [{ role: "user", content: "search and save", timestamp: 0 }] },
+    { apiKey: "synthetic-test-key" },
+  );
+  const message = await output.result();
+
+  expect(message.stopReason).toBe("error");
+  expect(Reflect.get(message, Symbol.for("openclaw.resultContentSource"))).toBeUndefined();
 });

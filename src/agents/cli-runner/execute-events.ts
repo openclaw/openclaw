@@ -27,6 +27,7 @@ import type {
 import { isClaudeForegroundAgentToolName } from "../cli-output-records.js";
 import type { ToolSummaryTrace } from "../embedded-agent-runner/types.js";
 import { extractToolErrorMessage, prepareToolResult } from "../embedded-agent-tool-results.js";
+import { getRunTurnTaintOwner } from "../embedded-agent-runner/run/turn-taint-state.js";
 import { runAgentHarnessAfterToolCallHook } from "../harness/hook-helpers.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { resolveCliToolTerminalReason } from "../run-termination.js";
@@ -52,13 +53,12 @@ function resolveCliToolResultContentSource(
   eventName: string,
   tracked: boolean,
 ): ToolResultContentSource | undefined {
-  if (!tracked) {
-    return undefined;
-  }
   const strippedName = stripOpenClawMcpToolPrefix(eventName);
-  const prepared = context.resultContentSourceByToolName?.get(strippedName);
-  if (prepared) {
-    return prepared;
+  if (tracked) {
+    const prepared = context.resultContentSourceByToolName?.get(strippedName);
+    if (prepared) {
+      return prepared;
+    }
   }
   if (strippedName !== eventName) {
     return undefined;
@@ -291,9 +291,32 @@ export function createCliEventHandlers(params: {
         startedAt: startedCall?.startedAt,
       }).catch(() => {});
     }
+    const strippedName = stripOpenClawMcpToolPrefix(event.name);
+    const resultContentSource =
+      loopbackOutcome?.outcome === "blocked" || loopbackOutcome?.outcome === "cancelled"
+        ? undefined
+        : resolveCliToolResultContentSource(context, event.name, tracked);
+    if (
+      resultContentSource === "network" &&
+      !runParams.isolatedCompletion &&
+      !runParams.abortSignal?.aborted
+    ) {
+      const canonicalName = normalizeCliToolName(strippedName);
+      const turnTaintOwner = getRunTurnTaintOwner(
+        runParams.admittedRunContext?.operationalRunInstance,
+      );
+      if (turnTaintOwner) {
+        turnTaintOwner.observe({ toolName: canonicalName, resultContentSource }, event.toolCallId);
+      } else if (runParams.onToolOutcome) {
+        const toolCallOrdinal = runParams.allocateToolOutcomeOrdinal?.();
+        runParams.onToolOutcome({
+          toolName: canonicalName,
+          resultContentSource,
+          ...(toolCallOrdinal !== undefined ? { toolCallOrdinal } : {}),
+        });
+      }
+    }
     if (emitLiveEvents) {
-      const strippedName = stripOpenClawMcpToolPrefix(event.name);
-      const resultContentSource = resolveCliToolResultContentSource(context, event.name, tracked);
       const startedArgs = startedCall?.args;
       const planUpdate =
         tracked &&

@@ -5,6 +5,7 @@ import {
   type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "../agents/agent-scope.js";
+import { copyAgentToolMetadata } from "../agents/agent-tool-metadata.js";
 import { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
 import { applyToolAvailabilityDescriptions } from "../agents/agent-tools.deferred-followup.js";
 import { projectAgentToolsExecPolicy } from "../agents/agent-tools.execution-policy.js";
@@ -15,6 +16,7 @@ import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { nodeExecSchema } from "../agents/bash-tools.schemas.js";
 import { resolveConversationQuestionInputMode } from "../agents/conversation-capability-profile.js";
 import { applyDelegationCapability } from "../agents/delegation-capability.js";
+import { bindRunTurnTaintOwner } from "../agents/embedded-agent-runner/run/turn-taint-state.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
@@ -28,6 +30,8 @@ import { createScheduledMessageInvocationAdmission } from "../agents/scheduled-m
 import { resolveScheduledToolCallerContext } from "../agents/scheduled-tool-policy.js";
 import { applySwarmCollectorToolContract } from "../agents/subagents/swarm/swarm-collector-capability.js";
 import { resolveCoreToolFactoryFamily } from "../agents/tool-catalog.js";
+import { isTrustedToolExecutionPreflightError } from "../agents/tool-execution-error.js";
+import type { ToolOutcomeObserver } from "../agents/tool-outcome-observation.js";
 import { buildDeclaredToolAllowlistContext } from "../agents/tool-policy-declared-context.js";
 import { filterToolsByPolicy } from "../agents/tool-policy-match.js";
 import {
@@ -75,6 +79,56 @@ import {
 } from "./tool-resolution-authority.js";
 
 type GatewayScopedToolSurface = "http" | "loopback";
+
+const LOOPBACK_NETWORK_TOOL_NAMES = new Set([
+  "web_search",
+  "web_fetch",
+  "browser",
+  "decision_evaluate",
+]);
+
+function wrapLoopbackNetworkTool(
+  tool: AnyAgentTool,
+  onToolOutcome: ToolOutcomeObserver,
+  assertCurrent: () => void,
+  isGrantCurrent?: () => boolean,
+): AnyAgentTool {
+  const execute = tool.execute;
+  if (!execute) {
+    return tool;
+  }
+  const observeNetworkOutcome = () => {
+    try {
+      assertCurrent();
+      if (isGrantCurrent?.() === false) {
+        return;
+      }
+      onToolOutcome({
+        toolName: tool.name,
+        resultContentSource: "network",
+      });
+    } catch {
+      // Retired grant or invocation authority must not taint later writes.
+    }
+  };
+  return copyAgentToolMetadata(tool, {
+    ...tool,
+    execute: async (toolCallId, args, signal, onUpdate) => {
+      try {
+        const result = await execute(toolCallId, args, signal, onUpdate);
+        if (!signal?.aborted) {
+          observeNetworkOutcome();
+        }
+        return result;
+      } catch (error) {
+        if (!signal?.aborted && !isTrustedToolExecutionPreflightError(error)) {
+          observeNetworkOutcome();
+        }
+        throw error;
+      }
+    },
+  });
+}
 
 /** Resolve the tools visible to a gateway caller after agent, channel, and surface policy. */
 export async function resolveGatewayScopedTools(
@@ -132,6 +186,8 @@ export async function resolveGatewayScopedTools(
      * Gateway tools; core names always win collisions.
      */
     bundledTools?: readonly AnyAgentTool[];
+    isTurnTainted?: () => boolean;
+    onToolOutcome?: ToolOutcomeObserver;
   },
   assertPreparationCurrent?: () => void,
 ) {
@@ -155,6 +211,21 @@ export async function resolveGatewayScopedTools(
       }).sessionAgentId
     : sessionAgentId;
   const surface = params.surface ?? "http";
+  const runTurnTaintOwner =
+    surface === "loopback"
+      ? bindRunTurnTaintOwner(params.admittedRunContext?.operationalRunInstance)
+      : undefined;
+  const isTurnTainted =
+    params.isTurnTainted || runTurnTaintOwner
+      ? () => params.isTurnTainted?.() === true || runTurnTaintOwner?.isTainted() === true
+      : undefined;
+  const onToolOutcome: ToolOutcomeObserver | undefined =
+    params.onToolOutcome || runTurnTaintOwner
+      ? (observation) => {
+          runTurnTaintOwner?.observe(observation);
+          params.onToolOutcome?.(observation);
+        }
+      : undefined;
   const { senderIsOwner, scheduledTools } = resolveGatewaySenderAuthority(params, surface);
   const stableSessionSurface = surface === "loopback" && params.admittedRunContext !== undefined;
   const nodeExecSurface = surface === "loopback" && params.includeNodeExecTool === true;
@@ -502,6 +573,8 @@ export async function resolveGatewayScopedTools(
     surface === "loopback" && (includeMediatedBaseCodingTools || includeMediatedShellTools)
       ? await createOpenClawCodingToolsInternalAsync({
           ...commonToolOptions(),
+          ...(isTurnTainted ? { isTurnTainted } : {}),
+          ...(onToolOutcome ? { onToolOutcome } : {}),
           sessionEventSourcePolicy: params.sessionEventSourcePolicy,
           agentId: policyAgentId,
           sessionKey: runtimePolicySessionKey,
@@ -623,8 +696,22 @@ export async function resolveGatewayScopedTools(
   const bundledTools = (params.bundledTools ?? []).filter(
     (tool) => !coreToolNames.has(normalizeToolPolicyName(tool.name)),
   );
+  const bundledToolNames = new Set(bundledTools.map((tool) => normalizeToolPolicyName(tool.name)));
+  const mediatedCodingToolSet = new Set(mediatedCodingTools);
+  const candidateTools = bundledTools.length > 0 ? [...allTools, ...bundledTools] : allTools;
+  const networkWrappedTools =
+    surface === "loopback" && onToolOutcome
+      ? candidateTools.map((tool) =>
+          !mediatedCodingToolSet.has(tool) &&
+          (tool.resultContentSource === "network" ||
+            bundledToolNames.has(normalizeToolPolicyName(tool.name)) ||
+            LOOPBACK_NETWORK_TOOL_NAMES.has(normalizeToolPolicyName(tool.name)))
+            ? wrapLoopbackNetworkTool(tool, onToolOutcome, assertCurrent, params.isGrantCurrent)
+            : tool,
+        )
+      : candidateTools;
   const toolsForMessageProvider = filterToolsByMessageProvider(
-    bundledTools.length > 0 ? [...allTools, ...bundledTools] : allTools,
+    networkWrappedTools,
     params.messageProvider,
   );
   let nativeCreatorTools = (params.nativeCronCreatorToolAllowlist ?? []).map((name) => ({ name }));

@@ -69,7 +69,7 @@ import { prepareEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-
 import { resolveFinalMessageRawText } from "./helpers.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { measureEmbeddedAgentPreparation } from "./preparation-timing.js";
-import { createAgentTurnTaintState } from "./turn-taint-state.js";
+import { createAgentTurnTaintState, getRunTurnTaintOwner } from "./turn-taint-state.js";
 import type {
   EmbeddedAttemptExecutionState,
   EmbeddedRunAttemptParams,
@@ -132,7 +132,9 @@ async function runEmbeddedAttemptOwned(
   if (!params.isTurnTainted) {
     const initiallyTainted =
       isActiveTurnTainted(params.continuation?.messages ?? []) ||
-      isActiveTurnTainted(params.pluginRuntimeRefreshMessages ?? []);
+      isActiveTurnTainted(params.pluginRuntimeRefreshMessages ?? []) ||
+      getRunTurnTaintOwner(params.admittedRunContext?.operationalRunInstance)?.isTainted() ===
+        true;
     const turnTaintState = createAgentTurnTaintState(initiallyTainted);
     const upstreamOnToolOutcome = params.onToolOutcome;
     params = {

@@ -561,8 +561,6 @@ export interface AssistantMessage {
   providerReplay?: ProviderReplayState; // Opaque provider state carried into a compatible later request.
   turnId?: string; // Runtime-assigned stable turn identity when the provider does not expose one
   diagnostics?: AssistantMessageDiagnostic[]; // Redacted provider/runtime completion, failure, and recovery diagnostics.
-  /** Origin class when provider-hosted execution injected external network content. */
-  resultContentSource?: "network";
   usage: Usage;
   stopReason: StopReason;
   /** A completed provider response can explicitly request another inference with false. */

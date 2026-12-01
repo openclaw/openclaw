@@ -11,6 +11,7 @@ import { isToolResultError } from "../tool-result-error.js";
 import { resolveEmbeddedCliBackendDispatchEligibilityAsync } from "./cli-backend-dispatch-eligibility.js";
 import { createCliDispatchTranscriptRecorder } from "./cli-backend-dispatch-transcript.js";
 import type { RunEmbeddedAgentInternalParams } from "./run/internal-params.js";
+import { bindRunTurnTaintOwner } from "./run/turn-taint-state.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
 const log = createSubsystemLogger("agents/embedded-cli-dispatch");
@@ -95,6 +96,11 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
     admittedRunContext: params.admittedRunContext,
     preparedRunAdmission: params.preparedRunAdmission,
   });
+  const turnTaintOwner = bindRunTurnTaintOwner(admittedRunContext.operationalRunInstance, {
+    isTurnTainted: params.isTurnTainted,
+    onToolOutcome: params.onToolOutcome,
+    allocateToolOutcomeOrdinal: params.allocateToolOutcomeOrdinal,
+  });
   // Only the granted loopback tools are selectable; native tools, message sends,
   // and user/plugin MCP servers remain unavailable.
   const cliToolAvailability = {
@@ -169,7 +175,16 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       ...(resultContentSource ? { resultContentSource } : {}),
     });
     if (resultContentSource === "network") {
-      params.onToolOutcome?.({ toolName, resultContentSource });
+      if (turnTaintOwner) {
+        turnTaintOwner.observe({ toolName, resultContentSource }, toolCallId);
+      } else if (params.onToolOutcome) {
+        const toolCallOrdinal = params.allocateToolOutcomeOrdinal?.();
+        params.onToolOutcome({
+          toolName,
+          resultContentSource,
+          ...(toolCallOrdinal !== undefined ? { toolCallOrdinal } : {}),
+        });
+      }
     }
     onAgentToolResult?.({
       toolName,
@@ -253,6 +268,18 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       onBlockReply: params.onBlockReply,
       onPartialReply: params.onPartialReply,
       onExecutionPhase: params.onExecutionPhase,
+      ...(turnTaintOwner
+        ? {
+            isTurnTainted: turnTaintOwner.isTainted,
+            onToolOutcome: turnTaintOwner.observe,
+          }
+        : {
+            isTurnTainted: params.isTurnTainted,
+            onToolOutcome: params.onToolOutcome,
+          }),
+      ...(params.allocateToolOutcomeOrdinal
+        ? { allocateToolOutcomeOrdinal: params.allocateToolOutcomeOrdinal }
+        : {}),
       cliToolAvailability,
       // One-shot helper run: fresh CLI process, no warm live session left
       // behind, and no implicit message sends without an explicit target.

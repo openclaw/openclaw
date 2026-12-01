@@ -32,6 +32,7 @@ import type { FailoverReason } from "../failover/signal.js";
 import type { PreparedQuestionAnswerAuthority } from "../harness/host-private-capabilities.js";
 import type { AgentHarnessIsolatedCompletionParamsV2 } from "../harness/types.js";
 import type { IsolatedCompletionPurpose } from "../isolated-completion-purpose.js";
+import type { ToolOutcomeObserver } from "../tool-outcome-observation.js";
 import type { prepareCliBundleMcpConfig } from "./bundle-mcp.js";
 import type { CliSessionBindingFacts } from "./session-binding.types.js";
 
@@ -153,6 +154,12 @@ export type RunCliAgentParams = Pick<
     discovery?: readonly string[];
     openClaw: string[];
   };
+  /** Reads the sticky untrusted-content flag for the active turn. */
+  isTurnTainted?: () => boolean;
+  /** Reports completed or network-sourced tool outcomes to the owning turn. */
+  onToolOutcome?: ToolOutcomeObserver;
+  /** Allocates monotonically ordered ordinals from the owning turn's presentation tracker. */
+  allocateToolOutcomeOrdinal?: (toolCallId?: string) => number;
   /** Caller-owned authority for credential use; cancellation alone is not authorization. */
   assertCurrent?: SessionSourceAssertion;
   /** Internal completion caller's representation of operator authorization failures. */

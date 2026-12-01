@@ -331,7 +331,7 @@ it.each(["streamed", "terminal-only", "failed"] as const)(
       );
     }
 
-    expect(output.resultContentSource).toBe("network");
+    expect(Reflect.get(output, Symbol.for("openclaw.resultContentSource"))).toBe("network");
     if (mode === "streamed") {
       expect(output.stopReason).toBe("toolUse");
       expect(output.content).toEqual([
@@ -345,3 +345,91 @@ it.each(["streamed", "terminal-only", "failed"] as const)(
     }
   },
 );
+
+it.each(["in-progress-failed", "searching-incomplete", "done-failed-item"] as const)(
+  "does not mark network provenance when hosted web_search_call stops before results (%s)",
+  async (mode) => {
+    const model = makeOpenAIProviderModel("openai-responses");
+    const output = createAssistantOutput(model);
+    const inProgressSearch = {
+      type: "web_search_call",
+      id: "ws_unfinished",
+      status: "in_progress",
+      action: { type: "search", query: "openclaw news" },
+    };
+    async function* source() {
+      yield { type: "response.output_item.added", output_index: 0, item: inProgressSearch };
+      yield { type: "response.web_search_call.in_progress", output_index: 0, item_id: "ws_unfinished" };
+      if (mode === "searching-incomplete") {
+        yield {
+          type: "response.web_search_call.searching",
+          output_index: 0,
+          item_id: "ws_unfinished",
+        };
+        yield {
+          type: "response.incomplete",
+          response: {
+            id: "resp_ws_incomplete",
+            status: "incomplete",
+            output: [{ ...inProgressSearch, status: "searching" }],
+            incomplete_details: { reason: "max_output_tokens" },
+          },
+        };
+        return;
+      }
+      if (mode === "done-failed-item") {
+        yield {
+          type: "response.output_item.done",
+          output_index: 0,
+          item: { ...inProgressSearch, status: "failed" },
+        };
+      }
+      yield {
+        type: "response.failed",
+        response: {
+          id: "resp_ws_failed_early",
+          status: "failed",
+          output: [{ ...inProgressSearch, status: mode === "done-failed-item" ? "failed" : "in_progress" }],
+          error: { code: "server_error", message: "Upstream failed before search results" },
+        },
+      };
+    }
+
+    if (mode === "searching-incomplete") {
+      await processResponsesStream(source(), output, { push: () => {} }, model);
+    } else {
+      await expect(processResponsesStream(source(), output, { push: () => {} }, model)).rejects.toThrow();
+    }
+
+    expect(Reflect.get(output, Symbol.for("openclaw.resultContentSource"))).toBeUndefined();
+  },
+);
+
+it("retains completed hosted search provenance when the enclosing response later fails without output items", async () => {
+  const model = makeOpenAIProviderModel("openai-responses");
+  const output = createAssistantOutput(model);
+  async function* source() {
+    yield {
+      type: "response.output_item.added",
+      output_index: 0,
+      item: { type: "web_search_call", id: "ws_done_then_fail", status: "in_progress" },
+    };
+    yield {
+      type: "response.web_search_call.completed",
+      output_index: 0,
+      item_id: "ws_done_then_fail",
+    };
+    yield {
+      type: "response.failed",
+      response: {
+        id: "resp_fail_after_search",
+        status: "failed",
+        output: [],
+        error: { code: "server_error", message: "Upstream failed after search completed" },
+      },
+    };
+  }
+
+  await expect(processResponsesStream(source(), output, { push: () => {} }, model)).rejects.toThrow();
+  expect(Reflect.get(output, Symbol.for("openclaw.resultContentSource"))).toBe("network");
+});

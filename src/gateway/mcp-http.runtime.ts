@@ -18,6 +18,7 @@ import {
   isCoreCodingSurfaceToolName,
   listCoreToolFactoryDescriptors,
 } from "../agents/tool-catalog.js";
+import type { ToolOutcomeObserver } from "../agents/tool-outcome-observation.js";
 import { normalizeToolPolicyName, toolPolicyRestrictsTools } from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
@@ -78,6 +79,8 @@ type McpLoopbackScopeParams = {
   /** Memory audience of the authenticating run-bound grant; cached per grant token. */
   memoryAudience?: MemoryAudience;
   grantToken?: string;
+  isTurnTainted?: () => boolean;
+  onToolOutcome?: ToolOutcomeObserver;
   /**
    * Liveness of the authenticating client grant. Deliberately absent from the
    * cache key: the grant token is already in it, and every row replacement
@@ -366,6 +369,8 @@ async function constructMcpLoopbackTools(
     includeNodeExecTool,
     nodeExecAvailable: params.nodeExecAvailability?.isAvailable,
     pairedNodeComputerUse: params.pairedComputerUseAvailability?.prepared,
+    ...(params.isTurnTainted ? { isTurnTainted: params.isTurnTainted } : {}),
+    ...(params.onToolOutcome ? { onToolOutcome: params.onToolOutcome } : {}),
   };
   const scoped = await resolveGatewayScopedTools(scopeOptions, params.assertCurrent);
   params.assertCurrent();

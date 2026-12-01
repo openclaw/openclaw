@@ -568,6 +568,43 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     });
   });
 
+  it("allocates shared ordinals and wires isTurnTainted into dispatched CLI runs", async () => {
+    const onToolOutcome = vi.fn();
+    const allocateToolOutcomeOrdinal = vi.fn(() => 4);
+    let capturedIsTurnTainted: (() => boolean) | undefined;
+    runCliAgent.mockImplementation(
+      async (cliParams: { runId: string; isTurnTainted?: () => boolean }) => {
+        capturedIsTurnTainted = cliParams.isTurnTainted;
+        expect(capturedIsTurnTainted?.()).toBe(false);
+        emitTool(cliParams.runId, {
+          phase: "result",
+          name: "WebSearch",
+          toolCallId: "ws-ordinal",
+          result: "search output",
+          isError: false,
+          resultContentSource: "network",
+        });
+        expect(capturedIsTurnTainted?.()).toBe(true);
+        return cliRunResult();
+      },
+    );
+
+    await runEmbeddedAgentViaCliBackendIfEligible(
+      baseRunParams({
+        toolsAllow: ["memory_search"],
+        onToolOutcome,
+        allocateToolOutcomeOrdinal,
+      }),
+    );
+
+    expect(allocateToolOutcomeOrdinal).toHaveBeenCalledOnce();
+    expect(onToolOutcome).toHaveBeenCalledExactlyOnceWith({
+      toolName: "web_search",
+      resultContentSource: "network",
+      toolCallOrdinal: 4,
+    });
+  });
+
   it("bridges CLI tool result events to onAgentToolResult without the MCP prefix", async () => {
     const observed: Array<{ toolName: string; isError: boolean }> = [];
     const params = baseRunParams({

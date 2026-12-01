@@ -7,16 +7,19 @@ type TurnTaintMetadata = {
   turnTainted?: true;
 };
 
+const HOSTED_RESULT_CONTENT_SOURCE_SYMBOL = Symbol.for("openclaw.resultContentSource");
+
 function readTurnTaintMetadata(message: AgentMessage): TurnTaintMetadata | undefined {
   const metadata = Reflect.get(message, "__openclaw");
   const record = asOptionalRecord(metadata);
-  const topLevelNetwork =
-    message.role === "assistant" && message.resultContentSource === "network";
-  if (!record && !topLevelNetwork) {
+  const hostedNetwork =
+    message.role === "assistant" &&
+    Reflect.get(message, HOSTED_RESULT_CONTENT_SOURCE_SYMBOL) === "network";
+  if (!record && !hostedNetwork) {
     return undefined;
   }
   return {
-    ...(record?.resultContentSource === "network" || topLevelNetwork
+    ...(record?.resultContentSource === "network" || hostedNetwork
       ? { resultContentSource: "network" }
       : {}),
     ...(record?.turnTainted === true ? { turnTainted: true } : {}),

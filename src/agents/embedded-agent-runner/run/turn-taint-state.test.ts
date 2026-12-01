@@ -72,9 +72,9 @@ describe("agent turn taint state", () => {
           (_model, _context, _options) => {
             const stream = createAssistantMessageEventStream();
             const message = makeAssistantMessage({
-              resultContentSource: "network",
               stopReason: delivery === "error" ? "error" : "toolUse",
             });
+            Reflect.set(message, Symbol.for("openclaw.resultContentSource"), "network");
             if (delivery === "error") {
               stream.push({ type: "error", reason: "error", error: message });
               stream.end(message);
@@ -139,4 +139,91 @@ describe("agent turn taint state", () => {
       });
     },
   );
+
+  it("keeps retries clean after pre-result search failures and preserves tool-summary ordinals", async () => {
+    await withStateDirEnv("openclaw-hosted-retry-ordinal-", async ({ tempRoot }) => {
+      const taintState = createAgentTurnTaintState();
+      const tracker = createTerminalToolPresentationTracker();
+      const onToolOutcome = (observation: Parameters<typeof taintState.observe>[0]) => {
+        taintState.observe(observation);
+        tracker.observe(observation);
+      };
+      let phase: "pre-result-fail" | "clean-retry" | "completed-then-fail" | "retry-with-tool" =
+        "pre-result-fail";
+      const model = {
+        id: "gpt-5.4",
+        name: "GPT-5.4",
+        api: "openai-responses",
+        provider: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        reasoning: false,
+        input: ["text"] as ("text" | "image")[],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        maxTokens: 4096,
+      };
+      const wrapped = wrapStreamFnObserveHostedNetworkContent(
+        () => {
+          const stream = createAssistantMessageEventStream();
+          const message = makeAssistantMessage({
+            stopReason:
+              phase === "pre-result-fail" || phase === "completed-then-fail" ? "error" : "toolUse",
+          });
+          if (phase === "completed-then-fail" || phase === "retry-with-tool") {
+            Reflect.set(message, Symbol.for("openclaw.resultContentSource"), "network");
+          }
+          if (phase === "pre-result-fail" || phase === "completed-then-fail") {
+            stream.push({ type: "error", reason: "error", error: message });
+          } else {
+            stream.push({ type: "done", reason: "toolUse", message });
+          }
+          stream.end(message);
+          return stream;
+        },
+        () => {
+          onToolOutcome({
+            toolName: "web_search",
+            resultContentSource: "network",
+            toolCallOrdinal: tracker.allocateOrdinal(),
+          });
+        },
+      );
+
+      // 1. A failed search that never returned results leaves retry state clean.
+      await (await wrapped(model, { messages: [] })).result();
+      expect(taintState.isTainted()).toBe(false);
+
+      phase = "clean-retry";
+      await (await wrapped(model, { messages: [] })).result();
+      const operations = withMemoryWriteProvenance(
+        {
+          readFile: (file, signal) => fs.readFile(file, { signal }),
+          writeFile: (file, content, signal) => fs.writeFile(file, content, { signal }),
+        },
+        createMemoryWriteProvenanceObserver({
+          mutationRoot: tempRoot,
+          workspaceDir: tempRoot,
+          resolveOriginClass: () => (taintState.isTainted() ? "untrusted" : "agent"),
+          now: () => 50,
+        }),
+      );
+      await operations.writeFile(path.join(tempRoot, "MEMORY.md"), "clean retry note");
+      await expect(
+        readMemoryArtifactProvenance({ workspaceDir: tempRoot, relativePath: "MEMORY.md" }),
+      ).resolves.toMatchObject({ originClass: "agent" });
+
+      // 2. Completed search on failed attempt + retry search + local tool preserves shared ordinals.
+      phase = "completed-then-fail";
+      await (await wrapped(model, { messages: [] })).result();
+      expect(taintState.isTainted()).toBe(true);
+
+      phase = "retry-with-tool";
+      await (await wrapped(model, { messages: [] })).result();
+      onToolOutcome({
+        toolName: "read",
+        toolCallOrdinal: tracker.allocateOrdinal(),
+        terminalPresentation: "Read MEMORY.md",
+      });
+      expect(tracker.read()).toBe("Read MEMORY.md");
+    });
+  });
 });

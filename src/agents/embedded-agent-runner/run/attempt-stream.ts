@@ -67,8 +67,10 @@ type CompactionReplayStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
   onCompactionRejected?: (checkpoint: CompactionReplayRejection) => void;
 };
 
+const HOSTED_RESULT_CONTENT_SOURCE_SYMBOL = Symbol.for("openclaw.resultContentSource");
+
 function isNetworkTaintedAssistantMessage(message: AssistantMessage): boolean {
-  if (message.resultContentSource === "network") {
+  if (Reflect.get(message, HOSTED_RESULT_CONTENT_SOURCE_SYMBOL) === "network") {
     return true;
   }
   const metadata = Reflect.get(message, "__openclaw");
@@ -129,7 +131,10 @@ export function wrapStreamFnObserveHostedNetworkContent(
               return { done: false as const, value: { ...event, error: observe(event.error) } };
             }
             if (event.partial) {
-              observe(event.partial);
+              const nextPartial = observe(event.partial);
+              if (nextPartial !== event.partial) {
+                return { done: false as const, value: { ...event, partial: nextPartial } };
+              }
             }
           }
           return step;
@@ -564,9 +569,14 @@ export function installEmbeddedAttemptStreamGuards(
     suppressPluginHooks: attempt.operation === "settled-tool-finalization",
   });
   installStreamWrapper(wrapStreamFnObserveHostedNetworkContent, () => {
-    attempt.onToolOutcome?.({
+    if (!attempt.onToolOutcome) {
+      return;
+    }
+    const toolCallOrdinal = attempt.allocateToolOutcomeOrdinal?.();
+    attempt.onToolOutcome({
       toolName: "web_search",
       resultContentSource: "network",
+      ...(toolCallOrdinal !== undefined ? { toolCallOrdinal } : {}),
     });
   });
   return {

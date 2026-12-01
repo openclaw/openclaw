@@ -77,6 +77,7 @@ import {
   resolvePromptBuildHookResult,
   type ResolvedPromptBuildHookResult,
 } from "../embedded-agent-runner/run/attempt-prompt-helpers.js";
+import { bindRunTurnTaintOwner } from "../embedded-agent-runner/run/turn-taint-state.js";
 import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
@@ -217,6 +218,11 @@ async function prepareCliRunContextWithinReadFence(
       onContextEngineTurnCandidate: undefined,
     };
   }
+  bindRunTurnTaintOwner(params.admittedRunContext?.operationalRunInstance, {
+    isTurnTainted: params.isTurnTainted,
+    onToolOutcome: params.onToolOutcome,
+    allocateToolOutcomeOrdinal: params.allocateToolOutcomeOrdinal,
+  });
   const runConfig = params.config!;
   const sessionOwner = normalizeAgentId(
     parseAgentSessionKey(params.sessionKey)?.agentId ||
@@ -849,9 +855,11 @@ async function prepareCliRunContextWithinReadFence(
   const nativeNetworkCapabilities = new Set(["web_search", "web_fetch"]);
   const resultContentSourceByToolName = new Map<string, ToolResultContentSource>();
   const configuredNativeTools =
-    params.cliToolAvailability?.native ??
-    backendResolved.resolveManagedNativeTools?.({ config: runConfig, agentId: policyAgentId }) ??
-    [];
+    params.disableTools === true || skipsTurnPrefix
+      ? []
+      : (params.cliToolAvailability?.native ??
+        backendResolved.resolveManagedNativeTools?.({ config: runConfig, agentId: policyAgentId }) ??
+        []);
   for (const nativeToolName of configuredNativeTools) {
     const capabilities = backendResolved.projectNativeToolAuthority?.([nativeToolName]) ?? [];
     if (capabilities.some((capability) => nativeNetworkCapabilities.has(capability))) {
@@ -1611,6 +1619,11 @@ async function prepareCliRunContextWithinReadFence(
         workspaceResolution.agentId,
       );
       bindMcpClientGrantAdmission(preparedParams.admittedRunContext);
+      bindRunTurnTaintOwner(preparedParams.admittedRunContext.operationalRunInstance, {
+        isTurnTainted: params.isTurnTainted,
+        onToolOutcome: params.onToolOutcome,
+        allocateToolOutcomeOrdinal: params.allocateToolOutcomeOrdinal,
+      });
       if (!isControlOperation) {
         recordAdmittedModelRoutingDecision({
           admittedRunContext: preparedParams.admittedRunContext,

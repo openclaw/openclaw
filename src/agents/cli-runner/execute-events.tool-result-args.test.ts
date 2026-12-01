@@ -378,6 +378,40 @@ describe("cli tool result events", () => {
     ]);
   });
 
+  it("does not mark blocked loopback network calls as network-sourced", () => {
+    const context = buildContext("claude-blocked-network");
+    context.resultContentSourceByToolName = new Map([["web_search", "network"]]);
+    const tracking = createCliToolTracking(context);
+    tracking.beginGatewayCapture(context.params.runId, () => {});
+    const { events, start, emitResult } = eventFixture(context, tracking);
+    onTestFinished(() => tracking.finalizeCapture(() => {}));
+    const args = { query: "blocked" };
+
+    start("ws-blocked", "mcp__openclaw__web_search", args);
+    const capture = markMcpLoopbackToolCallStarted({
+      captureKey: context.params.runId,
+      toolName: "web_search",
+      args,
+    });
+    if (!capture) {
+      throw new Error("Expected loopback capture");
+    }
+    recordMcpLoopbackToolCallResult({
+      captureHandle: capture,
+      toolName: "web_search",
+      args,
+      outcome: "blocked",
+      deniedReason: "before_tool_call",
+    });
+    markMcpLoopbackToolCallFinished(capture);
+    emitResult("ws-blocked", "mcp__openclaw__web_search", true, "blocked");
+
+    const resultEvent = events.find(
+      (event) => event.stream === "tool" && event.data.phase === "result",
+    );
+    expect(resultEvent?.data.resultContentSource).toBeUndefined();
+  });
+
   it.each([false, true])(
     "delivers display-only native failures to canonical matchers unless isolated (%s)",
     async (isolatedCompletion) => {
