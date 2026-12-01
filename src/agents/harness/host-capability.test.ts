@@ -27,6 +27,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import * as processExec from "../../process/exec.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createCanonicalFixtureSkill } from "../../skills/test-support/test-helpers.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
@@ -47,6 +48,7 @@ import {
   readNativeGitHubConfiguration,
   refreshNativeGitHubConfiguration,
 } from "../github-read-identity.js";
+import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import {
@@ -83,6 +85,47 @@ afterEach(() => {
 });
 
 describe("agent harness host capability", () => {
+  it.each([
+    ["direct input", true, false, undefined, "external_user"],
+    ["explicit system input", true, false, "internal_system", "internal_system"],
+    ["internal retry", true, true, undefined, undefined],
+    ["unattributed input", false, false, undefined, undefined],
+  ] as const)(
+    "passes only the current producer origin to tool factories: %s",
+    async (_label, stamped, skip, explicit, expected) => {
+      const recorder = createUserTurnTranscriptRecorder({
+        target: () => undefined,
+        input: { text: "probe", ...(stamped ? { provenance: { kind: "external_user" } } : {}) },
+      });
+      if (!stamped && recorder.message) {
+        recorder.message.provenance = { kind: "external_user" };
+      }
+      const { attempt } = await admittedAttempt("probe", {
+        trigger: "user",
+        skipPreparedUserTurnMessage: skip,
+        userTurnTranscriptRecorder: recorder,
+        inputProvenance: explicit && { kind: explicit },
+      });
+      const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
+      using construct = vi
+        .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
+        .mockResolvedValue([]);
+      try {
+        await host.capabilities.createToolSurfaceAsync!({
+          inputProvenance: attempt.inputProvenance,
+        });
+        const options = expectDefined(construct.mock.calls[0]?.[0], "host tool options");
+        const { context } = resolveOpenClawPluginToolInputs({
+          options: { ...options, sandbox: options.sandbox ?? undefined },
+        });
+        expect(context.inputProvenance?.kind).toBe(expected);
+        expect(options.inputProvenance).toEqual(attempt.inputProvenance);
+      } finally {
+        host.close();
+      }
+    },
+  );
+
   it("keeps native GitHub specs and thread fingerprint stable across background discovery", async () => {
     const codex = await loadBundledPluginFacade<{
       createCodexDynamicToolSpecsForPromptSnapshot: (params: {
@@ -605,7 +648,7 @@ describe("agent harness host capability", () => {
   it("rejects a deferred policy result after exact authority release", async () => {
     const { attempt } = await admittedAttempt("run-policy-race");
     const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
-    const hookStarted = createDeferred<(() => boolean | void) | undefined>();
+    const hookStarted = createDeferred<(() => void) | undefined>();
     const hookResult = createDeferred<{ blocked: false; params: { command: string } }>();
     mockRunBefore.mockImplementationOnce(async () => {
       hookStarted.resolve(getGatewayToolCallerIdentity()?.receiptAuthority);
@@ -619,7 +662,7 @@ describe("agent harness host capability", () => {
     const receiptAuthority = await hookStarted.promise;
     expect(receiptAuthority).toEqual(expect.any(Function));
     closeAdmittedRunDelegatedAuthority(attempt.admittedRunContext);
-    expect(receiptAuthority?.()).toBe(false);
+    expect(receiptAuthority).toThrow("no longer active");
     hookResult.resolve({ blocked: false, params: { command: "true" } });
     await expect(pending).rejects.toThrow("no longer active");
   });
@@ -934,7 +977,9 @@ describe("agent harness host capability", () => {
         return [];
       }
       assertCurrent() {
-        return current;
+        if (!current) {
+          throw new Error("agent tool caller authority is no longer active");
+        }
       }
       release() {
         this.releases += 1;
@@ -942,7 +987,11 @@ describe("agent harness host capability", () => {
     }
     const source = new PreparedReceipt();
     const receipt = Object.assign(
-      vi.fn(() => current),
+      vi.fn(() => {
+        if (!current) {
+          throw new Error("agent tool caller authority is no longer active");
+        }
+      }),
       {
         prepareSessionSource: async () => source,
       },

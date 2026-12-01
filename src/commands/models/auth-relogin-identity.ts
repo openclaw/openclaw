@@ -11,28 +11,21 @@ type ReloginMethod = Pick<
   "matchesPersonalAccount" | "matchesSharedAccount" | "canReplaceGeneratedProfile"
 >;
 
-function sharedAccountMatcher(method: ReloginMethod | undefined) {
-  return method?.matchesSharedAccount ?? method?.matchesPersonalAccount;
-}
-
-export function listProviderReloginProfiles(
-  stored: Readonly<Record<string, AuthProfileCredential>>,
-  { provider, profileId: requestedId }: { provider: { id: string }; profileId?: string },
-): ProviderAuthResult["profiles"] {
-  return Object.entries(stored)
-    .filter(
-      ([id, credential]) =>
-        credential.provider === provider.id && (!requestedId || id === requestedId),
-    )
-    .map(([profileId, credential]) => ({ profileId, credential }));
+function keepReloginDisplayName(
+  profile: ProviderAuthResult["profiles"][number],
+  previous: AuthProfileCredential | undefined,
+): ProviderAuthResult["profiles"][number] {
+  if (!previous?.displayName) {
+    return profile;
+  }
+  return { ...profile, credential: { ...profile.credential, displayName: previous.displayName } };
 }
 
 export async function snapshotReloginAuthProfiles(params: {
   agentDir: string;
   method: ReloginMethod;
-  force?: boolean;
 }): Promise<Readonly<Record<string, AuthProfileCredential>> | undefined> {
-  if (!sharedAccountMatcher(params.method) && !params.force) {
+  if (!(params.method.matchesSharedAccount ?? params.method.matchesPersonalAccount)) {
     return undefined;
   }
   // Main-agent OAuth writes are redirected to the shared owner. Read that owner
@@ -51,41 +44,6 @@ export async function snapshotReloginAuthProfiles(params: {
   );
 }
 
-/** Match the account in a resolved slot without letting optional name handling fail sign-in. */
-export function isAuthProfileReconnect(
-  incoming: AuthProfileCredential,
-  previous: AuthProfileCredential | undefined,
-  method: ReloginMethod,
-): previous is AuthProfileCredential {
-  if (!previous || previous.provider !== incoming.provider || previous.type !== incoming.type) {
-    return false;
-  }
-  const matcher = sharedAccountMatcher(method);
-  if (matcher) {
-    try {
-      return matcher(incoming, previous);
-    } catch {
-      return false;
-    }
-  }
-  // A reused slot does not prove identity. A reference may resolve to a rotated secret.
-  if (incoming.type === "api_key" && previous.type === "api_key") {
-    return Boolean(incoming.key) && incoming.key === previous.key;
-  }
-  if (incoming.type === "token" && previous.type === "token") {
-    return Boolean(incoming.token) && incoming.token === previous.token;
-  }
-  // OAuth account IDs are registration-scoped.
-  return (
-    incoming.type === "oauth" &&
-    previous.type === "oauth" &&
-    Boolean(incoming.accountId) &&
-    incoming.accountId === previous.accountId &&
-    incoming.issuer === previous.issuer &&
-    incoming.clientId === previous.clientId
-  );
-}
-
 export function resolveReloginProfileIdentity(params: {
   profiles: ProviderAuthResult["profiles"];
   requestedProfileId?: string;
@@ -93,6 +51,7 @@ export function resolveReloginProfileIdentity(params: {
   method?: ReloginMethod;
   allowMissingReusedProfile?: boolean;
 }) {
+  const matcher = params.method?.matchesSharedAccount ?? params.method?.matchesPersonalAccount;
   const requestedProfileId = params.requestedProfileId?.trim();
   if (requestedProfileId) {
     if (params.profiles.length !== 1) {
@@ -100,14 +59,23 @@ export function resolveReloginProfileIdentity(params: {
         "--profile-id requires exactly one returned auth profile from the selected auth method.",
       );
     }
-    return {
-      profiles: [
-        {
-          ...expectDefined(params.profiles[0], "auth profile"),
-          profileId: requestedProfileId,
-        },
-      ],
+    const profile = {
+      ...expectDefined(params.profiles[0], "auth profile"),
+      profileId: requestedProfileId,
     };
+    const previous = params.existingProfiles?.[requestedProfileId];
+    // An explicit slot can intentionally replace an account. Preserve the name
+    // only when the provider confirms the same account; never change slot routing.
+    if (previous && matcher) {
+      try {
+        if (matcher(profile.credential, previous)) {
+          return { profiles: [keepReloginDisplayName(profile, previous)], reconnect: true };
+        }
+      } catch {
+        // Unknown identity means no carried name, not a failed explicit sign-in.
+      }
+    }
+    return { profiles: [profile] };
   }
 
   const canReplaceGeneratedProfile = params.method?.canReplaceGeneratedProfile;
@@ -129,13 +97,12 @@ export function resolveReloginProfileIdentity(params: {
           !canReplaceGeneratedProfile(profile.credential, current)
         ) {
           throw new Error(
-            "The automatic auth profile ID is already in use. Use a different profile ID with --profile-id when signing in from the CLI.",
+            "A different account is already saved under this sign-in's profile. Remove that account, then sign in again.",
           );
         }
       },
     }),
   };
-  const matcher = sharedAccountMatcher(params.method);
   if (!matcher || !params.existingProfiles || params.profiles.length !== 1) {
     return generated;
   }
@@ -156,7 +123,13 @@ export function resolveReloginProfileIdentity(params: {
 
   const reusedProfileId = expectDefined(matchingProfileIds[0], "matched auth profile id");
   return {
-    profiles: [{ ...returnedProfile, profileId: reusedProfileId }],
+    reconnect: true,
+    profiles: [
+      keepReloginDisplayName(
+        { ...returnedProfile, profileId: reusedProfileId },
+        params.existingProfiles[reusedProfileId],
+      ),
+    ],
     validateCurrentCredential: (profileId: string, current: AuthProfileCredential | undefined) => {
       let currentMatches = false;
       if (current) {

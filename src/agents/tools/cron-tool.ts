@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { getRuntimeConfig } from "../../config/config.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveCronCreationDelivery } from "../../cron/delivery-context.js";
+import { resolveCronDefaultDeliveryDestination } from "../../cron/delivery-defaults.js";
 import { assertCronDeliveryInputNonBlankFields } from "../../cron/delivery-target-validation.js";
 import { normalizeCronJobCreate, normalizeCronJobPatch } from "../../cron/normalize.js";
 import { readCronStreamApprovalEnded } from "../../cron/stream-approval-outcome.js";
@@ -61,7 +62,7 @@ import {
   resolveCronCreatorExecToolTarget,
 } from "./cron-tool-creator-cap.js";
 import { buildCronToolDescription } from "./cron-tool-description.js";
-import { createCronToolGatewayCaller } from "./cron-tool-gateway.js";
+import { createCronToolGatewayCaller, isOlderGatewayRejectingParam } from "./cron-tool-gateway.js";
 import { CronToolOutputSchema } from "./cron-tool-output-schema.js";
 import { formatCronTerminalPresentation } from "./cron-tool-presentation.js";
 import {
@@ -133,15 +134,6 @@ function assertCronSelfRemoveScope(
   throw new Error(CRON_SELF_REMOVE_SCOPE_ERROR);
 }
 
-function isOlderGatewayRejectingParam(error: unknown, method: string, param: string): boolean {
-  return (
-    error instanceof GatewayClientRequestError &&
-    error.gatewayCode === "INVALID_REQUEST" &&
-    error.message.includes(`invalid ${method} params`) &&
-    error.message.includes(`unexpected property '${param}'`)
-  );
-}
-
 export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
   const config = opts?.config ?? getRuntimeConfigSnapshot() ?? undefined;
   const assertStreamConfigCurrent = captureCronStreamPolicyConfigCurrentness(opts);
@@ -169,6 +161,11 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
       nextCheckEnabled,
       managementOnly: managementAuthority?.managementOnly,
       allowCommandJobs,
+      defaultDestinationConfigured:
+        resolveCronDefaultDeliveryDestination({
+          cronConfig: config?.cron,
+          agentId: parseAgentSessionKey(opts?.agentSessionKey)?.agentId,
+        }) !== undefined,
     }),
     outputSchema: CronToolOutputSchema,
     parameters: createCronToolSchema({
@@ -301,9 +298,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
           }
           const target = await callGateway("cron.get", gatewayOpts, { id });
           operationSignal?.throwIfAborted();
-          if (getGatewayToolCallerIdentity()?.receiptAuthority?.() === false) {
-            throw new Error("The requesting turn is no longer active.");
-          }
+          getGatewayToolCallerIdentity()?.receiptAuthority?.();
           if (!isRecord(target) || typeof target.configRevision !== "string") {
             throw new Error(
               "Automation target has no current revision. Inspect it again before retrying.",

@@ -30,6 +30,7 @@ import {
   joinWorkerTaskPreparationCleanups,
   type WorkerTaskCompletion,
 } from "./worker-task-pool-completion.js";
+import { createWorkerTaskPoolMemory, finishWorkerTaskWaits } from "./worker-task-pool-memory.js";
 import {
   armWorkerTaskTimeout,
   closeOwnedWorkerTask,
@@ -109,6 +110,7 @@ export class WorkerTaskPoolCore<Input, Output> {
   private readonly maxWorkers: number;
   private readonly observeTask;
   private readonly admission: WorkerTaskAdmission;
+  private readonly memory;
   private workers = 0;
   private workersCreated = 0;
   private activeTasks = 0;
@@ -131,6 +133,9 @@ export class WorkerTaskPoolCore<Input, Output> {
     if (!Number.isSafeInteger(this.maxWorkers) || this.maxWorkers < 1) {
       throw new RangeError("maxWorkers must be a positive safe integer");
     }
+    this.memory = createWorkerTaskPoolMemory(this.maxWorkers, () =>
+      host.createMemoryBudget?.(this, options.workerUrl, this.maxWorkers),
+    );
     this.computeCapacity = options.sharedCompute ? host.computeCapacity : undefined;
     this.admission = new WorkerTaskAdmission(
       options.maxPendingTasks ?? DEFAULT_WORKER_PENDING_TASKS,
@@ -284,7 +289,7 @@ export class WorkerTaskPoolCore<Input, Output> {
     return startCloseWorkerPoolResources(
       this.slots,
       this.resourceClosures,
-      (slot) => this.ownedSettlement.retire(slot),
+      { retire: (slot) => this.ownedSettlement.retire(slot), fail: this.fail.bind(this) },
       runInWorkerPoolContext,
       key,
       this.ownerOptions,
@@ -341,10 +346,11 @@ export class WorkerTaskPoolCore<Input, Output> {
     if (!this.queue.length || this.closedError || !this.retirement.dispatchAllowed) {
       this.computeCapacity?.remove(this.resumeCompute);
     }
+    this.memory.sync(this.slots.size, this.closedError !== undefined);
     while (!this.closedError && this.retirement.dispatchAllowed && this.queue.length) {
       const nextTask = this.queue[0]!;
       // One worker beyond the bulk limit stays reserved for point reads.
-      const workerLimit = this.maxWorkers + Number(nextTask.options.pointRead === true);
+      const workerLimit = this.memory.workerLimit(nextTask, this.activeTasks);
       let slot = this.activeTasks < workerLimit ? this.retirement.preferredIdle : undefined;
       slot ??= [...this.slots].find(
         (entry) =>
@@ -399,6 +405,7 @@ export class WorkerTaskPoolCore<Input, Output> {
       }
       this.retirement.clearIdle(slot);
       const task = this.queue.shift()!;
+      this.memory.dispatched(task, this.slots.size);
       slot.task = task;
       this.activeTasks++;
       task.slot = slot;
@@ -452,7 +459,7 @@ export class WorkerTaskPoolCore<Input, Output> {
       options: this.options,
       host: this.host,
       runInContext: runInWorkerPoolContext,
-      unavailableError: (message, cause) => workerTaskUnavailableError(slot, message, cause),
+      preferShared: this.retirement.preferShared,
       onStarted: (worker) => {
         this.workers++;
         this.workersCreated++;
@@ -585,7 +592,7 @@ export class WorkerTaskPoolCore<Input, Output> {
         }
         return;
       }
-      this.finishHostWait(task);
+      finishWorkerTaskWaits(task);
       exchange.onConsumed = response.onConsumed;
       exchange.sent = true;
       armWorkerTaskTimeout(task, response.timeoutMs, this.timeout);
@@ -640,7 +647,7 @@ export class WorkerTaskPoolCore<Input, Output> {
     }
   }
 
-  private fail(slot: Slot<Input, Output>, error: Error, nativeFailure?: true): void {
+  private fail(slot: Slot<Input, Output>, error: Error, nativeFailure?: true | "resource"): void {
     if (slot.retiring) {
       return;
     }
@@ -657,47 +664,39 @@ export class WorkerTaskPoolCore<Input, Output> {
           void closeOwnedWorkerTask(slot.task, this.ownedSettlement, true).catch(() => undefined);
         }
       } else {
-        this.finish(slot.task, error, undefined, true);
+        this.finish(slot.task, error, undefined, nativeFailure ?? true);
       }
     } else if (this.options.restartOnError === false) {
+      if (nativeFailure === "resource" && slot.task) {
+        // Stop admission before a synchronous retirement can dispatch the queue.
+        this.closedError ??= error;
+        this.finish(slot.task, error, undefined, "resource");
+      }
       void (this.publicDispatch?.close(error) ?? this.close(error)).catch(() => undefined);
     } else if (slot.task) {
-      this.finish(slot.task, error, undefined, true);
+      this.finish(slot.task, error, undefined, nativeFailure ?? true);
     } else {
       void this.retirement.retire(slot).catch(() => undefined);
     }
   }
 
-  private finishHostWait(task: Task<Input, Output>): void {
-    const startedAt = task.hostWaitStartedAt;
-    if (startedAt !== undefined) {
-      task.hostWaitStartedAt = undefined;
-      task.hostWaitMs += performance.now() - startedAt;
-    }
-  }
-
-  private finish(task: Task<Input, Output>, error?: Error, value?: Output, retire = false): void {
+  private finish(
+    task: Task<Input, Output>,
+    error?: Error,
+    value?: Output,
+    retire: boolean | "resource" = false,
+  ): void {
     if (task.done) {
       return;
     }
-    this.finishHostWait(task);
-    task.done = true;
-    task.observation?.completed();
-    task.observation = undefined;
-    task.runInContext(() => task.controller?.abort(error));
-    clearTimeout(task.timer);
-    task.deadline = undefined;
-    task.options.signal?.removeEventListener("abort", task.abort);
-    const slot = task.slot;
-    const { complete, resolveFailure } = createWorkerTaskCompletion(
+    const { slot, complete, resolveFailure } = createWorkerTaskCompletion(
       task,
       this.completion,
       error,
       value,
+      { budget: this.memory.budget, retire },
     );
     if (task.owner) {
-      task.owner.complete = complete;
-      task.owner.retire ||= retire || Boolean(error && task.slot && task.preparedAt !== undefined);
       if (!error) {
         // SAFETY: A validated successful reply supplies Output; custody remains held separately.
         task.resolve(value as Output);

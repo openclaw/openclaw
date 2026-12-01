@@ -5,7 +5,7 @@ import {
   type SessionTranscriptWriterFence,
 } from "../../../config/sessions/transcript-write-context.js";
 import type { ContextEngineSessionTarget } from "../../../context-engine/types.js";
-import { registerAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { getAgentRunContext, registerAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { adoptExecRequestSession } from "../../../infra/exec-request-context.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
@@ -197,11 +197,37 @@ export async function createEmbeddedRunSessionPromptState(input: {
       Boolean((recorder.getPersistedMessage?.() ?? recorder.message)?.idempotencyKey)
     );
   };
+  // Every transcript retry resends a persisted keyed turn in place with its completed tools:
+  // a hidden prompt would append another user turn and runtime carrier on each retry and
+  // break the provider prompt cache. Only a turn that cannot be replayed, or an attempt
+  // whose tail is not a request to resend, continues through the hidden prompt.
+  const continueTranscript = (unsettledTail: boolean, includeToolFailureInstruction?: boolean) => {
+    if (!unsettledTail && canReplayCurrentUserTurn()) {
+      activePrompt.replayCurrentTranscript = true;
+      return;
+    }
+    activateInternalPrompt(
+      includeToolFailureInstruction
+        ? `${CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
+        : CONTINUATION_PROMPT,
+    );
+  };
   const waitForCurrentUserMessagePersistence = async () => {
     if (params.userTurnTranscriptRecorder?.hasRuntimePersistencePending() === true) {
       await params.userTurnTranscriptRecorder.waitForRuntimePersistence();
     }
   };
+  // An earlier model candidate handed this turn off after its tools settled. Start like
+  // that candidate's own transcript retry: never as a new submission of the request.
+  const handedOffTranscript = getAgentRunContext(params.runId)?.transcriptContinuation;
+  if (
+    handedOffTranscript &&
+    !params.pluginRuntimeRefreshContinuation &&
+    params.modelRun !== true &&
+    params.promptMode !== "none"
+  ) {
+    continueTranscript(handedOffTranscript.unsettledTail);
+  }
 
   return {
     [Symbol.asyncDispose]: async () => {
@@ -328,9 +354,10 @@ export async function createEmbeddedRunSessionPromptState(input: {
       }
     },
     continueFromCurrentTranscript: (options?: {
+      /** The attempt left partial output or unsettled work, so its tail is not a request to resend. */
+      unsettledTail?: boolean;
       includeToolFailureInstruction?: boolean;
       messages?: NonNullable<EmbeddedRunAttemptParams["continuation"]>["messages"];
-      replayCurrentUserTurn?: boolean;
     }) => {
       // Raw model runs load no transcript history; the original prompt is their only task context.
       if (params.modelRun === true || params.promptMode === "none") {
@@ -344,16 +371,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
           messages,
         };
       }
-      // Replay the keyed turn and any completed tools in place. A hidden prompt
-      // would append another user turn and runtime carrier on every precheck retry.
-      if (options?.replayCurrentUserTurn && canReplayCurrentUserTurn()) {
-        activePrompt.replayCurrentTranscript = true;
-        return;
-      }
-      const prompt = options?.includeToolFailureInstruction
-        ? `${CONTINUATION_PROMPT} ${TOOL_FAILURE_INSTRUCTION}`
-        : CONTINUATION_PROMPT;
-      activateInternalPrompt(prompt);
+      continueTranscript(options?.unsettledTail === true, options?.includeToolFailureInstruction);
     },
     onUserMessagePersisted,
     waitForCurrentUserMessagePersistence,
@@ -364,7 +382,7 @@ export async function createEmbeddedRunSessionPromptState(input: {
       if (activePrompt.internal) {
         suppressNextUserMessagePersistence = activePrompt.persisted;
       } else if (activePrompt.persisted) {
-        activateInternalPrompt(CONTINUATION_PROMPT);
+        continueTranscript(false, false);
       }
     },
   };

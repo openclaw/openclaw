@@ -34,6 +34,7 @@ import { formatZonedTimestamp } from "../infra/format-time/format-datetime.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { SsrFBlockedError, type SsrFPolicy } from "../infra/net/ssrf.js";
+import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import {
   runWithGatewayDetachedWorkContinuation,
@@ -86,8 +87,8 @@ export function createGatewayCronFailureRepair(
  * The owner conversation receives the repair request as a host system turn, with the reply
  * delivered to its last route (thread included). The turn acts for the job's requester, as
  * the job's own runs do, so an owner requester can inspect and update the job it repairs.
- * Runtime error payloads (timeouts, provider errors) are not posted; the job's next failure
- * alert owns escalation.
+ * Runtime error payloads (timeouts, provider errors) are not posted; a turn that failed
+ * without delivering a reply hands the notice back to the plain alert.
  */
 async function runGatewayCronFailureRepair(
   request: CronFailureRepairRequest,
@@ -105,32 +106,29 @@ async function runGatewayCronFailureRepair(
     if (!agentId) {
       throw new Error("Cron failure repair owner conversation names no agent.");
     }
-    const { target, release } = await captureCronJobTurnTarget({
+    const target = await captureCronJobTurnTarget({
       job,
       agentId,
       sessionKey: request.sessionKey,
       context,
     });
-    let receipt: ReturnType<typeof enqueueSessionEventForHost>;
-    try {
-      receipt = enqueueSessionEventForHost(request.message, {
-        agentId,
-        sessionKey: request.sessionKey,
-        source: "cron_failure_repair",
-        contextKey: `cron-failure-repair:${request.repairId}`,
-        expectedTarget: target,
-        // Only the agent's authored reply reaches the chat; the next alert owns escalation.
-        suppressErrorDelivery: true,
-        // The scheduler's repair brief permits silence; public provenance does not grant it.
-        replyExpectation: "optional",
-      });
-      const accepted = await receipt.accepted;
-      if (!accepted.ok) {
-        throw new Error(`Cron failure repair was not accepted: ${accepted.error}`);
+    const receipt = enqueueSessionEventForHost(request.message, {
+      agentId,
+      sessionKey: request.sessionKey,
+      source: "cron_failure_repair",
+      contextKey: `cron-failure-repair:${request.repairId}`,
+      expectedTarget: target,
+      // Only the agent's authored reply reaches the chat; the next alert owns escalation.
+      suppressErrorDelivery: true,
+      // The scheduler's repair brief permits silence; public provenance does not grant it.
+      replyExpectation: "optional",
+    });
+    const accepted = await receipt.accepted;
+    if (!accepted.ok) {
+      if (accepted.cause instanceof Error && isOperatorAuthorityUnavailable(accepted.cause)) {
+        throw accepted.cause;
       }
-    } finally {
-      // The accepted event retains its own custody of the restored operator source.
-      release();
+      throw new Error(`Cron failure repair was not accepted: ${accepted.error}`);
     }
     const outcome = await withTimeout(
       receipt.settled,
@@ -140,8 +138,13 @@ async function runGatewayCronFailureRepair(
       receipt.cancel();
       throw error;
     });
-    // A turn that ran handled the notice whatever it concluded; the next run verifies it.
-    if (outcome.status === "cancelled" || !outcome.executionStarted) {
+    // A turn that ran handled the notice whatever it concluded; the next run verifies it. A turn
+    // that failed before telling anyone (its models are out of quota too) did not (#208152).
+    if (
+      outcome.status === "cancelled" ||
+      !outcome.executionStarted ||
+      (outcome.status === "failed" && !outcome.delivered)
+    ) {
       throw new Error(`Cron failure repair did not run: ${outcome.error ?? outcome.status}`);
     }
   }, "cron:failure-repair");
@@ -418,10 +421,13 @@ export async function sendGatewayCronWebhook(params: {
   }
 }
 
-/** Transports a scheduler-authorized cron failure alert. */
+/**
+ * Transports a scheduler-authorized cron failure alert. Like the owner repair it can replace,
+ * it may start after the failed run's async scope closed, so it must not inherit that abort.
+ */
 export async function sendGatewayCronFailureAlert(params: CronFailureAlertParams): Promise<void> {
   let enteredAdmission = false;
-  await runWithGatewayIndependentRootWorkContinuation(async () => {
+  await runWithGatewayDetachedWorkContinuation(async () => {
     enteredAdmission = true;
     const settled = await sendGatewayCronFailureAlertUnderAdmission(params);
     await params.onDeliverySettled(settled.outcome);
@@ -543,9 +549,6 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           jobId: params.job.id,
           target: resolved,
           transcriptRoute: resolved.sessionRoute,
-          onTranscriptDiagnostic: (message) => {
-            params.logger.warn({ jobId: params.job.id }, message);
-          },
           payload,
           inspectionUrl: resolveControlUiAutomationRunUrl(runtimeConfig, {
             jobId: params.job.id,

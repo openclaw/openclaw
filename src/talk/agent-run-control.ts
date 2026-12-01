@@ -17,6 +17,7 @@ import type { SessionControllerSteerResult } from "../sessions/session-controlle
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { captureRealtimeVoiceRunOwner } from "./agent-run-control-owner.js";
 import {
+  AGENT_INPUT_UNCONFIRMED_MESSAGE,
   buildRealtimeVoiceAgentCancelProviderResult,
   buildRealtimeVoiceAgentFollowupSteeringText,
   formatRealtimeVoiceAgentQueueRejection,
@@ -291,10 +292,7 @@ export async function controlTalkAgentRun(
           : await commands!.stopRealtimeVoiceSessionRun({
               sessionKey,
               sessionId,
-              assertCurrent: () => {
-                params.assertCurrent?.();
-                toolAuthorityOverlay?.operatorAuthority?.assertCurrent();
-              },
+              assertCurrent: params.assertCurrent,
             })
         : target !== null &&
           (params.cancelRun
@@ -354,7 +352,6 @@ export async function controlTalkAgentRun(
   };
   const canInject = () => {
     params.assertCurrent?.();
-    options.toolAuthorityOverlay?.operatorAuthority?.assertCurrent();
     return target
       ? !target.signal.aborted && target.isCurrent(sessionId)
       : legacyOwner?.isCurrent() === true;
@@ -368,8 +365,8 @@ export async function controlTalkAgentRun(
       },
       compatAssertCurrent: () => {
         params.assertCurrent?.();
-        // An asynchronous reader cannot repeat its read here; check the overlay it
-        // prepared for this admission while assertCurrent rechecks live operator authority.
+        // An asynchronous reader cannot repeat its read here; check the overlay
+        // prepared for this admission.
         const overlay = params.getToolAuthorityOverlayAsync
           ? options.toolAuthorityOverlay
           : params.getToolAuthorityOverlay?.();
@@ -465,7 +462,7 @@ export async function controlTalkAgentRun(
 
   const unconfirmed = outcome.transcriptCommit === "unconfirmed";
   const message = unconfirmed
-    ? "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying."
+    ? AGENT_INPUT_UNCONFIRMED_MESSAGE
     : mode === "followup"
       ? "Queued that follow-up for the active OpenClaw run."
       : "Got it. I steered the active run.";
