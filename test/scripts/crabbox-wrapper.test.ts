@@ -3151,8 +3151,8 @@ console.error = function (...args) {
         asciiBox: { noEnv: true, noSnapshots: true, visibility: "private" },
         actions: { workflow: ".github/workflows/crabbox-hydrate.yml", job: "hydrate" },
         jobs: {
-          prewarm: { provider: "azure", class: "standard", type: "Standard_D4ads_v6" },
-          changed: { provider: "azure", class: "standard", type: "Standard_D4ads_v6" },
+          prewarm: { provider: "boat", class: "fast" },
+          changed: { provider: "boat", class: "fast" },
         },
       });
       expect(config.jobs).not.toHaveProperty("testbox-changed");

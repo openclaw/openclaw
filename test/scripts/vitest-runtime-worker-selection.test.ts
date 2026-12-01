@@ -28,6 +28,7 @@ const githubReadTarget = "src/gateway/server-methods/sessions-github-read.target
 const streamApproval = "src/gateway/server-methods/cron-stream-approval.integration.test.ts";
 const recapFreshness = "src/gateway/session-activity-summaries.freshness.test.ts";
 const statusText = "src/status/status-text.test.ts";
+const unitSrc = "test/vitest/vitest.unit-src.config.ts";
 const cronCompletion = "src/gateway/server-cron-completion.test.ts";
 const cronService = "src/gateway/server-cron.test.ts";
 const cronCohort = [
@@ -72,6 +73,7 @@ const ciVolumeTargets = [
   "test/scripts/type-suppression-inventory.test.ts",
 ];
 const ciFailedTests = "test/scripts/ci-failed-tests.test.ts";
+const lifecycleCheck = "test/scripts/check-runtime-process-lifecycle.test.ts";
 
 it.each([
   {
@@ -94,6 +96,14 @@ it.each([
     config: "test/vitest/vitest.unit.config.ts",
     files: [statusText],
     runtime: true,
+  },
+  { name: "CI status text", config: unitSrc, files: [statusText], runtime: true },
+  { name: "broad CI source unit", config: unitSrc, files: [], runtime: false },
+  {
+    name: "mixed CI status text",
+    config: unitSrc,
+    files: [statusText, "src/status/unknown.test.ts"],
+    runtime: false,
   },
   {
     name: "mixed status text",
@@ -339,6 +349,12 @@ it.each([
 
 it.each([
   {
+    name: "worker lifecycle source checker",
+    targets: [lifecycleCheck],
+    config: "test/vitest/vitest.tooling.config.ts",
+    preset: "tooling",
+  },
+  {
     name: "CI failure diagnostics",
     targets: [ciFailedTests],
     config: "test/vitest/vitest.tooling.config.ts",
@@ -373,6 +389,9 @@ it.each([
 });
 
 it.each([
+  { targets: [lifecycleCheck], extraArgs: false, preset: "tooling" },
+  { targets: [lifecycleCheck, "unknown.test.ts"], extraArgs: false, preset: "full" },
+  { targets: [lifecycleCheck], extraArgs: true, preset: "full" },
   { targets: [ciFailedTests], extraArgs: false, preset: "tooling" },
   { targets: [ciFailedTests, "unknown.test.ts"], extraArgs: false, preset: "full" },
   { targets: [ciFailedTests], extraArgs: true, preset: "full" },
@@ -403,6 +422,17 @@ it.each([
       targets.map((target) => ({ target })),
       extraArgs,
     ),
+  ).toBe(preset);
+});
+
+it.each([
+  { files: [statusText], extraArgs: false, preset: "runtime" },
+  { files: [statusText, "src/status/unknown.test.ts"], extraArgs: false, preset: "full" },
+  { files: [], extraArgs: false, preset: "full" },
+  { files: [statusText], extraArgs: true, preset: "full" },
+])("keeps CI source-unit workers $preset for $files", ({ files, extraArgs, preset }) => {
+  expect(
+    resolveCiVitestWorkerPreset([{ configs: [unitSrc], includePatterns: files }], extraArgs),
   ).toBe(preset);
 });
 

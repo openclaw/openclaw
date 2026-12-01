@@ -31,6 +31,8 @@ export function attributesSqliteStatements(operationLabel: string): boolean {
     operationLabel.startsWith("knowledge.") ||
     operationLabel === "session.lifecycle.delete" ||
     operationLabel === "cold transcript selection" ||
+    operationLabel === "cold transcript snapshot" ||
+    operationLabel === "session transcript search" ||
     operationLabel === "session context snapshot read"
   );
 }

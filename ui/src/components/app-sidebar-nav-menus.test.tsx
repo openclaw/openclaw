@@ -67,7 +67,7 @@ it("updates retained agent creation menu labels when the locale changes", async 
   const view = renderAgentMenu();
   flush();
   const menu = view.getByRole("menu", { hidden: true });
-  const row = view.getByRole("menuitem", { name: "Create new agent", hidden: true });
+  const row = view.getByRole("menuitem", { name: "New agent", hidden: true });
   expect(row.getAttribute("data-value")).toBe("command:new-agent");
 
   await i18n.setLocale("de");
