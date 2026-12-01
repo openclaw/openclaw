@@ -87,7 +87,7 @@ it.each(["session", "dispose"] as const)(
   },
 );
 
-it("refreshes after returning from login on the same Gateway connection", async () => {
+it("refreshes after login and retains confirmed readiness if a later refresh fails", async () => {
   let ready = false;
   const request = vi.fn(async (method: string) => (method === "talk.config" ? {} : catalog(ready)));
   connect(request);
@@ -100,6 +100,16 @@ it("refreshes after returning from login on the same Gateway connection", async 
   expect(picker).toMatchObject({ dictationStatus: "ready", open: false });
   expect(request).toHaveBeenCalledTimes(4);
   expect(request).toHaveBeenCalledWith("talk.catalog", {});
+
+  const failure = createDeferred<never>();
+  request.mockReturnValueOnce(failure.promise);
+  window.dispatchEvent(new Event("focus"));
+  const published = createDeferred();
+  const unsubscribe = picker.subscribe(() => published.resolve());
+  failure.reject(new Error("Catalog unavailable"));
+  await published.promise;
+  unsubscribe();
+  expect(picker).toMatchObject({ realtimeStatus: "ready", talkButtonVisible: true });
 });
 
 it.each([

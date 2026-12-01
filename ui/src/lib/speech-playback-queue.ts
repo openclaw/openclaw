@@ -1,11 +1,13 @@
 import type { TtsSpeakResult } from "@openclaw/gateway-protocol";
 import { chunkText } from "../../../packages/markdown-core/src/chunk-text.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { base64ToBytes } from "./bytes-base64.ts";
+import { listen } from "./reactive/listener.ts";
 import type { SpeechSegment } from "./speech-playback.ts";
 
 /**
  * Synthesis loop behind GatewaySpeechPlayback.speak, loaded on first use to keep it out of boot.
- * The playback class still owns the audio element, cancellation and generation checks.
+ * The playback owner primes the audio element and aborts this run when another takes over.
  */
 export async function synthesizeAndPlay(params: {
   client: GatewayBrowserClient;
@@ -13,12 +15,18 @@ export async function synthesizeAndPlay(params: {
   text: string | ReadableStream<SpeechSegment>;
   maxTextLength: number;
   signal: AbortSignal;
-  cancelled: Promise<undefined>;
   ready: Promise<void> | undefined;
-  current: () => boolean;
-  play: (result: TtsSpeakResult) => Promise<void>;
+  isCurrent: () => boolean;
+  audio: HTMLAudioElement;
 }): Promise<void> {
-  const { client, method, text, maxTextLength, cancelled, current } = params;
+  const { client, method, text, maxTextLength, signal } = params;
+  if (signal.aborted) {
+    return;
+  }
+  const current = () => !signal.aborted && params.isCurrent();
+  const cancelled = new Promise<undefined>((resolve) => {
+    listen(signal, "abort", () => resolve(undefined), { once: true });
+  });
   const reader = typeof text === "string" ? undefined : text.getReader();
   const chunks: Array<{ text: string; signal?: AbortSignal }> =
     typeof text === "string"
@@ -31,12 +39,14 @@ export async function synthesizeAndPlay(params: {
         if (chunk.signal?.aborted) {
           continue; // The producer withdrew this segment.
         }
-        const signal = chunk.signal
-          ? AbortSignal.any([params.signal, chunk.signal])
-          : params.signal;
+        const requestSignal = chunk.signal ? AbortSignal.any([signal, chunk.signal]) : signal;
         try {
           const result = await (reader
-            ? client.request<TtsSpeakResult>(method, { text: chunk.text }, { signal })
+            ? client.request<TtsSpeakResult>(
+                method,
+                { text: chunk.text },
+                { signal: requestSignal },
+              )
             : client.request<TtsSpeakResult>(method, { text: chunk.text }));
           return { result, signal: chunk.signal };
         } catch (error) {
@@ -73,7 +83,7 @@ export async function synthesizeAndPlay(params: {
         void pending.catch(() => undefined);
         continue;
       }
-      const playing = params.play(response.result);
+      const playing = playClip(params.audio, response.result, signal);
       if (reader) {
         pending = synthesizeNext();
         // A prefetched result can reject before the current clip finishes.
@@ -88,4 +98,44 @@ export async function synthesizeAndPlay(params: {
     // Unblock an outstanding read without cancelling the producer's stream.
     reader?.releaseLock();
   }
+}
+
+async function playClip(audio: HTMLAudioElement, result: TtsSpeakResult, signal: AbortSignal) {
+  const url = URL.createObjectURL(
+    new Blob([base64ToBytes(result.audioBase64)], { type: result.mimeType }),
+  );
+  audio.src = url;
+  audio.load();
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const finish = (error?: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      stopEnded();
+      stopError();
+      stopAbort();
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+      URL.revokeObjectURL(url);
+      if (error) {
+        reject(error);
+      } else {
+        resolve();
+      }
+    };
+    const stopEnded = listen(audio, "ended", () => finish(), { once: true });
+    const stopError = listen(
+      audio,
+      "error",
+      () => finish(new Error("The browser could not play the generated speech.")),
+      { once: true },
+    );
+    const stopAbort = listen(signal, "abort", () => finish(), { once: true });
+    void audio
+      .play()
+      .catch((error: unknown) => finish(error instanceof Error ? error : new Error(String(error))));
+  });
 }

@@ -1,6 +1,5 @@
 import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { patchSettings } from "../../app/settings.ts";
 import { focusComposerInput, selectComposerInput } from "../../lib/composer-input.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { adjustTextareaHeight } from "./components/chat-composer-dom.ts";
@@ -197,21 +196,9 @@ export class DirectDictationControl extends EventTarget {
         disabled: !enabled,
         readDictation: () => dictation,
         microphonePicker: {
-          devices: this.devicePicker.devices,
-          loading: this.devicePicker.loading,
-          open: this.devicePicker.open,
-          selectedDeviceId: inputDeviceId?.trim() ?? "",
+          ...this.devicePicker.menuProps(inputDeviceId),
           voiceActive: false,
-          issue: this.devicePicker.issue,
           showRealtimeCapability: false,
-          realtimeStatus: this.devicePicker.realtimeStatus,
-          dictationStatus: this.devicePicker.dictationStatus,
-          onOpen: this.devicePicker.handleOpen,
-          onClose: this.devicePicker.handleClose,
-          onSelect: (deviceId: string) => {
-            patchSettings({ realtimeTalkInputDeviceId: deviceId.trim() || undefined });
-            this.devicePicker.handleClose();
-          },
         },
         onDirectDictationStart: () => this.options.textarea.captureSelection(),
       },

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { Show, createSignal, createUniqueId, lazy, onSettled } from "solid-js";
+import { Show, createSignal, createUniqueId, lazy } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Kbd, KeyboardShortcut, ShortcutHint } from "../../../components/solid/kbd.tsx";
 import { Menu, type MenuEntry, type MenuHandle } from "../../../components/solid/menu.tsx";
@@ -17,6 +17,7 @@ import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import { ComposerContent } from "./chat-composer-content.tsx";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
+import type { MicrophoneMenuModel } from "./chat-composer-microphone-menu.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { MicrophoneActivity, voiceStatusLabel } from "./chat-voice-activity.tsx";
 
@@ -38,9 +39,8 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
   const menuId = createUniqueId();
   let handle: MenuHandle | undefined;
   let host!: HTMLDivElement;
-  let pointerDeviceSelection = false;
   const label = () => t("chat.composer.microphoneInput");
-  const [readItems, setReadItems] = createSignal<() => MenuEntry[]>();
+  const [content, setContent] = createSignal<MicrophoneMenuModel>();
   let focusOnReady = false;
   let focusLastOnReady = false;
   const items: MenuEntry[] = [
@@ -48,7 +48,7 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
       kind: "group",
       id: "microphone-menu-content",
       get items() {
-        return readItems()?.() ?? [];
+        return content()?.items() ?? [];
       },
       render: (renderItems) => (
         <ChatLazyBoundary
@@ -59,27 +59,11 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
           <MicrophoneMenu
             picker={props}
             renderItems={renderItems}
-            onDevicePointer={(pointer) => {
-              pointerDeviceSelection = pointer;
-            }}
-            onReady={(next) => {
-              setReadItems(() => next);
-              if (next && focusOnReady) {
-                onSettled(() => {
-                  const active = host.ownerDocument.activeElement;
-                  if (
-                    handle?.overlay.open &&
-                    (active === handle.overlay.surface || host.contains(active))
-                  ) {
-                    if (focusLastOnReady) {
-                      handle.itemElements().at(-1)?.focus({ preventScroll: true });
-                    } else {
-                      handle.focusFirst();
-                    }
-                  }
-                });
-              }
-            }}
+            blurTrigger={() => queueMicrotask(() => handle?.overlay.trigger?.blur())}
+            onReady={setContent}
+            focusRequest={() =>
+              focusOnReady && handle ? { host, handle, last: focusLastOnReady } : undefined
+            }
           />
         </ChatLazyBoundary>
       ),
@@ -122,25 +106,7 @@ export function renderMicrophonePickerSolid(props: MicrophonePickerProps) {
             props.onClose();
           }
         }}
-        onSelect={(item) => {
-          if (item.id.startsWith("device:")) {
-            const pointer = pointerDeviceSelection;
-            pointerDeviceSelection = false;
-            props.onSelect(item.id.slice("device:".length));
-            // Pointer selection should not leave the hover-revealed microphone expanded.
-            if (pointer) {
-              queueMicrotask(() => handle?.overlay.trigger?.blur());
-            }
-          } else if (item.id === "capability:realtime") {
-            props.onOpenTalkSettings?.();
-          } else if (item.id === "capability:dictation") {
-            props.onOpenDictationSettings?.();
-          } else if (item.id === "speech-api-key") {
-            props.onConfigureApiKey?.(undefined);
-          } else if (item.id.startsWith("api-key:")) {
-            props.onConfigureApiKey?.(item.id.slice("api-key:".length));
-          }
-        }}
+        onSelect={(item) => content()?.select(item.id)}
       />
     </div>
   );

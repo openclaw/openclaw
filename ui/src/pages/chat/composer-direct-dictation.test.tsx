@@ -75,25 +75,6 @@ vi.mock("./composer-dictation.ts", async (importOriginal) => ({
   ComposerDictationOwner: dictationHarness.Controller,
 }));
 
-vi.mock("./composer-microphone-picker.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./composer-microphone-picker.ts")>()),
-  ComposerMicrophoneOwner: class {
-    devices = [];
-    loading = false;
-    open = false;
-    issue = null;
-    realtimeStatus = "ready";
-    dictationStatus = "ready";
-    subscribe() {
-      return () => {};
-    }
-    syncCatalog() {}
-    handleOpen() {}
-    handleClose() {}
-    dispose() {}
-  },
-}));
-
 import {
   createDirectDictationTextarea,
   DirectDictationControl,
@@ -108,9 +89,12 @@ function fixture(
   const onMessage = vi.fn();
   const onError = vi.fn();
   const onSubmit = vi.fn();
+  const client = createTestGatewayClient((method) =>
+    method === "talk.catalog" ? { transcription: { ready: true }, realtime: { ready: true } } : {},
+  );
   const control = new DirectDictationControl({
     textarea: { captureSelection, insertTranscript } as never,
-    getClient: () => ({}) as never,
+    getClient: () => client,
     isConnected: () => true,
     canCommit: () => true,
     onMessage,
@@ -118,6 +102,7 @@ function fixture(
     onSubmit,
     ...options,
   });
+  onTestFinished(() => control.dispose());
   return { control, captureSelection, insertTranscript, onMessage, onError, onSubmit };
 }
 
@@ -183,7 +168,6 @@ describe("DirectDictationControl", () => {
     expect(captureSelection).toHaveBeenCalledOnce();
     expect(dictationHarness.controllers[0]?.startDirect).toHaveBeenCalledOnce();
     expect(onError).not.toHaveBeenCalled();
-    control.dispose();
   });
 
   it("keeps text from Stop and submits only after the Send check commits", async () => {
@@ -265,7 +249,6 @@ describe("DirectDictationControl", () => {
       getClient: () => client,
       onSubmit,
     });
-    onTestFinished(() => control.dispose());
     const { container, update } = mountControl(control);
     const dictation = expectDefined(
       dictationHarness.controllers[0],

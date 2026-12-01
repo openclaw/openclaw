@@ -180,21 +180,16 @@ function PaneComposer(props: ChatComposerProps & { questions: ComposerQuestions 
       state.tasks()?.syncDraft(current.visibleDraft);
       const options = current.dictationOptions;
       voice.picker.syncCatalog(options.client, options.connected, options.sessionKey);
-      const layout = currentProps.talkButtonLayout;
-      const status = voice.picker.realtimeStatus;
+      const layout = current.talkButtonLayout;
+      const visible = voice.picker.talkButtonVisible;
       if (
         layout &&
         options.connected &&
-        currentProps.onToggleRealtimeTalk &&
-        (status === "ready" || status === "unavailable")
+        visible !== undefined &&
+        (layout !== previous?.context.talkButtonLayout ||
+          visible !== previous?.context.runControlsProps.talkReady)
       ) {
-        const visible = status === "ready";
-        if (
-          layout.visible !== visible ||
-          previous?.context.runControlsProps.talkReady !== visible
-        ) {
-          layout.record(visible);
-        }
+        layout.record(visible);
       }
       voice.dictation.update(options);
       prediction.sync(predictions);

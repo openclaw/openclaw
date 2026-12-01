@@ -2,6 +2,7 @@ import type { TalkCatalogResult, TalkConfigResult } from "@openclaw/gateway-prot
 import { roleScopesAllow } from "../../../../src/shared/operator-scope-compat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
+import { patchSettings } from "../../app/settings.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import {
   discoverRealtimeTalkInputs,
@@ -72,6 +73,8 @@ export class ComposerMicrophoneOwner extends EventTarget {
   private stopFocus: (() => void) | undefined;
   canConfigure = true;
   realtimeStatus: ComposerTalkCapabilityStatus = "unknown";
+  // Undefined while the first verdict for this scope is outstanding; a failed read settles false.
+  talkButtonVisible: boolean | undefined;
   dictationStatus: ComposerTalkCapabilityStatus = "unknown";
   apiKeyProviders: VoiceApiKeyProviders = {};
   splitTalkMissing: SplitTalkMissing | undefined;
@@ -80,6 +83,24 @@ export class ComposerMicrophoneOwner extends EventTarget {
 
   subscribe(listener: () => void) {
     return listen(this, "change", listener);
+  }
+
+  menuProps(inputDeviceId?: string) {
+    return {
+      devices: this.devices,
+      loading: this.loading,
+      open: this.open,
+      issue: this.issue,
+      selectedDeviceId: inputDeviceId?.trim() ?? "",
+      realtimeStatus: this.realtimeStatus,
+      dictationStatus: this.dictationStatus,
+      onOpen: this.handleOpen,
+      onClose: this.handleClose,
+      onSelect: (deviceId: string) => {
+        patchSettings({ realtimeTalkInputDeviceId: deviceId.trim() || undefined });
+        this.handleClose();
+      },
+    };
   }
 
   syncCatalog(client: GatewayBrowserClient | null, connected: boolean, sessionKey?: string): void {
@@ -108,6 +129,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     this.catalogSessionKey = sessionKey;
     this.catalogRequest++;
     this.realtimeStatus = canRead ? "unknown" : "unavailable";
+    this.talkButtonVisible = canRead ? undefined : false;
     this.dictationStatus = canRead || canDictate ? "unknown" : "unavailable";
     this.apiKeyProviders = {};
     this.splitTalkMissing = undefined;
@@ -257,6 +279,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
       }
     } finally {
       if (request === this.catalogRequest) {
+        this.talkButtonVisible = this.realtimeStatus === "ready";
         this.dispatchEvent(new Event("change"));
       }
     }
