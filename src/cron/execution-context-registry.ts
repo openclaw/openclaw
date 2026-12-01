@@ -4,6 +4,7 @@
  * targets it needs. Leaf module: agent tools import it without cron's graph.
  */
 import type { OperationalRunInstanceRef } from "../agents/operational-run-instance.js";
+import type { TelegramPostingRestriction } from "../channels/telegram-posting-restrictions.types.js";
 import type { ScheduledMemoryParent } from "../plugins/memory-audience.js";
 import type {
   ScheduledExecutionContextResult,
@@ -32,6 +33,7 @@ export function bindScheduledExecutionContext(
  * effect so a reset or removed parent, or a settled run, refuses the write.
  */
 export type ScheduledToolTargets = Readonly<{
+  telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
   boardSessionKey: string;
   assertCurrent: () => void;
   /**
@@ -75,6 +77,7 @@ export function readScheduledToolTargets(
   const { memory } = context.resources;
   return {
     boardSessionKey: context.resources.boardSessionKey,
+    telegramPostingRestrictions: context.telegramPostingRestrictions,
     assertCurrent: context.assertCurrent,
     ...(ownerRecheck ? { assertOwnerCurrent: ownerRecheck } : {}),
     ...(context.principal.kind === "ingress" ? {} : { placement: context.placement }),

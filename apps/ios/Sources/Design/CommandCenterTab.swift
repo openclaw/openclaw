@@ -447,7 +447,7 @@ struct CommandSessionsScreen: View {
                     name: name,
                     sessions: self.sourceSessions,
                     refresh: self.refreshSessions,
-                    openSession: self.openSessionKey,
+                    openSession: { self.openSessionKey($0) },
                     accessory: { EmptyView() })
                     .padding(.top, topPadding)
             }
@@ -461,7 +461,7 @@ struct CommandSessionsScreen: View {
         let isUnread = session.unread == true
         let mainSessionKey = self.resolvedMainSessionKey
         return Button {
-            self.openSessionKey(session.key)
+            self.openSessionKey(session.key, preview: session)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 RootSidebarIcon.listMark(systemName: RootSidebarIcon.sessionSymbol)
@@ -734,8 +734,8 @@ struct CommandSessionsScreen: View {
         "\(self.appModel.chatViewModelIdentityID):\(self.statusScope.rawValue):\(self.refreshNonce)"
     }
 
-    private func openSessionKey(_ key: String) {
-        self.appModel.openChat(sessionKey: key)
+    private func openSessionKey(_ key: String, preview: OpenClawChatSessionEntry? = nil) {
+        self.appModel.openChat(sessionKey: key, preview: preview)
         self.dismiss()
         self.openChat()
     }

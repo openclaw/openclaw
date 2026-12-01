@@ -12,6 +12,7 @@ import {
   createOAuthRefreshCredential as createCredential,
   oauthRefreshReplacementCases,
   oauthRefreshFailureFallbackCases,
+  dpopCredential,
 } from "./credential-fixtures.test-support.js";
 import { inlineAuthProfileCredentialSchema } from "./credential-schema.js";
 import * as externalCliSync from "./external-cli-sync.js";
@@ -176,6 +177,54 @@ afterEach(async () => {
 });
 
 describe("OAuth refresh generation fence", () => {
+  it("persists and refresh-merges a device-bound grant through durable settlement", async ({
+    agentDir,
+  }) => {
+    const profileId = "openai:default";
+    const refreshExpiresAt = Date.now() + 3_600_000;
+    const original = expiredCredential();
+    original.dpop = dpopCredential;
+    original.refreshExpiresAt = refreshExpiresAt;
+    saveCredential(profileId, original, agentDir);
+    const reloaded = loadPersistedAuthProfileStore(agentDir)?.profiles[profileId];
+    expect(reloaded).toEqual(original);
+    const refreshCredential = vi.fn(async (credential: OAuthCredential) => {
+      expect(credential.dpop).toEqual(dpopCredential);
+      expect(credential.refreshExpiresAt).toBe(refreshExpiresAt);
+      return {
+        access: "rotated-access",
+        refresh: "rotated-refresh",
+        expires: Date.now() + 600_000,
+        dpop: { ...dpopCredential, nonce: "rotated-nonce" },
+        refreshExpiresAt: refreshExpiresAt + 600_000,
+      };
+    });
+    mockOAuthProviderOperations({ refreshCredential });
+    await expect(
+      resolve(createOAuthManager(), profileId, original, agentDir),
+    ).resolves.toMatchObject({
+      apiKey: "rotated-access",
+    });
+    expect(loadPersistedAuthProfileStore(agentDir)?.profiles[profileId]).toMatchObject({
+      access: "rotated-access",
+      refresh: "rotated-refresh",
+      dpop: { jwk: dpopCredential.jwk, nonce: "rotated-nonce" },
+      refreshExpiresAt: refreshExpiresAt + 600_000,
+    });
+  });
+
+  it("does not refresh an expired grant through serialized auth storage", async () => {
+    const original = oauth("expired-access", "expired-refresh", {
+      expires: 1,
+      refreshExpiresAt: 1,
+    });
+    const persisted = serializedStore(original);
+    const refresh = vi.fn<Refresh>();
+    await expect(persisted.run(refresh)).resolves.toBeNull();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(persisted.read()).toEqual(original);
+  });
+
   it("keeps serialized provider I/O outside locks and settles after observer timeout", async () => {
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const expired = expiredCredential();
@@ -481,7 +530,7 @@ describe("OAuth refresh generation fence", () => {
     });
   });
 
-  it.for(["unsupported", "terminal"] as const)(
+  it.for(["unsupported", "terminal", "expired-grant"] as const)(
     "preserves a %s credential without provider I/O",
     async (kind, { agentDir }) => {
       const profileId = kind === "unsupported" ? "unowned:default" : "openai:default";
@@ -489,6 +538,7 @@ describe("OAuth refresh generation fence", () => {
         provider: kind === "unsupported" ? "unowned" : "openai",
         expires: 1,
         accountId: "acct-123",
+        ...(kind === "expired-grant" ? { refreshExpiresAt: 1 } : {}),
       });
       const credential =
         kind === "terminal"

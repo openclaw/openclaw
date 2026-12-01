@@ -147,18 +147,16 @@ private struct ChatActivityPillButton: View {
         if !self.pill.avatarKeys.isEmpty {
             ChatSubagentAvatarStack(keys: self.pill.avatarKeys, canWave: self.canWave)
         } else if let symbol = self.pill.symbol {
-            Image(systemName: symbol)
-                .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .subheadline))
-                .foregroundStyle(Self.color(self.pill.labelTone == .attention ? .attention : .muted))
-                .overlay(alignment: .bottomTrailing) {
-                    if let badge = self.pill.badge {
-                        ChatActivityBadgeMark(badge: badge)
-                            .offset(x: 5, y: 4)
-                    }
-                }
-                .padding(.trailing, self.pill.badge == nil ? 0 : 3)
+            ChatActivityCutoutGlyph(badge: self.pill.badge) { self.glyph(symbol) }
                 .accessibilityHidden(true)
         }
+    }
+
+    private func glyph(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(OpenClawChatTypography.body(size: 15, weight: .medium, relativeTo: .subheadline))
+            .foregroundStyle(Self.color(self.pill.labelTone == .attention ? .attention : .muted))
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder
@@ -210,27 +208,92 @@ private struct ChatActivityFadingLabel<Content: View>: View {
     }
 }
 
-struct ChatActivityBadgeMark: View {
+/// A pill's status: the product's ring spinner while work runs, otherwise a small glyph in the state's ink.
+/// It draws no plate of its own, so it sits on whatever surface holds it (glass, material, a sheet).
+struct ChatActivityStatusMark: View {
     let badge: ChatActivityPill.Badge
+    /// The mark's box; symbols and the ring scale from it.
+    var size: CGFloat = 10
 
     var body: some View {
         Group {
             switch self.badge.mark {
             case .spinner:
-                ProgressView()
-                    .controlSize(.mini)
-                    .tint(OpenClawChatTheme.muted)
-                    .scaleEffect(0.8)
+                OpenClawRingSpinner(lineWidth: self.size >= 14 ? 1.75 : 1.5)
+                    .foregroundStyle(OpenClawChatTheme.assistantText)
+                    .padding(self.size >= 14 ? 1.5 : 0.5)
             case let .symbol(name):
                 Image(systemName: name)
-                    .font(.system(size: 8, weight: .bold))
-                    .foregroundStyle(ChatActivityPillButton
-                        .color(self.badge.tone == .neutral ? .neutral : self.badge.tone))
+                    .font(.system(size: self.symbolSize(name), weight: self.size >= 14 ? .semibold : .bold))
+                    .foregroundStyle(Self.ink(self.badge.tone))
             }
         }
-        .frame(width: 12, height: 12)
-        .background(Circle().fill(Color(uiColor: .systemBackground)))
-        .accessibilityHidden(true)
+        .frame(width: self.size, height: self.size)
+    }
+
+    private func symbolSize(_ name: String) -> CGFloat {
+        let scale: CGFloat = switch name {
+        case "clock", "exclamationmark.triangle.fill": 0.9
+        case "stop.fill": 0.62
+        default: 0.8
+        }
+        return (self.size * scale).rounded()
+    }
+
+    /// Neutral and muted marks stay in the pill's secondary ink; color is kept for the outcome itself.
+    static func ink(_ tone: ChatActivityPill.Tone) -> Color {
+        switch tone {
+        case .neutral, .muted: OpenClawChatTheme.muted
+        case .attention: ChatPRInk.amber
+        case .problem: ChatPRInk.red
+        }
+    }
+}
+
+private enum ChatActivityCutoutMetrics {
+    static let mark: CGFloat = 10
+    /// The ring of the glyph cut away around the mark.
+    static let gap: CGFloat = 1.5
+    /// The mark's center sits this far inside the glyph's lower trailing corner.
+    static let inset = CGSize(width: -1, height: -1.5)
+}
+
+/// The task glyph with its status tucked into the lower trailing corner, as the Control UI's composite icon. A
+/// ring of the glyph is cut away around the mark instead of painting a plate behind it.
+private struct ChatActivityCutoutGlyph<Glyph: View>: View {
+    let badge: ChatActivityPill.Badge?
+    @ViewBuilder let glyph: () -> Glyph
+    private typealias Metrics = ChatActivityCutoutMetrics
+
+    var body: some View {
+        if let badge = self.badge {
+            self.glyph()
+                .mask {
+                    GeometryReader { proxy in
+                        ZStack(alignment: .topLeading) {
+                            Rectangle().padding(-6)
+                            Circle()
+                                .frame(width: Metrics.mark + 2 * Metrics.gap, height: Metrics.mark + 2 * Metrics.gap)
+                                .position(
+                                    x: proxy.size.width + Metrics.inset.width,
+                                    y: proxy.size.height + Metrics.inset.height)
+                                .blendMode(.destinationOut)
+                        }
+                        .compositingGroup()
+                    }
+                }
+                .overlay {
+                    GeometryReader { proxy in
+                        ChatActivityStatusMark(badge: badge, size: Metrics.mark)
+                            .position(
+                                x: proxy.size.width + Metrics.inset.width,
+                                y: proxy.size.height + Metrics.inset.height)
+                    }
+                }
+                .padding(.trailing, 3)
+        } else {
+            self.glyph()
+        }
     }
 }
 

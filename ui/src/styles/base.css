@@ -125,13 +125,17 @@
   --session-header-control-active-color: var(--icon-active);
   --rail-header-title-size: var(--control-ui-text-sm);
   --rail-header-title-weight: 600;
-  --rail-divider-color: var(--border);
+  /* One hairline separates every shell region: sidebar, panel headers and
+     resizable panel edges. It is ink over whatever surface it crosses, so it
+     reads the same on the rail, the canvas and an elevated panel. */
+  --shell-divider-color: color-mix(in srgb, var(--text) 4.5%, transparent);
+  --rail-divider-color: var(--shell-divider-color);
   --rail-divider-size: 1px;
   --resize-handle-size: 6px;
   --resize-handle-line-size: 1px;
   --shell-divider-size: var(--resize-handle-line-size);
   --resize-handle-active-line-size: 2px;
-  --resize-handle-rest-color: color-mix(in srgb, var(--border) 74%, transparent);
+  --resize-handle-rest-color: var(--shell-divider-color);
   --resize-handle-active-color: color-mix(in srgb, var(--text) 42%, transparent);
 
   /*

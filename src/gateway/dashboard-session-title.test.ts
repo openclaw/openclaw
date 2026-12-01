@@ -105,7 +105,7 @@ function expectCalls(count: number, ...fns: Array<{ mock: { calls: unknown[][] }
   }
 }
 
-function worktreeRequest(params = titleParams()) {
+function worktreeRequest(params: ReturnType<typeof titleParams>) {
   const callbacks = { onError: vi.fn(), onTitleStateChanged: vi.fn() };
   return { ...callbacks, worktree: generateWorktreeSessionTitle({ ...params, ...callbacks }) };
 }

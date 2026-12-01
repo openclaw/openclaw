@@ -608,6 +608,7 @@ export async function resolveSessionMutationAuthorizationAsync(
           ),
           participationAuthority: childParticipation?.authority,
           assertCurrent: authorization.assertAdmittedInputCurrent ?? authorization.assertCurrent,
+          assertFenceCurrent: authorization.assertAdmittedInputCurrent,
           release: retain(),
         }),
         release: () => {

@@ -13,6 +13,7 @@ import type {
   ChatGuardianNotice,
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
+import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import type { DraftPreferenceState } from "../new-session/draft-preference-state.ts";
 import type { PendingChatAbort } from "./chat-abort-request.ts";
 import type { ChatErrorState } from "./chat-error-state.ts";
@@ -49,7 +50,7 @@ export type ChatPageHost = ChatHost &
     reviewQueuedMessageEdit?: () => void;
     captureComposerRecoveryReload?: () => () => Promise<boolean>;
     chatMetadataIsPresented?: () => boolean;
-    chatSessionCommandCatalog?: import("./chat-session-commands.ts").ChatSessionCommandCatalog;
+    chatSessionCommandCatalog?: { scope: string; commands: readonly SlashCommandDef[] };
     accessPreferences?: DraftPreferenceState;
     assistantName: string;
     assistantAvatar: string | null;

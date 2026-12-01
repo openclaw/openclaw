@@ -93,7 +93,7 @@ function applyCronReceiptMutation(
     if (current?.state.runningAtMs !== undefined) {
       // Each committed edit must remain distinct when a passive editor observed an older run.
       nextJob.state.runningScheduleChangeId = randomUUID();
-    } else {
+    } else if (nextJob.schedule.kind !== "every") {
       delete nextJob.state.runningScheduleChangeId;
     }
   }

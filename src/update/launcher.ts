@@ -7,7 +7,7 @@ import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
 import { LINK_SOURCE } from "./link-source.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
 
-const LAUNCHER_FORMAT = 5;
+const LAUNCHER_FORMAT = 4;
 // Both starts share the wall-clock ceiling; migration keeps the full allowance.
 export const TRIAL_BUDGET_MS = 20 * 60 * 1000;
 // A reported healthy host needed 496 seconds for agent preparation before ready.
@@ -31,6 +31,10 @@ const budget = ${TRIAL_BUDGET_MS};
 const postUpgradeBudget = ${POST_UPGRADE_BUDGET_MS};
 const valueFlags = new Set(${JSON.stringify([...ROOT_VALUE_FLAGS, ...GATEWAY_RUN_VALUE_FLAGS, "--task-supervisor-child"])});
 const args = process.argv.slice(2);
+// Container routing belongs to the CLI, before any host Gateway start or retry.
+const containerOption = args.find(arg => arg === "--" || arg === "--container" || arg.startsWith("--container="));
+const containerTarget = process.env.OPENCLAW_CLI_CONTAINER_BYPASS !== "1" &&
+  (process.env.OPENCLAW_CONTAINER?.trim() || (containerOption && containerOption !== "--"));
 const childArgs = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--task-supervisor") continue;
@@ -48,7 +52,7 @@ for (let i = 0; i < args.length; i++) {
   else if (valueFlags.has(arg)) i++;
   else if (["-h", "--help", "-V", "--version"].includes(arg)) informational = true;
 }
-const gatewayRun = !informational && positionals[0] === "gateway" &&
+const gatewayRun = !containerTarget && !informational && positionals[0] === "gateway" &&
   (positionals.length === 1 || (positionals.length === 2 && positionals[1] === "run"));
 globalThis[Symbol.for("openclaw.gitReleaseLauncher")] = fileURLToPath(import.meta.url);
 const linked = (target) => path.resolve(prefix, target);

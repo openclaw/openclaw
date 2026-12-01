@@ -14,7 +14,7 @@ const loadConversationRuntime = createLazyRuntimeModule(
 );
 
 export async function resolveDiscordPreflightRoute(params: {
-  preflight: DiscordMessagePreflightParams;
+  preflight: Pick<DiscordMessagePreflightParams, "cfg" | "data" | "accountId">;
   author: User;
   isDirectMessage: boolean;
   isGroupDm: boolean;

@@ -1,5 +1,12 @@
+import { writeFile } from "node:fs/promises";
+import { createServer } from "node:https";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { closeHttpServer, listenLoopback } from "../test/helpers/gateway-integration-fixtures.js";
+import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../test/helpers/tls-fixture.js";
+import type { OpenClawConfig } from "./config/types.openclaw.js";
 import { readActiveGatewayLockPort } from "./infra/gateway-lock.js";
+import { withTestDir } from "./test-helpers/temp-dir.js";
 
 vi.mock("./infra/gateway-lock.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./infra/gateway-lock.js")>()),
@@ -8,7 +15,9 @@ vi.mock("./infra/gateway-lock.js", async (importOriginal) => ({
 
 describe("Docker healthcheck", () => {
   const fetch = vi.fn<typeof globalThis.fetch>();
-  const loadConfigAsync = vi.fn(async () => ({ gateway: { port: 19002 } }));
+  const loadConfigAsync = vi.fn(async (): Promise<OpenClawConfig> => ({
+    gateway: { port: 19002 },
+  }));
   const createConfigIO = vi.fn(() => ({ loadConfigAsync }));
   const configModuleLoaded = vi.fn();
   let probeDockerGatewayHealth: typeof import("./docker-healthcheck.js").probeDockerGatewayHealth;
@@ -68,6 +77,27 @@ describe("Docker healthcheck", () => {
 
     await expect(probeDockerGatewayHealth()).resolves.toBe(true);
     expect(fetch).toHaveBeenCalledWith("http://127.0.0.1:19002/healthz");
+  });
+
+  it("recognizes a live TLS Gateway using only its public certificate", async () => {
+    vi.unstubAllGlobals();
+    await withTestDir({ prefix: "docker-healthcheck-tls-" }, async (dir) => {
+      const certPath = path.join(dir, "gateway.pem");
+      await writeFile(certPath, TEST_TLS_CERT_PEM);
+      const server = createServer(
+        { cert: TEST_TLS_CERT_PEM, key: TEST_TLS_KEY_PEM },
+        (req, res) => {
+          res.writeHead(req.url === "/healthz" ? 200 : 404).end();
+        },
+      );
+      try {
+        vi.stubEnv("OPENCLAW_GATEWAY_PORT", new URL(await listenLoopback(server)).port);
+        loadConfigAsync.mockResolvedValueOnce({ gateway: { tls: { enabled: true, certPath } } });
+        await expect(probeDockerGatewayHealth()).resolves.toBe(true);
+      } finally {
+        await closeHttpServer(server);
+      }
+    });
   });
 
   it("reports an unsuccessful or unreachable liveness endpoint as unhealthy", async () => {
