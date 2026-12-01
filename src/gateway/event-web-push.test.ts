@@ -181,11 +181,8 @@ function setCompletionSession() {
   });
 }
 
-const visibleMessage = { role: "assistant", content: [{ type: "text", text: "Finished." }] };
-const visibleFinal = { state: "final", runId: "run-1", message: visibleMessage };
-
 function finishAgent(delivery = createDelivery(), data: object = {}, opts?: GatewayBroadcastOpts) {
-  delivery.handleEvent("chat", { ...visibleFinal, ...data }, opts);
+  delivery.handleEvent("chat", { state: "final", runId: "run-1", ...data }, opts);
 }
 
 const gatewayConfig = (): OpenClawConfig => ({
@@ -508,24 +505,10 @@ describe("event Web Push classification", () => {
     expect(mocks.send.mock.calls[0]?.[0].payload).not.toHaveProperty("icon");
   });
 
-  it.each([
-    undefined,
-    null,
-    { role: "assistant", content: [{ type: "text", text: "NO_REPLY" }] },
-    { role: "assistant", display: false, content: [{ type: "text", text: "Internal." }] },
-    { role: "assistant", provider: "openclaw", model: "gateway-injected" },
-  ])("does not notify completion without a visible final message: %j", async (message) => {
-    finishAgent(undefined, { message });
-    if (mocks.hasSubscriptions.mock.calls.length > 0) {
-      await authorityCompleted.promise;
-    }
-    expect(mocks.send).not.toHaveBeenCalled();
-  });
-
   it("waits for final completion after a parent yields to its children", async () => {
     const delivery = createDelivery();
     delivery.handleEvent("chat", { state: "delta", runId: "run-1" });
-    finishAgent(delivery, { yielded: true });
+    delivery.handleEvent("chat", { state: "final", runId: "run-1", yielded: true });
     await Promise.resolve();
     expect(mocks.send).not.toHaveBeenCalled();
     finishAgent(delivery, { sessionKey: "agent:research:thread.1" });
@@ -592,7 +575,7 @@ describe("event Web Push classification", () => {
     ["question.requested", { id: "question:1" }, "ask/question%3A1"],
     [
       "chat",
-      { ...visibleFinal, sessionKey: "agent:research:thread.1" },
+      { state: "final", runId: "run-1", sessionKey: "agent:research:thread.1" },
       "chat/research/thread%2E1",
     ],
     [
@@ -654,7 +637,7 @@ describe("event Web Push classification", () => {
 
       createEventWebPushDelivery(() => ({}), viewers.declarations).handleEvent(
         event,
-        { ...visibleFinal, runId: "viewed-run", id: "question-1" },
+        { state: "final", runId: "viewed-run", id: "question-1" },
         researchContext,
       );
 
@@ -665,6 +648,19 @@ describe("event Web Push classification", () => {
       expect(sent).toEqual(expected);
     },
   );
+
+  it("does not treat injected transcript updates as agent completion", async () => {
+    finishAgent(undefined, {
+      runId: "inject-message-1",
+      message: {
+        role: "assistant",
+        provider: "openclaw",
+        model: "gateway-injected",
+      },
+    });
+    await Promise.resolve();
+    expect(mocks.send).not.toHaveBeenCalled();
+  });
 
   it("honors implied question scopes without notifying read-only devices", async () => {
     const admin = makeSubscription("admin");

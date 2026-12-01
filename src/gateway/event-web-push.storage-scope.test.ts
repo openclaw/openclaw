@@ -231,11 +231,7 @@ it("orders binding and pairing reads before rebinding without retaining provider
   const warnings = createWarnLogCapture("web-push-storage-scope");
   onTestFinished(() => warnings.cleanup());
   const delivery = createEventWebPushDelivery(() => ({}));
-  delivery.handleEvent("chat", {
-    state: "final",
-    runId: "scope-run",
-    message: { role: "assistant", content: [{ type: "text", text: "Finished." }] },
-  });
+  delivery.handleEvent("chat", { state: "final", runId: "scope-run" });
   await selected.promise;
   const mutation = upsertBinding(stateDir, "profile-b", 2);
   try {
