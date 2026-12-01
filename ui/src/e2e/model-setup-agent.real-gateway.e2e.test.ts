@@ -84,10 +84,16 @@ suite.define(() => {
           { entry: "new", url: "/new?agent=research", expected: "research" },
           { entry: "override", url: "/new?agent=research", expected: "main" },
           { entry: "direct", url: "/settings/model-providers", expected: "main" },
-          { entry: "first-run", url: "/settings/model-providers?firstRun=1", expected: "research" },
+          { entry: "first-run", url: "/settings/model-setup?firstRun=1", expected: "research" },
         ];
         for (const scenario of cases) {
           const previousRequests = fixture.loginAgents.length;
+          if (scenario.entry === "first-run") {
+            // Beta keeps first-run setup separate from Models and uses the Chat agent.
+            await page.goto(loginOrigin + "/chat/research");
+            await waitForControlUiGatewayReady(page);
+            await page.locator("[data-chat-model-setup]").first().waitFor();
+          }
           await page.goto(loginOrigin + scenario.url);
           await waitForControlUiGatewayReady(page);
           if (["chat", "new", "override"].includes(scenario.entry)) {
@@ -109,8 +115,15 @@ suite.define(() => {
               await selectedAgent.filter({ hasText: "Atlas" }).waitFor();
             }
           }
-          await page.locator("[data-models-catalog-search]").fill(loginProvider);
-          await page.locator(`[data-models-catalog-provider="${loginProvider}"] button`).click();
+          if (scenario.entry === "first-run") {
+            await page.locator(".model-setup [data-models-connect]").click();
+            await page.locator("[data-models-login-search]").fill(loginProvider);
+            await page.locator(`[data-models-login-provider="${loginProvider}"]`).click();
+            await page.getByRole("button", { name: "Fixture browser sign-in" }).click();
+          } else {
+            await page.locator("[data-models-catalog-search]").fill(loginProvider);
+            await page.locator(`[data-models-catalog-provider="${loginProvider}"] button`).click();
+          }
           const link = page.locator(".wizard-step__external-link");
           await link.waitFor();
           const popup = context.waitForEvent("page");
