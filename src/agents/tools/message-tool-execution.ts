@@ -428,7 +428,7 @@ function* createMessageToolSteps(
         params,
         action,
         requestedChannel,
-        fallbackChannel: effectiveCurrentChannel.currentChannelProvider,
+        toolContext: effectiveCurrentChannel,
         agentId: resolvedAgentId,
       });
       const scope = resolveMessageSecretScope({
