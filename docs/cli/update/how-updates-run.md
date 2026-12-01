@@ -103,7 +103,7 @@ updaters cannot add the new warning to their update reports.
 If the resolved registry package version equals the installed version without changing the selected channel or installation method, or the Git release is already current and its runtime passes artifact verification, plugin convergence still runs; if plugins and runtime artifacts remain unchanged, the run finishes `skipped` with reason `already-current`. Git currentness checks compare the selected source with the running release, not just the checkout's `HEAD`.
 Runtime maintenance can therefore succeed without changing the Git revision.
 A same-version explicit `--channel` or installation-method change finishes successfully.
-Changed plugins restart a running managed Gateway unless `--no-restart` is set; retained exact pins produce the same advisories as a core update without requiring a restart.
+Changed plugins restart a running managed Gateway unless `--no-restart` is set; retained exact pins produce the same advisories as a core update without requiring a restart. Plugin record rewrites that change only resolution, installation, or capability acceptance timestamps are not plugin changes: they do not reload plugins or restart the Gateway.
 
 If a Git runtime has missing or unverified artifacts, matching source alone does not make it current.
 Verification checks the build commit, both build stamps, runtime entry, Control UI assets, version, and build identity.
@@ -1027,9 +1027,10 @@ installed updater whenever that updater runs the pass itself.
 
 Package updates capture verified SQLite backups before live Doctor migrations.
 The shared database and every discovered agent database are saved beside the
-retained package in `<package-backup>.databases`. Snapshot names use the backup
-archive's source-path layout so their original destinations remain identifiable
-after detailed run history is compacted. The report retains the directory location;
+retained package in `<package-backup>.databases`. To identify a copy after detailed
+run history is compacted, look up its relative filename (for example, `payload/0.sqlite`)
+in that directory's `sources.json`. The value is the original absolute database path.
+Older backups encode that path in the snapshot's directory names. The report retains the directory location;
 per-file paths, schema versions, and digests appear in bounded diagnostics. Committed WAL data is included in each
 standalone snapshot. The snapshot needs what it writes: the total SQLite family
 bytes, plus the larger of one family of private staging during capture and, on

@@ -54,6 +54,7 @@ type SidebarProjectionInput = {
   sections?: SidebarSessionSection<SidebarRecentSession>[];
   /** Personal pins render in the Pinned section above these sections, never twice. */
   pinnedKeys?: ReadonlySet<string>;
+  personalPins?: readonly SidebarRecentSession[];
   pinTime?: number;
   grouping: SidebarSessionsGrouping;
   knownGroups: string[] | undefined;
@@ -554,18 +555,24 @@ export class SidebarSessionProjection {
       this.#observeSubtitle(session, input.subtitle);
       pending.push(...session.children);
     }
+    const pinnedKeys = input.pinnedKeys ?? new Set<string>();
+    // A filtered pin can briefly have no children while its Gateway membership arrives.
+    const pinsSettled =
+      input.listLoaded &&
+      !input.referencedRows?.some((row) => row.loadingChildren && pinnedKeys.has(row.key));
     for (const key of staleKeys) {
-      this.children.delete(key);
+      if (input.ownerFilter !== "involvingMe" || !pinnedKeys.size || pinsSettled) {
+        this.children.delete(key);
+      }
       this.#heldSubtitles.delete(key);
     }
 
-    const { grouping, knownGroups, selfOwnerId, sectionOrder, catalogIds } = input;
+    const { grouping } = input;
     const hideEmptyGroups =
       input.listLoaded &&
       (input.emptyGroupsMode === "always" ||
         (input.emptyGroupsMode === "filtering" &&
           (input.ownerFilter !== null || input.statusFilter !== "all")));
-    const pinnedKeys = input.pinnedKeys ?? new Set<string>();
     const sections =
       input.sections ??
       groupSidebarSessionRows(
@@ -574,13 +581,7 @@ export class SidebarSessionProjection {
               (row) => !isListedInPinnedSection(row, pinnedKeys, input.pinTime ?? Date.now()),
             )
           : input.rows,
-        {
-          grouping,
-          knownGroups,
-          selfOwnerId,
-          sectionOrder,
-          catalogIds,
-        },
+        input,
       ).filter(
         (section) =>
           section.id !== "pinned" &&

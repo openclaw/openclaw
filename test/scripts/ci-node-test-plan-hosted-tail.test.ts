@@ -7,8 +7,11 @@ import {
   type CompactNodeTestShard,
   createNodeTestShardBundles,
   createNodeTestShards,
+  createSelectedNodeTestShardBundles,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { isRuntimeTestFileIncluded } from "../../scripts/lib/ci-runtime-test-eligibility.mts";
+import * as testTimings from "../../scripts/lib/ci-test-timings.mts";
+import { createCompactSplitTimingGeneration } from "../../scripts/lib/vitest-shard-metadata.mts";
 
 const options = {
   compact: true,
@@ -22,9 +25,12 @@ const options = {
   includePrExemptRuntimeTests: true,
 } as const;
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
-it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) => {
+function expectBoundedHostedGroups(mode: "push" | "main" | "full") {
   const mainValidation = mode === "main";
   const full = mode === "full";
   vi.stubEnv("CI", "true");
@@ -59,29 +65,29 @@ it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) =
   );
   expect(jobs.length).toBeLessThanOrEqual(full ? 96 : mainValidation ? 90 : 69);
 
-  if (!mainValidation && !full) {
-    const reducedOwners = owners.filter(
-      (owner) =>
-        /^core-tooling-\d+$/u.test(owner.shardName) || owner.shardName === "agentic-cli-process",
-    );
-    const expectedFiles = reducedOwners.flatMap((owner) =>
-      (owner.includePatterns ?? listWholeConfigSplitFiles(owner.shardName)!).map((file) =>
-        JSON.stringify([owner.configs, file]),
-      ),
-    );
-    const actualFiles: string[] = [];
-    for (const job of jobs) {
-      for (const group of job.groups) {
-        if (
-          !/^core-tooling-\d+(?:-hosted-\d+)?$/u.test(group.shard_name) &&
-          !/^agentic-cli-process(?:-hosted-\d+)?$/u.test(group.shard_name)
-        ) {
-          continue;
-        }
+  const toolingOwners = owners.filter(
+    (owner) =>
+      /^core-tooling-\d+$/u.test(owner.shardName) || owner.shardName === "agentic-cli-process",
+  );
+  const expectedFiles = toolingOwners.flatMap((owner) =>
+    (owner.includePatterns ?? listWholeConfigSplitFiles(owner.shardName)!).map((file) =>
+      JSON.stringify([owner.configs, file]),
+    ),
+  );
+  const actualFiles: string[] = [];
+  for (const job of jobs) {
+    for (const group of job.groups) {
+      if (
+        !/^core-tooling-\d+(?:-hosted-\d+)?$/u.test(group.shard_name) &&
+        !/^agentic-cli-process(?:-hosted-\d+)?$/u.test(group.shard_name)
+      ) {
+        continue;
+      }
+      const files = group.includePatterns ?? listWholeConfigSplitFiles(group.shard_name)!;
+      expect(files.length).toBeGreaterThan(0);
+      actualFiles.push(...files.map((file) => JSON.stringify([group.configs, file])));
+      if (!mainValidation && !full) {
         expect(group.includePatterns?.length).toBeGreaterThan(0);
-        actualFiles.push(
-          ...group.includePatterns!.map((file) => JSON.stringify([group.configs, file])),
-        );
         expect(job.planConcurrency).toBe(1);
         expect(group.env?.OPENCLAW_VITEST_MAX_WORKERS).toBe("2");
         expect([undefined, "2"]).toContain(job.env?.OPENCLAW_VITEST_MAX_WORKERS);
@@ -91,9 +97,9 @@ it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) =
         }
       }
     }
-    // Compare multisets: a duplicate must not hide a missing retained file.
-    expect(actualFiles.toSorted()).toEqual(expectedFiles.toSorted());
   }
+  // Compare multisets: a duplicate must not hide a missing retained file.
+  expect(actualFiles.toSorted()).toEqual(expectedFiles.toSorted());
 
   for (const [ownerName, maxFiles] of [
     ["agentic-control-plane-agent-chat", 30],
@@ -107,10 +113,13 @@ it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) =
     const owner = owners.find((entry) => entry.shardName === ownerName)!;
     const actual: string[] = [];
     for (const job of jobs) {
-      for (const group of job.groups.filter(
+      const family = job.groups.filter(
         (entry) => entry.shard_name.replace(/-hosted-\d+$/u, "") === ownerName,
-      )) {
+      );
+      expect(family.length).toBeLessThanOrEqual(1);
+      for (const group of family) {
         const files = group.includePatterns!;
+        expect(files, group.shard_name).toBeDefined();
         expect(files.length).toBeGreaterThan(0);
         expect(files.length).toBeLessThanOrEqual(maxFiles);
         expect(group.configs).toEqual(owner.configs);
@@ -167,6 +176,76 @@ it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) =
   if (!mainValidation && !full) {
     expect(updateJobs[0]!.groups).toHaveLength(1);
   }
+  return jobs;
+}
+
+it.each(["push", "main", "full"] as const)("bounds hosted groups (%s)", (mode) => {
+  expectBoundedHostedGroups(mode);
+});
+
+it.each(["push", "main"] as const)("admits measured hosted workloads (%s)", (mode) => {
+  // Complete parent measurements from the November 30 scheduled-main cohort.
+  const measured = {
+    "changed-core-runtime-infra-storage-state": 14_827,
+    "changed-agentic-gateway-server-isolated": 10_285,
+    "changed-agentic-gateway-methods": 5_359,
+  };
+  const readTimings = testTimings.readCompactGroupTimings;
+  vi.spyOn(testTimings, "readCompactGroupTimings").mockImplementation((profile) => ({
+    ...readTimings(profile),
+    ...(profile === "github" ? measured : {}),
+  }));
+
+  const jobs = expectBoundedHostedGroups(mode);
+  expect(
+    jobs.reduce((seconds, job) => seconds + (job.predictedSeconds ?? 0), 0),
+  ).toBeGreaterThanOrEqual(Object.values(measured).reduce((sum, seconds) => sum + seconds, 0));
+  expect(jobs.every((job) => (job.predictedSeconds ?? 0) <= (job.timeoutMinutes ?? 60) * 60)).toBe(
+    true,
+  );
+});
+
+it("retains a complete-generation cost when an owner is reunited", () => {
+  vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
+  const owner = createNodeTestShards({
+    ...options,
+    compactMode: "pull-request",
+    includeReleaseOnlyToolingShards: true,
+  }).find((group) => group.shardName === "core-runtime-infra-network-platform");
+  expect(owner).toBeDefined();
+  if (!owner) {
+    throw new Error("missing network-platform owner");
+  }
+  const files = owner.includePatterns ?? listWholeConfigSplitFiles(owner.shardName);
+  expect(files?.length).toBeGreaterThan(1);
+  if (!files) {
+    throw new Error("missing network-platform files");
+  }
+  const parent = owner.timing_key ?? owner.shardName;
+  const generation = createCompactSplitTimingGeneration({
+    configs: owner.configs,
+    env: owner.env,
+    parentShardName: parent,
+    stripes: [files],
+  });
+  const readTimings = testTimings.readCompactGroupTimings;
+  vi.spyOn(testTimings, "readCompactGroupTimings").mockImplementation((profile) => ({
+    ...readTimings(profile),
+    ...(profile === "github"
+      ? { [parent]: 20, [owner.shardName]: 20, [generation.timingKeys[0]!]: 100 }
+      : {}),
+  }));
+  const jobs = createSelectedNodeTestShardBundles(files, {
+    runnerBackend: "github",
+    includePrExemptRuntimeTests: true,
+  });
+  expect(jobs).not.toBeNull();
+  expect(
+    jobs?.flatMap((job) => job.groups.flatMap((group) => group.includePatterns ?? [])).toSorted(),
+  ).toEqual(files.toSorted());
+  expect(
+    jobs?.reduce((seconds, job) => seconds + (job.predictedSeconds ?? 0), 0),
+  ).toBeGreaterThanOrEqual(100);
 });
 
 describe("scripts/lib/ci-node-test-plan.mts", () => {

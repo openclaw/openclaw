@@ -79,7 +79,7 @@ export function renderSidebarSessionGroupMenuForMenus(
   const groupActionMethods = {
     "group-defaults": "sessions.groups.update",
     "rename-group": "sessions.groups.rename",
-    "new-group": "sessions.groups.put",
+    "new-group": "sessions.groups.create",
     "archive-group": "sessions.patchMany",
     "delete-group": "sessions.groups.delete",
   } as const;

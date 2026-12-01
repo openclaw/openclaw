@@ -32,6 +32,7 @@ import type {
   ModelFallbackRouteOrigin,
   ModelFallbackRouteResolution,
 } from "./model-fallback.types.js";
+import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import {
   type ModelManifestNormalizationContext,
   modelKey,
@@ -115,6 +116,7 @@ function createModelCandidateCollector() {
     candidate: ModelCandidate,
     routeOrigin: ModelFallbackRouteOrigin,
     routeResolution: ModelFallbackRouteResolution,
+    configuredFallbackProfileId?: string,
   ) => {
     if (!candidate.provider || !candidate.model) {
       return;
@@ -124,7 +126,12 @@ function createModelCandidateCollector() {
       return;
     }
     seen.add(key);
-    candidates.push({ ...candidate, routeOrigin, routeResolution });
+    candidates.push({
+      ...candidate,
+      routeOrigin,
+      routeResolution,
+      ...(configuredFallbackProfileId ? { configuredFallbackProfileId } : {}),
+    });
   };
 
   return {
@@ -390,7 +397,12 @@ function resolveFallbackCandidatesUncached(
     }
     // Fallbacks are explicit user intent; do not silently filter them by the
     // model allowlist.
-    addCandidate(resolved.ref, "configured-fallback", "resolved");
+    addCandidate(
+      resolved.ref,
+      "configured-fallback",
+      "resolved",
+      splitTrailingAuthProfile(raw).profile,
+    );
   }
 
   if (params.fallbacksOverride === undefined && primary?.provider && primary.model) {
