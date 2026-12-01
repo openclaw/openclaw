@@ -83,12 +83,11 @@ If a standalone question link cannot refresh after reconnecting, use **Retry**
 to load it again without losing the answer you typed in that page. A question
 that is no longer available remains unavailable.
 
-Model-authored question text is limited to **140 Unicode code points**, including
-Markdown syntax, link destinations, whitespace, and code fences. Overlong input
-is rejected, not truncated. The Control UI renders Markdown, including hyperlinks
-and fenced code blocks, in questions and their resolved summaries. Other clients
-retain their platform formatting. Put background or longer instructions in an
-ordinary chat message before asking; do not move the wall of text into options.
+The Control UI renders Markdown, including hyperlinks and fenced code blocks,
+in the question area. Other clients retain their platform formatting. Put only
+the actual question or human-action request in the question arguments. Send
+preamble, progress, context, commands, and explanatory prose in a regular
+assistant message **before calling the tool**, not in the question or its options.
 
 For ordinary decision questions, OpenClaw enables a free-text **Other** answer. The agent must not add an
 `Other` option to the authored option list.
@@ -103,9 +102,9 @@ If a tool fails to start, try supported recovery within the task's permissions
 and finish independent work. Use `requiredAction` instead of `questions` for an
 observed step only the human can perform, such as a browser sign-in. The panel
 shows the reason, instructions, and optional **Open link** while the run waits.
-The combined reason, two separating newlines, and instructions share the
-140-character question limit. Its separate `url` does not count toward that limit
-and is not repeated in the question text.
+Keep `reason` to the brief observed blocker and `instructions` to the actual
+human-only action request. Explain the background and detailed steps in a regular
+assistant message before calling the tool.
 Code Mode includes this guidance when `ask_user` is available, even if full tool
 descriptions are deferred.
 
@@ -237,7 +236,7 @@ text, including when they reopen a pending form.
   questions?: Array<{
     id: string; // unique snake_case answer key
     header: string; // short label; truncated to 12 characters
-    question: string; // up to 140 Unicode code points, including Markdown
+    question: string; // actual question only; supports Markdown
     options: Array<{
       label: string;
       description?: string;

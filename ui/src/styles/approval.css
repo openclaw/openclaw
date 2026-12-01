@@ -342,13 +342,6 @@
   text-align: start;
 }
 
-.question-page .chat-question-summary .chat-question-message p {
-  max-width: none;
-  margin-inline: 0;
-  color: inherit;
-  font: inherit;
-}
-
 .approval-page__state p {
   margin-inline: auto;
 }

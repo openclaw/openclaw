@@ -6,7 +6,6 @@ import { isChatSendReconnecting } from "../chat-send-presentation.ts";
 import { parseGeneratedAsyncAnswer } from "./chat-async-question-content.ts";
 import type { AsyncQuestionPresentation, AsyncQuestions } from "./chat-async-question.types.ts";
 import { questionDraftValues } from "./chat-question-answer-controls.ts";
-import { QuestionMessage } from "./chat-question-message.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -62,10 +61,7 @@ export function AsyncQuestionSummary(props: {
             <For each={props.questions.questions}>
               {(question, index) => (
                 <div>
-                  <QuestionMessage
-                    class="chat-question-message chat-question-summary__prompt"
-                    message={question.title}
-                  />
+                  <strong>{question.title}</strong>
                   <div>
                     {state().answers
                       ? questionDraftValues(state().answers?.get(String(index())), {}).join(", ")

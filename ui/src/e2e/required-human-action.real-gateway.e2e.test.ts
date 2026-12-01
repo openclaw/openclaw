@@ -143,11 +143,14 @@ const upstream = createServer((request, response) => {
           "ask_user",
           {
             requiredAction: {
-              reason: "The external app needs a required manual setup step.",
+              reason:
+                "The external app reports that the required manual setup step is unresolved for " +
+                caseId +
+                ".",
               instructions:
                 caseId === "manual-in-panel"
-                  ? "Complete setup in the selected app, then return for a fresh check."
-                  : "Open the app page and complete setup, then return for a fresh check.",
+                  ? "Complete the manual step in the already selected app, then return for a fresh check."
+                  : "Open the supported app page and complete its manual setup step, then return for a fresh check.",
               ...(caseId === "manual-in-panel" ? {} : { url: origin + "/manual?case=" + caseId }),
             },
           },

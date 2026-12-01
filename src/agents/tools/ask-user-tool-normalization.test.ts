@@ -9,34 +9,21 @@ const withQuestion = (overrides: Partial<typeof question>) => ({
   questions: [{ ...question, ...overrides }],
 });
 
-it("caps authored questions at 140 Unicode code points without truncating Markdown", () => {
-  const text = `${"🦞".repeat(128)} [docs](https://example.test)`;
-  expect(() => normalizeAskUserParams(withQuestion({ question: text }))).toThrow();
-  expect(() => normalizeAskUserParams(withQuestion({ question: "a".repeat(141) }))).toThrow();
-  for (const questionText of [
-    "a".repeat(140),
-    "🦞".repeat(140),
-    "Use [docs](https://example.test)?\n```sh\npwd\n```",
-  ]) {
-    expect(
-      normalizeAskUserParams(withQuestion({ question: questionText })).questions[0]?.question,
-    ).toBe(questionText);
-  }
-});
-
-it("caps the combined manual-step text and keeps its link separate", () => {
-  const requiredAction = {
-    reason: "x".repeat(68),
-    instructions: "y".repeat(70),
-    url: "https://example.test/manual-step",
+it("accepts question and manual-step text longer than 140 characters without truncation", () => {
+  const text = `Which of these documented deployment approaches should we use? ${"Additional decision context. ".repeat(8)}[Details](https://example.test/docs)`;
+  expect(normalizeAskUserParams(withQuestion({ question: text })).questions[0]?.question).toBe(
+    text,
+  );
+  const action = {
+    reason: "The external browser still requires a manual sign-in. ".repeat(4).trim(),
+    instructions: "Complete the supported sign-in step in the existing browser. ".repeat(8).trim(),
+    url: "https://example.test/sign-in",
   };
-  expect(normalizeAskUserParams({ requiredAction }).questions[0]).toMatchObject({
-    question: `${requiredAction.reason}\n\n${requiredAction.instructions}`,
-    url: requiredAction.url,
-  });
-  expect(() =>
-    normalizeAskUserParams({ requiredAction: { ...requiredAction, instructions: "y".repeat(71) } }),
-  ).toThrow();
+  const result = normalizeAskUserParams({ requiredAction: action });
+  expect(result.requiredAction).toBe(true);
+  expect(result.questions[0]?.question).toBe(
+    `${action.reason}\n\n${action.instructions}\n\n${action.url}`,
+  );
 });
 
 it("normalizes headers, forces free text, and clamps timeout", () => {

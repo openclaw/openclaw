@@ -35,7 +35,11 @@ export function normalizeAskUserParams(value: unknown) {
     questions.push({
       questionId: "required_action",
       header: "Manual step",
-      question: [action.reason.trim(), action.instructions.trim()].join("\n\n"),
+      question: [
+        action.reason.trim(),
+        action.instructions.trim(),
+        ...(action.url ? [action.url] : []),
+      ].join("\n\n"),
       ...(action.url ? { url: action.url } : {}),
       options: [{ label: REQUIRED_ACTION_READY }, { label: REQUIRED_ACTION_STOP }],
       isOther: false,
@@ -59,11 +63,6 @@ export function normalizeAskUserParams(value: unknown) {
     );
   }
 
-  if (questions.some(({ question }) => Array.from(question).length > 140)) {
-    throw new ToolInputError(
-      "Keep question text to 140 characters, including Markdown; put background in chat and requiredAction URLs in url.",
-    );
-  }
   if (!questions.every((question) => Value.Check(QuestionRequestQuestionSchema, question))) {
     throw new ToolInputError("ask_user questions do not match the required question format");
   }
@@ -121,9 +120,8 @@ const AskUserQuestionSchema = Type.Object(
     }),
     question: {
       ...QuestionRequestQuestionSchema.properties.question,
-      maxLength: 140,
       description:
-        "Concise question, at most 140 Unicode code points including Markdown syntax, links, and code fences. Put all selectable choices in options; background belongs in chat.",
+        "Only the actual question; Markdown is supported. Put all selectable choices in options. Send preamble, progress, context, commands, and explanatory prose in a regular assistant message BEFORE this tool call.",
     },
     options: Type.Array(QuestionOptionSchema, {
       minItems: 2,
@@ -147,15 +145,15 @@ export const AskUserToolSchema = Type.Object(
         {
           reason: Type.String({
             minLength: 1,
-            maxLength: 140,
+            maxLength: 500,
             description:
-              "Observed external blocker, not an assumed policy denial or inactive Goal status. Reason + two newlines + instructions must fit 140 characters including Markdown.",
+              "Brief observed external blocker only, not an assumed policy denial or inactive Goal status. Put its background and explanation in a regular assistant message BEFORE this tool call.",
           }),
           instructions: Type.String({
             minLength: 1,
-            maxLength: 140,
+            maxLength: 2000,
             description:
-              "External human-only step that can finish while this run waits. Never Goal Resume, an idle-session control, or approval of already authorized work.",
+              "Only the actual human-only action request; detailed steps and commands belong in a regular assistant message BEFORE this tool call. The step must be able to finish while this run waits. Never Goal Resume, an idle-session control, or approval of already authorized work.",
           }),
           url: Type.Optional({
             ...QuestionRequestQuestionSchema.properties.url,

@@ -40,10 +40,7 @@ export function ChatQuestionSummary(props: { prompt: QuestionPrompt }) {
           {(question) => (
             <div class="chat-question-summary__item">
               {question().question !== props.prompt.message && (
-                <QuestionMessage
-                  class="chat-question-message chat-question-summary__prompt"
-                  message={question().question}
-                />
+                <div class="chat-question-summary__prompt">{question().question}</div>
               )}{" "}
               <div class="chat-question-summary__line">
                 <strong>{question().header}:</strong>{" "}
