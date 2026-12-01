@@ -72,6 +72,7 @@ export function ChatAppNotifications() {
               }
             />
             <SettingsSelectRow
+              setting={`notifications.chatApps.sessionScope.${item()}`}
               disabled={disabled()}
               title={t("configView.notifications.sessionScope")}
               value={settings().sessionScope ?? "inherit"}

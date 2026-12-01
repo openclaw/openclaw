@@ -177,6 +177,7 @@ export function UserNotificationPreferences(
           onChange={(value) => void patch({ detailLevel: detailLevel(value) })}
         />
         <SettingsSelectRow
+          setting="notifications.account.sessionScope"
           disabled={props.disabled || props.writePending}
           title={t("configView.notifications.sessionScope")}
           description={t("configView.notifications.sessionScopeHint")}
@@ -267,7 +268,7 @@ export function DeviceNotificationPreferences(
           }
         />
         <SettingsSelectRow
-          setting="notifications.device.quietHours"
+          setting="notifications.device.sessionScope"
           disabled={props.disabled || props.writePending}
           title={t("configView.notifications.sessionScope")}
           value={props.preferences.sessionScope ?? "inherit"}
@@ -280,6 +281,7 @@ export function DeviceNotificationPreferences(
           }
         />
         <SettingsSelectRow
+          setting="notifications.device.quietHours"
           disabled={props.disabled || props.writePending}
           title={t("configView.notifications.quietHours")}
           value={

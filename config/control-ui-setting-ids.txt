@@ -167,10 +167,12 @@ notifications.account.categories.*
 notifications.account.detailLevel
 notifications.account.quietHours
 notifications.account.quietHoursWindow
+notifications.account.sessionScope
 notifications.account.timeZone
 notifications.chatApps.categories.*
 notifications.chatApps.detailLevel.*
 notifications.chatApps.enabled.*
+notifications.chatApps.sessionScope.*
 notifications.device.agents
 notifications.device.categories.*
 notifications.device.detailLevel
@@ -178,6 +180,7 @@ notifications.device.enabled
 notifications.device.label
 notifications.device.quietHours
 notifications.device.quietHoursWindow
+notifications.device.sessionScope
 notifications.device.timeZone
 notifications.permission
 notifications.pushSubscription
