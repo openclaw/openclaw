@@ -149,7 +149,7 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
           ref={[setButton, props.onButtonRef]}
           type="button"
           class={[
-            props.buttonClass,
+            props.buttonClass ?? "btn",
             "plugin-install-action__button",
             {
               primary: props.primary && !failed(),
@@ -198,7 +198,7 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
         {rowRetry() ? (
           <button
             type="button"
-            class="plugin-install-action__touch-details"
+            class="btn--sm btn--ghost plugin-install-action__touch-details"
             aria-controls={progressId}
             aria-expanded={open() ? "true" : "false"}
             onClick={toggleDetails}
@@ -234,7 +234,7 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
               role="status"
               aria-label={t("pluginsPage.installProgress.title")}
             >
-              <div class="plugin-install-progress__header">
+              <div class="row plugin-install-progress__header">
                 <strong>
                   {props.progress!.failure?.title ??
                     t(
@@ -243,17 +243,19 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
                         : "pluginsPage.installProgress.title",
                     )}
                 </strong>
-                <span aria-hidden="true">{formatUnit({ value: duration(), unit: "second" })}</span>
+                <span class="muted" aria-hidden="true">
+                  {formatUnit({ value: duration(), unit: "second" })}
+                </span>
               </div>
               {props.progress!.failure?.recovery && !retry() ? (
                 <p class="plugin-install-progress__recovery">{props.progress!.failure.recovery}</p>
               ) : undefined}
-              <ol class="plugin-install-progress__activities">
+              <ol class="stack plugin-install-progress__activities">
                 <For each={props.progress!.activities}>
                   {(activity) => (
                     <li
                       class={[
-                        "plugin-install-progress__activity",
+                        "row plugin-install-progress__activity",
                         `plugin-install-progress__activity--${activity.status}`,
                       ]}
                     >
@@ -272,7 +274,7 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
                 </For>
                 {failed() &&
                 !props.progress!.activities.some((activity) => activity.status === "failed") ? (
-                  <li class="plugin-install-progress__activity plugin-install-progress__activity--failed">
+                  <li class="row plugin-install-progress__activity plugin-install-progress__activity--failed">
                     <span class="plugin-install-progress__icon" aria-hidden="true">
                       !
                     </span>
@@ -281,7 +283,7 @@ export function PluginInstallAction(props: PluginInstallActionProps): SolidJSX.E
                 ) : undefined}
               </ol>
               {props.progress!.failure && rowRetry() ? (
-                <p class="plugin-install-progress__error">{props.progress!.failure.detail}</p>
+                <p class="plugin-install-progress__failure">{props.progress!.failure.detail}</p>
               ) : props.progress!.failure ? (
                 <details class="plugin-install-progress__failure">
                   <summary>{t("pluginsPage.installProgress.details")}</summary>
