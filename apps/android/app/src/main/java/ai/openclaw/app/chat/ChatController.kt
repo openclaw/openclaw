@@ -4770,11 +4770,10 @@ class ChatController internal constructor(
                 val cursor = window?.takeUnless { it.needsDefaults || it.history.newerCursor != null }?.history?.deltaCursor
                 val previous = window?.takeIf { it.needsDefaults || (it.loadedOlder && cursor == null) }?.history
 
-                suspend fun readWindow(
+                suspend fun restoreRange(
+                  page: ChatHistory,
                   restore: ChatHistory?,
-                  limit: Int?,
                 ): ChatHistory {
-                  val page = readHistory(null, limit)
                   if (restore == null) return page
                   return refreshLoadedHistory(restore, page) { pageCursor, count, messageId ->
                     readHistory(pageCursor, count, directional = true, messageId = messageId)
@@ -4784,13 +4783,30 @@ class ChatController internal constructor(
                 val count = previous?.messages?.size ?: 0
                 val limit = count.coerceAtMost(CHAT_HISTORY_MAX_ENTRIES).takeIf { it > CHAT_HISTORY_DEFAULT_ENTRIES }
                 try {
-                  if (cursor == null) readWindow(previous, limit) else readHistory(cursor)
+                  if (cursor == null) restoreRange(readHistory(null, limit), previous) else readHistory(cursor)
                 } catch (err: InvalidHistoryCursor) {
                   if (cursor == null && previous == null) throw err
                   if (!synchronized(gatewayScopeApplyLock) { isCurrent() }) return HistoryRefreshResult.Superseded
-                  // A delta reset invalidates the cursor, not necessarily the reader's position.
-                  val restore = if (cursor != null && err.deltaReset && window.loadedOlder) window.history else previous
-                  readWindow(restore, limit)
+                  val tail = readHistory(null, limit)
+                  if (cursor != null && err.deltaReset && window.loadedOlder) {
+                    // Restoring the reader's position is optional; the fresh tail already owns the audio and cursor.
+                    try {
+                      restoreRange(tail, window.history)
+                    } catch (cancelled: CancellationException) {
+                      throw cancelled
+                    } catch (_: InvalidHistoryCursor) {
+                      synchronized(gatewayScopeApplyLock) {
+                        if (!isCurrent()) return HistoryRefreshResult.Superseded
+                        clearHistoryWindow()
+                      }
+                      readHistory(null)
+                    } catch (_: Exception) {
+                      currentCoroutineContext().ensureActive()
+                      tail
+                    }
+                  } else {
+                    restoreRange(tail, previous)
+                  }
                 }
               } catch (err: CancellationException) {
                 throw err

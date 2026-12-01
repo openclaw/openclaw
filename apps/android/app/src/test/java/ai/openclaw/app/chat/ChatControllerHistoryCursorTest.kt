@@ -1,5 +1,6 @@
 package ai.openclaw.app.chat
 
+import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -580,6 +581,66 @@ class ChatControllerHistoryCursorTest {
       runCurrent()
       assertEquals(listOf("disjoint"), controller.messages.value.map { it.entryId })
       assertTrue(controller.historyPaging.value.hasOlder)
+    }
+
+  @Test
+  fun deltaResetPublishesFetchedAudioWhenOlderRequestTimesOut() = checkResetBackfill(windowReset = false)
+
+  @Test
+  fun deltaResetReopensAudioWhenOlderWindowResets() = checkResetBackfill(windowReset = true)
+
+  private fun checkResetBackfill(windowReset: Boolean) =
+    runTest {
+      fun audioTail(
+        clip: String,
+        fields: String = "",
+      ): String {
+        val id = if (clip == "fetched") "11111111-1111-4111-8111-111111111111" else "22222222-2222-4222-8222-222222222222"
+        val audio = """{"type":"attachment","attachment":{"kind":"audio","label":"$clip.wav","mimeType":"audio/wav","url":"/api/chat/media/outgoing/main/$id/full"}}"""
+        val reply = """{"role":"assistant","content":[{"type":"text","text":"Here is your clip"},$audio],"__openclaw":{"id":"reply"}}"""
+        return page(reply, """, "deltaCursor":"$clip-delta"$fields""")
+      }
+
+      val reopened = CompletableDeferred<String>()
+      var tail = CompletableDeferred(page(row("reply", "Here is your clip"), """, "olderCursor":"original-page", "deltaCursor":"original-delta""""))
+      val cursors = mutableListOf<String?>()
+      val controller =
+        openChatAndLoadOlder { cursor, _ ->
+          cursors += cursor
+          if (cursor == "backfill") {
+            if (!windowReset) throw GatewayRequestOutcomeUnknown("request timeout")
+            tail = reopened
+            return@openChatAndLoadOlder """{"windowReset":true}"""
+          }
+          when (cursor) {
+            null -> tail.await()
+            "original-page" -> page(row("marker"))
+            "original-delta" -> """{"kind":"reset"}"""
+            "fetched-delta", "reopened-delta" -> delta(event(row("live")))
+            else -> error("Unexpected cursor $cursor")
+          }
+        }
+      tail = CompletableDeferred(audioTail("fetched", """, "olderCursor":"backfill""""))
+      controller.invalidate()
+      runCurrent()
+      if (windowReset) {
+        val waiting = controller.messages.value
+        assertEquals(listOf("marker", "reply"), waiting.map { it.entryId })
+        assertTrue(waiting.last().content.none { it.type == "audio" })
+        reopened.complete(audioTail("reopened"))
+        runCurrent()
+      }
+      val clip = if (windowReset) "reopened" else "fetched"
+      val recovered = controller.messages.value
+      val beforeNextRead = cursors.size
+      controller.invalidate()
+      runCurrent()
+      val nextReads = cursors.drop(beforeNextRead)
+      val attachments = recovered.single { it.entryId == "reply" }.content.filter { it.type == "audio" }
+      assertEquals("History requests: $cursors", listOf("$clip.wav"), attachments.map { it.fileName })
+      assertTrue("Backfill did not run: $cursors", "backfill" in cursors)
+      assertEquals(listOf("$clip-delta"), nextReads)
+      assertEquals(listOf("reply", "live"), controller.messages.value.map { it.entryId })
     }
 
   @Test
