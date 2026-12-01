@@ -309,7 +309,23 @@ export function registerModelCapabilityCommands(capability: Command): void {
                     });
                     const text = collectTextContentBlocks(result.content).join("").trim();
                     const detail = result.errorMessage?.trim();
-                    const target = `for provider "${prepared.selection.provider}" model "${prepared.selection.modelId}"${detail ? `: ${detail}` : ""}.`;
+                    let quotaHint: string | undefined;
+                    if (result.stopReason === "error") {
+                      const { classifyAssistantFailoverReason } =
+                        await import("../../agents/embedded-agent-helpers/assistant-message-failures.js");
+                      // Diagnose this response without discovering a provider or retrying the request.
+                      const reason = classifyAssistantFailoverReason(result, {
+                        providerOwner: null,
+                      });
+                      if (reason === "billing") {
+                        quotaHint =
+                          "Check the provider's billing and available quota before retrying.";
+                      } else if (reason === "rate_limit") {
+                        quotaHint = "Retry after the provider's rate limit resets.";
+                      }
+                    }
+                    const detailEnding = quotaHint && detail && /[.!?]$/u.test(detail) ? "" : ".";
+                    const target = `for provider "${prepared.selection.provider}" model "${prepared.selection.modelId}"${detail ? `: ${detail}` : ""}${detailEnding}${quotaHint ? ` ${quotaHint}` : ""}`;
                     if (!text) {
                       // Keep AI runtime imports out of command registration and help loading.
                       const {
