@@ -1456,10 +1456,13 @@ extension LocalFixtureChatStore {
     /// Each chat is several screens tall; its first and latest rows carry markers.
     private static func chatSwitchTranscript(secondSession: Bool) -> [OpenClawChatMessage] {
         if ProcessInfo.processInfo.arguments.contains("--openclaw-session-links-fixture") {
+            let launchPlanPath = ScreenshotFixtureMode.dashboardLinkEnabled
+                ? "/chat/main/dashboard/\(ScreenshotFixtureMode.dashboardLinkID)"
+                : "/chat/main/~key/launch-plan"
             let answer = secondSession
                 ? "The launch plan is ready for review."
                 : """
-                The schedule is in [Launch plan](/chat/main/~key/launch-plan).
+                The schedule is in [Launch plan](\(launchPlanPath)).
 
                 The earlier draft was in [Previous plan](/chat/main/~key/previous-plan).
                 """

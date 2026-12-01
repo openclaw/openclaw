@@ -249,7 +249,14 @@ enum ScreenshotFixtureMode {
         ProcessInfo.processInfo.arguments.contains("--openclaw-slow-model-catalog-fixture")
     }
 
-    static let chatSwitchSecondSessionKey = "agent:main:launch-plan"
+    static let dashboardLinkID = "203225ed-89ad-4ad2-b78f-583417f68d89"
+    static var dashboardLinkEnabled: Bool {
+        ProcessInfo.processInfo.arguments.contains("--openclaw-dashboard-link-fixture")
+    }
+
+    static var chatSwitchSecondSessionKey: String {
+        self.dashboardLinkEnabled ? "agent:main:dashboard:\(self.dashboardLinkID)" : "agent:main:launch-plan"
+    }
 
     /// Holds each send's reply this many milliseconds, like a model that takes a while to start.
     static var replyDelay: Duration? {

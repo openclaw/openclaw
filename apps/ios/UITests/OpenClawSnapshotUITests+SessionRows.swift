@@ -14,14 +14,28 @@ extension OpenClawSnapshotUITests {
         XCTAssertEqual(toast.label, "Couldn’t open this session.")
         XCTAssertTrue(missing.exists, "The source chat stays open")
         app.links["Launch plan"].tap()
-        let reply = app.staticTexts["The launch plan is ready for review."]
-        XCTAssertTrue(reply.waitForExistence(timeout: 8))
-        let back = app.buttons["Back"].firstMatch
-        XCTAssertTrue(back.isHittable)
-        back.tap()
-        XCTAssertTrue(missing.waitForExistence(timeout: 8))
-        XCTAssertTrue(missing.isHittable)
-        XCTAssertFalse(reply.exists)
+        XCTAssertTrue(app.staticTexts["The launch plan is ready for review."].waitForExistence(timeout: 8))
+    }
+
+    func testRelativeDashboardLinkSelectsChatWithoutPushingIt() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-chat-switch-fixture", "--openclaw-session-links-fixture", "--openclaw-dashboard-link-fixture",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let link = app.links["Launch plan"]
+        let target = app.staticTexts["The launch plan is ready for review."]
+        XCTAssertTrue(link.waitForExistence(timeout: 8))
+        XCTAssertFalse(target.exists)
+        link.tap()
+
+        XCTAssertTrue(target.waitForExistence(timeout: 8))
+        XCTAssertEqual(app.state, .runningForeground)
+        XCTAssertFalse(app.webViews.firstMatch.exists)
+        XCTAssertNotEqual(XCUIApplication(bundleIdentifier: "com.apple.mobilesafari").state, .runningForeground)
+        XCTAssertNotNil(
+            self.sidebarButton(in: app),
+            "The linked chat is selected at the root, like a sidebar selection")
+        XCTAssertFalse(app.buttons["Back"].firstMatch.isHittable)
     }
 
     private static let sessionRowsTarget = ScreenshotTarget(
