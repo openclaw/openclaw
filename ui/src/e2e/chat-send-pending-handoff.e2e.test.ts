@@ -582,7 +582,10 @@ suite.define(() => {
         await expect
           .poll(async () => (await gateway.getRequests("chat.history")).length)
           .toBeGreaterThan(historyRequestsBefore);
-        await page.getByText("Later history window.", { exact: true }).waitFor();
+        await page
+          .locator(".chat-bubble")
+          .getByText("Later history window.", { exact: true })
+          .waitFor();
         const probe = page.locator(".chat-bubble").getByText(PROBE_TEXT, { exact: true });
         await expect.poll(() => probe.count()).toBe(0);
         await capture("03-later-page.png");
