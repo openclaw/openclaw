@@ -31,7 +31,7 @@ import { registerChatOutputsEnglish } from "../../ui/src/i18n/locales/en-chat-ou
 import { registerChatPermissionsEnglish } from "../../ui/src/i18n/locales/en-chat-permissions.ts";
 import { registerChatProviderReviewEnglish } from "../../ui/src/i18n/locales/en-chat-provider-review.ts";
 import { registerChatPublicQrEnglish } from "../../ui/src/i18n/locales/en-chat-public-qr.ts";
-import { registerChatQuestionsEnglish } from "../../ui/src/i18n/locales/en-chat-questions.ts";
+import { registerChatQuestionPanelEnglish } from "../../ui/src/i18n/locales/en-chat-question-panel.ts";
 import { registerChatSessionOptionalEnglish } from "../../ui/src/i18n/locales/en-chat-session-optional.ts";
 import { registerChatSessionSharingEnglish } from "../../ui/src/i18n/locales/en-chat-session-sharing.ts";
 import { registerChatSessionEnglish } from "../../ui/src/i18n/locales/en-chat-session.ts";
@@ -69,6 +69,7 @@ import { registerMemoryImportEnglish } from "../../ui/src/i18n/locales/en-memory
 import { registerModelAccountsEnglish } from "../../ui/src/i18n/locales/en-model-accounts.ts";
 import { registerModelControlsEnglish } from "../../ui/src/i18n/locales/en-model-controls.ts";
 import { registerModelFavoritesEnglish } from "../../ui/src/i18n/locales/en-model-favorites.ts";
+import { registerModelProviderAuthEnglish } from "../../ui/src/i18n/locales/en-model-provider-auth.ts";
 import { registerModelSetupEnglish } from "../../ui/src/i18n/locales/en-model-setup.ts";
 import { registerNativeLinkMenuEnglish } from "../../ui/src/i18n/locales/en-native-link-menu.ts";
 import { registerNewSessionSetupEnglish } from "../../ui/src/i18n/locales/en-new-session-setup.ts";
@@ -88,6 +89,7 @@ import { registerRolesEnglish } from "../../ui/src/i18n/locales/en-roles.ts";
 import { registerRouteSubtitlesEnglish } from "../../ui/src/i18n/locales/en-route-subtitles.ts";
 import { registerSecretsStoreEnglish } from "../../ui/src/i18n/locales/en-secrets-store.ts";
 import { registerSessionDeletionEnglish } from "../../ui/src/i18n/locales/en-session-deletion.ts";
+import { registerSessionMachineDetailsEnglish } from "../../ui/src/i18n/locales/en-session-machine-details.ts";
 import { registerSessionMachineEnglish } from "../../ui/src/i18n/locales/en-session-machine.ts";
 import { registerSessionMenuPermissionsEnglish } from "../../ui/src/i18n/locales/en-session-menu-permissions.ts";
 import { registerSessionMenuEnglish } from "../../ui/src/i18n/locales/en-session-menu.ts";
@@ -172,6 +174,7 @@ const sourceFiles = [
   "en-chat-media.ts",
   "en-chat-provider-review.ts",
   "en-chat-public-qr.ts",
+  "en-chat-question-panel.ts",
   "en-chat-questions.ts",
   "en-chat-session.ts",
   "en-chat-system-notice.ts",
@@ -212,6 +215,7 @@ const sourceFiles = [
   "en-model-setup.ts",
   "en-personal-instructions.ts",
   "en-provider-usage.ts",
+  "en-session-machine-details.ts",
   "en-session-machine.ts",
   "en-session-menu.ts",
   "en-session-menu-permissions.ts",
@@ -663,7 +667,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         messages: registerChatMessageMetadataEnglish.catalog.chat.messages,
         toolCards,
         systemNotice: registerChatMessageMetadataEnglish.catalog.chat.systemNotice,
-        questions: registerChatQuestionsEnglish.catalog.chat.questions,
+        questions: registerChatQuestionPanelEnglish.catalog.chat.questions,
         imageLightbox: registerChatMediaEnglish.catalog.chat.imageLightbox,
         mediaPlayer: registerChatMediaEnglish.catalog.chat.mediaPlayer,
         attachments: registerChatComposerEnglish.catalog.chat.attachments,
@@ -780,6 +784,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerModelFavoritesEnglish.catalog,
     registerModelSetupEnglish.catalog,
     registerPersonalInstructionsEnglish.catalog,
+    registerSessionMachineDetailsEnglish.catalog,
     registerSessionMachineEnglish.catalog,
     registerSessionPlacementEnglish.catalog,
     registerNewSessionSetupEnglish.catalog,
@@ -792,6 +797,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerRolesEnglish.catalog,
     registerSettingsEnglish.catalog,
     registerSidebarAttentionEnglish.catalog,
+    registerModelProviderAuthEnglish.catalog,
     registerSkillWorkshopEnglish.catalog,
     registerSkillsBrowserEnglish.catalog,
     registerSystemsEnglish.catalog,

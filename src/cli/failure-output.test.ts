@@ -162,8 +162,8 @@ it("emits expected guidance only when not already written even with debug output
 
 it.each([
   [
-    new StateDatabaseAdmissionPendingError("/tmp/openclaw.sqlite", "schema lock; retry shortly."),
-    "schema lock; retry shortly.",
+    new StateDatabaseAdmissionPendingError("/fixture/state.sqlite", "waiting for a schema lock"),
+    "waiting for a schema lock",
     false,
   ],
   [

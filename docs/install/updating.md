@@ -178,6 +178,12 @@ This package-only path does not change the service's saved update channel.
 Older installed updaters can still refuse this layout and print manual recovery
 guidance. Non-root cross-account updates remain refused.
 
+If a wrapper script replaces the unit's `ExecStart`, the updater may not be able
+to identify which installation it runs. A root update then refuses before
+package replacement or state maintenance and prints the stop, install,
+reset-failed, and start commands for that unit. Follow those commands and the
+backup steps below; the updater does not interpret the wrapper or change the unit.
+
 Before a significant update, create a verified backup as the service account
 with its existing selectors (see [Before updating](#before-updating-create-a-verified-backup)).
 
@@ -321,7 +327,9 @@ keep these invariants. Implementation details and rationale are
   run normal plugin maintenance only after core readiness and trial settlement.
   Plugin work uses its existing lifecycle and capability consent, reports its own
   warnings, and must not delay or rewrite core success, send a second notice,
-  or trigger core rollback. Owners: `src/update/gateway-trial.ts`,
+  or trigger core rollback. Reload receipts hash the same JSON form as the
+  installed-index writer; a record changed by another operation is still refused.
+  Owners: `src/update/gateway-trial.ts`,
   `src/gateway/stale-install.ts`, `src/update/plugins.test.ts`.
 - **Updates always work.** Treat operator state as input, record recoverable
   failures as warnings, and refuse destructive work only for a named data risk
@@ -510,6 +518,16 @@ service PID. Run `openclaw node stop`, rerun `openclaw update`, then run
 `openclaw node start`. The installed updater must contain this check. Older
 updaters fail in Doctor with `database is locked` and refuse rollback; run
 `openclaw node stop`, then `openclaw update repair`, then `openclaw node start`.
+
+When the target Doctor contains the node-launcher repair, it also replaces a
+legacy direct `dist/index.js node run` service command with the node launcher
+during the update. The node must already be stopped, and the service must belong
+to the same installation and user service manager. Doctor preserves the stopped
+state; the final `openclaw node start` uses the launcher without a separate
+`doctor --fix` run. Running or unverified nodes, external supervisors, and custom
+native definitions remain unchanged with repair guidance. A unit that starts
+through a wrapper such as `/usr/bin/env` is not rewritten; preserve its settings
+before replacing it with `openclaw node install --force`.
 
 Every attempt ends with one update run record. Its `cause` is one of `none`,
 `node-unsupported`, `git-unsupported`, `disk-full`, `permission-denied`,

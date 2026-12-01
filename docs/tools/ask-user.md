@@ -83,6 +83,12 @@ If a standalone question link cannot refresh after reconnecting, use **Retry**
 to load it again without losing the answer you typed in that page. A question
 that is no longer available remains unavailable.
 
+The Control UI renders Markdown, including hyperlinks and fenced code blocks,
+in the question area. Other clients retain their platform formatting. Put only
+the actual question or human-action request in the question arguments. Send
+preamble, progress, context, commands, and explanatory prose in a regular
+assistant message **before calling the tool**, not in the question or its options.
+
 For ordinary decision questions, OpenClaw enables a free-text **Other** answer. The agent must not add an
 `Other` option to the authored option list.
 
@@ -96,6 +102,9 @@ If a tool fails to start, try supported recovery within the task's permissions
 and finish independent work. Use `requiredAction` instead of `questions` for an
 observed step only the human can perform, such as a browser sign-in. The panel
 shows the reason, instructions, and optional **Open link** while the run waits.
+Keep `reason` to the brief observed blocker and `instructions` to the actual
+human-only action request. Explain the background and detailed steps in a regular
+assistant message before calling the tool.
 Code Mode includes this guidance when `ask_user` is available, even if full tool
 descriptions are deferred.
 
@@ -215,6 +224,11 @@ use it to keep the prompt and its terminal answer summary with the correct agent
 turn, including after reconnecting and recovering the question with
 `question.list` or `question.get`.
 
+Gateway clients that advertise `question-form-message` receive an MCP form's
+explanation in the optional `message` field. Display it above the current
+question. Other clients receive the explanation at the start of each question's
+text, including when they reopen a pending form.
+
 ## Tool schema
 
 ```ts
@@ -222,7 +236,7 @@ turn, including after reconnecting and recovering the question with
   questions?: Array<{
     id: string; // unique snake_case answer key
     header: string; // short label; truncated to 12 characters
-    question: string; // one sentence
+    question: string; // actual question only; supports Markdown
     options: Array<{
       label: string;
       description?: string;
@@ -274,8 +288,11 @@ The model-facing contract tells the agent to:
 - verify the actual prerequisite after `ready_to_verify`;
 - keep dependent work blocked after `action_unresolved`.
 
-The agent should not use `ask_user` to ask whether it may proceed or to confirm
-its own plan.
+The agent should not use `ask_user` to ask whether it may proceed, to confirm
+its own plan, or to turn a blocked-status notice into an “I did that” question.
+Explain blockers in ordinary chat when no supported human action can resolve
+them. Genuine external prerequisites still use `requiredAction` and retain the
+existing pending-question attention indicator on supported surfaces.
 
 ## Related
 

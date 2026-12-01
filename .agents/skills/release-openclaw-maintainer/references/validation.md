@@ -243,7 +243,7 @@ The `types` stage runs `pnpm check --include-test-types --include-architecture -
 On targets without `--stage` or `--only`, `guards` runs the complete
 `pnpm check --include-test-types --include-architecture`. Record that job's result.
 For declaration build errors, use the package producer's
-`OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 pnpm build`.
+`OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 pnpm build:package`.
 Label local results as local. If you skipped the stage or used different settings
 or a different Git comparison base, mark it unverified and name its hosted job.
 For hosted proof, follow the [npm source and package build readback](../../../../docs/reference/full-release-validation/dispatch.md#check-the-hosted-npm-source-and-package-build)

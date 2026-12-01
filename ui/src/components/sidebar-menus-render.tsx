@@ -19,7 +19,7 @@ import { projectAgents, projectRuntimeConfig } from "../lib/reactive/domain-capa
 import { t } from "../lib/reactive/i18n.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { projectTheme } from "../lib/reactive/theme.ts";
-import { categoryClearReturnsToGroups } from "../lib/sessions/grouping.ts";
+import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
 import {
   canArchiveSessionRow,
   canDeleteSessionRows,
@@ -275,6 +275,14 @@ function renderSidebarMenus(
         <Loading>
           <AgentCreateDialog
             context={context}
+            onBrowseTemplates={
+              (view.enabledRouteIds?.includes("templates") ?? true)
+                ? () => {
+                    projected.closeAgentCreateDialog();
+                    view.onNavigate?.("templates");
+                  }
+                : undefined
+            }
             onCancel={() => projected.closeAgentCreateDialog()}
             onCreate={(identity) => {
               projected.closeAgentCreateDialog();
@@ -471,7 +479,9 @@ function renderSidebarMenus(
               color: batchRows() ? null : (session().color ?? null),
               categoryClearReturnsToGroups:
                 sharedCategory() !== null &&
-                rows().every((row) => categoryClearReturnsToGroups(row, view.sessionsGrouping)),
+                rows().every(
+                  (row) => sidebarReturnSection(row, view.sessionsGrouping) === "groups",
+                ),
             }}
             involvingMeContext={view.sessionInvolvingMeFilterActive}
             selectionCount={rows().length}

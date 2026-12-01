@@ -3,6 +3,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { annotateCrossSessionMessages } from "../agents/replay-provenance.js";
+import type { AgentMessage } from "../agents/runtime/index.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import { buildChannelInboundEventContext } from "../channels/inbound-event/context.js";
 import { createRenderedMessageBatchPlan } from "../channels/message/rendered-batch.js";
@@ -772,16 +774,27 @@ describe("confirmed visible message ownership", () => {
         });
         expect(result).toMatchObject({ ok: true });
         expect(result).not.toMatchObject({ skipped: true });
-        expect(
-          (await loadTranscriptEvents({ sessionKey: dm.sessionKey, sessionId: "dm", storePath }))
-            .map(readTranscriptEventMessage)
-            .filter(Boolean),
-        ).toEqual([
+        const rows = (
+          await loadTranscriptEvents({ sessionKey: dm.sessionKey, sessionId: "dm", storePath })
+        )
+          .map(readTranscriptEventMessage)
+          .filter(Boolean);
+        expect(rows).toEqual([
           expect.objectContaining({
             content: [{ type: "text", text: "It's 10:15pm, go to bed" }],
             model: "automation-result",
           }),
         ]);
+        // The DM's model is told which conversation sent the message.
+        expect(annotateCrossSessionMessages(rows as AgentMessage[])[0]).toMatchObject({
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: '[OpenClaw background result] You sent the message below to the user in this chat from a separate background run (session "agent:main:bedtime-job"). It is a record of what they saw, not a new request.\n\nIt\'s 10:15pm, go to bed',
+            },
+          ],
+        });
       });
     },
   );

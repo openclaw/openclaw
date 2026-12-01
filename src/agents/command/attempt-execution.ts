@@ -167,9 +167,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     params.isFallbackRetry &&
     isClaudeCliProvider(params.originalProvider) &&
     !isClaudeCliProvider(params.providerOverride)
-      ? await buildClaudeCliFallbackContextPrelude({
-          cliSessionId: getCliSessionBinding(params.sessionEntry, "claude-cli")?.sessionId,
-        })
+      ? await buildClaudeCliFallbackContextPrelude(params.sessionEntry)
       : "";
   const resolvedPrompt = resolveFallbackRetryPrompt({
     body: params.body,

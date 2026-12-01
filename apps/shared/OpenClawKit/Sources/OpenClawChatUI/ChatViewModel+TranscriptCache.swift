@@ -5,6 +5,12 @@ import Foundation
 // of truth and replace cached rows wholesale.
 
 extension OpenClawChatViewModel {
+    /// True once the open chat has applied a live history response, cached rows or not. Hosts use
+    /// it to tell a chat that is still connecting or loading from one that has loaded.
+    public var hasLoadedLiveHistory: Bool {
+        self.hasAppliedLiveHistory
+    }
+
     /// The presenter must prove the same Gateway/account before calling. The old transport must
     /// already be detached. Only display rows cross the handoff; fresh history owns all live state.
     public func inheritTranscriptPresentation(from previous: OpenClawChatViewModel) {

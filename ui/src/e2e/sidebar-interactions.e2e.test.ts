@@ -316,7 +316,7 @@ suite.define(() => {
         await Promise.all(dropdown.getAnimations().map((animation) => animation.finished));
       });
       const createAgent = menu.getByRole("menuitem", {
-        name: "Create new agent",
+        name: "New agent",
         exact: true,
       });
       for (const scale of [1, 1.4]) {

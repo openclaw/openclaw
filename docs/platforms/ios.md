@@ -61,15 +61,18 @@ Icon glyphs stay within their controls while chat text continues to scale.
 
 ## Model sign-in
 
-Open the model menu in the chat composer and choose **Model sign-in**. The menu
-remains available during a response, while session settings are saving, and when
-no models are listed. Model choices still respect their existing permission and
-busy-state restrictions; opening sign-in does not grant permission to change them.
+Open the model picker in the chat composer. Choose a provider's **Sign in** or
+**Sign in again** action, or choose **Provider accounts** to manage connections.
+The picker remains available during a response, while session settings are saving,
+and when no models are listed. Model choices still respect their existing permission
+and busy-state restrictions; opening sign-in does not grant permission to change them.
 
-When the selected model cannot send because its credentials are missing or invalid,
-a **Model sign-in** link also appears beside the composer. The link stays available
-when camera or voice-note capture replaces the model menu. Provider authentication
-and Gateway permissions are unchanged.
+When the selected model's credentials block an online send, the warning remains visible
+and Send stays disabled. Tapping the model chip then opens **Provider accounts**
+directly; **Back** returns to the model list. While Talk or a voice-note recording
+hides the model chip, a **Sign in** or **Sign in again** link under the composer opens
+the same page. Drafts routed through the durable queue are not blocked by this
+model-availability check. Provider authentication and Gateway permissions are unchanged.
 
 ## Settings
 
@@ -251,8 +254,8 @@ Tomorrow. Each preset shows its local wake time.
 The **Snoozed** scope shows **Wakes** and the scheduled time. Long-press a
 snoozed row and choose **Wake session** to bring it back early. A session also
 wakes when its deadline arrives, a real inbound message arrives, or an agent
-run completes. Pinning or archiving clears its snooze. Protected main sessions,
-child/subagent sessions, and archived sessions cannot be snoozed.
+run completes. Pinning or archiving clears its snooze. Child sessions can be snoozed independently of their parent.
+Protected main sessions and archived sessions cannot be snoozed.
 
 Cached snoozed sessions remain browsable offline under the **Snoozed** scope.
 

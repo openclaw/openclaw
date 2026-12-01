@@ -37,6 +37,7 @@ import {
 } from "./lib/arg-utils.mts";
 import {
   getChangedPathFacts,
+  isTestFileTarget,
   isTestLineAllocationPath,
   normalizeChangedPath,
 } from "./lib/changed-path-facts.mjs";
@@ -53,6 +54,7 @@ import { TSGO_CORE_TEST_SHARDS } from "./lib/tsgo-core-test-shards.mts";
 import { createSparseTsgoSkipEnv } from "./lib/tsgo-sparse-guard.mts";
 import type { createChangedCoreTestCheck } from "./run-tsgo-core-test-shards.mts";
 import {
+  hasImportGraphConsumers,
   hasImportGraphImpactOnTargets,
   resolveImportGraphDependents,
 } from "./test-projects.test-support.mts";
@@ -491,17 +493,20 @@ function createRootTestLintCommands(
   platform: NodeJS.Platform,
 ) {
   let targets = paths.filter(
-    (file) => getChangedPathFacts(file).isRootTestSource && existsSync(file),
+    (file) => getChangedPathFacts(file).isRootTestLintSource && existsSync(file),
   );
   if (targets.length > 0) {
     // --tsconfig affects import resolution, not target selection. Expand the
-    // canonical roots before passing explicit files to native lint.
+    // canonical TypeScript roots. JavaScript helpers need explicit targets even
+    // when the TypeScript program only follows their imports.
     const config = readNativeTypeScriptConfig({
       cwd: process.cwd(),
       configFileName: ROOT_TEST_TS_CONFIG,
     });
     const roots = new Set(config.fileNames.map((file) => path.resolve(file)));
-    targets = targets.filter((file) => roots.has(path.resolve(file)));
+    targets = targets.filter(
+      (file) => !getChangedPathFacts(file).isRootTestSource || roots.has(path.resolve(file)),
+    );
   }
   return batchTargetedLintCommand(
     {
@@ -665,12 +670,31 @@ export function createChangedCheckPlan(
               return [];
             }
             if (command.args[0] === "lint:scripts") {
-              return ["lint:docker-e2e", "lint:tmp:no-raw-http2-imports"].map((task) => ({
-                name: task,
-                args: [task],
-                bin: command.bin,
-                env: command.env,
-              }));
+              return [
+                ...["lint:docker-e2e", "lint:tmp:no-raw-http2-imports"].map((task) => ({
+                  name: task,
+                  args: [task],
+                  bin: command.bin,
+                  env: command.env,
+                })),
+                // Full scripts lint owns this scan; selected files must retain it once.
+                ...(selection.fullGroups?.includes("scripts")
+                  ? []
+                  : [
+                      {
+                        name: "lint root resource safety",
+                        bin: "node",
+                        args: [
+                          "--import",
+                          "./scripts/tsx.mjs",
+                          "scripts/run-oxlint-shards.mts",
+                          "--only=scripts:resource-safety",
+                          `--threads=${options.lintThreads ?? 1}`,
+                        ],
+                        env: command.env,
+                      },
+                    ]),
+              ];
             }
             if (command.args[0] === "lint") {
               return [
@@ -1446,9 +1470,13 @@ export async function resolveChangedOxlintFileScope(
   if (changedFiles.some(hasAmbientImpact)) {
     return undefined;
   }
-  const consumers = changedFiles.length
-    ? resolveImportGraphDependents(changedFiles, cwd, { tooling: true, resolveAliases: true })
-    : [];
+  const graphOptions = { tooling: true, resolveAliases: true };
+  const consumers =
+    changedFiles.length &&
+    (!changedFiles.every(isTestFileTarget) ||
+      hasImportGraphConsumers(changedFiles, cwd, graphOptions))
+      ? resolveImportGraphDependents(changedFiles, cwd, graphOptions)
+      : [];
   // An unchanged augmentation can carry a changed type into implicit consumers.
   if (consumers.some(hasAmbientImpact)) {
     return undefined;
@@ -1479,7 +1507,6 @@ export async function createChangedCiLintPlan(
   ) {
     return null;
   }
-  const fullScripts = commands.some(({ args }) => args[0] === "lint:scripts");
   const { createOxlintShards, selectCoreOxlintStripe, selectExtensionOxlintStripe } =
     await import("./run-oxlint-shards.mts");
   const changedFiles = result.paths.filter((file) => /\.[cm]?[jt]sx?$/u.test(file));
@@ -1487,6 +1514,12 @@ export async function createChangedCiLintPlan(
   if (!fileScope) {
     return null;
   }
+  // Qualified source consumers are complete. Other lint inputs keep their full owner.
+  const fullScripts =
+    commands.some(({ args }) => args[0] === "lint:scripts") &&
+    lintPaths.some(
+      (file) => !changedFiles.includes(file) && !LINT_OPTIMIZATION_NEUTRAL_PATH_RE.test(file),
+    );
   const shards = createOxlintShards({ splitCore: true, splitExtensions: true, platform: "linux" });
   const selected = fileScope.selectShards(shards);
   if (
@@ -1703,7 +1736,7 @@ function createTargetedOxlintCommand({
         !LINTABLE_CORE_PATH_RE.test(changedPath) &&
         !LINTABLE_EXTENSION_PATH_RE.test(changedPath) &&
         !LINTABLE_SCRIPT_PATH_RE.test(changedPath) &&
-        !getChangedPathFacts(changedPath).isRootTestSource &&
+        !getChangedPathFacts(changedPath).isRootTestLintSource &&
         !neutralPathRe.test(changedPath) &&
         !LINT_OPTIMIZATION_NEUTRAL_PATH_RE.test(changedPath),
     )

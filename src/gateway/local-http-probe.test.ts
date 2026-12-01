@@ -1,6 +1,6 @@
 import { X509Certificate } from "node:crypto";
 import { once } from "node:events";
-import { unlink, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import * as http from "node:http";
 import { createServer } from "node:https";
 import path from "node:path";
@@ -132,24 +132,56 @@ describe("local TLS probes", () => {
     }
   });
 
-  test("keeps a WebSocket-first verified pin scoped to its endpoint", async () => {
-    const secondServer = createServer(tls, respondLive);
-    const secondPort = await listen(secondServer);
-    const first = await probe.resolveWebSocketTarget(port);
-    expect(first).toEqual({
-      url: `wss://127.0.0.1:${port}`,
-      tlsFingerprint: pin(TEST_TLS_CERT_PEM),
-    });
-    await unlink(certPath);
-    expect(await probe.resolveWebSocketTarget(port)).toEqual(first);
-    expect(await requestHttp(probe, port)).toMatchObject({ statusCode: 200 });
-    expect(await probe.resolveWebSocketTarget(secondPort)).toBeNull();
-    expect(await requestHttp(probe, secondPort)).toBeNull();
-    expect(
-      await createConfiguredGatewayLocalProbe(configFor(certPath)).resolveWebSocketTarget(port),
-    ).toBeNull();
-    expect(await probe.resolveWebSocketTarget(port)).toEqual(first);
-  });
+  test.each(
+    [false, true].flatMap((websocketFirst) =>
+      Array.from({ length: 8 }, (_, mask) => ({ websocketFirst, mask })),
+    ),
+  )(
+    "scopes verified pins across endpoint history (websocketFirst=$websocketFirst, mask=$mask)",
+    async ({ websocketFirst, mask }) => {
+      // Equal certificates cannot hide trust leaking between different listeners.
+      const secondPort = await listen(createServer(tls, respondLive));
+      const fingerprint = pin(TEST_TLS_CERT_PEM);
+      const observe = (target: number, websocket: boolean, current = probe) =>
+        websocket ? current.resolveWebSocketTarget(target) : requestHttp(current, target);
+      const expected = (target: number, websocket: boolean) =>
+        websocket
+          ? { url: `wss://127.0.0.1:${target}`, tlsFingerprint: fingerprint }
+          : { statusCode: 200, body: liveBody, tlsFingerprint: fingerprint };
+      const proxy = await startProxy({ proxyUrl: "http://127.0.0.1:1" });
+      let lastVerified: number | undefined;
+      try {
+        for (const [index, target] of [port, secondPort, port].entries()) {
+          const hasCertificate = (mask & (1 << index)) !== 0;
+          if (hasCertificate) {
+            await writeFile(certPath, TEST_TLS_CERT_PEM);
+          } else {
+            await rm(certPath, { force: true });
+          }
+          const websocket = index % 2 === 0 ? websocketFirst : !websocketFirst;
+          const succeeds = hasCertificate || lastVerified === target;
+          await expect(observe(target, websocket)).resolves.toEqual(
+            succeeds ? expected(target, websocket) : null,
+          );
+          if (succeeds) {
+            lastVerified = target;
+          }
+          if (index === 0 && succeeds) {
+            await rm(certPath);
+            await expect(observe(target, !websocket)).resolves.toEqual(
+              expected(target, !websocket),
+            );
+          }
+        }
+        if ((mask & 4) === 0) {
+          const fresh = createConfiguredGatewayLocalProbe(configFor(certPath));
+          await expect(observe(port, websocketFirst, fresh)).resolves.toBeNull();
+        }
+      } finally {
+        await proxy?.stop();
+      }
+    },
+  );
 
   test("retains the verified serving pin while another replacement is staged", async () => {
     const request = (pathname: "/healthz" | "/readyz") =>

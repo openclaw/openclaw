@@ -20,6 +20,11 @@ private struct WatchChatPreview {
     var statusText: String?
 }
 
+private struct ChatSessionPreview {
+    let gatewayID: String?
+    let entry: OpenClawChatSessionEntry
+}
+
 private struct ExecApprovalGatewayEventPayload: Decodable {
     var id: String
 }
@@ -310,16 +315,21 @@ final class NodeAppModel {
         let resolvedAtMs: Int64
     }
 
+    private enum ExecApprovalTerminalEvidence {
+        case observed
+        case appliedHere(ExecApprovalTerminalResult)
+    }
+
     private enum ExecApprovalTerminalSource: Equatable {
         case iphone
         case anotherReviewer
-        case legacyGateway
+        case gateway
 
         var watchSource: String {
             switch self {
             case .iphone: "iphone"
             case .anotherReviewer: "another-reviewer"
-            case .legacyGateway: "gateway"
+            case .gateway: "gateway"
             }
         }
     }
@@ -503,6 +513,7 @@ final class NodeAppModel {
     private var gatewaySessionScope: String?
     var gatewayAccentColorHex: String?
     private var focusedChatSessionKey: String?
+    private var chatSessionPreview: ChatSessionPreview?
     var selectedAgentId: String?
     /// The app's one toast. Views post through the environment; model code posts here.
     let toasts = OpenClawToastPresenter(assistiveTechnologyRunning: {
@@ -534,7 +545,7 @@ final class NodeAppModel {
 
     var pendingExecApprovalInboxItems: [ExecApprovalInboxItem] {
         self.execApprovalInboxPromptsByKey.compactMap { key, prompt in
-            guard !self.terminalExecApprovalKeys.contains(key),
+            guard self.terminalExecApprovals[key] == nil,
                   prompt.expiresAtMs.map({ $0 > Int64(Date().timeIntervalSince1970 * 1000) }) != false
             else { return nil }
             return ExecApprovalInboxItem(id: key, prompt: prompt)
@@ -723,7 +734,7 @@ final class NodeAppModel {
     @ObservationIgnored private var approvalInboxEventRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var approvalInboxExpiryTask: Task<Void, Never>?
     private var dismissedExecApprovalPresentationKeys: Set<ExecApprovalInboxKey> = []
-    private var terminalExecApprovalKeys: Set<ExecApprovalInboxKey> = []
+    private var terminalExecApprovals: [ExecApprovalInboxKey: ExecApprovalTerminalEvidence] = [:]
     @ObservationIgnored private var terminalExecApprovalKeyOrder: [ExecApprovalInboxKey] = []
     @ObservationIgnored private var resettableWatchResolutionAttempts:
         [ExecApprovalInboxKey: [ExactOpaqueIdentifierKey: String]] = [:]
@@ -866,6 +877,8 @@ final class NodeAppModel {
 
     /// Chat and the persistent sidebar consume the same Gateway-scoped request lifecycle.
     let chatPresentation = IOSChatViewModelOwner()
+    var liveSettingsAccount: SettingsAccount?
+    @ObservationIgnored var settingsAccountDiskMemo: SettingsAccount?
     var agentAvatarImages: [String: UIImage] = [:]
     var loadedAgentAvatarRequest: IOSAgentAvatarRequest?
     var resolvedAgentAvatarIDs: Set<String> = []
@@ -996,7 +1009,10 @@ final class NodeAppModel {
     }
 
     func clearLocalChatCache() async throws -> OpenClawClientDatabases.GatewayCacheUsage {
-        try await self.requireChatCacheDatabases().clearGatewayCache()
+        let usage = try await self.requireChatCacheDatabases().clearGatewayCache()
+        self.settingsAccountDiskMemo = nil
+        self.liveSettingsAccount = nil
+        return usage
     }
 
     private func requireChatCacheDatabases() throws -> OpenClawClientDatabases {
@@ -2153,7 +2169,7 @@ final class NodeAppModel {
             gatewayStableID: gatewayStableID),
             self.activeExecApprovalResolutionAttempts[key] == nil,
             self.execApprovalUncertainties[key] == nil,
-            !self.terminalExecApprovalKeys.contains(key)
+            self.terminalExecApprovals[key] == nil
         else { return nil }
         let attempt = ExecApprovalResolutionAttempt(key: key, token: UUID())
         self.activeExecApprovalResolutionAttempts[key] = ExecApprovalResolutionAttemptState(
@@ -2194,7 +2210,7 @@ final class NodeAppModel {
         guard let key = Self.execApprovalInboxKey(
             approvalID: approvalID,
             gatewayStableID: gatewayStableID),
-            !self.terminalExecApprovalKeys.contains(key)
+            self.terminalExecApprovals[key] == nil
         else { return }
         // A lost write response is neither pending nor terminal truth. Keep this exact
         // owner frozen across dismissal until approval.get classifies it canonically.
@@ -3356,9 +3372,24 @@ extension NodeAppModel {
         Self.trimmedOrNil(self.focusedChatSessionKey) ?? self.mainSessionKey
     }
 
-    func openChat(sessionKey: String?) {
+    /// `preview` is the list row that was tapped. The chat header shows its title until the
+    /// opened chat loads its own copy of the row, instead of a placeholder.
+    func openChat(sessionKey: String?, preview: OpenClawChatSessionEntry? = nil) {
+        self.chatSessionPreview = preview.map {
+            ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
+        }
         self.focusChatSession(sessionKey)
         self.openChatRequestID &+= 1
+    }
+
+    /// The tapped row for this chat, when it came from the same Gateway.
+    func chatSessionPreview(for sessionKey: String) -> OpenClawChatSessionEntry? {
+        guard let preview = self.chatSessionPreview,
+              preview.gatewayID == self.chatTranscriptCacheGatewayID ||
+              GatewayStableIdentifier.matches(preview.gatewayID, self.chatTranscriptCacheGatewayID),
+              preview.entry.key.caseInsensitiveCompare(sessionKey) == .orderedSame
+        else { return nil }
+        return preview.entry
     }
 
     func consumeOpenChatRequest(_ requestID: Int) -> Bool {
@@ -5662,6 +5693,13 @@ extension NodeAppModel {
         #else
         guard self.operatorConnected, route != nil else { return }
         #endif
+        // Same rule as Control UI canReviewApprovals: a Gateway that omits granted scopes keeps review.
+        if let route,
+           let scopes = await self.operatorGateway.currentOperatorScopes(ifCurrentRoute: route),
+           scopes.isDisjoint(with: ["operator.approvals", "operator.admin"])
+        {
+            return
+        }
         self.approvalInboxRefreshGeneration &+= 1
         let generation = self.approvalInboxRefreshGeneration
         let isCurrent: @MainActor @Sendable () -> Bool = { [weak self] in
@@ -5696,7 +5734,7 @@ extension NodeAppModel {
                               gatewayStableID: gatewayStableID)
                     else { continue }
                     listedKeys.insert(key)
-                    guard !self.terminalExecApprovalKeys.contains(key) else { continue }
+                    guard self.terminalExecApprovals[key] == nil else { continue }
                     let outcome = await self.fetchExecApprovalPrompt(
                         approvalId: discovery.id,
                         sourceReason: "inbox_discovery",
@@ -5797,7 +5835,7 @@ extension NodeAppModel {
         self.watchExecApprovalPromptsByID.removeAll()
         self.execApprovalInboxPromptsByKey.removeAll()
         self.dismissedExecApprovalPresentationKeys.removeAll()
-        self.terminalExecApprovalKeys.removeAll()
+        self.terminalExecApprovals.removeAll()
         self.terminalExecApprovalKeyOrder.removeAll()
         self.resettableWatchResolutionAttempts.removeAll()
         // In-flight resolution attempts are owner-scoped write fences keyed by
@@ -6005,7 +6043,7 @@ extension NodeAppModel {
         guard self.isExecApprovalPromptCurrent(prompt),
               let approvalID = ExecApprovalIdentifier.key(prompt.id),
               let inboxKey = Self.execApprovalInboxKey(prompt),
-              !self.terminalExecApprovalKeys.contains(inboxKey),
+              self.terminalExecApprovals[inboxKey] == nil,
               prompt.expiresAtMs.map({ $0 > Int64(Date().timeIntervalSince1970 * 1000) }) != false
         else { return }
         var prompt = prompt
@@ -6021,19 +6059,24 @@ extension NodeAppModel {
 
     private func markExecApprovalOwnerTerminal(
         approvalId: String,
-        gatewayStableID: String)
+        gatewayStableID: String,
+        appliedResult: ExecApprovalTerminalResult? = nil)
     {
         guard let approvalID = ExecApprovalIdentifier.key(approvalId),
               let inboxKey = Self.execApprovalInboxKey(
                   approvalID: approvalId,
                   gatewayStableID: gatewayStableID)
         else { return }
-        if self.terminalExecApprovalKeys.insert(inboxKey).inserted {
+        if self.terminalExecApprovals[inboxKey] == nil {
+            self.terminalExecApprovals[inboxKey] = .observed
             self.terminalExecApprovalKeyOrder.append(inboxKey)
             if self.terminalExecApprovalKeyOrder.count > 256 {
                 let evictedKey = self.terminalExecApprovalKeyOrder.removeFirst()
-                self.terminalExecApprovalKeys.remove(evictedKey)
+                self.terminalExecApprovals.removeValue(forKey: evictedKey)
             }
+        }
+        if let appliedResult {
+            self.terminalExecApprovals[inboxKey] = .appliedHere(appliedResult)
         }
         self.execApprovalInboxPromptsByKey.removeValue(forKey: inboxKey)
         self.dismissedExecApprovalPresentationKeys.remove(inboxKey)
@@ -6079,7 +6122,7 @@ extension NodeAppModel {
     {
         guard self.isWatchExecApprovalPromptCurrent(prompt),
               let inboxKey = Self.execApprovalInboxKey(prompt),
-              !self.terminalExecApprovalKeys.contains(inboxKey)
+              self.terminalExecApprovals[inboxKey] == nil
         else { return }
         let deliveryGeneration = self.gatewayConnectGeneration
         let message = OpenClawWatchExecApprovalPromptMessage(
@@ -6145,11 +6188,13 @@ extension NodeAppModel {
     }
 
     private func publishWatchExecApprovalTerminal(
-        _ terminal: ExecApprovalTerminalResult,
+        _ result: ExecApprovalTerminalResult,
         gatewayStableID: String,
-        source: String,
+        source: ExecApprovalTerminalSource,
         syncSnapshots: Bool = true) async
     {
+        let (terminal, source) = self.execApprovalTerminalPresentation(
+            result, source: source, gatewayStableID: gatewayStableID)
         guard terminal.kind == .exec else {
             self.markExecApprovalOwnerTerminal(
                 approvalId: terminal.id,
@@ -6171,9 +6216,9 @@ extension NodeAppModel {
                 outcome: outcome,
                 outcomeText: Self.execApprovalTerminalText(
                     terminal,
-                    alreadyResolved: source == "another-reviewer"),
+                    alreadyResolved: source == .anotherReviewer),
                 resolvedAtMs: terminal.resolvedAtMs,
-                source: source,
+                source: source.watchSource,
                 syncSnapshots: syncSnapshots)
             return
         case .expired:
@@ -6789,7 +6834,7 @@ extension NodeAppModel {
         // Re-check the live owner table instead of replaying the stale local array.
         loadedPrompts = loadedPrompts.filter { prompt in
             guard let key = Self.execApprovalInboxKey(prompt),
-                  !self.terminalExecApprovalKeys.contains(key)
+                  self.terminalExecApprovals[key] == nil
             else { return false }
             return self.execApprovalInboxPromptsByKey[key] == prompt
         }
@@ -7008,7 +7053,7 @@ extension NodeAppModel {
                     await self.publishWatchExecApprovalTerminal(
                         terminal,
                         gatewayStableID: gatewayStableID,
-                        source: "gateway",
+                        source: .gateway,
                         syncSnapshots: syncSnapshots)
                 }
             case .stale:
@@ -7325,7 +7370,7 @@ extension NodeAppModel {
             await self.publishWatchExecApprovalTerminal(
                 terminal,
                 gatewayStableID: gatewayStableID,
-                source: "gateway")
+                source: .gateway)
             return true
         case .stale:
             await self.removeWatchExecApprovalRecoveryNotification(push)
@@ -7439,12 +7484,13 @@ extension NodeAppModel {
                 "approval terminal readback error=\(message, privacy: .public)")
             return false
         }
-        self.markPendingExecApprovalTerminal(terminal, alreadyResolved: true)
+        self.markPendingExecApprovalTerminal(
+            terminal, source: .anotherReviewer, gatewayStableID: currentGatewayStableID)
         if hadApprovalSurface {
             await self.publishWatchExecApprovalTerminal(
                 terminal,
                 gatewayStableID: currentGatewayStableID,
-                source: "another-reviewer")
+                source: .anotherReviewer)
         }
         guard await self.canApplyExecApprovalResolvedState(
             routeContext: routeContext,
@@ -8072,7 +8118,7 @@ extension NodeAppModel {
                 await self.publishWatchExecApprovalTerminal(
                     terminal,
                     gatewayStableID: gatewayStableID,
-                    source: "gateway")
+                    source: .gateway)
             } else {
                 await self.publishWatchExecApprovalExpired(
                     approvalId: approvalId,
@@ -8105,7 +8151,7 @@ extension NodeAppModel {
     {
         guard self.isExecApprovalPromptCurrent(prompt),
               let inboxKey = Self.execApprovalInboxKey(prompt),
-              !self.terminalExecApprovalKeys.contains(inboxKey)
+              self.terminalExecApprovals[inboxKey] == nil
         else { return }
         let uncertainResolutionMessage = self.execApprovalUncertainties[inboxKey]?.message
         // Attempt presence, not writeInFlight: resolution paths settle the write before
@@ -8652,7 +8698,7 @@ extension NodeAppModel {
 
     func presentPendingExecApprovalFromInbox(_ key: ExecApprovalInboxKey) {
         guard let prompt = self.execApprovalInboxPromptsByKey[key],
-              !self.terminalExecApprovalKeys.contains(key)
+              self.terminalExecApprovals[key] == nil
         else { return }
         self.presentFetchedExecApprovalPrompt(prompt, publishReason: "inbox_review")
     }
@@ -8823,7 +8869,7 @@ extension NodeAppModel {
                         resolvedAtMs: Int64(Date().timeIntervalSince1970 * 1000))
                     return await self.applyCanonicalExecApprovalTerminal(
                         terminal,
-                        source: .legacyGateway,
+                        source: .gateway,
                         gatewayStableID: context.gatewayStableID)
                 }
             } else if let result = try? JSONDecoder().decode(ApprovalResolveResult.self, from: response),
@@ -9001,26 +9047,45 @@ extension NodeAppModel {
         // readback must not resurrect this exact approval after canonical terminal truth.
         self.markExecApprovalOwnerTerminal(
             approvalId: terminal.id,
-            gatewayStableID: gatewayStableID)
+            gatewayStableID: gatewayStableID,
+            appliedResult: source == .iphone ? terminal : nil)
         self.markPendingExecApprovalTerminal(
             terminal,
-            alreadyResolved: source == .anotherReviewer)
+            source: source,
+            gatewayStableID: gatewayStableID)
         await self.removeCurrentGatewayExecApprovalNotifications(
             approvalId: terminal.id,
             approvalKind: terminal.kind)
         await self.publishWatchExecApprovalTerminal(
             terminal,
             gatewayStableID: gatewayStableID,
-            source: source.watchSource,
+            source: source,
             syncSnapshots: syncSnapshots)
         // Legacy {ok:true} proves terminal acceptance, but not which surface won.
         return .resolved(terminal, applied: source == .iphone)
     }
 
-    private func markPendingExecApprovalTerminal(
+    private func execApprovalTerminalPresentation(
         _ terminal: ExecApprovalTerminalResult,
-        alreadyResolved: Bool)
+        source: ExecApprovalTerminalSource,
+        gatewayStableID: String) -> (ExecApprovalTerminalResult, ExecApprovalTerminalSource)
     {
+        // A broadcast or reconnect readback can arrive after the reply that identified this device as the winner.
+        if let key = Self.execApprovalInboxKey(approvalID: terminal.id, gatewayStableID: gatewayStableID),
+           case let .appliedHere(confirmed) = self.terminalExecApprovals[key], confirmed.kind == terminal.kind
+        {
+            return (confirmed, .iphone)
+        }
+        return (terminal, source)
+    }
+
+    private func markPendingExecApprovalTerminal(
+        _ result: ExecApprovalTerminalResult,
+        source: ExecApprovalTerminalSource,
+        gatewayStableID: String)
+    {
+        let (terminal, source) = self.execApprovalTerminalPresentation(
+            result, source: source, gatewayStableID: gatewayStableID)
         let tone: ExecApprovalOutcomeTone = switch terminal.verdict {
         case .decided(.allowOnce), .decided(.allowAlways):
             .success
@@ -9034,7 +9099,7 @@ extension NodeAppModel {
         self.markPendingExecApprovalTerminal(
             approvalId: terminal.id,
             outcome: ExecApprovalOutcome(
-                text: Self.execApprovalTerminalText(terminal, alreadyResolved: alreadyResolved),
+                text: Self.execApprovalTerminalText(terminal, alreadyResolved: source == .anotherReviewer),
                 tone: tone))
     }
 
@@ -9764,6 +9829,15 @@ extension NodeAppModel {
             message: message)
     }
 
+    /// The rejection a Gateway sends when its operator role policy needs a verified user, as the app maps it.
+    func _debug_presentGatewayProblemForScreenshot() {
+        self.lastGatewayProblem = GatewayConnectionProblemMapper.map(error: GatewayConnectAuthError(
+            message: "operator role policies require a verified user identity for this authentication method; "
+                + "reconnect through the trusted proxy or Tailscale, or use the shared gateway token/password",
+            detailCode: GatewayConnectAuthDetailCode.authVerifiedUserRequired.rawValue,
+            canRetryWithDeviceToken: false))
+    }
+
     func _debug_presentNotificationPermissionGuidancePromptForScreenshot() {
         self.resetExecApprovalNotificationGuidanceSuppression()
         self.pendingNotificationPermissionGuidancePrompt =
@@ -9941,7 +10015,7 @@ extension NodeAppModel {
             resolvedAtMs: 1)
         let outcome = await self.applyCanonicalExecApprovalTerminal(
             terminal,
-            source: .legacyGateway,
+            source: .gateway,
             gatewayStableID: gatewayStableID)
         if case .resolved = outcome {
             return true

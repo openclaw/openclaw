@@ -14,6 +14,7 @@ import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts
 import { chatThreadDistanceFromBottom, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { defineQuestionFooterTests } from "./question-footer.test-support.ts";
+import { defineQuestionMarkdownTests } from "./question-markdown.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI Gateway question flow",
@@ -113,6 +114,7 @@ async function openQuestionPage(
   viewport = { height: 900, width: 1440 },
   hasTouch = false,
   extraSessions: GatewaySessionRow[] = [],
+  assistantMessage?: string,
 ) {
   const page = await newPage(viewport, hasTouch);
   const gateway = await installMockGateway(page, {
@@ -127,7 +129,16 @@ async function openQuestionPage(
       "sessions.patch",
       SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
     ],
-    historyMessages: historyMessages(),
+    historyMessages:
+      assistantMessage === undefined
+        ? historyMessages()
+        : [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: assistantMessage }],
+              timestamp: 1_750_000_011_000,
+            },
+          ],
     methodResponses: {
       "question.list": { questions: [] },
       [SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD]: { subscribed: true },
@@ -248,6 +259,14 @@ suite.define(() => {
   afterEach(async () => {
     await context?.close().catch(() => {});
     context = undefined;
+  });
+
+  defineQuestionMarkdownTests({
+    suite,
+    openQuestionPage: (message) =>
+      openQuestionPage({ width: 1440, height: 1100 }, false, [], message),
+    questionRecord,
+    expectQuestionAttention,
   });
 
   it.each(["own", "child"] as const)(
@@ -802,8 +821,7 @@ suite.define(() => {
       suite.server.baseUrl,
     );
     await page.goto(documentUrl.toString());
-    const getRequest = await gateway.waitForRequest("question.get");
-    expect(getRequest.params).toEqual({ id: request.id });
+    expect((await gateway.waitForRequest("question.get")).params).toEqual({ id: request.id });
 
     const document = page.locator("openclaw-question-page");
     await document.waitFor();
@@ -828,7 +846,6 @@ suite.define(() => {
       secretStoreAllowedHosts: ["api.example.test"],
     });
     const outcomeHeading = document.getByRole("heading", { name: "Answered", exact: true });
-    await outcomeHeading.waitFor();
     await expectFocused(outcomeHeading);
     const promptLeft = await document
       .locator(".chat-question-summary__prompt")
@@ -844,7 +861,9 @@ suite.define(() => {
     expect(await page.title()).toBe("Answered — OpenClaw");
     expect(await document.textContent()).not.toContain(fakeSecret);
     expect(await document.textContent()).not.toContain("stored");
-    expect(new URL(page.url()).pathname).toBe(`/operator/ask/${request.id}`);
+    await document.getByRole("link", { name: "Open OpenClaw", exact: true }).click();
+    await page.waitForURL((url) => url.pathname === "/operator/chat/main/question-proof");
+    await page.locator("openclaw-app-shell").waitFor();
   });
 
   it("keeps the file field and question actions inside the phone panel before and after selection", async () => {

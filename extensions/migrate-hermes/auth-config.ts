@@ -87,7 +87,6 @@ export async function applyAuthProfileConfigWithConflictCheck(params: {
           mode: params.profile.mode,
           ...(params.profile.email ? { email: params.profile.email } : {}),
           ...(params.profile.displayName ? { displayName: params.profile.displayName } : {}),
-          preferProfileFirst: false,
         });
         replaceConfigDraft(draft, next);
       },

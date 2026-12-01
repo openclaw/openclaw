@@ -1,5 +1,17 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/missing-scope-error.js";
+import { hasGatewayAdminScope } from "./operator-scopes.js";
+
+/** Explicit input attribution belongs to the producing host or an admin, not a write grant. */
+export function gatewayInputOriginScopeError(
+  client: Parameters<typeof hasGatewayAdminScope>[0],
+  trustedSystemInput: boolean | undefined,
+  fields: "system provenance" | "originating route",
+): string | undefined {
+  return trustedSystemInput || hasGatewayAdminScope(client)
+    ? undefined
+    : `${fields} fields require admin scope`;
+}
 
 const makeNewScriptCopy = "Choose Clone from the menu to run a new copy with your permissions.";
 

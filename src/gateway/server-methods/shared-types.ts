@@ -9,6 +9,7 @@ import type {
   ConnectParams,
   RequestFrame,
 } from "../../../packages/gateway-protocol/src/schema/frames.js";
+import type { AdmittedRunInvocationAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import type { CliDeps } from "../../cli/deps.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -238,6 +239,13 @@ type GatewayKernelContext = {
     handleRequested: <TPayload>(record: ExecApprovalRecord<TPayload>) => boolean | Promise<boolean>;
     handleResolved: (resolved: { id: string }) => Promise<void>;
     handleExpired: (request: { id: string }) => Promise<void>;
+  };
+  /** Chat app DM alerts for pending approvals; resolution sends nothing. */
+  approvalChannelDelivery?: {
+    handleApprovalRequested: <TPayload>(
+      record: ExecApprovalRecord<TPayload>,
+      kind: "exec" | "plugin",
+    ) => Promise<boolean>;
   };
   pluginApprovalIosPushDelivery?: {
     handleRequested?: (
@@ -531,12 +539,7 @@ export type SessionMutationAuthorization = {
   /** Retain these facts until a detached effect settles, independently of the request. */
   retain?: () => () => void;
   /** Retain published sharing facts for a run, independently of request and writer guards. */
-  retainForRun?: () => {
-    assertCurrent: () => void;
-    release: () => void;
-    participationAuthority?: import("../../agents/admitted-run-context.js").AdmittedRunOperatorAuthority;
-    participationCeiling?: import("../../agents/participation-ceiling.js").BoundParticipationCeiling;
-  };
+  retainForRun?: () => AdmittedRunInvocationAuthority & { release: () => void };
   /** Transfer retained facts to admitted work; request cleanup then leaves them with that owner. */
   takeRelease?: () => () => void;
   bindCreation?: (
