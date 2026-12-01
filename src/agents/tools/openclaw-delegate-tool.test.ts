@@ -371,7 +371,10 @@ it.each<[string, Options, boolean]>([
   );
   expect(tool.description).toContain("Changes wait for the user to approve");
   if (options.agentChannel === "telegram") {
-    expect(tool.description).toContain("approve in this chat");
+    expect(tool.description).toBe(delegate({ ...options, agentChannel: "webchat" }).description);
+    expect(callGateway.mock.calls[0]?.[1]).toMatchObject({
+      delegation: { turnSourceChannel: "telegram" },
+    });
   }
   expect(callGateway.mock.calls[0]?.[1]).not.toHaveProperty("fullPermission");
   expect(callGateway.mock.calls[0]?.[1].delegation).not.toHaveProperty("fullPermission");
