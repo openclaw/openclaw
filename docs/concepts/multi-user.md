@@ -233,8 +233,9 @@ Selected mentions render as distinct person references in the transcript. Hover,
 
 The picker includes known Gateway profiles eligible to read the session, including people who are offline. Its online indicator is only a connection hint, not an eligibility requirement. Sign in with a durable Gateway profile to use human mentions. Guests with session-only permissions can select eligible people in existing conversations they are allowed to write in. A mention adds personal discovery involvement, not authored participation or Git contributor credit. The Gateway rechecks the recipient's current access when creating and displaying it.
 
-For roles with `sessions.others: "invited"`, the creator or an administrator can
-also select people who are not yet session members. Sending that selected
+For roles with `sessions.others: "invited"`, or `"view"` and `"suggest"` roles
+with `sessions.maxInvitedAccess`, the creator or an administrator can also
+select people who are not yet session members. Sending that selected
 @mention grants membership when the original human message is committed.
 Plain text, assistant output, and mentions removed by approval do not grant access.
 Other participants cannot invite new members. Draft and incognito restrictions

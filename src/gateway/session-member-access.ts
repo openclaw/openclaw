@@ -31,7 +31,7 @@ export function resolveSessionMemberAccess(facts: SessionMemberAccessFacts): {
   canType: boolean;
 } {
   const cap = facts.policy?.sessions.others;
-  const ceiling = cap === "invited" ? facts.policy?.sessions.maxInvitedAccess : undefined;
+  const ceiling = facts.policy?.sessions.maxInvitedAccess;
   const role: SessionSharingRole = facts.admin
     ? "admin"
     : facts.creator
@@ -42,6 +42,10 @@ export function resolveSessionMemberAccess(facts: SessionMemberAccessFacts): {
           ? "member"
           : "viewer";
   const privileged = role === "owner" || role === "admin";
+  // The ceiling bounds every foreign session of an "invited" role, and only member sessions of a
+  // "view" or "suggest" role, which keep their role-wide access elsewhere.
+  const invited =
+    ceiling !== undefined && !privileged && (cap === "invited" || facts.member.present);
   const canRead =
     facts.admin ||
     (!facts.incognito &&
@@ -56,17 +60,18 @@ export function resolveSessionMemberAccess(facts: SessionMemberAccessFacts): {
     ceiling && facts.member.present
       ? levels[Math.min(levels.indexOf(facts.member.access ?? "read"), levels.indexOf(ceiling))]!
       : undefined;
-  const canMutate =
-    ceiling && !privileged
-      ? canRead && invitedLevel === "send"
-      : !hidden &&
-        (facts.visibility === "draft"
-          ? privileged
-          : role !== "viewer" || (facts.visibility === "shared" && !capped));
-  const canSuggest =
-    ceiling && !privileged
-      ? canRead && (invitedLevel === "suggest" || invitedLevel === "send")
-      : !(role === "viewer" && cap === "view") && facts.visibility === "suggest";
+  const canMutate = invited
+    ? canRead && invitedLevel === "send"
+    : !hidden &&
+      (facts.visibility === "draft"
+        ? privileged
+        : role !== "viewer" || (facts.visibility === "shared" && !capped));
+  const canSuggest = invited
+    ? canRead &&
+      (invitedLevel === "suggest" ||
+        invitedLevel === "send" ||
+        (cap === "suggest" && facts.visibility === "suggest"))
+    : !(role === "viewer" && cap === "view") && facts.visibility === "suggest";
   // Mirrors the existing permission projection; session-only writes cannot start foreign turns.
   const canStart =
     operatorScopeSatisfied("operator.write", facts.scopes) ||
@@ -78,20 +83,18 @@ export function resolveSessionMemberAccess(facts: SessionMemberAccessFacts): {
         ? "suggest"
         : "read";
   return {
-    invitedAccessCeiling: ceiling,
-    canReact:
-      ceiling && !privileged
-        ? canSuggest
-        : cap !== "none" &&
-          !(cap === "view" && role === "viewer") &&
-          (canMutate || (facts.visibility === "suggest" && cap !== "view")),
-    canType:
-      ceiling && !privileged
-        ? canSuggest
-        : !(role === "viewer" && cap === "view") &&
-          (facts.visibility !== "draft" || privileged) &&
-          (role !== "viewer" || facts.visibility === "shared" || facts.visibility === "suggest"),
-    access: !canRead ? "none" : privileged ? role : ceiling ? (invitedLevel ?? "none") : level,
+    invitedAccessCeiling: invited ? ceiling : undefined,
+    canReact: invited
+      ? canSuggest
+      : cap !== "none" &&
+        !(cap === "view" && role === "viewer") &&
+        (canMutate || (facts.visibility === "suggest" && cap !== "view")),
+    canType: invited
+      ? canSuggest
+      : !(role === "viewer" && cap === "view") &&
+        (facts.visibility !== "draft" || privileged) &&
+        (role !== "viewer" || facts.visibility === "shared" || facts.visibility === "suggest"),
+    access: !canRead ? "none" : privileged ? role : invited ? (invitedLevel ?? "none") : level,
     role,
     canRead,
     canMutate,
@@ -105,8 +108,7 @@ export function resolveSessionInvitationAccess(
   policy: Pick<GatewayOperatorRoleDefinition, "sessions"> | undefined,
   requested: SessionMemberPermissionLevel | undefined,
 ): Result<SessionMemberPermissionLevel | undefined, string> {
-  const ceiling =
-    policy?.sessions.others === "invited" ? policy.sessions.maxInvitedAccess : undefined;
+  const ceiling = policy?.sessions.maxInvitedAccess;
   if (!ceiling) {
     return requested === undefined
       ? ok(undefined)

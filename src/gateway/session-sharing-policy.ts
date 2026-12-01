@@ -594,8 +594,7 @@ export function authorizeSessionAgentRun(
   const policy = prepared ? prepared.policy : resolveOperatorRolePolicy(params.client, params.cfg);
   const invitedSession =
     params.invitedSession === true &&
-    policy?.sessions.others === "invited" &&
-    policy.sessions.maxInvitedAccess !== undefined &&
+    policy?.sessions.maxInvitedAccess !== undefined &&
     Boolean(sessionCreatorProfileId(params.target.entry?.createdActor)) &&
     !isSessionCreatorProfile(
       params.target.entry?.createdActor,

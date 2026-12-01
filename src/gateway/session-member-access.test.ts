@@ -204,3 +204,44 @@ it("uses stored invited levels for collaboration without granting management", (
     }
   }
 });
+
+it("bounds view and suggest roles by the invitation ceiling only in member sessions", () => {
+  for (const others of ["view", "suggest"] as const) {
+    for (const visibility of ["shared", "read-only", "suggest", "draft"] as const) {
+      for (const scope of ["operator.sessions.read", "operator.write"] as const) {
+        const facts = {
+          scopes: [scope],
+          creator: false,
+          admin: false,
+          visibility,
+        };
+        const uncapped = { sessions: { others }, scopes: [scope] };
+        const capped = { sessions: { others, maxInvitedAccess: "send" as const }, scopes: [scope] };
+        // Outside member sessions the role-wide access is unchanged.
+        expect(
+          resolveSessionMemberAccess({ ...facts, policy: capped, member: { present: false } }),
+        ).toEqual(
+          resolveSessionMemberAccess({ ...facts, policy: uncapped, member: { present: false } }),
+        );
+        for (const level of [undefined, "read", "suggest", "send"] as const) {
+          const access = resolveSessionMemberAccess({
+            ...facts,
+            policy: capped,
+            member: { present: true, access: level },
+          });
+          const visible = visibility !== "draft";
+          expect(access.invitedAccessCeiling).toBe("send");
+          expect(access.canRead).toBe(visible);
+          expect(access.canMutate).toBe(visible && level === "send");
+          expect(access.access).toBe(visible ? (level ?? "read") : "none");
+          expect(access.canSuggest).toBe(
+            visible &&
+              (level === "suggest" ||
+                level === "send" ||
+                (others === "suggest" && visibility === "suggest")),
+          );
+        }
+      }
+    }
+  }
+});

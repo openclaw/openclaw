@@ -60,31 +60,25 @@ const deniedOperatorRole: GatewayOperatorRoleDefinition = {
 
 type RoleSessions = GatewayOperatorRoleDefinition["sessions"];
 
-const OTHERS_ORDER = ["none", "view", "suggest", "write"];
+const OTHERS_ORDER = ["none", "invited", "view", "suggest", "write"];
 // Without a ceiling a member's stored level is ignored; any ceiling applies it
 // (resolveSessionMemberAccess), so "uncapped" ranks above "send".
 const INVITED_ORDER = ["read", "suggest", "send", "uncapped"];
 
 /**
- * Session permissions only narrow along their order: none < view < suggest < write, and
- * none < invited < write, where an invitation narrows when its access ceiling drops. Invited and
- * view or suggest are not comparable, so a change between them counts as a loss. Invited tool
- * and permission limits apply to the next request.
+ * Session permissions narrow when role-wide reach drops along none < invited < view < suggest <
+ * write, or, below write, when the invitation ceiling for member sessions drops. Invited tool and
+ * permission limits apply to the next request.
  */
 function sessionsNarrowed(before: RoleSessions, after: RoleSessions): boolean {
   if (before.others === "none" || after.others === "write") {
     return false;
   }
-  if (before.others === "invited" && after.others === "invited") {
-    return (
-      INVITED_ORDER.indexOf(after.maxInvitedAccess ?? "uncapped") <
+  return (
+    OTHERS_ORDER.indexOf(after.others) < OTHERS_ORDER.indexOf(before.others) ||
+    INVITED_ORDER.indexOf(after.maxInvitedAccess ?? "uncapped") <
       INVITED_ORDER.indexOf(before.maxInvitedAccess ?? "uncapped")
-    );
-  }
-  if (before.others === "invited" || after.others === "invited") {
-    return true;
-  }
-  return OTHERS_ORDER.indexOf(after.others) < OTHERS_ORDER.indexOf(before.others);
+  );
 }
 
 /**
