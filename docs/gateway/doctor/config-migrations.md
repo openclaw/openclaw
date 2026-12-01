@@ -23,6 +23,8 @@ and the next start retries without preventing a valid Gateway from serving.
 Owner-reported warnings are shown once per build; resolve them with Doctor.
 Repairs that need a choice name `openclaw doctor` instead. A valid config mounted
 as a single file is left unchanged with a warning rather than refusing startup.
+If restoring a failed convergence slot also fails, startup refuses and keeps the
+recovery images. During a code trial, the launcher then restores the pre-code state.
 
 Legacy `memorySearch` moves to `memory.search`, audio model lists move to
 capability-tagged `tools.media.models`, and node command restrictions move to

@@ -455,7 +455,7 @@ export async function readAdmittedConfigSnapshot(params: {
         // that candidate only after the unchanged readiness checks below admit it.
         if (!("recovery" in admitted && admitted.recovery)) {
           // Ordinary config reads must not load Gateway bootstrap or schema maintenance.
-          const { getGatewayStartGuardErrors } =
+          const { getGatewayStartGuardErrors, publishGatewayRunConfigMigration } =
             await import("../cli/gateway-cli/pre-bootstrap.js");
           const { upgradeStateOnGatewayStart } = await import("../state/state-upgrade-startup.js");
           const upgrade = await upgradeStateOnGatewayStart(
@@ -473,6 +473,8 @@ export async function readAdmittedConfigSnapshot(params: {
             if (!admitted.snapshot.valid) {
               return;
             }
+            await params.validateConfig?.(admitted.snapshot);
+            publishGatewayRunConfigMigration(admitted.snapshot);
           }
           // Only completed maintenance shortens the launcher's preparation trial.
           if (env.OPENCLAW_LAUNCHER_IPC === "1" && process.connected && process.send) {
