@@ -75,6 +75,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/gateway/server-cron.session-target.test.ts",
   "src/gateway/server-cron.stream-lifecycle.test.ts",
   "src/gateway/server-cron.test.ts",
+  "src/gateway/server-methods/cron-stream-approval.integration.test.ts",
   "src/gateway/server-methods/session-catalog-privacy.test.ts",
   "src/gateway/server-methods/sessions-github-read.target.test.ts",
   "src/gateway/server-methods/sessions-lifecycle-dormant.test.ts",
@@ -87,6 +88,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/gateway/server.sessions.fixture-lifecycle.test.ts",
   "src/gateway/server.startup-fixture-lifetime.test.ts",
   "src/gateway/server.subagent-transcript-conflict.test.ts",
+  "src/gateway/session-activity-summaries.freshness.test.ts",
   "src/gateway/session-row-projection.subagent-index.test.ts",
   "src/gateway/session-subagent-resume.test.ts",
   "src/gateway/session-utils.queued-collector-narrow-abort.test.ts",
@@ -98,6 +100,7 @@ const runtimeOnlyUnitFiles = new Set([
   "src/plugins/plugin-generation-source-inspection.worker.test.ts",
   "src/plugins/plugin-generation-worker.test.ts",
   "src/state/dreaming-startup-admission.test.ts",
+  "src/status/status-text.test.ts",
   "test/canonical-descendant.integration.test.ts",
   "test/codex-account-usage.integration.test.ts",
   "test/codex-settled-turn-finalization.integration.test.ts",
@@ -127,6 +130,10 @@ const runtimeOnlyUnitFiles = new Set([
 
 // These selections need only source tooling and compiled harness entries.
 const toolingOnlyUnitFiles = new Set([
+  "test/scripts/changed-lanes.test.ts",
+  "test/scripts/check-runtime-process-lifecycle.test.ts",
+  "test/scripts/ci-git-owner.test.ts",
+  "test/scripts/ci-linux-git.test.ts",
   "src/infra/boundary-path.test.ts",
   "src/infra/git-root.test.ts",
   "src/infra/home-dir.test.ts",
@@ -145,6 +152,7 @@ const toolingOnlyUnitFiles = new Set([
   "test/scripts/ci-changed-node-test-plan.config-fallback.test.ts",
   "test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts",
   "test/scripts/ci-changed-node-test-plan.integration.test.ts",
+  "test/scripts/ci-failed-tests.test.ts",
   "test/scripts/ci-workflow-cost.test.ts",
   "test/scripts/ci-test-timings.test.ts",
   "test/scripts/ci-ui-e2e-selection.test.ts",
@@ -291,6 +299,7 @@ export function shouldUseRuntimeOnlyVitestWorkers(
       config === "test/vitest/vitest.tooling.config.ts" ||
       config === "test/vitest/vitest.tooling-isolated.config.ts" ||
       config === "test/vitest/vitest.unit.config.ts" ||
+      config === "test/vitest/vitest.unit-src.config.ts" ||
       config === "test/vitest/vitest.unit-fast.config.ts" ||
       config === "test/vitest/vitest.unit-fast-isolated.config.ts" ||
       config === "test/vitest/vitest.gateway-client.config.ts" ||
@@ -317,9 +326,11 @@ export function resolveVitestRuntimeCliSelections(
   config: string,
   args: string[],
   env: NodeJS.ProcessEnv,
+  sourceMode = false,
 ): VitestRuntimeTestSelection[] {
   return resolveVitestRuntimeConfigScopes(config).map(({ file: scopedFile, configs, dir }) => ({
     configs,
+    sourceMode,
     matchesFile: (file, included, includePatterns) =>
       file === scopedFile &&
       matchesVitestCliSelection(file, included ? [file] : [], args, dir, env, includePatterns),

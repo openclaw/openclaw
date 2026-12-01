@@ -67,7 +67,6 @@ function mockInspection(
   snapshot.mockReturnValue(report);
   inspectOne.mockReturnValue(inspect);
   inspectAll.mockReturnValue([inspect]);
-  return report;
 }
 
 function shadowMessage(source: string) {

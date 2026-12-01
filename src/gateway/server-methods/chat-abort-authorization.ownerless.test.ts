@@ -34,10 +34,10 @@ const authority = createTestOperatorAuthority({
   scopes: [],
 });
 // A remote Control UI run records an empty requester and only its starter.
-const remote = { ...target, requester: {}, initiatingPersonalOperator: authority };
+const remote = { requester: {}, initiatingPersonalOperator: authority };
 
 it.each([
-  ["the creator, outside its session", target, member(true), { requireOwnerMatch: true }, false],
+  ["the creator, outside its session", {}, member(true), { requireOwnerMatch: true }, false],
   ["the starter, on a run that records only its starter", remote, starter, {}, true],
   ["another member, on that run", remote, member(false), {}, false],
 ] as const)(

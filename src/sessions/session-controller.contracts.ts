@@ -879,7 +879,12 @@ export type DetachedEmbeddedRunAttachment = EmbeddedRunRegistration & {
 export type ActiveEmbeddedRunAttachment = EmbeddedRunAttachment | DetachedEmbeddedRunAttachment;
 
 export const SESSION_CONTROLLER_DRAIN_TIMEOUT_MS = 15_000;
-export type SessionStopChildrenResult = Readonly<{ stopped: number; failed: number }>;
+/** `execAborted`: a stopped child's command was cancelled, even when no child run was live. */
+export type SessionStopChildrenResult = Readonly<{
+  stopped: number;
+  failed: number;
+  execAborted?: boolean;
+}>;
 
 export type CapturedSessionControllerEffect = Readonly<{
   effect: Effect;

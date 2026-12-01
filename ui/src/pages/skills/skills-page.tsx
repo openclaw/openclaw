@@ -682,6 +682,8 @@ export function SkillsPage(props: SkillsPageProps) {
               }
             }}
             listHref={pageRoute.listHref()}
+            installedHref={pageRoute.installedHref}
+            clawHubHref={pageRoute.clawHubHref}
             onDetailOpen={pageRoute.openInstalled}
             onDetailClose={pageRoute.close}
             onSkillCardRetry={(skillKey) => void loadSkillCard(data, skillKey)}
