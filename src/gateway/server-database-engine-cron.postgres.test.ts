@@ -729,6 +729,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
     "recovers completed and interrupted one-shots after their Gateway process is killed",
     { timeout: 90_000 },
     async ({ signal }) => {
+      const phaseSignal = (ms: number) => AbortSignal.any([signal, AbortSignal.timeout(ms)]);
       await using resources = new AsyncDisposableStack();
       const prompt = "Report the retained one-shot result.";
       const summary = "Retained one-shot completed.";
@@ -824,7 +825,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         mode: "force",
       });
       expect(unfinishedRun).toMatchObject({ enqueued: true, runId: expect.any(String) });
-      await withinTest(accepted.promise, signal);
+      await withinTest(accepted.promise, phaseSignal(30_000));
       const activeJob = await gateway.request<CronJob>("cron.get", { id: unfinishedJob.id });
       expect(activeJob).toMatchObject({
         enabled: true,
@@ -852,11 +853,20 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
         runningAtMs: activeJob.state.runningAtMs,
         runningReceiptId: receipt.receipt_id,
       });
-      await instance.crashGateway();
+      await instance.crashGateway(phaseSignal(10_000));
       expect(firstChild.signalCode).toBe("SIGKILL");
       await disconnectGatewayClient(gateway);
       instance.env.OPENCLAW_SKIP_CRON = "0";
-      await instance.startGateway();
+      // Pairing codes are unrelated to cron recovery. Keep the store's schema seal intact.
+      await client.query("BEGIN");
+      try {
+        await client.query(
+          `LOCK TABLE ${quoteIdentifier(anchor.namespace)}.device_pairing_join_codes IN ACCESS EXCLUSIVE MODE`,
+        );
+        await instance.startGateway();
+      } finally {
+        await client.query("ROLLBACK");
+      }
       expect(instance.child?.pid).not.toBe(firstChild.pid);
       const newOwners = await readOwner();
       expect(newOwners).toHaveLength(1);
@@ -910,7 +920,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
       if (alreadyFinished) {
         probeFinished.resolve(alreadyFinished);
       }
-      expect(await withinTest(probeFinished.promise, signal)).toMatchObject({
+      expect(await withinTest(probeFinished.promise, phaseSignal(30_000))).toMatchObject({
         jobId: probe.id,
         status: "ok",
         completionStatus: "succeeded",

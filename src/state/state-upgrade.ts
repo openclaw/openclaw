@@ -274,12 +274,11 @@ export async function upgradeStateDirectory(params: {
       let restore: StateUpgradeRestore | undefined;
       try {
         restore = await beginStateUpgradeRestore(env);
-        legacySources = await hasLegacyStateSources(
-          stateDir,
-          mandatoryConfig,
-          env,
-          inventory.targets,
-        );
+        // Discovery may inspect an optional config repair. Mandatory imports use the admitted config.
+        legacySources =
+          mandatoryConfig === config && inventory.legacySources !== undefined
+            ? inventory.legacySources
+            : await hasLegacyStateSources(stateDir, mandatoryConfig, env, inventory.targets);
         if (legacySources || dataPlanningFailed) {
           // A legacy import can create jobs before the data list is refreshed.
           // Preserve its possible credential stores before any owner writes.
