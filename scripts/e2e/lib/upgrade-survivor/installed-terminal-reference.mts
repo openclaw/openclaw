@@ -30,6 +30,7 @@ const currentRoots = [
   "@openclaw/proxyline",
   "chalk",
   "commander",
+  "croner",
   "dotenv",
   "execa",
   "hosted-git-info",

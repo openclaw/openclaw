@@ -13,7 +13,7 @@ const inside = (root, file) => file === root || file.startsWith(`${root}${path.s
 const inputLimit = 32 * 1024 * 1024;
 const fileLimit = 4 * 1024 * 1024;
 const references = {
-  current: "80b198447929fa311f6066ac1eaa9f83116c4f187d6cc4d94a379bd24198e82f",
+  current: "3a4a400365027e8aa16c83bbc33aafc9bbcf7009d3ee03fc6ff520bf29b6536b",
   historical: "5f2cc18f26292c6bcaf0cdaad22e25a872814865540d7e3a1311287b6812bca2",
 };
 
@@ -32,93 +32,93 @@ export function readInstalledTerminalReference(role, encoded) {
 const applications = {
   "sqlite-session": {
     entry: "dist/infra/sqlite-readonly-location.worker.js",
-    entrySha256: "cc5b8b1224664334efd99d859c6bfb23de3f3078f2a56764758d5a4a3591087c",
-    sha256: "3aaba32291b3a62634df8d3ced331b77e80ea5db085226672b1010930aa44460",
+    entrySha256: "2dac12a17baaf8dbc55ab0e7fba1d626ea79516fc14b730eac7180e1b4f6dda0",
+    sha256: "c14d5b9616441a65a0d7a22956b6595fa421280a9ca3dbc453b01d74c44d3816",
     // Cleanup warnings launch this manifest-resolved worker outside the import
     // graph. Admit its static closure with the caller, resolver and manifest.
     additionalRoots: {
       "dist/logging/logger-file.worker.js":
-        "f1a637023f9baf6e4246997c09dcf7f0b6b9f9939c694a28871adef3ba3685e9",
+        "0e1a667e74397914f3b390fd38533284b9fad721c8b085ce7cff012859b288f3",
     },
     dynamic: {
       "dist/infra/sqlite-readonly-location.worker.js": {
-        sha256: "cc5b8b1224664334efd99d859c6bfb23de3f3078f2a56764758d5a4a3591087c",
+        sha256: "2dac12a17baaf8dbc55ab0e7fba1d626ea79516fc14b730eac7180e1b4f6dda0",
         imports: [
           [
-            137856,
-            137930,
-            "./sqlite-readonly-startup-metadata-live-read.worker-D_tjAxZV.mjs",
-            "dist/infra/sqlite-readonly-startup-metadata-live-read.worker-D_tjAxZV.mjs",
+            142268,
+            142342,
+            "./sqlite-readonly-startup-metadata-live-read.worker-BBZWomsR.mjs",
+            "dist/infra/sqlite-readonly-startup-metadata-live-read.worker-BBZWomsR.mjs",
           ],
           [
-            137998,
-            138085,
-            "./sqlite-readonly-deferred-plugin-session-transcript-read.worker-BOfbbyPB.mjs",
-            "dist/infra/sqlite-readonly-deferred-plugin-session-transcript-read.worker-BOfbbyPB.mjs",
+            142410,
+            142497,
+            "./sqlite-readonly-deferred-plugin-session-transcript-read.worker-BPnF6oCy.mjs",
+            "dist/infra/sqlite-readonly-deferred-plugin-session-transcript-read.worker-BPnF6oCy.mjs",
           ],
           [
-            138157,
-            138238,
-            "./sqlite-readonly-agent-delete-session-store-safety.kernel-CO5iYTqQ.mjs",
-            "dist/infra/sqlite-readonly-agent-delete-session-store-safety.kernel-CO5iYTqQ.mjs",
+            142569,
+            142650,
+            "./sqlite-readonly-agent-delete-session-store-safety.kernel-CsQe5wl_.mjs",
+            "dist/infra/sqlite-readonly-agent-delete-session-store-safety.kernel-CsQe5wl_.mjs",
           ],
           [
-            138310,
-            138375,
-            "./sqlite-readonly-sqlite-page-cache.worker-CDAsVxE7.mjs",
-            "dist/infra/sqlite-readonly-sqlite-page-cache.worker-CDAsVxE7.mjs",
+            142722,
+            142787,
+            "./sqlite-readonly-sqlite-page-cache.worker-ly5kkQwD.mjs",
+            "dist/infra/sqlite-readonly-sqlite-page-cache.worker-ly5kkQwD.mjs",
           ],
           [
-            138429,
-            138501,
-            "./sqlite-readonly-database-store-live-read.worker-Cg9XN_43.mjs",
-            "dist/infra/sqlite-readonly-database-store-live-read.worker-Cg9XN_43.mjs",
+            142841,
+            142913,
+            "./sqlite-readonly-database-store-live-read.worker-sqNAj8K8.mjs",
+            "dist/infra/sqlite-readonly-database-store-live-read.worker-sqNAj8K8.mjs",
           ],
           [
-            138566,
-            138642,
-            "./sqlite-readonly-package-update-activation-immutable-ewJ8DHFI.mjs",
-            "dist/infra/sqlite-readonly-package-update-activation-immutable-ewJ8DHFI.mjs",
+            142978,
+            143054,
+            "./sqlite-readonly-package-update-activation-immutable-Djb4vIGz.mjs",
+            "dist/infra/sqlite-readonly-package-update-activation-immutable-Djb4vIGz.mjs",
           ],
           [
-            144393,
-            144461,
-            "./sqlite-readonly-sqlite-snapshot-reclamation-Cqr4hfvv.mjs",
-            "dist/infra/sqlite-readonly-sqlite-snapshot-reclamation-Cqr4hfvv.mjs",
+            148827,
+            148895,
+            "./sqlite-readonly-sqlite-snapshot-reclamation-B4LA0gF2.mjs",
+            "dist/infra/sqlite-readonly-sqlite-snapshot-reclamation-B4LA0gF2.mjs",
           ],
           [
-            149839,
-            149891,
-            "./sqlite-readonly-sqlite-json-CYwTmsWs.mjs",
-            "dist/infra/sqlite-readonly-sqlite-json-CYwTmsWs.mjs",
+            154273,
+            154325,
+            "./sqlite-readonly-sqlite-json-Dkjlg0k9.mjs",
+            "dist/infra/sqlite-readonly-sqlite-json-Dkjlg0k9.mjs",
           ],
           [
-            149927,
-            149990,
-            "./sqlite-readonly-sqlite-snapshot-source-FKqXN9o3.mjs",
-            "dist/infra/sqlite-readonly-sqlite-snapshot-source-FKqXN9o3.mjs",
+            154414,
+            154477,
+            "./sqlite-readonly-sqlite-snapshot-source-BlAJNdYv.mjs",
+            "dist/infra/sqlite-readonly-sqlite-snapshot-source-BlAJNdYv.mjs",
           ],
         ],
       },
-      "dist/infra/sqlite-readonly-startup-metadata-live-read.worker-D_tjAxZV.mjs": {
-        sha256: "1b97347f0587015ff24b3d6c4803470bbad112d962cde05763e8836253b115b5",
+      "dist/infra/sqlite-readonly-startup-metadata-live-read.worker-BBZWomsR.mjs": {
+        sha256: "7dc8d95851eb54b91f4e7081f3d041bf0a316703887b335f71e6861a97423f9d",
         imports: [
           [
             2440,
             2506,
-            "./sqlite-readonly-update-run-admission.read-DGWV0qGs.mjs",
-            "dist/infra/sqlite-readonly-update-run-admission.read-DGWV0qGs.mjs",
+            "./sqlite-readonly-update-run-admission.read-CIywPM3J.mjs",
+            "dist/infra/sqlite-readonly-update-run-admission.read-CIywPM3J.mjs",
           ],
         ],
       },
-      "dist/infra/sqlite-readonly-subsystem-D-9DbeQg.mjs": {
-        sha256: "ff015a3190b04c1cdd73c2ad33f9dcf1f5bea3a630221d1e31cbe47ee5189dda",
+      "dist/infra/sqlite-readonly-subsystem-tZRFiP1a.mjs": {
+        sha256: "fd94f986b902a74069f72e6b9f4db8507355d5ac91680909a982dd59928786ee",
         imports: [
           [
-            232222,
-            232281,
-            "./sqlite-readonly-logger-file-worker-BQjk1Ssp.mjs",
-            "dist/infra/sqlite-readonly-logger-file-worker-BQjk1Ssp.mjs",
+            231368,
+            231427,
+            "./sqlite-readonly-logger-file-worker-DsP8YvF8.mjs",
+            "dist/infra/sqlite-readonly-logger-file-worker-DsP8YvF8.mjs",
           ],
         ],
       },
@@ -126,30 +126,30 @@ const applications = {
   },
   "finalizer-check": {
     entry: "dist/infra/update-migrated-finalize.worker.js",
-    entrySha256: "25d13c82700997a31b1186093a98f0043ecb0902fbcc1a4c42929d7f8e8aa06d",
-    sha256: "af8723b5463fc558765049d05f21159037033562c7587b187df7a6a60033c50c",
+    entrySha256: "8be4fa55bd4c906678201da3f307dd06047b8236fb39cf9c1f8b7d90e6241cf9",
+    sha256: "f2ab1d2c2c0613a4220a6bfed7498de2723370b4b3c4885059d18b684fb0d880",
     dynamic: {
       "dist/infra/update-migrated-finalize.worker.js": {
-        sha256: "25d13c82700997a31b1186093a98f0043ecb0902fbcc1a4c42929d7f8e8aa06d",
-        imports: [[10616, 10646, "../cli/daemon-cli.js", "dist/cli/daemon-cli.js"]],
+        sha256: "8be4fa55bd4c906678201da3f307dd06047b8236fb39cf9c1f8b7d90e6241cf9",
+        imports: [[9564, 9594, "../cli/daemon-cli.js", "dist/cli/daemon-cli.js"]],
       },
     },
   },
   "heartbeat-sqlite": {
     entry: "dist/state/openclaw-state-lease-heartbeat.worker.js",
-    entrySha256: "24a9be9cf18a8fa6af02d232807ee27875cec56f71ea5732d66929b8765c7096",
-    sha256: "0cf27b8bbc7d4f0d514a36787a186a18c22da02890e72c4408664a213cb8a5c3",
+    entrySha256: "7a382639e8f8bccf36e4bac74dd7fcd4683ebe990ccbd7bd7a3c803bdab7c56a",
+    sha256: "7ae859f9921359bf3084045f349919dddf06e38c61e68248df70ee3e9bfeb3c1",
     // The observed clone-safe SQLite selection excludes the PostgreSQL loader.
     // No nested Worker initiates the GC-profile request/response callback.
     dynamic: {
-      "dist/state/openclaw-state-lease-heartbeat.worker-subsystem-Dxs6Z1mr.mjs": {
-        sha256: "c9f1ed85f809d136f1ef3c945892cbe2ecb4be3c7dd501e558e08586c3e692fa",
+      "dist/state/openclaw-state-lease-heartbeat.worker-subsystem-CtI4flXr.mjs": {
+        sha256: "2f1c5991f8ca17f88f8bb67ea68b332f382020127206ce7d89b946d216a67377",
         imports: [
           [
-            141460,
-            141541,
-            "./openclaw-state-lease-heartbeat.worker-logger-file-worker-DzLlTSwW.mjs",
-            "dist/state/openclaw-state-lease-heartbeat.worker-logger-file-worker-DzLlTSwW.mjs",
+            140512,
+            140593,
+            "./openclaw-state-lease-heartbeat.worker-logger-file-worker-CWL-cdAf.mjs",
+            "dist/state/openclaw-state-lease-heartbeat.worker-logger-file-worker-CWL-cdAf.mjs",
           ],
         ],
       },
@@ -158,11 +158,11 @@ const applications = {
 };
 
 const schemas = {
-  agent: "2fe012a21b77e818eafab3b7a31d2be2cc822c7852475f42ea18e9105a32a18f",
+  agent: "715f31e71846bd60e1accd95959ae8210a17b441117f5938c56ed3f46571c799",
   client: "961a307699f42a614abd5a5abcccf5df3a6d3c1ad660a8c8072372aef856a729",
   daemon: "2ae987e7ab0f92db7c248fc7da3acd6ef80050b52302a037fbaf71f6b3602ba4",
   memory: "ba6a348ded1aa0f141926fa848a0c867bc31eeeab388fda927cdde85e0f34219",
-  state: "ba435ccf142fa10d6bc9c61add68f311dadcfa2a7322f530e127406f2872d8fe",
+  state: "ad2d446aa341a04f40df58d376a0b629940feed34975525b2a8a354d7cef31d6",
 };
 
 /** Rebind host-prepared code identities to each stamped application's inventory. */

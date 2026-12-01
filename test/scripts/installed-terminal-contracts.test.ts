@@ -156,7 +156,14 @@ it("binds the current CLI's complete reference including reviewed and source-loc
   const encoded = stableStringify(report.reference);
   expect(report.sha256).toBe(hash(Buffer.from(encoded)));
   const reference = readInstalledTerminalReference("current", encoded);
+  expect(reference.policy.dependencies.croner).toBe("10.0.1");
   expect(reference.packages).toMatchObject({
+    "croner@10.0.1": {
+      resolution: {
+        integrity:
+          "sha512-ixNtAJndqh173VQ4KodSdJEI6nuioBWI0V1ITNKhZZsO0pEMoDxz539T4FTTbSZ/xIOSuDnzxLVRqBVSvPNE2g==",
+      },
+    },
     "brace-expansion@5.0.13": {
       resolution: {
         integrity:
@@ -183,13 +190,13 @@ function applicationRootsFixture() {
   const roots: Array<[string, number, string]> = [
     [
       "dist/infra/sqlite-readonly-location.worker.js",
-      153814,
-      "cc5b8b1224664334efd99d859c6bfb23de3f3078f2a56764758d5a4a3591087c",
+      158301,
+      "2dac12a17baaf8dbc55ab0e7fba1d626ea79516fc14b730eac7180e1b4f6dda0",
     ],
     [
       "dist/logging/logger-file.worker.js",
-      56642,
-      "f1a637023f9baf6e4246997c09dcf7f0b6b9f9939c694a28871adef3ba3685e9",
+      59523,
+      "0e1a667e74397914f3b390fd38533284b9fad721c8b085ce7cff012859b288f3",
     ],
   ];
   return {
@@ -201,7 +208,7 @@ function applicationRootsFixture() {
     prepared: {
       roles: {
         "sqlite-session": {
-          sha256: "3aaba32291b3a62634df8d3ced331b77e80ea5db085226672b1010930aa44460",
+          sha256: "c14d5b9616441a65a0d7a22956b6595fa421280a9ca3dbc453b01d74c44d3816",
           files: roots,
         },
       },
@@ -234,7 +241,7 @@ it.each(["missing", "changed"])("refuses a %s manifest-launched worker root", as
   if (change === "missing") {
     delete fixture.identity.files[root];
   } else {
-    fixture.identity.files[root] = { size: 56642, sha256: "0".repeat(64) };
+    fixture.identity.files[root] = { size: 59523, sha256: "0".repeat(64) };
   }
   expect(() => assertInstalledTerminalApplication(fixture.identity, fixture.prepared)).toThrow(
     "Additional application root changed",
