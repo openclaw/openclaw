@@ -1,8 +1,10 @@
+import fs from "node:fs/promises";
 import path from "node:path";
+import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { normalizeProfileName } from "../cli/profile-utils.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { resolveEnvironmentValue } from "../infra/process-env.js";
 import { getWindowsCmdExePath, getWindowsSystem32ExePath } from "../infra/windows-install-roots.js";
 import {
@@ -647,11 +649,24 @@ export function buildStartupLauncherScript(params: {
   return `${lines.join("\r\n")}\r\n`;
 }
 
-export function isGeneratedGatewayStartupCmd(
-  contents: Buffer,
+export async function findExistingGatewayStartupEntry(
   env: GatewayServiceEnv,
   scriptPath: string,
-): boolean {
+): Promise<string | undefined> {
+  const file = resolveStartupEntryPath(env, "cmd");
+  if (!(await fs.lstat(file).catch(ignoreMissingPath))) {
+    return undefined;
+  }
+  const companion = resolveStartupEntryPath(env, "vbs");
+  if (await fs.lstat(companion).catch(ignoreMissingPath)) {
+    // An existing pair may have been edited. Preserve both without inferring which one runs.
+    return companion;
+  }
+  const entry = await readRegularFile({ filePath: file }).catch(() => null);
+  if (!entry) {
+    return undefined;
+  }
+  const contents = entry.buffer;
   const text = decodeWindowsLauncherScript({ buffer: contents });
   const comment = text.split("\r\n", 2)[1] ?? "";
   // Older releases included the version in the default or named-profile description.
@@ -660,17 +675,17 @@ export function isGeneratedGatewayStartupCmd(
     (_suffix, prefix: string) => (prefix === ", " ? ")" : ""),
   );
   if (unversioned !== `rem ${resolveGatewayServiceDescription({ env })}`) {
-    return false;
+    return undefined;
   }
   const historical = `@echo off\r\n${comment}\r\nstart "" /min cmd.exe /d /c ${quoteCmdScriptArg(scriptPath)}\r\n`;
   if (contents.equals(Buffer.from(historical))) {
-    return true;
+    return file;
   }
   const current = buildStartupLauncherScript({ description: comment.slice(4), scriptPath });
-  return (
-    text === current &&
+  return text === current &&
     contents.equals(encodeWindowsLauncherScript({ format: "cmd", content: current }))
-  );
+    ? file
+    : undefined;
 }
 
 function quoteVbsString(value: string): string {

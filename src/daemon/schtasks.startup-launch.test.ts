@@ -165,8 +165,8 @@ describe("Windows Startup launcher", () => {
     });
   });
 
-  it.each(["generated", "customized"] as const)(
-    "reinstalls the hidden login item over a %s legacy CMD",
+  it.each(["generated", "customized", "customized pair"] as const)(
+    "preserves a %s Windows login item on reinstall",
     async (kind) => {
       await withWindowsEnv("openclaw-win-legacy-", async ({ env }) => {
         await writeGatewayScript(env);
@@ -176,11 +176,16 @@ describe("Windows Startup launcher", () => {
           "@echo off",
           "rem OpenClaw Gateway (v2026.4.21)",
           `start "" /min cmd.exe /d /c ${scriptPath}`,
-          ...(kind === "customized" ? ["rem Operator-owned startup action"] : []),
+          ...(kind === "generated" ? [] : ["rem Operator-owned startup action"]),
           "",
         ].join("\r\n");
         await fs.mkdir(path.dirname(cmd), { recursive: true });
         await fs.writeFile(cmd, entry);
+        const hidden = resolveStartupEntryPath(env, "vbs");
+        const existingVbs = "' operator-owned login item\r\n";
+        if (kind === "customized pair") {
+          await fs.writeFile(hidden, existingVbs);
+        }
         schtasksRegistration.response = { code: 1, stdout: "", stderr: "Task not found" };
         spawnSync.mockImplementation((_exe, args) =>
           args?.includes("-EncodedCommand")
@@ -205,12 +210,13 @@ describe("Windows Startup launcher", () => {
             OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER: "1",
           },
         });
-        const vbs = await fs.readFile(resolveStartupEntryPath(env, "vbs"), "utf16le");
-        expect(vbs).toContain(scriptPath);
+        expect(await fs.readFile(cmd, "utf8")).toBe(entry);
         if (kind === "generated") {
-          await expect(fs.access(cmd)).rejects.toMatchObject({ code: "ENOENT" });
+          await expect(fs.access(hidden)).rejects.toMatchObject({ code: "ENOENT" });
+        } else if (kind === "customized") {
+          expect(await fs.readFile(hidden, "utf16le")).toContain(scriptPath);
         } else {
-          expect(await fs.readFile(cmd, "utf8")).toBe(entry);
+          expect(await fs.readFile(hidden, "utf8")).toBe(existingVbs);
         }
       });
     },

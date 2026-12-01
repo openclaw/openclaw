@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { sha256Hex } from "../infra/crypto-digest.js";
-import { ignoreMissingPath } from "../infra/errno.js";
 import {
   readScheduledTaskDefinition,
   restoreScheduledTaskDefinition,
@@ -10,11 +9,7 @@ import {
   suspendScheduledTaskAutoStartForUpdate,
 } from "./schtasks-control.js";
 import { execScheduledTaskEnabledChange, execSchtasks } from "./schtasks-exec.js";
-import {
-  isGeneratedGatewayStartupCmd,
-  resolveStartupEntryPath,
-  resolveTaskName,
-} from "./schtasks-layout.js";
+import { resolveTaskName } from "./schtasks-layout.js";
 import {
   shouldManageGatewayListenerPort,
   terminateScheduledTaskGatewayListeners,
@@ -33,7 +28,6 @@ import {
 } from "./schtasks-xml-enabled.js";
 import {
   matchesServiceFilePublication,
-  matchesServiceFileState,
   publishServiceFile,
   readServiceFileState,
 } from "./service-stage.js";
@@ -58,27 +52,6 @@ type TaskFileSnapshot = TaskFile & {
 
 async function publishTaskFile(file: TaskFile): Promise<void> {
   await publishServiceFile({ filePath: file.path, contents: file.contents, mode: 0o600 });
-}
-
-/** A successful VBS fallback supersedes only the generated CMD for this Gateway and profile. */
-export async function removeLegacyGatewayStartupCmd(
-  env: GatewayServiceEnv,
-  scriptPath: string,
-  recovery: ScheduledTaskFileRecovery,
-): Promise<void> {
-  const legacyPath = resolveStartupEntryPath(env, "cmd");
-  const original = await readServiceFileState(legacyPath, (contents) =>
-    isGeneratedGatewayStartupCmd(contents, env, scriptPath),
-  );
-  if (!original) {
-    return;
-  }
-  await recovery.assertPublished();
-  const current = await readServiceFileState(legacyPath);
-  if (matchesServiceFileState(current, original)) {
-    assertGatewayServiceUpdateCurrent();
-    await fs.unlink(legacyPath).catch(ignoreMissingPath);
-  }
 }
 
 export async function backupScheduledTaskDefinition(env: GatewayServiceEnv, scriptPath: string) {
