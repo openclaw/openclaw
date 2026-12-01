@@ -29,7 +29,6 @@ import {
   ensureGlobalUndiciDispatcherStreamTimeouts,
   ensureGlobalUndiciEnvProxyDispatcher,
 } from "../../../infra/net/undici-global-dispatcher.js";
-import { getAgentScopedMediaLocalRoots } from "../../../media/local-roots.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import {
   resolveProviderRuntimePluginHandle,
@@ -84,6 +83,7 @@ import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { MidTurnPrecheckSignal, type MidTurnPrecheckRequest } from "./midturn-precheck.js";
 import { resolveProjectedRequestPressure } from "./preemptive-compaction.js";
 import { promptImageSessionKey } from "./prompt-image-decisions.js";
+import { lazyPromptMediaLocalRoots } from "./prompt-media-local-roots.js";
 import type { EmbeddedRunAttemptParams, EmbeddedRunAttemptResult } from "./types.js";
 
 type PreparedProviderRuntimePluginHandle = ProviderRuntimePluginHandle & {
@@ -438,7 +438,6 @@ export function installEmbeddedAttemptContextGuards(input: {
 
   const previousContextTransform = activeSession.agent.transformContext;
   activeSession.agent.transformContext = async (messages, signal) => {
-    let localRoots: readonly string[] | undefined;
     const hydrated = await hydratePromptMediaMessages(messages, {
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,
@@ -448,11 +447,12 @@ export function installEmbeddedAttemptContextGuards(input: {
       workspaceOnly: input.effectiveFsWorkspaceOnly,
       localRoots: input.effectiveFsWorkspaceOnly
         ? undefined
-        : () =>
-            (localRoots ??= getAgentScopedMediaLocalRoots(
-              attempt.config ?? {},
-              input.sessionAgentId,
-            )),
+        : lazyPromptMediaLocalRoots({
+            config: attempt.config,
+            agentId: input.sessionAgentId,
+            sessionWorkspaceDir: input.effectiveWorkspace,
+            sandbox: input.sandbox,
+          }),
       sandbox:
         input.sandbox?.enabled && input.sandbox.fsBridge
           ? { root: input.sandbox.workspaceDir, bridge: input.sandbox.fsBridge }
