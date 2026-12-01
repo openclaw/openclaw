@@ -47,6 +47,28 @@ function parentJob(enabled: boolean): CronStoredJob {
 
 const subagentKey = "agent:main:subagent:00000000-0000-4000-8000-000000000003";
 
+/**
+ * A job that names its creating conversation only through the owning/scheduled
+ * session key — the shape occurrence admission reads when it resolves the parent.
+ */
+function ownerLinkedJob(enabled: boolean): CronStoredJob {
+  return {
+    id: "owner-linked-report",
+    enabled,
+    sessionTarget: `session:${chatKey}`,
+    owner: { agentId: "main", sessionKey: chatKey },
+    scheduledToolPolicy: { version: 1, mode: "account", ownerSessionKey: chatKey },
+  } as CronStoredJob;
+}
+
+/** A cron service whose job snapshot has not been published yet. */
+function unloadedCronSource(loadsJobs: boolean) {
+  return createSessionAutomationSource(
+    { getLoadedJobs: () => undefined, getDefaultAgentId: () => "main" },
+    loadsJobs,
+  );
+}
+
 function registerJobs(jobs: CronStoredJob[]) {
   registerSessionAutomationSource({ getJobs: () => jobs, getDefaultAgentId: () => "main" });
 }
@@ -101,8 +123,15 @@ describe.each(phases)("%s maintenance", (_phase, overrides, archiveReason) => {
     expect(store[otherKey]).toMatchObject({ archiveReason });
   });
 
+  it("keeps an idle chat an enabled automation names only as its owning session key", async () => {
+    const store = await maintain([ownerLinkedJob(true)], overrides);
+    expect(store[chatKey]?.archivedAt).toBeUndefined();
+    expect(store[otherKey]).toMatchObject({ archiveReason });
+  });
+
   it.each([
     ["a disabled automation", [parentJob(false)]],
+    ["a disabled owning-session-key automation", [ownerLinkedJob(false)]],
     ["no automation", []],
   ])("archives the idle chat with %s as before", async (_label, jobs) => {
     const store = await maintain(jobs, overrides);
@@ -130,6 +159,30 @@ describe.each(phases)("%s maintenance before cron loads", (_phase, overrides, ar
     const store = await maintain("not-loaded", overrides);
     expect(store[chatKey]).toMatchObject({ archiveReason });
   });
+});
+
+it("keeps archiving deferred while a registered service still owes its job snapshot", async () => {
+  registerSessionAutomationSource(unloadedCronSource(true));
+  const deferred = await maintain("not-loaded", { archiveDashboardAfterMs: 7 * DAY_MS });
+  expect(deferred[chatKey]?.archivedAt).toBeUndefined();
+  expect(deferred[otherKey]?.archivedAt).toBeUndefined();
+
+  // The same service publishes its snapshot: the parent is kept, the idle chat archives.
+  registerSessionAutomationSource(
+    createSessionAutomationSource(
+      { getLoadedJobs: () => [parentJob(true)], getDefaultAgentId: () => "main" },
+      true,
+    ),
+  );
+  const loaded = await maintain("not-loaded", { archiveDashboardAfterMs: 7 * DAY_MS });
+  expect(loaded[chatKey]?.archivedAt).toBeUndefined();
+  expect(loaded[otherKey]).toMatchObject({ archiveReason: "stale-dashboard" });
+});
+
+it("releases the deferral when the registered service will not load jobs at all", async () => {
+  registerSessionAutomationSource(unloadedCronSource(false));
+  const store = await maintain("not-loaded", { archiveDashboardAfterMs: 7 * DAY_MS });
+  expect(store[chatKey]).toMatchObject({ archiveReason: "stale-dashboard" });
 });
 
 it("keeps archiving paused after a failed cron load and warns once per process", async () => {

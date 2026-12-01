@@ -13,6 +13,11 @@ type SessionAutomationSource = {
   /** Current in-memory cron jobs; undefined until the cron store is loaded. */
   getJobs: () => readonly CronStoredJob[] | undefined;
   getDefaultAgentId: () => string | undefined;
+  /**
+   * True while this service still owes a job snapshot: archiving cannot name the
+   * conversations it must keep, so it waits instead of archiving them.
+   */
+  isLoadingJobs?: () => boolean;
 };
 
 let source: SessionAutomationSource | null = null;
@@ -60,7 +65,12 @@ export function createSessionAutomationSource(
   loadsJobs: boolean,
 ): SessionAutomationSource {
   awaitingSource = loadsJobs;
-  return { getJobs: () => cron.getLoadedJobs(), getDefaultAgentId: () => cron.getDefaultAgentId() };
+  return {
+    getJobs: () => cron.getLoadedJobs(),
+    getDefaultAgentId: () => cron.getDefaultAgentId(),
+    // A disabled service never loads, so it releases the deferral instead of holding it.
+    isLoadingJobs: () => loadsJobs && cron.getLoadedJobs() === undefined,
+  };
 }
 
 /**
@@ -158,6 +168,9 @@ function refreshAutomationKeys(cfg: OpenClawConfig) {
 /**
  * Creating conversations of enabled jobs, resolved exactly as occurrence
  * admission resolves the parent it pauses on when that row is archived.
+ * A job stores its conversation as the exact source conversation, or — for a job
+ * admitted from a session key alone — as the owning/scheduled session key; both
+ * are the key admission reads, so both must survive maintenance.
  * Disabled or removed jobs release their parent on the next maintenance pass.
  */
 function* enabledAutomationParentSessionKeys(): Generator<string> {
@@ -171,8 +184,13 @@ function* enabledAutomationParentSessionKeys(): Generator<string> {
       continue;
     }
     const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId });
-    if (!("error" in principal) && principal.kind === "parent") {
+    if ("error" in principal) {
+      continue;
+    }
+    if (principal.kind === "parent") {
       yield principal.parent.sessionKey;
+    } else if (principal.kind === "unbound-parent") {
+      yield principal.parentSessionKey;
     }
   }
 }
@@ -180,8 +198,10 @@ function* enabledAutomationParentSessionKeys(): Generator<string> {
 // Automatic archiving would pause these jobs at their next occurrence.
 registerSessionMaintenancePreserveKeysProvider(async () => ({
   capture: enabledAutomationParentSessionKeys,
-  // Before the first load, any idle chat could be a parent.
-  isPending: () => awaitingSource && !source,
+  // Before the first load — and while a registered service still owes its job
+  // snapshot, which a read-admission change can reset — any idle chat could be a parent.
+  isPending: () =>
+    source ? (source.isLoadingJobs?.() ?? source.getJobs() === undefined) : awaitingSource,
   dispose() {},
 }));
 
