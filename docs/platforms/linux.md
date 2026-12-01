@@ -356,8 +356,9 @@ named `OpenClaw-<version>-amd64.deb` and `OpenClaw-<version>-amd64.AppImage`,
 with a `SHA256SUMS.linux-app.txt` checksum file next to them. Download the
 `.deb` and install it with `sudo apt install ./OpenClaw-<version>-amd64.deb`,
 or mark the AppImage executable and run it directly. The AppImage runtime
-needs FUSE 2 (`sudo apt install libfuse2`, or `libfuse2t64` on Ubuntu 24.04+);
-without it, run the AppImage with `APPIMAGE_EXTRACT_AND_RUN=1`.
+needs FUSE 2 (`sudo apt install libfuse2`, `libfuse2t64` on Ubuntu 24.04+, or
+`sudo zypper install libfuse2` on openSUSE); without it, run the AppImage with
+`APPIMAGE_EXTRACT_AND_RUN=1`.
 
 Regular stable publication requests Linux bundles automatically after the
 Gateway release becomes visible. Linux build, signing, and publication finish
@@ -384,6 +385,13 @@ either Linux bundle, install the packages and inspection tool explicitly:
 ```bash
 sudo apt update && sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-good \
   gstreamer1.0-plugins-bad gstreamer1.0-tools patchelf xdg-utils unzip
+```
+
+**openSUSE:**
+
+```bash
+sudo zypper install gstreamer-plugins-libav gstreamer-plugins-good \
+  gstreamer-plugins-bad gstreamer-utils patchelf xdg-utils unzip
 ```
 
 The packaging script stages only that media capability set before Tauri invokes
