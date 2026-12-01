@@ -29,7 +29,6 @@ import type {
   EmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
 } from "../embedded-agent-runner/run/types.js";
-import { observePluginModelRunOutput } from "../model-run-output-observers.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../operator-access-program.js";
 import { assertParticipationRuntime } from "../participation-ceiling.js";
 import {
@@ -649,9 +648,6 @@ async function withoutInternalHarnessAuthority(
   const { createAgentHarnessHostCapabilities } = await import("./host-capability.js");
   resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)?.();
   const pluginParams = withoutPluginHarnessPrivateState(params);
-  if (params.modelRun) {
-    observePluginModelRunOutput(pluginParams, params.admittedRunContext.operationalRunInstance);
-  }
   const host = createAgentHarnessHostCapabilities({
     attempt: params,
     requiredNodeCommands: harness.cloudPlacement?.devicePlacement?.requiredNodeCommands,

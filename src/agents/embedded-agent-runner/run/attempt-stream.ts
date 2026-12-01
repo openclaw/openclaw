@@ -441,9 +441,11 @@ export function installEmbeddedAttemptStreamGuards(
     diagnosticOwner: callbacks.diagnosticOwner,
     onAgentEvent: attempt.onAgentEvent,
     onSucceeded: contextGuards.recordCacheTouch,
-    onOutputDelta: attempt.modelRun
-      ? modelRunOutputObservers.get(attempt.admittedRunContext.operationalRunInstance)
-      : attempt.onMemoryFlushModelProgress,
+    onOutputDelta:
+      attempt.onMemoryFlushModelProgress ??
+      (attempt.modelRun
+        ? modelRunOutputObservers.get(attempt.admittedRunContext.operationalRunInstance)
+        : undefined),
     onTerminal: () => {
       modelResponseTerminal = true;
     },

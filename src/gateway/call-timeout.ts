@@ -29,38 +29,52 @@ export function resolveGatewayCallTimeout(timeoutValue: unknown): {
   return { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs };
 }
 
-export function observeModelRunOutput(opts: CallGatewayBaseOptions, refresh: () => void) {
+export function modelRunWaitOptions(
+  opts: CallGatewayBaseOptions,
+  timeoutMs: number,
+  refresh: () => void,
+) {
   if (
     !opts.caps?.includes(MODEL_RUN_OUTPUT) ||
     opts.method !== "agent" ||
     !opts.expectFinal ||
     asOptionalRecord(opts.params)?.modelRun !== true
   ) {
-    return undefined;
+    return {
+      client: { onEvent: opts.onEvent },
+      request: { timeoutMs: opts.timeoutMs, onAccepted: opts.onAccepted },
+    };
   }
   let requestId: string | undefined;
   let accepted = false;
   return {
-    onSent(id: string) {
-      requestId = id;
+    client: {
+      // The caller owns the deadline, even if a healthy peer sends no socket ticks.
+      tickWatchTimeoutMs: timeoutMs,
+      onEvent: (event: EventFrame) => {
+        if (
+          accepted &&
+          requestId &&
+          event.event === MODEL_RUN_OUTPUT &&
+          asOptionalRecord(event.payload)?.requestId === requestId
+        ) {
+          refresh();
+        }
+        opts.onEvent?.(event);
+      },
     },
-    onAccepted(payload: unknown) {
-      accepted = asOptionalRecord(payload)?.modelRunOutput === true;
-      if (accepted) {
-        refresh();
-      }
-      opts.onAccepted?.(payload);
-    },
-    onEvent(event: EventFrame) {
-      if (
-        accepted &&
-        requestId &&
-        event.event === MODEL_RUN_OUTPUT &&
-        asOptionalRecord(event.payload)?.requestId === requestId
-      ) {
-        refresh();
-      }
-      opts.onEvent?.(event);
+    request: {
+      timeoutMs: null,
+      onSent: (id: string) => {
+        requestId = id;
+      },
+      onAccepted: (payload: unknown) => {
+        accepted = asOptionalRecord(payload)?.modelRunOutput === true;
+        if (accepted) {
+          refresh();
+        }
+        opts.onAccepted?.(payload);
+      },
     },
   };
 }
