@@ -109,6 +109,22 @@ const expectDraft = async (textarea: Locator, value: string) => {
 };
 
 suite.define(() => {
+  it("can click Stop after starting hold-mode dictation with the keyboard", () =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const { gateway, textarea, admit, emit, close } = await openDictation(page);
+      await button(page, "Microphone input", true).click();
+      await page.getByRole("menuitemradio", { name: "Hold to record" }).click();
+      await button(page, "Dictation", true).press("Enter");
+      await admit();
+      await page.locator(".agent-chat__dictation-phase--listening").waitFor();
+      await button(page, "Stop and keep text", true).click();
+      await gateway.waitForRequest("talk.session.close");
+      await emit("This stays in the draft.", true);
+      await close();
+      await expectDraft(textarea, "This stays in the draft.");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    }));
+
   it("keeps microphone mode and gesture independent, with an unsent clip and explicit text fallback", () =>
     suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
       const { gateway, textarea, admit, emit, close } = await openDictation(page, {

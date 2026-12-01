@@ -58,6 +58,10 @@ export class ComposerDictationOwner extends EventTarget {
     return this.phase === "connecting" || this.phase === "recording" || this.phase === "stopping";
   }
 
+  get recordingClip(): boolean {
+    return this.clipCapture;
+  }
+
   get voiceClip() {
     return this.clipDraft;
   }

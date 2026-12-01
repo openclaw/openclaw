@@ -180,6 +180,7 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
       ? (props.stopLabel ?? t("chat.composer.dictationStopAndKeep"))
       : (props.idleLabel ?? t("chat.composer.dictationCapability"));
   let heldPointer: number | undefined;
+  let suppressHoldClick = false;
   return (
     <span
       class={[
@@ -201,13 +202,19 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
               active() ? "chat-send-btn--dictating" : "chat-send-btn--voice",
             ]}
             type="button"
+            style={props.holdToRecord ? { "touch-action": "none" } : undefined}
             onPointerDown={(event) => {
-              if (!props.holdToRecord || active() || !event.isPrimary || event.button !== 0) {
+              if (!event.isPrimary || event.button !== 0) {
+                return;
+              }
+              suppressHoldClick = false;
+              if (!props.holdToRecord || active()) {
                 return;
               }
               props.onDirectDictationStart?.();
               if (props.readDictation?.()?.startDirect()) {
                 heldPointer = event.pointerId;
+                suppressHoldClick = true;
                 event.currentTarget.setPointerCapture(event.pointerId);
               }
             }}
@@ -230,7 +237,8 @@ export function renderComposerVoiceButtonSolid(props: ComposerVoiceButtonProps) 
             }}
             onClick={(event: MouseEvent) => {
               event.preventDefault();
-              if (props.holdToRecord && event.detail > 0) {
+              if (event.detail > 0 && (suppressHoldClick || (props.holdToRecord && !active()))) {
+                suppressHoldClick = false;
                 return;
               }
               if (active()) {
@@ -446,7 +454,15 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
       props.sending ||
       Boolean(props.submitDisabledReason) ||
       Boolean(props.readDictation?.()?.locksComposer));
-  const talkSelected = () => props.microphonePicker?.mode === "talk";
+  const activeCapture = () => props.readDictation?.();
+  const clipSelected = () => {
+    const capture = activeCapture();
+    return capture?.locksComposer ? capture.recordingClip : props.microphonePicker?.mode === "clip";
+  };
+  const talkSelected = () =>
+    props.microphonePicker?.mode === "talk" &&
+    !activeCapture()?.locksComposer &&
+    !activeCapture()?.preparingClip;
   const TalkButton = () => (
     <openclaw-tooltip
       prop:content={
@@ -488,7 +504,7 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
   const VoiceButton = renderComposerVoiceButtonSolid;
   const PrimaryAction = () => (
     <>
-      {props.readDictation?.()?.active && props.microphonePicker?.mode !== "clip" ? (
+      {props.readDictation?.()?.active && !clipSelected() ? (
         !props.submitDisabledReason || canSubmitBeforeChatHistory(props.draft) ? (
           <ComposerDictationSendAction
             readDictation={props.readDictation}
@@ -518,12 +534,8 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
             !props.readDictation ||
             Boolean(props.readDictation()?.voiceClip || props.readDictation()?.preparingClip)
           }
-          idleLabel={
-            props.microphonePicker?.mode === "clip" ? t("chat.composer.recordVoiceClip") : undefined
-          }
-          stopLabel={
-            props.microphonePicker?.mode === "clip" ? t("chat.composer.voiceClipStop") : undefined
-          }
+          idleLabel={clipSelected() ? t("chat.composer.recordVoiceClip") : undefined}
+          stopLabel={clipSelected() ? t("chat.composer.voiceClipStop") : undefined}
           holdToRecord={props.microphonePicker?.holdToRecord}
           showCancel={props.microphonePicker?.mode !== undefined}
           alternate={talkSelected() ? <TalkButton /> : undefined}

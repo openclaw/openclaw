@@ -129,7 +129,9 @@ it("keeps the microphone trigger and keyboard focus while its menu code loads", 
   expect(v.part("trigger")).toBe(trigger);
   ready.resolve();
   await v.count(2);
-  await waitForSolid(() => expect(document.activeElement).toBe(v.items()[0]));
+  await waitForSolid(() =>
+    expect(document.activeElement?.textContent?.trim()).toBe(copy("dictateText")),
+  );
   expect(v.part("trigger")).toBe(trigger);
   await v.escape();
   expect(document.activeElement).toBe(trigger);

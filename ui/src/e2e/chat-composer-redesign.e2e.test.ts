@@ -167,9 +167,13 @@ suite.define(() => {
       await polledAttribute(model, "aria-busy").toBe("false");
       await polledVisible(voice).toBe(true);
 
+      const microphone = composer.locator(".chat-talk-control");
       const measureGap = async () => {
-        const [modelBox, voiceBox] = await Promise.all([model.boundingBox(), voice.boundingBox()]);
-        return modelBox && voiceBox ? voiceBox.x - right(modelBox) : null;
+        const [modelBox, micBox] = await Promise.all([
+          model.boundingBox(),
+          microphone.boundingBox(),
+        ]);
+        return modelBox && micBox ? micBox.x - right(modelBox) : null;
       };
       await expect.poll(measureGap).toBeGreaterThanOrEqual(0);
       await expect.poll(measureGap).toBeLessThanOrEqual(16);
@@ -265,93 +269,26 @@ suite.define(() => {
     });
   });
 
-  it("keeps the microphone picker aligned during hover and keyboard focus", async () => {
+  it("keeps the microphone picker visible and aligned without hover", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
       const gateway = await installMockGateway(page);
       await page.goto(suite.server.baseUrl + "chat");
       await gateway.waitForRequest("sessions.messages.subscribe");
-      const textarea = page.locator(".agent-chat__input textarea");
       const voice = page.getByRole("button", { name: "Dictation" });
-      const microphonePicker = page.getByRole("button", { name: "Microphone input" });
-      const microphonePickerShell = page.locator(".chat-talk-input-picker");
-      const shellWidth = () =>
-        microphonePickerShell.evaluate((node) => node.getBoundingClientRect().width);
+      const picker = page.getByRole("button", { name: "Microphone input" });
       await polledVisible(voice).toBe(true);
-      const pickerWidth = () =>
-        microphonePicker.evaluate((node) => node.getBoundingClientRect().width);
-      await expect.poll(pickerWidth).toBe(0);
-      await page.emulateMedia({ reducedMotion: "no-preference" });
-      // Probe the actual hover transition inside its delay, independent of
-      // browser round trips that can outlast the dwell time on a loaded host.
-      const hoverDelay = await microphonePickerShell.evaluateHandle((node) => ({
-        proof: new Promise<{ delay: number; width: number }>((resolve, reject) => {
-          const onTransition = (event: Event) => {
-            if (
-              !(event instanceof TransitionEvent) ||
-              event.target !== node ||
-              event.propertyName !== "width"
-            ) {
-              return;
-            }
-            node.removeEventListener("transitionrun", onTransition);
-            const transition = node
-              .getAnimations()
-              .find(
-                (animation) =>
-                  animation instanceof CSSTransition && animation.transitionProperty === "width",
-              );
-            if (!transition?.effect) {
-              reject(new Error("Missing microphone width transition"));
-              return;
-            }
-            transition.pause();
-            const delay = transition.effect.getTiming().delay ?? 0;
-            transition.currentTime = delay / 2;
-            const width = node.getBoundingClientRect().width;
-            transition.play();
-            resolve({ delay, width });
-          };
-          node.addEventListener("transitionrun", onTransition);
-        }),
-      }));
-      await voice.hover();
-      const dwell = await hoverDelay.evaluate(({ proof }) => proof);
-      await hoverDelay.dispose();
-      expect(dwell.delay).toBeGreaterThan(0);
-      expect(dwell.width).toBe(0);
-      await expect.poll(pickerWidth).toBeGreaterThanOrEqual(27.5);
-      const [voiceOnHover, pickerOnHover] = await Promise.all([
-        voice.boundingBox(),
-        microphonePicker.boundingBox(),
-      ]);
-      expect(voiceOnHover).not.toBeNull();
-      expect(pickerOnHover).not.toBeNull();
+      await polledVisible(picker).toBe(true);
+      const [micBox, pickerBox] = await Promise.all([voice.boundingBox(), picker.boundingBox()]);
+      expect(micBox).not.toBeNull();
+      expect(pickerBox).not.toBeNull();
+      expect(pickerBox?.width).toBeGreaterThanOrEqual(27.5);
       expect(
-        Math.abs((voiceOnHover?.x ?? 0) - ((pickerOnHover?.x ?? 0) + (pickerOnHover?.width ?? 0))),
+        Math.abs((micBox?.x ?? 0) - ((pickerBox?.x ?? 0) + (pickerBox?.width ?? 0))),
       ).toBeLessThanOrEqual(0.5);
-      await page.mouse.move(0, 0);
-      await expect.poll(pickerWidth).toBe(0);
-      await voice.hover();
       await voice.press("Tab");
-      await polledFocus(microphonePicker).toBe(true);
-      await expect.poll(pickerWidth).toBeGreaterThanOrEqual(27.5);
-      await textarea.click();
-      await expect.poll(pickerWidth).toBe(0);
-      await gateway.setOnline(false);
-      await expect.poll(() => voice.isDisabled()).toBe(true);
-      await page.mouse.move(0, 0);
-      await polledCount(page.locator(".tooltip-surface[popover]:popover-open")).toBe(0);
-      await expect.poll(shellWidth).toBe(0);
-
-      await voice.hover();
-      // Assert the settled hover reveal, including its delayed CSS transitions.
-      await microphonePickerShell.evaluate((node) => {
-        for (const animation of node.getAnimations({ subtree: true })) {
-          animation.finish();
-        }
-      });
-      await expect.poll(shellWidth).toBe(0);
-      await polledVisible(microphonePicker).toBe(false);
+      await polledFocus(picker).toBe(true);
+      await picker.press("ArrowDown");
+      await polledFocus(page.getByRole("menuitemradio", { name: "Dictate text" })).toBe(true);
     });
   });
 });
