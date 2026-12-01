@@ -3,6 +3,7 @@ import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { recordGoalContinuationSettlement } from "../../auto-reply/reply/goal-continuation-return.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { CliDeps } from "../../cli/deps.types.js";
+import { isDefaultCompactionEnabled } from "../../config/default-on-resolvers.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
@@ -341,7 +342,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
       sessionStore &&
       !params.suppressVisibleSessionEffects &&
       !sessionReboundDuringRun &&
-      cfg.agents?.defaults?.compaction?.enabled !== false &&
+      isDefaultCompactionEnabled(cfg) &&
       embeddedMaintenance
         ? await prepareSessionMaintenanceRequest({
             prepared: { cfg, sessionKey, storePath, timeoutMs },

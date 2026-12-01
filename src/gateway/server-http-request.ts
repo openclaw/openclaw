@@ -3,6 +3,7 @@ import { isControlUiFocusPath } from "@openclaw/session-url-contract";
 import { ARTIFACT_DOWNLOAD_PATH } from "../../packages/gateway-protocol/src/artifact-download.js";
 import { isCoreCanvasHostEnabled } from "../canvas/config.js";
 import { isCanvasDocumentHttpPath } from "../canvas/constants.js";
+import { isControlUiConfigEnabled } from "../config/default-on-resolvers.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -257,8 +258,7 @@ export function createGatewayHttpRequestHandler(
         await opts.waitForRequestRuntime?.();
       }
       const configSnapshot = loadGatewayConfig();
-      const controlUiEnabled =
-        opts.controlUiEnabled ?? configSnapshot.gateway?.controlUi?.enabled ?? true;
+      const controlUiEnabled = opts.controlUiEnabled ?? isControlUiConfigEnabled(configSnapshot);
       // Pin endpoint admission and input limits to the same request snapshot.
       // Only explicit server overrides survive config reloads.
       const openAiChatCompletionsConfig = configSnapshot.gateway?.http?.endpoints?.chatCompletions;

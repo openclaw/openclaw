@@ -106,6 +106,29 @@ const SECTION_DOCS_URLS = {
   surfaces: "https://docs.openclaw.ai/concepts/messages",
 } as const satisfies Record<string, string>;
 
+// Free-form prose that users write across several lines.
+const MULTILINE_TEXT_PATHS = [
+  "hooks.mappings.*.messageTemplate",
+  "hooks.mappings.*.textTemplate",
+  "talk.realtime.instructions",
+  "tools.media.audio.prompt",
+  "tools.media.image.prompt",
+  "tools.media.models.*.prompt",
+  "tools.media.video.prompt",
+] as const;
+
+// Values OpenClaw records for itself (migration markers, consent time).
+const READ_ONLY_PATHS = [
+  "meta.lastTouchedVersion",
+  "meta.migrations",
+  "telemetry.consentedAt",
+] as const;
+
+const DEPRECATED_FIELD_HELP: Record<string, string> = {
+  "gateway.controlUi.dangerouslyDisableDeviceAuth":
+    "Deprecated; run openclaw doctor --fix to migrate and remove it.",
+};
+
 const FIELD_PLACEHOLDERS: Record<string, string> = {
   "plugins.entries.*.hooks.timeoutMs": "Automatic (per hook)",
   "plugins.entries.*.hooks.timeouts.*": "Automatic (plugin or hook default)",
@@ -149,6 +172,15 @@ export function buildBaseHints(): ConfigUiHints {
         hints[path] = { ...hints[path], [field]: value };
       }
     }
+  }
+  for (const path of READ_ONLY_PATHS) {
+    hints[path] = { ...hints[path], readOnly: true };
+  }
+  for (const [path, help] of Object.entries(DEPRECATED_FIELD_HELP)) {
+    hints[path] = { ...hints[path], deprecated: true, help };
+  }
+  for (const path of MULTILINE_TEXT_PATHS) {
+    hints[path] = { ...hints[path], multiline: true };
   }
   for (const path of Object.keys(INHERITED_DEFAULT_PLACEHOLDERS)) {
     if (hints[path]) {

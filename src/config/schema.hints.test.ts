@@ -1,6 +1,7 @@
 import { SENSITIVE_URL_HINT_TAG } from "@openclaw/net-policy/redact-sensitive-url";
 import { expect, it } from "vitest";
 import { z } from "zod";
+import { computeBaseConfigSchemaResponse } from "./schema-base.js";
 import { mapSensitivePaths } from "./schema.hints.js";
 import { buildConfigSchemaCore } from "./schema.js";
 import { OpenClawSchema } from "./zod-schema.js";
@@ -143,4 +144,24 @@ it("preserves authored metadata without deriving tags from field names or tiers"
   expect([plugin("apiKey")?.sensitive, plugin("apiKey")?.tags]).toEqual([true, undefined]);
   expect(hints["channels.authored-metadata-channel.retryLimit"]?.tags).toEqual(["Tuning"]);
   expect(hints["mcp.servers.*.url"]?.tags).toContain(SENSITIVE_URL_HINT_TAG);
+});
+
+it("publishes unit, multiline, read-only and deprecated hints", () => {
+  const { uiHints } = computeBaseConfigSchemaResponse();
+  expect(uiHints["tools.exec.backgroundMs"]?.unit).toBe("ms");
+  expect(uiHints["tools.web.fetch.timeoutSeconds"]?.unit).toBe("seconds");
+  expect(uiHints["session.reset.idleMinutes"]?.unit).toBe("minutes");
+  expect(uiHints["session.threadBindings.idleHours"]?.unit).toBe("hours");
+  expect(uiHints["tools.exec.grantExpiryDays"]?.unit).toBe("days");
+  expect(uiHints["session.maintenance.maxDiskBytes"]?.unit).toBe("bytes");
+  expect(uiHints["gateway.port"]?.unit).toBeUndefined();
+  expect(uiHints["talk.realtime.instructions"]?.multiline).toBe(true);
+  expect(uiHints["hooks.mappings.*.messageTemplate"]?.multiline).toBe(true);
+  for (const path of ["meta.lastTouchedVersion", "meta.migrations", "telemetry.consentedAt"]) {
+    expect(uiHints[path]?.readOnly, path).toBe(true);
+  }
+  expect(uiHints["gateway.controlUi.dangerouslyDisableDeviceAuth"]).toMatchObject({
+    deprecated: true,
+    help: expect.stringContaining("openclaw doctor --fix"),
+  });
 });

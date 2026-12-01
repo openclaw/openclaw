@@ -361,6 +361,21 @@ const ConfigUiHintSchema = closedObject({
   sensitive: Type.Optional(Type.Boolean()),
   placeholder: Type.Optional(Type.String()),
   multiline: Type.Optional(Type.Boolean()),
+  // Unit of a numeric value, used to show a readable preview such as "600000 ms = 10 min".
+  unit: Type.Optional(
+    Type.Union([
+      Type.Literal("ms"),
+      Type.Literal("seconds"),
+      Type.Literal("minutes"),
+      Type.Literal("hours"),
+      Type.Literal("days"),
+      Type.Literal("bytes"),
+    ]),
+  ),
+  // OpenClaw writes this value; forms show it without letting users edit it.
+  readOnly: Type.Optional(Type.Boolean()),
+  // Legacy input kept for migration; forms show it only while it is set.
+  deprecated: Type.Optional(Type.Boolean()),
   // The placeholder describes an inherited default, not an example input.
   inheritedDefault: Type.Optional(Type.Boolean()),
   presentation: Type.Optional(Type.Literal("phone-number")),
