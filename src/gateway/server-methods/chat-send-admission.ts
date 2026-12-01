@@ -37,7 +37,7 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
-import { registerChatAbortController } from "../chat-abort.js";
+import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
 import {
@@ -277,7 +277,7 @@ export async function admitChatSend(params: ChatSendAdmissionParams) {
       return false;
     }
     if (!isFutureDateTimestampMs(currentReservation?.payload.expiresAtMs, { nowMs: Date.now() })) {
-      admittedRunAbort.controller.abort("timeout");
+      admittedRunAbort.controller.abort(createChatAbortSignalReason("timeout", "timeout"));
       reservation.abort("timeout");
       return false;
     }
