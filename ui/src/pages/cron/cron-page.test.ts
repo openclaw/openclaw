@@ -3,6 +3,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError, type GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob, CronJobsListResult } from "../../api/types.ts";
 import { startCronClone } from "../../lib/cron/index.ts";
+import { clearCronInventory } from "../../lib/cron/inventory-connection.ts";
 import { updateCronRunsFilter } from "../../lib/cron/runs.ts";
 import * as dom from "./cron-assertions.test-support.ts";
 import * as harness from "./cron-page.test-support.tsx";
@@ -513,13 +514,11 @@ it.each([
 
 it("updates the open automation after a rename without replacing an active edit", async () => {
   let job = scheduledJob("digest", { name: "Morning digest", configRevision: "original" });
-  const { page, gateway } = mountCronPage(
-    cronRpc({
-      "cron.get": () => job,
-      "cron.list": () => harness.cronListResponse([job]),
-      "cron.runs": () => cronRunsResponse(),
-    }),
-  );
+  const request = cronRpc({
+    "cron.get": () => job,
+    "cron.list": () => harness.cronListResponse([job]),
+  });
+  const { client, page, gateway } = mountCronPage(request);
   page.routeSearch = "?job=digest";
   await waitFor(() => expect(dom.text(page, ".cron-detail-title")).toBe("Morning digest"));
   dom.click(page, dom.testId("cron-runs-filters-toggle"));
@@ -529,8 +528,10 @@ it("updates the open automation after a rename without replacing an active edit"
   expect(
     page.querySelector(dom.testId("cron-runs-filters-toggle"))?.getAttribute("aria-expanded"),
   ).toBe("true");
+  request.mockClear();
   dom.click(page, dom.testId("cron-edit"));
   await dom.waitForElement(page, "#cron-name");
+  dom.expectCalls(request, ["cron.list", "cron.status", "cron.get", "cron.runs"], 0);
   expect(dom.inputValue(page, "#cron-name")).toBe("Release digest");
   dom.fillInput(page, "#cron-name", "My draft");
   job = {
@@ -543,13 +544,18 @@ it("updates the open automation after a rename without replacing an active edit"
   await waitFor(() => expect(page.cron.cronJobs[0]?.name).toBe("Evening digest"));
   expect(dom.inputValue(page, "#cron-name")).toBe("My draft");
   expect(page.cron.cronEditingJob?.configRevision).toBe("renamed");
+  // A warm inventory could hide an unnecessary table read on either tab change.
+  clearCronInventory(client);
+  request.mockClear();
   dom.click(page, dom.testId("cron-cancel"));
   await waitFor(() => expect(dom.text(page, ".cron-detail-title")).toBe("Evening digest"));
+  dom.expectCalls(request, ["cron.status", "cron.get", "cron.runs"], 1);
   dom.click(page, dom.testId("cron-edit"));
   await dom.waitForElement(page, "#cron-name");
   expect(dom.inputValue(page, "#cron-name")).toBe("Evening digest");
   expect(page.cron.cronForm.everyAmount).toBe("45");
   expect(page.cron.cronEditingJob?.configRevision).toBe("renamed-again");
+  dom.expectCalls(request, ["cron.list"], 0);
 });
 
 it("syncs form enabled after header pause", async () => {
