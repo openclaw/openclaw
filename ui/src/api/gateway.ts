@@ -26,7 +26,6 @@ import { generateUUID } from "../lib/uuid.ts";
 import { createBrowserGatewaySocket, probeGatewayReachability } from "./gateway-browser-socket.ts";
 import { GatewayChatEvents } from "./gateway-chat-events.ts";
 import {
-  createPairingResolutionError,
   GatewayRequestError,
   isTrustedRetryEndpoint,
   notifyBrowserWebSocketError,
@@ -37,9 +36,8 @@ import {
 import {
   buildBrowserGatewayConnectPlan,
   deriveLegacyV4RecoveryScope,
-  CONTROL_UI_OPERATOR_ROLE,
-  NativeGatewayHelloAdmission,
   selectBrowserGatewayConnectAuth,
+  CONTROL_UI_OPERATOR_ROLE,
   type ConnectPlan,
   type GatewayBrowserClientOptions,
   type GatewayEventListener,
@@ -89,7 +87,6 @@ export class GatewayBrowserClient {
   private readonly remoteIngress = isRemoteControlUiIngress();
   private nativeAuthAbort: AbortController | null = null;
   private nativeAuthError: GatewayRequestError | null = null;
-  private readonly nativeHelloAdmission = new NativeGatewayHelloAdmission();
   // Close/stop advances this generation before another socket can make stale hello work look active.
   private recovery = { value: "", resolved: false, generation: 0 };
   private scopeUpgradeBinding: ScopeUpgradeBinding | null = null;
@@ -112,10 +109,8 @@ export class GatewayBrowserClient {
         scopes: [],
       });
     }
-    this.nativeHelloAdmission.reset(Boolean(this.opts.nativeConnectAuth));
     this.client = new GatewayProtocolClient<ConnectPlan>({
       createSocket: (handlers) => {
-        this.nativeHelloAdmission.reset(Boolean(this.opts.nativeConnectAuth));
         this.openingStartedAtMs = Date.now();
         this.startupRetryPending = false;
         this.opts.onConnecting?.();
@@ -234,9 +229,7 @@ export class GatewayBrowserClient {
           this.handlePairingResolution(event);
           return;
         }
-        this.nativeHelloAdmission.dispatch(() =>
-          this.chatEvents.dispatch(event, this.opts.onEvent),
-        );
+        this.chatEvents.dispatch(event, this.opts.onEvent);
       },
       onGap: (info) => this.opts.onGap?.(info),
       onActivity: () => {
@@ -318,7 +311,7 @@ export class GatewayBrowserClient {
   }
 
   get connected() {
-    return this.nativeHelloAdmission.dispatch(() => this.client.connected) ?? false;
+    return this.client.connected;
   }
 
   private retireConnectDispatch() {
@@ -436,8 +429,6 @@ export class GatewayBrowserClient {
           this.pendingDeviceTokenRetry,
         ),
     });
-    assertCurrent();
-    this.nativeHelloAdmission.expect(plan);
     if (this.pendingDeviceTokenRetry && plan.selectedAuth.authDeviceToken) {
       this.pendingDeviceTokenRetry = false;
     }
@@ -445,11 +436,6 @@ export class GatewayBrowserClient {
   }
 
   private handleConnectHello(hello: GatewayHelloOk, plan: ConnectPlan) {
-    const admissionError = this.nativeHelloAdmission.validateHello(hello, plan);
-    if (admissionError) {
-      this.nativeAuthError = admissionError;
-      throw this.nativeAuthError;
-    }
     this.connectionHello = hello;
     // Publish this connection's identity before listeners can capture recovery intent.
     // A legacy hello must not retain its predecessor while its digest is pending.
@@ -492,7 +478,6 @@ export class GatewayBrowserClient {
         return;
       }
     }
-    this.nativeHelloAdmission.complete();
     void this.resolveRecoveryScope(hello, plan);
   }
 
@@ -685,7 +670,21 @@ export class GatewayBrowserClient {
       return;
     }
     if (decision === "rejected" || decision === "expired") {
-      this.pairingFailure = createPairingResolutionError(decision, this.pendingPairing);
+      this.pairingFailure = new GatewayRequestError({
+        code: "NOT_PAIRED",
+        message:
+          decision === "rejected"
+            ? "This browser’s access request was declined."
+            : "This browser’s access request expired.",
+        details: {
+          code:
+            decision === "rejected"
+              ? ConnectErrorDetailCodes.PAIRING_REJECTED
+              : ConnectErrorDetailCodes.PAIRING_EXPIRED,
+          ...this.pendingPairing,
+          pauseReconnect: true,
+        },
+      });
     }
     this.client.closeSocket(CONNECT_FAILED_CLOSE_CODE, `pairing ${decision}`);
   }
@@ -695,10 +694,6 @@ export class GatewayBrowserClient {
     params?: unknown,
     options?: GatewayProtocolRequestOptions,
   ): Promise<T> {
-    const admissionRejection = this.nativeHelloAdmission.rejectRequest<T>();
-    if (admissionRejection) {
-      return admissionRejection;
-    }
     const requestOptions: GatewayProtocolRequestOptions = {
       ...options,
       onSent: (requestId) => {
@@ -752,9 +747,7 @@ export class GatewayBrowserClient {
   }
 
   addEventListener(listener: GatewayEventListener): () => void {
-    return this.client.addEventListener(
-      this.nativeHelloAdmission.guard((event) => this.chatEvents.dispatch(event, listener)),
-    );
+    return this.client.addEventListener((event) => this.chatEvents.dispatch(event, listener));
   }
 
   /** Drops a stale socket; the shared reconnect supervisor owns recovery. */

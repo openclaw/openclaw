@@ -6134,6 +6134,7 @@ jobs:
             -only-testing:OpenClawTests/OpenClawTypographyTests
             -only-testing:OpenClawTests/GatewayConnectionSecurityTests
             -only-testing:OpenClawTests/GatewaySettingsStoreTests
+            -only-testing:OpenClawTests/SessionDashboardScreenTests
             -only-testing:OpenClawTests/QRScannerResultHandoffTests
           )
           if [[ "$IOS_CI_PHASE" == "tests" ]]; then
@@ -6141,7 +6142,6 @@ jobs:
               -only-testing:OpenClawLogicTests/WatchVoiceTurnTrackerTests
               -only-testing:OpenClawTests/DelayedActionGateTests
               -only-testing:OpenClawTests/IOSGatewayChatTransportTests
-              -only-testing:OpenClawTests/PersonalGatewayAuthenticationTests
               -only-testing:OpenClawTests/LocationServiceCallbackTests
               -only-testing:OpenClawTests/LocationServiceOrderingTests
               -only-testing:OpenClawTests/LocationPermissionSummaryTests

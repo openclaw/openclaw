@@ -17,35 +17,20 @@ struct GatewayConnectConfig: Sendable {
     let bootstrapToken: String?
     let password: String?
     var nodeOptions: GatewayConnectOptions
-    var personalTailscaleAuthentication: Bool = false
     var ingressAuthorization: GatewayIngressAuthorization?
     /// Control UI mount advertised by the connected operator session's hello-ok.
     /// Learned after connect, so it stays out of the connection and WebView identity inputs.
     var controlUiBasePath: String?
+    /// Saved per-Gateway choice. The operator session and the Dashboard omit the shared
+    /// token and password, so the Gateway admits the verified Tailscale person instead.
+    var personalTailscaleAuthentication = false
 
-    func operatorCredentials(fallback: GatewayNodeSessionCredentials) -> GatewayNodeSessionCredentials {
-        self.personalTailscaleAuthentication ? .init() : fallback
-    }
-
-    func operatorOptions(from options: GatewayConnectOptions) -> GatewayConnectOptions {
-        guard self.personalTailscaleAuthentication else { return options }
-        var result = options
-        result.allowStoredDeviceAuth = false
-        result.requiredAuthMethod = .tailscale
-        return result
-    }
-
-    func verifiedPersonalRecoveryScope(session: GatewayNodeSession) async throws -> String {
-        guard let route = await session.currentRoute(ifGatewayID: self.effectiveStableID),
-              let scope = await session.currentAuthRecoveryScope(ifCurrentRoute: route)
-        else { throw CancellationError() }
-        let data = try await session.request(method: "users.self", paramsJSON: "{}", ifCurrentRoute: route)
-        let result = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        guard let profile = result?["profile"] as? [String: Any],
-              let profileID = profile["id"] as? String, !profileID.isEmpty,
-              await session.currentRoute(ifGatewayID: self.effectiveStableID) == route
-        else { throw CancellationError() }
-        return scope
+    /// Credentials for the operator session and the Dashboard. The node session keeps the shared ones.
+    var operatorCredentials: GatewayNodeSessionCredentials {
+        GatewayNodeSessionCredentials(
+            token: self.personalTailscaleAuthentication ? nil : self.token,
+            bootstrapToken: self.bootstrapToken,
+            password: self.personalTailscaleAuthentication ? nil : self.password)
     }
 
     /// Stable, non-empty route identifier used for UI/event ownership.
@@ -70,7 +55,6 @@ struct GatewayConnectConfig: Sendable {
         let allowStoredDeviceAuth: Bool
         let deviceIdentityProfile: String
         let deviceAuthGatewayID: ExactOpaqueIdentifierKey
-        let personalTailscaleAuthentication: Bool
     }
 
     /// Control UI authentication does not consume node registration metadata.
@@ -85,15 +69,14 @@ struct GatewayConnectConfig: Sendable {
             tlsExpectedFingerprint: self.tls?.expectedFingerprint,
             tlsAllowTOFU: self.tls?.allowTOFU,
             tlsStoreKey: self.tls?.storeKey,
-            token: self.token,
-            password: self.password,
+            token: self.operatorCredentials.token,
+            password: self.operatorCredentials.password,
             clientId: self.nodeOptions.clientId,
             includeDeviceIdentity: self.nodeOptions.includeDeviceIdentity,
             allowStoredDeviceAuth: self.nodeOptions.allowStoredDeviceAuth,
             deviceIdentityProfile: self.nodeOptions.deviceIdentityProfile.rawValue,
             deviceAuthGatewayID: ExactOpaqueIdentifierKey(
-                self.nodeOptions.deviceAuthGatewayID ?? self.effectiveStableID),
-            personalTailscaleAuthentication: self.personalTailscaleAuthentication)
+                self.nodeOptions.deviceAuthGatewayID ?? self.effectiveStableID))
     }
 
     func hasSameControlUIInputs(as other: GatewayConnectConfig) -> Bool {
@@ -134,7 +117,6 @@ struct GatewayConnectConfig: Sendable {
             lhs.deviceIdentityProfile == rhs.deviceIdentityProfile &&
             lhs.includeDeviceIdentity == rhs.includeDeviceIdentity &&
             lhs.allowStoredDeviceAuth == rhs.allowStoredDeviceAuth &&
-            lhs.requiredAuthMethod == rhs.requiredAuthMethod &&
             lhs.deviceAuthGatewayID.map(ExactOpaqueIdentifierKey.init) ==
             rhs.deviceAuthGatewayID.map(ExactOpaqueIdentifierKey.init) &&
             self.normalizedValues(lhs.scopes) == self.normalizedValues(rhs.scopes) &&

@@ -112,6 +112,7 @@ extension SettingsProTab {
         Group {
             if !self.appModel.isLocalGatewayFixtureEnabled, !self.gatewayRegistry.entries.isEmpty {
                 self.pairedGatewaysCard
+                self.tailscaleIdentityCard
             }
             if !self.appModel.isOperatorGatewayConnected, !self.gatewayRegistry.entries.isEmpty {
                 Section {
@@ -589,6 +590,35 @@ extension SettingsProTab {
         }
     }
 
+    /// Offered for the selected Gateway when it is reached through Tailscale Serve.
+    @ViewBuilder var tailscaleIdentityCard: some View {
+        if let entry = self.gatewayRegistry.entries.first(where: {
+            GatewayStableIdentifier.matches($0.stableID, self.gatewayRegistry.activeStableID)
+        }), entry.personalTailscaleAuthentication == true ||
+            (entry.useTLS && entry.host?.lowercased().hasSuffix(".ts.net") == true)
+        {
+            Section {
+                self.settingsToggle("Sign in with my Tailscale account", isOn: Binding(
+                    get: { entry.personalTailscaleAuthentication == true },
+                    set: { enabled in
+                        guard GatewaySettingsStore.savePersonalTailscaleAuthentication(
+                            stableID: entry.stableID,
+                            enabled: enabled)
+                        else {
+                            self.gatewayActionStatusText = String(localized: "Couldn’t save the sign-in choice")
+                            return
+                        }
+                        self.refreshGatewayRegistry()
+                        Task { await self.reconnectGateway() }
+                    }))
+                    .disabled(self.connectingGateway != nil || self.isReconnectingGateway)
+            } footer: {
+                SettingsFootnote(
+                    "Chat and the Dashboard act as your Tailscale user, not as the shared owner. The app stops sending this Gateway’s shared token or password.")
+            }
+        }
+    }
+
     func pairedGatewayRow(_ entry: GatewaySettingsStore.GatewayRegistryEntry) -> some View {
         let isActive = GatewayStableIdentifier.matches(
             entry.stableID,
@@ -597,100 +627,75 @@ extension SettingsProTab {
             GatewayStableIdentifier.matches($0, entry.stableID)
         }
         let endpoint = self.gatewayEndpointSummary(entry)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
-                Button {
-                    guard !isActive else { return }
-                    Task { await self.switchGateway(to: entry) }
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: entry.displayName)
-                            .font(SettingsType.label)
+        return HStack(spacing: 12) {
+            Button {
+                guard !isActive else { return }
+                Task { await self.switchGateway(to: entry) }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: entry.displayName)
+                        .font(SettingsType.label)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .caseInsensitiveCompare(endpoint) != .orderedSame
+                    {
+                        Text(verbatim: endpoint)
+                            .font(SettingsType.description)
+                            .foregroundStyle(SettingsInk.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        if entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-                            .caseInsensitiveCompare(endpoint) != .orderedSame
-                        {
-                            Text(verbatim: endpoint)
-                                .font(SettingsType.description)
-                                .foregroundStyle(SettingsInk.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
                     }
-                    Spacer(minLength: 8)
                 }
-                .buttonStyle(.plain)
-                .disabled(self.connectingGateway != nil)
+                Spacer(minLength: 8)
+            }
+            .buttonStyle(.plain)
+            .disabled(self.connectingGateway != nil)
 
-                if self.connectingGateway == .gateway(entry.id) {
-                    ProgressView()
-                        .controlSize(.small)
-                } else if isActive {
-                    Image(systemName: "checkmark")
-                        .font(SettingsType.label.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .accessibilityLabel("Selected connection")
-                }
-                Menu {
-                    Button {
-                        self.gatewayNameDraft = entry.displayName
-                        self.renamingGateway = entry
-                    } label: {
-                        Label { Text("Rename").font(OpenClawType.body) } icon: { Image(systemName: "pencil") }
-                    }
-                    if !isActive {
-                        Button {
-                            if self.gatewayController.setGatewayConnectionEnabled(
-                                stableID: entry.stableID,
-                                enabled: !keepsConnected)
-                            {
-                                self.refreshGatewayRegistry()
-                            }
-                        } label: {
-                            Text(keepsConnected ? "Disconnect" : "Keep connected").font(OpenClawType.body)
-                        }
-                    }
-                    Button(role: .destructive) {
-                        self.pendingForgetGateway = entry
-                    } label: {
-                        Label { Text("Forget").font(OpenClawType.body) } icon: { Image(systemName: "trash") }
-                    }
+            if self.connectingGateway == .gateway(entry.id) {
+                ProgressView()
+                    .controlSize(.small)
+            } else if isActive {
+                Image(systemName: "checkmark")
+                    .font(SettingsType.label.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .accessibilityLabel("Selected connection")
+            }
+            Menu {
+                Button {
+                    self.gatewayNameDraft = entry.displayName
+                    self.renamingGateway = entry
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(SettingsType.label.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    Label { Text("Rename").font(OpenClawType.body) } icon: { Image(systemName: "pencil") }
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(String(
-                    format: String(localized: "Options for %@"),
-                    self.gatewayRegistry.compactName(for: entry)))
-            }
-            if (entry.useTLS && entry.host?.lowercased().hasSuffix(".ts.net") == true) ||
-                entry.personalTailscaleAuthentication == true
-            {
-                self.settingsToggle("Use Personal Tailscale Sign-In", isOn: Binding(
-                    get: { entry.personalTailscaleAuthentication == true },
-                    set: { enabled in
-                        Task {
-                            guard self.gatewayController.setPersonalTailscaleAuthentication(
-                                stableID: entry.stableID,
-                                enabled: enabled)
-                            else {
-                                self.gatewayActionStatusText = String(localized: "Could not save the sign-in choice.")
-                                return
-                            }
+                if !isActive {
+                    Button {
+                        if self.gatewayController.setGatewayConnectionEnabled(
+                            stableID: entry.stableID,
+                            enabled: !keepsConnected)
+                        {
                             self.refreshGatewayRegistry()
-                            if isActive { await self.reconnectGateway() }
                         }
-                    }))
-                    .disabled(self.connectingGateway != nil || self.isReconnectingGateway)
-                Text("The Gateway verifies your Tailscale identity. Off uses saved Gateway credentials.")
-                    .font(OpenClawType.footnote)
+                    } label: {
+                        Text(keepsConnected ? "Disconnect" : "Keep connected").font(OpenClawType.body)
+                    }
+                }
+                Button(role: .destructive) {
+                    self.pendingForgetGateway = entry
+                } label: {
+                    Label { Text("Forget").font(OpenClawType.body) } icon: { Image(systemName: "trash") }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(SettingsType.label.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(String(
+                format: String(localized: "Options for %@"),
+                self.gatewayRegistry.compactName(for: entry)))
         }
         .contentShape(Rectangle())
         .swipeActions {

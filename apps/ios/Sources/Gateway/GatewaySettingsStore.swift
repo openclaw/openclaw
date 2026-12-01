@@ -394,11 +394,7 @@ enum GatewaySettingsStore {
     }
 
     @discardableResult
-    static func upsertGatewayRegistryEntry(
-        _ entry: GatewayRegistryEntry,
-        activate: Bool = false,
-        personalTailscaleAuthentication: Bool? = nil) -> Bool
-    {
+    static func upsertGatewayRegistryEntry(_ entry: GatewayRegistryEntry, activate: Bool = false) -> Bool {
         guard let normalized = self.normalizedGatewayRegistryEntry(entry) else { return false }
         var registry = self.loadGatewayRegistry()
         if let index = registry.entries.firstIndex(where: {
@@ -410,10 +406,11 @@ enum GatewaySettingsStore {
             if !saved.hasAutomaticAddressName, saved.name != saved.stableID {
                 replacement.name = saved.name
             }
-            replacement.personalTailscaleAuthentication = saved.personalTailscaleAuthentication
             // Connection/Bonjour updates do not own ingress identity. Retain the
             // last admitted origin until its owner retires or replaces the grant.
             replacement.accessOrigin = replacement.accessOrigin ?? registry.entries[index].accessOrigin
+            // Connection updates do not own the user's sign-in choice.
+            replacement.personalTailscaleAuthentication = saved.personalTailscaleAuthentication
             if replacement.lastConnectedAtMs == nil {
                 replacement.lastConnectedAtMs = registry.entries[index].lastConnectedAtMs
             }
@@ -421,18 +418,6 @@ enum GatewaySettingsStore {
         } else {
             registry.entries.append(normalized)
         }
-        if let personalTailscaleAuthentication,
-           let index = registry.entries.firstIndex(where: {
-               GatewayStableIdentifier.matches($0.stableID, normalized.stableID)
-           })
-        {
-            registry.entries[index].personalTailscaleAuthentication = personalTailscaleAuthentication ? true : nil
-        }
-        guard registry.entries.first(where: {
-            GatewayStableIdentifier.matches($0.stableID, normalized.stableID)
-        })?.personalTailscaleAuthentication != true ||
-            normalized.useTLS && normalized.host?.lowercased().hasSuffix(".ts.net") == true
-        else { return false }
         if activate {
             registry.activate(stableID: normalized.stableID)
         }
@@ -447,6 +432,22 @@ enum GatewaySettingsStore {
         }) else { return false }
         registry.entries[index].accessOrigin = origin
         return self.saveGatewayRegistry(registry)
+    }
+
+    @discardableResult
+    static func savePersonalTailscaleAuthentication(stableID: String, enabled: Bool) -> Bool {
+        var registry = self.loadGatewayRegistry()
+        guard let index = registry.entries.firstIndex(where: {
+            GatewayStableIdentifier.matches($0.stableID, stableID)
+        }) else { return false }
+        registry.entries[index].personalTailscaleAuthentication = enabled ? true : nil
+        return self.saveGatewayRegistry(registry)
+    }
+
+    static func usesPersonalTailscaleAuthentication(stableID: String) -> Bool {
+        self.loadGatewayRegistry().entries.first {
+            GatewayStableIdentifier.matches($0.stableID, stableID)
+        }?.personalTailscaleAuthentication == true
     }
 
     @discardableResult
@@ -920,6 +921,8 @@ extension GatewaySettingsStore {
         var useTLS: Bool
         var contextPath: String?
         var accessOrigin: CloudflareAccessOrigin?
+        /// User choice: operator sessions sign in as the Tailscale person instead of sending
+        /// the shared Gateway token or password. Nil (off) keeps rows written by older apps unchanged.
         var personalTailscaleAuthentication: Bool?
         var lastConnectedAtMs: Int?
 
@@ -932,7 +935,6 @@ extension GatewaySettingsStore {
             useTLS: Bool,
             contextPath: String? = nil,
             accessOrigin: CloudflareAccessOrigin? = nil,
-            personalTailscaleAuthentication: Bool? = nil,
             lastConnectedAtMs: Int?)
         {
             self.stableID = stableID
@@ -943,7 +945,6 @@ extension GatewaySettingsStore {
             self.useTLS = useTLS
             self.contextPath = contextPath
             self.accessOrigin = accessOrigin
-            self.personalTailscaleAuthentication = personalTailscaleAuthentication
             self.lastConnectedAtMs = lastConnectedAtMs
         }
 

@@ -14,13 +14,7 @@ final class GatewayConnectionController {
     }
 
     private enum PreconnectRetryTarget {
-        case manual(
-            host: String,
-            port: Int,
-            useTLS: Bool,
-            contextPath: String?,
-            authOverride: ManualAuthOverride?,
-            personalTailscaleAuthentication: Bool?)
+        case manual(host: String, port: Int, useTLS: Bool, contextPath: String?, authOverride: ManualAuthOverride?)
         case discovered(GatewayDiscoveryModel.DiscoveredGateway)
     }
 
@@ -333,7 +327,6 @@ final class GatewayConnectionController {
         useTLS: Bool,
         contextPath: String? = nil,
         authOverride: ManualAuthOverride? = nil,
-        personalTailscaleAuthentication: Bool? = nil,
         forceReconnect: Bool = false,
         admissionCheckpoint: UInt64? = nil) async -> ConnectionAttemptResult
     {
@@ -348,17 +341,13 @@ final class GatewayConnectionController {
         self.requestLocalNetworkAccess(reason: "connect_manual", allowAutoReconnect: false)
         guard let resolvedPort, let stableID
         else { return .failed(GatewayFailureText.checkAddress) }
-        guard personalTailscaleAuthentication != true || resolvedUseTLS &&
-            host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasSuffix(".ts.net")
-        else { return .failed(String(localized: "Use a secure Tailscale Serve host for personal sign-in.")) }
         self.preconnectRetryContext = PreconnectRetryContext(
             target: .manual(
                 host: host,
                 port: resolvedPort,
                 useTLS: resolvedUseTLS,
                 contextPath: contextPath,
-                authOverride: authOverride,
-                personalTailscaleAuthentication: personalTailscaleAuthentication),
+                authOverride: authOverride),
             stableID: stableID,
             attemptGeneration: connectAttempt.suppressionLease.generation,
             gatewayGeneration: connectAttempt.gatewayGeneration)
@@ -376,8 +365,14 @@ final class GatewayConnectionController {
         let password = authOverride.map(\.password) ?? storedCredentials.password
         let suppressStoredDeviceAuth =
             authOverride?.suppressStoredDeviceAuth ?? storedCredentials.suppressStoredDeviceAuth
-        let pendingAuthOverride = self.trustHandoffAuth(
-            override: authOverride, stored: storedCredentials, stableID: stableID)
+        let pendingAuthOverride = authOverride ?? (storedCredentials.hasCredentials
+            ? ManualAuthOverride.explicit(
+                token: token,
+                bootstrapToken: bootstrapToken,
+                password: password,
+                targetStableID: stableID,
+                suppressStoredDeviceAuth: suppressStoredDeviceAuth)
+            : nil)
         let stored = GatewayTLSStore.loadFingerprint(stableID: stableID)
         let setupFingerprint = GatewayStableIdentifier.matches(authOverride?.targetStableID, stableID)
             ? authOverride?.tlsFingerprintSha256
@@ -422,7 +417,6 @@ final class GatewayConnectionController {
                 stableID: stableID,
                 isManual: true,
                 authOverride: pendingAuthOverride,
-                personalTailscaleAuthentication: personalTailscaleAuthentication,
                 allowStoredDeviceAuth: !suppressStoredDeviceAuth,
                 suppressionLease: connectAttempt.suppressionLease,
                 gatewayGeneration: connectAttempt.gatewayGeneration,
@@ -459,10 +453,7 @@ final class GatewayConnectionController {
             useTLS: resolvedUseTLS,
             contextPath: contextPath,
             lastConnectedAtMs: nil)
-        guard self.persistActiveGateway(
-            registryEntry,
-            personalTailscaleAuthentication: personalTailscaleAuthentication)
-        else {
+        guard self.persistActiveGateway(registryEntry) else {
             self.restoreStoredFingerprint(stored, afterAttempting: setupFingerprint, stableID: stableID)
             return .failed(String(localized: "Could not save the paired gateway."))
         }
@@ -510,14 +501,13 @@ extension GatewayConnectionController {
 
     private func retryPreconnect(_ retry: PreconnectRetryContext) async -> ConnectionAttemptResult {
         switch retry.target {
-        case let .manual(host, port, useTLS, contextPath, authOverride, personalTailscaleAuthentication):
+        case let .manual(host, port, useTLS, contextPath, authOverride):
             await self.connectManual(
                 host: host,
                 port: port,
                 useTLS: useTLS,
                 contextPath: contextPath,
                 authOverride: authOverride,
-                personalTailscaleAuthentication: personalTailscaleAuthentication,
                 forceReconnect: true)
         case let .discovered(gateway):
             await self.connectDiscoveredGateway(gateway, forceReconnect: true)
@@ -570,21 +560,6 @@ extension GatewayConnectionController {
         case .discovered: .discovered
         case nil: nil
         }
-    }
-
-    func pendingPersonalTailscaleAuthentication(stableID: String) -> Bool? {
-        if let pending = self.pendingTrustConnect,
-           pending.suppressionLease.generation == self.connectAttemptGeneration,
-           pending.gatewayGeneration == self.appModel?.gatewayConnectGeneration,
-           GatewayStableIdentifier.matches(pending.stableID, stableID)
-        {
-            return pending.personalTailscaleAuthentication
-        }
-        guard let retry = self.currentPreconnectRetry,
-              GatewayStableIdentifier.matches(retry.stableID, stableID),
-              case let .manual(_, _, _, _, _, personal) = retry.target
-        else { return nil }
-        return personal
     }
 
     private var currentPreconnectRetry: PreconnectRetryContext? {
@@ -679,14 +654,6 @@ extension GatewayConnectionController {
                 forceReconnect: true,
                 admissionCheckpoint: admissionCheckpoint)
         }
-    }
-
-    func setPersonalTailscaleAuthentication(stableID: String, enabled: Bool) -> Bool {
-        guard GatewaySettingsStore.setPersonalTailscaleAuthentication(stableID: stableID, enabled: enabled) else {
-            return false
-        }
-        self.scheduleOperatorFleetReconcile()
-        return true
     }
 
     @discardableResult
@@ -788,6 +755,14 @@ extension GatewayConnectionController {
         }
     }
 
+    private func persistActiveGateway(_ entry: GatewaySettingsStore.GatewayRegistryEntry) -> Bool {
+        guard GatewaySettingsStore.upsertGatewayRegistryEntry(entry, activate: true) else {
+            self.appModel?.gatewayStatusText = "Could not save paired gateway"
+            return false
+        }
+        return true
+    }
+
     func clearPendingTrustPrompt() {
         // Invalidate an in-flight probe so its late result cannot restore a stale prompt.
         self.trustProbeGeneration &+= 1
@@ -883,10 +858,7 @@ extension GatewayConnectionController {
                 ? URLComponents(url: pending.url, resolvingAgainstBaseURL: false)?.percentEncodedPath
                 : nil,
             lastConnectedAtMs: nil)
-        guard self.persistActiveGateway(
-            registryEntry,
-            personalTailscaleAuthentication: pending.personalTailscaleAuthentication)
-        else {
+        guard self.persistActiveGateway(registryEntry) else {
             _ = GatewayTLSStore.clearFingerprint(stableID: pending.stableID)
             return
         }
@@ -900,8 +872,7 @@ extension GatewayConnectionController {
                     port: prompt.port,
                     useTLS: true,
                     contextPath: registryEntry.contextPath,
-                    authOverride: pending.authOverride,
-                    personalTailscaleAuthentication: pending.personalTailscaleAuthentication),
+                    authOverride: pending.authOverride),
                 stableID: pending.stableID,
                 attemptGeneration: pending.suppressionLease.generation,
                 gatewayGeneration: pending.gatewayGeneration)
@@ -1332,9 +1303,9 @@ extension GatewayConnectionController {
                     bootstrapToken: bootstrapToken,
                     password: password,
                     nodeOptions: nodeOptions,
+                    ingressAuthorization: ingressAuthorization,
                     personalTailscaleAuthentication: GatewaySettingsStore.usesPersonalTailscaleAuthentication(
-                        stableID: gatewayStableID),
-                    ingressAuthorization: ingressAuthorization)
+                        stableID: gatewayStableID))
                 // Only the actual Gateway handoff consumes this receipt. Browser and TLS
                 // waits must retain it so retries cannot outlive the original setup code.
                 authOverride?.markHandedOff()

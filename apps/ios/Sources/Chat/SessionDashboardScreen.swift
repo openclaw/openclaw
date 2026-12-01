@@ -18,8 +18,7 @@ struct SessionDashboardScreen: View {
         let webContentIdentity = AuthenticatedControlUI.webContentIdentity(
             config: config,
             storedOperatorToken: storedOperatorToken,
-            authorizationRevision: authorization?.revision,
-            authorityGeneration: self.appModel.operatorAuthorityGeneration)
+            authorizationRevision: authorization?.revision)
         let url = Self.dashboardURL(config: config, sessionKey: self.sessionKey, agentId: self.agentId)
         let accessCookieAdmission = AuthenticatedControlUI.dashboardAccessCookieAdmission(
             url: url,

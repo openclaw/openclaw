@@ -104,15 +104,13 @@ extension NodeAppModel {
         archived: Bool = false,
         allowCachedFallback: Bool = true) async throws -> ChatSessionRosterSnapshot
     {
-        let sourceCacheGatewayID = self.chatTranscriptCacheGatewayID
-        let sourceGatewayID = self.activeGatewayConnectConfig?.effectiveStableID
-        let sourceAuthorityGeneration = self.operatorAuthorityGeneration
+        let sourceGatewayID = self.chatTranscriptCacheGatewayID
         let sourceAgentID = self.chatDeliveryAgentId
         guard self.isLocalChatFixtureEnabled || self.isOperatorGatewayConnected else {
             guard allowCachedFallback else { throw URLError(.notConnectedToInternet) }
             return await ChatSessionRosterSnapshot(
                 sessions: archived ? [] : self.loadCachedChatSessions(
-                    gatewayID: sourceCacheGatewayID,
+                    gatewayID: sourceGatewayID,
                     agentID: sourceAgentID),
                 isCached: true,
                 isComplete: false)
@@ -120,7 +118,6 @@ extension NodeAppModel {
 
         do {
             let snapshot: ChatSessionRosterSnapshot
-            var sourceRoute: GatewayNodeSessionRoute?
             if self.isLocalChatFixtureEnabled {
                 let response = try await self.makeChatTransport().listSessions(limit: limit, archived: archived)
                 snapshot = ChatSessionRosterSnapshot(
@@ -132,14 +129,10 @@ extension NodeAppModel {
                 guard let sourceGatewayID,
                       let route = await self.operatorSession.currentRoute(ifGatewayID: sourceGatewayID)
                 else { throw URLError(.notConnectedToInternet) }
-                sourceRoute = route
 
                 // Every page belongs to one physical authenticated Gateway route;
                 // reconnects and gateway switches must never splice two rosters.
                 snapshot = try await ChatSessionRosterSnapshot.collect { offset in
-                    guard self.operatorAuthorityGeneration == sourceAuthorityGeneration,
-                          self.chatDeliveryAgentId == sourceAgentID
-                    else { throw CancellationError() }
                     let base = OpenClawChatGatewayRequests.sessionsList(
                         limit: limit,
                         search: nil,
@@ -160,20 +153,12 @@ extension NodeAppModel {
                         response = .failure(error)
                     }
                     // Decoding suspends this owner; a retired page or error cannot publish a partial roster.
-                    guard await self.operatorSession.currentRoute(ifGatewayID: sourceGatewayID) == route,
-                          self.operatorAuthorityGeneration == sourceAuthorityGeneration,
-                          self.chatDeliveryAgentId == sourceAgentID
-                    else {
+                    guard await self.operatorSession.currentRoute(ifGatewayID: sourceGatewayID) == route else {
                         throw CancellationError()
                     }
                     return try response.get()
                 }
-                guard await self.operatorSession.currentRoute(ifGatewayID: sourceGatewayID) == route,
-                      self.isOperatorGatewayConnected,
-                      self.operatorAuthorityGeneration == sourceAuthorityGeneration,
-                      GatewayStableIdentifier.matches(
-                          self.activeGatewayConnectConfig?.effectiveStableID,
-                          sourceGatewayID),
+                guard GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID),
                       self.chatDeliveryAgentId == sourceAgentID
                 else {
                     throw CancellationError()
@@ -181,42 +166,26 @@ extension NodeAppModel {
             }
 
             // An interrupted page must not replace a more complete offline roster.
-            if !archived, snapshot.isComplete, let sourceCacheGatewayID {
+            if !archived, snapshot.isComplete {
                 await self.storeCachedChatSessions(
                     snapshot.sessions,
-                    gatewayID: sourceCacheGatewayID,
+                    gatewayID: sourceGatewayID,
                     agentID: sourceAgentID)
-                if !GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceCacheGatewayID) ||
-                    self.chatDeliveryAgentId != sourceAgentID
+                if let sourceGatewayID,
+                   !GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceGatewayID) ||
+                   self.chatDeliveryAgentId != sourceAgentID
                 {
                     throw CancellationError()
                 }
-            }
-            if let sourceRoute, let sourceGatewayID {
-                guard await self.operatorSession.currentRoute(ifGatewayID: sourceGatewayID) == sourceRoute,
-                      self.isOperatorGatewayConnected,
-                      self.operatorAuthorityGeneration == sourceAuthorityGeneration,
-                      GatewayStableIdentifier.matches(
-                          self.activeGatewayConnectConfig?.effectiveStableID,
-                          sourceGatewayID),
-                      self.chatDeliveryAgentId == sourceAgentID
-                else { throw CancellationError() }
             }
             return snapshot
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            guard self.operatorAuthorityGeneration == sourceAuthorityGeneration,
-                  self.chatDeliveryAgentId == sourceAgentID
-            else { throw CancellationError() }
-            guard allowCachedFallback, !archived, let sourceCacheGatewayID else { throw error }
+            guard allowCachedFallback, !archived else { throw error }
             let cached = await self.loadCachedChatSessions(
-                gatewayID: sourceCacheGatewayID,
+                gatewayID: sourceGatewayID,
                 agentID: sourceAgentID)
-            guard self.operatorAuthorityGeneration == sourceAuthorityGeneration,
-                  GatewayStableIdentifier.matches(self.chatTranscriptCacheGatewayID, sourceCacheGatewayID),
-                  self.chatDeliveryAgentId == sourceAgentID
-            else { throw CancellationError() }
             guard !cached.isEmpty else { throw error }
             return ChatSessionRosterSnapshot(sessions: cached, isCached: true, isComplete: false)
         }

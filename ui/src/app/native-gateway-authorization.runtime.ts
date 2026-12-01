@@ -6,11 +6,6 @@ import {
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../i18n/index.ts";
 
-export type NativeGatewayHelloExpectation = {
-  method: "tailscale";
-  recoveryScope: string;
-};
-
 export type NativeGatewayAuthorization = {
   client: ConnectParams["client"];
   scopes: string[];
@@ -19,8 +14,6 @@ export type NativeGatewayAuthorization = {
     | { token: string; deviceToken?: never; password?: never }
     | { password: string; token?: never; deviceToken?: never }
     | { deviceToken?: never; token?: never; password?: never };
-  expectedHelloAuth?: NativeGatewayHelloExpectation;
-  expectedGatewayId?: string;
   device: NonNullable<ConnectParams["device"]>;
 };
 
@@ -30,7 +23,7 @@ function readNativeCredential(value: unknown): NativeGatewayAuthorization["auth"
   // Preserve the accepted native method. In particular, role-configured Gateways
   // distinguish shared-owner token/password auth from device-token authentication.
   if (!isRecord(value)) {
-    throw new Error(t("runtimeErrors.nativeCredential"));
+    throw new Error("The app returned an invalid Gateway credential. Reconnect in the app.");
   }
   const keys = Object.keys(value);
   // Ingress-authenticated sessions sign device proof without a reusable Gateway credential.
@@ -66,12 +59,9 @@ export function readAuthorization(
   const mode = normalizeGatewayClientMode(
     typeof client.mode === "string" ? client.mode : undefined,
   );
-  const expectedGatewayId = result.expectedGatewayId;
   if (
     !id ||
     !mode ||
-    (expectedGatewayId !== undefined &&
-      (typeof expectedGatewayId !== "string" || !expectedGatewayId.trim())) ||
     typeof client.version !== "string" ||
     typeof client.platform !== "string" ||
     !isStringArray(result.scopes) ||
@@ -83,20 +73,6 @@ export function readAuthorization(
   ) {
     throw new Error(t("runtimeErrors.nativeAuthorization"));
   }
-  const nativeAuth = readNativeCredential(result.auth);
-  let expectedHelloAuth: NativeGatewayAuthorization["expectedHelloAuth"];
-  if (result.requiredAuthMethod !== undefined || result.expectedRecoveryScope !== undefined) {
-    const recoveryScope = result.expectedRecoveryScope;
-    if (
-      Object.keys(nativeAuth).length !== 0 ||
-      result.requiredAuthMethod !== "tailscale" ||
-      typeof recoveryScope !== "string" ||
-      recoveryScope.trim().length === 0
-    ) {
-      throw new Error(t("runtimeErrors.nativeCredential"));
-    }
-    expectedHelloAuth = { method: "tailscale", recoveryScope };
-  }
   return {
     client: {
       id,
@@ -107,9 +83,7 @@ export function readAuthorization(
       ...(typeof client.instanceId === "string" ? { instanceId: client.instanceId } : {}),
     },
     scopes: result.scopes,
-    auth: nativeAuth,
-    ...(expectedHelloAuth ? { expectedHelloAuth } : {}),
-    ...(expectedGatewayId !== undefined ? { expectedGatewayId } : {}),
+    auth: readNativeCredential(result.auth),
     device: {
       id: device.id,
       publicKey: device.publicKey,

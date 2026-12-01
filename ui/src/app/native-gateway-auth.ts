@@ -186,11 +186,10 @@ export function createNativeGatewayConnectAuth(
         DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS / 2,
       );
       pending.set(request.id, (reply) => {
-        if (typeof reply.error === "string") {
-          finish(new NativeGatewayAuthUnavailableError(reply.error));
-          return;
-        }
         try {
+          if (typeof reply.error === "string") {
+            throw new NativeGatewayAuthUnavailableError(reply.error);
+          }
           finish(undefined, readAuthorization(reply.result, request));
         } catch (error) {
           finish(error instanceof Error ? error : new Error(formatConnectionErrorSummary(error)));
