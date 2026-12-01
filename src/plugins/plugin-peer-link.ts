@@ -338,11 +338,15 @@ async function reconcileRegisteredHostLinks(
       repaired += Number(result === "linked");
       continue;
     }
-    if (
-      !extensionsRootRealPath ||
-      (record.source !== "npm" && record.source !== "clawhub" && record.source !== "archive") ||
-      !record.installPath?.trim()
-    ) {
+    if (record.source !== "npm" && record.source !== "clawhub" && record.source !== "archive") {
+      continue;
+    }
+    if (!record.installPath?.trim()) {
+      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: install path missing.`);
+      continue;
+    }
+    if (!extensionsRootRealPath) {
+      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: extensions root missing.`);
       continue;
     }
 
@@ -352,9 +356,9 @@ async function reconcileRegisteredHostLinks(
       packageDir = path.resolve(resolveUserPath(record.installPath, params.env));
       expectedPackageDir = path.resolve(resolvePluginInstallDir(pluginId, extensionsRoot));
     } catch {
-      continue;
-    }
-    if (packageDir !== expectedPackageDir) {
+      params.logger?.warn?.(
+        `Skipped registered plugin ${pluginId}: invalid install path or plugin ID.`,
+      );
       continue;
     }
 
@@ -364,11 +368,16 @@ async function reconcileRegisteredHostLinks(
       path.relative(extensionsRoot, expectedPackageDir),
     );
     // Ledger paths cannot alias an outside directory or another developer-owned plugin in this root.
-    if (
-      !packageRealPath ||
-      !isPathInside(extensionsRootRealPath, packageRealPath) ||
-      packageRealPath !== expectedPackageRealPath
-    ) {
+    if (!packageRealPath) {
+      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: install path missing.`);
+      continue;
+    }
+    if (!isPathInside(extensionsRootRealPath, packageRealPath)) {
+      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: outside the extensions root.`);
+      continue;
+    }
+    if (packageRealPath !== expectedPackageRealPath) {
+      params.logger?.warn?.(`Skipped registered plugin ${pluginId}: resolves to another plugin.`);
       continue;
     }
 
