@@ -4,6 +4,7 @@ import { decodeSkillXml, escapeSkillXml, type Skill } from "./skill-contract.js"
 const SKILL_NAME_PATTERN = /^[ ]{4}<name>(.*)<\/name>$/mu;
 const SKILL_LOCATION_PATTERN = /^[ ]{4}<location>(.*)<\/location>$/mu;
 const SKILL_BLOCK_PATTERN = /\n[ ]{2}<skill>\n[\s\S]*?\n[ ]{2}<\/skill>/g;
+const [CATALOG_OPEN, CATALOG_CLOSE] = ["\n<available_skills>\n", "\n</available_skills>\n"];
 
 function readSkillField(block: string, pattern: RegExp): string | undefined {
   const match = pattern.exec(block)?.[1];
@@ -22,21 +23,24 @@ export function parseSkillsPromptCatalog(prompt: string): { name: string; locati
 
 /**
  * Project the producer's bounded catalog: drop a whole entry (`null`), keep it (`undefined`) or
- * move its location. `rewriteText` covers all other text. The block's tags sit on their own
- * lines (a full system prompt also names the tag inline); `undefined`: not exactly one block.
+ * move its location. `rewriteText` covers all other text. Both block tags are whole lines (a full
+ * system prompt also names the tag inline); `undefined`: not exactly one block.
  */
 export function mapSkillsPromptCatalog(
   prompt: string,
   mapEntry: (name: string, location: string) => { location: string } | null | undefined,
   rewriteText = (text: string) => text,
 ): string | undefined {
-  const [open, close] = ["<available_skills>\n", "\n</available_skills>"];
-  const opening = prompt.indexOf(open);
-  const start = opening + open.length - 1;
-  const end = prompt.indexOf(close, start);
-  if (opening < 0 || end < 0 || prompt.includes(open, start) || prompt.includes(close, end + 1)) {
-    return opening < 0 && !prompt.includes(close) ? rewriteText(prompt) : undefined;
+  const padded = `\n${prompt}\n`;
+  const opening = padded.indexOf(CATALOG_OPEN);
+  const closing = padded.indexOf(CATALOG_CLOSE, opening);
+  const repeated =
+    padded.includes(CATALOG_OPEN, opening + 1) || padded.includes(CATALOG_CLOSE, closing + 1);
+  if (opening < 0 || closing < 0 || repeated) {
+    return opening < 0 && !padded.includes(CATALOG_CLOSE) ? rewriteText(prompt) : undefined;
   }
+  // Index i in `padded` is i - 1 in `prompt`: the body runs between the tags' newlines.
+  const [start, end] = [opening + CATALOG_OPEN.length - 2, closing - 1];
   let cursor = start;
   let mapped = rewriteText(prompt.slice(0, start));
   for (const { 0: block, index } of prompt.slice(start, end).matchAll(SKILL_BLOCK_PATTERN)) {

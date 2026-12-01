@@ -225,18 +225,26 @@ it("rewrites catalog locations in a full system prompt that names the catalog ta
   const source = snapshot.resolvedSkills![0]!;
   const target = materialized.snapshot.resolvedSkills[0]!;
   // Worker and node-host turns pass the whole system prompt; its Skills section names the tag.
-  const catalog = formatSkillsCompactForPrompt([source]);
-  const hostLocation = /<location>(.*)<\/location>/.exec(catalog)?.[1];
-  const prompt = ["## Skills", "Scan `<available_skills>` for a matching workflow.", catalog].join(
-    "\n",
-  );
+  // A `~/`-compact location moves only through the catalog's by-name map, not a path rewrite.
+  const catalog = formatSkillsCompactForPrompt([
+    { ...source, filePath: "~/gateway/skills/guide/SKILL.md" },
+  ]);
+  const prompt = [
+    "## Skills",
+    "Scan `<available_skills>` for a matching workflow.",
+    "The entries follow as <available_skills>",
+    catalog,
+  ].join("\n");
   const moved = materialized.rewriteReferences(prompt);
-  expect(hostLocation).not.toBe(escapeSkillXml(target.filePath));
   expect(moved).toContain(`<location>${escapeSkillXml(target.filePath)}</location>`);
-  expect(moved).not.toContain(`<location>${hostLocation}</location>`);
-  // User text reaches the same rewriter: a pasted second catalog or a location-shaped line is
-  // still rewritten as raw paths, never refused and never left on the Gateway host.
-  expect(materialized.rewriteReferences(`${prompt}\n${catalog}`)).not.toContain(
+  expect(moved).not.toContain("~/gateway/");
+  // User text reaches the same rewriter and is never refused. With a pasted second catalog the
+  // prompt has no single catalog: raw host paths still move, while `~/`-compact or escaped
+  // locations stay as written (accepted). A location-shaped line outside it is a raw path too.
+  const rawCatalog = formatSkillsCompactForPrompt([source]);
+  const hostLocation = /<location>(.*)<\/location>/.exec(rawCatalog)?.[1];
+  expect(hostLocation).not.toBe(escapeSkillXml(target.filePath));
+  expect(materialized.rewriteReferences(`${rawCatalog}\n${rawCatalog}`)).not.toContain(
     `<location>${hostLocation}</location>`,
   );
   const userLine = `    <location>${path.join(path.dirname(source.filePath), "check.sh")}</location>`;
