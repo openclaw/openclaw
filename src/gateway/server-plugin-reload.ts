@@ -427,7 +427,7 @@ export async function reloadGatewayPlugins(
               publishCapabilities();
               facts.committed = true;
               log.info(`Plugin replacement applied: ${[...changedPluginIds].join(", ")}`);
-              channels.release("published");
+              channels.publish();
             },
             afterCommit: () => {
               try {
