@@ -179,7 +179,7 @@ suite.define(() => {
           skill: { ...notebook, displayName: name, createdAt: 1, updatedAt: 2 },
           owner,
         });
-        await button(page, "Open Field Notebook details").click();
+        await page.getByRole("link", { name: "Open Field Notebook details", exact: true }).click();
         const hero = page.locator(".skill-page .plugin-catalog-detail__hero"),
           title = hero.locator("h1");
         await title.waitFor();
@@ -295,7 +295,7 @@ suite.define(() => {
       await row(page, ledger.displayName).waitFor();
       expect(await row(page, atlas.displayName).isVisible()).toBe(true);
       expect(await more.count()).toBe(0);
-      await button(page, "Open Source Ledger details").click();
+      await page.getByRole("link", { name: "Open Source Ledger details", exact: true }).click();
       const detail = await gateway.waitForRequest("skills.detail");
       expect(detail.params).toEqual({ slug: ledger.installRef });
       await row(page, ledger.displayName).waitFor();
@@ -336,7 +336,7 @@ suite.define(() => {
       const retired = { results: [ledger], nextCursor: "retired" };
       await gateway.resolveDeferred("skills.search", retired, { match: scoped });
       await button(page, "Installed").click();
-      await button(page, "Open Daily Brief details").waitFor();
+      await page.getByRole("link", { name: "Open Daily Brief details", exact: true }).waitFor();
       expect(await row(page, index.displayName).count()).toBe(0);
       await button(page, "All").click();
       await shelf(page, "Development").getByRole("heading", { name: index.displayName }).waitFor();
