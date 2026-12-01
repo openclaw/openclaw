@@ -53,7 +53,7 @@ struct OpenClawPaths {
             standard.resolvingSymlinksInPath().standardizedFileURL.path ? standard : self.stateDirectory
     }
 
-    func matches(_ other: Self) -> Bool {
+    private func matches(_ other: Self) -> Bool {
         func resolvedPath(_ url: URL) -> String {
             url.resolvingSymlinksInPath().standardizedFileURL.path
         }

@@ -144,10 +144,7 @@ actor GatewayEndpointStore {
         env: [String: String],
         launchdSnapshot: LaunchAgentPlistSnapshot? = nil) -> String?
     {
-        let serviceMatches = isRemote || launchdSnapshot.map {
-            Self.localServiceMatchesSelection(environment: env, service: $0.environment)
-        } ?? true
-        let launchdSnapshot = serviceMatches ? launchdSnapshot : nil
+        let launchdSnapshot = isRemote ? nil : self.localServiceCredentialSource(launchdSnapshot, environment: env)
         let serviceEnv = launchdSnapshot?.environment ?? [:]
         if !isRemote,
            self.localAuthSurface(root: root, env: env, launchdSnapshot: launchdSnapshot) != kind.rawValue
@@ -193,7 +190,7 @@ actor GatewayEndpointStore {
         if let configured {
             return configured
         }
-        guard !isRemote, serviceMatches else { return nil }
+        guard !isRemote else { return nil }
         let serviceValue = kind == .token ? launchdSnapshot?.token : launchdSnapshot?.password
         if let serviceValue = serviceValue?.nonEmpty {
             return serviceValue
@@ -207,20 +204,16 @@ actor GatewayEndpointStore {
         }
     }
 
-    private static func localServiceMatchesSelection(
-        environment: [String: String], service: [String: String]) -> Bool
+    private static func localServiceCredentialSource(
+        _ snapshot: LaunchAgentPlistSnapshot?, environment: [String: String]) -> LaunchAgentPlistSnapshot?
     {
+        guard let snapshot else { return nil }
         guard environment["OPENCLAW_CONFIG_PATH"]?.nonEmpty != nil ||
-            environment["OPENCLAW_STATE_DIR"]?.nonEmpty != nil else { return true }
+            environment["OPENCLAW_STATE_DIR"]?.nonEmpty != nil else { return snapshot }
         let profile = AppProfile(environment: environment)
-        let selected = OpenClawPaths(profile: profile, environment: environment)
-        if selected.usesServicePaths(for: profile) { return true }
-        var service = service
-        if service["OPENCLAW_PROFILE"]?.nonEmpty == nil {
-            service["OPENCLAW_PROFILE"] = profile.name ?? "default"
-        }
-        return AppProfile(environment: service) == profile &&
-            selected.matches(OpenClawPaths(profile: profile, environment: service))
+        let paths = OpenClawPaths(profile: profile, environment: environment)
+        // A saved launchd definition does not establish who serves an alternate config.
+        return paths.usesServicePaths(for: profile) ? snapshot : nil
     }
 
     private static func localAuthMode(root: [String: Any]) -> String? {
