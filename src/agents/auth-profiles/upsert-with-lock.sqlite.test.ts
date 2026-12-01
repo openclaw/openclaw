@@ -24,6 +24,7 @@ import {
   inspectPersistedAuthProfileStateRaw,
   inspectPersistedAuthProfileStoreRaw,
   resolveAuthProfileDatabasePath,
+  writePersistedAuthProfileStateRaw,
 } from "./sqlite.js";
 import { saveAuthProfileStore, updateAuthProfileStoreWithLock } from "./store-runtime.js";
 import * as storeRuntime from "./store-runtime.js";
@@ -362,14 +363,10 @@ it.each([true, false])("preserves a legacy timeout and its scope (scoped: %s)", 
       failureCounts: { auth: 1, billing: 1, timeout: scoped ? 1 : 2 },
     };
     saveAuthProfileStore(keyStore({ [profileId]: "fixture-key" }), agentDir);
-    const { db } = openOpenClawAgentDatabase({
-      agentId: "work",
-      path: resolveAuthProfileDatabasePath(agentDir),
-    });
-    const result = db
-      .prepare("UPDATE auth_profile_state SET state_json = ?")
-      .run(JSON.stringify({ usageStats: { [profileId]: legacy } }));
-    assert(result.changes === 1);
+    writePersistedAuthProfileStateRaw(
+      { version: 1, usageStats: { [profileId]: legacy } },
+      agentDir,
+    );
 
     const reloaded = readPersistedStore(agentDir);
     assert(reloaded);
