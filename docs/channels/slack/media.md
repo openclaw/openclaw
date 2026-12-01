@@ -51,7 +51,7 @@ In a channel with `requireMention: true`, a captionless audio clip can satisfy t
     - `user:<id>` for DMs
     - `channel:<id>` for channels
 
-    Text/block-only Slack DMs can post directly to user IDs; file uploads and threaded sends open the DM via Slack conversation APIs first because those paths require a concrete conversation ID.
+    Slack DMs to user targets open the app's DM via Slack conversation APIs first. Without the `im:write` scope, text/block-only sends that are not threaded or queued post directly to the user ID instead.
 
   </Accordion>
 </AccordionGroup>
