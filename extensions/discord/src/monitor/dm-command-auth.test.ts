@@ -61,6 +61,24 @@ describe("resolveDiscordTextCommandAccess", () => {
     tag: "alice#0001",
   };
 
+  it.each([
+    { memberAccessConfigured: false, isPluralKit: false, admission: "dispatch" },
+    { memberAccessConfigured: true, isPluralKit: false, admission: "drop" },
+    { memberAccessConfigured: false, isPluralKit: true, admission: "drop" },
+  ])("gates guild chat (restricted=$memberAccessConfigured, proxy=$isPluralKit)", async (row) => {
+    const result = await resolveDiscordTextCommandAccess({
+      accountId: "default",
+      sender: { ...sender, isPluralKit: row.isPluralKit },
+      memberAccessConfigured: row.memberAccessConfigured,
+      memberAllowed: false,
+      allowNameMatching: false,
+      allowTextCommands: true,
+      hasControlCommand: false,
+    });
+    expect(result.ingress.admission).toBe(row.admission);
+    expect(result.commandAccess.authorized).toBe(false);
+  });
+
   it("authorizes guild text commands from owner allowlists", async () => {
     const result = await resolveDiscordTextCommandAccess({
       accountId: "default",
