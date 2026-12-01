@@ -96,6 +96,8 @@ export const forcedUnitFastTestFiles = [
   "src/entry.version-fast-path.test.ts",
   "src/entry.test.ts",
   "src/flows/doctor-startup-channel-maintenance.test.ts",
+  // This source guard does not use Gateway runtime fixtures.
+  "src/gateway/client-callsites.guard.test.ts",
   "src/image-generation/openai-compatible-image-provider.test.ts",
   "src/install-sh-version.test.ts",
   "src/logger.test.ts",
