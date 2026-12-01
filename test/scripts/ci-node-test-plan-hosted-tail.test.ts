@@ -8,6 +8,7 @@ import {
   createNodeTestShardBundles,
   createNodeTestShards,
   createSelectedNodeTestShardBundles,
+  packNodeTestGroups,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { isRuntimeTestFileIncluded } from "../../scripts/lib/ci-runtime-test-eligibility.mts";
 import * as testTimings from "../../scripts/lib/ci-test-timings.mts";
@@ -203,6 +204,40 @@ it.each(["push", "main"] as const)("admits measured hosted workloads (%s)", (mod
   expect(jobs.every((job) => (job.predictedSeconds ?? 0) <= (job.timeoutMinutes ?? 60) * 60)).toBe(
     true,
   );
+});
+
+it("skips exchanges for incoming groups that cannot join another bin", () => {
+  const canShare = vi.fn(() => false);
+  expect(packNodeTestGroups(["a", "b", "anchor"], canShare, () => false)).toEqual([
+    ["a"],
+    ["b"],
+    ["anchor"],
+  ]);
+  expect(canShare).toHaveBeenCalledTimes(3);
+});
+
+it("exchanges eligible incoming groups in admission order", () => {
+  const groups = [4, 4, 6, 6].map((seconds, index) => ({
+    name: String.fromCharCode(97 + index),
+    seconds,
+  }));
+  const bins = packNodeTestGroups(
+    groups,
+    (bin, group) => {
+      const members = [...bin, group];
+      return (
+        members.reduce((sum, entry) => sum + entry.seconds, 0) <= 10 &&
+        !(
+          members.some((entry) => entry.name === "b") && members.some((entry) => entry.name === "c")
+        )
+      );
+    },
+    () => true,
+  );
+  expect(bins.map((bin) => bin.map((group) => group.name))).toEqual([
+    ["a", "c"],
+    ["b", "d"],
+  ]);
 });
 
 it("retains a complete-generation cost when an owner is reunited", () => {

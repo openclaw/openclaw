@@ -167,6 +167,11 @@ The same split owner retains a separate hosted retry estimate, including complet
 timing generations and worker-specific observations. Each recovered hybrid job
 must also fit its existing deadline after adding hosted preparation once.
 
+Hosted tooling packing searches exchanges only for incoming tooling units.
+Other owner groups remain separate anchors that can receive tooling; moving an
+anchor into another bin is never admitted. Skipping those impossible exchanges
+preserves the same placement order, inventory, and capacity checks.
+
 Pure Blacksmith partitioning uses its native timing history, file costs, and
 preparation budget. GitHub-only measurements cannot add native partitions.
 GitHub and hybrid plans retain hosted costs; hybrid must still fit its hosted

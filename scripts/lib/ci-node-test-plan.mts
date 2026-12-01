@@ -4304,7 +4304,7 @@ function splitOversizedCompactGroup(
 export function packNodeTestGroups<Group>(
   orderedGroups: readonly Group[],
   canShareJob: (bin: readonly [Group, ...Group[]], group: Group) => boolean,
-  allowGroupExchange = false,
+  allowGroupExchange: boolean | ((group: Group) => boolean) = false,
 ): Array<[Group, ...Group[]]> {
   const bins: Array<[Group, ...Group[]]> = [];
   const admits = ([first, ...rest]: [Group, ...Group[]]) => {
@@ -4349,7 +4349,12 @@ export function packNodeTestGroups<Group>(
     const bin = bins.find((candidate) => canShareJob(candidate, group));
     if (bin) {
       bin.push(group);
-    } else if (!allowGroupExchange || !exchange(group)) {
+    } else if (
+      !(typeof allowGroupExchange === "function"
+        ? allowGroupExchange(group)
+        : allowGroupExchange) ||
+      !exchange(group)
+    ) {
       bins.push([group]);
     }
   }
@@ -5475,7 +5480,9 @@ function createCompactNodeTestShardBundles(
       const combined = [...groups, ...unit];
       return estimateBinSeconds(combined) <= hostedBinBudget(combined);
     };
-    packedBins = packNodeTestGroups(units, canShareHostedUnit, true).map(
+    // Anchors can receive hosted work, but can never join another bin.
+    const canExchangeHostedUnit = ([group]: HostedUnit) => isHostedToolingGroup(group);
+    packedBins = packNodeTestGroups(units, canShareHostedUnit, canExchangeHostedUnit).map(
       (bin) => bin.flat() as HostedUnit,
     );
     // Preserve successful plans; compare one alternate only after tail splitting still overflows.
@@ -5491,9 +5498,11 @@ function createCompactNodeTestShardBundles(
           )
           .map((group) => [group]),
       ] as HostedUnit[];
-      const alternateBins = packNodeTestGroups(alternateUnits, canShareHostedUnit, true).map(
-        (bin) => bin.flat() as HostedUnit,
-      );
+      const alternateBins = packNodeTestGroups(
+        alternateUnits,
+        canShareHostedUnit,
+        canExchangeHostedUnit,
+      ).map((bin) => bin.flat() as HostedUnit);
       if (alternateBins.length < packedBins.length) {
         packedBins = alternateBins;
       }
