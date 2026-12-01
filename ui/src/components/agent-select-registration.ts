@@ -20,6 +20,7 @@ declare module "@solidjs/web" {
         "prop:onIdentityTargetsChange"?: AgentSelectElement["onIdentityTargetsChange"];
         "prop:menuLabel"?: string;
         "prop:value": string;
+        "prop:placeholder"?: AgentSelectElement["placeholder"];
         "prop:accessibleLabel": string;
         "prop:disabled": boolean;
         "prop:onSelect": (value: string) => void;

@@ -436,6 +436,9 @@ export function buildOllamaModelDefinition(
   opts?: OllamaModelShowInfo & { remote?: boolean },
 ): ModelDefinitionConfig {
   const cloudModel = resolveOllamaCloudDefaultModel(modelId);
+  const remote = opts?.remote || isOllamaCloudModel(modelId);
+  const inputCapabilities: readonly string[] | undefined =
+    capabilities ?? (remote ? cloudModel?.capabilities : undefined);
   const resolvedContext =
     contextWindow ?? cloudModel?.contextWindow ?? OLLAMA_DEFAULT_CONTEXT_WINDOW;
   return {
@@ -449,15 +452,13 @@ export function buildOllamaModelDefinition(
         (capabilities === undefined
           ? isReasoningModelHeuristic(modelId)
           : capabilities.includes("thinking")),
-    input: capabilities?.includes("vision") ? ["text", "image"] : ["text"],
+    input: inputCapabilities?.includes("vision") ? ["text", "image"] : ["text"],
     cost: OLLAMA_DEFAULT_COST,
     contextWindow: resolvedContext,
     maxTokens:
       resolveOllamaOutputBudget({ modelId, remote: opts?.remote }) ??
       resolveDefaultModelMaxTokens(
-        opts?.remote || isOllamaCloudModel(modelId)
-          ? resolvedContext
-          : Math.min(resolvedContext, OLLAMA_LOCAL_CONTEXT_TOKENS),
+        remote ? resolvedContext : Math.min(resolvedContext, OLLAMA_LOCAL_CONTEXT_TOKENS),
       ),
     ...(opts?.parameterCount !== undefined ? { parameterCount: opts.parameterCount } : {}),
     ...(opts?.thinkingLevelMap ? { thinkingLevelMap: opts.thinkingLevelMap } : {}),

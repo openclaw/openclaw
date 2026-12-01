@@ -69,7 +69,7 @@ function AdvancedSettingsFields(options: InventoryProps): JSX.Element {
 export function AdvancedSettings(props: InventoryProps): JSX.Element {
   return (
     <div id="plugin-settings-advanced" class="settings-stack">
-      <PluginManager />
+      <PluginManager inventory={props.result?.plugins} />
       <SettingsSection
         title={t("pluginsPage.advanced")}
         description={t("pluginsPage.advancedDescription")}

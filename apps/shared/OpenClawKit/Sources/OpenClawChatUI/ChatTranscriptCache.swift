@@ -127,8 +127,10 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         return await self.loadCachedRows(
             OpenClawChatSessionEntry.self,
             select: """
-            SELECT payload_json FROM cached_agent_sessions
-            WHERE gateway_id = ? AND agent_id = ? ORDER BY position
+            SELECT sessions.payload_json FROM cached_agent_sessions AS sessions
+            JOIN cached_session_rosters AS roster USING (gateway_id, agent_id)
+            WHERE sessions.gateway_id = ? AND sessions.agent_id = ? AND roster.sidebar_json IS NULL
+            ORDER BY sessions.position
             """,
             discard: """
             DELETE FROM cached_session_rosters
@@ -195,17 +197,48 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
     }
 
     public func storeSessions(_ sessions: [OpenClawChatSessionEntry], agentID: String?) async {
+        await self.storeSessions(sessions, agentID: agentID, sidebar: nil)
+    }
+
+    public func storeSidebarSessions(
+        _ sessions: [OpenClawChatSessionEntry], agentID: String, roster: SidebarRoster) async
+    {
+        await self.storeSessions(sessions, agentID: agentID, sidebar: roster)
+    }
+
+    private func storeSessions(
+        _ sessions: [OpenClawChatSessionEntry], agentID: String?, sidebar: SidebarRoster?) async
+    {
         guard !self.isRetired else { return }
         let normalizedAgentID = Self.normalizedAgentID(agentID)
         guard let owned = Self.sessionsOwnedBy(sessions, agentID: normalizedAgentID) else {
             cacheLogger.error("gateway session cache rejected a mixed-agent snapshot")
             return
         }
-        let bounded = Self.boundedSessions(owned).map(Self.sessionCacheProjection)
+        let bounded: [OpenClawChatSessionEntry]
+        if let sidebar {
+            // Pick the recent set by timestamp, then preserve the Gateway's wire order.
+            let retainedKeys = Set(Self.boundedSessions(owned).map(\.key)).union(sidebar.pinKeys)
+            bounded = owned.filter { retainedKeys.contains($0.key) }
+        } else {
+            bounded = Self.boundedSessions(owned)
+        }
         let gatewayID = self.gatewayID
         do {
-            let encoded = try bounded.map(Self.encodeJSON)
+            let sidebarJSON = try sidebar.map(Self.encodeJSON)
+            let encoded = try bounded.map { try Self.encodeJSON(Self.sessionCacheProjection($0)) }
             try await self.databases.cacheQueue.write { db in
+                if sidebar == nil, try Bool.fetchOne(
+                    db,
+                    sql: """
+                    SELECT EXISTS(SELECT 1 FROM cached_session_rosters
+                        WHERE gateway_id = ? AND agent_id = ? AND sidebar_json IS NOT NULL)
+                    """,
+                    arguments: [gatewayID, normalizedAgentID]) == true
+                {
+                    // Chat refreshes its bounded window and may write after the drawer.
+                    return
+                }
                 // The legacy gateway-wide rows cannot represent agent ownership.
                 // Keep them empty so a downgraded client cannot paint a mixed roster.
                 try db.execute(
@@ -240,6 +273,11 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                             pair.0.updatedAt ?? 0,
                             pair.1,
                         ])
+                }
+                if let sidebarJSON {
+                    try db.execute(
+                        sql: "UPDATE cached_session_rosters SET sidebar_json = ? WHERE gateway_id = ? AND agent_id = ?",
+                        arguments: [sidebarJSON, gatewayID, normalizedAgentID])
                 }
                 try db.execute(
                     sql: """
@@ -1333,7 +1371,7 @@ extension OpenClawChatSQLiteTranscriptCache {
             lastError: lastError.isEmpty ? nil : lastError)
     }
 
-    private nonisolated static func normalizedAgentID(_ agentID: String?) -> String {
+    nonisolated static func normalizedAgentID(_ agentID: String?) -> String {
         agentID?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
     }
 

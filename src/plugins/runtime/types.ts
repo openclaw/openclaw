@@ -239,6 +239,7 @@ export type PluginRuntime = PluginRuntimeCore & {
     /** Bounded redacted facts for up to 40 sessions; excludes incognito and rechecks the bound caller/lifecycle. */
     readSessionFacts: (params: {
       sessionKeys: readonly string[];
+      confirmAbsence?: boolean;
     }) => Promise<RuntimeSessionFactsResult>;
     /** Select immutable current session facts, retaining caller authority through the consumer. */
     withSessionFacts: <T>(

@@ -128,8 +128,7 @@ export function createSqliteWorkerLifecycle({
     const maxWorkers =
       options.carrierClass && options.carrierClass !== "agent" ? 1 : limits.maxWorkers;
     const available = pool.filter(
-      (slot) =>
-        !slot.failed && !slot.retiring && slot.runtimeGeneration === options.runtimeGeneration,
+      (slot) => !slot.custody.retired && slot.runtimeGeneration === options.runtimeGeneration,
     );
     // A retained updater cannot borrow another generation's carrier or evict its actors.
     // Each pool can lend one extra carrier; further generations must wait for retirement.
@@ -144,9 +143,7 @@ export function createSqliteWorkerLifecycle({
       (shareWorkers ? pool.length >= maxWorkers : slots.size >= limits.maxStores)
     ) {
       if (!available.length || !shareWorkers) {
-        const retiring = (shareWorkers ? pool : [...slots]).filter((slot) =>
-          Boolean(slot.failed || slot.retiring),
-        );
+        const retiring = (shareWorkers ? pool : [...slots]).filter((slot) => slot.custody.retired);
         if (retiring.length > 0) {
           await racePromiseWithAbortSignal(
             Promise.race(retiring.map(({ exit }) => exit)),
@@ -188,7 +185,7 @@ export function createSqliteWorkerLifecycle({
         options.signal?.throwIfAborted();
         options.assertCurrent?.();
         options.signal?.throwIfAborted();
-        if (selected.failed || selected.retiring || selected.exited) {
+        if (selected.custody.retired) {
           return acquireSlot(options, limits, createReplyOwner);
         }
       } else {
@@ -285,6 +282,9 @@ export function createSqliteWorkerLifecycle({
       for (const actor of slot.actors) {
         actor.backendClosed = true;
         actor.markNativeStopped();
+        if (actor.cleanupState === "pending" && !actor.closing) {
+          forget(actor);
+        }
       }
       slots.delete(slot);
       exited.resolve();
@@ -497,12 +497,14 @@ export function createSqliteWorkerLifecycle({
         }
       } catch (error) {
         errors.push(error);
-      } finally {
-        forget(actor);
       }
       throwSqliteLifecycleErrors(errors, "SQLite worker actor cleanup failed");
     })().finally(() => {
       actor.closing = undefined;
+      // A rejected stop leaves the actor's paths reserved for a retry or a later exit.
+      if (!actor.slot.custody.retired || actor.slot.exited) {
+        forget(actor);
+      }
     });
     return actor.closing;
   }
@@ -524,7 +526,6 @@ export function createSqliteWorkerLifecycle({
   function retire(slot: Slot): Promise<void> {
     slot.custody.retire();
     slot.retiring ??= (async () => {
-      const errors: unknown[] = [];
       if (!slot.exited) {
         if (
           isHostedWorkerEndpoint(slot.worker) &&
@@ -536,14 +537,9 @@ export function createSqliteWorkerLifecycle({
           // Every actor's native close is proven; anything else replaces the shared host.
           slot.worker.retiring("closed");
         }
-        try {
-          await slot.worker.terminate();
-        } catch (error) {
-          errors.push(error);
-        }
+        await slot.worker.terminate();
       }
       await slot.exit;
-      throwSqliteLifecycleErrors(errors, "SQLite worker retirement cleanup failed");
     })().finally(() => {
       slot.retiring = undefined;
     });
@@ -562,6 +558,13 @@ export function createSqliteWorkerLifecycle({
     rejectActorAdmission,
     retireActor,
     closeActor,
-    retire,
+    async retireFailedSlot(slot: Slot): Promise<void> {
+      // Dispatched work on a failed slot retains custody until exit, including on stop rejection.
+      try {
+        await retire(slot);
+      } finally {
+        await slot.exit;
+      }
+    },
   };
 }

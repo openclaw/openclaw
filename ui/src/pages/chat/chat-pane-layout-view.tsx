@@ -185,7 +185,11 @@ export type PaneLayoutData = {
   };
 };
 
-function PaneContent(props: { data: PaneLayoutData; questions: ComposerQuestions }) {
+function PaneContent(props: {
+  data: PaneLayoutData;
+  sessionChat?: ChatProps;
+  questions: ComposerQuestions;
+}) {
   const presented = usePanePresentation(() => props.data.overlays.presentation);
   // A restored tool-only layout needs no conversation root until first revealed.
   // Once mounted, keep its composer and transcript DOM through later panel changes.
@@ -208,6 +212,7 @@ function PaneContent(props: { data: PaneLayoutData; questions: ComposerQuestions
       <div class="chat-pane-primary-column">
         <ChatView
           props={props.data.primary.chat}
+          sessionChat={props.sessionChat}
           application={props.data.primary.application}
           questions={props.questions}
         />
@@ -246,6 +251,7 @@ function PaneContent(props: { data: PaneLayoutData; questions: ComposerQuestions
 
 export function PaneLayout(props: {
   layout: PaneLayoutData | null;
+  sessionChat?: ChatProps;
   questions: ComposerQuestions;
 }): SolidJSX.Element {
   return (
@@ -256,10 +262,20 @@ export function PaneLayout(props: {
       {(layout) => (
         <Show
           when={layout().subagentHeader}
-          fallback={<PaneContent data={layout()} questions={props.questions} />}
+          fallback={
+            <PaneContent
+              data={layout()}
+              sessionChat={props.sessionChat}
+              questions={props.questions}
+            />
+          }
         >
           <section class="chat-subagent-detail">
-            <PaneContent data={layout()} questions={props.questions} />
+            <PaneContent
+              data={layout()}
+              sessionChat={props.sessionChat}
+              questions={props.questions}
+            />
           </section>
         </Show>
       )}

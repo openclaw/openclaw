@@ -8,6 +8,7 @@ import {
   clearExpiredCooldowns,
   resetAuthProfileFailureState,
   getSoonestCooldownExpiry,
+  getStoredRateLimitResetAt,
   isProfileInCooldown,
   resolveProfilesUnavailableReason,
   resolveProfileUnusableUntil,
@@ -21,6 +22,7 @@ it("preserves a sibling model cooldown until that model succeeds", () => {
     cooldownReason: "rate_limit",
     cooldownModel: "primary",
     cooldownUntil: 31_000,
+    rateLimitReset: { at: 31_000, model: "primary" },
     lastRateLimitAt: 1_000,
   };
   const siblingSuccess = resetAuthProfileFailureState(existing, { lastUsed: 2_000 }, "fallback");
@@ -29,6 +31,7 @@ it("preserves a sibling model cooldown until that model succeeds", () => {
     resetAuthProfileFailureState(siblingSuccess, { lastUsed: 32_000 }, "primary"),
   ).toMatchObject({
     cooldownUntil: undefined,
+    rateLimitReset: undefined,
     lastRateLimitAt: undefined,
     lastUsed: 32_000,
   });
@@ -80,6 +83,15 @@ beforeEach(() =>
   ),
 );
 afterEach(() => setCurrentPluginMetadataSnapshot(undefined));
+it("enforces an older cooldown without attributing its deadline to a provider", () => {
+  const deadline = Date.now() + 300_000;
+  const store = makeStore({
+    [anthropic]: { cooldownReason: "rate_limit", cooldownModel: sonnet, cooldownUntil: deadline },
+  });
+  expect(getSoonestCooldownExpiry(store, [anthropic], { forModel: sonnet })).toBe(deadline);
+  expect(getStoredRateLimitResetAt(store, [anthropic], sonnet)).toBeUndefined();
+});
+
 it("resolves valid account-wide timestamps and ignores model-scoped windows", () => {
   const cases: Array<[Stats, Model, number | null]> = [
     [{}, undefined, null],

@@ -55,6 +55,7 @@ vi.mock("../../infra/session-cost-usage.js", async () => ({
 import { loadSessionUsageOverviewFromCache } from "../../infra/session-cost-usage.js";
 import {
   createUsageSessionStoreFixture,
+  createUsageStorePaths,
   freshUsageBatch,
   invokeUsage,
   overviewFromSessionSummaries,
@@ -382,6 +383,7 @@ describe("sessions.usage result cache and owner attribution", () => {
 
 function fixture(entries: SessionEntry[], tokens: Record<string, number>) {
   const rows = Object.fromEntries(entries.map((entry) => [`agent:main:${entry.sessionId}`, entry]));
+  const storePathForAgent = createUsageStorePaths();
   const creatorConfig: OpenClawConfig = { agents: { entries: { main: {} } } };
   mocks.discoverAllSessions.mockResolvedValue(
     Object.keys(tokens).map((sessionId, index) => ({
@@ -416,7 +418,7 @@ function fixture(entries: SessionEntry[], tokens: Record<string, number>) {
       runtimeConfig,
       client ?? undefined,
       "sessions.usage",
-      { store: rows, agentId: "main", storePath: "/tmp/usage.sqlite" },
+      { store: rows, agentId: "main", storePath: storePathForAgent("main") },
     );
 }
 

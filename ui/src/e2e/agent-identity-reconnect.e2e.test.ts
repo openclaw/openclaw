@@ -25,8 +25,13 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}chat#token=test-token`);
       await page.locator(".agent-chat__composer-combobox textarea").waitFor();
       const methods = ["agent.identity.get", "cron.list", "models.list"];
-      // The sidebar defers startup reads until the foreground conversation is ready.
-      await Promise.all(methods.map((method) => gateway.waitForRequest(method)));
+      // The sidebar reads the agent's automations and desktop Details reads the session's.
+      await Promise.all([
+        gateway.waitForRequest("agent.identity.get"),
+        gateway.waitForRequest("models.list"),
+        gateway.waitForRequest("cron.list", { match: { agentId: "main" } }),
+        gateway.waitForRequest("cron.list", { match: { sessionKey: "agent:main:main" } }),
+      ]);
       await pauseVirtualClock(page);
       const counts = async () =>
         Object.fromEntries(
@@ -35,6 +40,7 @@ suite.define(() => {
           ),
         );
       const connected = await counts();
+      expect(connected["cron.list"]).toBe(2);
       for (let minute = 0; minute < 10; minute++) {
         await page.clock.runFor(59_999);
         await gateway.emitGatewayEvent("presence", { presence: [] });
@@ -59,6 +65,10 @@ suite.define(() => {
         "agents.list",
         "agent.identity.get",
       ];
+      // Keep the normal one-minute Processes poll outside the config-change measurement.
+      const processReads = (await gateway.getRequests("sessions.processes.list")).length;
+      await page.clock.fastForward(60_000);
+      await gateway.waitForRequest("sessions.processes.list", { after: processReads });
       const beforeProfiles = await Promise.all(
         unaffected.map(async (method) => (await gateway.getRequests(method)).length),
       );

@@ -22,6 +22,7 @@ import type { CommandLaneConfiguration } from "../../process/lanes.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   isExecCompletionInputProvenance,
+  isHostGeneratedInputProvenance,
   isProgressCardRefreshInputProvenance,
   normalizeInputProvenance,
   shouldPreserveUserFacingSessionStateForInputProvenance,
@@ -32,6 +33,7 @@ import {
   readAgentDatabaseAdmissionRefusal,
 } from "../../state/agent-database-admission.js";
 import { waitForAgentDatabaseWriteAdmission } from "../../state/agent-database-preparation-context.js";
+import { gatewayInputOriginScopeError } from "../operator-refusal.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { resolveExpectedExistingSessionConstraint } from "../server-methods/agent-expected-session.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
@@ -231,6 +233,22 @@ export async function prepareAgentRequestPreflight(params: {
     !canUseInternalRuntimeHandoff
   ) {
     return rejectInvalidRequest("Restart input is reserved for restart recovery.");
+  }
+  if (request.inputProvenance !== undefined) {
+    // Loopback backend callers relay system and inter-session work. Locality alone does not
+    // attest direct human input; only an in-process producer or admin can stamp that origin.
+    const trustedSystemInput =
+      canUseInternalRuntimeHandoff &&
+      (params.client?.internal?.syntheticClient === true ||
+        isHostGeneratedInputProvenance(inputProvenance));
+    const error = gatewayInputOriginScopeError(
+      params.client,
+      trustedSystemInput,
+      "system provenance",
+    );
+    if (error) {
+      return rejectInvalidRequest(error);
+    }
   }
   if (
     inputProvenance?.kind === "inter_session" &&
