@@ -668,19 +668,6 @@
   margin: var(--space-1) 0 0;
 }
 
-.plugins-row-message--warning {
-  align-items: stretch;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) 0 0;
-  border-top: 1px solid color-mix(in srgb, var(--warn) 28%, var(--border));
-  border-radius: 0;
-  background: transparent;
-  color: var(--text);
-  font-size: var(--control-ui-text-sm);
-  white-space: normal;
-}
-
 .plugins-row-message .btn {
   flex: 0 0 auto;
   color: var(--text-strong);
@@ -1524,10 +1511,6 @@
   .plugins-row-message {
     align-items: stretch;
     flex-direction: column;
-  }
-
-  .plugins-row-message--warning {
-    padding: var(--space-2) 0 0;
   }
 }
 

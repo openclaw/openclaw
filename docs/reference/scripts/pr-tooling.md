@@ -10,7 +10,11 @@ title: "PR wrapper tooling"
 ## Finalized task closeout
 
 Ordinary `scripts/pr gc [--pr <number>] [--dry-run]` discovers native `pr-*`
-worktrees. To close an already-authorized, completed task with a custom worktree
+worktrees. If worktree removal succeeds but local branch cleanup is refused, GC
+reports the removed worktree and incomplete branch cleanup. Scoped GC still
+exits nonzero, and the branch guards retain those refs.
+
+To close an already-authorized, completed task with a custom worktree
 name or root proof directories, select its exact resources:
 
 ```bash
@@ -443,8 +447,15 @@ use its reported exact-OID `lock-recover` command. Succession does not recover
 locks or infer quiescence. It requires the existing registered correction
 checkout, unchanged clean source, approved correction review, exact hosted
 publication authority, and no merge outcome, unresolved capture, or pending
-dispatch. The destination must be the authenticated current official main;
-unlanded code, arbitrary revisions, and admin admission flags are not accepted.
+dispatch. Select the destination from authenticated current official main.
+If main advances between destination review and invocation, during handoff, or
+during dependency preparation, the selected revision remains the destination
+only when it descends from the bound workflow, is an ancestor of the freshly
+fetched main, and their complete workflow inventories, file modes, and blob
+identities match.
+The fetched main remains the trust anchor; the binding retains the selected
+revision. Changed or missing workflow inputs refuse without replacing authority.
+Unlanded code, arbitrary revisions, and admin admission flags are not accepted.
 
 The normal supervisor and PR operation lock protect this transition. It retains
 and verifies preparation evidence, preserves `prep.env` and all review/source
@@ -499,8 +510,8 @@ freshly authenticated official main, with qualified source and dependencies.
 The owner validates the complete READY review and preparation identity, checks
 that the live PR is open without auto-merge or queue membership, and refuses
 missing authority fields. Existing merge captures, outcomes and pending dispatch
-remain with their reconciliation owners. This does not resolve a main-selection
-race or permit an arbitrary reviewed workflow revision.
+remain with their reconciliation owners. The same complete-workflow comparison
+above applies when main advances; arbitrary reviewed revisions remain refused.
 
 Before invalidating gates, the transition archives and verifies the full fixed
 READY inventory: preparation context, PR metadata, review mode, READY review,

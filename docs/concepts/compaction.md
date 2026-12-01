@@ -197,7 +197,9 @@ than a bounded sample. In safeguard mode this summary is the first attempt; the
 quality audit still applies and its corrective attempts use the bounded
 summarizer. The summary is saved with the usual cut point and retained recent
 messages, then the turn continues from the compacted history. A split turn is
-summarized in the same single request.
+summarized in the same single request. On a later turn that restores a text
+checkpoint, the boundary estimates the current request without counting the
+previous turn’s system prompt a second time.
 
 If the reply calls a tool, stops at the output limit, or has no text, nothing is
 saved and the client compactor runs once instead. Sessions whose compaction

@@ -522,7 +522,7 @@ for (const scenario of [
         if (wake) {
           await Promise.allSettled([wake]);
         }
-        clearFollowupQueue(sessionKey);
+        clearFollowupQueue(sessionKey, "reset");
         originalSource?.release();
         if (gateway) {
           await disconnectGatewayClient(gateway.client).catch(() => undefined);

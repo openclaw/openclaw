@@ -224,7 +224,8 @@ private struct SessionApprovalCard: View {
             if self.prompt.allowsAllowOnce {
                 self.action("Allow once") { self.decide(.allowOnce) }
                     .buttonStyle(.borderedProminent)
-                    .tint(OpenClawBrand.accent)
+                    .tint(OpenClawBrand.prominentFill)
+                    .foregroundStyle(OpenClawBrand.prominentForeground)
             }
         }
         .fixedSize(horizontal: true, vertical: false)

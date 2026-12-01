@@ -15,6 +15,7 @@ import {
 import { ModuleGraph } from "../scripts/lib/update-compat-module-graph.mts";
 import { buildPackageDistEntriesFromExports } from "../scripts/lib/workspace-package-entries.mts";
 import {
+  runtimeProcessDeployManifest,
   runtimeProcessScriptEntrypoints,
   runtimeProcessToolingEntrypoints,
 } from "../src/infra/runtime-process-manifest.ts";
@@ -35,6 +36,7 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
+  "scripts/check-update-lines-ratchet.mts!",
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
@@ -825,15 +827,7 @@ const rootEntries = [
   // Built as the official image's Docker HEALTHCHECK entrypoint.
   "src/docker-healthcheck.ts!",
   // Deployed in the worker archive and launched by path, without a static host import.
-  "src/worker/worker-deploy-client-credentials.ts!",
-  "src/worker/worker-deploy-entry.ts!",
-  "src/worker/worker-deploy-file-log.ts!",
-  "src/worker/worker-deploy-file-tool-planning.ts!",
-  "src/worker/worker-deploy-file-tool-read.ts!",
-  "src/worker/worker-deploy-image-processor.ts!",
-  "src/worker/worker-deploy-sqlite-source-revision.ts!",
-  "src/worker/worker-deploy-sqlite-store.ts!",
-  "src/worker/worker-deploy-state-read.ts!",
+  ...Object.values(runtimeProcessDeployManifest).map(({ source }) => `${source}!`),
   "src/worker/workspace-rsync-receiver.ts!",
   // v2026.9.1 Gateways lazy-import this stable dist entry after an in-place update.
   "src/gateway/plugin-channel-reload-targets.ts!",
@@ -879,6 +873,8 @@ const rootEntries = [
   "src/agents/subagents/registry/subagent-registry.runtime.ts!",
   // Reply dispatch and Gateway startup consume this namespace through loadGetReplyFromConfigRuntime.
   "src/auto-reply/reply/get-reply-from-config.runtime.ts!",
+  // Reply dispatch consumes this namespace through loadAbortRuntime (fast /stop).
+  "src/auto-reply/reply/abort.runtime.ts!",
   // Command attempts consume this namespace through runtime-loaders.ts's Promise.all preload.
   "src/agents/command/attempt-execution.runtime.ts!",
   // Human plugin listing lazily loads its formatter to keep JSON startup lean.

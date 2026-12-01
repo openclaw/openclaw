@@ -2,8 +2,10 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { SessionEntry as TranscriptEntry } from "../../agents/sessions/session-manager-types.js";
-import type { CliSessionBinding, CliSessionReseedReceipt, SessionEntry } from "./types.js";
+import type { CliSessionBinding, CliSessionReseedReceipt } from "./cli-session-binding.types.js";
+import type { SessionEntry } from "./types.js";
 
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
 type CliSessionBindingEntry = Pick<SessionEntry, "cliSessionBindings" | "cliSessionIds">;
@@ -27,25 +29,43 @@ export function resolveCliTranscriptResumeStart(params: {
 }): number | undefined {
   const { entries, binding, localSessionId, lastOrdinaryReply, windowStart } = params;
   if (binding?.forkNextResume) {
-    if (!binding.resumeCheckpointId) {
+    const checkpointId = binding.resumeCheckpointId;
+    if (!checkpointId) {
       return undefined;
     }
     const checkpoint = entries.findLastIndex((entry) => {
       if (
+        binding.compactionAnchor?.checkpointId === checkpointId &&
+        entry.id === binding.compactionAnchor.entryId
+      ) {
+        return true;
+      }
+      if (
         entry.type !== "message" ||
         entry.message.role !== "assistant" ||
-        entry.message.provider !== "claude-cli"
+        (entry.message.provider !== "claude-cli" &&
+          !isTranscriptArtifactProvider(entry.message.provider))
       ) {
         return false;
       }
+      // A delivered reply keeps OpenClaw as its transcript author and Claude as its native origin.
       const meta = asOptionalRecord(asOptionalRecord(entry.message)?.["__openclaw"]);
       return (
         meta?.importedFrom === "claude-cli" &&
         meta.cliSessionId === binding.sessionId &&
-        meta.externalId === binding.resumeCheckpointId
+        meta.externalId === checkpointId
       );
     });
-    return checkpoint >= windowStart ? checkpoint + 1 : undefined;
+    if (checkpoint >= windowStart) {
+      return checkpoint + 1;
+    }
+    // A summary pinned to the closing reset resumes at the first post-reset entry.
+    const marker = entries[checkpoint];
+    return marker?.type === "reset" &&
+      checkpoint + 1 === windowStart &&
+      marker === entries.findLast((entry) => entry.type === "reset")
+      ? windowStart
+      : undefined;
   }
 
   const cursor = binding?.transcriptCursor;
@@ -138,6 +158,9 @@ export function getCliSessionBinding(
     return {
       sessionId: bindingSessionId,
       resumeCheckpointId: normalizeOptionalString(fromBindings?.resumeCheckpointId),
+      ...(fromBindings?.compactionAnchor
+        ? { compactionAnchor: fromBindings.compactionAnchor }
+        : {}),
       ...(fromBindings?.forceReuse === true ? { forceReuse: true } : {}),
       ...(fromBindings?.forkNextResume === true ? { forkNextResume: true } : {}),
       authProfileId: normalizeOptionalString(fromBindings?.authProfileId),
